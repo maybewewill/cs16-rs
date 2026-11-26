@@ -400,9 +400,7 @@ pub fn find_path_with_scratch(
                     continue;
                 }
 
-                let is_bidir = mesh
-                    .adjacent_indices(next, dir.opposite())
-                    .contains(&curr);
+                let is_bidir = mesh.adjacent_indices(next, dir.opposite()).contains(&curr);
                 let dz = next_area.center().z - curr_center.z;
                 let is_jump_down = !is_bidir && dz < -STEP_HEIGHT;
                 if is_jump_down && !params.allow_jump_down {
@@ -423,16 +421,8 @@ pub fn find_path_with_scratch(
                 let next_center = next_area.center();
                 let dist = curr_center.distance(next_center).max(1.0);
                 let (has_door, has_breakable) = obstacles.check_segment(curr_center, next_center);
-                let edge_cost = compute_edge_cost(
-                    mesh,
-                    next,
-                    dist,
-                    None,
-                    how,
-                    has_door,
-                    has_breakable,
-                    params,
-                );
+                let edge_cost =
+                    compute_edge_cost(mesh, next, dist, None, how, has_door, has_breakable, params);
                 let cand_g = curr_g + edge_cost;
                 if cand_g < scratch.g_score(next, gen_id) {
                     let h = next_center.distance(goal_pos_snapped);
@@ -471,6 +461,7 @@ pub fn find_path_with_scratch(
                     ladder.top_forward_area_id,
                     ladder.top_left_area_id,
                     ladder.top_right_area_id,
+                    ladder.top_behind_area_id,
                 ]
                 .into_iter()
                 .flatten()
@@ -740,12 +731,8 @@ fn build_waypoints(
                     _ => None,
                 };
                 let mut portal_pos = if let Some(d) = card_dir {
-                    let mut p = mesh.compute_closest_point_in_portal(
-                        link.prev_idx,
-                        to_idx,
-                        d,
-                        from_pos,
-                    );
+                    let mut p =
+                        mesh.compute_closest_point_in_portal(link.prev_idx, to_idx, d, from_pos);
                     let dv = d.to_vec2() * 5.0;
                     p.x += dv.x;
                     p.y += dv.y;
@@ -808,7 +795,7 @@ fn build_waypoints(
             TraverseKind::LadderUp => {
                 if let Some(l_idx) = link.ladder_idx {
                     let ladder = &mesh.ladders()[l_idx];
-                    let dv = ladder.dir.to_vec2() * (2.0 * HALF_HUMAN_WIDTH);
+                    let dv = ladder.dir.to_vec2() * HALF_HUMAN_WIDTH;
                     let mount_pos = ladder.bottom + Vec3::new(dv.x, dv.y, 0.0);
                     waypoints.push(PathWaypoint {
                         area_idx: to_idx,
@@ -824,12 +811,33 @@ fn build_waypoints(
                         has_door: false,
                         has_breakable: false,
                     });
+                    // Top ledge dismount point nudged onto the walkable top area.
+                    let edge_pt = to_area.closest_point(ladder.top);
+                    let to_center = (to_area.center() - edge_pt).truncate().normalize_or_zero();
+                    let dismount_xy = edge_pt.truncate() + to_center * 18.0;
+                    let dismount_x = dismount_xy
+                        .x
+                        .clamp(to_area.nw_corner.x, to_area.se_corner.x);
+                    let dismount_y = dismount_xy
+                        .y
+                        .clamp(to_area.nw_corner.y, to_area.se_corner.y);
+                    let dismount_pos =
+                        Vec3::new(dismount_x, dismount_y, to_area.z_at(dismount_x, dismount_y));
+                    waypoints.push(PathWaypoint {
+                        area_idx: to_idx,
+                        area_id: to_area.id,
+                        pos: dismount_pos,
+                        action: PathAction::Walk,
+                        traverse: TraverseKind::LadderUp,
+                        has_door: false,
+                        has_breakable: false,
+                    });
                 }
             }
             TraverseKind::LadderDown => {
                 if let Some(l_idx) = link.ladder_idx {
                     let ladder = &mesh.ladders()[l_idx];
-                    let dv = ladder.dir.opposite().to_vec2() * (2.0 * HALF_HUMAN_WIDTH);
+                    let dv = ladder.dir.to_vec2() * HALF_HUMAN_WIDTH;
                     let mount_pos = ladder.top + Vec3::new(dv.x, dv.y, 0.0);
                     waypoints.push(PathWaypoint {
                         area_idx: to_idx,
@@ -841,6 +849,26 @@ fn build_waypoints(
                             ascending: false,
                             dir: ladder.dir,
                         },
+                        traverse: TraverseKind::LadderDown,
+                        has_door: false,
+                        has_breakable: false,
+                    });
+                    let edge_pt = to_area.closest_point(ladder.bottom);
+                    let to_center = (to_area.center() - edge_pt).truncate().normalize_or_zero();
+                    let dismount_xy = edge_pt.truncate() + to_center * 18.0;
+                    let dismount_x = dismount_xy
+                        .x
+                        .clamp(to_area.nw_corner.x, to_area.se_corner.x);
+                    let dismount_y = dismount_xy
+                        .y
+                        .clamp(to_area.nw_corner.y, to_area.se_corner.y);
+                    let dismount_pos =
+                        Vec3::new(dismount_x, dismount_y, to_area.z_at(dismount_x, dismount_y));
+                    waypoints.push(PathWaypoint {
+                        area_idx: to_idx,
+                        area_id: to_area.id,
+                        pos: dismount_pos,
+                        action: PathAction::Walk,
                         traverse: TraverseKind::LadderDown,
                         has_door: false,
                         has_breakable: false,
@@ -929,9 +957,7 @@ pub fn string_pull_nav_corridor(mesh: &NavMesh, path: &mut NavPath) {
                 return false;
             };
             let area = &mesh.areas()[idx];
-            if area
-                .attributes
-                .contains(NavAttribute::PRECISE)
+            if area.attributes.contains(NavAttribute::PRECISE)
                 || area.attributes.contains(NavAttribute::JUMP)
                 || area.attributes.contains(NavAttribute::CROUCH)
                 || mesh.is_area_blocked(idx)

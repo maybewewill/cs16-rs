@@ -18,7 +18,8 @@ use cs_bot::buy::{BuyContext, BuyPlan, decide_bot_buy};
 use cs_bot::chatter::{BotChatterDb, ChatterPriority};
 use cs_bot::combat::{CombatInventory, angle_diff, step_look_spring};
 use cs_bot::nav_gen::{
-    NavGenConfig, NavLadderHint, NavWorld, NavZoneHint, NavZoneKind, generate_nav_mesh,
+    GENERATION_STEP_SIZE, NavGenConfig, NavLadderHint, NavWorld, NavZoneHint, NavZoneKind,
+    generate_nav_mesh, link_world_ladders_into_nav,
 };
 use cs_bot::nav_mesh::NavMesh;
 use cs_bot::path::{
@@ -31,8 +32,8 @@ use cs_bot::tactics::{
     SoundKind, TacticalContext, TacticalDecision, TacticalHostage, TacticalSpot,
 };
 use cs_engine::collision::{Hull, TraceResult};
-use cs_engine::consts::{EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND};
-use cs_engine::{EngineApi, MoveFilter};
+use cs_engine::consts::{EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, MOVETYPE_FLY, SOLID_NOT};
+use cs_engine::{EdictId, EngineApi, MoveFilter};
 use cs_platform::ConfigStorage;
 use cs_sim::pm::consts::{
     IN_ATTACK, IN_ATTACK2, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT,
@@ -42,7 +43,7 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::buy::{SIGNAL_BOMB, SIGNAL_BUY};
-use crate::entity::GameEntity;
+use crate::entity::{FCAP_CONTINUOUS_USE, FCAP_IMPULSE_USE, FCAP_ONOFF_USE, GameEntity, UseType};
 use crate::inventory::{KNIFE_SLOT, PISTOL_SLOT, PRIMARY_WEAPON_SLOT};
 use crate::player::{self, DEAD_NO, MAX_PLAYERS, Team};
 use crate::teams::{
@@ -53,6 +54,13 @@ use crate::weapons::{AmmoType, WeaponId, item_info};
 
 const MAX_SOUND_EVENTS: usize = 64;
 const MAX_RADIO_EVENTS: usize = 32;
+/// `SF_DOOR_USE_ONLY` (`doors.rs` / ReGameDLL `doors.h`): door opens via `+use` only.
+const SF_DOOR_USE_ONLY: u32 = 1 << 8;
+/// `SF_BREAK_TRIGGER_ONLY` (`breakables.rs` / ReGameDLL `func_break.h`): cannot be damaged by weapons.
+const SF_BREAK_TRIGGER_ONLY: u32 = 1 << 0;
+/// Elevated smoke cloud occlusion sphere anchor (`smoke_origin + (0, 0, 55)`, radius `115u`).
+const SMOKE_SPHERE_Z_OFFSET: f32 = 55.0;
+const SMOKE_SPHERE_RADIUS: f32 = 115.0;
 
 /// Engine-backed [`NavWorld`] bridge for Condition Zero automatic navmesh generation.
 struct EngineNavWorld<'a, 'b>(&'a EngineApi<'b>);
@@ -166,18 +174,35 @@ impl NavWorld for EngineNavWorld<'_, '_> {
         hints
     }
 
-    fn is_walkable_obstacle(&self, start: Vec3, end: Vec3) -> bool {
+    fn trace_line_ignore_obstacles(&self, start: Vec3, end: Vec3) -> TraceResult {
+        let is_passable_brush = |id: EdictId| -> bool {
+            self.0.ent(id).is_some_and(|v| match v.classname.as_str() {
+                "func_door" => v.skin == 0,
+                "func_door_rotating" => true,
+                "func_breakable" => {
+                    v.health > 0.0
+                        && (v.spawnflags & SF_BREAK_TRIGGER_ONLY) == 0
+                        && crate::entity::entity_takes_damage(self.0, id)
+                }
+                _ => false,
+            })
+        };
         let tr = self.0.trace_line(start, end, MoveFilter::NoMonsters, None);
-        tr.ent.and_then(|id| self.0.ent(id)).is_some_and(|v| {
-            matches!(
-                v.classname.as_str(),
-                "func_door" | "func_door_rotating" | "func_breakable"
-            )
-        })
+        let Some(hit_id) = tr.ent.filter(|&id| is_passable_brush(id)) else {
+            return tr.trace;
+        };
+        let tr2 = self
+            .0
+            .trace_line(start, end, MoveFilter::NoMonsters, Some(hit_id));
+        if tr2.ent.is_some_and(is_passable_brush) {
+            self.0.trace_hull(start, end, Hull::Point)
+        } else {
+            tr2.trace
+        }
     }
 }
 
-/// Flattened per-frame movement and action output emitted to `run_player_move` at 30 Hz.
+/// Flattened per-frame movement and action output emitted to `run_player_move` at 100 Hz.
 #[derive(Debug, Clone, Copy, Default)]
 struct BotCmd {
     yaw_deg: f32,
@@ -195,7 +220,7 @@ struct BotCmd {
     want_c4: bool,
 }
 
-/// Per-bot ZBot personality, tactical brain, path state, 30 Hz steering/look state, and buy tracking.
+/// Per-bot ZBot personality, tactical brain, path state, 100 Hz steering/look state, and buy tracking.
 #[derive(Debug, Clone)]
 struct BotSlot {
     profile: BotProfile,
@@ -207,6 +232,8 @@ struct BotSlot {
     move_goal: Option<Vec3>,
     look_target_angles: Option<(f32, f32)>,
     look_attacking: bool,
+    has_enemy_target: bool,
+    is_blind: bool,
     stop_to_shoot: bool,
     strafe_bias: f32,
     base_duck: bool,
@@ -214,21 +241,29 @@ struct BotSlot {
     base_walk: bool,
     is_planting_c4: bool,
     defuse_bomb_pos: Option<Vec3>,
-    is_ladder_up: bool,
+    on_ladder: bool,
+    ladder_look: Option<(f32, f32)>,
     spawn_yaw: Option<f32>,
     crouch_jump_until: f64,
     wiggle_until: f64,
     wiggle_sign: f32,
-    next_cmd_time: f64,
     next_full_think: f64,
+    next_feeler_time: f64,
+    cached_feeler_adj: glam::Vec2,
+    cached_climb_jump: bool,
     prev_cmd_time: f64,
     cmd: BotCmd,
+    last_buttons: u16,
+    cmd_tick_count: u64,
     done_buying: bool,
     buy_retries: u8,
     last_pos: Vec3,
     stuck_ticks: u8,
     hostage_use_cooldown: f64,
-    hostage_use_pulse: bool,
+    hostage_use_target: Option<(EdictId, Vec3)>,
+    door_use_cooldown: f64,
+    last_used_door: Option<(EdictId, f64)>,
+    breakable_target: Option<(EdictId, Vec3, f32)>,
 }
 
 impl BotSlot {
@@ -245,6 +280,8 @@ impl BotSlot {
             move_goal: None,
             look_target_angles: None,
             look_attacking: false,
+            has_enemy_target: false,
+            is_blind: false,
             stop_to_shoot: false,
             strafe_bias: 0.0,
             base_duck: false,
@@ -252,21 +289,29 @@ impl BotSlot {
             base_walk: false,
             is_planting_c4: false,
             defuse_bomb_pos: None,
-            is_ladder_up: false,
+            on_ladder: false,
+            ladder_look: None,
             spawn_yaw: None,
             crouch_jump_until: 0.0,
             wiggle_until: 0.0,
             wiggle_sign: 1.0,
-            next_cmd_time: now,
             next_full_think: now,
+            next_feeler_time: now,
+            cached_feeler_adj: glam::Vec2::ZERO,
+            cached_climb_jump: false,
             prev_cmd_time: now,
             cmd: BotCmd::default(),
+            last_buttons: 0,
+            cmd_tick_count: 0,
             done_buying: false,
             buy_retries: 0,
             last_pos: Vec3::ZERO,
             stuck_ticks: 0,
             hostage_use_cooldown: 0.0,
-            hostage_use_pulse: false,
+            hostage_use_target: None,
+            door_use_cooldown: 0.0,
+            last_used_door: None,
+            breakable_target: None,
         }
     }
 }
@@ -292,6 +337,7 @@ pub(crate) struct BotManager {
     nav_place_mode: bool,
     nav_place_painting: bool,
     incoming_radios: Vec<IncomingRadio>,
+    next_radio_seq: u64,
     last_team_radio_time: [f64; 2],
     last_team_event_time: [HashMap<BotChatterEvent, f64>; 2],
     sound_events: Vec<SoundEvent>,
@@ -322,6 +368,7 @@ impl Default for BotManager {
             nav_place_mode: false,
             nav_place_painting: false,
             incoming_radios: Vec::new(),
+            next_radio_seq: 1,
             last_team_radio_time: [-100.0; 2],
             last_team_event_time: [HashMap::new(), HashMap::new()],
             sound_events: Vec::new(),
@@ -639,6 +686,19 @@ fn save_nav_to_cache(g: &mut GameState, map_name: &str, bsp_crc32: u32, bytes: &
     }
 }
 
+fn upgrade_loaded_nav_ladders(eng: &EngineApi<'_>, mesh: NavMesh) -> (NavMesh, bool) {
+    if !mesh.ladders().is_empty() || eng.find_by_classname(None, "func_ladder").is_none() {
+        return (mesh, false);
+    }
+    let mut file = mesh.to_nav_file();
+    let linked = link_world_ladders_into_nav(&EngineNavWorld(eng), &mut file, GENERATION_STEP_SIZE);
+    if linked == 0 {
+        return (NavMesh::from_nav_file(file), false);
+    }
+    file.version = NAV_VERSION;
+    (NavMesh::from_nav_file(file), true)
+}
+
 fn ensure_nav(g: &mut GameState, eng: &EngineApi<'_>) {
     let map_name = eng.map_name().to_string();
     if g.bots.nav_mesh.is_some() && g.bots.nav_map_name == map_name {
@@ -647,6 +707,7 @@ fn ensure_nav(g: &mut GameState, eng: &EngineApi<'_>) {
     if let Some(vfs) = g.vfs.as_ref()
         && let Some(mesh) = try_load_nav_from_vfs(vfs, &map_name)
     {
+        let (mesh, _) = upgrade_loaded_nav_ladders(eng, mesh);
         g.bots.nav_mesh = Some(mesh);
         g.bots.nav_map_name = map_name;
         g.bots.nav_loaded_from_file = true;
@@ -657,9 +718,19 @@ fn ensure_nav(g: &mut GameState, eng: &EngineApi<'_>) {
         .vfs
         .as_ref()
         .and_then(|vfs| read_map_bsp_crc_and_len(vfs, &map_name));
-    if let Some((crc32, _)) = bsp_info
+    if let Some((crc32, bsp_len)) = bsp_info
         && let Some(mesh) = try_load_nav_from_cache(g, &map_name, crc32)
     {
+        let (mut mesh, upgraded) = upgrade_loaded_nav_ladders(eng, mesh);
+        if upgraded {
+            mesh.set_bsp_size(bsp_len);
+            let mut file = mesh.to_nav_file();
+            file.version = NAV_VERSION;
+            file.bsp_size = bsp_len;
+            if let Ok(bytes) = file.to_bytes() {
+                save_nav_to_cache(g, &map_name, crc32, &bytes);
+            }
+        }
         g.bots.nav_mesh = Some(mesh);
         g.bots.nav_map_name = map_name;
         g.bots.nav_loaded_from_file = true;
@@ -1182,11 +1253,11 @@ fn find_smoke_clouds(eng: &EngineApi<'_>) -> Vec<SmokeCloud> {
     let mut cursor = None;
     while let Some(id) = eng.find_by_classname(cursor, "grenade") {
         if let Some(ent) = eng.private::<Box<dyn GameEntity>>(id)
-            && let Some(center) = ent.smoke_cloud_center()
+            && let Some(origin) = ent.smoke_cloud_center()
         {
             clouds.push(SmokeCloud {
-                center,
-                radius: 140.0,
+                center: origin + Vec3::new(0.0, 0.0, SMOKE_SPHERE_Z_OFFSET),
+                radius: SMOKE_SPHERE_RADIUS,
             });
         }
         cursor = Some(id);
@@ -1200,7 +1271,8 @@ fn collect_obstacles(eng: &EngineApi<'_>) -> PathObstacles {
         let mut cursor = None;
         while let Some(id) = eng.find_by_classname(cursor, class) {
             if let Some(v) = eng.ent(id)
-                && v.solid != 0
+                && v.solid != SOLID_NOT
+                && !(class == "func_door" && v.skin != 0)
             {
                 obs.doors.push((v.absmin, v.absmax));
             }
@@ -1210,8 +1282,10 @@ fn collect_obstacles(eng: &EngineApi<'_>) -> PathObstacles {
     let mut cursor = None;
     while let Some(id) = eng.find_by_classname(cursor, "func_breakable") {
         if let Some(v) = eng.ent(id)
-            && v.solid != 0
+            && v.solid != SOLID_NOT
             && v.health > 0.0
+            && (v.spawnflags & SF_BREAK_TRIGGER_ONLY) == 0
+            && crate::entity::entity_takes_damage(eng, id)
         {
             obs.breakables.push((v.absmin, v.absmax));
         }
@@ -1812,43 +1886,481 @@ fn teammate_separation(
     push
 }
 
-/// Continuous 30 Hz path steering (`CCSBot::MaintainPath`) projecting world steering + feeler
-/// reflex + teammate separation + wiggle onto `(forward, right)` relative to current `yaw_deg`.
-#[allow(clippy::too_many_arguments)]
-fn steer_path_30hz(
-    bot: &mut BotSlot,
+fn point_to_aabb_distance(p: Vec3, lo: Vec3, hi: Vec3) -> f32 {
+    let gap = |c: f32, a: f32, b: f32| {
+        if c < a {
+            a - c
+        } else if c > b {
+            c - b
+        } else {
+            0.0
+        }
+    };
+    let dx = gap(p.x, lo.x, hi.x);
+    let dy = gap(p.y, lo.y, hi.y);
+    let dz = gap(p.z, lo.z, hi.z);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn compute_flash_alpha(p: &player::Player, now_f32: f32) -> f32 {
+    let hold_end = p.blind_start_time + p.blind_hold_time;
+    let fade_end = (hold_end + p.blind_fade_time).max(p.blind_until_time);
+    if now_f32 >= fade_end {
+        return 0.0;
+    }
+    let base_alpha = if p.blind_alpha > 0 {
+        p.blind_alpha as f32
+    } else if now_f32 < p.blind_until_time {
+        255.0
+    } else {
+        0.0
+    };
+    if base_alpha <= 0.0 {
+        return 0.0;
+    }
+    let effective = if now_f32 <= hold_end || p.blind_fade_time <= 0.001 {
+        base_alpha
+    } else {
+        base_alpha * ((fade_end - now_f32) / p.blind_fade_time).clamp(0.0, 1.0)
+    };
+    (effective / 255.0).clamp(0.0, 1.0)
+}
+
+fn find_touching_func_ladder(
     eng: &EngineApi<'_>,
-    self_edict: cs_engine::EdictId,
+    origin: Vec3,
+    ducking: bool,
+) -> Option<(Vec3, Vec3)> {
+    let half_z = if ducking { 18.0 } else { 36.0 };
+    let p_min = origin - Vec3::new(20.0, 20.0, half_z + 2.0);
+    let p_max = origin + Vec3::new(20.0, 20.0, half_z + 2.0);
+    let mut cursor = None;
+    while let Some(id) = eng.find_by_classname(cursor, "func_ladder") {
+        if let Some(v) = eng.ent(id)
+            && v.absmin.x <= p_max.x
+            && v.absmax.x >= p_min.x
+            && v.absmin.y <= p_max.y
+            && v.absmax.y >= p_min.y
+            && v.absmin.z <= p_max.z
+            && v.absmax.z >= p_min.z
+        {
+            return Some((v.absmin, v.absmax));
+        }
+        cursor = Some(id);
+    }
+    None
+}
+
+/// Probes ahead along the bot's steering vector for a closed/stationary usable door
+/// (`func_door` with `SF_DOOR_USE_ONLY`, or closed `func_door_rotating`).
+fn find_blocking_door(
+    eng: &EngineApi<'_>,
+    self_edict: EdictId,
+    origin: Vec3,
+    eye: Vec3,
+    dir_xy: glam::Vec2,
+    last_used_door: Option<(EdictId, f64)>,
+    now: f64,
+) -> Option<(EdictId, Vec3, f32, bool)> {
+    let fwd = dir_xy.normalize_or_zero();
+    let mut best: Option<(EdictId, Vec3, f32, bool)> = None;
+    let check_door = |id: EdictId, best: &mut Option<(EdictId, Vec3, f32, bool)>| {
+        if let Some((prev_id, used_at)) = last_used_door
+            && prev_id == id
+            && now - used_at < 1.2
+        {
+            return;
+        }
+        let Some(v) = eng.ent(id) else {
+            return;
+        };
+        if v.solid == SOLID_NOT {
+            return;
+        }
+        let is_rot = v.classname == "func_door_rotating";
+        let is_slide = v.classname == "func_door" && v.skin == 0;
+        if !is_rot && !is_slide {
+            return;
+        }
+        let is_use_only = (v.spawnflags & SF_DOOR_USE_ONLY) != 0;
+        if !is_use_only && !is_rot {
+            return;
+        }
+        // Skip doors already swinging/sliding open so we never toggle them back shut.
+        if v.velocity.length_squared() > 1.0 || v.avelocity.length_squared() > 1.0 {
+            return;
+        }
+        let center = v.absmin + v.size * 0.5;
+        let dist_box = point_to_aabb_distance(origin, v.absmin, v.absmax);
+        if dist_box > 96.0 {
+            return;
+        }
+        if fwd.length_squared() > 0.01 {
+            let to_door = (center - origin).truncate().normalize_or_zero();
+            if to_door.dot(fwd) < 0.25 && dist_box > 28.0 {
+                return;
+            }
+        }
+        if best.is_none_or(|(_, _, bd, _)| dist_box < bd) {
+            *best = Some((id, center, dist_box, is_use_only));
+        }
+    };
+
+    if fwd.length_squared() > 0.01 {
+        let step = Vec3::new(fwd.x * 72.0, fwd.y * 72.0, 0.0);
+        for start in [origin + Vec3::new(0.0, 0.0, 24.0), eye] {
+            let tr = eng.trace_line(
+                start,
+                start + step,
+                MoveFilter::NoMonsters,
+                Some(self_edict),
+            );
+            if let Some(hit_id) = tr.ent {
+                check_door(hit_id, &mut best);
+            }
+        }
+    }
+    for class in ["func_door", "func_door_rotating"] {
+        let mut cursor = None;
+        while let Some(id) = eng.find_by_classname(cursor, class) {
+            check_door(id, &mut best);
+            cursor = Some(id);
+        }
+    }
+    best
+}
+
+/// Probes ahead along the current nav segment for a damageable blocking `func_breakable`
+/// (excluding `SF_BREAK_TRIGGER_ONLY = 1` and unbreakable glass).
+fn find_blocking_breakable(
+    eng: &EngineApi<'_>,
+    self_edict: EdictId,
+    origin: Vec3,
+    eye: Vec3,
+    target_pos: Vec3,
+    wp_has_breakable: bool,
+) -> Option<(EdictId, Vec3, f32)> {
+    let seg = target_pos - origin;
+    let seg_len = seg.length();
+    let probe_len = seg_len.clamp(32.0, 140.0);
+    let dir_xy = seg.truncate().normalize_or_zero();
+    let probe_delta = if seg_len > 1.0 {
+        (seg / seg_len) * probe_len
+    } else {
+        Vec3::new(dir_xy.x * probe_len, dir_xy.y * probe_len, 0.0)
+    };
+
+    let is_valid_breakable = |id: EdictId| -> Option<(EdictId, Vec3, f32)> {
+        let v = eng.ent(id)?;
+        if v.classname != "func_breakable"
+            || v.solid == SOLID_NOT
+            || v.health <= 0.0
+            || (v.spawnflags & SF_BREAK_TRIGGER_ONLY) != 0
+            || !crate::entity::entity_takes_damage(eng, id)
+        {
+            return None;
+        }
+        let center = (v.absmin + v.absmax) * 0.5;
+        let dist_box = point_to_aabb_distance(origin, v.absmin, v.absmax);
+        Some((id, center, dist_box))
+    };
+
+    for z_off in [12.0_f32, 26.0, (eye.z - origin.z).max(16.0)] {
+        let start = Vec3::new(origin.x, origin.y, origin.z + z_off);
+        let end = start + Vec3::new(probe_delta.x, probe_delta.y, 0.0);
+        let tr = eng.trace_line(start, end, MoveFilter::NoMonsters, Some(self_edict));
+        if let Some(hit_id) = tr.ent
+            && let Some(found) = is_valid_breakable(hit_id)
+        {
+            return Some(found);
+        }
+    }
+
+    if wp_has_breakable {
+        let mut best: Option<(EdictId, Vec3, f32)> = None;
+        let mut cursor = None;
+        while let Some(id) = eng.find_by_classname(cursor, "func_breakable") {
+            if let Some(found @ (_, center, dist_box)) = is_valid_breakable(id)
+                && dist_box < 140.0
+            {
+                let to_brk = (center - origin).truncate().normalize_or_zero();
+                if (dir_xy.length_squared() < 0.01 || to_brk.dot(dir_xy) > 0.25 || dist_box < 36.0)
+                    && best.is_none_or(|(_, _, bd)| dist_box < bd)
+                {
+                    best = Some(found);
+                }
+            }
+            cursor = Some(id);
+        }
+        return best;
+    }
+
+    None
+}
+
+struct SteerResult {
+    fwd: f32,
+    right: f32,
+    duck: bool,
+    jump: bool,
+    on_ladder_path: bool,
+    ladder_look: Option<(f32, f32)>,
+    steer_target: Vec3,
+    steer_dir_xy: glam::Vec2,
+    wp_has_breakable: bool,
+}
+
+/// Continuous 100 Hz path steering (`CCSBot::MaintainPath`) projecting world steering + amortized
+/// 30 Hz feeler reflex + teammate separation + 3D ladder climb + wiggle onto `(forward, right)`.
+#[allow(clippy::too_many_arguments)]
+fn steer_path_100hz(
+    bot: &mut BotSlot,
+    mesh: Option<&NavMesh>,
+    eng: &EngineApi<'_>,
+    self_edict: EdictId,
     origin: Vec3,
     ducking: bool,
     yaw_deg: f32,
     now: f64,
     teammate_push: glam::Vec2,
-) -> (f32, f32, bool, bool, bool, bool) {
+    on_ladder: bool,
+    touching_ladder: Option<(Vec3, Vec3)>,
+) -> SteerResult {
     let Some(goal) = bot.move_goal else {
-        return (0.0, 0.0, false, false, false, false);
+        return SteerResult {
+            fwd: 0.0,
+            right: 0.0,
+            duck: false,
+            jump: false,
+            on_ladder_path: on_ladder,
+            ladder_look: None,
+            steer_target: origin,
+            steer_dir_xy: glam::Vec2::ZERO,
+            wp_has_breakable: false,
+        };
     };
 
-    if origin.truncate().distance(goal.truncate()) < 22.0 && (origin.z - goal.z).abs() < 48.0 {
-        return (0.0, 0.0, false, false, false, false);
+    if !on_ladder
+        && origin.truncate().distance(goal.truncate()) < 22.0
+        && (origin.z - goal.z).abs() < 48.0
+    {
+        return SteerResult {
+            fwd: 0.0,
+            right: 0.0,
+            duck: false,
+            jump: false,
+            on_ladder_path: false,
+            ladder_look: None,
+            steer_target: goal,
+            steer_dir_xy: glam::Vec2::ZERO,
+            wp_has_breakable: false,
+        };
     }
 
-    let (target_pos, next_pos, path_crouch, path_jump, door_use, ladder_up) =
-        if let Some(path) = bot.path.as_ref() {
-            while bot.path_wp_idx + 1 < path.waypoints.len() {
-                let wp = &path.waypoints[bot.path_wp_idx];
-                let tol = match wp.action {
-                    PathAction::LadderTraverse { .. } => 24.0,
-                    _ => 34.0,
-                };
-                if origin.truncate().distance(wp.pos.truncate()) <= tol
-                    && (origin.z - wp.pos.z).abs() < 64.0
-                {
-                    bot.path_wp_idx += 1;
-                } else {
-                    break;
+    let feet_z = origin.z - if ducking { 18.0 } else { 36.0 };
+
+    // 1. Advance reached waypoints (NEVER skip a LadderTraverse waypoint by 2D bottom distance!).
+    if let Some(path) = bot.path.as_ref() {
+        while bot.path_wp_idx + 1 < path.waypoints.len() {
+            let wp = &path.waypoints[bot.path_wp_idx];
+            match wp.action {
+                PathAction::LadderTraverse {
+                    ladder_idx,
+                    ascending,
+                    ..
+                } => {
+                    let ladder = mesh.and_then(|m| m.ladder(ladder_idx));
+                    let completed = if ascending {
+                        let top_z = ladder
+                            .map(|l| l.top.z)
+                            .or_else(|| touching_ladder.map(|(_, mx)| mx.z))
+                            .unwrap_or(goal.z);
+                        !on_ladder && feet_z >= top_z - 12.0
+                    } else {
+                        let bot_z = ladder
+                            .map(|l| l.bottom.z)
+                            .or_else(|| touching_ladder.map(|(mn, _)| mn.z))
+                            .unwrap_or(goal.z);
+                        !on_ladder && feet_z <= bot_z + 18.0
+                    };
+                    if completed {
+                        bot.path_wp_idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                _ => {
+                    if origin.truncate().distance(wp.pos.truncate()) <= 34.0
+                        && (origin.z - wp.pos.z).abs() < 64.0
+                    {
+                        bot.path_wp_idx += 1;
+                    } else {
+                        break;
+                    }
                 }
             }
+        }
+    }
+
+    // 2. Active 3D ladder traversal (planned LadderTraverse waypoint OR direct func_ladder contact).
+    let planned_ladder = bot.path.as_ref().and_then(|path| {
+        let wp = path.waypoints.get(bot.path_wp_idx)?;
+        if let PathAction::LadderTraverse {
+            ladder_idx,
+            ascending,
+            dir,
+            ..
+        } = wp.action
+        {
+            let dismount = path
+                .waypoints
+                .get(bot.path_wp_idx + 1)
+                .map(|n| n.pos)
+                .unwrap_or(goal);
+            Some((ladder_idx, ascending, dir, dismount))
+        } else {
+            None
+        }
+    });
+
+    if planned_ladder.is_some() || on_ladder {
+        let (ascending, ladder_xy, into_xy, top_z, bottom_z, dismount_pos) =
+            if let Some((l_idx, asc, dir, dismount)) = planned_ladder {
+                let ladder = mesh.and_then(|m| m.ladder(l_idx));
+                let l_xy = touching_ladder
+                    .map(|(mn, mx)| ((mn + mx) * 0.5).truncate())
+                    .or_else(|| ladder.map(|l| l.bottom.truncate()))
+                    .unwrap_or(goal.truncate());
+                let t_z = ladder
+                    .map(|l| l.top.z)
+                    .or_else(|| touching_ladder.map(|(_, mx)| mx.z))
+                    .unwrap_or(dismount.z);
+                let b_z = ladder
+                    .map(|l| l.bottom.z)
+                    .or_else(|| touching_ladder.map(|(mn, _)| mn.z))
+                    .unwrap_or(origin.z - 128.0);
+                let into = dir.opposite().to_vec2();
+                (asc, l_xy, into, t_z, b_z, dismount)
+            } else {
+                let (l_xy, t_z, b_z) = if let Some((mn, mx)) = touching_ladder {
+                    (((mn + mx) * 0.5).truncate(), mx.z, mn.z)
+                } else {
+                    (goal.truncate(), goal.z, goal.z - 128.0)
+                };
+                let into = (l_xy - origin.truncate()).normalize_or_zero();
+                let into = if into.length_squared() > 0.01 {
+                    into
+                } else {
+                    (goal - origin).truncate().normalize_or_zero()
+                };
+                let asc = goal.z >= origin.z - 16.0;
+                (asc, l_xy, into, t_z, b_z, goal)
+            };
+
+        let into_yaw = into_xy.y.atan2(into_xy.x).to_degrees().rem_euclid(360.0);
+        // Gently bias yaw by up to ±12° toward ladder centerline so we stay centered without
+        // pressing IN_MOVELEFT/IN_MOVERIGHT (which blast at full 200 u/s in PM_LadderMove).
+        let right_vec = glam::Vec2::new(into_xy.y, -into_xy.x);
+        let lateral_off = (ladder_xy - origin.truncate()).dot(right_vec);
+        let center_bias_deg = (-lateral_off * 0.6).clamp(-12.0, 12.0);
+        let climb_yaw = (into_yaw + center_bias_deg).rem_euclid(360.0);
+
+        let (target_yaw, target_pitch, fwd, right, steer_target) = if ascending {
+            if feet_z < top_z + 2.0 {
+                if !on_ladder {
+                    let approach_dir = (ladder_xy - origin.truncate()).normalize_or_zero();
+                    let ay = approach_dir
+                        .y
+                        .atan2(approach_dir.x)
+                        .to_degrees()
+                        .rem_euclid(360.0);
+                    let (pf, pr) = world_dir_to_move(approach_dir, yaw_deg);
+                    (
+                        ay,
+                        -35.0,
+                        pf,
+                        pr,
+                        Vec3::new(ladder_xy.x, ladder_xy.y, origin.z),
+                    )
+                } else {
+                    // On ladder ascending: look -60° up facing the ladder normal + IN_FORWARD ONLY!
+                    let yaw_ok = angle_diff(yaw_deg, climb_yaw).abs() < 65.0;
+                    let f = if yaw_ok { 1.0 } else { 0.0 };
+                    (
+                        climb_yaw,
+                        -60.0,
+                        f,
+                        0.0,
+                        Vec3::new(ladder_xy.x, ladder_xy.y, top_z),
+                    )
+                }
+            } else {
+                // Feet reached/cleared top ledge: step cleanly forward onto the top ledge!
+                let dis_dir = (dismount_pos - origin).truncate().normalize_or_zero();
+                let dis_yaw = if dis_dir.length_squared() > 0.01 {
+                    dis_dir.y.atan2(dis_dir.x).to_degrees().rem_euclid(360.0)
+                } else {
+                    into_yaw
+                };
+                let dis_pitch = if on_ladder { -15.0 } else { 0.0 };
+                let (pf, pr) = if on_ladder {
+                    let yaw_ok = angle_diff(yaw_deg, dis_yaw).abs() < 65.0;
+                    (if yaw_ok { 1.0 } else { 0.0 }, 0.0)
+                } else {
+                    world_dir_to_move(dis_dir, yaw_deg)
+                };
+                (dis_yaw, dis_pitch, pf, pr, dismount_pos)
+            }
+        } else if feet_z > bottom_z + 12.0 {
+            if !on_ladder {
+                let approach_dir = (ladder_xy - origin.truncate()).normalize_or_zero();
+                let (pf, pr) = world_dir_to_move(approach_dir, yaw_deg);
+                (
+                    into_yaw,
+                    60.0,
+                    pf,
+                    pr,
+                    Vec3::new(ladder_xy.x, ladder_xy.y, origin.z),
+                )
+            } else {
+                // On ladder descending: look +60° down facing the ladder normal + IN_FORWARD ONLY!
+                let yaw_ok = angle_diff(yaw_deg, climb_yaw).abs() < 65.0;
+                let f = if yaw_ok { 1.0 } else { 0.0 };
+                (
+                    climb_yaw,
+                    60.0,
+                    f,
+                    0.0,
+                    Vec3::new(ladder_xy.x, ladder_xy.y, bottom_z),
+                )
+            }
+        } else {
+            let dis_dir = (dismount_pos - origin).truncate().normalize_or_zero();
+            let dis_yaw = if dis_dir.length_squared() > 0.01 {
+                dis_dir.y.atan2(dis_dir.x).to_degrees().rem_euclid(360.0)
+            } else {
+                into_yaw
+            };
+            let (pf, pr) = world_dir_to_move(dis_dir, yaw_deg);
+            (dis_yaw, 0.0, pf, pr, dismount_pos)
+        };
+
+        return SteerResult {
+            fwd,
+            right,
+            duck: false,
+            jump: false, // STRICTLY FORBID IN_JUMP on ladders!
+            on_ladder_path: true,
+            ladder_look: Some((target_yaw, target_pitch)),
+            steer_target,
+            steer_dir_xy: (steer_target - origin).truncate().normalize_or_zero(),
+            wp_has_breakable: false,
+        };
+    }
+
+    // 3. Normal walkable / crouch / jump waypoint steering.
+    let (target_pos, next_pos, path_crouch, path_jump, wp_has_breakable) =
+        if let Some(path) = bot.path.as_ref() {
             if let Some(wp) = path.waypoints.get(bot.path_wp_idx) {
                 let next_flat = path
                     .waypoints
@@ -1858,6 +2370,8 @@ fn steer_path_30hz(
                             && n.action == PathAction::Walk
                             && !wp.has_door
                             && !n.has_door
+                            && !wp.has_breakable
+                            && !n.has_breakable
                             && (n.pos.z - wp.pos.z).abs() <= 18.0
                     })
                     .map(|n| n.pos);
@@ -1866,20 +2380,12 @@ fn steer_path_30hz(
                 let jump = (matches!(wp.action, PathAction::JumpRequired)
                     || (wp.pos.z - origin.z > 18.5 && wp.pos.z - origin.z <= 58.0))
                     && dist_xy < 76.0;
-                let ladder_up = matches!(
-                    wp.action,
-                    PathAction::LadderTraverse {
-                        ascending: true,
-                        ..
-                    }
-                );
-                let door_use = wp.has_door && origin.distance(wp.pos) < 88.0;
-                (wp.pos, next_flat, crouch, jump, door_use, ladder_up)
+                (wp.pos, next_flat, crouch, jump, wp.has_breakable)
             } else {
-                (goal, None, false, false, false, false)
+                (goal, None, false, false, false)
             }
         } else {
-            (goal, None, false, false, false, false)
+            (goal, None, false, false, false)
         };
 
     // Smooth corner anticipation: blend toward the next flat waypoint when approaching a corner.
@@ -1893,12 +2399,16 @@ fn steer_path_30hz(
         }
     }
 
-    // Whisker/feeler reflex around doorframes/crates + teammate separation.
-    let (feeler_adj, climb_jump) = if !ladder_up {
-        feeler_reflex_adjustment(eng, self_edict, origin, ducking || path_crouch, world_dir)
-    } else {
-        (glam::Vec2::ZERO, false)
-    };
+    // Amortized 30 Hz whisker/feeler obstacle reflex around doorframes/crates.
+    if now >= bot.next_feeler_time {
+        let (adj, climb_jump) =
+            feeler_reflex_adjustment(eng, self_edict, origin, ducking || path_crouch, world_dir);
+        bot.cached_feeler_adj = adj;
+        bot.cached_climb_jump = climb_jump;
+        bot.next_feeler_time = now + 1.0 / 30.0;
+    }
+    let feeler_adj = bot.cached_feeler_adj;
+    let climb_jump = bot.cached_climb_jump;
     let mut steer = world_dir + feeler_adj + teammate_push;
 
     // Smooth diagonal wiggle during stuck recovery (continuous rotated angle, never binary ±1).
@@ -1913,8 +2423,17 @@ fn steer_path_30hz(
     }
 
     let (fwd, right) = world_dir_to_move(steer, yaw_deg);
-    let jump = path_jump || climb_jump;
-    (fwd, right, path_crouch, jump, door_use, ladder_up)
+    SteerResult {
+        fwd,
+        right,
+        duck: path_crouch,
+        jump: path_jump || climb_jump,
+        on_ladder_path: false,
+        ladder_look: None,
+        steer_target: target_pos,
+        steer_dir_xy: world_dir,
+        wp_has_breakable,
+    }
 }
 
 /// Emits an acoustic event into the ZBot world perception buffer.
@@ -2032,7 +2551,10 @@ pub(crate) fn on_player_radio(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, 
     if g.bots.incoming_radios.len() >= MAX_RADIO_EVENTS {
         g.bots.incoming_radios.remove(0);
     }
+    let event_seq = g.bots.next_radio_seq;
+    g.bots.next_radio_seq = event_seq.wrapping_add(1).max(1);
     g.bots.incoming_radios.push(IncomingRadio {
+        event_seq,
         sender_id: u32::from(slot),
         sender_team,
         sender_pos,
@@ -2088,7 +2610,10 @@ fn dispatch_bot_radio(
     if g.bots.incoming_radios.len() >= MAX_RADIO_EVENTS {
         g.bots.incoming_radios.remove(0);
     }
+    let event_seq = g.bots.next_radio_seq;
+    g.bots.next_radio_seq = event_seq.wrapping_add(1).max(1);
     g.bots.incoming_radios.push(IncomingRadio {
+        event_seq,
         sender_id: u32::from(slot),
         sender_team: team,
         sender_pos: pos,
@@ -2099,8 +2624,8 @@ fn dispatch_bot_radio(
     });
 }
 
-/// Drives bot quota maintenance, 30 Hz command generation, and 10 Hz ZBot AI updates every
-/// server frame (`CCSBotManager::StartFrame`).
+/// Drives bot quota maintenance, 100 Hz physics/look-spring command generation, and amortized
+/// 10 Hz ZBot tactical AI updates every server frame (`CCSBotManager::StartFrame`).
 pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     sync_settings_from_cvars(g, eng);
     let now = eng.time();
@@ -2130,6 +2655,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     }
 
     let now_f32 = now as f32;
+    let frame_dt = f64::from(eng.frametime()).clamp(0.001, 0.1);
     g.bots.sound_events.retain(|s| now_f32 - s.time <= 2.5);
     g.bots.incoming_radios.retain(|r| now_f32 - r.time <= 4.0);
 
@@ -2158,71 +2684,142 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
         }
     }
 
-    let bomb_sites = collect_entities_floor(eng, "func_bomb_target", Some("info_bomb_target"));
-    let (planted_pos, bomb_rem) = find_planted_c4(eng, now_f32);
-    let dropped_bomb_pos = if planted_pos.is_none() {
-        find_dropped_c4(eng)
-    } else {
-        None
-    };
-    let hostages = find_hostages(g, eng);
-    let rescue_zones = if hostages.is_empty() {
-        Vec::new()
-    } else {
-        let mut zones =
-            collect_entities_floor(eng, "func_hostage_rescue", Some("info_hostage_rescue"));
-        if zones.is_empty() {
-            zones = collect_entities_floor(eng, "info_player_start", None);
-        }
-        zones
-    };
-    let vip_safety_zones = collect_entities_floor(eng, "func_vip_safetyzone", None);
-    let vip_pos = if vip_safety_zones.is_empty() {
-        None
-    } else {
-        find_vip_pos(g, eng, max_clients)
-    };
-    let smokes = find_smoke_clouds(eng);
-    let obstacles = collect_obstacles(eng);
-    let has_buyzones = g.rules.map_has_buy_zone();
-    let has_spawn_equip = has_spawn_game_player_equip(eng);
-    let ground_pickups = collect_ground_pickups(eng);
-    let map_lower = eng.map_name().to_ascii_lowercase();
-    let any_player_has_firearm = (0..max_clients)
-        .filter_map(|s| g.players[s].as_ref())
-        .any(|p| p.alive && (p.has_primary || !p.items[PISTOL_SLOT].is_empty()));
-    let has_gun_pickup = ground_pickups.iter().any(|gp| {
-        matches!(
-            gp.kind,
-            GroundPickupKind::Weapon(w) if w.is_primary() || w.is_pistol()
-        )
+    let freeze_period = g.rules.is_freeze_period();
+    let any_full_due = !freeze_period
+        && (0..max_clients).any(|slot| {
+            eng.is_fake_client(slot as u8)
+                && g.players[slot]
+                    .as_ref()
+                    .is_some_and(|p| p.alive && p.joining == JoinState::Joined)
+                && g.bots.slots[slot]
+                    .as_ref()
+                    .is_some_and(|b| now >= b.next_full_think)
+        });
+    let any_needs_buy = (0..max_clients).any(|slot| {
+        eng.is_fake_client(slot as u8)
+            && g.players[slot]
+                .as_ref()
+                .is_some_and(|p| p.alive && p.joining == JoinState::Joined)
+            && g.bots.slots[slot].as_ref().is_some_and(|b| !b.done_buying)
     });
-    let knife_only_arena = g.bots.settings.weapon_restrictions.is_knives_only()
-        || ((map_lower.starts_with("35hp") || map_lower.starts_with("ka_"))
-            && !has_gun_pickup
-            && !any_player_has_firearm)
-        || (has_spawn_equip && !has_buyzones && !has_gun_pickup && !any_player_has_firearm);
-    let buy_secs = (eng.cvar_f32("mp_buytime") * 60.0).max(15.0);
-    let within_buytime = now - g.rules.round_start_time() <= f64::from(buy_secs);
 
-    let mut patrol_waypoints = Vec::new();
-    patrol_waypoints.extend_from_slice(&bomb_sites);
-    patrol_waypoints.extend_from_slice(&vip_safety_zones);
-    patrol_waypoints.extend(hostages.iter().map(|h| h.pos));
-    if patrol_waypoints.is_empty() {
-        patrol_waypoints.extend(collect_entities_floor(eng, "info_player_start", None));
-        patrol_waypoints.extend(collect_entities_floor(eng, "info_player_deathmatch", None));
-    }
+    // Amortize expensive entity scans: only run when at least one bot has a 10 Hz full think
+    // or pending round-start buy on this tick.
+    let (
+        bomb_sites,
+        planted_pos,
+        bomb_rem,
+        dropped_bomb_pos,
+        hostages,
+        rescue_zones,
+        vip_safety_zones,
+        vip_pos,
+        smokes,
+        obstacles,
+        has_buyzones,
+        has_spawn_equip,
+        ground_pickups,
+        knife_only_arena,
+        within_buytime,
+        patrol_waypoints,
+    ) = if any_full_due || any_needs_buy {
+        let bomb_sites = collect_entities_floor(eng, "func_bomb_target", Some("info_bomb_target"));
+        let (planted_pos, bomb_rem) = find_planted_c4(eng, now_f32);
+        let dropped_bomb_pos = if planted_pos.is_none() {
+            find_dropped_c4(eng)
+        } else {
+            None
+        };
+        let hostages = find_hostages(g, eng);
+        let rescue_zones = if hostages.is_empty() {
+            Vec::new()
+        } else {
+            let mut zones =
+                collect_entities_floor(eng, "func_hostage_rescue", Some("info_hostage_rescue"));
+            if zones.is_empty() {
+                zones = collect_entities_floor(eng, "info_player_start", None);
+            }
+            zones
+        };
+        let vip_safety_zones = collect_entities_floor(eng, "func_vip_safetyzone", None);
+        let vip_pos = if vip_safety_zones.is_empty() {
+            None
+        } else {
+            find_vip_pos(g, eng, max_clients)
+        };
+        let smokes = find_smoke_clouds(eng);
+        let obstacles = collect_obstacles(eng);
+        let has_buyzones = g.rules.map_has_buy_zone();
+        let has_spawn_equip = has_spawn_game_player_equip(eng);
+        let ground_pickups = collect_ground_pickups(eng);
+        let map_lower = eng.map_name().to_ascii_lowercase();
+        let any_player_has_firearm = (0..max_clients)
+            .filter_map(|s| g.players[s].as_ref())
+            .any(|p| p.alive && (p.has_primary || !p.items[PISTOL_SLOT].is_empty()));
+        let has_gun_pickup = ground_pickups.iter().any(|gp| {
+            matches!(
+                gp.kind,
+                GroundPickupKind::Weapon(w) if w.is_primary() || w.is_pistol()
+            )
+        });
+        let knife_only_arena = g.bots.settings.weapon_restrictions.is_knives_only()
+            || ((map_lower.starts_with("35hp") || map_lower.starts_with("ka_"))
+                && !has_gun_pickup
+                && !any_player_has_firearm)
+            || (has_spawn_equip && !has_buyzones && !has_gun_pickup && !any_player_has_firearm);
+        let buy_secs = (eng.cvar_f32("mp_buytime") * 60.0).max(15.0);
+        let within_buytime = now - g.rules.round_start_time() <= f64::from(buy_secs);
+
+        let mut patrol_waypoints = Vec::new();
+        patrol_waypoints.extend_from_slice(&bomb_sites);
+        patrol_waypoints.extend_from_slice(&vip_safety_zones);
+        patrol_waypoints.extend(hostages.iter().map(|h| h.pos));
+        if patrol_waypoints.is_empty() {
+            patrol_waypoints.extend(collect_entities_floor(eng, "info_player_start", None));
+            patrol_waypoints.extend(collect_entities_floor(eng, "info_player_deathmatch", None));
+        }
+        (
+            bomb_sites,
+            planted_pos,
+            bomb_rem,
+            dropped_bomb_pos,
+            hostages,
+            rescue_zones,
+            vip_safety_zones,
+            vip_pos,
+            smokes,
+            obstacles,
+            has_buyzones,
+            has_spawn_equip,
+            ground_pickups,
+            knife_only_arena,
+            within_buytime,
+            patrol_waypoints,
+        )
+    } else {
+        (
+            Vec::new(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            PathObstacles::default(),
+            false,
+            false,
+            Vec::new(),
+            false,
+            false,
+            Vec::new(),
+        )
+    };
 
     for slot in 0..max_clients {
         let slot_u8 = slot as u8;
-        if !eng.is_fake_client(slot_u8) {
-            continue;
-        }
-        let Some(next_cmd) = g.bots.slots[slot].as_ref().map(|b| b.next_cmd_time) else {
-            continue;
-        };
-        if now < next_cmd {
+        if !eng.is_fake_client(slot_u8) || g.bots.slots[slot].is_none() {
             continue;
         }
 
@@ -2233,13 +2830,10 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             continue;
         };
 
-        if let Some(b) = g.bots.slots[slot].as_mut() {
-            b.next_cmd_time = now + 1.0 / 30.0;
-        }
-
         if !alive || joining != JoinState::Joined {
             let prev = g.bots.slots[slot].as_ref().map_or(now, |b| b.prev_cmd_time);
-            let msec = ((now - prev) * 1000.0).clamp(1.0, 255.0) as u8;
+            let dt_sec = if now > prev { now - prev } else { frame_dt };
+            let msec = (dt_sec * 1000.0).round().clamp(1.0, 255.0) as u8;
             if let Some(b) = g.bots.slots[slot].as_mut() {
                 b.prev_cmd_time = now;
             }
@@ -2251,7 +2845,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
 
         // During `mp_freezetime`, bots finish buying and stand completely calm at their spawn
         // orientation (zero twitching, spinning, firing, or radio spam) until FreezeTimeEnd.
-        if g.rules.is_freeze_period() {
+        if freeze_period {
             let id = eng.client_edict(slot_u8);
             let spawn_yaw = {
                 let ent_yaw = eng.ent(id).map_or(0.0, |v| v.angles.y);
@@ -2327,13 +2921,9 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 });
 
             let seed = u64::from(g.rng) ^ ((now * 100.0) as u64).wrapping_add(slot as u64);
-            let flash_alpha = if now_f32 < p.blind_until_time {
-                ((p.blind_until_time - now_f32) / 2.5).clamp(0.6, 1.0)
-            } else {
-                0.0
-            };
+            let flash_alpha = compute_flash_alpha(p, now_f32);
 
-            let (mut brain, profile, hostage_use_cooldown, prev_spring) = {
+            let (mut brain, profile, prev_spring, follow_leader_id) = {
                 let b = g.bots.slots[slot].as_ref().unwrap();
                 let sp = (
                     b.brain.combat.yaw_deg,
@@ -2344,9 +2934,24 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 (
                     b.brain.clone(),
                     b.profile.clone(),
-                    b.hostage_use_cooldown,
                     sp,
+                    b.brain.follow_leader_id,
                 )
+            };
+
+            let (follow_leader_pos, follow_leader_dead) = if let Some(lid) = follow_leader_id {
+                let l_idx = lid as usize;
+                if let Some(lp) = g.players.get(l_idx).and_then(Option::as_ref)
+                    && lp.alive
+                    && lp.team == my_team
+                {
+                    let lpos = eng.ent(eng.client_edict(lid as u8)).map(|v| v.origin);
+                    (lpos, lpos.is_none())
+                } else {
+                    (None, true)
+                }
+            } else {
+                (None, false)
             };
 
             let bot_pickups = if p.has_primary || knife_only_arena {
@@ -2398,9 +3003,12 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                     smokes: &smokes,
                     sounds: &g.bots.sound_events,
                     incoming_radio: &g.bots.incoming_radios,
+                    follow_leader_pos,
+                    follow_leader_dead,
                     human_teammate_alive,
                     human_near_objective,
                     has_c4: p.has_c4,
+                    has_defuser: p.has_defuser,
                     in_bomb_zone: (p.signals.state() & SIGNAL_BOMB) != 0,
                     bomb_sites: &bomb_sites,
                     dropped_bomb_pos,
@@ -2424,15 +3032,17 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 brain.step(&ctx)
             };
 
+            let is_blind = decision.state == BotTacticalState::Blind;
             let is_planting_c4 =
-                decision.want_c4 && p.has_c4 && (p.signals.state() & SIGNAL_BOMB) != 0;
+                !is_blind && decision.want_c4 && p.has_c4 && (p.signals.state() & SIGNAL_BOMB) != 0;
             let mut move_goal = if is_planting_c4 {
                 None
             } else {
                 decision.move_goal
             };
 
-            // Replan navmesh A* path at 10 Hz when the goal changes or expires.
+            // Replan navmesh A* path at 10 Hz when the goal changes or expires (never chase
+            // live enemies while Blind).
             if let Some(goal) = move_goal {
                 let mut temp_bot = g.bots.slots[slot].take().unwrap();
                 replan_path_if_needed(
@@ -2447,14 +3057,20 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                     &mut g.bots.path_scratch,
                 );
                 g.bots.slots[slot] = Some(temp_bot);
+            } else if is_blind && let Some(b) = g.bots.slots[slot].as_mut() {
+                b.path = None;
+                b.path_wp_idx = 0;
             }
 
-            // Compute desired look target angles for the 30 Hz critically damped look spring
-            // (never snapping instantly even for C4 defuse or hostage interaction).
-            let mut look_attacking = decision.visible_enemy_count > 0;
-            let mut look_target_angles = (decision.combat.yaw_deg, decision.combat.pitch_deg);
+            // Desired look target angles for the 100 Hz critically damped look spring.
+            let mut look_attacking = !is_blind && decision.visible_enemy_count > 0;
+            let mut look_target_angles = (
+                decision.combat.desired_yaw_deg,
+                decision.combat.desired_pitch_deg,
+            );
             let mut defuse_bomb_pos = None;
-            if decision.state == BotTacticalState::DefuseBomb
+            if !is_blind
+                && decision.state == BotTacticalState::DefuseBomb
                 && decision.visible_enemy_count == 0
                 && let Some(bpos) = planted_pos
                 && hv.origin.distance(bpos) < 110.0
@@ -2462,9 +3078,13 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 look_target_angles = cs_bot::tactics::yaw_pitch_to(eye, bpos);
                 look_attacking = true;
                 defuse_bomb_pos = Some(bpos);
-            } else if decision.visible_enemy_count == 0
+            } else if !is_blind
+                && decision.visible_enemy_count == 0
                 && decision.heard_noise.is_none()
-                && decision.state != BotTacticalState::AmbushCamp
+                && !matches!(
+                    decision.state,
+                    BotTacticalState::AmbushCamp | BotTacticalState::HoldPosition
+                )
                 && let Some(look_pt) = g.bots.slots[slot]
                     .as_ref()
                     .and_then(|b| path_look_ahead_point(b.path.as_ref(), b.path_wp_idx, hv.origin))
@@ -2472,103 +3092,164 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 look_target_angles = cs_bot::tactics::yaw_pitch_to(eye, look_pt);
             }
 
-            // Hostage escort pacing & +use pulse cooldown.
-            let mut pulse_hostage_use = false;
+            // Multi-hostage gathering & escort pacing (`cs_italy`, `cs_office`, `cs_assault`).
             let mut base_use_key = decision.use_key;
-            if decision.state == BotTacticalState::RescueHostage
+            let mut hostage_use_target: Option<(EdictId, Vec3)> = None;
+            if !is_blind
+                && decision.state == BotTacticalState::RescueHostage
                 && decision.visible_enemy_count == 0
             {
                 let following_me: Vec<&TacticalHostage> = hostages
                     .iter()
                     .filter(|h| h.follower_id == Some(slot as u32))
                     .collect();
-                if !following_me.is_empty() {
-                    let max_dist = following_me
-                        .iter()
-                        .map(|h| h.pos.distance(hv.origin))
-                        .fold(0.0_f32, f32::max);
-                    if max_dist > 220.0
-                        || rescue_zones.iter().any(|rz| hv.origin.distance(*rz) < 64.0)
-                    {
-                        move_goal = None;
-                    }
-                } else if base_use_key {
-                    if now >= hostage_use_cooldown {
-                        pulse_hostage_use = true;
-                        move_goal = None;
-                        if let Some(h) = hostages.iter().min_by(|a, b| {
-                            a.pos
-                                .distance_squared(hv.origin)
-                                .total_cmp(&b.pos.distance_squared(hv.origin))
-                        }) {
-                            look_target_angles = cs_bot::tactics::yaw_pitch_to(
-                                eye,
-                                h.pos + Vec3::new(0.0, 0.0, 31.0),
-                            );
-                            look_attacking = true;
+
+                if base_use_key {
+                    // Gathering an unfollowed hostage `< 60u` (works for hostage #1 AND #2..#4!):
+                    // target strictly an UNFOLLOWED hostage so we never toggle a follower off!
+                    base_use_key = false;
+                    let mut best_unfollowed: Option<(EdictId, Vec3, f32)> = None;
+                    let mut cursor = None;
+                    while let Some(hid) = eng.find_by_classname(cursor, "hostage_entity") {
+                        if let Some(ent) = eng.private::<Box<dyn GameEntity>>(hid)
+                            && ent.is_hostage()
+                            && ent.is_alive(eng, hid)
+                            && !ent.is_hostage_rescued()
+                            && ent.hostage_follower().is_none()
+                            && let Some(hvars) = eng.ent(hid)
+                        {
+                            let d = hvars.origin.distance(hv.origin);
+                            if d < 64.0 && best_unfollowed.is_none_or(|(_, _, bd)| d < bd) {
+                                let aim_pt = hvars.absmin + hvars.size * 0.5;
+                                best_unfollowed = Some((hid, aim_pt, d));
+                            }
                         }
-                    } else {
-                        base_use_key = false;
+                        cursor = Some(hid);
+                    }
+                    if let Some((hid, aim_pt, _)) = best_unfollowed {
+                        move_goal = None;
+                        hostage_use_target = Some((hid, aim_pt));
+                        look_target_angles = cs_bot::tactics::yaw_pitch_to(eye, aim_pt);
+                        look_attacking = true;
+                    }
+                } else if !following_me.is_empty() {
+                    let mut furthest: Option<(&TacticalHostage, f32)> = None;
+                    for &h in &following_me {
+                        let d = h.pos.distance(hv.origin);
+                        if furthest.is_none_or(|(_, fd)| d > fd) {
+                            furthest = Some((h, d));
+                        }
+                    }
+                    let max_dist = furthest.map_or(0.0, |(_, d)| d);
+                    let in_rescue_center = rescue_zones.iter().find(|rz| {
+                        hv.origin.truncate().distance(rz.truncate()) < 28.0
+                            && (hv.origin.z - rz.z).abs() < 64.0
+                    });
+                    if let Some(&rz) = in_rescue_center {
+                        // Deep inside `func_hostage_rescue`: wait for following hostages to touch
+                        // the rescue trigger; if one stopped just outside, step slightly deeper.
+                        if max_dist > 72.0 {
+                            let hpos = furthest.map_or(hv.origin, |(h, _)| h.pos);
+                            let away = (rz - hpos).truncate().normalize_or_zero();
+                            move_goal = Some(rz + Vec3::new(away.x * 40.0, away.y * 40.0, 0.0));
+                        } else {
+                            move_goal = None;
+                        }
+                    } else if max_dist > 340.0
+                        && let Some((lag_h, _)) = furthest
+                    {
+                        // Hostage lagged far behind -> step back briefly so it catches up.
+                        move_goal = Some(lag_h.pos);
+                    } else if max_dist > 220.0 {
+                        // Pause briefly so hostages keep formation.
+                        move_goal = None;
                     }
                 }
             }
 
-            // Restore pre-step spring state so the 30 Hz loop advances the look spring smoothly
-            // every 33ms instead of double-stepping in 100ms chunks.
+            // Restore pre-step spring state so the 100 Hz loop advances the look spring smoothly
+            // every 10 ms instead of double-stepping in 100 ms chunks.
             brain.combat.yaw_deg = prev_spring.0;
             brain.combat.pitch_deg = prev_spring.1;
             brain.combat.yaw_vel = prev_spring.2;
             brain.combat.pitch_vel = prev_spring.3;
 
-            let stop_to_shoot = decision.combat.want_stop_to_shoot
+            let stop_to_shoot = !is_blind
+                && decision.combat.want_stop_to_shoot
                 && decision.visible_enemy_count > 0
                 && !matches!(
                     decision.state,
                     BotTacticalState::EscapeFromBomb | BotTacticalState::EscortVip
                 );
-            let strafe_bias = if decision.visible_enemy_count > 0 {
+            let strafe_bias = if !is_blind && decision.visible_enemy_count > 0 {
                 decision.combat.strafe_bias
             } else {
                 0.0
             };
 
-            // Stuck detection and smooth Wiggle + crouch-jump + A* repath recovery.
+            let on_ladder_now = hv.movetype == MOVETYPE_FLY
+                || find_touching_func_ladder(eng, hv.origin, (hv.flags & FL_DUCKING) != 0)
+                    .is_some();
+
+            // Stuck detection (3D progress on ladders, never 2D `.truncate()`, never IN_JUMP on ladder!).
             let mut want_stuck_recenter = false;
             let mut stuck_tick_val = 0usize;
             if let Some(b) = g.bots.slots[slot].as_mut() {
+                let on_ladder_wp = b
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.waypoints.get(b.path_wp_idx))
+                    .is_some_and(|w| matches!(w.action, PathAction::LadderTraverse { .. }));
+                let ladder_active = on_ladder_now || on_ladder_wp;
                 let moving_unblocked = (hv.flags & FL_FROZEN) == 0
                     && hv.max_speed > 5.0
                     && !base_use_key
+                    && hostage_use_target.is_none()
+                    && b.breakable_target.is_none()
                     && !is_planting_c4
                     && !stop_to_shoot
+                    && !is_blind
                     && move_goal.is_some();
 
                 if moving_unblocked {
-                    let moved = hv.origin.truncate().distance(b.last_pos.truncate());
+                    let moved = if ladder_active {
+                        hv.origin.distance(b.last_pos)
+                    } else {
+                        hv.origin.truncate().distance(b.last_pos.truncate())
+                    };
                     if moved < 5.0 {
                         b.stuck_ticks = b.stuck_ticks.saturating_add(1);
                     } else {
                         b.stuck_ticks = 0;
                     }
-                    if b.stuck_ticks >= 3 {
-                        b.wiggle_sign = if ((slot as u8) ^ (b.stuck_ticks / 4)) & 1 == 0 {
-                            1.0
-                        } else {
-                            -1.0
-                        };
-                        b.wiggle_until = now + 0.35;
-                        if b.stuck_ticks.is_multiple_of(3) {
-                            b.crouch_jump_until = now + 0.45;
+                    if ladder_active {
+                        // Never trigger jump/wiggle while climbing a ladder normally.
+                        b.crouch_jump_until = 0.0;
+                        if b.stuck_ticks >= 14 {
+                            b.path_replan_time = 0.0;
+                            b.stuck_ticks = 0;
                         }
-                    }
-                    if b.stuck_ticks >= 7 {
-                        want_stuck_recenter = true;
-                        stuck_tick_val = usize::from(b.stuck_ticks);
-                        b.path_replan_time = 0.0;
-                    }
-                    if b.stuck_ticks >= 14 {
-                        b.path = None;
-                        b.stuck_ticks = 0;
+                    } else {
+                        if b.stuck_ticks >= 3 {
+                            b.wiggle_sign = if ((slot as u8) ^ (b.stuck_ticks / 4)) & 1 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            b.wiggle_until = now + 0.35;
+                            if b.stuck_ticks.is_multiple_of(3) {
+                                b.crouch_jump_until = now + 0.45;
+                            }
+                        }
+                        if b.stuck_ticks >= 7 {
+                            want_stuck_recenter = true;
+                            stuck_tick_val = usize::from(b.stuck_ticks);
+                            b.path_replan_time = 0.0;
+                        }
+                        if b.stuck_ticks >= 14 {
+                            b.path = None;
+                            b.stuck_ticks = 0;
+                        }
                     }
                 } else {
                     b.stuck_ticks = 0;
@@ -2578,6 +3259,8 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 b.move_goal = move_goal;
                 b.look_target_angles = Some(look_target_angles);
                 b.look_attacking = look_attacking;
+                b.has_enemy_target = !is_blind && decision.visible_enemy_count > 0;
+                b.is_blind = is_blind;
                 b.stop_to_shoot = stop_to_shoot;
                 b.strafe_bias = strafe_bias;
                 b.base_duck = decision.duck;
@@ -2585,10 +3268,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 b.base_walk = decision.walk;
                 b.is_planting_c4 = is_planting_c4;
                 b.defuse_bomb_pos = defuse_bomb_pos;
-                if pulse_hostage_use {
-                    b.hostage_use_cooldown = now + 1.2;
-                    b.hostage_use_pulse = true;
-                }
+                b.hostage_use_target = hostage_use_target;
                 b.brain = brain;
                 b.cmd.attack = if is_planting_c4 {
                     true
@@ -2598,9 +3278,19 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 b.cmd.secondary_attack = decision.combat.secondary_attack;
                 b.cmd.reload = decision.combat.reload;
                 b.cmd.walk = decision.walk;
-                b.cmd.desired_weapon = decision.combat.desired_weapon;
+                b.cmd.desired_weapon = if hostage_use_target.is_some() {
+                    None
+                } else {
+                    decision.combat.desired_weapon
+                };
                 b.cmd.want_c4 = decision.want_c4;
-                b.next_full_think = now + 0.1;
+                // Stagger bots across the 100ms full-think window so 31 bots never spike on 1 tick.
+                let stagger = if b.cmd_tick_count <= 2 {
+                    0.01 + ((slot % 10) as f64) * 0.01
+                } else {
+                    0.1
+                };
+                b.next_full_think = now + stagger;
             }
 
             if want_stuck_recenter
@@ -2651,88 +3341,240 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             hv.flags & FL_FROZEN != 0 || g.bots.settings.bot_stop || g.bots.settings.bot_zombie;
         let on_ground = (hv.flags & FL_ONGROUND) != 0;
         let ducking = (hv.flags & FL_DUCKING) != 0;
+        let oldbuttons = hv.oldbuttons;
+        let origin = hv.origin;
+        let eye = hv.origin + hv.view_ofs;
         let max_speed = if hv.max_speed > 1.0 {
             hv.max_speed
         } else {
             250.0
         };
-        let teammate_push = if !frozen {
-            teammate_separation(g, eng, slot, my_team, hv.origin, max_clients)
+        let touching_ladder = if !frozen {
+            find_touching_func_ladder(eng, origin, ducking)
+        } else {
+            None
+        };
+        let on_ladder = !frozen && (hv.movetype == MOVETYPE_FLY || touching_ladder.is_some());
+        let teammate_push = if !frozen && !on_ladder {
+            teammate_separation(g, eng, slot, my_team, origin, max_clients)
         } else {
             glam::Vec2::ZERO
         };
-        let difficulty = g.bots.settings.bot_difficulty;
+        let (active_is_knife, active_is_pistol, has_gun_ammo) = g.players[slot]
+            .as_ref()
+            .map(|p| {
+                let knife = p.active_item == Some(WeaponId::Knife);
+                let pistol = p
+                    .active_item
+                    .and_then(to_bot_weapon)
+                    .is_some_and(BotWeapon::is_pistol);
+                let inv = build_inventory_snapshot(p);
+                (
+                    knife,
+                    pistol,
+                    inv.primary_clip > 0 || inv.secondary_clip > 0,
+                )
+            })
+            .unwrap_or((false, false, false));
 
+        // Pre-query usable hostage / door / breakable candidates with immutable `eng`.
+        let difficulty = g.bots.settings.bot_difficulty;
+        let mut fired_door_use: Option<(EdictId, bool)> = None;
+        let mut emit_hostage_chatter = false;
+
+        let nav_mesh_ref = g.bots.nav_mesh.as_ref();
         let Some(b) = g.bots.slots[slot].as_mut() else {
             continue;
         };
-        let cmd_dt = (now - b.prev_cmd_time).clamp(0.001, 0.1) as f32;
+        let dt_sec = if now > b.prev_cmd_time {
+            now - b.prev_cmd_time
+        } else {
+            frame_dt
+        };
+        let cmd_dt = dt_sec.clamp(0.001, 0.1) as f32;
         let msec = if hv.flags & FL_FROZEN != 0 {
             0
         } else {
-            ((now - b.prev_cmd_time) * 1000.0).clamp(1.0, 255.0) as u8
+            (dt_sec * 1000.0).round().clamp(1.0, 255.0) as u8
         };
         b.prev_cmd_time = now;
+        b.on_ladder = on_ladder;
 
-        // 30 Hz critically damped angular look spring (`UpdateLookAngles`).
-        if !frozen && let Some((mut ty, mut tp)) = b.look_target_angles {
-            if b.is_ladder_up && !b.look_attacking {
-                tp = -45.0;
-            }
-            if let Some(bpos) = b.defuse_bomb_pos {
-                let eye = hv.origin + hv.view_ofs;
-                let (by, bp) = cs_bot::tactics::yaw_pitch_to(eye, bpos);
-                ty = by;
-                tp = bp;
-            }
-            let spring = b.profile.look_spring;
-            step_look_spring(
-                &mut b.brain.combat,
-                ty,
-                tp,
-                cmd_dt,
-                b.look_attacking,
-                difficulty,
-                &spring,
-            );
-            b.cmd.yaw_deg = b.brain.combat.yaw_deg;
-            b.cmd.pitch_deg = b.brain.combat.pitch_deg;
-        }
-
-        // 30 Hz continuous analog path steering + feeler reflex + teammate separation + crouch-jump.
+        // 100 Hz continuous analog path steering, 3D ladder climb, door +use, & breakable shatter.
+        let mut override_look: Option<(f32, f32, bool)> = None;
+        let mut breakable_attack = false;
         if !frozen {
             let mut fwd = 0.0_f32;
             let mut right = 0.0_f32;
             let mut duck = b.base_duck;
             let mut jump = false;
             let mut use_key = b.base_use_key;
-            let mut ladder_up = false;
+            let mut ladder_active = on_ladder;
+            let mut steer_target = b.move_goal.unwrap_or(origin);
+            let mut steer_dir_xy = glam::Vec2::ZERO;
+            let mut wp_has_breakable = false;
 
-            if !b.is_planting_c4 && b.move_goal.is_some() {
-                let (pf, pr, p_crouch, p_jump, door_use, p_ladder) = steer_path_30hz(
+            if !b.is_planting_c4 && (b.move_goal.is_some() || on_ladder) {
+                let steer = steer_path_100hz(
                     b,
+                    nav_mesh_ref,
                     eng,
                     id,
-                    hv.origin,
+                    origin,
                     ducking,
                     b.cmd.yaw_deg,
                     now,
                     teammate_push,
+                    on_ladder,
+                    touching_ladder,
                 );
-                fwd = pf;
-                right = pr;
-                duck |= p_crouch;
-                jump |= p_jump;
-                use_key |= door_use;
-                ladder_up = p_ladder;
+                fwd = steer.fwd;
+                right = steer.right;
+                duck |= steer.duck;
+                jump |= steer.jump;
+                ladder_active |= steer.on_ladder_path;
+                b.ladder_look = steer.ladder_look;
+                steer_target = steer.steer_target;
+                steer_dir_xy = steer.steer_dir_xy;
+                wp_has_breakable = steer.wp_has_breakable;
+                if let Some((ly, lp)) = steer.ladder_look
+                    && !b.has_enemy_target
+                {
+                    override_look = Some((ly, lp, true));
+                }
+            } else {
+                b.ladder_look = None;
             }
-            b.is_ladder_up = ladder_up;
 
-            // Combat stop-to-shoot or smooth combat strafe (re-normalized onto continuous unit disk).
-            if b.stop_to_shoot {
+            // Door `+use` edge interaction (`< 52u`, facing door, rising `!was_using -> IN_USE`).
+            if !b.is_blind
+                && !ladder_active
+                && !b.is_planting_c4
+                && b.defuse_bomb_pos.is_none()
+                && b.hostage_use_target.is_none()
+                && b.move_goal.is_some()
+                && let Some((door_id, door_center, dist_box, is_use_only)) =
+                    find_blocking_door(eng, id, origin, eye, steer_dir_xy, b.last_used_door, now)
+            {
+                if dist_box < 96.0 {
+                    // Prevent knife switch deploy delay right before `+use`.
+                    if b.cmd.desired_weapon == Some(BotWeapon::Knife) {
+                        b.cmd.desired_weapon = None;
+                    }
+                }
+                if dist_box < 52.0 {
+                    let (dy, dp) = cs_bot::tactics::yaw_pitch_to(eye, door_center);
+                    if !b.has_enemy_target {
+                        override_look = Some((dy, dp, true));
+                    }
+                    let (look_fwd, _, _) = cs_sim::pm::math::angle_vectors(Vec3::new(
+                        b.cmd.pitch_deg,
+                        b.cmd.yaw_deg,
+                        0.0,
+                    ));
+                    let to_door = (door_center - eye).normalize_or_zero();
+                    let aligned = look_fwd.dot(to_door) > 0.72;
+                    if aligned && (oldbuttons & IN_USE) == 0 && now >= b.door_use_cooldown {
+                        use_key = true;
+                        b.door_use_cooldown = now + 0.35;
+                        b.last_used_door = Some((door_id, now));
+                        fired_door_use = Some((door_id, is_use_only));
+                    } else if !aligned {
+                        fwd *= 0.2;
+                        right *= 0.2;
+                    }
+                }
+            }
+
+            // `func_breakable` vent/window detection & destruction (when no live enemy visible).
+            b.breakable_target = None;
+            if !b.is_blind
+                && !b.has_enemy_target
+                && !ladder_active
+                && !b.is_planting_c4
+                && b.defuse_bomb_pos.is_none()
+                && b.hostage_use_target.is_none()
+                && b.move_goal.is_some()
+                && let Some((brk_id, brk_center, dist_box)) =
+                    find_blocking_breakable(eng, id, origin, eye, steer_target, wp_has_breakable)
+            {
+                b.breakable_target = Some((brk_id, brk_center, dist_box));
+                let (by, bp) = cs_bot::tactics::yaw_pitch_to(eye, brk_center);
+                override_look = Some((by, bp, true));
+                let aligned = angle_diff(b.cmd.yaw_deg, by).abs() < 16.0
+                    && (b.cmd.pitch_deg - bp).abs() < 16.0;
+                let stop_dist = if active_is_knife || !has_gun_ammo {
+                    28.0
+                } else {
+                    52.0
+                };
+                if dist_box < stop_dist {
+                    fwd = 0.0;
+                    right = 0.0;
+                }
+                if !has_gun_ammo {
+                    b.cmd.desired_weapon = Some(BotWeapon::Knife);
+                }
+                if aligned {
+                    if active_is_knife || !has_gun_ammo {
+                        if dist_box <= 46.0 {
+                            breakable_attack = true;
+                        }
+                    } else if dist_box <= 150.0 {
+                        breakable_attack = true;
+                    }
+                }
+            }
+
+            // Hostage `+use` edge pulse (strictly facing the target unfollowed hostage).
+            if let Some((h_edict, h_aim)) = b.hostage_use_target
+                && !b.is_blind
+                && !b.has_enemy_target
+            {
+                let (hy, hp) = cs_bot::tactics::yaw_pitch_to(eye, h_aim);
+                override_look = Some((hy, hp, true));
                 fwd = 0.0;
                 right = 0.0;
-            } else if b.strafe_bias.abs() > 0.01 {
+                let (look_fwd, _, _) =
+                    cs_sim::pm::math::angle_vectors(Vec3::new(b.cmd.pitch_deg, b.cmd.yaw_deg, 0.0));
+                let to_h = (h_aim - eye).normalize_or_zero();
+                let target_dot = look_fwd.dot(to_h);
+                // Ensure no already-following hostage beats `target_dot` inside `MAX_PLAYER_USE_RADIUS`.
+                let mut blocked_by_follower = false;
+                for obj in eng.entities_in_sphere(origin, crate::world::MAX_PLAYER_USE_RADIUS) {
+                    if obj == h_edict {
+                        continue;
+                    }
+                    if let Some(ent) = eng.private::<Box<dyn GameEntity>>(obj)
+                        && ent.is_hostage()
+                        && ent.hostage_follower() == Some(id)
+                        && let Some(ov) = eng.ent(obj)
+                    {
+                        let other_dot =
+                            look_fwd.dot(((ov.absmin + ov.size * 0.5) - eye).normalize_or_zero());
+                        if other_dot >= target_dot {
+                            blocked_by_follower = true;
+                            break;
+                        }
+                    }
+                }
+                if target_dot > 0.78
+                    && !blocked_by_follower
+                    && (oldbuttons & IN_USE) == 0
+                    && now >= b.hostage_use_cooldown
+                {
+                    use_key = true;
+                    b.hostage_use_cooldown = now + 0.55;
+                    b.hostage_use_target = None;
+                    emit_hostage_chatter = true;
+                }
+            }
+
+            // Combat stop-to-shoot or smooth combat strafe (re-normalized onto continuous unit disk).
+            if b.stop_to_shoot && !ladder_active {
+                fwd = 0.0;
+                right = 0.0;
+            } else if b.strafe_bias.abs() > 0.01 && !ladder_active {
                 right += b.strafe_bias;
                 let mag = fwd.hypot(right);
                 if mag > 1.0 {
@@ -2742,28 +3584,35 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             }
 
             // Defuse C4: hold position once close and hold `+use` once aimed inside VIEW_FIELD_NARROW.
-            if let Some(bpos) = b.defuse_bomb_pos {
-                let dist = hv.origin.distance(bpos);
+            if let Some(bpos) = b.defuse_bomb_pos
+                && !b.is_blind
+            {
+                let dist = origin.distance(bpos);
                 if dist < 58.0 {
                     fwd = 0.0;
                     right = 0.0;
                     duck = true;
-                    let eye = hv.origin + hv.view_ofs;
                     let (by, bp) = cs_bot::tactics::yaw_pitch_to(eye, bpos);
+                    override_look = Some((by, bp, true));
                     let aligned = angle_diff(b.cmd.yaw_deg, by).abs() < 30.0
                         && (b.cmd.pitch_deg - bp).abs() < 30.0;
                     use_key = aligned;
                 }
             }
 
-            // Reliable jump / crouch-jump over crates and ledges (`JUMP_HEIGHT`..`JUMP_CROUCH_HEIGHT`).
-            if jump && on_ground {
-                b.crouch_jump_until = b.crouch_jump_until.max(now + 0.45);
-            } else if now < b.crouch_jump_until && on_ground && b.stuck_ticks >= 3 {
-                jump = true;
-            }
-            if !on_ground && now < b.crouch_jump_until {
-                duck = true;
+            // Reliable jump / crouch-jump over crates and ledges — STRICTLY FORBIDDEN on ladders!
+            if ladder_active {
+                jump = false;
+                b.crouch_jump_until = 0.0;
+            } else {
+                if jump && on_ground {
+                    b.crouch_jump_until = b.crouch_jump_until.max(now + 0.45);
+                } else if now < b.crouch_jump_until && on_ground && b.stuck_ticks >= 3 {
+                    jump = true;
+                }
+                if !on_ground && now < b.crouch_jump_until {
+                    duck = true;
+                }
             }
 
             b.cmd.forward = fwd;
@@ -2773,7 +3622,38 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             b.cmd.use_key = use_key;
         }
 
-        let cmd = b.cmd;
+        // 100 Hz critically damped angular look spring (`UpdateLookAngles`).
+        if !frozen {
+            let target_look = if let Some((ty, tp, atk)) = override_look {
+                Some((ty, tp, atk))
+            } else {
+                b.look_target_angles
+                    .map(|(ty, tp)| (ty, tp, b.look_attacking))
+            };
+            if let Some((ty, tp, atk)) = target_look {
+                let spring = b.profile.look_spring;
+                step_look_spring(
+                    &mut b.brain.combat,
+                    ty,
+                    tp,
+                    cmd_dt,
+                    atk,
+                    difficulty,
+                    &spring,
+                );
+                b.cmd.yaw_deg = b.brain.combat.yaw_deg;
+                b.cmd.pitch_deg = b.brain.combat.pitch_deg;
+            }
+        }
+
+        let mut cmd = b.cmd;
+        if breakable_attack {
+            cmd.attack = true;
+        }
+        // Semi-auto pistols require a rising IN_ATTACK edge per shot in CS 1.6.
+        if cmd.attack && active_is_pistol && !b.is_planting_c4 && (oldbuttons & IN_ATTACK) != 0 {
+            cmd.attack = false;
+        }
         let speed_scale = if cmd.walk { 0.5 } else { 1.0 };
         let viewangles = Vec3::new(cmd.pitch_deg, cmd.yaw_deg, 0.0);
         let forwardmove = if frozen {
@@ -2787,6 +3667,9 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             cmd.right * max_speed * speed_scale
         };
         let buttons = if frozen { 0 } else { encode_buttons(&cmd) };
+        b.last_buttons = buttons;
+        b.cmd_tick_count = b.cmd_tick_count.saturating_add(1);
+        let bot_pitch = b.profile.voice_pitch;
 
         if let Some(v) = eng.ent_mut(id) {
             v.v_angle = viewangles;
@@ -2802,12 +3685,36 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             0,
             msec,
         );
-        if let Some(b) = g.bots.slots[slot].as_mut()
-            && b.hostage_use_pulse
-        {
-            b.cmd.use_key = false;
-            b.base_use_key = false;
-            b.hostage_use_pulse = false;
+
+        // Pre-merge compatibility bridge: if a `SF_DOOR_USE_ONLY` door's `object_caps()` does not
+        // yet advertise `FCAP_IMPULSE_USE`, trigger its `use_` handler on our verified rising
+        // `IN_USE` edge (becomes a 100% no-op once `doors.rs` returns `FCAP_IMPULSE_USE`).
+        if let Some((door_id, is_use_only)) = fired_door_use {
+            let caps = crate::entity::object_caps_of(eng, door_id);
+            if is_use_only
+                && (caps & (FCAP_IMPULSE_USE | FCAP_CONTINUOUS_USE | FCAP_ONOFF_USE)) == 0
+            {
+                crate::entity::use_entity(g, eng, door_id, Some(id), Some(id), UseType::Set, 1.0);
+            }
+        }
+
+        if emit_hostage_chatter && let Some(bot_team) = to_bot_team(my_team) {
+            let place = g
+                .bots
+                .nav_mesh
+                .as_ref()
+                .and_then(|m| m.get_place(origin))
+                .map(ToString::to_string);
+            let out_radio = cs_bot::tactics::OutgoingRadio {
+                message: RadioMessage::FollowMe,
+                place_name: place.clone(),
+                chatter_event: Some(BotChatterEvent::HostageTaken),
+                formatted_callout: match place {
+                    Some(p) => format!("[{p}] followme"),
+                    None => String::from("followme"),
+                },
+            };
+            dispatch_bot_radio(g, eng, slot_u8, bot_team, origin, bot_pitch, &out_radio);
         }
     }
 }
@@ -2834,6 +3741,8 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
             b.move_goal = None;
             b.look_target_angles = None;
             b.look_attacking = false;
+            b.has_enemy_target = false;
+            b.is_blind = false;
             b.stop_to_shoot = false;
             b.strafe_bias = 0.0;
             b.base_duck = false;
@@ -2841,20 +3750,78 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
             b.base_walk = false;
             b.is_planting_c4 = false;
             b.defuse_bomb_pos = None;
-            b.is_ladder_up = false;
+            b.on_ladder = false;
+            b.ladder_look = None;
             b.spawn_yaw = None;
             b.crouch_jump_until = 0.0;
             b.wiggle_until = 0.0;
             b.wiggle_sign = 1.0;
+            b.next_feeler_time = 0.0;
+            b.cached_feeler_adj = glam::Vec2::ZERO;
+            b.cached_climb_jump = false;
             b.done_buying = false;
             b.buy_retries = 0;
             b.cmd = BotCmd::default();
+            b.last_buttons = 0;
             b.last_pos = Vec3::ZERO;
             b.stuck_ticks = 0;
             b.hostage_use_cooldown = 0.0;
-            b.hostage_use_pulse = false;
+            b.hostage_use_target = None;
+            b.door_use_cooldown = 0.0;
+            b.last_used_door = None;
+            b.breakable_target = None;
         }
     }
+}
+
+/// Returns the current tactical FSM state of bot `slot`, if active.
+pub fn bot_tactical_state(g: &GameState, slot: u8) -> Option<BotTacticalState> {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|b| b.brain.state)
+}
+
+/// Returns the current `follow_leader_id` of bot `slot`, if active.
+pub fn bot_follow_leader_id(g: &GameState, slot: u8) -> Option<u32> {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .and_then(|b| b.brain.follow_leader_id)
+}
+
+/// Returns the last button bitmask emitted by bot `slot` to `run_player_move`.
+pub fn bot_last_buttons(g: &GameState, slot: u8) -> u16 {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map_or(0, |b| b.last_buttons)
+}
+
+/// Returns the cumulative count of `run_player_move` ticks executed by bot `slot`.
+pub fn bot_cmd_tick_count(g: &GameState, slot: u8) -> u64 {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map_or(0, |b| b.cmd_tick_count)
+}
+
+/// Returns whether bot `slot` is currently detected as on a ladder.
+pub fn bot_on_ladder(g: &GameState, slot: u8) -> bool {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .is_some_and(|b| b.on_ladder)
+}
+
+/// Delivers a player radio command directly (test/public wrapper around `on_player_radio`).
+pub fn send_player_radio(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, alias: &str) {
+    on_player_radio(g, eng, slot, alias);
 }
 
 /// Releases bot bookkeeping when a fake client leaves (`ClientDisconnect`).

@@ -98,9 +98,11 @@ pub trait NavWorld {
         Vec::new()
     }
 
-    /// Returns `true` if a blocked `trace_line` segment crosses only a walkable door/breakable.
-    fn is_walkable_obstacle(&self, _start: Vec3, _end: Vec3) -> bool {
-        false
+    /// Point raycast (`Hull::Point`) ignoring dynamic walkable obstacles (`func_door`,
+    /// `func_door_rotating`, damageable `func_breakable`) so navmesh generation bridges cleanly
+    /// through closed doorways, windows, and vents while still respecting static walls/ceilings.
+    fn trace_line_ignore_obstacles(&self, start: Vec3, end: Vec3) -> TraceResult {
+        self.trace_line(start, end)
     }
 }
 
@@ -307,6 +309,29 @@ pub fn generate_nav_mesh<W: NavWorld + ?Sized>(world: &W, config: &NavGenConfig)
     NavMesh::from_nav_file(file)
 }
 
+/// Detects `func_ladder` brush volumes from `world`, links them into `file.areas`, and populates
+/// `file.ladders`. Used when loading older `.nav` files (e.g. CS:CZ v1–v4 or legacy cached
+/// meshes) that contain areas but lack `NavLadder` entries for a map's `func_ladder` brushes.
+pub fn link_world_ladders_into_nav<W: NavWorld + ?Sized>(
+    world: &W,
+    file: &mut NavFile,
+    step_size: f32,
+) -> usize {
+    let step = step_size.max(5.0);
+    let geoms = build_ladder_geometries(world, step);
+    if geoms.is_empty() || file.areas.is_empty() {
+        return 0;
+    }
+    for area in &mut file.areas {
+        area.ladders_up.clear();
+        area.ladders_down.clear();
+    }
+    let ladders = link_ladders(world, &geoms, &mut file.areas, step);
+    let count = ladders.len();
+    file.ladders = ladders;
+    count
+}
+
 #[derive(Debug, Clone)]
 struct LadderGeom {
     top: Vec3,
@@ -328,7 +353,7 @@ fn get_ground_height<W: NavWorld + ?Sized>(world: &W, pos: Vec3) -> Option<(f32,
     for z_off in [30.0, 16.0] {
         let start = Vec3::new(pos.x, pos.y, pos.z + z_off);
         let end = Vec3::new(pos.x, pos.y, pos.z - DEATH_DROP - 32.0);
-        let tr = world.trace_line(start, end);
+        let tr = world.trace_line_ignore_obstacles(start, end);
         if !tr.start_solid && !tr.all_solid && tr.fraction < 1.0 && !tr.hit_sky {
             return Some((tr.end_pos.z, tr.plane_normal));
         }
@@ -346,24 +371,52 @@ fn build_ladder_geometries<W: NavWorld + ?Sized>(world: &W, step: f32) -> Vec<La
 
         let x_size = hint.maxs.x - hint.mins.x;
         let y_size = hint.maxs.y - hint.mins.y;
+        let mid_z = (bottom.z + top.z) * 0.5;
+        let high_z = (top.z - 8.0).max(bottom.z + 8.0);
+        let probe_blocked = |axis_delta: Vec3| -> bool {
+            let mid_start = Vec3::new(center_x, center_y, mid_z);
+            let high_start = Vec3::new(center_x, center_y, high_z);
+            let tr_mid = world.trace_line(mid_start, mid_start + axis_delta);
+            let tr_high = world.trace_line(high_start, high_start + axis_delta);
+            tr_mid.fraction < 1.0
+                || tr_mid.start_solid
+                || tr_high.fraction < 1.0
+                || tr_high.start_solid
+        };
         let (dir, width) = if x_size > y_size {
-            let from = bottom + Vec3::new(0.0, step, step);
-            let to = top + Vec3::new(0.0, step, -step);
-            let tr = world.trace_line(from, to);
-            let dir = if tr.fraction < 1.0 || tr.start_solid {
+            let hit_pos_y = probe_blocked(Vec3::new(0.0, step, 0.0));
+            let hit_neg_y = probe_blocked(Vec3::new(0.0, -step, 0.0));
+            let dir = if hit_pos_y && !hit_neg_y {
                 NavDir::North
-            } else {
+            } else if hit_neg_y && !hit_pos_y {
                 NavDir::South
+            } else {
+                let from = bottom + Vec3::new(0.0, step, step);
+                let to = top + Vec3::new(0.0, step, -step);
+                let tr = world.trace_line(from, to);
+                if tr.fraction < 1.0 || tr.start_solid {
+                    NavDir::North
+                } else {
+                    NavDir::South
+                }
             };
             (dir, x_size)
         } else {
-            let from = bottom + Vec3::new(step, 0.0, step);
-            let to = top + Vec3::new(step, 0.0, -step);
-            let tr = world.trace_line(from, to);
-            let dir = if tr.fraction < 1.0 || tr.start_solid {
+            let hit_pos_x = probe_blocked(Vec3::new(step, 0.0, 0.0));
+            let hit_neg_x = probe_blocked(Vec3::new(-step, 0.0, 0.0));
+            let dir = if hit_pos_x && !hit_neg_x {
                 NavDir::West
-            } else {
+            } else if hit_neg_x && !hit_pos_x {
                 NavDir::East
+            } else {
+                let from = bottom + Vec3::new(step, 0.0, step);
+                let to = top + Vec3::new(step, 0.0, -step);
+                let tr = world.trace_line(from, to);
+                if tr.fraction < 1.0 || tr.start_solid {
+                    NavDir::West
+                } else {
+                    NavDir::East
+                }
             };
             (dir, y_size)
         };
@@ -429,12 +482,15 @@ fn find_node_at(
 
 fn compute_node_attributes<W: NavWorld + ?Sized>(world: &W, feet: Vec3) -> Option<NavAttribute> {
     // Must fit crouched clearance above step height (using Point + vertical trace so ramps/stairs
-    // do not clip the bottom corners of Hull::Crouched into the slope).
+    // do not clip the bottom corners of Hull::Crouched into the slope). Ignore passable doors and
+    // breakables so standing doorways/windows are not falsely stamped `CROUCH`, while low world
+    // ducts/vents still hit their solid world ceiling and keep `CROUCH`.
     let low = feet + Vec3::new(0.0, 0.0, STEP_HEIGHT + 0.5);
     if world.point_contents(low, Hull::Point) == CONTENTS_SOLID {
         return None;
     }
-    let crouch_tr = world.trace_line(low, feet + Vec3::new(0.0, 0.0, HALF_HUMAN_HEIGHT));
+    let crouch_tr =
+        world.trace_line_ignore_obstacles(low, feet + Vec3::new(0.0, 0.0, HALF_HUMAN_HEIGHT));
     if crouch_tr.start_solid || crouch_tr.fraction < 1.0 {
         return None;
     }
@@ -446,7 +502,7 @@ fn compute_node_attributes<W: NavWorld + ?Sized>(world: &W, feet: Vec3) -> Optio
         for x in [-16.0f32, 0.0, 16.0] {
             let floor = feet + Vec3::new(x, y, STEP_HEIGHT + 0.5);
             let ceiling = feet + Vec3::new(x, y, HUMAN_HEIGHT - eps);
-            let tr = world.trace_line(floor, ceiling);
+            let tr = world.trace_line_ignore_obstacles(floor, ceiling);
             if tr.fraction < 1.0 || tr.start_solid {
                 crouch = true;
                 break;
@@ -559,7 +615,7 @@ fn sample_walkable_nodes<W: NavWorld + ?Sized>(
             let to_probe = to + Vec3::new(0.0, 0.0, 18.5);
             if delta_z > 0.5 {
                 // Ensure vertical headroom above `from` when stepping or jumping onto a higher ledge.
-                let head_tr = world.trace_line(
+                let head_tr = world.trace_line_ignore_obstacles(
                     from + Vec3::new(0.0, 0.0, 18.5),
                     from_probe + Vec3::new(0.0, 0.0, 17.5),
                 );
@@ -567,17 +623,12 @@ fn sample_walkable_nodes<W: NavWorld + ?Sized>(
                     continue;
                 }
             }
-            let tr_line = world.trace_line(from_probe, to_probe);
-            if (tr_line.fraction < 1.0 || tr_line.start_solid)
-                && !world.is_walkable_obstacle(from_probe, to_probe)
-            {
+            let tr_line = world.trace_line_ignore_obstacles(from_probe, to_probe);
+            if tr_line.fraction < 1.0 || tr_line.start_solid {
                 continue;
             }
 
-            // Intermediate terrain check along the step:
-            // - Always probe from above the higher endpoint so brush stairs/ledges do not start solid.
-            // - Allow vertical stair risers (`mid_normal.z < MAX_UNIT_Z_SLOPE`) and jump/drop ledges
-            //   as long as there is no barrier taller than `STEP_HEIGHT` or deep pit in between.
+            // Intermediate terrain check along the step
             let is_jump_or_drop = delta_z.abs() > STEP_HEIGHT + 0.5;
             let hi_z = from.z.max(to.z);
             let lo_z = from.z.min(to.z);
@@ -598,8 +649,6 @@ fn sample_walkable_nodes<W: NavWorld + ?Sized>(
                         slope_ok = false;
                         break;
                     }
-                    // Reject steep non-stair barriers whose hit Z climbs above both endpoints,
-                    // while allowing brush stair risers whose Z stays between `lo_z` and `hi_z`.
                     if mid_normal.z < MAX_UNIT_Z_SLOPE && (mid_z > hi_z + 2.0 || mid_z < lo_z - 2.0)
                     {
                         slope_ok = false;
@@ -1374,52 +1423,71 @@ fn link_ladders<W: NavWorld + ?Sized>(
         let d2 = g.dir.to_vec2() * HALF_HUMAN_WIDTH;
 
         let bottom_center = g.bottom + Vec3::new(d2.x, d2.y, step);
-        let bottom_idx = find_nearest_area_idx(areas, bottom_center);
+        let bottom_idx = areas
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| (a.center().z - g.bottom.z).abs() <= 72.0)
+            .min_by(|(_, a), (_, b)| {
+                a.distance_squared_to_point(bottom_center)
+                    .total_cmp(&b.distance_squared_to_point(bottom_center))
+            })
+            .map(|(idx, _)| idx)
+            .or_else(|| find_nearest_area_idx(areas, bottom_center));
 
         let top_center = g.top + Vec3::new(d2.x, d2.y, step);
-        let top_fwd_idx = find_first_area_in_direction(
-            world,
-            areas,
-            top_center,
-            g.dir.opposite(),
-            near_range,
-            120.0,
-            step,
-        )
-        .filter(|&idx| Some(idx) != bottom_idx);
-
-        let top_left_idx = find_first_area_in_direction(
-            world,
-            areas,
-            top_center,
-            g.dir.left(),
-            near_range,
-            120.0,
-            step,
-        )
-        .filter(|&idx| Some(idx) != bottom_idx);
-
-        let top_right_idx = find_first_area_in_direction(
-            world,
-            areas,
-            top_center,
-            g.dir.right(),
-            near_range,
-            120.0,
-            step,
-        )
-        .filter(|&idx| Some(idx) != bottom_idx);
-
-        let top_behind_idx = find_first_area_in_direction(
-            world,
-            areas,
-            top_center,
-            g.dir,
-            2.0 * near_range,
-            120.0,
-            step,
-        )
-        .filter(|&idx| Some(idx) != bottom_idx);
+        let find_top_links = |origin: Vec3| {
+            let fwd = find_first_area_in_direction(
+                world,
+                areas,
+                origin,
+                g.dir.opposite(),
+                near_range,
+                120.0,
+                step,
+            )
+            .filter(|&idx| Some(idx) != bottom_idx);
+            let left = find_first_area_in_direction(
+                world,
+                areas,
+                origin,
+                g.dir.left(),
+                near_range,
+                120.0,
+                step,
+            )
+            .filter(|&idx| Some(idx) != bottom_idx);
+            let right = find_first_area_in_direction(
+                world,
+                areas,
+                origin,
+                g.dir.right(),
+                near_range,
+                120.0,
+                step,
+            )
+            .filter(|&idx| Some(idx) != bottom_idx);
+            let behind = find_first_area_in_direction(
+                world,
+                areas,
+                origin,
+                g.dir,
+                2.0 * near_range,
+                120.0,
+                step,
+            )
+            .filter(|&idx| Some(idx) != bottom_idx);
+            (fwd, left, right, behind)
+        };
+        let (mut top_fwd_idx, mut top_left_idx, mut top_right_idx, mut top_behind_idx) =
+            find_top_links(top_center);
+        if top_fwd_idx.is_none()
+            && top_left_idx.is_none()
+            && top_right_idx.is_none()
+            && top_behind_idx.is_none()
+        {
+            (top_fwd_idx, top_left_idx, top_right_idx, top_behind_idx) =
+                find_top_links(g.top + Vec3::new(0.0, 0.0, step));
+        }
 
         let mut adjusted_top = g.top;
         let mut max_top_z = f32::NEG_INFINITY;

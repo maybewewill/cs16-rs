@@ -168,6 +168,10 @@ pub struct CombatInput<'a> {
 pub struct CombatOutput {
     pub yaw_deg: f32,
     pub pitch_deg: f32,
+    /// Target yaw for high-rate (`100 Hz`) look-spring tracking.
+    pub desired_yaw_deg: f32,
+    /// Target pitch for high-rate (`100 Hz`) look-spring tracking.
+    pub desired_pitch_deg: f32,
     pub desired_weapon: Option<BotWeapon>,
     pub primary_attack: bool,
     pub secondary_attack: bool,
@@ -191,6 +195,8 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
     let mut out = CombatOutput {
         yaw_deg: state.yaw_deg,
         pitch_deg: state.pitch_deg,
+        desired_yaw_deg: state.yaw_deg,
+        desired_pitch_deg: state.pitch_deg,
         desired_weapon: input.inventory.active_weapon,
         primary_attack: false,
         secondary_attack: false,
@@ -203,8 +209,15 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
         engaged_target: None,
     };
 
-    // 1. Flashblind aim scatter overrides normal combat tracking.
+    // 1. Flashblind aim scatter overrides normal combat tracking (`CCSBot::Blind`).
+    // Never reads or tracks `input.visible_enemies` while blind; optional `look_at_override`
+    // comes strictly from frozen pre-flash memory (`last_seen_pos_before_blind`).
     if input.flash_alpha >= 0.55 {
+        state.target_id = None;
+        state.reaction_elapsed = 0.0;
+        state.burst_timer = 0.0;
+        state.burst_pause_timer = 0.0;
+        state.shots_in_burst = 0;
         state.aim_focus = input.profile.aim_focus_initial;
         state.aim_focus_timer += dt;
         if state.aim_focus_timer >= 0.25 {
@@ -214,9 +227,18 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
             state.blind_scatter_yaw = signed_unit(h1) * 55.0 * input.flash_alpha;
             state.blind_scatter_pitch = signed_unit(h2) * 22.0 * input.flash_alpha;
         }
-        let target_yaw = (state.yaw_deg + state.blind_scatter_yaw * dt * 2.0).rem_euclid(360.0);
-        let target_pitch =
-            (state.pitch_deg + state.blind_scatter_pitch * dt * 2.0).clamp(-45.0, 45.0);
+        let (target_yaw, target_pitch) = if let Some(pre_flash_pt) = input.look_at_override {
+            let (py, pp) = angles_to(input.self_eye, pre_flash_pt);
+            (
+                (py + state.blind_scatter_yaw * 0.45).rem_euclid(360.0),
+                (pp + state.blind_scatter_pitch * 0.45).clamp(-45.0, 45.0),
+            )
+        } else {
+            (
+                (state.yaw_deg + state.blind_scatter_yaw * dt * 2.0).rem_euclid(360.0),
+                (state.pitch_deg + state.blind_scatter_pitch * dt * 2.0).clamp(-45.0, 45.0),
+            )
+        };
         step_look_spring(
             state,
             target_yaw,
@@ -228,14 +250,13 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
         );
         out.yaw_deg = state.yaw_deg;
         out.pitch_deg = state.pitch_deg;
+        out.desired_yaw_deg = target_yaw;
+        out.desired_pitch_deg = target_pitch;
         if input.inventory.has_shield && !input.inventory.shield_drawn {
             out.secondary_attack = true;
-        } else if input.flash_alpha < 0.78
-            && !input.visible_enemies.is_empty()
-            && has_active_clip(&input.inventory)
-        {
-            // Wild panic burst when partially flashed.
-            out.primary_attack = (mix64(input.rng_seed) & 3) == 0;
+        } else if input.look_at_override.is_some() && has_active_clip(&input.inventory) {
+            // Brief blind suppression toward frozen pre-flash last known position only.
+            out.primary_attack = (mix64(input.rng_seed) & 1) == 0;
         }
         state.needs_reload_in_cover = needs_reload(&input.inventory);
         out.needs_reload_in_cover = state.needs_reload_in_cover;
@@ -280,6 +301,8 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
             );
             out.yaw_deg = state.yaw_deg;
             out.pitch_deg = state.pitch_deg;
+            out.desired_yaw_deg = aim_yaw;
+            out.desired_pitch_deg = aim_pitch;
             out.desired_weapon = Some(throw.grenade);
 
             let aligned = angle_diff(state.yaw_deg, aim_yaw).abs() < 12.0
@@ -356,6 +379,8 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
             );
             out.yaw_deg = state.yaw_deg;
             out.pitch_deg = state.pitch_deg;
+            out.desired_yaw_deg = ty;
+            out.desired_pitch_deg = tp;
         }
         return out;
     };
@@ -379,14 +404,15 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
         resample_focus_offset(state, input.rng_seed ^ u64::from(target.id));
     } else {
         state.reaction_elapsed += dt;
-        // Aim focus decays while steadily tracking; widens slightly if bot is moving fast.
-        let move_penalty = (input.self_vel.truncate().length() / 250.0) * 1.5;
+        // Aim focus decays while steadily tracking; widens mildly if bot is moving fast
+        // while staying bounded so bots never freeze staring without pulling the trigger.
+        let move_penalty = (input.self_vel.truncate().length() / 250.0) * 0.75;
         let decay = input
             .profile
             .aim_focus_decay
             .clamp(0.1, 0.99)
             .powf(dt * 3.0);
-        state.aim_focus = (state.aim_focus * decay + move_penalty * dt).clamp(0.15, 40.0);
+        state.aim_focus = (state.aim_focus * decay + move_penalty * dt).clamp(0.15, 24.0);
         state.aim_focus_timer += dt;
         if state.aim_focus_timer >= input.profile.aim_focus_interval.max(0.05) {
             state.aim_focus_timer = 0.0;
@@ -417,28 +443,40 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
         out.secondary_attack = true;
     }
 
-    // 7. Compute desired angles with AimFocus spread + vertical recoil compensation.
+    // 7. Compute desired angles with ReactionTime visual acquisition lag, AimFocus spread,
+    // and vertical recoil compensation.
     let (base_yaw, base_pitch) = angles_to(input.self_eye, aim_point);
-    let spread_scale = state.aim_focus * input.profile.aim_focus_offset_scale;
-    let recoil_gain = 0.40 + 0.55 * input.profile.skill;
-    // In Half-Life/CS, negative punch_angle.x kicks view up; positive pitch looks down.
-    let recoil_comp_pitch = -input.punch_angle_deg.x * recoil_gain;
+    let aim_acquire_threshold = (state.required_reaction * 0.45).max(0.02);
+    if state.reaction_elapsed >= aim_acquire_threshold {
+        let spread_scale = (state.aim_focus * input.profile.aim_focus_offset_scale).clamp(0.0, 9.0);
+        let recoil_gain = 0.40 + 0.55 * input.profile.skill;
+        // In Half-Life/CS, negative punch_angle.x kicks view up; positive pitch looks down.
+        let recoil_comp_pitch = -input.punch_angle_deg.x * recoil_gain;
 
-    let desired_yaw = (base_yaw + state.focus_offset_yaw * spread_scale).rem_euclid(360.0);
-    let desired_pitch = (base_pitch + state.focus_offset_pitch * spread_scale + recoil_comp_pitch)
-        .clamp(-85.0, 85.0);
+        let desired_yaw = (base_yaw + state.focus_offset_yaw * spread_scale).rem_euclid(360.0);
+        let desired_pitch =
+            (base_pitch + state.focus_offset_pitch * spread_scale + recoil_comp_pitch)
+                .clamp(-85.0, 85.0);
 
-    step_look_spring(
-        state,
-        desired_yaw,
-        desired_pitch,
-        dt,
-        true,
-        input.difficulty,
-        &input.profile.look_spring,
-    );
-    out.yaw_deg = state.yaw_deg;
-    out.pitch_deg = state.pitch_deg;
+        step_look_spring(
+            state,
+            desired_yaw,
+            desired_pitch,
+            dt,
+            true,
+            input.difficulty,
+            &input.profile.look_spring,
+        );
+        out.yaw_deg = state.yaw_deg;
+        out.pitch_deg = state.pitch_deg;
+        out.desired_yaw_deg = desired_yaw;
+        out.desired_pitch_deg = desired_pitch;
+    } else {
+        out.yaw_deg = state.yaw_deg;
+        out.pitch_deg = state.pitch_deg;
+        out.desired_yaw_deg = state.yaw_deg;
+        out.desired_pitch_deg = state.pitch_deg;
+    }
 
     // 8. Sniper / AUG / SG552 scope control.
     if chosen_weapon.has_zoom() && input.inventory.active_weapon == Some(chosen_weapon) {
@@ -533,7 +571,14 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
             out.secondary_attack = true;
             return out;
         }
-        out.primary_attack = step_burst_cadence(state, chosen_weapon, dist, input.profile, dt);
+        out.primary_attack = step_burst_cadence(
+            state,
+            chosen_weapon,
+            dist,
+            input.punch_angle_deg.x,
+            input.profile,
+            dt,
+        );
     }
 
     out
@@ -617,7 +662,15 @@ pub fn select_engagement_weapon(
     }
 
     if let Some(s) = secondary_usable {
-        return s;
+        // Always switch to secondary pistol immediately in close combat (< 600u) when primary
+        // clip is empty, or when no primary reserve exists.
+        let primary_can_reload_safely = dist >= 600.0
+            && inv
+                .primary
+                .is_some_and(|w| restrictions.allows_weapon(w) && inv.primary_reserve > 0);
+        if !primary_can_reload_safely {
+            return s;
+        }
     }
 
     // Both primary and secondary clips are empty; pick weapon with reserve to reload, or knife.
@@ -683,6 +736,7 @@ fn step_burst_cadence(
     state: &mut BotCombatState,
     weapon: BotWeapon,
     dist: f32,
+    punch_pitch: f32,
     profile: &BotProfile,
     dt: f32,
 ) -> bool {
@@ -690,6 +744,7 @@ fn step_burst_cadence(
         // Sniper rifles fire single deliberate shots.
         if state.burst_pause_timer > 0.0 {
             state.burst_pause_timer = (state.burst_pause_timer - dt).max(0.0);
+            state.shots_in_burst = 0;
             return false;
         }
         state.burst_pause_timer = if matches!(weapon, BotWeapon::G3sg1 | BotWeapon::Sg550) {
@@ -697,12 +752,14 @@ fn step_burst_cadence(
         } else {
             0.35
         };
+        state.shots_in_burst = 1;
         return true;
     }
 
     if weapon.is_pistol() {
         if state.burst_pause_timer > 0.0 {
             state.burst_pause_timer = (state.burst_pause_timer - dt).max(0.0);
+            state.shots_in_burst = 0;
             return false;
         }
         state.burst_pause_timer = if dist > 700.0 {
@@ -710,38 +767,46 @@ fn step_burst_cadence(
         } else {
             0.12 + (1.0 - profile.skill) * 0.08
         };
+        state.shots_in_burst = state.shots_in_burst.saturating_add(1);
         return true;
     }
 
-    // Close range spray for rifles/SMGs/M249.
-    if dist < 380.0
-        || (weapon.category() == WeaponCategory::Smg && dist < 580.0)
-        || weapon.category() == WeaponCategory::MachineGun && dist < 550.0
+    // Point-blank spray for rifles/SMGs/M249.
+    if dist < 240.0
+        || (weapon.category() == WeaponCategory::Smg && dist < 520.0)
+        || (weapon.category() == WeaponCategory::MachineGun && dist < 500.0)
     {
+        state.shots_in_burst = state.shots_in_burst.saturating_add(1);
         return true;
     }
 
     if state.burst_pause_timer > 0.0 {
         state.burst_pause_timer = (state.burst_pause_timer - dt).max(0.0);
+        state.shots_in_burst = 0;
         return false;
     }
 
-    let max_burst_time = if dist > 1050.0 {
-        0.16 // 1-2 round tap at long range
+    // Distance-scaled 2-5 shot burst/tap cadence for AK-47 / M4A1 / rifles with recoil cooldown.
+    let (max_burst_time, cooldown_base) = if dist > 950.0 {
+        // Long range: crisp 1-2 round taps.
+        (0.14, 0.28 + (1.0 - profile.skill) * 0.14)
+    } else if dist > 620.0 {
+        // Upper mid range: 2-3 round bursts.
+        (0.24, 0.22 + (1.0 - profile.skill) * 0.12)
     } else {
-        0.34 // 3-5 round burst at mid range
+        // Close-mid range (`240..=620u`): 3-5 round controlled bursts.
+        (0.42, 0.18 + (1.0 - profile.skill) * 0.10)
     };
+    let recoil_exceeded = dist > 380.0 && punch_pitch.abs() > (3.2 + profile.skill * 2.2);
     state.burst_timer += dt;
-    if state.burst_timer >= max_burst_time {
+    if state.burst_timer >= max_burst_time || recoil_exceeded {
         state.burst_timer = 0.0;
-        state.burst_pause_timer = if dist > 1050.0 {
-            0.26 + (1.0 - profile.skill) * 0.14
-        } else {
-            0.18 + (1.0 - profile.skill) * 0.10
-        };
+        state.shots_in_burst = 0;
+        state.burst_pause_timer = cooldown_base;
         return false;
     }
 
+    state.shots_in_burst = state.shots_in_burst.saturating_add(1);
     true
 }
 
@@ -1386,5 +1451,116 @@ mod tests {
         );
         assert!(out_stab.secondary_attack, "expected stab at 42u");
         assert!(!out_stab.primary_attack);
+    }
+
+    #[test]
+    fn reaction_time_delays_aim_acquisition_and_rifle_burst_scales_with_distance() {
+        let mut prof = BotProfile::fallback("TestRifle", BotDifficulty::Normal);
+        prof.reaction_time = 0.35;
+        prof.attack_delay = 0.05;
+        let restrictions = WeaponRestrictions::default();
+        let inv = CombatInventory {
+            primary: Some(BotWeapon::Ak47),
+            primary_clip: 30,
+            primary_reserve: 90,
+            secondary: Some(BotWeapon::Glock18),
+            secondary_clip: 20,
+            secondary_reserve: 40,
+            active_weapon: Some(BotWeapon::Ak47),
+            ..Default::default()
+        };
+
+        // Enemy 60° off-axis -> on tick 0 (`reaction_elapsed == 0`), bot must NOT snap aim yet.
+        let mut st = BotCombatState::default();
+        let off_axis = [enemy(7, Vec3::new(300.0, 500.0, 0.0))];
+        let out0 = step_combat(
+            &mut st,
+            &CombatInput {
+                dt: 0.05,
+                self_pos: Vec3::ZERO,
+                self_eye: Vec3::new(0.0, 0.0, 64.0),
+                self_vel: Vec3::ZERO,
+                current_yaw_deg: 0.0,
+                current_pitch_deg: 0.0,
+                punch_angle_deg: Vec3::ZERO,
+                current_fov: 90,
+                on_ground: true,
+                is_crouching: false,
+                health: 100.0,
+                flash_alpha: 0.0,
+                inventory: inv,
+                visible_enemies: &off_axis,
+                grenade_request: None,
+                look_at_override: None,
+                profile: &prof,
+                difficulty: BotDifficulty::Normal,
+                restrictions: &restrictions,
+                rng_seed: 9,
+            },
+        );
+        assert!(!out0.primary_attack);
+        assert!(
+            out0.yaw_deg.abs() < 0.01,
+            "must not snap aim on frame 0 before ReactionTime visual lag, got {}",
+            out0.yaw_deg
+        );
+
+        // Mid-range AK47 burst fires 2-5 ticks then pauses for recoil cooldown.
+        let mut burst_st = BotCombatState {
+            target_id: Some(7),
+            reaction_elapsed: 1.0,
+            required_reaction: 0.2,
+            ..Default::default()
+        };
+        let mid_enemy = [enemy(7, Vec3::new(720.0, 0.0, 0.0))];
+        let mut fired_ticks = 0u32;
+        let mut paused_after_fire = false;
+        for tick in 0..12 {
+            let (sy, sp) = (burst_st.yaw_deg, burst_st.pitch_deg);
+            let out = step_combat(
+                &mut burst_st,
+                &CombatInput {
+                    dt: 0.1,
+                    self_pos: Vec3::ZERO,
+                    self_eye: Vec3::new(0.0, 0.0, 64.0),
+                    self_vel: Vec3::ZERO,
+                    current_yaw_deg: sy,
+                    current_pitch_deg: sp,
+                    punch_angle_deg: Vec3::ZERO,
+                    current_fov: 90,
+                    on_ground: true,
+                    is_crouching: false,
+                    health: 100.0,
+                    flash_alpha: 0.0,
+                    inventory: inv,
+                    visible_enemies: &mid_enemy,
+                    grenade_request: None,
+                    look_at_override: None,
+                    profile: &prof,
+                    difficulty: BotDifficulty::Normal,
+                    restrictions: &restrictions,
+                    rng_seed: 20 + tick,
+                },
+            );
+            if out.primary_attack {
+                fired_ticks += 1;
+            } else if fired_ticks > 0 {
+                paused_after_fire = true;
+            }
+        }
+        assert!(
+            (2..=8).contains(&fired_ticks) && paused_after_fire,
+            "AK47 at 720u must fire controlled bursts with recoil pauses (fired={fired_ticks}, paused={paused_after_fire})"
+        );
+
+        // Empty primary clip in close combat (< 600u) switches automatically to pistol.
+        let empty_primary = CombatInventory {
+            primary_clip: 0,
+            ..inv
+        };
+        assert_eq!(
+            select_engagement_weapon(&empty_primary, &restrictions, 320.0),
+            BotWeapon::Glock18
+        );
     }
 }

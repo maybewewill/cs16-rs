@@ -189,13 +189,15 @@ impl BotSettings {
     }
 }
 
-/// Full 18-state ZBot tactical FSM (`BotState` in ReGameDLL_CS + floor weapon scavenging).
+/// Full 20-state ZBot tactical FSM (`BotState` in ReGameDLL_CS including `Blind`, `HoldPosition`,
+/// and floor weapon scavenging).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BotTacticalState {
     #[default]
     Idle,
     Hunt,
     Attack,
+    Blind,
     InvestigateNoise,
     MoveTo,
     FetchBomb,
@@ -204,6 +206,7 @@ pub enum BotTacticalState {
     DefuseBomb,
     GuardBomb,
     Follow,
+    HoldPosition,
     EscapeFromBomb,
     RescueHostage,
     GuardHostages,
@@ -377,6 +380,8 @@ pub enum BotChatterEvent {
 /// Radio broadcast sent by a teammate or human leader.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncomingRadio {
+    /// Monotonic radio event sequence ID (`0` falls back to `(sender, message, time)` dedup).
+    pub event_seq: u64,
     pub sender_id: u32,
     pub sender_team: BotTeam,
     pub sender_pos: Vec3,
@@ -501,10 +506,15 @@ pub struct TacticalContext<'a> {
     pub smokes: &'a [SmokeCloud],
     pub sounds: &'a [SoundEvent],
     pub incoming_radio: &'a [IncomingRadio],
+    /// Live position of `brain.follow_leader_id` when following a teammate/human.
+    pub follow_leader_pos: Option<Vec3>,
+    /// True when the tracked `follow_leader_id` died or left the team.
+    pub follow_leader_dead: bool,
     pub human_teammate_alive: bool,
     pub human_near_objective: bool,
     // Mode & objective inputs
     pub has_c4: bool,
+    pub has_defuser: bool,
     pub in_bomb_zone: bool,
     pub bomb_sites: &'a [Vec3],
     pub dropped_bomb_pos: Option<Vec3>,
@@ -553,10 +563,19 @@ pub struct BotTacticalBrain {
     pub follow_leader_id: Option<u32>,
     pub follow_pos: Option<Vec3>,
     pub hold_spot: Option<TacticalSpot>,
+    pub radio_move_goal: Option<Vec3>,
+    pub order_expire_time: f32,
+    pub ordered_by_human: bool,
     pub noise_pos: Option<Vec3>,
     pub noise_time: f32,
     pub last_enemy_pos: Option<Vec3>,
     pub last_enemy_time: f32,
+    /// Frozen last known enemy position captured *before* flashbang blindness began.
+    pub last_seen_pos_before_blind: Option<Vec3>,
+    pub blind_enter_time: f32,
+    pub blind_wander_goal: Option<Vec3>,
+    pub blind_spray_until: f32,
+    pub blind_radio_sent: bool,
     pub is_rogue: bool,
     pub next_radio_time: f32,
     pub next_spot_radio_time: f32,
@@ -564,6 +583,8 @@ pub struct BotTacticalBrain {
     pub pending_radio_reply: Option<OutgoingRadio>,
     pub state_timer: f32,
     pub bomb_planted_acked: bool,
+    pub site_clear_until: f32,
+    processed_radio_keys: Vec<(u64, u32, RadioMessage, i32)>,
 }
 
 impl Default for BotTacticalBrain {
@@ -576,10 +597,18 @@ impl Default for BotTacticalBrain {
             follow_leader_id: None,
             follow_pos: None,
             hold_spot: None,
+            radio_move_goal: None,
+            order_expire_time: 0.0,
+            ordered_by_human: false,
             noise_pos: None,
             noise_time: -100.0,
             last_enemy_pos: None,
             last_enemy_time: -100.0,
+            last_seen_pos_before_blind: None,
+            blind_enter_time: -100.0,
+            blind_wander_goal: None,
+            blind_spray_until: 0.0,
+            blind_radio_sent: false,
             is_rogue: false,
             next_radio_time: 0.0,
             next_spot_radio_time: 0.0,
@@ -587,6 +616,8 @@ impl Default for BotTacticalBrain {
             pending_radio_reply: None,
             state_timer: 0.0,
             bomb_planted_acked: false,
+            site_clear_until: 0.0,
+            processed_radio_keys: Vec::new(),
         }
     }
 }
@@ -630,55 +661,70 @@ impl BotTacticalBrain {
 
         match radio.message {
             RadioMessage::FollowMe | RadioMessage::StickTogether | RadioMessage::RegroupTeam => {
+                let max_range = if radio.is_human { 2400.0 } else { 1600.0 };
+                if self_pos.distance(radio.sender_pos) > max_range {
+                    return;
+                }
                 if !allow_orders || has_c4 || self.state == BotTacticalState::DefuseBomb {
-                    self.queue_radio(
+                    self.queue_radio_inner(
                         RadioMessage::Negative,
                         self_place,
                         None,
                         radio.time,
                         settings.bot_chatter,
+                        radio.is_human,
                     );
                     return;
                 }
                 self.follow_leader_id = Some(radio.sender_id);
                 self.follow_pos = Some(radio.sender_pos);
                 self.hold_spot = None;
+                self.radio_move_goal = None;
+                self.ordered_by_human = radio.is_human;
+                self.order_expire_time = radio.time + 60.0;
                 self.state = BotTacticalState::Follow;
                 self.move_goal = Some(radio.sender_pos);
-                self.queue_radio(
+                self.queue_radio_inner(
                     RadioMessage::Affirmative,
                     self_place,
                     None,
                     radio.time,
                     settings.bot_chatter,
+                    radio.is_human,
                 );
             }
             RadioMessage::HoldThisPosition | RadioMessage::GetInPosition => {
                 if !allow_orders || has_c4 {
-                    self.queue_radio(
+                    self.queue_radio_inner(
                         RadioMessage::Negative,
                         self_place,
                         None,
                         radio.time,
                         settings.bot_chatter,
+                        radio.is_human,
                     );
                     return;
                 }
                 self.follow_leader_id = None;
+                self.follow_pos = None;
+                self.radio_move_goal = None;
+                self.ordered_by_human = radio.is_human;
+                self.order_expire_time = radio.time + 60.0;
                 self.hold_spot = Some(TacticalSpot {
                     pos: self_pos,
                     look_at: radio.sender_pos,
                     is_sniper_spot: false,
                     is_cover: true,
                 });
-                self.state = BotTacticalState::AmbushCamp;
+                self.state = BotTacticalState::HoldPosition;
                 self.move_goal = Some(self_pos);
-                self.queue_radio(
+                self.queue_radio_inner(
                     RadioMessage::Affirmative,
                     self_place,
                     None,
                     radio.time,
                     settings.bot_chatter,
+                    radio.is_human,
                 );
             }
             RadioMessage::CoverMe => {
@@ -687,31 +733,91 @@ impl BotTacticalBrain {
                 }
                 self.follow_leader_id = Some(radio.sender_id);
                 self.follow_pos = Some(radio.sender_pos);
+                self.hold_spot = None;
+                self.radio_move_goal = None;
+                self.ordered_by_human = radio.is_human;
+                self.order_expire_time = radio.time + 30.0;
                 self.state = BotTacticalState::Follow;
                 self.move_goal = Some(radio.sender_pos);
-                self.queue_radio(
+                self.queue_radio_inner(
                     RadioMessage::Affirmative,
                     self_place,
                     None,
                     radio.time,
                     settings.bot_chatter,
+                    radio.is_human,
                 );
             }
             RadioMessage::TakingFire | RadioMessage::NeedBackup => {
-                if self.state != BotTacticalState::Attack
-                    && self.state != BotTacticalState::DefuseBomb
-                    && self.state != BotTacticalState::PlantBomb
-                    && self_pos.distance(radio.sender_pos) < 1800.0
+                let max_range = if radio.is_human { 2600.0 } else { 1800.0 };
+                if !matches!(
+                    self.state,
+                    BotTacticalState::Attack
+                        | BotTacticalState::Blind
+                        | BotTacticalState::DefuseBomb
+                        | BotTacticalState::PlantBomb
+                ) && self_pos.distance(radio.sender_pos) < max_range
                 {
+                    self.hold_spot = None;
+                    self.follow_leader_id = None;
+                    self.ordered_by_human = radio.is_human;
+                    self.radio_move_goal = Some(radio.sender_pos);
+                    self.order_expire_time = radio.time + 15.0;
                     self.state = BotTacticalState::MoveTo;
                     self.move_goal = Some(radio.sender_pos);
-                    self.queue_radio(
+                    self.queue_radio_inner(
                         RadioMessage::Affirmative,
                         self_place,
                         None,
                         radio.time,
                         settings.bot_chatter,
+                        radio.is_human,
                     );
+                }
+            }
+            RadioMessage::TeamFallBack => {
+                if !allow_orders || has_c4 {
+                    return;
+                }
+                self.hold_spot = None;
+                self.follow_leader_id = None;
+                self.follow_pos = None;
+                let retreat = if let Some(ep) = self.last_enemy_pos {
+                    let away = (self_pos - ep).truncate().normalize_or_zero();
+                    let dir = if away.length_squared() > 0.01 {
+                        away
+                    } else {
+                        (radio.sender_pos - self_pos).truncate().normalize_or_zero()
+                    };
+                    self_pos + Vec3::new(dir.x * 420.0, dir.y * 420.0, 0.0)
+                } else {
+                    radio.sender_pos
+                };
+                self.ordered_by_human = radio.is_human;
+                self.radio_move_goal = Some(retreat);
+                self.order_expire_time = radio.time + 12.0;
+                self.state = BotTacticalState::MoveTo;
+                self.move_goal = Some(retreat);
+                self.queue_radio_inner(
+                    RadioMessage::Affirmative,
+                    self_place,
+                    None,
+                    radio.time,
+                    settings.bot_chatter,
+                    radio.is_human,
+                );
+            }
+            RadioMessage::SectorClear => {
+                if self
+                    .noise_pos
+                    .is_some_and(|np| np.distance(radio.sender_pos) < 500.0)
+                {
+                    self.noise_pos = None;
+                    self.noise_time = -100.0;
+                }
+                if self.state == BotTacticalState::InvestigateNoise {
+                    self.state = BotTacticalState::Hunt;
+                    self.patrol_index = self.patrol_index.wrapping_add(1);
                 }
             }
             RadioMessage::EnemySpotted => {
@@ -729,36 +835,51 @@ impl BotTacticalBrain {
                         (RadioMessage::EnemySpotted, BotChatterEvent::SpotEnemy)
                     } else if matches!(
                         self.state,
-                        BotTacticalState::Idle | BotTacticalState::AmbushCamp
+                        BotTacticalState::Idle
+                            | BotTacticalState::AmbushCamp
+                            | BotTacticalState::HoldPosition
                     ) {
                         (RadioMessage::SectorClear, BotChatterEvent::Clear)
                     } else {
                         (RadioMessage::ReportingIn, BotChatterEvent::ReportingIn)
                     };
-                self.queue_radio(
+                self.queue_radio_inner(
                     msg,
                     self_place,
                     Some(chatter),
                     radio.time,
                     settings.bot_chatter,
+                    radio.is_human,
                 );
             }
             RadioMessage::GetOutOfThere => {
+                self.hold_spot = None;
+                self.follow_leader_id = None;
+                self.ordered_by_human = false;
                 self.state = BotTacticalState::EscapeFromBomb;
             }
             RadioMessage::GoGoGo | RadioMessage::StormTheFront => {
                 self.hold_spot = None;
-                if self.state == BotTacticalState::AmbushCamp
-                    || self.state == BotTacticalState::Hide
-                {
+                self.follow_leader_id = None;
+                self.follow_pos = None;
+                self.radio_move_goal = None;
+                self.ordered_by_human = false;
+                if matches!(
+                    self.state,
+                    BotTacticalState::AmbushCamp
+                        | BotTacticalState::HoldPosition
+                        | BotTacticalState::Hide
+                        | BotTacticalState::Follow
+                ) {
                     self.state = BotTacticalState::Hunt;
                 }
-                self.queue_radio(
+                self.queue_radio_inner(
                     RadioMessage::Affirmative,
                     self_place,
                     None,
                     radio.time,
                     settings.bot_chatter,
+                    radio.is_human,
                 );
             }
             _ => {}
@@ -774,6 +895,8 @@ impl BotTacticalBrain {
             let combat = CombatOutput {
                 yaw_deg: ctx.yaw_deg,
                 pitch_deg: ctx.pitch_deg,
+                desired_yaw_deg: ctx.yaw_deg,
+                desired_pitch_deg: ctx.pitch_deg,
                 desired_weapon: ctx.inventory.active_weapon,
                 primary_attack: false,
                 secondary_attack: false,
@@ -799,26 +922,61 @@ impl BotTacticalBrain {
             };
         }
 
-        // 1. Handle incoming radio calls first.
+        // 1. Handle incoming radio calls once each (deduplicated by seq/sender/kind/timestamp).
         for radio in ctx.incoming_radio {
-            if radio.sender_id != ctx.self_id {
-                self.on_radio(
-                    radio,
-                    ctx.team,
-                    ctx.pos,
-                    ctx.place_name,
-                    ctx.has_c4,
-                    ctx.profile,
-                    ctx.settings,
-                );
+            if radio.sender_id == ctx.self_id {
+                continue;
+            }
+            let key = (
+                radio.event_seq,
+                radio.sender_id,
+                radio.message,
+                (radio.time * 100.0).round() as i32,
+            );
+            if self.processed_radio_keys.contains(&key) {
+                continue;
+            }
+            if self.processed_radio_keys.len() >= 32 {
+                self.processed_radio_keys.remove(0);
+            }
+            self.processed_radio_keys.push(key);
+            self.on_radio(
+                radio,
+                ctx.team,
+                ctx.pos,
+                ctx.place_name,
+                ctx.has_c4,
+                ctx.profile,
+                ctx.settings,
+            );
+        }
+
+        // Sync live position of followed human/teammate leader.
+        if self.follow_leader_id.is_some() {
+            if ctx.follow_leader_dead {
+                self.follow_leader_id = None;
+                self.follow_pos = None;
+                self.ordered_by_human = false;
+                if self.state == BotTacticalState::Follow {
+                    self.state = BotTacticalState::Hunt;
+                }
+            } else if let Some(leader_pos) = ctx.follow_leader_pos {
+                self.follow_pos = Some(leader_pos);
             }
         }
 
         // 2. Multi-sensory perception: vision (FOV + LOS + smoke + flash) & sound events.
+        let is_blind = ctx.flash_alpha >= 0.75;
+        if ctx.flash_alpha < 0.55 {
+            self.blind_radio_sent = false;
+            self.blind_wander_goal = None;
+            self.blind_spray_until = 0.0;
+        }
         let visible = perceive_visible_enemies(ctx);
-        if let Some(first_vis) = visible.first() {
+        if !is_blind && let Some(first_vis) = visible.first() {
             let had_recent = ctx.now - self.last_enemy_time < 4.0;
             self.last_enemy_pos = Some(first_vis.pos);
+            self.last_seen_pos_before_blind = Some(first_vis.pos);
             self.last_enemy_time = ctx.now;
             if !had_recent && ctx.now >= self.next_spot_radio_time {
                 self.next_spot_radio_time = ctx.now + 7.0;
@@ -833,7 +991,7 @@ impl BotTacticalBrain {
         }
 
         let heard = perceive_most_relevant_sound(ctx);
-        if let Some((sound_pos, kind)) = heard {
+        if !is_blind && let Some((sound_pos, kind)) = heard {
             self.noise_pos = Some(sound_pos);
             self.noise_time = ctx.now;
             if matches!(kind, SoundKind::BombBeep | SoundKind::BombPlanting)
@@ -844,12 +1002,25 @@ impl BotTacticalBrain {
             }
         }
 
-        // 3. Grenade request when enemy last seen behind corner or clustered.
-        let grenade_req =
-            pick_tactical_grenade(ctx, &visible, self.last_enemy_pos, self.last_enemy_time);
+        // 3. Grenade request when enemy last seen behind corner or clustered (never while blind).
+        let grenade_req = if is_blind {
+            None
+        } else {
+            pick_tactical_grenade(ctx, &visible, self.last_enemy_pos, self.last_enemy_time)
+        };
 
         // 4. Step combat controller first so `needs_reload_in_cover` informs tactical hiding.
-        let look_override = self.compute_look_override(ctx, heard.map(|h| h.0));
+        // While blind, pass ONLY frozen pre-flash position during brief panic suppression (never live enemies).
+        let look_override = if is_blind {
+            if ctx.now < self.blind_spray_until {
+                self.last_seen_pos_before_blind
+                    .map(|p| p + Vec3::new(0.0, 0.0, 44.0))
+            } else {
+                None
+            }
+        } else {
+            self.compute_look_override(ctx, heard.map(|h| h.0))
+        };
         let mut combat_out = step_combat(
             &mut self.combat,
             &CombatInput {
@@ -902,9 +1073,8 @@ impl BotTacticalBrain {
                 || (self.state == BotTacticalState::InvestigateNoise && ctx.profile.skill >= 0.5))
             || ctx.settings.bot_walk;
 
-        // 6. Authentic CS 1.6 knife-out spawn rollout (`250 u/s`): equip knife while traversing
-        // long safe distances far from enemies, and switch back to primary rifle well before
-        // entering enemy LoS or contact zones (`~1150u` pre-contact margin).
+        // 6. Authentic CS 1.6 knife-out spawn rollout (`250 u/s`), strictly wallhack-free
+        // (uses only `visible`, heard sounds, and remembered sightings — never `enemy_candidates`).
         if should_use_knife_rollout(
             ctx,
             self.state,
@@ -915,6 +1085,7 @@ impl BotTacticalBrain {
             want_c4,
             use_key,
             &combat_out,
+            self.last_enemy_pos,
             self.last_enemy_time,
             self.noise_time,
         ) {
@@ -932,7 +1103,7 @@ impl BotTacticalBrain {
             want_c4,
             combat: combat_out,
             outgoing_radio,
-            heard_noise: heard.map(|h| h.0),
+            heard_noise: if is_blind { None } else { heard.map(|h| h.0) },
             visible_enemy_count: visible.len(),
         }
     }
@@ -958,12 +1129,54 @@ impl BotTacticalBrain {
             return;
         }
 
-        // Priority 2: Reload in cover or retreat when heavily flashed/critical health under threat.
+        // Priority 1.5: Flashbang Blindness (`CCSBot::Blind`, `cs_bot_blind.cpp`).
+        // Halts sighted A* enemy pursuit: crouch/hold angle, retreat safely to pre-known cover,
+        // or briefly spray toward frozen `last_seen_pos_before_blind` without tracking live motion.
+        if ctx.flash_alpha >= 0.75 {
+            if !self.blind_radio_sent {
+                self.blind_radio_sent = true;
+                self.blind_enter_time = ctx.now;
+                self.queue_radio(
+                    RadioMessage::TakingFire,
+                    ctx.place_name,
+                    Some(BotChatterEvent::Blind),
+                    ctx.now,
+                    ctx.settings.bot_chatter,
+                );
+                let roll = mix64(ctx.rng_seed ^ u64::from(ctx.self_id) ^ 0xB11D);
+                if self.last_seen_pos_before_blind.is_some()
+                    && (ctx.now - self.last_enemy_time) < 3.0
+                    && ctx.profile.aggression >= 0.55
+                    && roll.is_multiple_of(2)
+                {
+                    self.blind_spray_until = ctx.now + 0.55;
+                    self.blind_wander_goal = None;
+                } else if let Some(spot) = nearest_cover_spot(ctx.pos, ctx.cover_spots)
+                    && spot.pos.distance(ctx.pos) < 260.0
+                {
+                    self.blind_wander_goal = Some(spot.pos);
+                } else {
+                    self.blind_wander_goal = None;
+                }
+            }
+            self.state = BotTacticalState::Blind;
+            if let Some(goal) = self.blind_wander_goal
+                && ctx.pos.distance(goal) > 40.0
+            {
+                self.move_goal = Some(goal);
+            } else {
+                self.move_goal = None;
+                *duck = true;
+            }
+            return;
+        }
+
+        // Priority 2: Reload in cover or retreat when critical health under threat.
         let low_hp_cover = !ctx.knife_only_arena
             && ctx.health < 25.0
             && !visible.is_empty()
             && ctx.profile.aggression < 0.7;
-        if (combat.needs_reload_in_cover || low_hp_cover || ctx.flash_alpha >= 0.75)
+        if (combat.needs_reload_in_cover || low_hp_cover)
             && !ctx.knife_only_arena
             && let Some(spot) = nearest_cover_spot(ctx.pos, ctx.cover_spots)
         {
@@ -1029,6 +1242,33 @@ impl BotTacticalBrain {
                         );
                     }
                     self.state = BotTacticalState::DefuseBomb;
+                    // Smart C4 site clearing before sticking the defuse when timer allows.
+                    let safe_defuse_margin = if ctx.has_defuser { 8.0 } else { 13.0 };
+                    let time_comfortable = ctx
+                        .bomb_time_remaining
+                        .is_none_or(|rem| rem > safe_defuse_margin);
+                    let close_site_threat = time_comfortable
+                        && ctx.pos.distance(bomb_pos) < 160.0
+                        && (heard.is_some_and(|(sp, kind)| {
+                            matches!(
+                                kind,
+                                SoundKind::Gunfire | SoundKind::Footstep | SoundKind::Reload
+                            ) && sp.distance(bomb_pos) < 350.0
+                        }) || self.last_enemy_pos.is_some_and(|ep| {
+                            ctx.now - self.last_enemy_time < 2.0 && ep.distance(bomb_pos) < 350.0
+                        }));
+                    if close_site_threat
+                        && (self.site_clear_until == 0.0 || ctx.now < self.site_clear_until)
+                    {
+                        if self.site_clear_until == 0.0 {
+                            self.site_clear_until = ctx.now + 1.5;
+                        }
+                        self.move_goal = heard
+                            .map(|(sp, _)| sp)
+                            .or(self.last_enemy_pos)
+                            .or(Some(bomb_pos));
+                        return;
+                    }
                     self.move_goal = Some(bomb_pos);
                     if ctx.pos.distance(bomb_pos) < 58.0 {
                         *use_key = true;
@@ -1065,6 +1305,24 @@ impl BotTacticalBrain {
         if ctx.team == BotTeam::Terrorist {
             if ctx.has_c4 {
                 if ctx.in_bomb_zone {
+                    let close_threat = heard.is_some_and(|(sp, kind)| {
+                        matches!(
+                            kind,
+                            SoundKind::Gunfire | SoundKind::Footstep | SoundKind::Reload
+                        ) && sp.distance(ctx.pos) < 360.0
+                    }) || self.last_enemy_pos.is_some_and(|ep| {
+                        ctx.now - self.last_enemy_time < 2.0 && ep.distance(ctx.pos) < 420.0
+                    });
+                    if close_threat
+                        && (self.site_clear_until == 0.0 || ctx.now < self.site_clear_until)
+                    {
+                        if self.site_clear_until == 0.0 {
+                            self.site_clear_until = ctx.now + 1.5;
+                        }
+                        self.state = BotTacticalState::InvestigateNoise;
+                        self.move_goal = heard.map(|(sp, _)| sp).or(self.last_enemy_pos);
+                        return;
+                    }
                     self.state = BotTacticalState::PlantBomb;
                     self.move_goal = Some(ctx.pos);
                     *want_c4 = true;
@@ -1086,6 +1344,11 @@ impl BotTacticalBrain {
                 self.move_goal = Some(drop_pos);
                 return;
             }
+        }
+
+        // Priority 5.5: Explicit human radio orders (`Follow`, `HoldPosition`, `MoveTo`).
+        if self.ordered_by_human && self.apply_active_radio_order(ctx, duck) {
+            return;
         }
 
         // Priority 6: VIP mode (as_* maps).
@@ -1112,7 +1375,7 @@ impl BotTacticalBrain {
             }
         }
 
-        // Priority 7: Hostage mode (cs_* maps).
+        // Priority 7: Multi-Hostage Rescue & Guarding (cs_* maps).
         if !ctx.hostages.is_empty() {
             let unrescued: Vec<TacticalHostage> = ctx
                 .hostages
@@ -1129,19 +1392,36 @@ impl BotTacticalBrain {
                             .filter(|h| h.follower_id == Some(ctx.self_id))
                             .collect();
                         self.state = BotTacticalState::RescueHostage;
+                        let nearest_rescue = nearest_point(ctx.pos, ctx.rescue_zones);
+                        let near_rescue_zone =
+                            nearest_rescue.is_some_and(|rz| ctx.pos.distance(rz) < 200.0);
+                        // Gather all nearby unfollowed hostages (`< 360u`) before marching off,
+                        // then escort the whole group into `func_hostage_rescue`.
+                        let nearest_unfollowed = unrescued
+                            .iter()
+                            .filter(|h| h.follower_id.is_none())
+                            .min_by(|a, b| {
+                                a.pos
+                                    .distance_squared(ctx.pos)
+                                    .total_cmp(&b.pos.distance_squared(ctx.pos))
+                            });
                         if !following_me.is_empty() {
-                            self.move_goal = nearest_point(ctx.pos, ctx.rescue_zones);
+                            if !near_rescue_zone
+                                && following_me.len() < 4
+                                && let Some(extra) = nearest_unfollowed
+                                && ctx.pos.distance(extra.pos) < 360.0
+                            {
+                                self.move_goal = Some(extra.pos);
+                                if ctx.pos.distance(extra.pos) < 60.0 {
+                                    *use_key = true;
+                                }
+                                return;
+                            }
+                            self.move_goal = nearest_rescue;
                             return;
                         }
                         if !(ctx.settings.bot_defer_to_human && ctx.human_near_objective)
-                            && let Some(h) = unrescued
-                                .iter()
-                                .filter(|h| h.follower_id.is_none())
-                                .min_by(|a, b| {
-                                    a.pos
-                                        .distance_squared(ctx.pos)
-                                        .total_cmp(&b.pos.distance_squared(ctx.pos))
-                                })
+                            && let Some(h) = nearest_unfollowed
                         {
                             self.move_goal = Some(h.pos);
                             if ctx.pos.distance(h.pos) < 60.0 {
@@ -1171,11 +1451,8 @@ impl BotTacticalBrain {
             }
         }
 
-        // Priority 8: Following human/radio leader or holding ordered position.
-        if self.state == BotTacticalState::Follow
-            && let Some(goal) = self.follow_pos
-        {
-            self.move_goal = Some(goal);
+        // Priority 8: Team/bot radio orders (`Follow`, `HoldPosition`, `MoveTo`) or sniper camp.
+        if self.apply_active_radio_order(ctx, duck) {
             return;
         }
         if self.state == BotTacticalState::AmbushCamp
@@ -1270,6 +1547,41 @@ impl BotTacticalBrain {
         self.move_goal = None;
     }
 
+    fn apply_active_radio_order(&mut self, ctx: &TacticalContext<'_>, duck: &mut bool) -> bool {
+        if self.follow_leader_id.is_some()
+            && let Some(goal) = self.follow_pos
+        {
+            self.state = BotTacticalState::Follow;
+            if ctx.pos.distance(goal) > 105.0 {
+                self.move_goal = Some(goal);
+            } else {
+                self.move_goal = None;
+            }
+            return true;
+        }
+        if self.state == BotTacticalState::HoldPosition
+            && let Some(spot) = self.hold_spot
+        {
+            if ctx.pos.distance(spot.pos) > 48.0 {
+                self.move_goal = Some(spot.pos);
+            } else {
+                self.move_goal = None;
+                *duck = spot.is_cover;
+            }
+            return true;
+        }
+        if let Some(goal) = self.radio_move_goal {
+            if ctx.now < self.order_expire_time && ctx.pos.distance(goal) > 110.0 {
+                self.state = BotTacticalState::MoveTo;
+                self.move_goal = Some(goal);
+                return true;
+            }
+            self.radio_move_goal = None;
+            self.ordered_by_human = false;
+        }
+        false
+    }
+
     fn compute_look_override(
         &self,
         ctx: &TacticalContext<'_>,
@@ -1278,8 +1590,10 @@ impl BotTacticalBrain {
         if let Some(pos) = heard_pos {
             return Some(pos + Vec3::new(0.0, 0.0, 48.0));
         }
-        if self.state == BotTacticalState::AmbushCamp
-            && let Some(spot) = self.hold_spot
+        if matches!(
+            self.state,
+            BotTacticalState::AmbushCamp | BotTacticalState::HoldPosition
+        ) && let Some(spot) = self.hold_spot
             && ctx.pos.distance(spot.pos) < 64.0
         {
             return Some(spot.look_at);
@@ -1295,7 +1609,19 @@ impl BotTacticalBrain {
         now: f32,
         mode: BotChatterMode,
     ) {
-        if mode == BotChatterMode::Off || now < self.next_radio_time {
+        self.queue_radio_inner(message, place_name, chatter_event, now, mode, false);
+    }
+
+    fn queue_radio_inner(
+        &mut self,
+        message: RadioMessage,
+        place_name: Option<&str>,
+        chatter_event: Option<BotChatterEvent>,
+        now: f32,
+        mode: BotChatterMode,
+        bypass_cooldown: bool,
+    ) {
+        if mode == BotChatterMode::Off || (!bypass_cooldown && now < self.next_radio_time) {
             return;
         }
         if mode == BotChatterMode::Minimal
@@ -1330,7 +1656,8 @@ impl BotTacticalBrain {
 }
 
 /// True when it is safe and beneficial to run with the Knife (`250 u/s`) during spawn rollout or
-/// long rotations, switching back to the primary rifle well before entering enemy LoS or contact.
+/// long rotations, switching back to the primary rifle from legitimate visual/acoustic perception
+/// and objective proximity (NEVER wallhacking `ctx.enemy_candidates` through walls).
 #[allow(clippy::too_many_arguments)]
 fn should_use_knife_rollout(
     ctx: &TacticalContext<'_>,
@@ -1342,6 +1669,7 @@ fn should_use_knife_rollout(
     want_c4: bool,
     use_key: bool,
     combat_out: &CombatOutput,
+    last_enemy_pos: Option<Vec3>,
     last_enemy_time: f32,
     noise_time: f32,
 ) -> bool {
@@ -1355,8 +1683,8 @@ fn should_use_knife_rollout(
         || combat_out.reload
         || combat_out.primary_attack
         || combat_out.secondary_attack
-        || ctx.now - last_enemy_time <= 3.5
-        || ctx.now - noise_time <= 2.5
+        || ctx.now - last_enemy_time <= 4.0
+        || ctx.now - noise_time <= 3.0
     {
         return false;
     }
@@ -1379,40 +1707,55 @@ fn should_use_knife_rollout(
         return false;
     };
     let dist_to_goal = ctx.pos.distance(goal);
-    if dist_to_goal <= 220.0 {
+    if dist_to_goal <= 720.0 {
         return false;
     }
 
-    // Never run with knife if any nearby enemy already has line of sight (<1900u) or is within
-    // pre-contact range (<1150u, even behind walls).
-    if ctx
-        .enemy_candidates
-        .iter()
-        .any(|e| e.has_los && ctx.pos.distance(e.pos) < 1900.0)
+    // Check audible enemy gunfire / footsteps / reloads within genuine hearing radius (no wallhack).
+    let audible_enemy_threat = ctx.sounds.iter().any(|s| {
+        s.source_id != Some(ctx.self_id)
+            && s.team != Some(ctx.team)
+            && (ctx.now - s.time) <= 2.5
+            && matches!(
+                s.kind,
+                SoundKind::Gunfire | SoundKind::Footstep | SoundKind::Reload
+            )
+            && ctx.pos.distance(s.pos)
+                <= if s.radius > 0.0 {
+                    s.radius
+                } else {
+                    s.kind.default_radius()
+                }
+    });
+    if audible_enemy_threat {
+        return false;
+    }
+
+    // Pull rifle when closing in on a recently remembered enemy sighting.
+    if let Some(ep) = last_enemy_pos
+        && (ctx.now - last_enemy_time) <= 10.0
+        && ctx.pos.distance(ep) <= 950.0
     {
         return false;
     }
-    let nearest_enemy_dist = ctx
-        .enemy_candidates
-        .iter()
-        .map(|e| ctx.pos.distance(e.pos))
-        .fold(f32::INFINITY, f32::min);
-    if ctx.enemy_candidates.is_empty() {
-        if dist_to_goal <= 450.0 {
-            return false;
-        }
-    } else if nearest_enemy_dist <= 1150.0 {
-        return false;
-    }
 
-    // Switch back to rifle before stepping into an active bombsite (unless fleeing C4 blast).
+    // Switch back to rifle before stepping into an active bombsite or hostage cluster
+    // (unless fleeing imminent C4 blast).
     if state != BotTacticalState::EscapeFromBomb {
-        if ctx.bomb_sites.iter().any(|s| ctx.pos.distance(*s) <= 320.0) {
+        if ctx.bomb_sites.iter().any(|s| ctx.pos.distance(*s) <= 350.0) {
             return false;
         }
         if ctx
             .planted_bomb_pos
             .is_some_and(|b| ctx.pos.distance(b) <= 550.0)
+        {
+            return false;
+        }
+        if ctx.team == BotTeam::CounterTerrorist
+            && ctx
+                .hostages
+                .iter()
+                .any(|h| !h.rescued && h.follower_id.is_none() && ctx.pos.distance(h.pos) <= 350.0)
         {
             return false;
         }
@@ -1741,9 +2084,12 @@ mod tests {
             smokes: &[],
             sounds: &[],
             incoming_radio: &[],
+            follow_leader_pos: None,
+            follow_leader_dead: false,
             human_teammate_alive: false,
             human_near_objective: false,
             has_c4: false,
+            has_defuser: false,
             in_bomb_zone: false,
             bomb_sites: &[],
             dropped_bomb_pos: None,
@@ -1980,6 +2326,7 @@ mod tests {
 
         // Human radio FollowMe -> bot switches to Follow and replies Affirmative.
         let follow_radio = [IncomingRadio {
+            event_seq: 1,
             sender_id: 9,
             sender_team: BotTeam::CounterTerrorist,
             sender_pos: Vec3::new(50.0, 50.0, 0.0),
@@ -1996,9 +2343,15 @@ mod tests {
             d_follow.outgoing_radio.as_ref().map(|r| r.message),
             Some(RadioMessage::Affirmative)
         );
+        // Repeating the same radio slice on subsequent ticks must NOT spam Affirmative again.
+        ctx.now = 10.2;
+        let d_follow_again = brain.step(&ctx);
+        assert_eq!(d_follow_again.state, BotTacticalState::Follow);
+        assert_eq!(d_follow_again.outgoing_radio, None);
 
         // Human radio ReportIn -> location-aware ReportingIn with place name.
         let report_radio = [IncomingRadio {
+            event_seq: 2,
             sender_id: 9,
             sender_team: BotTeam::CounterTerrorist,
             sender_pos: Vec3::new(50.0, 50.0, 0.0),
@@ -2099,5 +2452,155 @@ mod tests {
         assert_eq!(d_knife.state, BotTacticalState::Attack);
         assert_eq!(d_knife.move_goal, Some(Vec3::new(250.0, 0.0, 0.0)));
         assert!(!d_knife.walk);
+    }
+
+    #[test]
+    fn blind_state_elevated_smoke_wallhack_free_rollout_multi_hostage_and_radio_orders() {
+        let prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        let settings = BotSettings::default();
+
+        // 1. Elevated smoke sphere (`smoke_origin + (0,0,55)`, radius 115) blocks standing eye rays (`z=64`).
+        let smoke = [SmokeCloud {
+            center: Vec3::new(250.0, 0.0, 4.0) + Vec3::new(0.0, 0.0, 55.0),
+            radius: 115.0,
+        }];
+        assert!(segment_blocked_by_smoke(
+            Vec3::new(0.0, 0.0, 64.0),
+            Vec3::new(500.0, 0.0, 64.0),
+            &smoke
+        ));
+
+        // 2. Wallhack-free knife rollout: enemy behind wall (`has_los = false`, 300u away, silent)
+        // must NOT stop knife rollout when heading to a distant goal!
+        let mut roll_brain = BotTacticalBrain::default();
+        let behind_wall = [PerceivedEnemyCandidate {
+            id: 5,
+            pos: Vec3::new(300.0, 0.0, 0.0),
+            eye: Vec3::new(300.0, 0.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: false,
+            has_primary: true,
+            is_vip: false,
+        }];
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let mut roll_ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        roll_ctx.enemy_candidates = &behind_wall;
+        roll_ctx.patrol_waypoints = &waypoints;
+        let d_roll = roll_brain.step(&roll_ctx);
+        assert_eq!(
+            d_roll.combat.desired_weapon,
+            Some(BotWeapon::Knife),
+            "silent enemy behind wall must not wallhack-abort knife rollout"
+        );
+
+        // 3. Flashbang blindness enters `Blind` state and NEVER tracks a laterally moved enemy.
+        let mut blind_brain = BotTacticalBrain::default();
+        let visible_e = [PerceivedEnemyCandidate {
+            id: 5,
+            pos: Vec3::new(400.0, 0.0, 0.0),
+            eye: Vec3::new(400.0, 0.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: true,
+            has_primary: true,
+            is_vip: false,
+        }];
+        let mut b_ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        b_ctx.enemy_candidates = &visible_e;
+        let d_seen = blind_brain.step(&b_ctx);
+        assert_eq!(d_seen.state, BotTacticalState::Attack);
+        assert_eq!(
+            blind_brain.last_seen_pos_before_blind,
+            Some(Vec3::new(400.0, 0.0, 0.0))
+        );
+
+        // Now blind the bot (`blind_alpha = 255 -> 1.0`) and move enemy laterally to (0, 400, 0).
+        let moved_e = [PerceivedEnemyCandidate {
+            id: 5,
+            pos: Vec3::new(0.0, 400.0, 0.0),
+            eye: Vec3::new(0.0, 400.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: true,
+            has_primary: true,
+            is_vip: false,
+        }];
+        b_ctx.now = 10.2;
+        b_ctx.flash_alpha = 0.95;
+        b_ctx.enemy_candidates = &moved_e;
+        let d_blind = blind_brain.step(&b_ctx);
+        assert_eq!(d_blind.state, BotTacticalState::Blind);
+        assert_eq!(d_blind.visible_enemy_count, 0);
+        assert_eq!(
+            blind_brain.last_seen_pos_before_blind,
+            Some(Vec3::new(400.0, 0.0, 0.0)),
+            "pre-flash memory must NOT update to moved live enemy while blind"
+        );
+        assert_ne!(d_blind.move_goal, Some(Vec3::new(0.0, 400.0, 0.0)));
+
+        // 4. Multi-hostage gathering: with 1 hostage already following and a 2nd unfollowed nearby,
+        // CT gathers the 2nd hostage before escorting both to rescue.
+        let mut hos_brain = BotTacticalBrain::default();
+        let two_hostages = [
+            TacticalHostage {
+                id: 1,
+                pos: Vec3::new(380.0, -20.0, 0.0),
+                follower_id: Some(1),
+                rescued: false,
+            },
+            TacticalHostage {
+                id: 2,
+                pos: Vec3::new(420.0, 20.0, 0.0),
+                follower_id: None,
+                rescued: false,
+            },
+        ];
+        let rescue = [Vec3::new(-400.0, 0.0, 0.0)];
+        let mut h_ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        h_ctx.pos = Vec3::new(390.0, 10.0, 0.0);
+        h_ctx.hostages = &two_hostages;
+        h_ctx.rescue_zones = &rescue;
+        let d_gather2 = hos_brain.step(&h_ctx);
+        assert_eq!(d_gather2.state, BotTacticalState::RescueHostage);
+        assert_eq!(d_gather2.move_goal, Some(two_hostages[1].pos));
+        assert!(d_gather2.use_key);
+
+        // 5. Human radio HoldThisPosition -> HoldPosition, NeedBackup -> MoveTo, SectorClear clears noise.
+        let mut rad_brain = BotTacticalBrain::default();
+        let mut r_ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        let hold_radio = [IncomingRadio {
+            event_seq: 10,
+            sender_id: 0,
+            sender_team: BotTeam::CounterTerrorist,
+            sender_pos: Vec3::new(100.0, 0.0, 0.0),
+            sender_place: None,
+            message: RadioMessage::HoldThisPosition,
+            time: 10.0,
+            is_human: true,
+        }];
+        r_ctx.incoming_radio = &hold_radio;
+        let d_hold = rad_brain.step(&r_ctx);
+        assert_eq!(d_hold.state, BotTacticalState::HoldPosition);
+        assert_eq!(
+            d_hold.outgoing_radio.as_ref().map(|r| r.message),
+            Some(RadioMessage::Affirmative)
+        );
+        // Same event_seq on next tick fires zero duplicate replies.
+        r_ctx.now = 10.1;
+        assert_eq!(rad_brain.step(&r_ctx).outgoing_radio, None);
+
+        let backup_radio = [IncomingRadio {
+            event_seq: 11,
+            sender_id: 0,
+            sender_team: BotTeam::CounterTerrorist,
+            sender_pos: Vec3::new(600.0, 100.0, 0.0),
+            sender_place: None,
+            message: RadioMessage::NeedBackup,
+            time: 10.5,
+            is_human: true,
+        }];
+        r_ctx.now = 10.5;
+        r_ctx.incoming_radio = &backup_radio;
+        let d_backup = rad_brain.step(&r_ctx);
+        assert_eq!(d_backup.state, BotTacticalState::MoveTo);
+        assert_eq!(d_backup.move_goal, Some(Vec3::new(600.0, 100.0, 0.0)));
     }
 }
