@@ -47,8 +47,10 @@ fn bayer4x4(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let sample_rgb = textureSample(t_face, s_face, in.uv).rgb;
-    var rgb = clamp(sample_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let sample_rgb = clamp(textureSample(t_face, s_face, in.uv).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    // GoldSrc `texgammatable` power curve (`texgamma / gamma`, matching `BuildGammaTable`).
+    let gamma_exp = clamp(u.params.y / max(u.params.x, 0.1), 0.1, 4.0);
+    var rgb = clamp(pow(sample_rgb, vec3<f32>(gamma_exp)), vec3<f32>(0.0), vec3<f32>(1.0));
     if u.params.w > 0.5 {
         let d = bayer4x4(in.clip_pos.xy);
         let steps = vec3<f32>(31.0, 63.0, 31.0);

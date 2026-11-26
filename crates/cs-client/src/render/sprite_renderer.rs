@@ -421,6 +421,28 @@ impl SpriteRenderer {
         self.prepared_batches.clear();
     }
 
+    /// Number of sprites currently uploaded in GPU cache.
+    pub fn cached_sprite_count(&self) -> usize {
+        self.sprites.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Pre-upload `.spr` sprite textures into GPU caches at map load so combat effects never stall.
+    pub fn prewarm_sprites(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vfs: &Vfs,
+        spr_paths: &[&str],
+    ) -> usize {
+        let mut loaded = 0usize;
+        for &path in spr_paths {
+            if !path.is_empty() && self.ensure_loaded(device, queue, vfs, path).is_some() {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
     fn ensure_loaded(
         &mut self,
         device: &wgpu::Device,

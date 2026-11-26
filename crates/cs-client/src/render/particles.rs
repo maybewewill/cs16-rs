@@ -2,6 +2,9 @@
 //! simulation systems emitting geometry batches for [`FxRenderer`].
 
 use cs_clientcore::tempents::ParticleEffect;
+use cs_pm::collision::{
+    CONTENTS_EMPTY, CONTENTS_SKY, CONTENTS_SOLID, CONTENTS_WATER, Hull, WorldCollision,
+};
 use cs_proto48::tempent::{BeamParams, TempEffect};
 use glam::Vec3;
 
@@ -29,7 +32,7 @@ pub fn goldsrc_palette_rgb(idx: u8) -> [f32; 3] {
         12 => [0.25 + g * 0.70, 0.25 + g * 0.70, 0.10 + g * 0.20], // yellow
         13 => [0.10 + g * 0.35, 0.25 + g * 0.65, 0.65 + g * 0.35], // electric blue
         14 => [0.85 + g * 0.15, 0.35 + g * 0.60, 0.08 + g * 0.35], // bright ember
-        _ => [0.85 + g * 0.15, 0.78 + g * 0.22, 0.55 + g * 0.45],  // bright spark
+        _ => [0.85 + g * 0.15, 0.78 + g * 0.22, 0.55 + g * 0.45], // bright spark
     }
 }
 
@@ -44,6 +47,21 @@ pub struct Particle {
     pub die: f64,
     pub additive: bool,
     pub streak_len: f32,
+    /// Optional vertical kill plane Z (used by sky-clipped weather drops so rain/snow terminates
+    /// cleanly on roofs, ground, or water surfaces without leaking indoors).
+    pub kill_z: f32,
+    /// Weather particle kind (`0` = normal FX, `1` = rain, `2` = snow).
+    pub weather_kind: u8,
+    /// Whether `kill_z` represents a water surface (for `wsplash3.spr` impact rings).
+    pub hits_water: bool,
+}
+
+/// World-space rain impact event emitted when a sky-clipped rain drop hits ground/roof/water
+/// (consumed by client sprite/tempent layers to spawn `sprites/wsplash3.spr` impact rings).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherSplash {
+    pub origin: Vec3,
+    pub on_water: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,11 +97,161 @@ fn push_particle(particles: &mut Vec<Particle>, p: Particle) {
     particles.push(p);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn fx_particle(
+    origin: Vec3,
+    vel: Vec3,
+    accel: Vec3,
+    color: [f32; 4],
+    size: f32,
+    born: f64,
+    die: f64,
+    additive: bool,
+    streak_len: f32,
+) -> Particle {
+    Particle {
+        origin,
+        vel,
+        accel,
+        color,
+        size,
+        born,
+        die,
+        additive,
+        streak_len,
+        kill_z: f32::NEG_INFINITY,
+        weather_kind: 0,
+        hits_water: false,
+    }
+}
+
+/// Clip a candidate weather drop column `(x, y)` against world BSP collision:
+/// - Rejects any column inside solid geometry or underneath a non-sky roof/ceiling/overhang.
+/// - Requires unobstructed upward visibility to `CONTENTS_SKY` (or a `"sky"` face).
+/// - Returns `Some((spawn_z, kill_z, hits_water))` where `spawn_z` is guaranteed `CONTENTS_EMPTY`
+///   below the sky ceiling and `kill_z` is the exact ground/roof/water surface Z below it.
+pub fn clip_outdoor_weather_column(
+    coll: &WorldCollision,
+    x: f32,
+    y: f32,
+    cam_z: f32,
+    desired_spawn_z: f32,
+) -> Option<(f32, f32, bool)> {
+    let probe = Vec3::new(x, y, cam_z + 16.0);
+    let probe_contents = coll.point_contents(probe, Hull::Point);
+    if probe_contents == CONTENTS_SOLID || probe_contents == CONTENTS_SKY {
+        return None;
+    }
+
+    // 1. Upward trace: must reach unobstructed sky (`CONTENTS_SKY` or `"sky"` brush face).
+    let sky_target = Vec3::new(x, y, probe.z + 4096.0);
+    let up = coll.trace_world(probe, sky_target, Hull::Point);
+    if up.all_solid || up.start_solid {
+        return None;
+    }
+    let sky_above = up.hit_sky
+        || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point) == CONTENTS_SKY
+        || coll
+            .trace_texture(0, probe, up.end_pos + Vec3::new(0.0, 0.0, 4.0))
+            .is_some_and(|t| t.eq_ignore_ascii_case("sky"));
+    if !sky_above {
+        return None;
+    }
+
+    // 2. Choose `spawn_z` strictly inside `CONTENTS_EMPTY` below the sky ceiling.
+    let mut spawn_z = desired_spawn_z.min(up.end_pos.z - 8.0);
+    if spawn_z <= probe.z {
+        spawn_z = (probe.z + up.end_pos.z) * 0.5;
+    }
+    if coll.point_contents(Vec3::new(x, y, spawn_z), Hull::Point) != CONTENTS_EMPTY {
+        // Walk/binary-search down from `spawn_z` toward `probe.z` to stay below any `CONTENTS_SKY`
+        // volume (since `trace_world` traverses through `CONTENTS_SKY` leaves).
+        let mut lo = probe.z;
+        let mut hi = spawn_z;
+        if coll.point_contents(Vec3::new(x, y, lo), Hull::Point) != CONTENTS_EMPTY {
+            let mut found = None;
+            let mut z = probe.z + 16.0;
+            while z <= spawn_z {
+                if coll.point_contents(Vec3::new(x, y, z), Hull::Point) == CONTENTS_EMPTY {
+                    found = Some(z);
+                    break;
+                }
+                z += 16.0;
+            }
+            lo = found?;
+        }
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            if coll.point_contents(Vec3::new(x, y, mid), Hull::Point) == CONTENTS_EMPTY {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        spawn_z = lo - 2.0;
+        if coll.point_contents(Vec3::new(x, y, spawn_z), Hull::Point) != CONTENTS_EMPTY {
+            return None;
+        }
+    }
+
+    // 3. Downward trace from `spawn_z` to find exact roof/ground impact Z.
+    let start = Vec3::new(x, y, spawn_z);
+    let floor_target = Vec3::new(x, y, spawn_z - 2048.0);
+    let down = coll.trace_world(start, floor_target, Hull::Point);
+    if down.all_solid || down.start_solid {
+        return None;
+    }
+    let mut kill_z = down.end_pos.z;
+    let mut hits_water = false;
+
+    // 4. Water surface clipping: `trace_world` passes through `CONTENTS_WATER`, so detect water
+    // along `[kill_z, spawn_z]` and binary-search the exact water surface Z for `wsplash3.spr`.
+    let water_check_z = (kill_z + 2.0).min(spawn_z);
+    let mut water_lo =
+        if coll.point_contents(Vec3::new(x, y, water_check_z), Hull::Point) == CONTENTS_WATER {
+            Some(water_check_z)
+        } else {
+            let mut found = None;
+            let span = (spawn_z - kill_z).max(0.0);
+            if span > 4.0 {
+                let steps = ((span / 32.0).ceil() as usize).clamp(4, 32);
+                for i in 1..steps {
+                    let t = i as f32 / steps as f32;
+                    let z = spawn_z - span * t;
+                    if coll.point_contents(Vec3::new(x, y, z), Hull::Point) == CONTENTS_WATER {
+                        found = Some(z);
+                        break;
+                    }
+                }
+            }
+            found
+        };
+    if let Some(mut lo) = water_lo.take() {
+        let mut hi = spawn_z;
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            if coll.point_contents(Vec3::new(x, y, mid), Hull::Point) == CONTENTS_WATER {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        kill_z = lo;
+        hits_water = true;
+    }
+
+    if spawn_z <= kill_z + 4.0 {
+        return None;
+    }
+    Some((spawn_z, kill_z, hits_water))
+}
+
 #[derive(Debug, Clone)]
 pub struct ParticleSystem {
     particles: Vec<Particle>,
     rng: ParticleRng,
     weather_accum: f32,
+    pending_splashes: Vec<WeatherSplash>,
 }
 
 impl Default for ParticleSystem {
@@ -98,12 +266,32 @@ impl ParticleSystem {
             particles: Vec::new(),
             rng: ParticleRng(0x5EED_C516_9E37_79B9),
             weather_accum: 0.0,
+            pending_splashes: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.particles.clear();
         self.weather_accum = 0.0;
+        self.pending_splashes.clear();
+    }
+
+    /// Drain raindrop impact ring events (`sprites/wsplash3.spr`) recorded during [`Self::step`].
+    pub fn drain_weather_splashes(&mut self) -> Vec<WeatherSplash> {
+        std::mem::take(&mut self.pending_splashes)
+    }
+
+    /// Count of active weather (`rain`/`snow`) particles currently alive.
+    pub fn weather_particle_count(&self) -> usize {
+        self.particles
+            .iter()
+            .filter(|p| p.weather_kind != 0)
+            .count()
+    }
+
+    /// Iterate over currently active particles (for diagnostics and outdoor-clipping assertions).
+    pub fn particles(&self) -> &[Particle] {
+        &self.particles
     }
 
     pub fn len(&self) -> usize {
@@ -130,17 +318,17 @@ impl ParticleSystem {
                     };
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + rng.vec3(3.0),
+                        fx_particle(
+                            position + rng.vec3(3.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -400.0),
-                            color: col,
-                            size: 1.6,
-                            born: now,
-                            die: now + f64::from(rng.range(0.15, 0.4)),
-                            additive: col[0] > 0.9,
-                            streak_len: 0.02,
-                        },
+                            Vec3::new(0.0, 0.0, -400.0),
+                            col,
+                            1.6,
+                            now,
+                            now + f64::from(rng.range(0.15, 0.4)),
+                            col[0] > 0.9,
+                            0.02,
+                        ),
                     );
                 }
             }
@@ -149,17 +337,17 @@ impl ParticleSystem {
                     let vel = rng.vec3(110.0) + Vec3::new(0.0, 0.0, 40.0);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position,
+                        fx_particle(
+                            position,
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -320.0),
-                            color: [0.85, 0.72, 0.42, 0.85],
-                            size: 1.5,
-                            born: now,
-                            die: now + f64::from(rng.range(0.12, 0.3)),
-                            additive: true,
-                            streak_len: 0.025,
-                        },
+                            Vec3::new(0.0, 0.0, -320.0),
+                            [0.85, 0.72, 0.42, 0.85],
+                            1.5,
+                            now,
+                            now + f64::from(rng.range(0.12, 0.3)),
+                            true,
+                            0.025,
+                        ),
                     );
                 }
             }
@@ -168,17 +356,17 @@ impl ParticleSystem {
                     let vel = rng.vec3(160.0) + Vec3::new(0.0, 0.0, 70.0);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position,
+                        fx_particle(
+                            position,
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -480.0),
-                            color: [1.0, 0.88, 0.48, 1.0],
-                            size: 1.4,
-                            born: now,
-                            die: now + f64::from(rng.range(0.2, 0.5)),
-                            additive: true,
-                            streak_len: 0.035,
-                        },
+                            Vec3::new(0.0, 0.0, -480.0),
+                            [1.0, 0.88, 0.48, 1.0],
+                            1.4,
+                            now,
+                            now + f64::from(rng.range(0.2, 0.5)),
+                            true,
+                            0.035,
+                        ),
                     );
                 }
             }
@@ -187,17 +375,17 @@ impl ParticleSystem {
                     let vel = rng.vec3(32.0) + Vec3::new(0.0, 0.0, 28.0);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + rng.vec3(8.0),
+                        fx_particle(
+                            position + rng.vec3(8.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, 20.0),
-                            color: [1.0, 0.65, 0.25, 0.9],
-                            size: 2.2,
-                            born: now,
-                            die: now + 0.25,
-                            additive: true,
-                            streak_len: 0.0,
-                        },
+                            Vec3::new(0.0, 0.0, 20.0),
+                            [1.0, 0.65, 0.25, 0.9],
+                            2.2,
+                            now,
+                            now + 0.25,
+                            true,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -212,17 +400,17 @@ impl ParticleSystem {
                     let vel = rng.vec3(220.0) + Vec3::new(0.0, 0.0, 60.0);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + rng.vec3(8.0),
+                        fx_particle(
+                            position + rng.vec3(8.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -300.0),
-                            color: [c[0], c[1], c[2], 0.95],
-                            size: 2.4,
-                            born: now,
-                            die: now + f64::from(rng.range(0.35, 0.85)),
-                            additive: false,
-                            streak_len: 0.0,
-                        },
+                            Vec3::new(0.0, 0.0, -300.0),
+                            [c[0], c[1], c[2], 0.95],
+                            2.4,
+                            now,
+                            now + f64::from(rng.range(0.35, 0.85)),
+                            false,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -238,17 +426,17 @@ impl ParticleSystem {
                     let vel = rng.vec3(220.0) + Vec3::new(0.0, 0.0, 60.0);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + rng.vec3(8.0),
+                        fx_particle(
+                            position + rng.vec3(8.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -300.0),
-                            color: [c[0], c[1], c[2], 0.95],
-                            size: 2.4,
-                            born: now,
-                            die: now + f64::from(rng.range(0.35, 0.85)),
-                            additive: false,
-                            streak_len: 0.0,
-                        },
+                            Vec3::new(0.0, 0.0, -300.0),
+                            [c[0], c[1], c[2], 0.95],
+                            2.4,
+                            now,
+                            now + f64::from(rng.range(0.35, 0.85)),
+                            false,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -266,17 +454,17 @@ impl ParticleSystem {
                     let vel = dir * speed + rng.vec3(45.0);
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -520.0),
-                            color: [c[0].max(0.55), c[1] * 0.25, c[2] * 0.25, 0.92],
-                            size: 2.0,
-                            born: now,
-                            die: now + f64::from(rng.range(0.3, 0.7)),
-                            additive: false,
-                            streak_len: 0.015,
-                        },
+                            Vec3::new(0.0, 0.0, -520.0),
+                            [c[0].max(0.55), c[1] * 0.25, c[2] * 0.25, 0.92],
+                            2.0,
+                            now,
+                            now + f64::from(rng.range(0.3, 0.7)),
+                            false,
+                            0.015,
+                        ),
                     );
                 }
             }
@@ -293,17 +481,17 @@ impl ParticleSystem {
                     let vel = dir * base_speed + rng.vec3(50.0);
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -450.0),
-                            color: [c[0].max(0.5), c[1] * 0.3, c[2] * 0.25, 0.9],
-                            size: 1.8,
-                            born: now,
-                            die: now + f64::from(rng.range(0.25, 0.6)),
-                            additive: false,
-                            streak_len: 0.0,
-                        },
+                            Vec3::new(0.0, 0.0, -450.0),
+                            [c[0].max(0.5), c[1] * 0.3, c[2] * 0.25, 0.9],
+                            1.8,
+                            now,
+                            now + f64::from(rng.range(0.25, 0.6)),
+                            false,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -324,17 +512,17 @@ impl ParticleSystem {
                     let vel = dir * base + rng.vec3(jitter);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: start,
+                        fx_particle(
+                            start,
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -600.0),
-                            color: [c[0], c[1], c[2], 1.0],
-                            size: 1.3,
-                            born: now,
-                            die: now + f64::from(rng.range(0.25, 0.55)),
-                            additive: true,
-                            streak_len: 0.04,
-                        },
+                            Vec3::new(0.0, 0.0, -600.0),
+                            [c[0], c[1], c[2], 1.0],
+                            1.3,
+                            now,
+                            now + f64::from(rng.range(0.25, 0.55)),
+                            true,
+                            0.04,
+                        ),
                     );
                 }
             }
@@ -344,21 +532,21 @@ impl ParticleSystem {
                     let ember = rng.next_f32() < 0.35;
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + rng.vec3(6.0),
+                        fx_particle(
+                            position + rng.vec3(6.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -400.0),
-                            color: if ember {
+                            Vec3::new(0.0, 0.0, -400.0),
+                            if ember {
                                 [1.0, 0.5, 0.15, 0.95]
                             } else {
                                 [0.18, 0.16, 0.18, 0.9]
                             },
-                            size: 2.5,
-                            born: now,
-                            die: now + f64::from(rng.range(0.4, 1.0)),
-                            additive: ember,
-                            streak_len: 0.0,
-                        },
+                            2.5,
+                            now,
+                            now + f64::from(rng.range(0.4, 1.0)),
+                            ember,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -367,17 +555,18 @@ impl ParticleSystem {
                     let vel = rng.vec3(120.0) + Vec3::new(0.0, 0.0, rng.range(120.0, 260.0));
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + Vec3::new(rng.range(-24.0, 24.0), rng.range(-24.0, 24.0), 0.0),
+                        fx_particle(
+                            position
+                                + Vec3::new(rng.range(-24.0, 24.0), rng.range(-24.0, 24.0), 0.0),
                             vel,
-                            accel: Vec3::new(0.0, 0.0, -350.0),
-                            color: [1.0, rng.range(0.25, 0.7), 0.08, 0.95],
-                            size: 2.6,
-                            born: now,
-                            die: now + f64::from(rng.range(0.6, 1.4)),
-                            additive: true,
-                            streak_len: 0.02,
-                        },
+                            Vec3::new(0.0, 0.0, -350.0),
+                            [1.0, rng.range(0.25, 0.7), 0.08, 0.95],
+                            2.6,
+                            now,
+                            now + f64::from(rng.range(0.6, 1.4)),
+                            true,
+                            0.02,
+                        ),
                     );
                 }
             }
@@ -385,21 +574,26 @@ impl ParticleSystem {
                 for _ in 0..40 {
                     let angle = rng.range(0.0, std::f32::consts::TAU);
                     let r = rng.range(12.0, 32.0);
-                    let origin = position + Vec3::new(angle.cos() * r, angle.sin() * r, rng.range(-24.0, 24.0));
-                    let vel = Vec3::new(angle.cos() * 40.0, angle.sin() * 40.0, rng.range(-20.0, 40.0));
+                    let origin = position
+                        + Vec3::new(angle.cos() * r, angle.sin() * r, rng.range(-24.0, 24.0));
+                    let vel = Vec3::new(
+                        angle.cos() * 40.0,
+                        angle.sin() * 40.0,
+                        rng.range(-20.0, 40.0),
+                    );
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
                             vel,
-                            accel: Vec3::ZERO,
-                            color: [0.45, 0.85, 1.0, 0.9],
-                            size: 2.2,
-                            born: now,
-                            die: now + f64::from(rng.range(0.3, 0.65)),
-                            additive: true,
-                            streak_len: 0.0,
-                        },
+                            Vec3::ZERO,
+                            [0.45, 0.85, 1.0, 0.9],
+                            2.2,
+                            now,
+                            now + f64::from(rng.range(0.3, 0.65)),
+                            true,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -418,17 +612,17 @@ impl ParticleSystem {
                     let vel = (position - origin) / dur;
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
                             vel,
-                            accel: Vec3::ZERO,
-                            color: [0.65, 0.9, 1.0, 0.95],
-                            size: 2.0,
-                            born: now,
-                            die: now + f64::from(dur),
-                            additive: true,
-                            streak_len: 0.03,
-                        },
+                            Vec3::ZERO,
+                            [0.65, 0.9, 1.0, 0.95],
+                            2.0,
+                            now,
+                            now + f64::from(dur),
+                            true,
+                            0.03,
+                        ),
                     );
                 }
             }
@@ -437,22 +631,27 @@ impl ParticleSystem {
                 for _ in 0..48 {
                     let angle = rng.range(0.0, std::f32::consts::TAU);
                     let rad = rng.range(8.0, 64.0);
-                    let origin = position + Vec3::new(angle.cos() * rad, angle.sin() * rad, rng.range(0.0, 64.0));
-                    let dir = if reverse { origin - position } else { position - origin };
+                    let origin = position
+                        + Vec3::new(angle.cos() * rad, angle.sin() * rad, rng.range(0.0, 64.0));
+                    let dir = if reverse {
+                        origin - position
+                    } else {
+                        position - origin
+                    };
                     let vel = dir.normalize_or_zero() * 90.0;
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
                             vel,
-                            accel: Vec3::ZERO,
-                            color: [0.25, 0.95, 0.4, 0.9],
-                            size: 2.2,
-                            born: now,
-                            die: now + 0.8,
-                            additive: true,
-                            streak_len: 0.02,
-                        },
+                            Vec3::ZERO,
+                            [0.25, 0.95, 0.4, 0.9],
+                            2.2,
+                            now,
+                            now + 0.8,
+                            true,
+                            0.02,
+                        ),
                     );
                 }
             }
@@ -469,17 +668,17 @@ impl ParticleSystem {
                     let dir = rng.vec3(1.0).normalize_or(Vec3::Z);
                     push_particle(
                         particles,
-                        Particle {
-                            origin: position + dir * rng.range(0.0, rad * 0.25),
-                            vel: dir * (rad * 1.6),
-                            accel: Vec3::new(0.0, 0.0, -120.0),
-                            color: [c[0], c[1], c[2], 0.95],
-                            size: 2.4,
-                            born: now,
-                            die: now + dur,
-                            additive: false,
-                            streak_len: 0.0,
-                        },
+                        fx_particle(
+                            position + dir * rng.range(0.0, rad * 0.25),
+                            dir * (rad * 1.6),
+                            Vec3::new(0.0, 0.0, -120.0),
+                            [c[0], c[1], c[2], 0.95],
+                            2.4,
+                            now,
+                            now + dur,
+                            false,
+                            0.0,
+                        ),
                     );
                 }
             }
@@ -493,17 +692,17 @@ impl ParticleSystem {
                 let c = goldsrc_palette_rgb(color);
                 push_particle(
                     particles,
-                    Particle {
+                    fx_particle(
                         origin,
-                        vel: velocity,
-                        accel: Vec3::ZERO,
-                        color: [c[0].max(0.65), c[1].max(0.55), c[2], 0.95],
-                        size: 1.5,
-                        born: now,
-                        die: now + f64::from(life.max(0.05)),
-                        additive: true,
-                        streak_len: 0.06,
-                    },
+                        velocity,
+                        Vec3::ZERO,
+                        [c[0].max(0.65), c[1].max(0.55), c[2], 0.95],
+                        1.5,
+                        now,
+                        now + f64::from(life.max(0.05)),
+                        true,
+                        0.06,
+                    ),
                 );
             }
             ParticleEffect::MultiGunshot {
@@ -524,17 +723,17 @@ impl ParticleSystem {
                         );
                     push_particle(
                         particles,
-                        Particle {
+                        fx_particle(
                             origin,
-                            vel: spread.normalize_or_zero() * 900.0,
-                            accel: Vec3::ZERO,
-                            color: [1.0, 0.85, 0.45, 0.85],
-                            size: 1.3,
-                            born: now,
-                            die: now + 0.14,
-                            additive: true,
-                            streak_len: 0.04,
-                        },
+                            spread.normalize_or_zero() * 900.0,
+                            Vec3::ZERO,
+                            [1.0, 0.85, 0.45, 0.85],
+                            1.3,
+                            now,
+                            now + 0.14,
+                            true,
+                            0.04,
+                        ),
                     );
                 }
             }
@@ -552,33 +751,33 @@ impl ParticleSystem {
                 ];
                 push_particle(
                     particles,
-                    Particle {
-                        origin: start,
-                        vel: end - start,
-                        accel: Vec3::ZERO,
-                        color: col,
-                        size: 1.2,
-                        born: now,
-                        die: now + f64::from(life.max(0.1)),
-                        additive: true,
-                        streak_len: 1.0,
-                    },
+                    fx_particle(
+                        start,
+                        end - start,
+                        Vec3::ZERO,
+                        col,
+                        1.2,
+                        now,
+                        now + f64::from(life.max(0.1)),
+                        true,
+                        1.0,
+                    ),
                 );
             }
             ParticleEffect::ShowLine { start, end } => {
                 push_particle(
                     particles,
-                    Particle {
-                        origin: start,
-                        vel: end - start,
-                        accel: Vec3::ZERO,
-                        color: [1.0, 0.35, 0.35, 0.9],
-                        size: 1.2,
-                        born: now,
-                        die: now + 1.0,
-                        additive: true,
-                        streak_len: 1.0,
-                    },
+                    fx_particle(
+                        start,
+                        end - start,
+                        Vec3::ZERO,
+                        [1.0, 0.35, 0.35, 0.9],
+                        1.2,
+                        now,
+                        now + 1.0,
+                        true,
+                        1.0,
+                    ),
                 );
             }
             ParticleEffect::Box {
@@ -605,95 +804,166 @@ impl ParticleSystem {
                     Vec3::new(min.x, max.y, max.z),
                 ];
                 let edges = [
-                    (0, 1), (1, 2), (2, 3), (3, 0),
-                    (4, 5), (5, 6), (6, 7), (7, 4),
-                    (0, 4), (1, 5), (2, 6), (3, 7),
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 0),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 4),
+                    (0, 4),
+                    (1, 5),
+                    (2, 6),
+                    (3, 7),
                 ];
                 for (a, b) in edges {
                     push_particle(
                         particles,
-                        Particle {
-                            origin: corners[a],
-                            vel: corners[b] - corners[a],
-                            accel: Vec3::ZERO,
-                            color: col,
-                            size: 1.1,
-                            born: now,
+                        fx_particle(
+                            corners[a],
+                            corners[b] - corners[a],
+                            Vec3::ZERO,
+                            col,
+                            1.1,
+                            now,
                             die,
-                            additive: true,
-                            streak_len: 1.0,
-                        },
+                            true,
+                            1.0,
+                        ),
                     );
                 }
             }
             ParticleEffect::SmokeTrail { position } => {
                 push_particle(
                     particles,
-                    Particle {
-                        origin: position + rng.vec3(3.0),
-                        vel: rng.vec3(10.0) + Vec3::new(0.0, 0.0, rng.range(16.0, 32.0)),
-                        accel: Vec3::new(0.0, 0.0, 12.0),
-                        color: [0.58, 0.58, 0.58, 0.45],
-                        size: 4.5,
-                        born: now,
-                        die: now + f64::from(rng.range(0.4, 0.9)),
-                        additive: false,
-                        streak_len: 0.0,
-                    },
+                    fx_particle(
+                        position + rng.vec3(3.0),
+                        rng.vec3(10.0) + Vec3::new(0.0, 0.0, rng.range(16.0, 32.0)),
+                        Vec3::new(0.0, 0.0, 12.0),
+                        [0.58, 0.58, 0.58, 0.45],
+                        4.5,
+                        now,
+                        now + f64::from(rng.range(0.4, 0.9)),
+                        false,
+                        0.0,
+                    ),
                 );
             }
         }
     }
 
     /// Spawn client-side weather particles around the camera from `ReceiveW` (`0` off, `1` rain, `2` snow).
+    /// Prefer [`Self::step_weather_world`] whenever [`WorldCollision`] is available so indoor
+    /// rooms/tunnels receive zero rain or snow.
     pub fn step_weather(&mut self, now: f64, dt: f32, weather: u8, camera_pos: Vec3) {
-        if weather == 0 || dt <= 0.0 {
+        self.step_weather_world(now, dt, weather, 1, camera_pos, None);
+    }
+
+    /// Spawn sky-clipped outdoor weather particles (`cl_weather 1/2/3`, `ReceiveW` `1` = rain,
+    /// `2` = snow, `3` = heavy rain) using `WorldCollision`:
+    /// 1. Traces upward from `(x, y)` to require unobstructed `CONTENTS_SKY` overhead (rejecting
+    ///    all indoor rooms, tunnels, and under-roof spaces).
+    /// 2. Traces downward to record exact roof/ground/water `kill_z` and water contact so drops
+    ///    terminate cleanly and emit `wsplash3.spr` impact rings on impact.
+    pub fn step_weather_world(
+        &mut self,
+        now: f64,
+        dt: f32,
+        weather: u8,
+        density: u8,
+        camera_pos: Vec3,
+        collision: Option<&WorldCollision>,
+    ) {
+        if weather == 0 || density == 0 || dt <= 0.0 {
             return;
         }
-        let rate = if weather == 1 { 180.0 } else { 90.0 };
+        let is_snow = weather == 2;
+        let density_scale = match density.min(3) {
+            1 => 1.0,
+            2 => 1.5,
+            _ => 2.0,
+        };
+        let heavy_mul = if weather >= 3 { 1.35 } else { 1.0 };
+        let base_rate = if is_snow { 90.0 } else { 180.0 };
+        let rate = base_rate * density_scale * heavy_mul;
         self.weather_accum += dt * rate;
-        let count = (self.weather_accum.floor() as usize).min(48);
+        let count = (self.weather_accum.floor() as usize).min(64);
         self.weather_accum -= count as f32;
         let rng = &mut self.rng;
         let particles = &mut self.particles;
+
         for _ in 0..count {
-            let offset = Vec3::new(
-                rng.range(-384.0, 384.0),
-                rng.range(-384.0, 384.0),
-                rng.range(64.0, 256.0),
-            );
-            if weather == 1 {
+            let ox = rng.range(-384.0, 384.0);
+            let oy = rng.range(-384.0, 384.0);
+            let oz = rng.range(64.0, 256.0);
+            let x = camera_pos.x + ox;
+            let y = camera_pos.y + oy;
+            let mut spawn_z = camera_pos.z + oz;
+            let mut kill_z = f32::NEG_INFINITY;
+            let mut hits_water = false;
+
+            if let Some(coll) = collision {
+                let Some((clamped_z, surface_z, on_water)) =
+                    clip_outdoor_weather_column(coll, x, y, camera_pos.z, spawn_z)
+                else {
+                    continue;
+                };
+                spawn_z = clamped_z;
+                kill_z = surface_z;
+                hits_water = on_water;
+            }
+
+            if !is_snow {
                 let vx = rng.range(-18.0, 18.0);
                 let vy = rng.range(-18.0, 18.0);
+                let vz = -650.0f32;
+                let max_life = if kill_z.is_finite() {
+                    ((spawn_z - kill_z) / (-vz) + 0.05).clamp(0.05, 1.5)
+                } else {
+                    0.65
+                };
                 push_particle(
                     particles,
                     Particle {
-                        origin: camera_pos + offset,
-                        vel: Vec3::new(vx, vy, -650.0),
+                        origin: Vec3::new(x, y, spawn_z),
+                        vel: Vec3::new(vx, vy, vz),
                         accel: Vec3::ZERO,
                         color: [0.68, 0.78, 0.9, 0.5],
                         size: 0.9,
                         born: now,
-                        die: now + 0.65,
+                        die: now + f64::from(max_life),
                         additive: false,
                         streak_len: 0.03,
+                        kill_z,
+                        weather_kind: 1,
+                        hits_water,
                     },
                 );
             } else {
                 let vx = rng.range(-28.0, 28.0);
                 let vy = rng.range(-28.0, 28.0);
+                let vz = -75.0f32;
+                let max_life = if kill_z.is_finite() {
+                    ((spawn_z - kill_z) / (-vz) + 0.1).clamp(0.1, 4.0)
+                } else {
+                    2.5
+                };
                 push_particle(
                     particles,
                     Particle {
-                        origin: camera_pos + offset,
-                        vel: Vec3::new(vx, vy, -75.0),
+                        origin: Vec3::new(x, y, spawn_z),
+                        vel: Vec3::new(vx, vy, vz),
                         accel: Vec3::ZERO,
                         color: [0.95, 0.97, 1.0, 0.75],
                         size: 1.8,
                         born: now,
-                        die: now + 2.5,
+                        die: now + f64::from(max_life),
                         additive: false,
                         streak_len: 0.0,
+                        kill_z,
+                        weather_kind: 2,
+                        hits_water,
                     },
                 );
             }
@@ -702,6 +972,7 @@ impl ParticleSystem {
 
     pub fn step(&mut self, now: f64, dt: f32) {
         let step_dt = dt.max(0.0);
+        let mut new_splashes = Vec::new();
         self.particles.retain_mut(|p| {
             if now >= p.die {
                 return false;
@@ -710,8 +981,47 @@ impl ParticleSystem {
                 p.vel += p.accel * step_dt;
                 p.origin += p.vel * step_dt;
             }
+            if p.kill_z.is_finite() && p.origin.z <= p.kill_z {
+                if p.weather_kind == 1 && new_splashes.len() < 32 {
+                    new_splashes.push(WeatherSplash {
+                        origin: Vec3::new(p.origin.x, p.origin.y, p.kill_z),
+                        on_water: p.hits_water,
+                    });
+                }
+                return false;
+            }
             true
         });
+
+        for splash in new_splashes {
+            if self.pending_splashes.len() < 128 {
+                self.pending_splashes.push(splash);
+            }
+            // Also emit a subtle immediate impact droplet/ring FX so rain hits sparkle even
+            // before external `wsplash3.spr` tempent hooks drain `pending_splashes`.
+            let col = if splash.on_water {
+                [0.78, 0.88, 0.98, 0.55]
+            } else {
+                [0.72, 0.80, 0.90, 0.40]
+            };
+            push_particle(
+                &mut self.particles,
+                Particle {
+                    origin: splash.origin + Vec3::new(0.0, 0.0, 0.5),
+                    vel: Vec3::new(0.0, 0.0, 12.0),
+                    accel: Vec3::new(0.0, 0.0, -90.0),
+                    color: col,
+                    size: if splash.on_water { 2.4 } else { 1.4 },
+                    born: now,
+                    die: now + 0.14,
+                    additive: false,
+                    streak_len: 0.0,
+                    kill_z: f32::NEG_INFINITY,
+                    weather_kind: 0,
+                    hits_water: false,
+                },
+            );
+        }
     }
 
     pub fn emit_fx(&self, now: f64, beams: &mut Vec<FxBeam>, points: &mut Vec<FxPoint>) {
@@ -1075,7 +1385,9 @@ impl BeamSystem {
                 }
                 BeamShape::FollowTrail { entity, points } => {
                     if let Some(p) = entity_pos(*entity)
-                        && points.last().is_none_or(|last| last.distance_squared(p) > 4.0)
+                        && points
+                            .last()
+                            .is_none_or(|last| last.distance_squared(p) > 4.0)
                     {
                         if points.len() >= 32 {
                             points.remove(0);
@@ -1117,9 +1429,11 @@ impl BeamSystem {
                             let next = if i == segs {
                                 *end
                             } else {
-                                let phase = (now as f32) * 18.0 + (b.seed as f32) + (i as f32) * 2.3;
+                                let phase =
+                                    (now as f32) * 18.0 + (b.seed as f32) + (i as f32) * 2.3;
                                 let env = (t * std::f32::consts::PI).sin();
-                                base + (ortho_a * phase.sin() + ortho_b * phase.cos()) * (b.noise * env)
+                                base + (ortho_a * phase.sin() + ortho_b * phase.cos())
+                                    * (b.noise * env)
                             };
                             out.push(FxBeam {
                                 start: prev,
@@ -1249,5 +1563,120 @@ mod tests {
         assert_eq!(bs.len(), 2);
         bs.kill_entity_beams(7);
         assert_eq!(bs.len(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_outdoor_weather_zero_indoor_particles_under_roofs_on_cs_office_and_de_aztec() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = cs_vfs::Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+
+        for (map_name, weather_mode) in [("cs_office", 2u8), ("de_aztec", 1u8)] {
+            let Ok(map) = cs_assets::bsp::BspMap::load(&vfs, map_name) else {
+                continue;
+            };
+            let coll = WorldCollision::from_bsp(&map);
+            let mut indoor_points = Vec::new();
+            let mut outdoor_points = Vec::new();
+            for ent in &map.entities {
+                let Some(origin) = ent.get_vec3("origin") else {
+                    continue;
+                };
+                let probe = origin + Vec3::new(0.0, 0.0, 16.0);
+                if coll.point_contents(probe, Hull::Point) != CONTENTS_EMPTY {
+                    continue;
+                }
+                let up = coll.trace_world(probe, probe + Vec3::new(0.0, 0.0, 4096.0), Hull::Point);
+                if up.all_solid || up.start_solid {
+                    continue;
+                }
+                let has_sky = up.hit_sky
+                    || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point)
+                        == CONTENTS_SKY
+                    || coll
+                        .trace_texture(0, probe, up.end_pos + Vec3::new(0.0, 0.0, 4.0))
+                        .is_some_and(|t| t.eq_ignore_ascii_case("sky"));
+                if has_sky {
+                    outdoor_points.push(origin);
+                } else {
+                    indoor_points.push(origin);
+                }
+            }
+            assert!(
+                !indoor_points.is_empty() && !outdoor_points.is_empty(),
+                "{map_name}: expected both indoor ({}) and outdoor ({}) entity points",
+                indoor_points.len(),
+                outdoor_points.len()
+            );
+
+            // 1. Every single indoor column under a roof MUST be rejected (`None`).
+            for &p in &indoor_points {
+                assert!(
+                    clip_outdoor_weather_column(&coll, p.x, p.y, p.z, p.z + 160.0).is_none(),
+                    "{map_name}: indoor point {p:?} under roof must never spawn weather"
+                );
+            }
+
+            // 2. Stepping weather from both indoor & outdoor camera origins must NEVER spawn any
+            //    particle underneath a roof, and outdoor drops must terminate & emit splashes.
+            let mut ps = ParticleSystem::new();
+            let indoor_cam = indoor_points[0];
+            for step in 0..10 {
+                ps.step_weather_world(
+                    step as f64 * 0.05,
+                    0.05,
+                    weather_mode,
+                    2,
+                    indoor_cam,
+                    Some(&coll),
+                );
+            }
+            for p in ps.particles() {
+                if p.weather_kind != 0 {
+                    let up = coll.trace_world(
+                        p.origin,
+                        p.origin + Vec3::new(0.0, 0.0, 4096.0),
+                        Hull::Point,
+                    );
+                    let under_sky = up.hit_sky
+                        || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point)
+                            == CONTENTS_SKY
+                        || coll
+                            .trace_texture(0, p.origin, up.end_pos + Vec3::new(0.0, 0.0, 4.0))
+                            .is_some_and(|t| t.eq_ignore_ascii_case("sky"));
+                    assert!(
+                        under_sky,
+                        "{map_name}: weather particle spawned indoors at {:?}",
+                        p.origin
+                    );
+                    assert!(p.kill_z.is_finite() && p.origin.z > p.kill_z);
+                }
+            }
+
+            ps.clear();
+            let outdoor_cam = outdoor_points[0];
+            let mut splashes = Vec::new();
+            for step in 0..25 {
+                let now = step as f64 * 0.05;
+                ps.step_weather_world(now, 0.05, weather_mode, 2, outdoor_cam, Some(&coll));
+                ps.step(now + 0.05, 0.05);
+                splashes.extend(ps.drain_weather_splashes());
+            }
+            assert!(
+                ps.weather_particle_count() > 0,
+                "{map_name}: expected outdoor weather particles around {outdoor_cam:?}"
+            );
+            if weather_mode == 1 {
+                assert!(
+                    !splashes.is_empty(),
+                    "{map_name}: falling outdoor rain should emit wsplash3 impact events"
+                );
+            }
+        }
     }
 }

@@ -268,6 +268,9 @@ pub struct RenderEntity {
     pub blending: [u8; 2],
     pub gait: Option<(i32, f32)>,
     pub prev_sequence: Option<(i32, f32, f32)>,
+    /// Optional previous-sequence blending bytes (`e.latched.prevseqblending`) used during
+    /// upper-body sequence crossfade transitions.
+    pub prev_seq_blending: Option<[u8; 2]>,
     pub scroll_speed: f32,
     /// Team-colored X-Ray silhouette RGB (`spec_xray 1`, strict spectator/demo gate enforced by
     /// `ViewBuilder`). `None` suppresses the second occluded pass.
@@ -302,6 +305,7 @@ impl RenderEntity {
             blending: [0, 0],
             gait: None,
             prev_sequence: None,
+            prev_seq_blending: None,
             scroll_speed: 0.0,
             xray_color: None,
         }
@@ -823,6 +827,7 @@ pub struct StudioDraw {
     pub blending: [u8; 2],
     pub gait: Option<(i32, f32)>,
     pub prev_sequence: Option<(i32, f32, f32)>,
+    pub prev_seq_blending: Option<[u8; 2]>,
     pub mode: EntRenderMode,
     pub renderfx: u8,
     pub rendercolor: [f32; 3],
@@ -907,7 +912,10 @@ pub fn build_draw_lists_tracked(
             if b <= 0 {
                 continue;
             }
-            (b.clamp(0, 255) as f32 / 255.0, f32::from(e.renderamt) / 255.0)
+            (
+                b.clamp(0, 255) as f32 / 255.0,
+                f32::from(e.renderamt) / 255.0,
+            )
         };
         let solid = is_opaque_entity(e.rendermode, e.renderfx);
         let rank = render_mode_rank(e.rendermode);
@@ -954,6 +962,7 @@ pub fn build_draw_lists_tracked(
                 blending: e.blending,
                 gait: e.gait,
                 prev_sequence: e.prev_sequence,
+                prev_seq_blending: e.prev_seq_blending,
                 mode: e.rendermode,
                 renderfx: e.renderfx,
                 rendercolor: render_color(e.rendercolor),
@@ -1096,11 +1105,20 @@ mod tests {
     #[test]
     fn studio_matrix_scale_and_pitch_sign() {
         let m = studio_matrix(Vec3::ZERO, Vec3::ZERO, 2.0, false);
-        assert!(approx(m.transform_vector3(Vec3::X), Vec3::new(2.0, 0.0, 0.0)));
+        assert!(approx(
+            m.transform_vector3(Vec3::X),
+            Vec3::new(2.0, 0.0, 0.0)
+        ));
         let m0 = studio_matrix(Vec3::ZERO, Vec3::ZERO, 0.0, false);
-        assert!(approx(m0.transform_vector3(Vec3::X), Vec3::X), "scale 0 means 1");
+        assert!(
+            approx(m0.transform_vector3(Vec3::X), Vec3::X),
+            "scale 0 means 1"
+        );
         let m = studio_matrix(Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0), 1.0, false);
-        assert!(m.transform_vector3(Vec3::X).z > 0.0, "negated pitch lifts the nose");
+        assert!(
+            m.transform_vector3(Vec3::X).z > 0.0,
+            "negated pitch lifts the nose"
+        );
         // gl_studio.c:543: players only aim, the model is not pitched.
         let m = studio_matrix(Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0), 1.0, true);
         assert!(approx(m.transform_vector3(Vec3::X), Vec3::X));
@@ -1143,7 +1161,11 @@ mod tests {
         e.origin = Vec3::new(-10.0, 0.0, 0.0);
         assert_eq!(fx_blend(&e, 0.0, &view()), 0);
         e.renderfx = RENDERFX_DISTORT;
-        assert_eq!(fx_blend(&e, 0.0, &view()), 180, "distort ignores the view side");
+        assert_eq!(
+            fx_blend(&e, 0.0, &view()),
+            180,
+            "distort ignores the view side"
+        );
     }
 
     #[test]
@@ -1155,7 +1177,10 @@ mod tests {
         assert!(is_opaque_entity(Normal, RENDERFX_LIGHT_MULTIPLIER));
         assert!(!is_opaque_entity(Normal, RENDERFX_PULSE_SLOW));
         assert!(!is_opaque_entity(Normal, RENDERFX_HOLOGRAM));
-        assert!(!is_opaque_entity(TransAlpha, RENDERFX_NONE), "gl_local.h:76");
+        assert!(
+            !is_opaque_entity(TransAlpha, RENDERFX_NONE),
+            "gl_local.h:76"
+        );
         assert!(!is_opaque_entity(TransAdd, RENDERFX_NONE));
     }
 
@@ -1183,7 +1208,13 @@ mod tests {
     #[test]
     fn sprite_parallel_uses_view_axes() {
         let v = ViewBasis::from_angles(Vec3::ZERO, Vec3::new(0.0, 90.0, 0.0));
-        let a = sprite_axes(SpriteType::Parallel, Vec3::new(5.0, 5.0, 5.0), Vec3::ZERO, &v).unwrap();
+        let a = sprite_axes(
+            SpriteType::Parallel,
+            Vec3::new(5.0, 5.0, 5.0),
+            Vec3::ZERO,
+            &v,
+        )
+        .unwrap();
         assert!(approx(a.right, v.right) && approx(a.up, v.up));
         // A roll angle turns a parallel sprite into a rolled one.
         let a = sprite_axes(
@@ -1211,8 +1242,13 @@ mod tests {
         assert!(approx(a.right, Vec3::new(0.0, -1.0, 0.0)));
         assert!(a.right.dot(a.up).abs() < 1e-6);
         // Directly above the viewer: degenerate, no NaN.
-        let a = sprite_axes(SpriteType::FacingUpright, Vec3::new(0.0, 0.0, 50.0), Vec3::ZERO, &v)
-            .unwrap();
+        let a = sprite_axes(
+            SpriteType::FacingUpright,
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::ZERO,
+            &v,
+        )
+        .unwrap();
         assert_eq!(a.right, Vec3::ZERO);
     }
 
@@ -1225,7 +1261,9 @@ mod tests {
         let down = ViewBasis::from_angles(Vec3::ZERO, Vec3::new(89.5, 0.0, 0.0));
         assert!(sprite_axes(SpriteType::ParallelUpright, Vec3::ZERO, Vec3::ZERO, &down).is_none());
         let tilted = ViewBasis::from_angles(Vec3::ZERO, Vec3::new(60.0, 0.0, 0.0));
-        assert!(sprite_axes(SpriteType::ParallelUpright, Vec3::ZERO, Vec3::ZERO, &tilted).is_some());
+        assert!(
+            sprite_axes(SpriteType::ParallelUpright, Vec3::ZERO, Vec3::ZERO, &tilted).is_some()
+        );
     }
 
     #[test]
@@ -1298,8 +1336,19 @@ mod tests {
             time: 1.0,
             view: view(),
             entities: vec![
-                glass_far, door, glass_near, hidden, nodraw, gun, puff_far, puff_near, world,
-                unknown, missing, alpha_grate, pulsing,
+                glass_far,
+                door,
+                glass_near,
+                hidden,
+                nodraw,
+                gun,
+                puff_far,
+                puff_near,
+                world,
+                unknown,
+                missing,
+                alpha_grate,
+                pulsing,
             ],
             shadows: Vec::new(),
         };
@@ -1316,12 +1365,19 @@ mod tests {
         assert_eq!(l.trans_brush[1].submodel, 12);
         assert!((l.trans_brush[1].blend - 128.0 / 255.0).abs() < 1e-6);
         assert!((l.trans_brush[1].amt - 128.0 / 255.0).abs() < 1e-6);
-        assert_eq!(l.studio.len(), 2, "a Normal entity with a pulse fx is still drawn");
+        assert_eq!(
+            l.studio.len(),
+            2,
+            "a Normal entity with a pulse fx is still drawn"
+        );
         assert_eq!(l.sprites.len(), 2);
         assert!(l.sprites[0].distance_sq > l.sprites[1].distance_sq);
         assert_eq!(l.sprites[0].scale, 1.0, "scale 0 means 1");
         assert_eq!(l.sprites[1].scale, 0.5);
-        assert_eq!(l.sprites[0].color, [1.0; 3], "all-zero rendercolor is white");
+        assert_eq!(
+            l.sprites[0].color, [1.0; 3],
+            "all-zero rendercolor is white"
+        );
         assert!(l.solid_brush[0].solid);
         // The door's yaw rotated its matrix.
         assert!(approx(
@@ -1335,7 +1391,10 @@ mod tests {
         let mut r = registry();
         // *1 is centred 1000 units along +X, *12 sits on the origin.
         let mut bounds = vec![(Vec3::ZERO, Vec3::ZERO); 13];
-        bounds[1] = (Vec3::new(900.0, -10.0, -10.0), Vec3::new(1100.0, 10.0, 10.0));
+        bounds[1] = (
+            Vec3::new(900.0, -10.0, -10.0),
+            Vec3::new(1100.0, 10.0, 10.0),
+        );
         r.set_brush_bounds(&bounds);
         let h = |i| r.resolve(i).unwrap();
         let mut a = RenderEntity::new(1, h(2), Vec3::ZERO); // centre at x=1000
@@ -1369,32 +1428,91 @@ mod tests {
             hostage_spawns: Vec::new(),
             brush_entities: Vec::new(),
             planes: vec![
-                Plane { normal: Vec3::X, dist: 100.0, plane_type: 0 },
-                Plane { normal: Vec3::X, dist: 0.0, plane_type: 0 },
+                Plane {
+                    normal: Vec3::X,
+                    dist: 100.0,
+                    plane_type: 0,
+                },
+                Plane {
+                    normal: Vec3::X,
+                    dist: 0.0,
+                    plane_type: 0,
+                },
             ],
             vertices_raw: Vec::new(),
             visibility: Vec::new(),
             nodes: vec![
-                Node { plane: 0, children: [-1, -2], mins: [-512; 3], maxs: [512; 3], first_face: 0, num_faces: 0 },
-                Node { plane: 1, children: [-1, -2], mins: [-64; 3], maxs: [64; 3], first_face: 0, num_faces: 0 },
+                Node {
+                    plane: 0,
+                    children: [-1, -2],
+                    mins: [-512; 3],
+                    maxs: [512; 3],
+                    first_face: 0,
+                    num_faces: 0,
+                },
+                Node {
+                    plane: 1,
+                    children: [-1, -2],
+                    mins: [-64; 3],
+                    maxs: [64; 3],
+                    first_face: 0,
+                    num_faces: 0,
+                },
             ],
             texinfos: Vec::new(),
             faces: Vec::new(),
             lighting: Vec::new(),
             clipnodes: Vec::new(),
             leafs: vec![
-                Leaf { contents: CONTENTS_SOLID, vis_offset: -1, mins: [-512; 3], maxs: [512; 3], first_mark_surface: 0, num_mark_surfaces: 0, ambient_levels: [0; 4] },
-                Leaf { contents: CONTENTS_EMPTY, vis_offset: -1, mins: [-512; 3], maxs: [512; 3], first_mark_surface: 0, num_mark_surfaces: 0, ambient_levels: [0; 4] },
+                Leaf {
+                    contents: CONTENTS_SOLID,
+                    vis_offset: -1,
+                    mins: [-512; 3],
+                    maxs: [512; 3],
+                    first_mark_surface: 0,
+                    num_mark_surfaces: 0,
+                    ambient_levels: [0; 4],
+                },
+                Leaf {
+                    contents: CONTENTS_EMPTY,
+                    vis_offset: -1,
+                    mins: [-512; 3],
+                    maxs: [512; 3],
+                    first_mark_surface: 0,
+                    num_mark_surfaces: 0,
+                    ambient_levels: [0; 4],
+                },
             ],
             mark_surfaces: Vec::new(),
             edges: Vec::new(),
             surf_edges: Vec::new(),
             models: vec![
-                BspModel { mins: Vec3::splat(-512.0), maxs: Vec3::splat(512.0), origin: Vec3::ZERO, head_nodes: [0, -1, -1, -1], vis_leafs: 2, first_face: 0, num_faces: 0 },
-                BspModel { mins: Vec3::splat(-64.0), maxs: Vec3::splat(64.0), origin: Vec3::ZERO, head_nodes: [1, -1, -1, -1], vis_leafs: 2, first_face: 0, num_faces: 0 },
+                BspModel {
+                    mins: Vec3::splat(-512.0),
+                    maxs: Vec3::splat(512.0),
+                    origin: Vec3::ZERO,
+                    head_nodes: [0, -1, -1, -1],
+                    vis_leafs: 2,
+                    first_face: 0,
+                    num_faces: 0,
+                },
+                BspModel {
+                    mins: Vec3::splat(-64.0),
+                    maxs: Vec3::splat(64.0),
+                    origin: Vec3::ZERO,
+                    head_nodes: [1, -1, -1, -1],
+                    vis_leafs: 2,
+                    first_face: 0,
+                    num_faces: 0,
+                },
             ],
             textures: Vec::new(),
-            lightmap_atlas: LightmapAtlas { width: 0, height: 0, rgba: Vec::new(), packed_faces: 0 },
+            lightmap_atlas: LightmapAtlas {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                packed_faces: 0,
+            },
             render_vertices: Vec::new(),
             render_indices: Vec::new(),
             batches: Vec::new(),
@@ -1410,13 +1528,21 @@ mod tests {
         assert_eq!(bright_open, glow_blend(50.0, 0).0);
 
         // Surface-attached glow 3 units inside world wall (x = 103) stays visible (<= 8u epsilon).
-        assert!(!trace_glow_occlusion(&world, &[], eye, Vec3::new(103.0, 0.0, 0.0)));
+        assert!(!trace_glow_occlusion(
+            &world,
+            &[],
+            eye,
+            Vec3::new(103.0, 0.0, 0.0)
+        ));
 
         // Glow deep behind world BSP wall (x = 150) is occluded -> 0 alpha.
         let occluded_pos = Vec3::new(150.0, 0.0, 0.0);
         let occ_wall = trace_glow_occlusion(&world, &[], eye, occluded_pos);
         assert!(occ_wall);
-        assert_eq!(glow_blend_visible((occluded_pos - eye).length(), 0, occ_wall), (0.0, 0.0));
+        assert_eq!(
+            glow_blend_visible((occluded_pos - eye).length(), 0, occ_wall),
+            (0.0, 0.0)
+        );
 
         // Opaque SOLID_BSP brush entity at x = 40 blocks glow at x = 80; glass (TransTexture) does not.
         let reg = ModelRegistry::from_precache(&["", "maps/t.bsp", "*1"]);
@@ -1428,10 +1554,20 @@ mod tests {
 
         let glass_colliders = collect_opaque_brush_colliders(&[glass_ent], &reg);
         assert!(glass_colliders.is_empty());
-        assert!(!trace_glow_occlusion(&world, &glass_colliders, eye, Vec3::new(80.0, 0.0, 0.0)));
+        assert!(!trace_glow_occlusion(
+            &world,
+            &glass_colliders,
+            eye,
+            Vec3::new(80.0, 0.0, 0.0)
+        ));
 
         let wall_colliders = collect_opaque_brush_colliders(&[wall_ent], &reg);
         assert_eq!(wall_colliders.len(), 1);
-        assert!(trace_glow_occlusion(&world, &wall_colliders, eye, Vec3::new(80.0, 0.0, 0.0)));
+        assert!(trace_glow_occlusion(
+            &world,
+            &wall_colliders,
+            eye,
+            Vec3::new(80.0, 0.0, 0.0)
+        ));
     }
 }

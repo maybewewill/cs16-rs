@@ -93,6 +93,10 @@ pub struct TextureUploadConfig {
     pub gl_picmip: i32,
     pub gl_max_size: u32,
     pub apply_texgamma: bool,
+    /// When `true` (e.g. `STUDIO_NF_MASKED` or `{`-prefixed alpha-tested textures), generate
+    /// mipmaps and NPOT resamples with alpha-weighted RGB averaging so transparent `alpha == 0`
+    /// texels never bleed black fringes into opaque edges.
+    pub alpha_weighted_mips: bool,
 }
 
 impl Default for TextureUploadConfig {
@@ -102,6 +106,7 @@ impl Default for TextureUploadConfig {
             gl_picmip: 0,
             gl_max_size: 512,
             apply_texgamma: true,
+            alpha_weighted_mips: false,
         }
     }
 }
@@ -125,10 +130,7 @@ pub fn gl_set_texture_dimensions(
     while scaled_w < w_in {
         scaled_w <<= 1;
     }
-    if step > 0
-        && w_in < scaled_w
-        && (step == 1 || (scaled_w - w_in) > (scaled_w >> step as u32))
-    {
+    if step > 0 && w_in < scaled_w && (step == 1 || (scaled_w - w_in) > (scaled_w >> step as u32)) {
         scaled_w >>= 1;
     }
 
@@ -136,10 +138,7 @@ pub fn gl_set_texture_dimensions(
     while scaled_h < h_in {
         scaled_h <<= 1;
     }
-    if step > 0
-        && h_in < scaled_h
-        && (step == 1 || (scaled_h - h_in) > (scaled_h >> step as u32))
-    {
+    if step > 0 && h_in < scaled_h && (step == 1 || (scaled_h - h_in) > (scaled_h >> step as u32)) {
         scaled_h >>= 1;
     }
 
@@ -280,9 +279,105 @@ pub fn build_mip_level_box(src: &[u8], src_w: u32, src_h: u32) -> (u32, u32, Vec
     (next_w, next_h, next)
 }
 
+/// Alpha-weighted 2x2 box filter for `STUDIO_NF_MASKED` / `{`-masked alpha-tested textures:
+/// averages alpha normally while weighting RGB channels by each source texel's alpha so
+/// transparent `(0,0,0,0)` texels never bleed dark fringes onto opaque edges across mip levels.
+pub fn build_mip_level_alpha_weighted(src: &[u8], src_w: u32, src_h: u32) -> (u32, u32, Vec<u8>) {
+    let next_w = (src_w >> 1).max(1);
+    let next_h = (src_h >> 1).max(1);
+    let in_stride = (src_w as usize) * 4;
+    let mut next = Vec::with_capacity((next_w as usize) * (next_h as usize) * 4);
+    for y in 0..next_h {
+        let row0 = ((y as usize) * 2) * in_stride;
+        let has_next_y = ((y << 1) + 1) < src_h;
+        let row1 = if has_next_y { row0 + in_stride } else { row0 };
+        for x in 0..next_w {
+            let x0 = (x as usize) * 8;
+            let has_next_x = ((x << 1) + 1) < src_w;
+            let offsets: [usize; 4] = if has_next_x {
+                [row0 + x0, row0 + x0 + 4, row1 + x0, row1 + x0 + 4]
+            } else {
+                [row0 + x0, row0 + x0, row1 + x0, row1 + x0]
+            };
+            let count = if has_next_x { 4usize } else { 2usize };
+            let mut a_sum = 0u32;
+            let mut rgb_w = [0u32; 3];
+            for &off in offsets.iter().take(count) {
+                let a = u32::from(src[off + 3]);
+                a_sum += a;
+                rgb_w[0] += u32::from(src[off]) * a;
+                rgb_w[1] += u32::from(src[off + 1]) * a;
+                rgb_w[2] += u32::from(src[off + 2]) * a;
+            }
+            next.push(rgb_w[0].checked_div(a_sum).unwrap_or(0).min(255) as u8);
+            next.push(rgb_w[1].checked_div(a_sum).unwrap_or(0).min(255) as u8);
+            next.push(rgb_w[2].checked_div(a_sum).unwrap_or(0).min(255) as u8);
+            next.push((a_sum / count as u32).min(255) as u8);
+        }
+    }
+    (next_w, next_h, next)
+}
+
+/// Alpha-weighted bilinear resample for NPOT masked textures so transparent texels do not darken
+/// opaque edges when scaling to power-of-two dimensions.
+fn resample_rgba32_lerp_alpha_weighted(
+    indata: &[u8],
+    in_w: u32,
+    in_h: u32,
+    out_w: u32,
+    out_h: u32,
+) -> Vec<u8> {
+    let iw = in_w.max(1) as usize;
+    let ih = in_h.max(1) as usize;
+    let ow = out_w.max(1) as usize;
+    let oh = out_h.max(1) as usize;
+    if iw == ow && ih == oh && indata.len() >= iw * ih * 4 {
+        return indata[..iw * ih * 4].to_vec();
+    }
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let fy = (y as f32) * (ih as f32) / (oh as f32);
+        let y0 = (fy.floor() as usize).min(ih - 1);
+        let y1 = (y0 + 1).min(ih - 1);
+        let ty = fy - y0 as f32;
+        for x in 0..ow {
+            let fx = (x as f32) * (iw as f32) / (ow as f32);
+            let x0 = (fx.floor() as usize).min(iw - 1);
+            let x1 = (x0 + 1).min(iw - 1);
+            let tx = fx - x0 as f32;
+            let samples = [
+                ((y0 * iw + x0) * 4, (1.0 - tx) * (1.0 - ty)),
+                ((y0 * iw + x1) * 4, tx * (1.0 - ty)),
+                ((y1 * iw + x0) * 4, (1.0 - tx) * ty),
+                ((y1 * iw + x1) * 4, tx * ty),
+            ];
+            let mut a_out = 0.0f32;
+            let mut w_rgb = [0.0f32; 3];
+            let mut w_sum = 0.0f32;
+            for (off, w) in samples {
+                let a = f32::from(indata[off + 3]);
+                a_out += a * w;
+                let wa = w * a;
+                w_sum += wa;
+                w_rgb[0] += f32::from(indata[off]) * wa;
+                w_rgb[1] += f32::from(indata[off + 1]) * wa;
+                w_rgb[2] += f32::from(indata[off + 2]) * wa;
+            }
+            let dst = (y * ow + x) * 4;
+            if w_sum > 1e-4 {
+                out[dst] = (w_rgb[0] / w_sum).round().clamp(0.0, 255.0) as u8;
+                out[dst + 1] = (w_rgb[1] / w_sum).round().clamp(0.0, 255.0) as u8;
+                out[dst + 2] = (w_rgb[2] / w_sum).round().clamp(0.0, 255.0) as u8;
+            }
+            out[dst + 3] = a_out.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 /// Apply `texgammatable` (`LUMP_TEXGAMMA`), resample NPOT dimensions to GoldSrc POT via
 /// `GL_SetTextureDimensions` + `Image_Resample32Lerp`, and generate the complete `GL_BuildMipMap`
-/// 2x2 box-filter chain.
+/// 2x2 box-filter chain (with alpha-weighted RGB averaging when `cfg.alpha_weighted_mips` is set).
 pub fn prepare_texture_mips(
     width: u32,
     height: u32,
@@ -307,7 +402,11 @@ pub fn prepare_texture_mips(
     let (target_w, target_h) =
         gl_set_texture_dimensions(w, h, cfg.gl_round_down, cfg.gl_picmip, cfg.gl_max_size);
     let level0 = if target_w != w || target_h != h {
-        resample_rgba32_lerp(&src, w, h, target_w, target_h)
+        if cfg.alpha_weighted_mips {
+            resample_rgba32_lerp_alpha_weighted(&src, w, h, target_w, target_h)
+        } else {
+            resample_rgba32_lerp(&src, w, h, target_w, target_h)
+        }
     } else {
         src
     };
@@ -316,7 +415,11 @@ pub fn prepare_texture_mips(
     let mut cur_w = target_w;
     let mut cur_h = target_h;
     while cur_w > 1 || cur_h > 1 {
-        let (next_w, next_h, next) = build_mip_level_box(&mips.last().expect("mip 0").2, cur_w, cur_h);
+        let (next_w, next_h, next) = if cfg.alpha_weighted_mips {
+            build_mip_level_alpha_weighted(&mips.last().expect("mip 0").2, cur_w, cur_h)
+        } else {
+            build_mip_level_box(&mips.last().expect("mip 0").2, cur_w, cur_h)
+        };
         mips.push((next_w, next_h, next));
         cur_w = next_w;
         cur_h = next_h;
@@ -531,9 +634,14 @@ impl DLightPool {
     }
 }
 
-/// Trace a GoldSrc flashlight ray from `origin` along `forward`, returning a spotlight plus a
-/// soft bounce point light near the wall hit point.
-pub fn compute_flashlight_spot(
+/// Base deterministic dlight key for flashlight wall-bounce lights (`3000 + entity_num`),
+/// ensuring [`DLightPool::add_light`] updates in place rather than stacking duplicate dlights.
+pub const FLASHLIGHT_BOUNCE_KEY_BASE: u16 = 3000;
+
+/// Trace a GoldSrc flashlight ray from `origin` along `forward` for `entity_num`, returning a
+/// spotlight plus a soft bounce point light with deterministic key `3000 + entity_num`.
+pub fn compute_flashlight_spot_for_entity(
+    entity_num: u16,
     origin: Vec3,
     forward: Vec3,
     collision: Option<&WorldCollision>,
@@ -553,7 +661,7 @@ pub fn compute_flashlight_spot(
         color: [0.95, 0.93, 0.85],
     };
     let bounce = (hit_dist < max_dist).then(|| DynamicLight {
-        key: 0,
+        key: FLASHLIGHT_BOUNCE_KEY_BASE.saturating_add(entity_num),
         entity_light: false,
         origin: origin + dir * (hit_dist - 4.0).max(0.0),
         radius: (128.0 - hit_dist * 0.05).clamp(48.0, 128.0),
@@ -564,13 +672,28 @@ pub fn compute_flashlight_spot(
     (spot, bounce)
 }
 
+/// Trace a GoldSrc flashlight ray from `origin` along `forward`, returning a spotlight plus a
+/// soft bounce point light near the wall hit point (keyed deterministically at `3000` for the
+/// local player; use [`compute_flashlight_spot_for_entity`] for remote players).
+pub fn compute_flashlight_spot(
+    origin: Vec3,
+    forward: Vec3,
+    collision: Option<&WorldCollision>,
+    now: f64,
+) -> (SpotLight, Option<DynamicLight>) {
+    compute_flashlight_spot_for_entity(0, origin, forward, collision, now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn texture_filter_modes_and_mipmaps_respect_pot_and_nearest_aniso() {
-        assert_eq!(TextureFilterMode::parse("GL_NEAREST"), TextureFilterMode::Nearest);
+        assert_eq!(
+            TextureFilterMode::parse("GL_NEAREST"),
+            TextureFilterMode::Nearest
+        );
         assert_eq!(
             TextureFilterMode::parse("gl_linear_mipmap_nearest"),
             TextureFilterMode::LinearMipmapNearest
@@ -627,5 +750,47 @@ mod tests {
         assert_eq!(u.counts[0], 1);
         assert_eq!(u.counts[1], 1);
         assert!(u.dlight_col[0][0] > 0.9);
+    }
+
+    #[test]
+    fn flashlight_bounce_key_is_deterministic_and_alpha_weighted_mips_avoid_dark_fringe() {
+        // Alpha-weighted mipmaps keep opaque texel RGB un-darkened next to transparent black texels.
+        let src = [
+            240u8, 220, 40, 255, 0, 0, 0, 0, //
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mips = prepare_texture_mips(
+            2,
+            2,
+            &src,
+            None,
+            TextureUploadConfig {
+                apply_texgamma: false,
+                alpha_weighted_mips: true,
+                ..TextureUploadConfig::default()
+            },
+        );
+        assert_eq!(mips.len(), 2);
+        assert_eq!(mips[1].2[0], 240);
+        assert_eq!(mips[1].2[1], 220);
+        assert_eq!(mips[1].2[2], 40);
+        assert_eq!(mips[1].2[3], 63);
+
+        // Deterministic bounce key `3000 + entity_num` updates in place in DLightPool.
+        let mut pool = DLightPool::default();
+        for frame in 0..5 {
+            pool.add_light(DynamicLight {
+                key: FLASHLIGHT_BOUNCE_KEY_BASE + 1,
+                entity_light: false,
+                origin: Vec3::new(100.0 + frame as f32, 0.0, 0.0),
+                radius: 96.0,
+                color: [220, 215, 195],
+                die: 10.0,
+                decay: 0.0,
+            });
+        }
+        assert_eq!(pool.dlights.len(), 1);
+        assert_eq!(pool.dlights[0].key, 3001);
+        assert_ne!(FLASHLIGHT_BOUNCE_KEY_BASE, 0);
     }
 }

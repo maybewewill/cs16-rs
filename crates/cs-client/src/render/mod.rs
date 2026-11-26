@@ -38,13 +38,164 @@ use crate::render::bsp_renderer::{
 use crate::render::decal_renderer::{DecalRenderer, DecalSpawn};
 use crate::render::fx_renderer::{FxBeam, FxDrawParams, FxPoint, FxRenderer};
 use crate::render::lighting::{GpuLightsUniform, TextureFilterMode, TextureUploadConfig};
-use crate::render::mdl_renderer::{MdlPassParams, MdlRenderer, StudioInstance};
+use crate::render::mdl_renderer::{DEFAULT_SKY_VEC, MdlPassParams, MdlRenderer, StudioInstance};
 use crate::render::scene::{
     DrawLists, EntRenderMode, FxFadeTracker, ModelKind, ModelRegistry, SceneFrame, StudioDraw,
     build_draw_lists_tracked, collect_opaque_brush_colliders,
 };
 use crate::render::skybox::SkyboxRenderer;
 use crate::render::sprite_renderer::{SpritePassParams, SpriteRenderer};
+
+/// Alias for [`Renderer`] matching the `SceneRenderer::prewarm_assets` API surface.
+pub type SceneRenderer = Renderer;
+
+/// Summary counts returned by [`Renderer::prewarm_assets`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrewarmReport {
+    pub models_loaded: usize,
+    pub sprites_loaded: usize,
+    pub decals_loaded: usize,
+}
+
+/// Standard GoldSrc `decals.wad` impact/blood/scorch decals pre-warmed at map load.
+pub const DEFAULT_PREWARM_DECALS: &[&str] = &[
+    "{shot1",
+    "{shot2",
+    "{shot3",
+    "{shot4",
+    "{shot5",
+    "{bigshot1",
+    "{bigshot2",
+    "{bigshot3",
+    "{bigshot4",
+    "{bigshot5",
+    "{bproof1",
+    "{scorch1",
+    "{scorch2",
+    "{scorch3",
+    "{blood1",
+    "{blood2",
+    "{blood3",
+    "{blood4",
+    "{blood5",
+    "{blood6",
+    "{break1",
+    "{break2",
+    "{break3",
+];
+
+/// Standard combat sprites pre-warmed at map load so first-shot flashes/blood/smoke never stall.
+pub const DEFAULT_PREWARM_SPRITES: &[&str] = &[
+    "sprites/muzzleflash1.spr",
+    "sprites/muzzleflash2.spr",
+    "sprites/muzzleflash3.spr",
+    "sprites/gas_puff_01.spr",
+    "sprites/smokepuff.spr",
+    "sprites/blood.spr",
+    "sprites/bloodspray.spr",
+    "sprites/fexplo.spr",
+    "sprites/eexplo.spr",
+    "sprites/wsplash3.spr",
+    "sprites/steam1.spr",
+    "sprites/zerogxplode.spr",
+];
+
+/// Common player, shell-casing, and grenade models pre-warmed at map load.
+pub const DEFAULT_PREWARM_MDLS: &[&str] = &[
+    "models/player/urban/urban.mdl",
+    "models/player/gsg9/gsg9.mdl",
+    "models/player/sas/sas.mdl",
+    "models/player/gign/gign.mdl",
+    "models/player/terror/terror.mdl",
+    "models/player/leet/leet.mdl",
+    "models/player/arctic/arctic.mdl",
+    "models/player/guerilla/guerilla.mdl",
+    "models/pshell.mdl",
+    "models/rshell.mdl",
+    "models/rshell_big.mdl",
+    "models/shotgunshell.mdl",
+    "models/w_hegrenade.mdl",
+    "models/w_flashbang.mdl",
+    "models/w_smokegrenade.mdl",
+    "models/w_c4.mdl",
+];
+
+fn extract_map_wave_height(map: &BspMap) -> f32 {
+    for ent in &map.entities {
+        let is_world = ent
+            .get("classname")
+            .is_some_and(|c| c.eq_ignore_ascii_case("worldspawn"));
+        if !is_world {
+            continue;
+        }
+        for (k, v) in &ent.properties {
+            if k.eq_ignore_ascii_case("waveheight")
+                && let Ok(h) = v.trim().parse::<f32>()
+                && h.is_finite()
+                && h > 0.0
+            {
+                return h;
+            }
+        }
+    }
+    0.0
+}
+
+fn extract_map_sky_lighting(map: &BspMap) -> (Vec3, Option<[f32; 3]>) {
+    for ent in &map.entities {
+        let is_sun = ent
+            .get("classname")
+            .is_some_and(|c| c.eq_ignore_ascii_case("light_environment"));
+        if !is_sun {
+            continue;
+        }
+        let mut pitch_deg: f32 = 0.0;
+        let mut yaw_deg: f32 = 0.0;
+        let mut explicit_pitch: Option<f32> = None;
+        let mut color: Option<[f32; 3]> = None;
+
+        for (k, v) in &ent.properties {
+            if k.eq_ignore_ascii_case("angles") {
+                let mut it = v.split_whitespace().filter_map(|s| s.parse::<f32>().ok());
+                if let Some(p) = it.next() {
+                    pitch_deg = p;
+                }
+                if let Some(y) = it.next() {
+                    yaw_deg = y;
+                }
+            } else if k.eq_ignore_ascii_case("angle") {
+                if let Ok(y) = v.trim().parse::<f32>() {
+                    yaw_deg = y;
+                }
+            } else if k.eq_ignore_ascii_case("pitch") {
+                if let Ok(p) = v.trim().parse::<f32>() {
+                    explicit_pitch = Some(p);
+                }
+            } else if k.eq_ignore_ascii_case("_light") {
+                let vals: Vec<f32> = v
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if vals.len() >= 3 {
+                    color = Some([
+                        vals[0].clamp(0.0, 255.0),
+                        vals[1].clamp(0.0, 255.0),
+                        vals[2].clamp(0.0, 255.0),
+                    ]);
+                }
+            }
+        }
+
+        // In Hammer `light_environment`, explicit `pitch` uses negative = downward (e.g. -60),
+        // whereas GoldSrc `angles` pitch uses positive = downward (`AngleVectors` forward.z = -sin(p)).
+        let goldsrc_pitch = explicit_pitch.map(|p| -p).unwrap_or(pitch_deg);
+        let (sp, cp) = goldsrc_pitch.to_radians().sin_cos();
+        let (sy, cy) = yaw_deg.to_radians().sin_cos();
+        let dir = Vec3::new(cp * cy, cp * sy, -sp).normalize_or(DEFAULT_SKY_VEC);
+        return (dir, color);
+    }
+    (DEFAULT_SKY_VEC, None)
+}
 
 pub struct RenderSettings<'a> {
     pub gamma: f32,
@@ -200,6 +351,9 @@ pub struct Renderer {
     fx_fade_tracker: FxFadeTracker,
     loaded_map: Option<BspMap>,
     world_collision: Option<WorldCollision>,
+    map_wave_height: f32,
+    sky_vec: Vec3,
+    sky_color: Option<[f32; 3]>,
     pub fx: FxRenderer,
     pub egui_renderer: egui_wgpu::Renderer,
     pub adapter_name: String,
@@ -443,6 +597,9 @@ impl Renderer {
             fx_fade_tracker: FxFadeTracker::default(),
             loaded_map: None,
             world_collision: None,
+            map_wave_height: 0.0,
+            sky_vec: DEFAULT_SKY_VEC,
+            sky_color: None,
             fx,
             egui_renderer,
             adapter_name,
@@ -552,7 +709,12 @@ impl Renderer {
         self.bsp.upload_map(&self.device, &self.queue, map);
         self.skybox.upload_skybox(&self.device, &self.queue, sky);
         self.decals.clear();
+        self.decals.set_map(map);
         self.fx_fade_tracker.clear();
+        self.map_wave_height = extract_map_wave_height(map);
+        let (sky_vec, sky_color) = extract_map_sky_lighting(map);
+        self.sky_vec = sky_vec;
+        self.sky_color = sky_color;
         self.loaded_map = Some(map.clone());
         self.world_collision = Some(WorldCollision::from_bsp(map));
     }
@@ -560,9 +722,118 @@ impl Renderer {
     pub fn unload_map(&mut self) {
         self.bsp.clear_map();
         self.decals.clear();
+        self.decals.clear_map();
         self.fx_fade_tracker.clear();
+        self.map_wave_height = 0.0;
+        self.sky_vec = DEFAULT_SKY_VEC;
+        self.sky_color = None;
         self.loaded_map = None;
         self.world_collision = None;
+    }
+
+    /// Override map-level `WaveHeight` (e.g. from `worldspawn` or server `sv_wateramp`).
+    pub fn set_wave_height(&mut self, wave_height: f32) {
+        self.map_wave_height = if wave_height.is_finite() {
+            wave_height.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Map-level `WaveHeight` parsed from `worldspawn` (or overridden via [`Self::set_wave_height`]).
+    pub fn map_wave_height(&self) -> f32 {
+        self.map_wave_height
+    }
+
+    /// Set sun lighting vector (`sv_skyvec`) and optional sun color (`sv_skycolor_r/g/b`, normalized 0..1)
+    /// used by [`MdlRenderer`] when shading studio models.
+    pub fn set_sky_lighting(&mut self, sky_vec: Vec3, sky_color: Option<[f32; 3]>) {
+        self.sky_vec = sky_vec.normalize_or(DEFAULT_SKY_VEC);
+        self.sky_color = sky_color;
+    }
+
+    /// Current `(sky_vec, sky_color)` sun lighting configuration.
+    pub fn sky_lighting(&self) -> (Vec3, Option<[f32; 3]>) {
+        (self.sky_vec, self.sky_color)
+    }
+
+    /// Pre-upload `.mdl`, `.spr`, and `decals.wad` assets into GPU buffers/textures at map load so
+    /// first-shot combat never stalls on disk I/O or buffer creation.
+    pub fn prewarm_assets(
+        &mut self,
+        vfs: &Vfs,
+        mdl_paths: &[&str],
+        spr_paths: &[&str],
+        decal_names: &[&str],
+    ) -> PrewarmReport {
+        let mut models_loaded = 0usize;
+        for &path in mdl_paths {
+            let is_vm = path
+                .rsplit('/')
+                .next()
+                .is_some_and(|f| f.to_ascii_lowercase().starts_with("v_"));
+            let loaded = if is_vm {
+                self.mdl_view
+                    .prewarm_models(&self.device, &self.queue, vfs, &[path])
+            } else {
+                self.mdl_scene
+                    .prewarm_models(&self.device, &self.queue, vfs, &[path])
+            };
+            models_loaded += loaded;
+        }
+        let sprites_loaded =
+            self.sprites
+                .prewarm_sprites(&self.device, &self.queue, vfs, spr_paths);
+        let decals_loaded = self
+            .decals
+            .prewarm_decals(&self.device, &self.queue, vfs, decal_names);
+        PrewarmReport {
+            models_loaded,
+            sprites_loaded,
+            decals_loaded,
+        }
+    }
+
+    /// Sync gamma & texture-upload config before pre-warming assets at map load so uploaded
+    /// textures match active video settings without re-uploading on the first rendered frame.
+    pub fn prewarm_assets_with_config(
+        &mut self,
+        vfs: &Vfs,
+        mdl_paths: &[&str],
+        spr_paths: &[&str],
+        decal_names: &[&str],
+        gamma_cfg: GoldSrcGammaConfig,
+        tex_cfg: TextureUploadConfig,
+    ) -> PrewarmReport {
+        self.mdl_view
+            .sync_gamma_and_tex_cfg(&self.device, &self.queue, gamma_cfg, tex_cfg);
+        self.mdl_scene
+            .sync_gamma_and_tex_cfg(&self.device, &self.queue, gamma_cfg, tex_cfg);
+        self.decals.sync_gamma(gamma_cfg, tex_cfg);
+        self.prewarm_assets(vfs, mdl_paths, spr_paths, decal_names)
+    }
+
+    /// Convenience helper pre-warming the standard CS 1.6 combat models, sprites, and `decals.wad`
+    /// decals (`{shot1..5`, `{bigshot1..5`, `{bproof1`, `{scorch1..3`, `{blood1..6`, `{break1..3`).
+    pub fn prewarm_default_combat_assets(&mut self, vfs: &Vfs) -> PrewarmReport {
+        self.prewarm_assets(
+            vfs,
+            DEFAULT_PREWARM_MDLS,
+            DEFAULT_PREWARM_SPRITES,
+            DEFAULT_PREWARM_DECALS,
+        )
+    }
+
+    /// Evaluate the 4 world-space attachment points (`mstudioattachment_t`) of a cached viewmodel
+    /// instance (e.g. for exact `5001`/`5011`/`5021`/`5031` muzzleflash placement).
+    pub fn query_viewmodel_attachments(&self, inst: &StudioInstance<'_>) -> Option<[Vec3; 4]> {
+        self.mdl_view.query_instance_attachments(inst)
+    }
+
+    /// Evaluate the 4 world-space attachment points (`mstudioattachment_t`) of a cached world/3rd-person
+    /// studio model instance.
+    pub fn query_scene_attachments(&self, inst: &StudioInstance<'_>) -> Option<[Vec3; 4]> {
+        self.mdl_scene.query_instance_attachments(inst)
     }
 
     pub fn clear_model_caches(&mut self) {
@@ -736,6 +1007,7 @@ impl Renderer {
             gl_picmip: settings.gl_picmip,
             gl_max_size: settings.gl_max_size,
             apply_texgamma: true,
+            alpha_weighted_mips: false,
         };
         let (bsp_dlight_buf, bsp_dlight_count) = lights_to_bsp_dlights(&scene.lights);
         let bsp_dlights = &bsp_dlight_buf[..bsp_dlight_count];
@@ -782,7 +1054,7 @@ impl Renderer {
             if let Some(vfs) = scene.vfs
                 && !scene.decals.is_empty()
             {
-                self.decals.spawn_decals_with_scene(
+                self.decals.spawn_decals_with_scene_lit(
                     &self.device,
                     &self.queue,
                     vfs,
@@ -792,6 +1064,7 @@ impl Renderer {
                     custom_sprays,
                     scene_entities,
                     Some(&self.models),
+                    scene.lightstyles,
                 );
             }
             self.decals.prepare_with_scene(
@@ -831,6 +1104,7 @@ impl Renderer {
                     blending: vm.blending,
                     gait: vm.gait,
                     prev_sequence: vm.prev_sequence,
+                    prev_seq_blending: vm.prev_seq_blending,
                     light_rgb: sample_light_at(camera.position),
                     rendermode: vm.rendermode,
                     renderfx: vm.renderfx,
@@ -860,6 +1134,8 @@ impl Renderer {
                     // GoldSrc `R_StudioSetupLighting` minimum viewmodel ambient floor (`ambientlight >= 24`)
                     // so first-person guns stay legible in dark tunnels without flat fullbright shading.
                     min_ambient_light: 24.0,
+                    sky_vec: self.sky_vec,
+                    sky_color: self.sky_color,
                 };
                 prepared_viewmodel = Some(self.mdl_view.prepare_studio(
                     &self.device,
@@ -902,6 +1178,7 @@ impl Renderer {
                         blending: d.blending,
                         gait: d.gait,
                         prev_sequence: d.prev_sequence,
+                        prev_seq_blending: d.prev_seq_blending,
                         light_rgb: sample_light_at(d.origin),
                         rendermode: d.mode,
                         renderfx: d.renderfx,
@@ -935,6 +1212,8 @@ impl Renderer {
                     fog: settings.fog,
                     lights: scene.lights,
                     min_ambient_light: 0.0,
+                    sky_vec: self.sky_vec,
+                    sky_color: self.sky_color,
                 };
                 if !studio.is_empty() {
                     prepared_scene_studio = Some(self.mdl_scene.prepare_studio(
@@ -1061,7 +1340,11 @@ impl Renderer {
                     software_mode: settings.software_mode,
                     time_sec: settings.time_sec,
                     debug_mode: settings.debug_mode,
-                    wave_height: settings.wave_height,
+                    wave_height: if settings.wave_height > 0.0 {
+                        settings.wave_height
+                    } else {
+                        self.map_wave_height
+                    },
                     fog: settings.fog,
                     r_vis: settings.r_vis,
                     lights: scene.lights,
@@ -1449,6 +1732,7 @@ pub fn render_offscreen_rgba(
             gl_picmip: params.gl_picmip,
             gl_max_size: params.gl_max_size,
             apply_texgamma: true,
+            alpha_weighted_mips: false,
         },
         &bsp_dlight_buf[..bsp_dlight_count],
     );
@@ -1595,5 +1879,40 @@ mod tests {
             bsp.prepare_entities(&device, &queue, &draws, 0.0)
                 .is_empty()
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_map_sky_lighting_wave_height_and_scene_prewarm() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+        if let Ok(dust2) = BspMap::load(&vfs, "de_dust2") {
+            let (sky_vec, sky_col) = extract_map_sky_lighting(&dust2);
+            assert!(
+                sky_vec.z < -0.5,
+                "de_dust2 light_environment sun ray must point downward: {sky_vec:?}"
+            );
+            assert!(sky_col.is_some(), "de_dust2 should extract _light color");
+        }
+        if let Ok(mut renderer) = SceneRenderer::new_headless(128, 128) {
+            let report = renderer.prewarm_assets(
+                &vfs,
+                &["models/player/urban/urban.mdl", "models/v_ak47.mdl"],
+                &["sprites/muzzleflash1.spr", "sprites/wsplash3.spr"],
+                DEFAULT_PREWARM_DECALS,
+            );
+            assert_eq!(report.models_loaded, 2);
+            assert_eq!(report.sprites_loaded, 2);
+            assert_eq!(report.decals_loaded, DEFAULT_PREWARM_DECALS.len());
+            assert_eq!(renderer.mdl_view.cached_model_count(), 1);
+            assert_eq!(renderer.mdl_scene.cached_model_count(), 1);
+            assert_eq!(renderer.sprites.cached_sprite_count(), 2);
+            assert!(renderer.decals.cached_texture_count() >= DEFAULT_PREWARM_DECALS.len());
+        }
     }
 }

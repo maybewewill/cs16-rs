@@ -495,24 +495,92 @@ pub fn build_player_mdl(name: &str, pal: PlayerPalette) -> Vec<u8> {
         }
     };
 
+    let make_crouch_shoot_seq = |label: &'static str| -> SeqSpec {
+        let nf = 5;
+        let mut bf = vec![vec![[0i16; 6]; nf]; nb];
+        let kicks = [0i16, -14, -8, -3, 0];
+        for (f, &k) in kicks.iter().enumerate() {
+            bf[0][f][2] = -160; // crouched pelvis height (-16u)
+            bf[1][f][4] = 12 + k;
+            bf[4][f][4] = k * 2;
+        }
+        SeqSpec {
+            label,
+            fps: 30.0,
+            flags: 0,
+            activity: ACT_RANGE_ATTACK1,
+            num_frames: nf,
+            bone_frames: bf,
+        }
+    };
+
+    let make_crouch_reload_seq = |label: &'static str| -> SeqSpec {
+        let nf = 6;
+        let mut bf = vec![vec![[0i16; 6]; nf]; nb];
+        let leans = [12i16, 20, 26, 24, 18, 12];
+        for (f, &lean) in leans.iter().enumerate() {
+            bf[0][f][2] = -160; // crouched pelvis height (-16u)
+            bf[1][f][4] = lean;
+            bf[3][f][4] = -lean;
+        }
+        SeqSpec {
+            label,
+            fps: 18.0,
+            flags: 0,
+            activity: ACT_RELOAD,
+            num_frames: nf,
+            bone_frames: bf,
+        }
+    };
+
     let sequences = vec![
         static_seq("idle1", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_stride_seq("walk", ACT_WALK, 22.0, 0.35),
         make_stride_seq("run", ACT_RUN, 30.0, 0.58),
         static_seq("crouch_idle", ACT_CROUCHIDLE, STUDIO_LOOPING, -160, 12),
         make_stride_seq("crouch_run", ACT_CROUCH, 20.0, 0.25),
+        make_stride_seq("crouchrun", ACT_CROUCH, 20.0, 0.25),
         static_seq("jump", ACT_HOP, 0, 20, 0),
         static_seq("ref_aim_ak47", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_shoot_seq("ref_shoot_ak47"),
+        static_seq("crouch_aim_ak47", ACT_CROUCHIDLE, STUDIO_LOOPING, -160, 12),
+        make_crouch_shoot_seq("crouch_shoot_ak47"),
+        make_crouch_reload_seq("crouch_reload_ak47"),
         static_seq("ref_aim_carbine", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_shoot_seq("ref_shoot_carbine"),
+        static_seq(
+            "crouch_aim_carbine",
+            ACT_CROUCHIDLE,
+            STUDIO_LOOPING,
+            -160,
+            12,
+        ),
+        make_crouch_shoot_seq("crouch_shoot_carbine"),
+        make_crouch_reload_seq("crouch_reload_carbine"),
         static_seq("ref_aim_rifle", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_shoot_seq("ref_shoot_rifle"),
+        static_seq("crouch_aim_rifle", ACT_CROUCHIDLE, STUDIO_LOOPING, -160, 12),
+        make_crouch_shoot_seq("crouch_shoot_rifle"),
+        make_crouch_reload_seq("crouch_reload_rifle"),
         static_seq("ref_aim_onehanded", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_shoot_seq("ref_shoot_onehanded"),
+        static_seq(
+            "crouch_aim_onehanded",
+            ACT_CROUCHIDLE,
+            STUDIO_LOOPING,
+            -160,
+            12,
+        ),
+        make_crouch_shoot_seq("crouch_shoot_onehanded"),
+        make_crouch_reload_seq("crouch_reload_onehanded"),
         static_seq("ref_aim_knife", ACT_IDLE, STUDIO_LOOPING, 0, 0),
         make_shoot_seq("ref_shoot_knife"),
+        static_seq("crouch_aim_knife", ACT_CROUCHIDLE, STUDIO_LOOPING, -160, 12),
+        make_crouch_shoot_seq("crouch_shoot_knife"),
         static_seq("ref_reload_ak47", ACT_RELOAD, 0, 0, 18),
+        static_seq("ref_reload_carbine", ACT_RELOAD, 0, 0, 18),
+        static_seq("ref_reload_rifle", ACT_RELOAD, 0, 0, 18),
+        static_seq("ref_reload_onehanded", ACT_RELOAD, 0, 0, 18),
         static_seq("head_flinch", ACT_FLINCH, 0, 0, -16),
         static_seq("gut_flinch", ACT_FLINCH, 0, 0, 18),
         make_die_seq("die_simple", ACT_DIESIMPLE),
@@ -1172,8 +1240,8 @@ fn serialize_mdl_v10(
         out[start + 40..start + 44].copy_from_slice(&seq.activity.to_le_bytes());
         out[start + 44..start + 48].copy_from_slice(&1i32.to_le_bytes()); // actweight = 1
         out[start + 56..start + 60].copy_from_slice(&(seq.num_frames as i32).to_le_bytes());
-        // Non-zero pivotindex (unused by parser/pose) ensures `studio_bounds` uses exact mesh verts.
-        out[start + 64..start + 68].copy_from_slice(&1i32.to_le_bytes());
+        write_vec3_at(&mut out, start + 96, bbmin);
+        write_vec3_at(&mut out, start + 108, bbmax);
         out[start + 120..start + 124].copy_from_slice(&1i32.to_le_bytes()); // numblends = 1
         out[start + 124..start + 128].copy_from_slice(&seq_anim_offsets[si].to_le_bytes());
         // seqgroup = 0 at +156

@@ -69,7 +69,12 @@ pub fn turbsin_sample(index_expr: f32) -> f32 {
 
 /// CPU twin of `EmitWaterPolys` (`ref/gl/gl_rsurf.c`, read 2026-11-25) vertex Z wave offset.
 /// Negates `wave_height` when the water vertex is at or above `camera_z` (underwater view).
-pub fn water_wave_offset(local_pos: [f32; 3], time_sec: f32, wave_height: f32, camera_z: f32) -> f32 {
+pub fn water_wave_offset(
+    local_pos: [f32; 3],
+    time_sec: f32,
+    wave_height: f32,
+    camera_z: f32,
+) -> f32 {
     if wave_height == 0.0 {
         return 0.0;
     }
@@ -79,7 +84,8 @@ pub fn water_wave_offset(local_pos: [f32; 3], time_sec: f32, wave_height: f32, c
         wave_height
     };
     let nv1 = turbsin_sample(time_sec * 160.0 + local_pos[1] + local_pos[0]) + 8.0;
-    let nv2 = (turbsin_sample(local_pos[0] * 5.0 + time_sec * 171.0 - local_pos[1]) + 8.0) * 0.8 + nv1;
+    let nv2 =
+        (turbsin_sample(local_pos[0] * 5.0 + time_sec * 171.0 - local_pos[1]) + 8.0) * 0.8 + nv1;
     nv2 * wh
 }
 
@@ -188,7 +194,9 @@ fn entity_shader_params(
         EntRenderMode::TransColor => ([color[0], color[1], color[2], amt], ENT_MODE_TRANS_COLOR),
         EntRenderMode::TransAdd => ([1.0, 1.0, 1.0, blend], ENT_MODE_ADD),
         EntRenderMode::TransAlpha => ([1.0; 4], ENT_MODE_TRANS_ALPHA),
-        EntRenderMode::TransTexture | EntRenderMode::Glow => ([1.0, 1.0, 1.0, blend], ENT_MODE_BLEND),
+        EntRenderMode::TransTexture | EntRenderMode::Glow => {
+            ([1.0, 1.0, 1.0, blend], ENT_MODE_BLEND)
+        }
     }
 }
 
@@ -229,6 +237,14 @@ fn create_entity_buffer(
 pub struct BspRenderStats {
     pub draw_calls: usize,
     pub triangles: usize,
+}
+
+/// Metrics captured on each dynamic lightmap upload pass (for zero-hitch frame pacing assertions).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LightmapUploadMetrics {
+    pub dirty_faces: usize,
+    pub uploaded_rects: usize,
+    pub uploaded_bytes: u64,
 }
 
 struct BspPvsData {
@@ -369,6 +385,7 @@ struct UploadedMap {
     tex_bgs: Vec<wgpu::BindGroup>,
     total_triangles: usize,
     model_batches: Vec<Vec<usize>>,
+    submodel_wave_heights: Vec<f32>,
     pvs_data: BspPvsData,
     world_vbuf: wgpu::Buffer,
     world_raw_indices: Vec<u32>,
@@ -410,6 +427,8 @@ pub struct BspRenderer {
     filter_mode: TextureFilterMode,
     anisotropy: u16,
     uploaded: Option<UploadedMap>,
+    lightmap_upload_scratch: Vec<u8>,
+    last_lightmap_metrics: LightmapUploadMetrics,
     frame_upload_bytes: u64,
 }
 
@@ -510,8 +529,13 @@ impl BspRenderer {
         });
 
         let msaa_samples = 1;
-        let (opaque_pipeline, alphatest_pipeline, transparent_pipeline, additive_pipeline, add_one_pipeline) =
-            build_all_pipelines(device, &layout, &shader, color_format, msaa_samples);
+        let (
+            opaque_pipeline,
+            alphatest_pipeline,
+            transparent_pipeline,
+            additive_pipeline,
+            add_one_pipeline,
+        ) = build_all_pipelines(device, &layout, &shader, color_format, msaa_samples);
 
         let ent_cap = 64;
         let (ent_buf, ent_bg) = create_entity_buffer(device, &ent_bgl, ent_cap, ent_stride);
@@ -544,7 +568,8 @@ impl BspRenderer {
 
         let filter_mode = TextureFilterMode::LinearMipmapLinear;
         let anisotropy = 1;
-        let active_sampler = create_sampler(device, "bsp_tex_sampler", filter_mode, anisotropy, false);
+        let active_sampler =
+            create_sampler(device, "bsp_tex_sampler", filter_mode, anisotropy, false);
 
         Self {
             shader,
@@ -572,8 +597,14 @@ impl BspRenderer {
             filter_mode,
             anisotropy,
             uploaded: None,
+            lightmap_upload_scratch: Vec::new(),
+            last_lightmap_metrics: LightmapUploadMetrics::default(),
             frame_upload_bytes: 0,
         }
+    }
+
+    pub fn last_lightmap_metrics(&self) -> LightmapUploadMetrics {
+        self.last_lightmap_metrics
     }
 
     pub(crate) fn take_upload_bytes(&mut self) -> u64 {
@@ -598,8 +629,13 @@ impl BspRenderer {
             return;
         }
         self.msaa_samples = samples;
-        let (o, a, t, add, add_one) =
-            build_all_pipelines(device, &self.layout, &self.shader, self.color_format, samples);
+        let (o, a, t, add, add_one) = build_all_pipelines(
+            device,
+            &self.layout,
+            &self.shader,
+            self.color_format,
+            samples,
+        );
         self.opaque_pipeline = o;
         self.alphatest_pipeline = a;
         self.transparent_pipeline = t;
@@ -719,6 +755,10 @@ impl BspRenderer {
         let mut tex_views = Vec::with_capacity(map.textures.len());
         let mut tex_bgs = Vec::with_capacity(map.textures.len());
         for tex in &map.textures {
+            let tex_cfg = TextureUploadConfig {
+                alpha_weighted_mips: tex.alpha_test,
+                ..default_tex_cfg
+            };
             let view = upload_rgba_texture_mipmapped_with_config(
                 device,
                 queue,
@@ -727,7 +767,7 @@ impl BspRenderer {
                 tex.height.max(1),
                 &tex.rgba,
                 Some(&default_tables),
-                default_tex_cfg,
+                tex_cfg,
             );
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&tex.name),
@@ -777,6 +817,30 @@ impl BspRenderer {
             mapped_at_creation: false,
         });
 
+        let mut submodel_wave_heights = vec![0.0f32; map.models.len()];
+        for ent in &map.entities {
+            if !ent.classname().eq_ignore_ascii_case("func_water") {
+                continue;
+            }
+            let Some(sub) = ent
+                .get("model")
+                .and_then(|s| s.strip_prefix('*'))
+                .and_then(|s| s.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let wh = ent
+                .get_f32("WaveHeight")
+                .or_else(|| ent.get_f32("waveheight"))
+                .unwrap_or(0.0);
+            if let Some(slot) = submodel_wave_heights.get_mut(sub)
+                && wh.is_finite()
+                && wh > 0.0
+            {
+                *slot = wh;
+            }
+        }
+
         let dlight_infos = map.build_face_dlight_infos();
         self.uploaded = Some(UploadedMap {
             vertex_buf,
@@ -799,6 +863,7 @@ impl BspRenderer {
             tex_bgs,
             total_triangles: map.render_indices.len() / 3,
             model_batches: group_batches_by_model(&map.batches),
+            submodel_wave_heights,
             pvs_data: BspPvsData::from_map(map),
             world_vbuf,
             world_raw_indices,
@@ -834,7 +899,19 @@ impl BspRenderer {
             return;
         }
         map.last_style_values = *style_values;
-        upload_dirty_lightmap_rects(queue, &map.lightmap_tex, &map.lightmap_atlas, &dirty);
+        let (uploaded_rects, uploaded_bytes) = upload_dirty_lightmap_rects(
+            queue,
+            &map.lightmap_tex,
+            &map.lightmap_atlas,
+            &dirty,
+            &mut self.lightmap_upload_scratch,
+        );
+        self.frame_upload_bytes += uploaded_bytes;
+        self.last_lightmap_metrics = LightmapUploadMetrics {
+            dirty_faces: dirty.len(),
+            uploaded_rects,
+            uploaded_bytes,
+        };
     }
 
     /// Synchronize texture `texgammatable` + POT mipmaps, `R_BuildLightMap` gamma LUTs,
@@ -866,6 +943,10 @@ impl BspRenderer {
             map.tex_views.clear();
             map.tex_bgs.clear();
             for tex in &map.textures_raw {
+                let per_tex_cfg = TextureUploadConfig {
+                    alpha_weighted_mips: tex.alpha_test,
+                    ..tex_cfg
+                };
                 let view = upload_rgba_texture_mipmapped_with_config(
                     device,
                     queue,
@@ -874,7 +955,7 @@ impl BspRenderer {
                     tex.height.max(1),
                     &tex.rgba,
                     Some(&map.cached_gamma_tables),
-                    tex_cfg,
+                    per_tex_cfg,
                 );
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some(&tex.name),
@@ -911,11 +992,21 @@ impl BspRenderer {
         map.last_style_values = *style_values;
         map.cached_overbright = gl_overbright;
         if !dirty.is_empty() {
-            upload_dirty_lightmap_rects(queue, &map.lightmap_tex, &map.lightmap_atlas, &dirty);
-            self.frame_upload_bytes += dirty
-                .iter()
-                .map(|&(_, _, w, h)| u64::from(w) * u64::from(h) * 4)
-                .sum::<u64>();
+            let (uploaded_rects, uploaded_bytes) = upload_dirty_lightmap_rects(
+                queue,
+                &map.lightmap_tex,
+                &map.lightmap_atlas,
+                &dirty,
+                &mut self.lightmap_upload_scratch,
+            );
+            self.last_lightmap_metrics = LightmapUploadMetrics {
+                dirty_faces: dirty.len(),
+                uploaded_rects,
+                uploaded_bytes,
+            };
+            self.frame_upload_bytes += uploaded_bytes;
+        } else {
+            self.last_lightmap_metrics = LightmapUploadMetrics::default();
         }
     }
 
@@ -931,9 +1022,16 @@ impl BspRenderer {
         time_sec: f32,
     ) -> Vec<PreparedBrushEntity> {
         let mut prepared = Vec::with_capacity(draws.len());
-        self.prepare_entities_iter(device, queue, draws.iter().copied(), draws.len(), time_sec, |e| {
-            prepared.push(e);
-        });
+        self.prepare_entities_iter(
+            device,
+            queue,
+            draws.iter().copied(),
+            draws.len(),
+            time_sec,
+            |e| {
+                prepared.push(e);
+            },
+        );
         prepared
     }
 
@@ -1002,10 +1100,15 @@ impl BspRenderer {
             }
             let (color, mode) = entity_shader_params(d.mode, d.blend, d.amt, d.color);
             let scroll = d.scroll_speed * time_sec;
+            let wave_h = map
+                .submodel_wave_heights
+                .get(submodel)
+                .copied()
+                .unwrap_or(0.0);
             let u = EntityUniforms {
                 model: d.matrix.to_cols_array_2d(),
                 color,
-                params: [mode, scroll, 0.0, 0.0],
+                params: [mode, scroll, wave_h, 0.0],
             };
             let off = i * stride;
             if off + stride > self.ent_scratch_bytes.len() {
@@ -1071,9 +1174,9 @@ impl BspRenderer {
                     },
                     EntRenderMode::TransAlpha => &self.alphatest_pipeline,
                     EntRenderMode::TransAdd => &self.add_one_pipeline,
-                    EntRenderMode::TransColor | EntRenderMode::TransTexture | EntRenderMode::Glow => {
-                        &self.transparent_pipeline
-                    }
+                    EntRenderMode::TransColor
+                    | EntRenderMode::TransTexture
+                    | EntRenderMode::Glow => &self.transparent_pipeline,
                 };
                 pass.set_pipeline(pipe);
                 let resolved_tex = map.tex_anim.resolve(batch.texture_index, time_sec, p.frame);
@@ -1091,7 +1194,13 @@ impl BspRenderer {
         draw_calls
     }
 
-    pub fn prepare_world_pvs(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera_pos: Vec3, r_vis: bool) {
+    pub fn prepare_world_pvs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera_pos: Vec3,
+        r_vis: bool,
+    ) {
         let Some(map) = &mut self.uploaded else {
             return;
         };
@@ -1152,7 +1261,8 @@ impl BspRenderer {
             {
                 last.3 += index_count;
             } else {
-                map.pvs_batches.push((mode, tex_idx, dst_first, index_count));
+                map.pvs_batches
+                    .push((mode, tex_idx, dst_first, index_count));
             }
         }
         if map.pvs_scratch_indices.len() > map.pvs_ibuf_cap {
@@ -1193,7 +1303,12 @@ impl BspRenderer {
         let (fog_rgb, fog_density) = params.fog.unwrap_or(([0.0, 0.0, 0.0], 0.0));
         let uniforms = BspUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
-            camera_pos: [params.camera_pos.x, params.camera_pos.y, params.camera_pos.z, 1.0],
+            camera_pos: [
+                params.camera_pos.x,
+                params.camera_pos.y,
+                params.camera_pos.z,
+                1.0,
+            ],
             fog_color_density: [fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_density],
             gamma_params: [
                 if params.gl_overbright { 1.0 } else { 0.0 },
@@ -1247,10 +1362,16 @@ impl BspRenderer {
                 pass.set_pipeline(self.pipeline_for(batch.render_mode));
                 last_mode = Some(batch.render_mode);
             }
-            let resolved_tex = map.tex_anim.resolve(batch.texture_index, params.time_sec, 0.0);
+            let resolved_tex = map
+                .tex_anim
+                .resolve(batch.texture_index, params.time_sec, 0.0);
             if let Some(bg) = map.tex_bgs.get(resolved_tex) {
                 pass.set_bind_group(1, bg, &[]);
-                pass.draw_indexed(batch.first_index..batch.first_index + batch.index_count, 0, 0..1);
+                pass.draw_indexed(
+                    batch.first_index..batch.first_index + batch.index_count,
+                    0,
+                    0..1,
+                );
                 calls += 1;
             }
         }
@@ -1427,19 +1548,78 @@ fn build_pipeline(
     })
 }
 
+/// Coalesce horizontally adjacent dirty lightmap rectangles on the same atlas shelf without
+/// inflating uploaded pixels, keeping GPU staging traffic tight (`< 8 KiB` per gunshot).
+pub fn coalesce_dirty_lightmap_rects(dirty: &[(u32, u32, u32, u32)]) -> Vec<(u32, u32, u32, u32)> {
+    let mut rects: Vec<(u32, u32, u32, u32)> = dirty
+        .iter()
+        .copied()
+        .filter(|&(_, _, w, h)| w > 0 && h > 0)
+        .collect();
+    if rects.len() <= 1 {
+        return rects;
+    }
+    rects.sort_unstable_by_key(|&(x, y, _, _)| (y, x));
+    let mut merged: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(rects.len());
+    for r in rects {
+        if let Some(last) = merged.last_mut()
+            && last.1 == r.1
+            && last.3 == r.3
+            && r.0 <= last.0.saturating_add(last.2).saturating_add(2)
+        {
+            let right = last.0.saturating_add(last.2).max(r.0.saturating_add(r.2));
+            last.2 = right - last.0;
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+
+/// Pack a dirty `(x, y, w, h)` region from `atlas` into a tight contiguous RGBA slice
+/// (`w * h * 4` bytes, `bytes_per_row = 4 * w`) reusing `scratch`.
+pub fn pack_dirty_lightmap_rect(
+    atlas: &LightmapAtlas,
+    rect: (u32, u32, u32, u32),
+    scratch: &mut Vec<u8>,
+) -> Option<(u32, u32, u32, u32)> {
+    let (x, y, w, h) = rect;
+    let aw = atlas.width;
+    let ah = atlas.height;
+    if w == 0 || h == 0 || x >= aw || y >= ah {
+        return None;
+    }
+    let cw = w.min(aw - x);
+    let ch = h.min(ah - y);
+    let row_bytes = (cw as usize) * 4;
+    let total_bytes = row_bytes * (ch as usize);
+    let last_row_end = ((((y + ch - 1) * aw + x) * 4) as usize) + row_bytes;
+    if last_row_end > atlas.rgba.len() {
+        return None;
+    }
+    scratch.clear();
+    scratch.reserve(total_bytes);
+    for row in 0..ch {
+        let src_start = (((y + row) * aw + x) * 4) as usize;
+        scratch.extend_from_slice(&atlas.rgba[src_start..src_start + row_bytes]);
+    }
+    Some((x, y, cw, ch))
+}
+
 fn upload_dirty_lightmap_rects(
     queue: &wgpu::Queue,
     lightmap_tex: &wgpu::Texture,
     atlas: &LightmapAtlas,
     dirty: &[(u32, u32, u32, u32)],
-) {
-    let aw = atlas.width;
-    let ah = atlas.height;
-    for &(x, y, w, h) in dirty {
-        let start = ((y * aw + x) * 4) as usize;
-        if start >= atlas.rgba.len() {
+    scratch: &mut Vec<u8>,
+) -> (usize, u64) {
+    let coalesced = coalesce_dirty_lightmap_rects(dirty);
+    let mut uploaded_rects = 0usize;
+    let mut uploaded_bytes = 0u64;
+    for rect in coalesced {
+        let Some((x, y, w, h)) = pack_dirty_lightmap_rect(atlas, rect, scratch) else {
             continue;
-        }
+        };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: lightmap_tex,
@@ -1447,11 +1627,11 @@ fn upload_dirty_lightmap_rects(
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &atlas.rgba[start..],
+            scratch,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * aw),
-                rows_per_image: Some(ah),
+                bytes_per_row: Some(4 * w),
+                rows_per_image: Some(h),
             },
             wgpu::Extent3d {
                 width: w,
@@ -1459,7 +1639,10 @@ fn upload_dirty_lightmap_rects(
                 depth_or_array_layers: 1,
             },
         );
+        uploaded_rects += 1;
+        uploaded_bytes += scratch.len() as u64;
     }
+    (uploaded_rects, uploaded_bytes)
 }
 
 fn create_rgba_texture(
@@ -1569,5 +1752,120 @@ mod tests {
         let above = water_wave_offset([10.0, 20.0, 0.0], 0.5, 2.0, 64.0);
         let below = water_wave_offset([10.0, 20.0, 0.0], 0.5, 2.0, -64.0);
         assert!((above + below).abs() < 1e-5 && above > 0.0);
+    }
+
+    #[test]
+    fn dirty_lightmap_rect_packing_is_tight_and_coalesces_adjacent_rects() {
+        let atlas_w = 1024u32;
+        let atlas_h = 1024u32;
+        let mut rgba = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        // Paint unique markers in two adjacent rects (10, 20, 8, 6) and (18, 20, 10, 6) plus a separate rect.
+        for y in 20..26 {
+            for x in 10..28 {
+                let off = ((y * atlas_w + x) * 4) as usize;
+                rgba[off] = (x & 0xFF) as u8;
+                rgba[off + 1] = (y & 0xFF) as u8;
+                rgba[off + 2] = 0xAA;
+                rgba[off + 3] = 0xFF;
+            }
+        }
+        let atlas = cs_assets::bsp::LightmapAtlas {
+            width: atlas_w,
+            height: atlas_h,
+            rgba,
+            packed_faces: 3,
+        };
+        let coalesced =
+            coalesce_dirty_lightmap_rects(&[(18, 20, 10, 6), (10, 20, 8, 6), (100, 40, 12, 12)]);
+        assert_eq!(coalesced, vec![(10, 20, 18, 6), (100, 40, 12, 12)]);
+
+        let mut scratch = Vec::new();
+        let mut total_bytes = 0usize;
+        for &(x, y, w, h) in &coalesced {
+            pack_dirty_lightmap_rect(&atlas, (x, y, w, h), &mut scratch);
+            assert_eq!(scratch.len(), (w * h * 4) as usize);
+            total_bytes += scratch.len();
+            if x == 10 && y == 20 {
+                // Verify exact pixel at local (5, 3) -> atlas (15, 23).
+                let idx = ((3 * w + 5) * 4) as usize;
+                assert_eq!(&scratch[idx..idx + 4], &[15, 23, 0xAA, 0xFF]);
+            }
+        }
+        assert!(
+            total_bytes < 2048,
+            "expected tight upload, got {total_bytes} B"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_de_dust2_dlight_gpu_upload_under_8kib() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = cs_vfs::Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+        let Ok(map) = BspMap::load(&vfs, "de_dust2") else {
+            return;
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+
+        let mut bsp = BspRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        bsp.upload_map(&device, &queue, &map);
+        let styles = [1.0f32; 64];
+        let gamma = GoldSrcGammaConfig::default();
+        let tex_cfg = TextureUploadConfig::default();
+        // Prime steady state first so initial gamma/style sync is complete.
+        bsp.sync_gamma_and_lighting(&device, &queue, &styles, gamma, false, tex_cfg, &[]);
+
+        let spawn = map
+            .entities
+            .iter()
+            .find(|e| e.get("classname") == Some("info_player_start"))
+            .and_then(|e| e.get_vec3("origin"))
+            .unwrap_or(Vec3::ZERO);
+        let shot = BspDlight {
+            origin: spawn + Vec3::new(0.0, 0.0, 32.0),
+            radius: 180.0,
+            minlight: 0.0,
+            color: [255, 196, 96],
+        };
+        bsp.sync_gamma_and_lighting(
+            &device,
+            &queue,
+            &styles,
+            gamma,
+            false,
+            tex_cfg,
+            std::slice::from_ref(&shot),
+        );
+        let m = bsp.last_lightmap_metrics();
+        assert!(
+            m.dirty_faces > 0 && m.dirty_faces < 15,
+            "de_dust2 180u shot dirty_faces must be < 15, got {}",
+            m.dirty_faces
+        );
+        assert!(
+            m.uploaded_bytes > 0 && m.uploaded_bytes < 8192,
+            "de_dust2 180u shot GPU lightmap upload must be < 8 KiB, got {} bytes",
+            m.uploaded_bytes
+        );
     }
 }

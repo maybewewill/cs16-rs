@@ -2,10 +2,11 @@
 //! (`tempdecal.wad` / `pldecal.wad`), clips polygons cleanly onto BSP world/brush faces via
 //! Sutherland-Hodgman clipping, and maintains a configurable `r_decals` ring buffer.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use cs_assets::bsp::{BspMap, DecalFacePoly};
+use cs_assets::bsp::{BspMap, CachedDecalFace, DecalFacePoly, DecalSpatialIndex};
 use cs_assets::gamma::{GammaTables, GoldSrcGammaConfig};
 use cs_assets::wad::WadArchive;
 use cs_clientcore::hud::CustomDecalInfo;
@@ -295,6 +296,102 @@ pub fn clip_polygon_to_plane(
     out
 }
 
+/// Preallocated GPU vertex budget (`4096` decals x `16` verts = `65,536` vertices) so
+/// `device.create_buffer` never triggers mid-combat.
+pub const MAX_PREALLOC_DECALS: usize = 4096;
+pub const PREALLOC_DECAL_VERTICES: usize = MAX_PREALLOC_DECALS * 16;
+
+/// Project a rectangular decal (`[-half_w, +half_w]` x `[-half_h, +half_h]`) at `origin` onto a
+/// single face polygon, appending triangulated vertices shifted slightly along `face_normal`.
+#[allow(clippy::too_many_arguments)]
+fn project_decal_onto_single_face(
+    verts: &[Vec3],
+    face_normal: Vec3,
+    origin: Vec3,
+    half_w: f32,
+    half_h: f32,
+    normal_offset: f32,
+    tint: [f32; 4],
+    tris: &mut Vec<DecalGpuVertex>,
+) {
+    if verts.len() < 3 {
+        return;
+    }
+    let hw = half_w.max(1.0);
+    let hh = half_h.max(1.0);
+    let max_half = hw.max(hh);
+    let plane_dist = (origin - verts[0]).dot(face_normal).abs();
+    if plane_dist > max_half * 1.25 {
+        return;
+    }
+    let ref_up = if face_normal.z.abs() < 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let right = face_normal.cross(ref_up).normalize_or_zero();
+    let up = right.cross(face_normal).normalize_or_zero();
+    if right.length_squared() < 1e-4 || up.length_squared() < 1e-4 {
+        return;
+    }
+
+    let inv_w = 1.0 / (2.0 * hw);
+    let inv_h = 1.0 / (2.0 * hh);
+    let mut poly: Vec<(Vec3, [f32; 2])> = verts
+        .iter()
+        .map(|&p| {
+            let d = p - origin;
+            let u = 0.5 + d.dot(right) * inv_w;
+            let v = 0.5 - d.dot(up) * inv_h;
+            (p, [u, v])
+        })
+        .collect();
+
+    poly = clip_polygon_to_plane(&poly, origin - right * hw, right);
+    poly = clip_polygon_to_plane(&poly, origin + right * hw, -right);
+    poly = clip_polygon_to_plane(&poly, origin - up * hh, up);
+    poly = clip_polygon_to_plane(&poly, origin + up * hh, -up);
+    if poly.len() < 3 {
+        return;
+    }
+
+    let offset_vec = face_normal * normal_offset;
+    for i in 1..(poly.len() - 1) {
+        for &(pos, uv) in &[poly[0], poly[i], poly[i + 1]] {
+            tris.push(DecalGpuVertex {
+                position: (pos + offset_vec).to_array(),
+                uv,
+                color: tint,
+            });
+        }
+    }
+}
+
+/// Project a rectangular decal (`half_w`, `half_h`) at `origin` onto candidate BSP faces.
+pub fn project_decal_onto_faces_rect(
+    faces: &[DecalFacePoly],
+    origin: Vec3,
+    half_w: f32,
+    half_h: f32,
+    normal_offset: f32,
+    tint: [f32; 4],
+) -> Vec<DecalGpuVertex> {
+    let mut tris = Vec::new();
+    for face in faces {
+        project_decal_onto_single_face(
+            &face.verts,
+            face.normal,
+            origin,
+            half_w,
+            half_h,
+            normal_offset,
+            tint,
+            &mut tris,
+        );
+    }
+    tris
+}
+
 /// Project a square decal at `origin` with extent `[-half_size, +half_size]` onto candidate BSP
 /// faces, returning triangulated vertices shifted slightly along each face normal to prevent z-fighting.
 pub fn project_decal_onto_faces(
@@ -304,71 +401,33 @@ pub fn project_decal_onto_faces(
     normal_offset: f32,
     tint: [f32; 4],
 ) -> Vec<DecalGpuVertex> {
-    let mut tris = Vec::new();
-    let hs = half_size.max(1.0);
-    for face in faces {
-        if face.verts.len() < 3 {
-            continue;
-        }
-        // Reject faces far from the decal plane along the face normal.
-        let plane_dist = (origin - face.verts[0]).dot(face.normal).abs();
-        if plane_dist > hs * 1.25 {
-            continue;
-        }
-        let ref_up = if face.normal.z.abs() < 0.99 {
-            Vec3::Z
-        } else {
-            Vec3::Y
-        };
-        let right = face.normal.cross(ref_up).normalize_or_zero();
-        let up = right.cross(face.normal).normalize_or_zero();
-        if right.length_squared() < 1e-4 || up.length_squared() < 1e-4 {
-            continue;
-        }
+    project_decal_onto_faces_rect(faces, origin, half_size, half_size, normal_offset, tint)
+}
 
-        let inv_span = 1.0 / (2.0 * hs);
-        let mut poly: Vec<(Vec3, [f32; 2])> = face
-            .verts
-            .iter()
-            .map(|&p| {
-                let d = p - origin;
-                let u = 0.5 + d.dot(right) * inv_span;
-                let v = 0.5 - d.dot(up) * inv_span;
-                (p, [u, v])
-            })
-            .collect();
-
-        poly = clip_polygon_to_plane(&poly, origin - right * hs, right);
-        poly = clip_polygon_to_plane(&poly, origin + right * hs, -right);
-        poly = clip_polygon_to_plane(&poly, origin - up * hs, up);
-        poly = clip_polygon_to_plane(&poly, origin + up * hs, -up);
-        if poly.len() < 3 {
-            continue;
-        }
-
-        let offset_vec = face.normal * normal_offset;
-        for i in 1..(poly.len() - 1) {
-            for &(pos, uv) in &[poly[0], poly[i], poly[i + 1]] {
-                tris.push(DecalGpuVertex {
-                    position: (pos + offset_vec).to_array(),
-                    uv,
-                    color: tint,
-                });
-            }
-        }
-    }
-    tris
+/// Compute GoldSrc decal world half-extents `(half_w, half_h)` from WAD3 miptex pixel dimensions
+/// (`width * 0.5, height * 0.5`), matching `R_DecalNode` 1:1 texel-to-world-unit scale (`{scorch1`
+/// `96x96` -> `(48, 48)`, `{shot1..5` `16x16` -> `(8, 8)`, `{blood1..6` `48x48` -> `(24, 24)`).
+#[inline]
+pub fn decal_world_half_extents(width: u32, height: u32) -> (f32, f32) {
+    (
+        (width as f32 * 0.5).max(2.0),
+        (height as f32 * 0.5).max(2.0),
+    )
 }
 
 struct CachedDecalTex {
     view: wgpu::TextureView,
     bg: wgpu::BindGroup,
     tint: [f32; 4],
+    width: u32,
+    height: u32,
+    from_wad: bool,
 }
 
 struct PlacedDecal {
     tex_id: u32,
     permanent: bool,
+    spray_player: Option<u8>,
     entity_index: u16,
     local_verts: Vec<DecalGpuVertex>,
     last_matrix: Mat4,
@@ -388,9 +447,13 @@ pub struct DecalRenderer {
     uniform_bg: wgpu::BindGroup,
     vertex_buf: wgpu::Buffer,
     vertex_cap: usize,
+    vbuf_realloc_count: usize,
     decals_wad: Option<Option<WadArchive>>,
     tempdecal_wad: Option<Option<WadArchive>>,
     pldecal_wad: Option<Option<WadArchive>>,
+    player_spray_wads: HashMap<u8, WadArchive>,
+    md5_spray_wads: HashMap<[u8; 16], WadArchive>,
+    cached_decal_index: Option<Arc<DecalSpatialIndex>>,
     textures: Vec<CachedDecalTex>,
     tex_name_to_id: HashMap<String, u32>,
     placed: VecDeque<PlacedDecal>,
@@ -569,7 +632,7 @@ impl DecalRenderer {
             }],
         });
 
-        let vertex_cap = 6144;
+        let vertex_cap = PREALLOC_DECAL_VERTICES;
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("decal_vbuf"),
             size: (vertex_cap * std::mem::size_of::<DecalGpuVertex>()) as u64,
@@ -593,16 +656,20 @@ impl DecalRenderer {
             uniform_bg,
             vertex_buf,
             vertex_cap,
+            vbuf_realloc_count: 0,
             decals_wad: None,
             tempdecal_wad: None,
             pldecal_wad: None,
+            player_spray_wads: HashMap::new(),
+            md5_spray_wads: HashMap::new(),
+            cached_decal_index: None,
             textures: Vec::new(),
             tex_name_to_id: HashMap::new(),
             placed: VecDeque::new(),
             world_batches: Vec::new(),
             solid_entity_batches: Vec::new(),
             trans_entity_batches: Vec::new(),
-            scratch_verts: Vec::new(),
+            scratch_verts: Vec::with_capacity(PREALLOC_DECAL_VERTICES),
             scratch_brush_lookup: HashMap::new(),
             dirty_vbuf: false,
             cached_gamma,
@@ -610,6 +677,73 @@ impl DecalRenderer {
             cached_tex_cfg: TextureUploadConfig::default(),
             frame_upload_bytes: 0,
         }
+    }
+
+    /// Bind the precomputed [`DecalSpatialIndex`] for the active BSP map so decal spawns run
+    /// directly against cached faces with zero locking or per-query polygon allocations.
+    pub fn set_map(&mut self, map: &BspMap) {
+        self.cached_decal_index = Some(map.decal_spatial_index());
+    }
+
+    pub fn clear_map(&mut self) {
+        self.cached_decal_index = None;
+    }
+
+    /// Number of times the decal GPU vertex buffer had to grow after initial preallocation.
+    pub fn vertex_buffer_realloc_count(&self) -> usize {
+        self.vbuf_realloc_count
+    }
+
+    /// Current preallocated GPU vertex capacity of `vertex_buf` (`65,536` by default = `4096` decals).
+    pub fn vertex_buffer_capacity(&self) -> usize {
+        self.vertex_cap
+    }
+
+    /// Number of decal textures currently cached on the GPU.
+    pub fn cached_texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Register or replace a per-player custom `tempdecal.wad` spray archive (`TE_PLAYERDECAL`).
+    pub fn register_player_spray_wad(&mut self, player: u8, wad_bytes: &[u8]) -> bool {
+        let Ok(wad) = WadArchive::parse(wad_bytes.to_vec()) else {
+            return false;
+        };
+        self.player_spray_wads.insert(player, wad);
+        let prefix = format!("spray:{player}:");
+        self.tex_name_to_id.retain(|k, _| !k.starts_with(&prefix));
+        true
+    }
+
+    /// Sync in-memory `!MD5` custom spray WADs received from `svc_customization` / `cs-clientcore`.
+    pub fn sync_custom_spray_wads(&mut self, sprays: &BTreeMap<[u8; 16], Vec<u8>>) {
+        for (md5, bytes) in sprays {
+            if !self.md5_spray_wads.contains_key(md5)
+                && let Ok(wad) = WadArchive::parse(bytes.clone())
+            {
+                self.md5_spray_wads.insert(*md5, wad);
+            }
+        }
+    }
+
+    /// Pre-upload named decals from `decals.wad` at map load so first-shot bullet holes, scorches,
+    /// and blood splatters never stall on WAD parsing or GPU texture creation.
+    pub fn prewarm_decals(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vfs: &Vfs,
+        decal_names: &[&str],
+    ) -> usize {
+        let empty = HashMap::new();
+        let mut loaded = 0usize;
+        for &name in decal_names {
+            if !name.is_empty() {
+                let _ = self.ensure_decal_texture(device, queue, vfs, name, None, &empty);
+                loaded += 1;
+            }
+        }
+        loaded
     }
 
     pub(crate) fn take_upload_bytes(&mut self) -> u64 {
@@ -700,11 +834,12 @@ impl DecalRenderer {
         name: &str,
         spray_player: Option<u8>,
         custom_sprays: &HashMap<u8, CustomDecalInfo>,
-    ) -> (u32, [f32; 4]) {
+    ) -> (u32, [f32; 4], u32, u32, bool) {
         if spray_player.is_none()
             && let Some(&id) = self.tex_name_to_id.get(name)
         {
-            return (id, self.textures[id as usize].tint);
+            let t = &self.textures[id as usize];
+            return (id, t.tint, t.width, t.height, t.from_wad);
         }
         let key = if let Some(p) = spray_player {
             format!("spray:{p}:{}", name.to_ascii_lowercase())
@@ -715,7 +850,8 @@ impl DecalRenderer {
             if spray_player.is_none() && name != key {
                 self.tex_name_to_id.insert(name.to_string(), id);
             }
-            return (id, self.textures[id as usize].tint);
+            let t = &self.textures[id as usize];
+            return (id, t.tint, t.width, t.height, t.from_wad);
         }
 
         Self::load_wad(&mut self.decals_wad, vfs, "decals.wad");
@@ -723,27 +859,49 @@ impl DecalRenderer {
         Self::load_wad(&mut self.pldecal_wad, vfs, "pldecal.wad");
 
         let mut decoded = None;
-        if spray_player.is_some() {
-            for wad in [&self.tempdecal_wad, &self.pldecal_wad]
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if let Some(&first) = wad.entry_names().first()
-                    && let Ok(Some(d)) = wad.decode_decal(first)
-                {
-                    decoded = Some(d);
-                    break;
-                }
-            }
-            if decoded.is_none()
-                && let Some(info) = spray_player.and_then(|p| custom_sprays.get(&p))
-                && let Ok(bytes) = vfs.read_bytes(&info.filename)
-                && let Ok(wad) = WadArchive::parse(bytes)
+        if let Some(p) = spray_player {
+            // 1. Per-player registered `tempdecal.wad` spray (`TE_PLAYERDECAL`).
+            if let Some(wad) = self.player_spray_wads.get(&p)
                 && let Some(&first) = wad.entry_names().first()
                 && let Ok(Some(d)) = wad.decode_decal(first)
             {
                 decoded = Some(d);
+            }
+            // 2. Per-player `svc_customization` MD5 spray WAD (in-memory or VFS filename).
+            if decoded.is_none()
+                && let Some(info) = custom_sprays.get(&p)
+            {
+                if let Some(md5) = info.md5
+                    && let Some(wad) = self.md5_spray_wads.get(&md5)
+                    && let Some(&first) = wad.entry_names().first()
+                    && let Ok(Some(d)) = wad.decode_decal(first)
+                {
+                    decoded = Some(d);
+                }
+                if decoded.is_none()
+                    && !info.filename.is_empty()
+                    && let Ok(bytes) = vfs.read_bytes(&info.filename)
+                    && let Ok(wad) = WadArchive::parse(bytes)
+                    && let Some(&first) = wad.entry_names().first()
+                    && let Ok(Some(d)) = wad.decode_decal(first)
+                {
+                    decoded = Some(d);
+                }
+            }
+            // 3. Fallback to local `tempdecal.wad` / `pldecal.wad`.
+            if decoded.is_none() {
+                for wad in [&self.tempdecal_wad, &self.pldecal_wad]
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    if let Some(&first) = wad.entry_names().first()
+                        && let Ok(Some(d)) = wad.decode_decal(first)
+                    {
+                        decoded = Some(d);
+                        break;
+                    }
+                }
             }
         }
         if decoded.is_none()
@@ -759,6 +917,7 @@ impl DecalRenderer {
             }
         }
 
+        let from_wad = decoded.is_some();
         let (w, h, rgba) = match decoded {
             Some(d) => (d.width.max(1), d.height.max(1), d.rgba),
             None => procedural_decal_rgba(name),
@@ -771,7 +930,10 @@ impl DecalRenderer {
             h,
             &rgba,
             Some(&self.cached_gamma_tables),
-            self.cached_tex_cfg,
+            TextureUploadConfig {
+                alpha_weighted_mips: true,
+                ..self.cached_tex_cfg
+            },
         );
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&key),
@@ -789,12 +951,49 @@ impl DecalRenderer {
         });
         let tint = [1.0, 1.0, 1.0, 1.0];
         let id = self.textures.len() as u32;
-        self.textures.push(CachedDecalTex { view, bg, tint });
+        self.textures.push(CachedDecalTex {
+            view,
+            bg,
+            tint,
+            width: w,
+            height: h,
+            from_wad,
+        });
         if spray_player.is_none() && name != key {
             self.tex_name_to_id.insert(name.to_string(), id);
         }
         self.tex_name_to_id.insert(key, id);
-        (id, tint)
+        (id, tint, w, h, from_wad)
+    }
+
+    fn compute_surface_tint(
+        &self,
+        map: &BspMap,
+        origin: Vec3,
+        face_index: Option<usize>,
+        face_normal: Vec3,
+        base_tint: [f32; 4],
+        lightstyles: &[f32; 64],
+    ) -> [f32; 4] {
+        let sampled = face_index
+            .and_then(|fi| map.sample_face_lightmap_styled(fi, origin, lightstyles))
+            .unwrap_or_else(|| {
+                map.sample_light_point_styled(origin + face_normal * 2.0, lightstyles)
+            });
+        // Map linear BSP lightmap value through GoldSrc `lightgammatable` so decals match the
+        // exact surface brightness of walls/floors in dark tunnels and sunlit courtyards.
+        let map_chan = |c: f32| -> f32 {
+            let b10 = (c.clamp(0.0, 1.0) * 1023.0).round() as u32;
+            self.cached_gamma_tables
+                .light_to_tex_gamma_unit(b10)
+                .clamp(0.08, 1.0)
+        };
+        [
+            base_tint[0] * map_chan(sampled.x),
+            base_tint[1] * map_chan(sampled.y),
+            base_tint[2] * map_chan(sampled.z),
+            base_tint[3],
+        ]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -834,9 +1033,42 @@ impl DecalRenderer {
         scene_entities: Option<&[RenderEntity]>,
         registry: Option<&ModelRegistry>,
     ) {
+        const DEFAULT_STYLES: [f32; 64] = [1.0; 64];
+        self.spawn_decals_with_scene_lit(
+            device,
+            queue,
+            vfs,
+            map,
+            spawns,
+            r_decals,
+            custom_sprays,
+            scene_entities,
+            registry,
+            &DEFAULT_STYLES,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_decals_with_scene_lit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vfs: &Vfs,
+        map: Option<&BspMap>,
+        spawns: &[DecalSpawn],
+        r_decals: usize,
+        custom_sprays: &HashMap<u8, CustomDecalInfo>,
+        scene_entities: Option<&[RenderEntity]>,
+        registry: Option<&ModelRegistry>,
+        lightstyles: &[f32; 64],
+    ) {
         let Some(map) = map else {
             return;
         };
+        let decal_index = self
+            .cached_decal_index
+            .clone()
+            .unwrap_or_else(|| map.decal_spatial_index());
         let has_brush_spawns = spawns.iter().any(|s| s.entity_index > 0);
         let has_brush_lookup =
             if has_brush_spawns && let (Some(ents), Some(reg)) = (scene_entities, registry) {
@@ -845,9 +1077,9 @@ impl DecalRenderer {
             } else {
                 false
             };
-        let max_transient = r_decals.min(4096);
+        let max_transient = r_decals.min(MAX_PREALLOC_DECALS);
         for s in spawns {
-            let (tex_id, tint) = self.ensure_decal_texture(
+            let (tex_id, base_tint, tex_w, tex_h, from_wad) = self.ensure_decal_texture(
                 device,
                 queue,
                 vfs,
@@ -855,7 +1087,13 @@ impl DecalRenderer {
                 s.player_spray,
                 custom_sprays,
             );
-            let half_size = s.half_size.max(2.0);
+            let (half_w, half_h) = if from_wad {
+                decal_world_half_extents(tex_w, tex_h)
+            } else {
+                let hs = s.half_size.max(2.0);
+                (hs, hs)
+            };
+            let query_radius = half_w.max(half_h) * 1.5;
             let (local_verts, last_matrix, translucent) = if s.entity_index > 0 {
                 if !has_brush_lookup {
                     continue;
@@ -877,21 +1115,68 @@ impl DecalRenderer {
                 };
                 let local_origin = world_to_brush_local(s.origin, ent_tf.origin, ent_tf.angles);
                 let faces =
-                    query_submodel_faces_in_sphere(map, submodel, local_origin, half_size * 1.5);
-                let verts = project_decal_onto_faces(&faces, local_origin, half_size, 0.35, tint);
+                    query_submodel_faces_in_sphere(map, submodel, local_origin, query_radius);
+                let mut verts = Vec::new();
+                for face in &faces {
+                    let tint = self.compute_surface_tint(
+                        map,
+                        s.origin,
+                        Some(face.face_index),
+                        face.normal,
+                        base_tint,
+                        lightstyles,
+                    );
+                    project_decal_onto_single_face(
+                        &face.verts,
+                        face.normal,
+                        local_origin,
+                        half_w,
+                        half_h,
+                        0.35,
+                        tint,
+                        &mut verts,
+                    );
+                }
                 (verts, ent_tf.matrix, ent_tf.translucent)
             } else {
-                let mut faces = map.query_faces_in_sphere(s.origin, half_size * 1.5);
-                faces.retain(|f| f.model_index == 0);
-                let verts = project_decal_onto_faces(&faces, s.origin, half_size, 0.35, tint);
+                let mut verts = Vec::new();
+                decal_index.visit_faces_in_sphere(
+                    s.origin,
+                    query_radius,
+                    true,
+                    |face: &CachedDecalFace| {
+                        let tint = self.compute_surface_tint(
+                            map,
+                            s.origin,
+                            Some(face.face_index),
+                            face.normal,
+                            base_tint,
+                            lightstyles,
+                        );
+                        project_decal_onto_single_face(
+                            &face.verts,
+                            face.normal,
+                            s.origin,
+                            half_w,
+                            half_h,
+                            0.35,
+                            tint,
+                            &mut verts,
+                        );
+                    },
+                );
                 (verts, Mat4::IDENTITY, false)
             };
             if local_verts.is_empty() {
                 continue;
             }
+            if let Some(player) = s.player_spray {
+                self.placed.retain(|d| d.spray_player != Some(player));
+            }
             self.placed.push_back(PlacedDecal {
                 tex_id,
                 permanent: s.permanent,
+                spray_player: s.player_spray,
                 entity_index: s.entity_index,
                 local_verts,
                 last_matrix,
@@ -1042,6 +1327,7 @@ impl DecalRenderer {
         }
         if self.scratch_verts.len() > self.vertex_cap {
             self.vertex_cap = self.scratch_verts.len().next_power_of_two();
+            self.vbuf_realloc_count += 1;
             self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("decal_vbuf"),
                 size: (self.vertex_cap * std::mem::size_of::<DecalGpuVertex>()) as u64,
@@ -1144,5 +1430,144 @@ mod tests {
             assert!(v.uv[0] >= -1e-4 && v.uv[0] <= 1.0 + 1e-4);
             assert!(v.uv[1] >= -1e-4 && v.uv[1] <= 1.0 + 1e-4);
         }
+    }
+
+    #[test]
+    fn decal_world_half_extents_match_half_miptex_size() {
+        assert_eq!(decal_world_half_extents(16, 16), (8.0, 8.0));
+        assert_eq!(decal_world_half_extents(96, 96), (48.0, 48.0));
+        assert_eq!(decal_world_half_extents(64, 32), (32.0, 16.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_de_dust2_prealloc_4096_decals_zero_reallocs_and_player_sprays() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+        let Ok(map) = BspMap::load(&vfs, "de_dust2") else {
+            return;
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+
+        let mut dr = DecalRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(dr.vertex_buffer_capacity(), PREALLOC_DECAL_VERTICES);
+        assert_eq!(dr.vertex_buffer_realloc_count(), 0);
+
+        dr.set_map(&map);
+        let prewarmed = dr.prewarm_decals(
+            &device,
+            &queue,
+            &vfs,
+            &[
+                "{shot1", "{shot2", "{shot3", "{shot4", "{shot5", "{scorch1", "{blood1",
+            ],
+        );
+        assert_eq!(prewarmed, 7);
+        assert!(dr.cached_texture_count() >= 7);
+
+        let spawn = map
+            .entities
+            .iter()
+            .find(|e| e.get("classname") == Some("info_player_start"))
+            .and_then(|e| e.get_vec3("origin"))
+            .unwrap_or(Vec3::ZERO);
+        let floor_pt = spawn - Vec3::new(0.0, 0.0, 34.0);
+        let decals: Vec<DecalSpawn> = (0..120)
+            .map(|i| DecalSpawn {
+                origin: floor_pt + Vec3::new(((i % 10) as f32) * 4.0, ((i / 10) as f32) * 4.0, 0.0),
+                decal_name: format!("{{shot{}", (i % 5) + 1),
+                half_size: 8.0,
+                permanent: false,
+                player_spray: None,
+                entity_index: 0,
+                model_index: 0,
+            })
+            .collect();
+        let empty = HashMap::new();
+        dr.spawn_decals(&device, &queue, &vfs, Some(&map), &decals, 4096, &empty);
+        assert!(dr.placed.len() >= 100);
+
+        // Per-player TE_PLAYERDECAL sprays replace only the same player's previous spray.
+        let sprays = [
+            DecalSpawn {
+                origin: floor_pt,
+                decal_name: "{lambda06".into(),
+                half_size: 24.0,
+                permanent: false,
+                player_spray: Some(1),
+                entity_index: 0,
+                model_index: 0,
+            },
+            DecalSpawn {
+                origin: floor_pt + Vec3::new(16.0, 0.0, 0.0),
+                decal_name: "{lambda06".into(),
+                half_size: 24.0,
+                permanent: false,
+                player_spray: Some(2),
+                entity_index: 0,
+                model_index: 0,
+            },
+            DecalSpawn {
+                origin: floor_pt + Vec3::new(32.0, 0.0, 0.0),
+                decal_name: "{lambda06".into(),
+                half_size: 24.0,
+                permanent: false,
+                player_spray: Some(1),
+                entity_index: 0,
+                model_index: 0,
+            },
+        ];
+        dr.spawn_decals(&device, &queue, &vfs, Some(&map), &sprays, 4096, &empty);
+        assert_eq!(
+            dr.placed
+                .iter()
+                .filter(|d| d.spray_player == Some(1))
+                .count(),
+            1
+        );
+        assert_eq!(
+            dr.placed
+                .iter()
+                .filter(|d| d.spray_player == Some(2))
+                .count(),
+            1
+        );
+
+        dr.prepare(
+            &device,
+            &queue,
+            Mat4::IDENTITY,
+            spawn,
+            2.5,
+            2.0,
+            0.0,
+            false,
+            None,
+        );
+        assert_eq!(
+            dr.vertex_buffer_realloc_count(),
+            0,
+            "combat decals must never trigger GPU vertex buffer reallocation"
+        );
     }
 }

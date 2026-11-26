@@ -17,7 +17,7 @@ use cs_assets::gamma::{GammaTables, GoldSrcGammaConfig};
 use cs_assets::mdl::{
     BoneEvalParams, MAXSTUDIOBONES, MdlBone, MdlBoneAnim, MdlSeqEvent, STUDIO_NF_ADDITIVE,
     STUDIO_NF_CHROME, STUDIO_NF_FLATSHADE, STUDIO_NF_FULLBRIGHT, STUDIO_NF_MASKED,
-    STUDIO_NF_TWOSIDE, STUDIO_RLOOP, StudioModel, goldsrc_angle_quat,
+    STUDIO_NF_TWOSIDE, StudioModel, goldsrc_angle_quat,
 };
 use cs_vfs::Vfs;
 use glam::{Mat4, Quat, Vec3};
@@ -217,6 +217,9 @@ fn write_bone_3x4(dst: &mut [u8], m: Mat4) {
     dst[..BONE_MATRIX_BYTES].copy_from_slice(bytemuck::bytes_of(&rows));
 }
 
+/// Default directional sun lighting vector (`sv_skyvec`) when a map has no `light_environment`.
+pub const DEFAULT_SKY_VEC: Vec3 = Vec3::new(0.0, 0.0, -1.0);
+
 /// Shared camera, lighting, fog, and gamma parameters for a [`MdlRenderer::prepare_studio`] pass.
 #[derive(Debug, Clone, Copy)]
 pub struct MdlPassParams {
@@ -237,6 +240,10 @@ pub struct MdlPassParams {
     pub lights: GpuLightsUniform,
     /// Minimum ambient floor in `[0.0, 255.0]` (`24.0` for GoldSrc first-person viewmodels).
     pub min_ambient_light: f32,
+    /// Directional sun light vector (`sv_skyvec`, defaults to `[0.0, 0.0, -1.0]`).
+    pub sky_vec: Vec3,
+    /// Optional directional sun tint (`sv_skycolor` in `0..=255`, `None` = disabled).
+    pub sky_color: Option<[f32; 3]>,
 }
 
 impl Default for MdlPassParams {
@@ -258,6 +265,8 @@ impl Default for MdlPassParams {
             fog: None,
             lights: GpuLightsUniform::default(),
             min_ambient_light: 0.0,
+            sky_vec: Vec3::new(0.0, 0.0, -1.0),
+            sky_color: None,
         }
     }
 }
@@ -282,6 +291,9 @@ pub struct StudioInstance<'a> {
     pub gait: Option<(i32, f32)>,
     /// Previous sequence crossfade `(prev_seq, prev_frame, weight_1_to_0)`.
     pub prev_sequence: Option<(i32, f32, f32)>,
+    /// Optional previous-sequence blending bytes (`e.latched.prevseqblending`); when `None`,
+    /// falls back to `self.blending`.
+    pub prev_seq_blending: Option<[u8; 2]>,
     pub light_rgb: Vec3,
     pub rendermode: EntRenderMode,
     pub renderfx: u8,
@@ -313,6 +325,7 @@ impl<'a> Default for StudioInstance<'a> {
             blending: [0, 0],
             gait: None,
             prev_sequence: None,
+            prev_seq_blending: None,
             light_rgb: Vec3::splat(0.8),
             rendermode: EntRenderMode::Normal,
             renderfx: 0,
@@ -429,6 +442,7 @@ struct CachedGpuModel {
     gpu_bone_slots: usize,
     fallback_bone_slot: Option<u32>,
     upper_body_mask: [bool; MAX_GPU_BONES],
+    pelvis_bone_idx: Option<usize>,
 }
 
 fn compute_upper_body_mask(mdl: &StudioModel) -> [bool; MAX_GPU_BONES] {
@@ -451,19 +465,21 @@ fn compute_upper_body_mask(mdl: &StudioModel) -> [bool; MAX_GPU_BONES] {
     mask
 }
 
-fn build_cached_gpu_model(
+fn upload_mdl_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    mdl: StudioModel,
+    mdl: &StudioModel,
     tables: &GammaTables,
     tex_cfg: TextureUploadConfig,
     tex_bgl: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
-) -> CachedGpuModel {
+) -> Vec<CachedGpuTexture> {
     let mut textures = Vec::with_capacity(mdl.textures.len());
     for tex in &mdl.textures {
+        let masked = (tex.flags & STUDIO_NF_MASKED) != 0;
         let cfg = TextureUploadConfig {
-            apply_texgamma: (tex.flags & STUDIO_NF_MASKED) == 0,
+            apply_texgamma: true,
+            alpha_weighted_mips: masked,
             ..tex_cfg
         };
         let view = upload_rgba_texture_mipmapped_with_config(
@@ -496,6 +512,19 @@ fn build_cached_gpu_model(
             flags: tex.flags,
         });
     }
+    textures
+}
+
+fn build_cached_gpu_model(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mdl: StudioModel,
+    tables: &GammaTables,
+    tex_cfg: TextureUploadConfig,
+    tex_bgl: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+) -> CachedGpuModel {
+    let textures = upload_mdl_textures(device, queue, &mdl, tables, tex_cfg, tex_bgl, sampler);
 
     let model_bone_count = mdl.bones.len().min(MAX_GPU_BONES);
     let mut has_oob_bone = false;
@@ -576,6 +605,9 @@ fn build_cached_gpu_model(
     }
 
     let upper_body_mask = compute_upper_body_mask(&mdl);
+    let pelvis_bone_idx = mdl
+        .pelvis_bone_index()
+        .filter(|&idx| idx < model_bone_count);
     CachedGpuModel {
         mdl,
         textures,
@@ -584,6 +616,7 @@ fn build_cached_gpu_model(
         gpu_bone_slots,
         fallback_bone_slot,
         upper_body_mask,
+        pelvis_bone_idx,
     }
 }
 
@@ -696,28 +729,7 @@ impl BoneEvalScratch {
 }
 
 fn compute_controller_adj(mdl: &StudioModel, controller: &[u8; 4], mouth: u8) -> [f32; 8] {
-    let mut adj = [0.0f32; 8];
-    for ctrl in &mdl.controllers {
-        let idx = ctrl.index;
-        if !(0..8).contains(&idx) {
-            continue;
-        }
-        let raw = if idx == 4 {
-            f32::from(mouth) / 64.0
-        } else if let Some(&v) = controller.get(idx as usize) {
-            f32::from(v) / 255.0
-        } else {
-            continue;
-        };
-        let span = ctrl.end - ctrl.start;
-        let value = if ctrl.kind & STUDIO_RLOOP != 0 {
-            ctrl.start + raw * span
-        } else {
-            ctrl.start + raw.clamp(0.0, 1.0) * span
-        };
-        adj[idx as usize] = value;
-    }
-    adj
+    mdl.compute_controller_adj(controller, mouth)
 }
 
 fn eval_sequence_pose_into(
@@ -751,35 +763,57 @@ fn eval_sequence_pose_into(
     };
 
     let sample_blend = |blend: &[MdlBoneAnim], i: usize, bone: &MdlBone| -> (Vec3, Quat) {
-        if let Some(anim) = blend.get(i)
+        let mut p0 = bone.default_pos;
+        let mut p1 = bone.default_pos;
+        let mut r0 = bone.default_rot;
+        let mut r1 = bone.default_rot;
+        let has_anim = if let Some(anim) = blend.get(i)
             && !anim.frames.is_empty()
         {
-            let mut ch0 = anim.frames[f0.min(anim.frames.len() - 1)];
-            let mut ch1 = anim.frames[f1.min(anim.frames.len() - 1)];
-            for c in 0..6 {
-                let ci = bone.bonecontroller[c];
-                if (0..8).contains(&ci) {
-                    ch0[c] += adj[ci as usize];
-                    ch1[c] += adj[ci as usize];
-                }
+            let v0 = anim.frames[f0.min(anim.frames.len() - 1)];
+            let v1 = anim.frames[f1.min(anim.frames.len() - 1)];
+            p0 += Vec3::new(v0[0], v0[1], v0[2]) * bone.pos_scale;
+            p1 += Vec3::new(v1[0], v1[1], v1[2]) * bone.pos_scale;
+            r0 += Vec3::new(v0[3], v0[4], v0[5]) * bone.rot_scale;
+            r1 += Vec3::new(v1[3], v1[4], v1[5]) * bone.rot_scale;
+            true
+        } else {
+            false
+        };
+        for c in 0..3 {
+            let ci = bone.bonecontroller[c];
+            if (0..8).contains(&ci) {
+                let a = adj[ci as usize];
+                p0[c] += a;
+                p1[c] += a;
             }
-            let p0 = bone.default_pos + Vec3::new(ch0[0], ch0[1], ch0[2]) * bone.pos_scale;
-            let p1 = bone.default_pos + Vec3::new(ch1[0], ch1[1], ch1[2]) * bone.pos_scale;
-            let r0 = bone.default_rot + Vec3::new(ch0[3], ch0[4], ch0[5]) * bone.rot_scale;
-            let r1 = bone.default_rot + Vec3::new(ch1[3], ch1[4], ch1[5]) * bone.rot_scale;
+        }
+        for c in 0..3 {
+            let ci = bone.bonecontroller[c + 3];
+            if (0..8).contains(&ci) {
+                let a = adj[ci as usize];
+                r0[c] += a;
+                r1[c] += a;
+            }
+        }
+        if has_anim {
             (
                 p0.lerp(p1, frac),
                 goldsrc_angle_quat(r0).slerp(goldsrc_angle_quat(r1), frac),
             )
         } else {
-            (bone.default_pos, goldsrc_angle_quat(bone.default_rot))
+            (p0, goldsrc_angle_quat(r0))
         }
     };
 
     let blends = seq.map(|s| s.blends.as_slice()).unwrap_or(&[]);
     let nb = blends.len();
     if nb <= 1 {
-        let b0 = blends.first().map(Vec::as_slice).unwrap_or(&[]);
+        let b0 = blends
+            .first()
+            .map(Vec::as_slice)
+            .or_else(|| seq.map(|s| s.bone_anims.as_slice()))
+            .unwrap_or(&[]);
         for (i, bone) in mdl.bones.iter().take(n).enumerate() {
             out[i] = sample_blend(b0, i, bone);
         }
@@ -826,11 +860,13 @@ fn eval_sequence_pose_into(
     }
 }
 
-/// Zero-allocation hierarchical bone evaluation matching [`StudioModel::evaluate_bones_full`].
+/// Zero-allocation hierarchical bone evaluation matching [`StudioModel::evaluate_bones_full_ex`].
 fn eval_bones_into(
     mdl: &StudioModel,
     upper_body_mask: &[bool; MAX_GPU_BONES],
+    pelvis_bone_idx: Option<usize>,
     params: &BoneEvalParams,
+    prev_seq_blending: Option<[u8; 2]>,
     scratch: &mut BoneEvalScratch,
 ) -> usize {
     let n = mdl.bones.len().min(MAX_GPU_BONES);
@@ -847,6 +883,17 @@ fn eval_bones_into(
         &adj,
         &mut scratch.pose_upper,
     );
+    if let Some((rb, zx, zy)) = mdl.root_motion_zero_axes(params.sequence, false)
+        && rb < n
+    {
+        if zx {
+            scratch.pose_upper[rb].0.x = 0.0;
+        }
+        if zy {
+            scratch.pose_upper[rb].0.y = 0.0;
+        }
+    }
+    let prev_blend_bytes = prev_seq_blending.unwrap_or(params.blending);
     let prev_weight = params
         .prev_sequence
         .map(|(p_seq, p_frame, p_loop, weight)| {
@@ -855,10 +902,20 @@ fn eval_bones_into(
                 p_seq,
                 p_frame,
                 p_loop,
-                params.blending,
+                prev_blend_bytes,
                 &adj,
                 &mut scratch.pose_prev,
             );
+            if let Some((rb, zx, zy)) = mdl.root_motion_zero_axes(p_seq, false)
+                && rb < n
+            {
+                if zx {
+                    scratch.pose_prev[rb].0.x = 0.0;
+                }
+                if zy {
+                    scratch.pose_prev[rb].0.y = 0.0;
+                }
+            }
             weight.clamp(0.0, 1.0)
         });
     let has_gait = if let Some((g_seq, g_frame)) = params.gait {
@@ -875,6 +932,16 @@ fn eval_bones_into(
             &adj,
             &mut scratch.pose_gait,
         );
+        if let Some((rb, zx, zy)) = mdl.root_motion_zero_axes(g_seq, true)
+            && rb < n
+        {
+            if zx {
+                scratch.pose_gait[rb].0.x = 0.0;
+            }
+            if zy {
+                scratch.pose_gait[rb].0.y = 0.0;
+            }
+        }
         true
     } else {
         false
@@ -884,13 +951,17 @@ fn eval_bones_into(
         let (mut pos, mut quat) = if has_gait {
             if upper_body_mask[i] {
                 scratch.pose_upper[i]
+            } else if pelvis_bone_idx == Some(i) {
+                (scratch.pose_gait[i].0, scratch.pose_upper[i].1)
             } else {
                 scratch.pose_gait[i]
             }
         } else {
             scratch.pose_upper[i]
         };
-        if let Some(weight) = prev_weight
+        let apply_prev = !has_gait || upper_body_mask[i];
+        if apply_prev
+            && let Some(weight) = prev_weight
             && weight > 0.0
         {
             let (p_pos, p_quat) = scratch.pose_prev[i];
@@ -1564,6 +1635,68 @@ impl MdlRenderer {
         is_some.then_some(id)
     }
 
+    /// Number of studio models currently uploaded in GPU cache.
+    pub fn cached_model_count(&self) -> usize {
+        self.models.iter().filter(|m| m.is_some()).count()
+    }
+
+    /// Update gamma/texture-upload config, re-uploading textures in place for any already-cached
+    /// models so prewarmed static vertex buffers are preserved across gamma changes.
+    pub fn sync_gamma_and_tex_cfg(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gamma_cfg: GoldSrcGammaConfig,
+        tex_cfg: TextureUploadConfig,
+    ) {
+        let gamma_cfg = gamma_cfg.validated();
+        let gamma_changed = self.cached_gamma != gamma_cfg;
+        if gamma_changed {
+            self.cached_gamma = gamma_cfg;
+            self.cached_gamma_tables = GammaTables::build(gamma_cfg);
+            let packed = pack_light_gamma_uniform(&self.cached_gamma_tables);
+            queue.write_buffer(&self.light_gamma_buf, 0, bytemuck::bytes_of(&packed));
+            self.frame_upload_bytes += std::mem::size_of::<LightGammaUniform>() as u64;
+        }
+        if gamma_changed || self.cached_tex_cfg != tex_cfg {
+            self.cached_tex_cfg = tex_cfg;
+            for cached in self.models.iter_mut().flatten() {
+                cached.textures = upload_mdl_textures(
+                    device,
+                    queue,
+                    &cached.mdl,
+                    &self.cached_gamma_tables,
+                    tex_cfg,
+                    &self.tex_bgl,
+                    &self.sampler,
+                );
+            }
+        }
+    }
+
+    /// Pre-upload `.mdl` meshes and textures into GPU caches at map load so first-shot combat
+    /// never stalls on disk I/O or buffer creation.
+    pub fn prewarm_models(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vfs: &Vfs,
+        mdl_paths: &[&str],
+    ) -> usize {
+        let tex_cfg = self.cached_tex_cfg;
+        let mut loaded = 0usize;
+        for &path in mdl_paths {
+            if !path.is_empty()
+                && self
+                    .ensure_loaded(device, queue, vfs, path, tex_cfg)
+                    .is_some()
+            {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
     /// Evaluate the 4 world-space attachment points of a studio model from cached GPU data.
     pub fn query_attachments(
         &self,
@@ -1571,10 +1704,90 @@ impl MdlRenderer {
         params: &BoneEvalParams,
         entity_transform: Mat4,
     ) -> Option<[Vec3; 4]> {
+        self.query_attachments_ex(model_path, params, None, entity_transform)
+    }
+
+    /// Evaluate the 4 world-space attachment points of a cached studio model with explicit
+    /// `prev_seq_blending` support.
+    pub fn query_attachments_ex(
+        &self,
+        model_path: &str,
+        params: &BoneEvalParams,
+        prev_seq_blending: Option<[u8; 2]>,
+        entity_transform: Mat4,
+    ) -> Option<[Vec3; 4]> {
         let id = self.lookup_model_id(model_path)?;
         let cached = self.models.get(id as usize)?.as_ref()?;
-        let bones = cached.mdl.evaluate_bones_full(params);
+        let bones = cached.mdl.evaluate_bones_full_ex(params, prev_seq_blending);
         Some(cached.mdl.evaluate_attachments(entity_transform, &bones))
+    }
+
+    /// Evaluate the 4 world-space attachment points for a posed [`StudioInstance`] directly
+    /// (supporting viewmodel `5001/5011/5021/5031` and 3rd-person `EF_MUZZLEFLASH` queries).
+    pub fn query_instance_attachments(&self, inst: &StudioInstance<'_>) -> Option<[Vec3; 4]> {
+        let id = self.lookup_model_id(inst.model_path)?;
+        let cached = self.models.get(id as usize)?.as_ref()?;
+        let seq_idx = if (inst.sequence.max(0) as usize) < cached.mdl.sequences.len() {
+            inst.sequence.max(0) as usize
+        } else {
+            0
+        };
+        let (fps, numframes, looping) = cached
+            .mdl
+            .sequences
+            .get(seq_idx)
+            .map(|s| (s.fps, s.num_frames, s.flags & STUDIO_LOOPING != 0))
+            .unwrap_or((30.0, 1, false));
+        let frame = studio_frame(
+            inst.frame,
+            inst.animtime,
+            inst.framerate,
+            inst.now,
+            fps,
+            numframes,
+            looping,
+        );
+        let prev_sequence = inst.prev_sequence.map(|(ps, pf, w)| {
+            let ps_idx = (ps.max(0) as usize).min(cached.mdl.sequences.len().saturating_sub(1));
+            let p_loop = cached
+                .mdl
+                .sequences
+                .get(ps_idx)
+                .is_some_and(|s| s.flags & STUDIO_LOOPING != 0);
+            (ps_idx, pf, p_loop, w)
+        });
+        let gait = inst.gait.map(|(gs, gf)| {
+            let gs_idx = (gs.max(0) as usize).min(cached.mdl.sequences.len().saturating_sub(1));
+            (gs_idx, gf)
+        });
+        let params = BoneEvalParams {
+            sequence: seq_idx,
+            frame,
+            loop_anim: looping,
+            blending: inst.blending,
+            controller: inst.controllers,
+            mouth: inst.mouth,
+            prev_sequence,
+            gait,
+        };
+        let parent_bones = cached
+            .mdl
+            .evaluate_bones_full_ex(&params, inst.prev_seq_blending);
+        if let Some(att_path) = inst.attached_model
+            && let Some(att_id) = self.lookup_model_id(att_path)
+            && let Some(Some(att_cached)) = self.models.get(att_id as usize)
+            && !att_cached.mdl.attachments.is_empty()
+        {
+            let merged = att_cached
+                .mdl
+                .evaluate_bones_merged(&cached.mdl, &parent_bones);
+            return Some(att_cached.mdl.evaluate_attachments(inst.transform, &merged));
+        }
+        Some(
+            cached
+                .mdl
+                .evaluate_attachments(inst.transform, &parent_bones),
+        )
     }
 
     /// Inspect sequence animation events for a cached studio model.
@@ -1623,19 +1836,9 @@ impl MdlRenderer {
             gl_picmip: params.gl_picmip,
             gl_max_size: params.gl_max_size,
             apply_texgamma: true,
+            alpha_weighted_mips: false,
         };
-        let gamma_changed = self.cached_gamma != gamma_cfg;
-        if gamma_changed {
-            self.cached_gamma = gamma_cfg;
-            self.cached_gamma_tables = GammaTables::build(gamma_cfg);
-            let packed = pack_light_gamma_uniform(&self.cached_gamma_tables);
-            queue.write_buffer(&self.light_gamma_buf, 0, bytemuck::bytes_of(&packed));
-            self.frame_upload_bytes += std::mem::size_of::<LightGammaUniform>() as u64;
-        }
-        if gamma_changed || self.cached_tex_cfg != tex_cfg {
-            self.clear_cache();
-            self.cached_tex_cfg = tex_cfg;
-        }
+        self.sync_gamma_and_tex_cfg(device, queue, gamma_cfg, tex_cfg);
 
         let uniform_stride = self.uniform_stride as usize;
         let bone_align = self.bone_align;
@@ -1699,7 +1902,9 @@ impl MdlRenderer {
             let bone_count = eval_bones_into(
                 &cached.mdl,
                 &cached.upper_body_mask,
+                cached.pelvis_bone_idx,
                 &eval_params,
+                inst.prev_seq_blending,
                 &mut self.bone_scratch,
             );
 
@@ -1715,21 +1920,24 @@ impl MdlRenderer {
             } else {
                 1.0
             };
-            let (ambient_light, shade_light, light_color, plight_vec) = compute_entity_lighting(
+            let (ambient_light, shade_light, light_color, plight_vec) = compute_entity_lighting_ex(
                 inst.transform.w_axis.truncate(),
                 inst.light_rgb * light_mul,
                 &params.lights,
                 params.direct,
                 params.min_ambient_light,
+                params.sky_vec,
+                params.sky_color,
             );
 
             let mut push_posed_model = |m_id: u32,
                                         cached_m: &CachedGpuModel,
                                         bone_byte_offset: u32,
+                                        model_body: i32,
                                         shell_only: bool| {
                 for bi in 0..cached_m.mdl.bodyparts.len() {
                     let Some(sub_idx) =
-                        bodypart_submodel_index(&cached_m.mdl.bodyparts, bi, inst.body)
+                        bodypart_submodel_index(&cached_m.mdl.bodyparts, bi, model_body)
                     else {
                         continue;
                     };
@@ -1887,9 +2095,9 @@ impl MdlRenderer {
                 base_xf,
                 &self.bone_scratch.bones[..bone_count],
             );
-            push_posed_model(model_id, cached, main_bone_offset, false);
+            push_posed_model(model_id, cached, main_bone_offset, inst.body, false);
             if inst.renderfx == RENDERFX_GLOW_SHELL {
-                push_posed_model(model_id, cached, main_bone_offset, true);
+                push_posed_model(model_id, cached, main_bone_offset, inst.body, true);
             }
 
             if let Some(att_id) = attached_id
@@ -1908,9 +2116,11 @@ impl MdlRenderer {
                     base_xf,
                     &self.bone_scratch.merged_bones[..merged_count],
                 );
-                push_posed_model(att_id, att_cached, att_bone_offset, false);
+                // `EF_BONEMERGE` attached `p_*.mdl` weapons always use `body = 0` so the parent
+                // player's backpack/defuse-kit bodygroup never selects an invalid weapon submodel.
+                push_posed_model(att_id, att_cached, att_bone_offset, 0, false);
                 if inst.renderfx == RENDERFX_GLOW_SHELL {
-                    push_posed_model(att_id, att_cached, att_bone_offset, true);
+                    push_posed_model(att_id, att_cached, att_bone_offset, 0, true);
                 }
             }
         }
@@ -2187,7 +2397,9 @@ fn stage_bone_palette(
 }
 
 /// Port of `R_EntityDynamicLight` (`ref/common/ref_light.c:520-685`, read 2026-11-24) with
-/// GoldSrc minimum ambient floor (`min_ambient_light`, `24.0` for viewmodels).
+/// GoldSrc minimum ambient floor (`min_ambient_light`, `24.0` for viewmodels) and `sv_skyvec` /
+/// `sv_skycolor` directional sun lighting support.
+#[cfg_attr(not(test), allow(dead_code))]
 fn compute_entity_lighting(
     ent_origin: Vec3,
     floor_light_rgb: Vec3,
@@ -2195,13 +2407,48 @@ fn compute_entity_lighting(
     direct: f32,
     min_ambient_light: f32,
 ) -> (f32, f32, Vec3, Vec3) {
+    compute_entity_lighting_ex(
+        ent_origin,
+        floor_light_rgb,
+        lights,
+        direct,
+        min_ambient_light,
+        Vec3::new(0.0, 0.0, -1.0),
+        None,
+    )
+}
+
+fn compute_entity_lighting_ex(
+    ent_origin: Vec3,
+    floor_light_rgb: Vec3,
+    lights: &GpuLightsUniform,
+    direct: f32,
+    min_ambient_light: f32,
+    sky_vec: Vec3,
+    sky_color: Option<[f32; 3]>,
+) -> (f32, f32, Vec3, Vec3) {
     let light = floor_light_rgb * 255.0;
     let mut final_light = light;
     let mut total = light.max_element();
     if total == 0.0 {
         total = 1.0;
     }
-    let mut light_dir = Vec3::new(0.0, 0.0, -1.0) * total;
+    let sun_dir = if sky_vec.length_squared() > 1e-6 {
+        sky_vec.normalize()
+    } else {
+        Vec3::new(0.0, 0.0, -1.0)
+    };
+    let mut light_dir = sun_dir * total;
+    if let Some(sc) = sky_color {
+        let sc_vec = Vec3::new(sc[0].max(0.0), sc[1].max(0.0), sc[2].max(0.0));
+        let sc_max = sc_vec.max_element();
+        if sc_max > 0.0 {
+            // Subtle directional sun tint proportional to ambient brightness so indoor dark rooms
+            // do not get washed out while outdoor sunlit models pick up `sv_skycolor`.
+            let outdoor_weight = (total / 255.0).clamp(0.0, 1.0) * 0.25;
+            final_light += sc_vec * outdoor_weight;
+        }
+    }
 
     let nd = (lights.counts[0] as usize).min(lights.dlight_pos_rad.len());
     for i in 0..nd {
@@ -2333,6 +2580,28 @@ mod tests {
         (val as f32) / 1023.0
     }
 
+    fn r_studio_chrome_cpu_ref(
+        bone_origin: Vec3,
+        camera_pos: Vec3,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        n: Vec3,
+    ) -> [f32; 2] {
+        let to_cam = (camera_pos - bone_origin).normalize_or_zero();
+        let mut chrome_up = to_cam.cross(cam_right).normalize_or_zero();
+        if chrome_up.length_squared() < 1e-6 {
+            chrome_up = cam_up;
+        }
+        let mut chrome_right = chrome_up.cross(to_cam).normalize_or_zero();
+        if chrome_right.length_squared() < 1e-6 {
+            chrome_right = cam_right;
+        }
+        [
+            n.dot(chrome_right) * 0.5 + 0.5,
+            -n.dot(chrome_up) * 0.5 + 0.5,
+        ]
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn wgsl_skin_and_shade(
         bones_buf: &[u8],
@@ -2346,6 +2615,7 @@ mod tests {
         shadelight: f32,
         plightvec: Vec3,
         light_color: Vec3,
+        camera_pos: Vec3,
         cam_right: Vec3,
         cam_up: Vec3,
     ) -> (Vec3, Vec3, [f32; 2], Vec3) {
@@ -2390,7 +2660,8 @@ mod tests {
             wgsl_lookup_light_gamma(lut, (clamped * 4.0) as u32)
         };
         let out_uv = if (tex_flags & TEX_FLAG_CHROME) != 0 {
-            [n.dot(cam_right) * 0.5 + 0.5, -n.dot(cam_up) * 0.5 + 0.5]
+            let b_org = Vec3::new(r0.w, r1.w, r2.w);
+            r_studio_chrome_cpu_ref(b_org, camera_pos, cam_right, cam_up, n)
         } else {
             uv
         };
@@ -2623,13 +2894,21 @@ mod tests {
         lights.dlight_pos_rad[0] = [40.0, -15.0, 25.0, 200.0];
         lights.dlight_col[0] = [1.0, 0.7, 0.3, 1.0];
 
+        let cam_pos = Vec3::new(-40.0, 15.0, 28.0);
         let cam_right = Vec3::new(0.0, -1.0, 0.0);
         let cam_up = Vec3::Z;
         let eval_params = BoneEvalParams::default();
         let ref_bones = mdl.evaluate_bones_full(&eval_params);
         let mask = compute_upper_body_mask(&mdl);
         let mut scratch = BoneEvalScratch::new();
-        let n = eval_bones_into(&mdl, &mask, &eval_params, &mut scratch);
+        let n = eval_bones_into(
+            &mdl,
+            &mask,
+            mdl.pelvis_bone_index(),
+            &eval_params,
+            None,
+            &mut scratch,
+        );
         assert_eq!(n, ref_bones.len());
         for i in 0..n {
             assert!((scratch.bones[i] - ref_bones[i]).abs_diff_eq(Mat4::ZERO, 1e-6));
@@ -2665,10 +2944,13 @@ mod tests {
                         r_studio_lighting_cpu_ref(&tables, flags, cpu_norm, amb, shade, pvec);
                     let cpu_col = lcol * cpu_lv;
                     let cpu_uv = if (flags & STUDIO_NF_CHROME) != 0 {
-                        [
-                            cpu_norm.dot(cam_right) * 0.5 + 0.5,
-                            -cpu_norm.dot(cam_up) * 0.5 + 0.5,
-                        ]
+                        r_studio_chrome_cpu_ref(
+                            m.w_axis.truncate(),
+                            cam_pos,
+                            cam_right,
+                            cam_up,
+                            cpu_norm,
+                        )
                     } else {
                         v.uv
                     };
@@ -2690,6 +2972,7 @@ mod tests {
                         shade,
                         pvec,
                         lcol,
+                        cam_pos,
                         cam_right,
                         cam_up,
                     );
@@ -2738,6 +3021,7 @@ mod tests {
         lights.counts[0] = 1;
         lights.dlight_pos_rad[0] = [64.0, 32.0, 48.0, 220.0];
         lights.dlight_col[0] = [1.0, 0.85, 0.6, 1.0];
+        let cam_pos = Vec3::new(-32.0, 12.0, 24.0);
         let cam_right = Vec3::new(0.0, -1.0, 0.0);
         let cam_up = Vec3::Z;
 
@@ -2767,7 +3051,14 @@ mod tests {
             let ref_bones = mdl.evaluate_bones_full(eval_params);
             let mask = compute_upper_body_mask(mdl);
             let mut scratch = BoneEvalScratch::new();
-            let n = eval_bones_into(mdl, &mask, eval_params, &mut scratch);
+            let n = eval_bones_into(
+                mdl,
+                &mask,
+                mdl.pelvis_bone_index(),
+                eval_params,
+                None,
+                &mut scratch,
+            );
             assert_eq!(n, ref_bones.len(), "{label}: bone count");
             for i in 0..n {
                 assert!(
@@ -2813,10 +3104,13 @@ mod tests {
                         let cpu_col = lcol * cpu_lv;
                         let cpu_uv = if (flags & STUDIO_NF_CHROME) != 0 {
                             chrome_verts += 1;
-                            [
-                                cpu_norm.dot(cam_right) * 0.5 + 0.5,
-                                -cpu_norm.dot(cam_up) * 0.5 + 0.5,
-                            ]
+                            r_studio_chrome_cpu_ref(
+                                m.w_axis.truncate(),
+                                cam_pos,
+                                cam_right,
+                                cam_up,
+                                cpu_norm,
+                            )
                         } else {
                             v.uv
                         };
@@ -2832,6 +3126,7 @@ mod tests {
                             shade,
                             pvec,
                             lcol,
+                            cam_pos,
                             cam_right,
                             cam_up,
                         );
@@ -3240,6 +3535,109 @@ mod tests {
         assert!(
             (death_f - 23.999).abs() < 0.01,
             "non-looping death sequence must clamp at final frame: {death_f}"
+        );
+    }
+
+    #[test]
+    fn per_bone_chrome_and_sky_sun_lighting() {
+        let cam_pos = Vec3::new(0.0, 0.0, 64.0);
+        let cam_right = Vec3::new(0.0, -1.0, 0.0);
+        let cam_up = Vec3::Z;
+        let normal = Vec3::new(0.4, 0.5, 0.7681146).normalize();
+        let uv_bone_a = r_studio_chrome_cpu_ref(
+            Vec3::new(60.0, -25.0, 20.0),
+            cam_pos,
+            cam_right,
+            cam_up,
+            normal,
+        );
+        let uv_bone_b = r_studio_chrome_cpu_ref(
+            Vec3::new(60.0, 35.0, 80.0),
+            cam_pos,
+            cam_right,
+            cam_up,
+            normal,
+        );
+        assert!(
+            (uv_bone_a[0] - uv_bone_b[0]).abs() + (uv_bone_a[1] - uv_bone_b[1]).abs() > 0.05,
+            "per-bone R_StudioChrome must vary across distinct bone origins: {uv_bone_a:?} vs {uv_bone_b:?}"
+        );
+
+        let lights = GpuLightsUniform::default();
+        let (_, _, col_default, pvec_default) = compute_entity_lighting_ex(
+            Vec3::ZERO,
+            Vec3::splat(0.6),
+            &lights,
+            0.9,
+            0.0,
+            DEFAULT_SKY_VEC,
+            None,
+        );
+        let (_, _, col_sun, pvec_sun) = compute_entity_lighting_ex(
+            Vec3::ZERO,
+            Vec3::splat(0.6),
+            &lights,
+            0.9,
+            0.0,
+            Vec3::new(0.6, 0.4, -0.7).normalize(),
+            Some([255.0, 180.0, 80.0]),
+        );
+        assert!(pvec_default.dot(pvec_sun) < 0.9);
+        assert!(col_sun.x > col_sun.z + 0.08 && (col_default.x - col_default.z).abs() < 1e-4);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_prewarm_and_query_attachments_on_v_ak47_and_urban() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+
+        let mut mdl_r = MdlRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let loaded = mdl_r.prewarm_models(
+            &device,
+            &queue,
+            &vfs,
+            &["models/v_ak47.mdl", "models/player/urban/urban.mdl"],
+        );
+        assert_eq!(loaded, 2);
+        assert_eq!(mdl_r.cached_model_count(), 2);
+
+        let origin = Vec3::new(100.0, 200.0, 50.0);
+        let vm_inst = StudioInstance {
+            model_path: "models/v_ak47.mdl",
+            transform: viewmodel_transform_with_angles(origin, 0.0, 0.0, 0.0, Vec3::ZERO, true),
+            sequence: 0,
+            ..StudioInstance::default()
+        };
+        let atts = mdl_r
+            .query_instance_attachments(&vm_inst)
+            .expect("v_ak47 attachments");
+        assert!(atts[0].is_finite());
+        assert!(
+            (atts[0] - origin).length() > 5.0,
+            "v_ak47 muzzle attachment must be transformed forward from eye origin: {:?}",
+            atts[0]
         );
     }
 }

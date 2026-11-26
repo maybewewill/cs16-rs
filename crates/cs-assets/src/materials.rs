@@ -93,11 +93,23 @@ impl MaterialTable {
         }
         // GoldSrc heuristic fallback for untagged textures
         let lower = texture_name.to_ascii_lowercase();
-        if lower.contains("sand") || lower.contains("dirt") || lower.contains("ground") || lower.contains("gravel") {
+        if lower.contains("sand")
+            || lower.contains("dirt")
+            || lower.contains("ground")
+            || lower.contains("gravel")
+        {
             SurfaceMaterial::Dirt
-        } else if lower.contains("crate") || lower.contains("wood") || lower.contains("door") || lower.contains("plank") {
+        } else if lower.contains("crate")
+            || lower.contains("wood")
+            || lower.contains("door")
+            || lower.contains("plank")
+        {
             SurfaceMaterial::Wood
-        } else if lower.contains("metal") || lower.contains("steel") || lower.contains("iron") || lower.contains("duct") {
+        } else if lower.contains("metal")
+            || lower.contains("steel")
+            || lower.contains("iron")
+            || lower.contains("duct")
+        {
             SurfaceMaterial::Metal
         } else if lower.contains("grate") || lower.starts_with('{') {
             SurfaceMaterial::Grate
@@ -119,8 +131,13 @@ impl MaterialTable {
     }
 }
 
+/// GoldSrc `CBTEXTURENAMEMAX` (`17` bytes including NUL terminator => up to 16 texture name chars).
+pub const CBTEXTURENAMEMAX: usize = 17;
+pub const MAX_MATERIAL_TEXTURE_CHARS: usize = CBTEXTURENAMEMAX - 1;
+
 fn normalize_mat_key(name: &str) -> String {
-    // Strip GoldSrc special prefixes like `+0`, `-0`, `{`, `!` and truncate to 12 chars
+    // Strip GoldSrc special prefixes like `+0`, `-0`, `{`, `!` and truncate to 16 chars
+    // (`CBTEXTURENAMEMAX = 17` -> 16 chars, matching GoldSrc `PM_FindTextureType`).
     let mut s = name.trim();
     if let Some(rest) = s.strip_prefix(['{', '!', '~', ' ']) {
         s = rest;
@@ -129,7 +146,62 @@ fn normalize_mat_key(name: &str) -> String {
         s = &s[2..];
     }
     s.chars()
-        .take(12)
+        .take(MAX_MATERIAL_TEXTURE_CHARS)
         .collect::<String>()
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_keys_preserve_16_chars_cbtexturenamemax() {
+        let mut table = MaterialTable::default();
+        table.parse_into(
+            "
+            M pl_out_shell_dr1
+            W pl_out_shell_dr2
+            T CRETE2_FLR03A
+            G FIFT_BLOODFLRA
+            ",
+        );
+        // Must distinguish names sharing the first 12 characters (`pl_out_shell`).
+        assert_eq!(table.lookup("pl_out_shell_dr1"), SurfaceMaterial::Metal);
+        assert_eq!(table.lookup("pl_out_shell_dr2"), SurfaceMaterial::Wood);
+        // 17th character is truncated to match `CBTEXTURENAMEMAX = 17` (16 chars + NUL).
+        assert_eq!(
+            table.lookup("pl_out_shell_dr1EXTRA"),
+            SurfaceMaterial::Metal
+        );
+        assert_eq!(table.lookup("CRETE2_FLR03A"), SurfaceMaterial::Tile);
+        assert_eq!(table.lookup("FIFT_BLOODFLRA"), SurfaceMaterial::Grate);
+        assert_eq!(table.lookup("+0pl_out_shell_dr2"), SurfaceMaterial::Wood);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_materials_txt_matches_16_char_entries() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+        let table = MaterialTable::load(&vfs);
+        assert!(table.len() > 200, "expected retail materials.txt entries");
+        // Verify entries > 12 characters long are stored with full 16-char keys.
+        assert!(
+            table.entries.keys().any(|k| k.len() > 12 && k.len() <= 16),
+            "expected >12-char keys up to 16 chars in retail materials.txt"
+        );
+        assert!(
+            table
+                .entries
+                .keys()
+                .all(|k| k.len() <= MAX_MATERIAL_TEXTURE_CHARS),
+            "all material keys must be <= 16 chars"
+        );
+    }
 }

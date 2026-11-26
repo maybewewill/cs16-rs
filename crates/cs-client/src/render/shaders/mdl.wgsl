@@ -86,6 +86,15 @@ fn skin_vector(bone_idx: u32, v: vec3<f32>) -> vec3<f32> {
     );
 }
 
+fn bone_origin(bone_idx: u32) -> vec3<f32> {
+    let base = min(bone_idx, 127u) * 3u;
+    return vec3<f32>(
+        bones.rows[base].w,
+        bones.rows[base + 1u].w,
+        bones.rows[base + 2u].w,
+    );
+}
+
 fn lookup_light_gamma(b_10bit: u32) -> f32 {
     let idx = min(b_10bit, 1023u);
     let v = light_gamma.entries[idx >> 3u];
@@ -137,8 +146,20 @@ fn vs_main(in: VsIn) -> VsOut {
     let lv = r_studio_lighting(tex_flags, n);
     out.color = u.light_color.rgb * lv;
     if (tex_flags & TEX_FLAG_CHROME) != 0u {
-        let cu = dot(n, u.cam_right.xyz) * 0.5 + 0.5;
-        let cv = -dot(n, u.cam_up.xyz) * 0.5 + 0.5;
+        // GoldSrc `R_StudioChrome`: build per-bone spherical reflection basis around
+        // `(camera_pos - bone_origin)` so chrome highlights shift per bone.
+        let b_org = bone_origin(in.norm_bone);
+        let to_cam = normalize_or_zero(u.camera_pos.xyz - b_org);
+        var chrome_up = normalize_or_zero(cross(to_cam, u.cam_right.xyz));
+        if dot(chrome_up, chrome_up) < 1e-6 {
+            chrome_up = u.cam_up.xyz;
+        }
+        var chrome_right = normalize_or_zero(cross(chrome_up, to_cam));
+        if dot(chrome_right, chrome_right) < 1e-6 {
+            chrome_right = u.cam_right.xyz;
+        }
+        let cu = dot(n, chrome_right) * 0.5 + 0.5;
+        let cv = -dot(n, chrome_up) * 0.5 + 0.5;
         out.uv = vec2<f32>(cu, cv);
     } else {
         out.uv = in.uv;

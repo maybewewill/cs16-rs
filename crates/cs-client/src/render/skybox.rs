@@ -88,7 +88,13 @@ impl SkyboxRenderer {
         });
 
         let msaa_samples = 1;
-        let pipeline = build_sky_pipeline(device, &pipeline_layout, &shader, color_format, msaa_samples);
+        let pipeline = build_sky_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            color_format,
+            msaa_samples,
+        );
 
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky_uniform_buf"),
@@ -186,7 +192,12 @@ impl SkyboxRenderer {
             .collect();
     }
 
-    pub fn upload_skybox(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, sky: &SkyboxTextures) {
+    pub fn upload_skybox(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sky: &SkyboxTextures,
+    ) {
         self.face_views.clear();
         self.face_bgs.clear();
         for (idx, face) in sky.faces.iter().enumerate() {
@@ -300,7 +311,10 @@ impl SkyboxRenderer {
             let start = (i * 6) as u32;
             pass.draw(start..start + 6, 0..1);
         }
-        (self.face_bgs.len(), std::mem::size_of::<SkyUniforms>() as u64)
+        (
+            self.face_bgs.len(),
+            std::mem::size_of::<SkyUniforms>() as u64,
+        )
     }
 }
 
@@ -360,21 +374,160 @@ fn build_goldsrc_sky_cube() -> Vec<SkyVertex> {
     let s = 100.0f32;
     let quad = |tl: [f32; 3], tr: [f32; 3], br: [f32; 3], bl: [f32; 3]| -> [SkyVertex; 6] {
         [
-            SkyVertex { position: tl, uv: [0.0, 0.0] },
-            SkyVertex { position: bl, uv: [0.0, 1.0] },
-            SkyVertex { position: br, uv: [1.0, 1.0] },
-            SkyVertex { position: tl, uv: [0.0, 0.0] },
-            SkyVertex { position: br, uv: [1.0, 1.0] },
-            SkyVertex { position: tr, uv: [1.0, 0.0] },
+            SkyVertex {
+                position: tl,
+                uv: [0.0, 0.0],
+            },
+            SkyVertex {
+                position: bl,
+                uv: [0.0, 1.0],
+            },
+            SkyVertex {
+                position: br,
+                uv: [1.0, 1.0],
+            },
+            SkyVertex {
+                position: tl,
+                uv: [0.0, 0.0],
+            },
+            SkyVertex {
+                position: br,
+                uv: [1.0, 1.0],
+            },
+            SkyVertex {
+                position: tr,
+                uv: [1.0, 0.0],
+            },
         ]
     };
 
     let mut verts = Vec::with_capacity(36);
-    verts.extend_from_slice(&quad([s, s, s], [s, -s, s], [s, -s, -s], [s, s, -s]));
-    verts.extend_from_slice(&quad([-s, s, s], [s, s, s], [s, s, -s], [-s, s, -s]));
-    verts.extend_from_slice(&quad([-s, -s, s], [-s, s, s], [-s, s, -s], [-s, -s, -s]));
-    verts.extend_from_slice(&quad([s, -s, s], [-s, -s, s], [-s, -s, -s], [s, -s, -s]));
-    verts.extend_from_slice(&quad([-s, -s, s], [s, -s, s], [s, s, s], [-s, s, s]));
-    verts.extend_from_slice(&quad([-s, s, -s], [s, s, -s], [s, -s, -s], [-s, -s, -s]));
+    // Face order matches `SKYBOX_SUFFIXES = ["rt", "bk", "lf", "ft", "up", "dn"]` (`R_DrawSkyBox`).
+    verts.extend_from_slice(&quad([s, s, s], [s, -s, s], [s, -s, -s], [s, s, -s])); // 0: rt (+X)
+    verts.extend_from_slice(&quad([-s, s, s], [s, s, s], [s, s, -s], [-s, s, -s])); // 1: bk (+Y)
+    verts.extend_from_slice(&quad([-s, -s, s], [-s, s, s], [-s, s, -s], [-s, -s, -s])); // 2: lf (-X)
+    verts.extend_from_slice(&quad([s, -s, s], [-s, -s, s], [-s, -s, -s], [s, -s, -s])); // 3: ft (-Y)
+    // GoldSrc `R_DrawSkyBox`: `up` rotated 90° CCW and `dn` rotated 90° CW so all 4 horizon seams align!
+    verts.extend_from_slice(&quad([-s, s, s], [-s, -s, s], [s, -s, s], [s, s, s])); // 4: up (+Z)
+    verts.extend_from_slice(&quad([s, s, -s], [s, -s, -s], [-s, -s, -s], [-s, s, -s])); // 5: dn (-Z)
     verts
+}
+
+/// Export skybox cube face corner coordinates `(tl, tr, br, bl)` for the 6 GoldSrc faces
+/// `[rt, bk, lf, ft, up, dn]` (used by seam verification tests).
+pub fn goldsrc_sky_face_quads() -> [[[f32; 3]; 4]; 6] {
+    let s = 100.0f32;
+    [
+        [[s, s, s], [s, -s, s], [s, -s, -s], [s, s, -s]], // rt
+        [[-s, s, s], [s, s, s], [s, s, -s], [-s, s, -s]], // bk
+        [[-s, -s, s], [-s, s, s], [-s, s, -s], [-s, -s, -s]], // lf
+        [[s, -s, s], [-s, -s, s], [-s, -s, -s], [s, -s, -s]], // ft
+        [[-s, s, s], [-s, -s, s], [s, -s, s], [s, s, s]], // up
+        [[s, s, -s], [s, -s, -s], [-s, -s, -s], [-s, s, -s]], // dn
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_skybox_up_and_dn_seams_align_on_desert_and_office() {
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if !root.join("cstrike").is_dir() {
+            return;
+        }
+        let Ok(vfs) = cs_vfs::Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
+            return;
+        };
+
+        let sample_edge = |img: &[u8], w: usize, h: usize, edge: usize, t: f32| -> [f32; 3] {
+            let max_x = w.saturating_sub(1) as f32;
+            let max_y = h.saturating_sub(1) as f32;
+            let (u, v) = match edge {
+                0 => (t, 0.0),       // top: tl -> tr
+                1 => (1.0, t),       // right: tr -> br
+                2 => (1.0 - t, 1.0), // bottom: br -> bl
+                _ => (0.0, 1.0 - t), // left: bl -> tl
+            };
+            let px = (u * max_x).round() as usize;
+            let py = (v * max_y).round() as usize;
+            let off = (py * w + px) * 4;
+            [
+                f32::from(img[off]),
+                f32::from(img[off + 1]),
+                f32::from(img[off + 2]),
+            ]
+        };
+
+        let edge_verts = |q: [[f32; 3]; 4], e: usize| [q[e], q[(e + 1) % 4]];
+        let seam_mse = |sky: &SkyboxTextures, quads: &[[[f32; 3]; 4]; 6], cap_idx: usize| -> f64 {
+            let cap = &sky.faces[cap_idx];
+            let mut sum = 0.0f64;
+            let mut n = 0usize;
+            for side_idx in 0..4 {
+                let side = &sky.faces[side_idx];
+                // Find the shared edge between `cap_idx` and `side_idx`.
+                for ce in 0..4 {
+                    let [ca, cb] = edge_verts(quads[cap_idx], ce);
+                    for se in 0..4 {
+                        let [sa, sb] = edge_verts(quads[side_idx], se);
+                        let same = ca == sa && cb == sb;
+                        let rev = ca == sb && cb == sa;
+                        if !same && !rev {
+                            continue;
+                        }
+                        for k in 0..32 {
+                            let t = k as f32 / 31.0;
+                            let ts = if same { t } else { 1.0 - t };
+                            let c0 = sample_edge(
+                                &cap.rgba,
+                                cap.width as usize,
+                                cap.height as usize,
+                                ce,
+                                t,
+                            );
+                            let c1 = sample_edge(
+                                &side.rgba,
+                                side.width as usize,
+                                side.height as usize,
+                                se,
+                                ts,
+                            );
+                            for ch in 0..3 {
+                                let d = f64::from(c0[ch] - c1[ch]);
+                                sum += d * d;
+                            }
+                            n += 3;
+                        }
+                    }
+                }
+            }
+            assert!(n > 0, "expected 4 shared edges for cap {cap_idx}");
+            sum / (n as f64)
+        };
+
+        let quads = goldsrc_sky_face_quads();
+        let mut unrotated = quads;
+        let s = 100.0f32;
+        unrotated[4] = [[-s, -s, s], [s, -s, s], [s, s, s], [-s, s, s]];
+        unrotated[5] = [[-s, s, -s], [s, s, -s], [s, -s, -s], [-s, -s, -s]];
+
+        for (name, max_up_mse, max_dn_mse) in [("office", 25.0, 25.0), ("desert", 30.0, 150.0)] {
+            let sky = SkyboxTextures::load(&vfs, name);
+            let up_mse = seam_mse(&sky, &quads, 4);
+            let dn_mse = seam_mse(&sky, &quads, 5);
+            let bad_up = seam_mse(&sky, &unrotated, 4);
+            let bad_dn = seam_mse(&sky, &unrotated, 5);
+            assert!(
+                up_mse < max_up_mse && up_mse < bad_up * 0.25,
+                "{name} up seam MSE={up_mse:.2} (unrotated={bad_up:.2})"
+            );
+            assert!(
+                dn_mse < max_dn_mse && dn_mse < bad_dn * 0.25,
+                "{name} dn seam MSE={dn_mse:.2} (unrotated={bad_dn:.2})"
+            );
+        }
+    }
 }

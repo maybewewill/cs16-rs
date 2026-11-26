@@ -190,8 +190,13 @@ impl FxRenderer {
         });
 
         let msaa_samples = 1;
-        let (alpha_pipeline, additive_pipeline) =
-            create_fx_pipelines(device, &shader, &pipeline_layout, color_format, msaa_samples);
+        let (alpha_pipeline, additive_pipeline) = create_fx_pipelines(
+            device,
+            &shader,
+            &pipeline_layout,
+            color_format,
+            msaa_samples,
+        );
 
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fx_uniform_buf"),
@@ -367,7 +372,10 @@ impl FxRenderer {
         }
         if self.additive_count > 0 {
             pass.set_pipeline(&self.additive_pipeline);
-            pass.draw(self.alpha_count..self.alpha_count + self.additive_count, 0..1);
+            pass.draw(
+                self.alpha_count..self.alpha_count + self.additive_count,
+                0..1,
+            );
             draw_calls += 1;
         }
         draw_calls
@@ -393,10 +401,28 @@ fn push_raw_quad(
     p3: Vec3,
     color: [f32; 4],
 ) {
-    verts.push(FxVertex { position: p0.to_array(), color });
-    verts.push(FxVertex { position: p1.to_array(), color });
-    verts.push(FxVertex { position: p2.to_array(), color });
-    verts.push(FxVertex { position: p0.to_array(), color });
-    verts.push(FxVertex { position: p2.to_array(), color });
-    verts.push(FxVertex { position: p3.to_array(), color });
+    verts.push(FxVertex {
+        position: p0.to_array(),
+        color,
+    });
+    verts.push(FxVertex {
+        position: p1.to_array(),
+        color,
+    });
+    verts.push(FxVertex {
+        position: p2.to_array(),
+        color,
+    });
+    verts.push(FxVertex {
+        position: p0.to_array(),
+        color,
+    });
+    verts.push(FxVertex {
+        position: p2.to_array(),
+        color,
+    });
+    verts.push(FxVertex {
+        position: p3.to_array(),
+        color,
+    });
 }

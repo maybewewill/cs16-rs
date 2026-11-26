@@ -113,13 +113,16 @@ struct VsOut {
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     var local_pos = in.position;
-    if (in.flags & FLAG_WATER) != 0u && u.misc_params.z != 0.0 {
-        let wp_z = (ent.model * vec4<f32>(local_pos, 1.0)).z;
-        let wh = select(u.misc_params.z, -u.misc_params.z, wp_z >= u.camera_pos.z);
-        let t = u.misc_params.x;
-        let nv1 = r_turbsin_at(t * 160.0 + local_pos.y + local_pos.x) + 8.0;
-        let nv2 = (r_turbsin_at(local_pos.x * 5.0 + t * 171.0 - local_pos.y) + 8.0) * 0.8 + nv1;
-        local_pos.z = local_pos.z + nv2 * wh;
+    if (in.flags & FLAG_WATER) != 0u {
+        let wave_h = select(u.misc_params.z, ent.params.z, ent.params.z > 0.0);
+        if wave_h != 0.0 {
+            let wp_z = (ent.model * vec4<f32>(local_pos, 1.0)).z;
+            let wh = select(wave_h, -wave_h, wp_z >= u.camera_pos.z);
+            let t = u.misc_params.x;
+            let nv1 = r_turbsin_at(t * 160.0 + local_pos.y + local_pos.x) + 8.0;
+            let nv2 = (r_turbsin_at(local_pos.x * 5.0 + t * 171.0 - local_pos.y) + 8.0) * 0.8 + nv1;
+            local_pos.z = local_pos.z + nv2 * wh;
+        }
     }
     let wp = (ent.model * vec4<f32>(local_pos, 1.0)).xyz;
     let wn = normalize((ent.model * vec4<f32>(in.normal, 0.0)).xyz);

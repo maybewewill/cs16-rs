@@ -1,6 +1,7 @@
 //! GoldSrc BSP v30 parser, WAD texture resolver, PVS decompressor, and lightmap atlas builder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cs_vfs::Vfs;
 use glam::Vec3;
@@ -229,8 +230,8 @@ pub struct BspDlight {
     pub color: [u8; 3],
 }
 
-/// Face lightmap metadata plus surface plane and lightmap-basis projection needed for CPU
-/// `R_AddDynamicLights` (`ref/gl/gl_rsurf.c:569-663`, read 2026-11-24).
+/// Face lightmap metadata plus surface plane, 3D AABB, and lightmap-basis projection needed for
+/// CPU `R_AddDynamicLights` (`ref/gl/gl_rsurf.c:569-663`, read 2026-11-24).
 #[derive(Debug, Clone, Copy)]
 pub struct FaceDlightInfo {
     pub rect: FaceLightmapInfo,
@@ -243,6 +244,8 @@ pub struct FaceDlightInfo {
     pub t_shift: f32,
     pub lm_min_s: f32,
     pub lm_min_t: f32,
+    pub bounds_min: Vec3,
+    pub bounds_max: Vec3,
 }
 
 impl LightmapAtlas {
@@ -258,7 +261,15 @@ impl LightmapAtlas {
         prev_values: &[f32; 64],
     ) -> Vec<(u32, u32, u32, u32)> {
         let tables = GammaTables::default();
-        self.rebuild_for_styles_goldsrc(lighting, rects, style_values, prev_values, &tables, false, false)
+        self.rebuild_for_styles_goldsrc(
+            lighting,
+            rects,
+            style_values,
+            prev_values,
+            &tables,
+            false,
+            false,
+        )
     }
 
     /// Recomputes dirty lightmap atlas faces using GoldSrc `R_BuildLightMap` and caller-supplied
@@ -293,9 +304,8 @@ impl LightmapAtlas {
             let mut blocklights = vec![0u32; size * 3];
             for page in 0..ns {
                 let style_id = usize::from(r.styles[page]);
-                let scale = lightstyle_f32_to_scale(
-                    style_values.get(style_id).copied().unwrap_or(1.0),
-                );
+                let scale =
+                    lightstyle_f32_to_scale(style_values.get(style_id).copied().unwrap_or(1.0));
                 let base = r.lightmap_offset + page * page_bytes;
                 for i in 0..size {
                     let src = base + i * 3;
@@ -349,13 +359,53 @@ impl LightmapAtlas {
                     idx < 64 && (style_values[idx] - prev_values[idx]).abs() > 1e-4
                 });
 
+            let smax = r.width as usize;
+            let tmax = r.height as usize;
+            let max_s = (smax.saturating_sub(1) as f32) * 16.0;
+            let max_t = (tmax.saturating_sub(1) as f32) * 16.0;
+
             let mut dlight_hits = false;
             if !dlights.is_empty() {
                 for dl in dlights {
+                    let r_dl = dl.radius;
+                    if dl.origin.x < face.bounds_min.x - r_dl
+                        || dl.origin.x > face.bounds_max.x + r_dl
+                        || dl.origin.y < face.bounds_min.y - r_dl
+                        || dl.origin.y > face.bounds_max.y + r_dl
+                        || dl.origin.z < face.bounds_min.z - r_dl
+                        || dl.origin.z > face.bounds_max.z + r_dl
+                    {
+                        continue;
+                    }
                     let origin_l = dl.origin - face.model_origin;
                     let dist = origin_l.dot(face.plane_normal) - face.plane_dist;
-                    let rad = dl.radius - dist.abs();
-                    if rad >= dl.minlight {
+                    if dist < 0.0 {
+                        continue;
+                    }
+                    let rad = dl.radius - dist;
+                    let minlight = rad - dl.minlight;
+                    if minlight <= 0.0 {
+                        continue;
+                    }
+                    let impact = origin_l - face.plane_normal * dist;
+                    let sl = impact.dot(face.s_vec) + face.s_shift - face.lm_min_s;
+                    let tl = impact.dot(face.t_vec) + face.t_shift - face.lm_min_t;
+                    let sd = if sl < 0.0 {
+                        -sl
+                    } else if sl > max_s {
+                        sl - max_s
+                    } else {
+                        0.0
+                    };
+                    let td = if tl < 0.0 {
+                        -tl
+                    } else if tl > max_t {
+                        tl - max_t
+                    } else {
+                        0.0
+                    };
+                    let oct_dist = sd.max(td) + 0.5 * sd.min(td);
+                    if oct_dist < minlight {
                         dlight_hits = true;
                         break;
                     }
@@ -368,8 +418,6 @@ impl LightmapAtlas {
             }
             prev_dlight_faces[i] = dlight_hits;
 
-            let smax = r.width as usize;
-            let tmax = r.height as usize;
             let size = smax * tmax;
             blocklights.clear();
             blocklights.resize(size * 3, 0);
@@ -377,9 +425,8 @@ impl LightmapAtlas {
             let page_bytes = size * 3;
             for page in 0..ns {
                 let style_id = usize::from(r.styles[page]);
-                let scale = lightstyle_f32_to_scale(
-                    style_values.get(style_id).copied().unwrap_or(1.0),
-                );
+                let scale =
+                    lightstyle_f32_to_scale(style_values.get(style_id).copied().unwrap_or(1.0));
                 let base = r.lightmap_offset + page * page_bytes;
                 for lx in 0..size {
                     let src = base + lx * 3;
@@ -445,7 +492,10 @@ fn add_dynamic_lights_to_blocklights(
     for dl in dlights {
         let origin_l = dl.origin - face.model_origin;
         let dist = origin_l.dot(face.plane_normal) - face.plane_dist;
-        let rad = dl.radius - dist.abs();
+        if dist < 0.0 {
+            continue;
+        }
+        let rad = dl.radius - dist;
         if rad < dl.minlight {
             continue;
         }
@@ -639,14 +689,327 @@ pub struct DecalFacePoly {
     pub verts: Vec<Vec3>,
 }
 
+/// Precomputed decal-eligible BSP face polygon with cached 3D AABB and plane/texinfo metadata.
+#[derive(Debug, Clone)]
+pub struct CachedDecalFace {
+    pub face_index: usize,
+    pub model_index: usize,
+    pub normal: Vec3,
+    pub plane_dist: f32,
+    pub fmin: Vec3,
+    pub fmax: Vec3,
+    pub tex_info: u16,
+    pub verts: Vec<Vec3>,
+}
+
+const DECAL_GRID_CELL_SIZE: f32 = 256.0;
+const DECAL_GRID_INV_CELL: f32 = 1.0 / DECAL_GRID_CELL_SIZE;
+const DECAL_GRID_MAX_CELLS_PER_AXIS: i32 = 32;
+const DECAL_CACHE_MAX_MAPS: usize = 8;
+
+/// Uniform 3D spatial hash grid over precomputed [`CachedDecalFace`] polygons for `< 0.02 ms`
+/// zero-entity-parse sphere queries.
+#[derive(Debug, Clone)]
+pub struct DecalSpatialIndex {
+    pub world_decal_faces: Vec<CachedDecalFace>,
+    cells: HashMap<(i32, i32, i32), (u32, u32)>,
+    cell_indices: Vec<u32>,
+    overflow_faces: Vec<u32>,
+}
+
+impl DecalSpatialIndex {
+    pub fn build(map: &BspMap) -> Self {
+        let draw_models = collect_brush_draw_models(&map.entities, &map.models);
+        let mut world_decal_faces = Vec::with_capacity(map.faces.len());
+        let mut buckets: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+        let mut overflow_faces = Vec::new();
+
+        for brush in &draw_models {
+            let model = &map.models[brush.model_index];
+            let offset = brush.origin + model.origin;
+            let first = model.first_face.max(0) as usize;
+            let count = model.num_faces.max(0) as usize;
+            let end = first.saturating_add(count).min(map.faces.len());
+            for face_index in first..end {
+                let face = &map.faces[face_index];
+                let Some(texinfo) = map.texinfos.get(face.texinfo as usize) else {
+                    continue;
+                };
+                if let Some(tex) = usize::try_from(texinfo.miptex)
+                    .ok()
+                    .and_then(|i| map.textures.get(i))
+                    && (is_sky_texture(&tex.name)
+                        || is_tool_texture(&tex.name)
+                        || is_water_texture(&tex.name))
+                {
+                    continue;
+                }
+                let Some(plane) = map.planes.get(face.plane as usize) else {
+                    continue;
+                };
+                let normal = if face.plane_side != 0 {
+                    -plane.normal
+                } else {
+                    plane.normal
+                };
+                let dist_signed = if face.plane_side != 0 {
+                    -plane.dist
+                } else {
+                    plane.dist
+                } + normal.dot(offset);
+                let num_edges = face.num_edges as usize;
+                if num_edges < 3 || face.first_edge < 0 {
+                    continue;
+                }
+                let fe = face.first_edge as usize;
+                if fe.saturating_add(num_edges) > map.surf_edges.len() {
+                    continue;
+                }
+                let mut verts = Vec::with_capacity(num_edges);
+                let mut valid = true;
+                for &se in &map.surf_edges[fe..fe + num_edges] {
+                    let v_idx = if se >= 0 {
+                        map.edges.get(se as usize).map(|e| e[0] as usize)
+                    } else {
+                        map.edges.get((-se) as usize).map(|e| e[1] as usize)
+                    };
+                    if let Some(pos) = v_idx.and_then(|idx| map.vertices_raw.get(idx).copied()) {
+                        verts.push(pos + offset);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid || verts.len() < 3 {
+                    continue;
+                }
+                let mut fmin = Vec3::splat(f32::INFINITY);
+                let mut fmax = Vec3::splat(f32::NEG_INFINITY);
+                for &v in &verts {
+                    fmin = fmin.min(v);
+                    fmax = fmax.max(v);
+                }
+                let idx = world_decal_faces.len() as u32;
+                world_decal_faces.push(CachedDecalFace {
+                    face_index,
+                    model_index: brush.model_index,
+                    normal,
+                    plane_dist: dist_signed,
+                    fmin,
+                    fmax,
+                    tex_info: face.texinfo,
+                    verts,
+                });
+
+                let cmin = (
+                    (fmin.x * DECAL_GRID_INV_CELL).floor() as i32,
+                    (fmin.y * DECAL_GRID_INV_CELL).floor() as i32,
+                    (fmin.z * DECAL_GRID_INV_CELL).floor() as i32,
+                );
+                let cmax = (
+                    (fmax.x * DECAL_GRID_INV_CELL).floor() as i32,
+                    (fmax.y * DECAL_GRID_INV_CELL).floor() as i32,
+                    (fmax.z * DECAL_GRID_INV_CELL).floor() as i32,
+                );
+                if (cmax.0 - cmin.0) > DECAL_GRID_MAX_CELLS_PER_AXIS
+                    || (cmax.1 - cmin.1) > DECAL_GRID_MAX_CELLS_PER_AXIS
+                    || (cmax.2 - cmin.2) > DECAL_GRID_MAX_CELLS_PER_AXIS
+                {
+                    overflow_faces.push(idx);
+                } else {
+                    for cx in cmin.0..=cmax.0 {
+                        for cy in cmin.1..=cmax.1 {
+                            for cz in cmin.2..=cmax.2 {
+                                buckets.entry((cx, cy, cz)).or_default().push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let total_entries: usize = buckets.values().map(Vec::len).sum();
+        let mut cell_indices = Vec::with_capacity(total_entries);
+        let mut cells = HashMap::with_capacity(buckets.len());
+        for (key, list) in buckets {
+            let start = cell_indices.len() as u32;
+            let len = list.len() as u32;
+            cell_indices.extend_from_slice(&list);
+            cells.insert(key, (start, len));
+        }
+
+        Self {
+            world_decal_faces,
+            cells,
+            cell_indices,
+            overflow_faces,
+        }
+    }
+
+    /// Visit every cached decal face intersecting the sphere `(center, radius)` with zero
+    /// entity-lump parsing and zero per-face polygon heap allocation.
+    pub fn visit_faces_in_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        world_only: bool,
+        mut visit: impl FnMut(&CachedDecalFace),
+    ) {
+        let r = radius.max(0.0);
+        let cmin = (
+            ((center.x - r) * DECAL_GRID_INV_CELL).floor() as i32,
+            ((center.y - r) * DECAL_GRID_INV_CELL).floor() as i32,
+            ((center.z - r) * DECAL_GRID_INV_CELL).floor() as i32,
+        );
+        let cmax = (
+            ((center.x + r) * DECAL_GRID_INV_CELL).floor() as i32,
+            ((center.y + r) * DECAL_GRID_INV_CELL).floor() as i32,
+            ((center.z + r) * DECAL_GRID_INV_CELL).floor() as i32,
+        );
+        let single_cell = cmin == cmax;
+
+        let mut seen_inline = [0u32; 64];
+        let mut seen_inline_len = 0usize;
+        let mut seen_overflow: Option<HashSet<u32>> = None;
+
+        let mut test_face = |face_idx: u32, dedup: bool| {
+            let f = &self.world_decal_faces[face_idx as usize];
+            if world_only && f.model_index != 0 {
+                return;
+            }
+            if (f.normal.dot(center) - f.plane_dist).abs() > r {
+                return;
+            }
+            if center.x < f.fmin.x - r
+                || center.x > f.fmax.x + r
+                || center.y < f.fmin.y - r
+                || center.y > f.fmax.y + r
+                || center.z < f.fmin.z - r
+                || center.z > f.fmax.z + r
+            {
+                return;
+            }
+            if dedup {
+                if let Some(ref mut set) = seen_overflow {
+                    if !set.insert(face_idx) {
+                        return;
+                    }
+                } else if seen_inline[..seen_inline_len].contains(&face_idx) {
+                    return;
+                } else if seen_inline_len < seen_inline.len() {
+                    seen_inline[seen_inline_len] = face_idx;
+                    seen_inline_len += 1;
+                } else {
+                    let mut set: HashSet<u32> = seen_inline.iter().copied().collect();
+                    set.insert(face_idx);
+                    seen_overflow = Some(set);
+                }
+            }
+            visit(f);
+        };
+
+        for cx in cmin.0..=cmax.0 {
+            for cy in cmin.1..=cmax.1 {
+                for cz in cmin.2..=cmax.2 {
+                    if let Some(&(start, len)) = self.cells.get(&(cx, cy, cz)) {
+                        let s = start as usize;
+                        let e = s + len as usize;
+                        for &fi in &self.cell_indices[s..e] {
+                            test_face(fi, !single_cell);
+                        }
+                    }
+                }
+            }
+        }
+        for &fi in &self.overflow_faces {
+            test_face(fi, false);
+        }
+    }
+
+    pub fn query_sphere(&self, center: Vec3, radius: f32) -> Vec<DecalFacePoly> {
+        let mut out = Vec::new();
+        self.visit_faces_in_sphere(center, radius, false, |f| {
+            out.push(DecalFacePoly {
+                face_index: f.face_index,
+                model_index: f.model_index,
+                normal: f.normal,
+                plane_dist: f.plane_dist,
+                verts: f.verts.clone(),
+            });
+        });
+        out
+    }
+}
+
+type DecalIndexCacheEntry = (u64, Arc<DecalSpatialIndex>);
+static DECAL_INDEX_CACHE: OnceLock<Mutex<Vec<DecalIndexCacheEntry>>> = OnceLock::new();
+
+fn bsp_decal_fingerprint(map: &BspMap) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for &b in map.name.as_bytes() {
+        mix(&mut h, u64::from(b));
+    }
+    mix(&mut h, map.faces.len() as u64);
+    mix(&mut h, map.vertices_raw.len() as u64);
+    mix(&mut h, map.edges.len() as u64);
+    mix(&mut h, map.surf_edges.len() as u64);
+    mix(&mut h, map.models.len() as u64);
+    mix(&mut h, map.entities.len() as u64);
+    mix(&mut h, map.planes.len() as u64);
+    mix(&mut h, map.textures.len() as u64);
+
+    let vlen = map.vertices_raw.len();
+    if vlen > 0 {
+        let step = (vlen / 32).max(1);
+        let mut i = 0;
+        while i < vlen {
+            let v = map.vertices_raw[i];
+            mix(&mut h, u64::from(v.x.to_bits()));
+            mix(&mut h, u64::from(v.y.to_bits()));
+            mix(&mut h, u64::from(v.z.to_bits()));
+            i += step;
+        }
+        let last = map.vertices_raw[vlen - 1];
+        mix(&mut h, u64::from(last.x.to_bits()));
+        mix(&mut h, u64::from(last.y.to_bits()));
+        mix(&mut h, u64::from(last.z.to_bits()));
+    }
+    let flen = map.faces.len();
+    if flen > 0 {
+        let step = (flen / 16).max(1);
+        let mut i = 0;
+        while i < flen {
+            let f = map.faces[i];
+            mix(&mut h, u64::from(f.plane) | (u64::from(f.texinfo) << 16));
+            mix(&mut h, f.first_edge as u64);
+            i += step;
+        }
+    }
+    for m in map.models.iter().take(8) {
+        mix(&mut h, u64::from(m.mins.x.to_bits()));
+        mix(&mut h, u64::from(m.maxs.z.to_bits()));
+        mix(&mut h, m.first_face as u64);
+    }
+    h
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BrushVolumeKind {
     Solid,
     Ladder,
-    BuyZone { team: Option<SpawnTeam> },
+    BuyZone {
+        team: Option<SpawnTeam>,
+    },
     BombTarget,
     HostageRescue,
-    Breakable { health: f32, material: i32 },
+    Breakable {
+        health: f32,
+        material: i32,
+    },
     Door {
         speed: f32,
         lip: f32,
@@ -792,7 +1155,7 @@ impl BspMap {
             "Parsed GoldSrc BSP v30"
         );
 
-        Ok(Self {
+        let map = Self {
             name: name.to_string(),
             skyname,
             entities,
@@ -817,7 +1180,11 @@ impl BspMap {
             render_vertices,
             render_indices,
             batches,
-        })
+        };
+        // Precompute the decal spatial hash index once during BSP load/parse so combat bullet
+        // decals never parse the entity lump or scan world faces linearly.
+        let _ = map.decal_spatial_index();
+        Ok(map)
     }
 
     /// Find the BSP leaf index containing `point` in world model 0.
@@ -825,11 +1192,7 @@ impl BspMap {
         if self.nodes.is_empty() || self.leafs.is_empty() {
             return 0;
         }
-        let mut node_idx: i32 = self
-            .models
-            .first()
-            .map(|m| m.head_nodes[0])
-            .unwrap_or(0);
+        let mut node_idx: i32 = self.models.first().map(|m| m.head_nodes[0]).unwrap_or(0);
         // A valid tree is walked in fewer steps than it has nodes; a hostile map whose nodes
         // lead back to themselves ends in the solid leaf.
         let mut steps_left = self.nodes.len() + self.leafs.len();
@@ -1087,7 +1450,7 @@ impl BspMap {
                 if is_sky_texture(&tex.name) || is_tool_texture(&tex.name) {
                     continue;
                 }
-                let Some((_poly, _st, ext_min_s, ext_min_t, lm_w, lm_h)) = face_extents_and_st(
+                let Some((poly, _st, ext_min_s, ext_min_t, lm_w, lm_h)) = face_extents_and_st(
                     face,
                     texinfo,
                     &self.vertices_raw,
@@ -1115,6 +1478,13 @@ impl BspMap {
                 let Some((ox, oy)) = packer.alloc_rect(lm_w, lm_h) else {
                     continue;
                 };
+                let mut bounds_min = Vec3::splat(f32::INFINITY);
+                let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+                for &p in &poly {
+                    let wp = p + model_origin;
+                    bounds_min = bounds_min.min(wp);
+                    bounds_max = bounds_max.max(wp);
+                }
                 let mut num_styles = 0u8;
                 for (page, &s) in face.styles.iter().enumerate() {
                     if s == 255 || lm_off + (page + 1) * page_bytes > self.lighting.len() {
@@ -1142,6 +1512,8 @@ impl BspMap {
                     t_shift: texinfo.t_shift,
                     lm_min_s: ext_min_s * 16.0,
                     lm_min_t: ext_min_t * 16.0,
+                    bounds_min,
+                    bounds_max,
                 });
             }
         }
@@ -1192,14 +1564,15 @@ impl BspMap {
 
     /// Build per-face triangulated geometry for world model `0` so the renderer can cull world
     /// faces dynamically against PVS visibility while using the same [`LightmapAtlas`] UVs.
-    pub fn build_world_face_meshes(&self) -> (Vec<BspVertex>, Vec<u32>, Vec<Option<WorldFaceSpan>>) {
+    pub fn build_world_face_meshes(
+        &self,
+    ) -> (Vec<BspVertex>, Vec<u32>, Vec<Option<WorldFaceSpan>>) {
         let mut spans = vec![None; self.faces.len()];
         let Some(world) = self.models.first() else {
             return (Vec::new(), Vec::new(), spans);
         };
         let rects = self.build_face_lightmap_rects();
-        let mut rect_map: HashMap<usize, FaceLightmapInfo> =
-            HashMap::with_capacity(rects.len());
+        let mut rect_map: HashMap<usize, FaceLightmapInfo> = HashMap::with_capacity(rects.len());
         for r in rects {
             rect_map.insert(r.face_index, r);
         }
@@ -1227,7 +1600,13 @@ impl BspMap {
                 continue;
             }
             let Some((poly_verts, st_coords, ext_min_s, ext_min_t, _lm_w, _lm_h)) =
-                face_extents_and_st(face, texinfo, &self.vertices_raw, &self.edges, &self.surf_edges)
+                face_extents_and_st(
+                    face,
+                    texinfo,
+                    &self.vertices_raw,
+                    &self.edges,
+                    &self.surf_edges,
+                )
             else {
                 continue;
             };
@@ -1293,7 +1672,8 @@ impl BspMap {
 
             let mut area_vec = Vec3::ZERO;
             for i in 1..(poly_verts.len() - 1) {
-                area_vec += (poly_verts[i] - poly_verts[0]).cross(poly_verts[i + 1] - poly_verts[0]);
+                area_vec +=
+                    (poly_verts[i] - poly_verts[0]).cross(poly_verts[i + 1] - poly_verts[0]);
             }
             let flip = area_vec.dot(normal) < 0.0;
             for i in 1..(poly_verts.len() as u32 - 1) {
@@ -1450,92 +1830,93 @@ impl BspMap {
         )
     }
 
-    /// Return BSP face polygons intersecting a sphere around `center` (for decal projection/clipping).
-    pub fn query_faces_in_sphere(&self, center: Vec3, radius: f32) -> Vec<DecalFacePoly> {
-        let mut out = Vec::new();
-        let draw_models = collect_brush_draw_models(&self.entities, &self.models);
-        for brush in &draw_models {
-            let model = &self.models[brush.model_index];
-            let offset = brush.origin + model.origin;
-            let min = model.mins + offset - Vec3::splat(radius);
-            let max = model.maxs + offset + Vec3::splat(radius);
-            if center.x < min.x
-                || center.x > max.x
-                || center.y < min.y
-                || center.y > max.y
-                || center.z < min.z
-                || center.z > max.z
-            {
-                continue;
-            }
-            let first = model.first_face.max(0) as usize;
-            let count = model.num_faces.max(0) as usize;
-            let end = first.saturating_add(count).min(self.faces.len());
-            for face_index in first..end {
-                let face = &self.faces[face_index];
-                let Some(texinfo) = self.texinfos.get(face.texinfo as usize) else {
-                    continue;
-                };
-                if let Some(tex) = usize::try_from(texinfo.miptex)
-                    .ok()
-                    .and_then(|i| self.textures.get(i))
-                    && (is_sky_texture(&tex.name)
-                        || is_tool_texture(&tex.name)
-                        || is_water_texture(&tex.name))
-                {
-                    continue;
-                }
-                let Some(plane) = self.planes.get(face.plane as usize) else {
-                    continue;
-                };
-                let normal = if face.plane_side != 0 {
-                    -plane.normal
-                } else {
-                    plane.normal
-                };
-                let dist_signed = if face.plane_side != 0 {
-                    -plane.dist
-                } else {
-                    plane.dist
-                } + normal.dot(offset);
-                if (normal.dot(center) - dist_signed).abs() > radius {
-                    continue;
-                }
-                let Some((mut poly, _, _, _, _, _)) = face_extents_and_st(
-                    face,
-                    texinfo,
-                    &self.vertices_raw,
-                    &self.edges,
-                    &self.surf_edges,
-                ) else {
-                    continue;
-                };
-                let mut fmin = Vec3::splat(f32::INFINITY);
-                let mut fmax = Vec3::splat(f32::NEG_INFINITY);
-                for v in &mut poly {
-                    *v += offset;
-                    fmin = fmin.min(*v);
-                    fmax = fmax.max(*v);
-                }
-                if center.x < fmin.x - radius
-                    || center.x > fmax.x + radius
-                    || center.y < fmin.y - radius
-                    || center.y > fmax.y + radius
-                    || center.z < fmin.z - radius
-                    || center.z > fmax.z + radius
-                {
-                    continue;
-                }
-                out.push(DecalFacePoly {
-                    face_index,
-                    model_index: brush.model_index,
-                    normal,
-                    plane_dist: dist_signed,
-                    verts: poly,
-                });
-            }
+    /// Return (or lazily build and cache) the precomputed spatial hash index of decal-eligible
+    /// BSP faces for O(1) cell lookup during combat.
+    pub fn decal_spatial_index(&self) -> Arc<DecalSpatialIndex> {
+        let key = bsp_decal_fingerprint(self);
+        let cache = DECAL_INDEX_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut guard) = cache.lock()
+            && let Some(pos) = guard.iter().position(|(k, _)| *k == key)
+        {
+            let entry = guard.remove(pos);
+            let arc = Arc::clone(&entry.1);
+            guard.push(entry);
+            return arc;
         }
-        out
+        let built = Arc::new(DecalSpatialIndex::build(self));
+        if let Ok(mut guard) = cache.lock() {
+            if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
+                guard.remove(pos);
+            } else if guard.len() >= DECAL_CACHE_MAX_MAPS {
+                guard.remove(0);
+            }
+            guard.push((key, Arc::clone(&built)));
+        }
+        built
+    }
+
+    /// Return BSP face polygons intersecting a sphere around `center` (for decal projection/clipping)
+    /// using the precomputed [`DecalSpatialIndex`].
+    pub fn query_faces_in_sphere(&self, center: Vec3, radius: f32) -> Vec<DecalFacePoly> {
+        self.decal_spatial_index().query_sphere(center, radius)
+    }
+
+    /// Sample the lightmap RGB color (`[0.0, 1.0]`) at `point` on a specific BSP `face_index`,
+    /// falling back to `None` when the face has no lightmap.
+    pub fn sample_face_lightmap_styled(
+        &self,
+        face_index: usize,
+        point: Vec3,
+        style_values: &[f32; 64],
+    ) -> Option<Vec3> {
+        let face = self.faces.get(face_index)?;
+        if face.lightmap_offset < 0 || face.styles[0] == 255 {
+            return None;
+        }
+        let texinfo = self.texinfos.get(face.texinfo as usize)?;
+        if (texinfo.flags & 1) != 0 {
+            return None;
+        }
+        let (_poly, _st, ext_min_s, ext_min_t, lm_w, lm_h) = face_extents_and_st(
+            face,
+            texinfo,
+            &self.vertices_raw,
+            &self.edges,
+            &self.surf_edges,
+        )?;
+        let s = point.dot(texinfo.s_vec) + texinfo.s_shift;
+        let t = point.dot(texinfo.t_vec) + texinfo.t_shift;
+        let ds = s / 16.0 - ext_min_s;
+        let dt = t / 16.0 - ext_min_t;
+        let tx = (ds.round() as i32).clamp(0, lm_w as i32 - 1) as usize;
+        let ty = (dt.round() as i32).clamp(0, lm_h as i32 - 1) as usize;
+        let lm_off = face.lightmap_offset as usize;
+        let page_bytes = (lm_w as usize) * (lm_h as usize) * 3;
+        let texel = (ty * lm_w as usize + tx) * 3;
+        let mut accum = [0u32; 3];
+        let mut has_sample = false;
+        for (page, &style) in face.styles.iter().enumerate() {
+            if style == 255 {
+                break;
+            }
+            let src = lm_off + page * page_bytes + texel;
+            if src + 2 >= self.lighting.len() {
+                break;
+            }
+            let mul = style_values.get(usize::from(style)).copied().unwrap_or(1.0);
+            let scale = lightstyle_f32_to_scale(mul);
+            accum[0] += u32::from(self.lighting[src]) * scale;
+            accum[1] += u32::from(self.lighting[src + 1]) * scale;
+            accum[2] += u32::from(self.lighting[src + 2]) * scale;
+            has_sample = true;
+        }
+        has_sample.then(|| {
+            Vec3::new(
+                (accum[0] >> 8).min(255) as f32 / 255.0,
+                (accum[1] >> 8).min(255) as f32 / 255.0,
+                (accum[2] >> 8).min(255) as f32 / 255.0,
+            )
+        })
     }
 }
 
@@ -1544,7 +1925,11 @@ fn point_in_bsp_face(p: Vec3, poly: &[Vec3], normal: Vec3) -> bool {
     for i in 1..poly.len().saturating_sub(1) {
         area_vec += (poly[i] - poly[0]).cross(poly[i + 1] - poly[0]);
     }
-    let sign = if area_vec.dot(normal) < 0.0 { -1.0 } else { 1.0 };
+    let sign = if area_vec.dot(normal) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
     for i in 0..poly.len() {
         let a = poly[i];
         let b = poly[(i + 1) % poly.len()];
@@ -1563,11 +1948,7 @@ fn parse_wad_list(raw: &str) -> Vec<String> {
             if trimmed.is_empty() {
                 return None;
             }
-            let file = trimmed
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(trimmed)
-                .trim();
+            let file = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
             if file.is_empty() {
                 None
             } else {
@@ -1830,10 +2211,7 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
             _ => (RenderMode::Normal, 1.0),
         };
 
-        let dynamic_model = matches!(
-            cls,
-            "func_breakable" | "func_door" | "func_door_rotating"
-        );
+        let dynamic_model = matches!(cls, "func_breakable" | "func_door" | "func_door_rotating");
         let origin = ent.get_vec3("origin").unwrap_or(Vec3::ZERO);
         draw_models.push(BrushDrawInfo {
             model_index,
@@ -1977,8 +2355,10 @@ fn build_render_geometry(
             let is_scroll = tex.name.to_ascii_lowercase().starts_with("scroll");
             let alpha_test = tex.alpha_test || brush.render_mode == RenderMode::AlphaTest;
 
-            let has_lightmap =
-                !is_water && face.lightmap_offset >= 0 && face.styles[0] != 255 && (texinfo.flags & 1) == 0;
+            let has_lightmap = !is_water
+                && face.lightmap_offset >= 0
+                && face.styles[0] != 255
+                && (texinfo.flags & 1) == 0;
 
             let packed_slot = if has_lightmap {
                 let lm_off = face.lightmap_offset as usize;
@@ -2006,7 +2386,11 @@ fn build_render_geometry(
                     let mut lm_rgb = Vec::with_capacity(byte_len);
                     for i in 0..luxel_count {
                         let px = build_lightmap_pixel(
-                            [blocklights[i * 3], blocklights[i * 3 + 1], blocklights[i * 3 + 2]],
+                            [
+                                blocklights[i * 3],
+                                blocklights[i * 3 + 1],
+                                blocklights[i * 3 + 2],
+                            ],
                             default_lightscale,
                             &default_tables,
                         );
@@ -2346,7 +2730,11 @@ fn parse_planes(data: &[u8]) -> Result<Vec<Plane>, BspError> {
     let mut out = Vec::with_capacity(data.len() / 20);
     for chunk in data.as_chunks::<20>().0 {
         out.push(Plane {
-            normal: Vec3::new(read_f32(chunk, 0)?, read_f32(chunk, 4)?, read_f32(chunk, 8)?),
+            normal: Vec3::new(
+                read_f32(chunk, 0)?,
+                read_f32(chunk, 4)?,
+                read_f32(chunk, 8)?,
+            ),
             dist: read_f32(chunk, 12)?,
             plane_type: read_i32(chunk, 16)?,
         });
@@ -2372,8 +2760,16 @@ fn parse_nodes(data: &[u8]) -> Result<Vec<Node>, BspError> {
         out.push(Node {
             plane: read_u32(chunk, 0)?,
             children: [read_i16(chunk, 4)?, read_i16(chunk, 6)?],
-            mins: [read_i16(chunk, 8)?, read_i16(chunk, 10)?, read_i16(chunk, 12)?],
-            maxs: [read_i16(chunk, 14)?, read_i16(chunk, 16)?, read_i16(chunk, 18)?],
+            mins: [
+                read_i16(chunk, 8)?,
+                read_i16(chunk, 10)?,
+                read_i16(chunk, 12)?,
+            ],
+            maxs: [
+                read_i16(chunk, 14)?,
+                read_i16(chunk, 16)?,
+                read_i16(chunk, 18)?,
+            ],
             first_face: read_u16(chunk, 20)?,
             num_faces: read_u16(chunk, 22)?,
         });
@@ -2385,9 +2781,17 @@ fn parse_texinfos(data: &[u8]) -> Result<Vec<TexInfo>, BspError> {
     let mut out = Vec::with_capacity(data.len() / 40);
     for chunk in data.as_chunks::<40>().0 {
         out.push(TexInfo {
-            s_vec: Vec3::new(read_f32(chunk, 0)?, read_f32(chunk, 4)?, read_f32(chunk, 8)?),
+            s_vec: Vec3::new(
+                read_f32(chunk, 0)?,
+                read_f32(chunk, 4)?,
+                read_f32(chunk, 8)?,
+            ),
             s_shift: read_f32(chunk, 12)?,
-            t_vec: Vec3::new(read_f32(chunk, 16)?, read_f32(chunk, 20)?, read_f32(chunk, 24)?),
+            t_vec: Vec3::new(
+                read_f32(chunk, 16)?,
+                read_f32(chunk, 20)?,
+                read_f32(chunk, 24)?,
+            ),
             t_shift: read_f32(chunk, 28)?,
             miptex: read_i32(chunk, 32)?,
             flags: read_i32(chunk, 36)?,
@@ -2429,8 +2833,16 @@ fn parse_leafs(data: &[u8]) -> Result<Vec<Leaf>, BspError> {
         out.push(Leaf {
             contents: read_i32(chunk, 0)?,
             vis_offset: read_i32(chunk, 4)?,
-            mins: [read_i16(chunk, 8)?, read_i16(chunk, 10)?, read_i16(chunk, 12)?],
-            maxs: [read_i16(chunk, 14)?, read_i16(chunk, 16)?, read_i16(chunk, 18)?],
+            mins: [
+                read_i16(chunk, 8)?,
+                read_i16(chunk, 10)?,
+                read_i16(chunk, 12)?,
+            ],
+            maxs: [
+                read_i16(chunk, 14)?,
+                read_i16(chunk, 16)?,
+                read_i16(chunk, 18)?,
+            ],
             first_mark_surface: read_u16(chunk, 20)?,
             num_mark_surfaces: read_u16(chunk, 22)?,
             ambient_levels: [chunk[24], chunk[25], chunk[26], chunk[27]],
@@ -2467,9 +2879,21 @@ fn parse_models(data: &[u8]) -> Result<Vec<BspModel>, BspError> {
     let mut out = Vec::with_capacity(data.len() / 64);
     for chunk in data.as_chunks::<64>().0 {
         out.push(BspModel {
-            mins: Vec3::new(read_f32(chunk, 0)?, read_f32(chunk, 4)?, read_f32(chunk, 8)?),
-            maxs: Vec3::new(read_f32(chunk, 12)?, read_f32(chunk, 16)?, read_f32(chunk, 20)?),
-            origin: Vec3::new(read_f32(chunk, 24)?, read_f32(chunk, 28)?, read_f32(chunk, 32)?),
+            mins: Vec3::new(
+                read_f32(chunk, 0)?,
+                read_f32(chunk, 4)?,
+                read_f32(chunk, 8)?,
+            ),
+            maxs: Vec3::new(
+                read_f32(chunk, 12)?,
+                read_f32(chunk, 16)?,
+                read_f32(chunk, 20)?,
+            ),
+            origin: Vec3::new(
+                read_f32(chunk, 24)?,
+                read_f32(chunk, 28)?,
+                read_f32(chunk, 32)?,
+            ),
             head_nodes: [
                 read_i32(chunk, 36)?,
                 read_i32(chunk, 40)?,
@@ -2571,7 +2995,7 @@ mod tests {
         };
         let lighting = vec![
             100, 50, 25, 100, 50, 25, 100, 50, 25, 100, 50, 25, // style 0
-            20, 40, 60, 20, 40, 60, 20, 40, 60, 20, 40, 60,     // style 1
+            20, 40, 60, 20, 40, 60, 20, 40, 60, 20, 40, 60, // style 1
         ];
         let rects = vec![FaceLightmapInfo {
             face_index: 0,
@@ -2585,7 +3009,11 @@ mod tests {
         }];
         let mut prev = [1.0f32; 64];
         let curr_same = [1.0f32; 64];
-        assert!(atlas.rebuild_for_styles(&lighting, &rects, &curr_same, &prev).is_empty());
+        assert!(
+            atlas
+                .rebuild_for_styles(&lighting, &rects, &curr_same, &prev)
+                .is_empty()
+        );
 
         let mut curr = [1.0f32; 64];
         curr[1] = 2.0;
@@ -2604,7 +3032,11 @@ mod tests {
         let px = (((oy + 1) * 64 + (ox + 1)) * 4) as usize;
         assert_eq!(&atlas.rgba[px..px + 4], &expected);
         prev[1] = 2.0;
-        assert!(atlas.rebuild_for_styles(&lighting, &rects, &curr, &prev).is_empty());
+        assert!(
+            atlas
+                .rebuild_for_styles(&lighting, &rects, &curr, &prev)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2632,5 +3064,110 @@ mod tests {
                 "expected valid lightmap rect for de_dust2 face {fidx}"
             );
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn steam_bsp_vfs() -> Option<cs_vfs::Vfs> {
+        if let Some(gamedir) = std::env::var_os("CS16_GAMEDIR")
+            && let Ok(vfs) = cs_vfs::Vfs::open(&gamedir, cs_vfs::VfsConfig::default())
+        {
+            return Some(vfs);
+        }
+        let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
+        if root.join("cstrike").is_dir() {
+            cs_vfs::Vfs::discover(Some(root), cs_vfs::VfsConfig::default()).ok()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn steam_de_dust2_dlight_dirty_faces_under_15_and_decal_bvh_under_50us() {
+        let Some(vfs) = steam_bsp_vfs() else {
+            return;
+        };
+        let Ok(mut map) = BspMap::load(&vfs, "de_dust2") else {
+            return;
+        };
+        let dlight_infos = map.build_face_dlight_infos();
+        assert!(
+            dlight_infos.len() > 1000,
+            "expected >1000 lightmapped faces on de_dust2, got {}",
+            dlight_infos.len()
+        );
+        for info in &dlight_infos {
+            assert!(info.bounds_min.is_finite() && info.bounds_max.is_finite());
+            assert!(
+                info.bounds_min.x <= info.bounds_max.x + 1e-3
+                    && info.bounds_min.y <= info.bounds_max.y + 1e-3
+                    && info.bounds_min.z <= info.bounds_max.z + 1e-3
+            );
+        }
+
+        // Pick a real spawn point on de_dust2 and fire a 180u gunshot muzzleflash dlight.
+        let spawn = map
+            .entities
+            .iter()
+            .find(|e| {
+                e.get("classname")
+                    .is_some_and(|c| c == "info_player_start" || c == "info_player_deathmatch")
+            })
+            .and_then(|e| e.get_vec3("origin"))
+            .unwrap_or(Vec3::new(0.0, 0.0, 32.0));
+        let dlight = BspDlight {
+            origin: spawn + Vec3::new(0.0, 0.0, 32.0),
+            radius: 180.0,
+            minlight: 0.0,
+            color: [255, 200, 110],
+        };
+        let styles = [1.0f32; 64];
+        let mut prev_faces = Vec::new();
+        let tables = GammaTables::default();
+        let dirty = map.lightmap_atlas.rebuild_with_dlights(
+            &map.lighting,
+            &dlight_infos,
+            &styles,
+            &styles,
+            std::slice::from_ref(&dlight),
+            &mut prev_faces,
+            &tables,
+            false,
+            false,
+        );
+        let packed_bytes: usize = dirty.iter().map(|&(_, _, w, h)| (w * h * 4) as usize).sum();
+        assert!(
+            !dirty.is_empty() && dirty.len() < 15,
+            "180u gunshot dlight on de_dust2 should mark 1..14 local faces dirty, got {}",
+            dirty.len()
+        );
+        assert!(
+            packed_bytes < 8192,
+            "180u gunshot dlight tight upload must be < 8 KiB, got {packed_bytes} bytes ({} faces)",
+            dirty.len()
+        );
+
+        // Benchmark precomputed decal spatial grid query_faces_in_sphere (must be < 0.05 ms).
+        let probe = spawn - Vec3::new(0.0, 0.0, 28.0);
+        let warm = map.query_faces_in_sphere(probe, 32.0);
+        assert!(
+            !warm.is_empty(),
+            "expected floor/wall decal faces near spawn"
+        );
+
+        let iters = 200u32;
+        let t0 = std::time::Instant::now();
+        let mut total_hits = 0usize;
+        for i in 0..iters {
+            let offset = Vec3::new(((i % 7) as f32 - 3.0) * 8.0, 0.0, 0.0);
+            total_hits += map.query_faces_in_sphere(probe + offset, 24.0).len();
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let avg_ms = elapsed_ms / f64::from(iters);
+        assert!(total_hits > 0);
+        assert!(
+            avg_ms < 0.05,
+            "de_dust2 query_faces_in_sphere average {avg_ms:.4} ms exceeded 0.05 ms budget"
+        );
     }
 }

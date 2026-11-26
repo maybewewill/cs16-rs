@@ -122,10 +122,7 @@ mod tests {
             [0.5; 3],
             0,
             0,
-            &GammaParams {
-                gamma: 3.0,
-                ..base
-            },
+            &GammaParams { gamma: 3.0, ..base },
         );
         assert!(higher_gamma[0] > mid[0]);
 
