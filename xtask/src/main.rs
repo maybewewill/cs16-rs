@@ -10,8 +10,8 @@ const USAGE: &str = "usage: cargo xtask parity [--dir <path>] [--min <pct>]\n   
                      cargo xtask golden <ip:port> <name>\n       \
                      cargo xtask visual-diff [--map de_dust2] [--brightness <f32>] [--out target/visual-diff] [--reference-dir <dir>] [--resolution 1280x720] [--port 27099] [--ui none] [--build]\n       \
                      cargo xtask bench [--suite all|server|delta|client|gpu] [--gpu] [--ticks <n>] [--players <1..=32>] [--map <name>] [--gamedir <path>] [--stub] [--json]\n       \
-                     cargo xtask web-build [--out <dir>] [--release]\n       \
-                     cargo xtask docs-build [--out <dir>]\n       \
+                     cargo xtask web-build|build-web [--out <dir>] [--release]\n       \
+                     cargo xtask docs-build|build-docs [--out <dir>]\n       \
                      cargo xtask mod new <id> --lang rust|cpp|go|py [--dir <parent>] [--name <title>] [--side server|client|both]\n       \
                      cargo xtask mod build [dir] [--out <dir>]\n       \
                      cargo xtask mod replay <dump.json> [--mod-path <override>] [--json]\n       \
@@ -47,14 +47,14 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Some("web-build") => match run_web_build(args) {
+        Some("web-build" | "build-web") => match run_web_build(args) {
             Ok(code) => code,
             Err(msg) => {
                 eprintln!("error: {msg}");
                 ExitCode::from(2)
             }
         },
-        Some("docs-build") => match run_docs_build(args) {
+        Some("docs-build" | "build-docs") => match run_docs_build(args) {
             Ok(code) => code,
             Err(msg) => {
                 eprintln!("error: {msg}");

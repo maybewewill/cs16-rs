@@ -19,6 +19,7 @@ use cs_mod_py::PySourceSyntaxCheck;
 use crate::docs_gen::{
     PORTAL_CSS, html_escape, json_escape, render_top_navbar, slugify, workspace_root,
 };
+use crate::syntax_hl::HIGHLIGHTER_JS;
 
 /// Summary metrics returned by [`generate_mods_hub`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,9 +120,10 @@ pub fn generate_mods_hub_with_root(
     let mods_css = format!("{PORTAL_CSS}\n{MODS_EXTRA_CSS}");
     let index_html = render_mods_index_html(&plugins, &plugins_json);
 
+    let mods_js = format!("{HIGHLIGHTER_JS}\n{MODS_JS}");
     write_text(&mods_out.join("plugins.json"), &plugins_json)?;
     write_text(&mods_out.join("mods.css"), &mods_css)?;
-    write_text(&mods_out.join("mods.js"), MODS_JS)?;
+    write_text(&mods_out.join("mods.js"), &mods_js)?;
     write_text(&mods_out.join("index.html"), &index_html)?;
 
     Ok(ModsHubStats {
@@ -1008,11 +1010,6 @@ const MODS_EXTRA_CSS: &str = r##"
   margin: 0;
 }
 
-.tok-kw { color: #e2c060; font-weight: bold; }
-.tok-str { color: #96d682; }
-.tok-cm { color: #7e8d77; font-style: italic; }
-.tok-num { color: #84bfff; }
-
 @media (max-width: 520px) {
   .mods-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1060,39 +1057,15 @@ const MODS_JS: &str = r##"(function () {
     } catch (_) {}
   }
 
-  function escapeHtml(raw) {
-    return raw
+  function highlightSource(raw, filePath) {
+    if (window.Cs16Highlight && typeof window.Cs16Highlight.highlightCode === "function") {
+      const lang = window.Cs16Highlight.detectLangFromPath(filePath || "");
+      return window.Cs16Highlight.highlightCode(raw, lang);
+    }
+    return String(raw || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
-  }
-
-  function highlightSource(raw, filePath) {
-    const ext = (filePath || "").split(".").pop().toLowerCase();
-    const kwSets = {
-      py: /\b(def|class|from|import|return|if|elif|else|for|in|while|not|and|or|None|True|False|global|pass|lambda)\b/g,
-      rs: /\b(pub|fn|let|mut|if|else|match|for|in|return|use|struct|enum|impl|const|static|true|false|Some|None)\b/g,
-      cpp: /\b(int32_t|uint8_t|float|bool|void|const|constexpr|static|auto|return|if|else|for|class|struct|namespace|true|false)\b/g,
-      go: /\b(package|import|func|var|const|type|struct|return|if|else|for|range|true|false|nil)\b/g,
-      toml: /\b(true|false)\b/g,
-    };
-    const kwRe = kwSets[ext] || kwSets.py;
-    const isHashComment = ext === "py" || ext === "toml";
-
-    return raw
-      .split(/\r?\n/)
-      .map((line) => {
-        const trimmed = line.trim();
-        if ((isHashComment && trimmed.startsWith("#")) || (!isHashComment && trimmed.startsWith("//"))) {
-          return `<span class="tok-cm">${escapeHtml(line)}</span>`;
-        }
-        let html = escapeHtml(line);
-        html = html.replace(/(&quot;|")([^"\\]*(\\.[^"\\]*)*)(")/g, '<span class="tok-str">$1$2$4</span>');
-        html = html.replace(kwRe, '<span class="tok-kw">$1</span>');
-        html = html.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
-        return html;
-      })
-      .join("\n");
   }
 
   function initFilters() {

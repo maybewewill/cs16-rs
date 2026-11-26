@@ -25,7 +25,9 @@ use cs_mod_api::{
 };
 use cs_mod_host::amxx_import::STOCK_AMXX_PLUGINS;
 
+use crate::docs_pages_v1::{self, V1_MODERN_GRAPHICS_CVARS};
 use crate::parity;
+use crate::syntax_hl::{self, HIGHLIGHTER_JS, Lang};
 
 /// Summary metrics returned by [`generate_docs_portal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +75,7 @@ pub fn generate_docs_portal_with_root(
 
     let mut search_entries = Vec::new();
     collect_guide_search_entries(&mut search_entries);
+    docs_pages_v1::collect_v1_search_entries(&mut search_entries);
     for h in &hooks {
         search_entries.push(SearchEntry {
             title: format!("{} ({})", h.pascal, h.snake),
@@ -140,11 +143,16 @@ pub fn generate_docs_portal_with_root(
     let vfx_html = render_vfx_menus_page();
     let amxx_html = render_amxx_page(&amxx_natives);
     let cvars_html = render_cvars_deployment_page(&cvars);
+    let parity_arch_html = docs_pages_v1::render_parity_architecture_page();
+    let console_binds_html = docs_pages_v1::render_console_binds_page();
+    let modern_gfx_html = docs_pages_v1::render_modern_graphics_page();
+    let web_pwa_html = docs_pages_v1::render_web_pwa_page();
     let search_json = encode_search_index_json(&search_entries);
     let cvars_json = encode_cvars_json(&cvars);
+    let docs_js_bundle = format!("{HIGHLIGHTER_JS}\n{DOCS_JS}");
 
     write_text(&docs_dir.join("docs.css"), PORTAL_CSS)?;
-    write_text(&docs_dir.join("docs.js"), DOCS_JS)?;
+    write_text(&docs_dir.join("docs.js"), &docs_js_bundle)?;
     write_text(&docs_dir.join("vfx-designer.js"), VFX_DESIGNER_JS)?;
     write_text(&docs_dir.join("amxx-converter.js"), AMXX_CONVERTER_JS)?;
     write_text(&docs_dir.join("search-index.json"), &search_json)?;
@@ -155,9 +163,16 @@ pub fn generate_docs_portal_with_root(
     write_text(&docs_dir.join("vfx-menus.html"), &vfx_html)?;
     write_text(&docs_dir.join("amxx-migration.html"), &amxx_html)?;
     write_text(&docs_dir.join("cvars-deployment.html"), &cvars_html)?;
+    write_text(
+        &docs_dir.join("parity-architecture.html"),
+        &parity_arch_html,
+    )?;
+    write_text(&docs_dir.join("console-binds.html"), &console_binds_html)?;
+    write_text(&docs_dir.join("modern-graphics.html"), &modern_gfx_html)?;
+    write_text(&docs_dir.join("web-pwa.html"), &web_pwa_html)?;
 
     Ok(DocsPortalStats {
-        pages: 6,
+        pages: 10,
         hooks: hooks.len(),
         api_methods: api_method_count,
         cvars: cvars.len(),
@@ -254,7 +269,7 @@ pub(crate) fn render_top_navbar(active: &str, subtitle: &str, has_search: bool) 
         let _ = write!(nav_links, r#"<a class="{cls}" href="{href}">{label}</a>"#);
     }
     let search_btn = if has_search {
-        r#"<button type="button" class="vgui-btn search-trigger" id="btn-open-search" title="Search docs, hooks, API, 736 CVars &amp; AMXX natives (Ctrl+K or /)">Search <kbd>Ctrl+K</kbd></button>"#
+        r#"<button type="button" class="vgui-btn search-trigger" id="btn-open-search" title="Search docs, 52 hooks, 110+ SDK APIs, 740+ CVars, CLI flags &amp; AMXX natives (Ctrl+K or /)">Search <kbd>Ctrl+K</kbd></button>"#
     } else {
         r#"<a class="vgui-btn search-trigger" href="../docs/#search" title="Open full Docs &amp; API search">Search Docs</a>"#
     };
@@ -283,7 +298,7 @@ pub(crate) fn render_top_navbar(active: &str, subtitle: &str, has_search: bool) 
     )
 }
 
-fn render_docs_shell(
+pub(crate) fn render_docs_shell(
     page_slug: &str,
     title: &str,
     description: &str,
@@ -291,7 +306,7 @@ fn render_docs_shell(
     body_html: &str,
     extra_scripts: &[&str],
 ) -> String {
-    let nav_items = [
+    let modding_nav = [
         (
             "index",
             "./index.html",
@@ -308,7 +323,7 @@ fn render_docs_shell(
             "api",
             "./api.html",
             "Host & SDK API Reference",
-            "Player, World, VFX, KV, RBAC",
+            "Player, World, VFX, CustomWeapon",
         ),
         (
             "vfx-menus",
@@ -325,18 +340,50 @@ fn render_docs_shell(
         (
             "cvars-deployment",
             "./cvars-deployment.html",
-            "736 CVars & Deployment",
-            "Console index, Docker, HTTP/3",
+            "740+ CVars, CLI & Deploy",
+            "CVars, cs-client/cs-server, Docker",
         ),
     ];
-    let mut sidebar = String::new();
-    for (slug, href, label, hint) in nav_items {
-        let active_cls = if slug == page_slug { " active" } else { "" };
-        let _ = write!(
-            sidebar,
-            r#"<a class="side-link{active_cls}" href="{href}"><span class="side-title">{label}</span><span class="side-hint">{hint}</span></a>"#
-        );
-    }
+    let engine_v1_nav = [
+        (
+            "parity-architecture",
+            "./parity-architecture.html",
+            "1-to-1 Parity Architecture",
+            "27 crates, Proto48, Bip01, ZBots",
+        ),
+        (
+            "console-binds",
+            "./console-binds.html",
+            "Console, Binds & Configs",
+            "Autocomplete, QWERTY/ЙЦУКЕН",
+        ),
+        (
+            "modern-graphics",
+            "./modern-graphics.html",
+            "Optional FSR 1.0 & RTX GI",
+            "EASU+RCAS, SAH BVH, r_fsr/r_rtx",
+        ),
+        (
+            "web-pwa",
+            "./web-pwa.html",
+            "Browser PWA & HTTP/3",
+            "IndexedDB, dm_rusthouse, WebRTC",
+        ),
+    ];
+
+    let render_nav_group = |items: &[(&str, &str, &str, &str)]| {
+        let mut out = String::new();
+        for &(slug, href, label, hint) in items {
+            let active_cls = if slug == page_slug { " active" } else { "" };
+            let _ = write!(
+                out,
+                r#"<a class="side-link{active_cls}" href="{href}"><span class="side-title">{label}</span><span class="side-hint">{hint}</span></a>"#
+            );
+        }
+        out
+    };
+    let sidebar_modding = render_nav_group(&modding_nav);
+    let sidebar_v1 = render_nav_group(&engine_v1_nav);
 
     let mut toc_html = String::new();
     for (id, label) in toc {
@@ -353,7 +400,7 @@ fn render_docs_shell(
         let _ = write!(scripts_html, "\n  <script src=\"{s}\"></script>");
     }
 
-    let navbar = render_top_navbar("docs", "Developer Portal · ABI v2", true);
+    let navbar = render_top_navbar("docs", "Developer Portal · v1.0.0 · ABI v2", true);
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -371,8 +418,10 @@ fn render_docs_shell(
   {navbar}
   <div class="portal-layout">
     <aside class="portal-sidebar" id="portal-sidebar" aria-label="Documentation sections">
-      <div class="sidebar-group-title">Documentation</div>
-      <nav class="sidebar-nav">{sidebar}</nav>
+      <div class="sidebar-group-title">Modding &amp; SDK Reference</div>
+      <nav class="sidebar-nav">{sidebar_modding}</nav>
+      <div class="sidebar-group-title">v1.0.0 Engine &amp; Platform</div>
+      <nav class="sidebar-nav">{sidebar_v1}</nav>
       <div class="sidebar-group-title">Language Preference</div>
       <div class="lang-switcher-box">
         <div class="lang-hint">Synced across all code examples:</div>
@@ -381,7 +430,7 @@ fn render_docs_shell(
           <button type="button" class="lang-pill" data-set-lang="rust">Rust</button>
           <button type="button" class="lang-pill" data-set-lang="cpp">C++20</button>
           <button type="button" class="lang-pill" data-set-lang="go">Go</button>
-          <button type="button" class="lang-pill" data-set-lang="amxx">AMXX</button>
+          <button type="button" class="lang-pill" data-set-lang="amxx">AMXX .sma</button>
         </div>
       </div>
       <div class="sidebar-group-title">Interactive Tools</div>
@@ -392,9 +441,19 @@ fn render_docs_shell(
     </aside>
 
     <main class="portal-main">
+      <div class="sticky-lang-bar" role="region" aria-label="Global SDK language bar">
+        <span class="sticky-lang-label">SDK Language (synced via localStorage):</span>
+        <div class="global-lang-pills" role="group" aria-label="Sticky global language switcher">
+          <button type="button" class="lang-pill" data-set-lang="py">Python 3</button>
+          <button type="button" class="lang-pill" data-set-lang="rust">Rust</button>
+          <button type="button" class="lang-pill" data-set-lang="cpp">C++20</button>
+          <button type="button" class="lang-pill" data-set-lang="go">Go</button>
+          <button type="button" class="lang-pill" data-set-lang="amxx">AMXX .sma</button>
+        </div>
+      </div>
       {body_html}
       <footer class="portal-footer">
-        <div>cs16-rs ABI v{abi} &middot; 100% <code>#![forbid(unsafe_code)]</code> &middot; Auto-verified from workspace sources</div>
+        <div>cs16-rs v1.0.0 &middot; ABI v{abi} &middot; 27 Crates &middot; 100% <code>#![forbid(unsafe_code)]</code> &middot; Auto-verified from workspace sources</div>
         <div class="footer-nav">
           <a href="../">Play Web Client</a> &middot;
           <a href="../playground/">Playground</a> &middot;
@@ -413,7 +472,7 @@ fn render_docs_shell(
   <div class="search-backdrop hidden" id="search-modal" role="dialog" aria-modal="true" aria-label="Search documentation">
     <div class="search-dialog">
       <div class="search-header">
-        <input type="search" id="search-input" placeholder="Search guides, 52 hooks, SDK API, 736 CVars, AMXX natives..." autocomplete="off">
+        <input type="search" id="search-input" placeholder="Search v1.0.0 guides, 52 hooks, 110+ APIs, 740+ CVars, CLI flags, AMXX natives..." autocomplete="off">
         <button type="button" class="vgui-btn" id="btn-close-search">Esc</button>
       </div>
       <div class="search-cats" id="search-cats">
@@ -423,6 +482,7 @@ fn render_docs_shell(
         <button type="button" class="cat-chip" data-search-cat="api">API</button>
         <button type="button" class="cat-chip" data-search-cat="cvar">CVars</button>
         <button type="button" class="cat-chip" data-search-cat="command">Commands</button>
+        <button type="button" class="cat-chip" data-search-cat="cli">CLI</button>
         <button type="button" class="cat-chip" data-search-cat="amxx">AMXX</button>
       </div>
       <div class="search-meta" id="search-meta">Type to search across the entire portal...</div>
@@ -440,29 +500,36 @@ fn render_docs_shell(
     )
 }
 
-fn render_code_tabs(tabs: &[(&str, &str, &str)]) -> String {
+pub(crate) fn render_code_tabs(tabs: &[(&str, &str, &str)]) -> String {
     let mut buttons = String::new();
     let mut panels = String::new();
     for (idx, (lang_key, label, code)) in tabs.iter().enumerate() {
         let active = if idx == 0 { " active" } else { "" };
+        let lang = Lang::parse(lang_key);
+        let highlighted = syntax_hl::highlight(lang, code);
+        let gutter = syntax_hl::render_line_gutter(code);
+        let badge = lang.badge_label();
+        let canonical = lang.key();
         let _ = write!(
             buttons,
             r#"<button type="button" class="code-tab-btn{active}" data-lang="{lang_key}">{label}</button>"#
         );
         let _ = write!(
             panels,
-            r#"<div class="code-panel{active}" data-lang="{lang_key}"><button type="button" class="copy-btn" title="Copy code">Copy</button><pre><code>{code}</code></pre></div>"#,
-            code = html_escape(code),
+            r#"<div class="code-panel{active}" data-lang="{lang_key}"><div class="code-panel-meta"><span class="code-lang-badge">{badge}</span><button type="button" class="copy-btn" title="Copy code">Copy</button></div><div class="code-body">{gutter}<pre><code class="language-{canonical}" data-lang="{canonical}">{highlighted}</code></pre></div></div>"#
         );
     }
     format!(r#"<div class="code-tabs"><div class="code-tab-bar">{buttons}</div>{panels}</div>"#)
 }
 
-fn render_single_code(label: &str, code: &str) -> String {
+pub(crate) fn render_single_code(lang: Lang, label: &str, code: &str) -> String {
+    let highlighted = syntax_hl::highlight(lang, code);
+    let gutter = syntax_hl::render_line_gutter(code);
+    let badge = lang.badge_label();
+    let canonical = lang.key();
     format!(
-        r#"<div class="code-box"><div class="code-box-head"><span>{label}</span><button type="button" class="copy-btn">Copy</button></div><pre><code>{code}</code></pre></div>"#,
+        r#"<div class="code-box"><div class="code-box-head"><div class="code-head-left"><span class="code-lang-badge">{badge}</span><span class="code-box-label">{label}</span></div><button type="button" class="copy-btn" title="Copy code">Copy</button></div><div class="code-body">{gutter}<pre><code class="language-{canonical}" data-lang="{canonical}">{highlighted}</code></pre></div></div>"#,
         label = html_escape(label),
-        code = html_escape(code),
     )
 }
 
@@ -3040,6 +3107,317 @@ fn build_api_groups(py: &PyStubInfo) -> Vec<ApiGroupDoc> {
                     "p.HasFlag('t')",
                     "Checks whether the player holds AMXX RBAC access flag(s) from configs/admins.toml or users.ini.",
                 ),
+                m(
+                    "admin",
+                    "Player",
+                    "admin_flags",
+                    "admins",
+                    "player.admin_flags -> int",
+                    "host.admin_player_flags(slot)",
+                    "cs16_admin_player_flags(slot)",
+                    "p.AdminFlags()",
+                    "Returns the complete AdminFlags bitmask (a..z) granted to a player slot.",
+                ),
+                m(
+                    "i18n",
+                    "Mod",
+                    "load_lang_amxx",
+                    "messages",
+                    "mod.load_lang_amxx(txt_src)",
+                    "host.lang_load_amxx(src)",
+                    "server::lang_load_amxx(src)",
+                    "cs16mod.LangLoadAMXX(src)",
+                    "Imports legacy AMX Mod X data/lang/*.txt dictionaries directly into LangCatalog.",
+                ),
+                m(
+                    "i18n",
+                    "Player",
+                    "set_lang",
+                    "messages",
+                    "player.set_lang('ru')",
+                    "host.lang_set_player_code(slot, \"ru\")",
+                    "cs16_lang_set_player(slot, \"ru\")",
+                    "p.SetLang(\"ru\")",
+                    "Updates a player's active ISO language code (/lang en | ru).",
+                ),
+            ],
+        },
+        ApiGroupDoc {
+            id: "player-telemetry",
+            title: "Player Queries, Aim & Network Telemetry",
+            description: "Zero-allocation read-only accessors on HostBridge and Player for health, armor, economy, scoreboard, aim traces, and network diagnostics.",
+            entries: vec![
+                m(
+                    "query",
+                    "Player",
+                    "health",
+                    "entities",
+                    "player.health -> float",
+                    "host.player_get_health(slot)",
+                    "p.health()",
+                    "p.Health()",
+                    "Returns the player's current health points (-1.0 if slot inactive).",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "armor",
+                    "entities",
+                    "player.armor -> int",
+                    "host.player_get_armor(slot)",
+                    "p.armor()",
+                    "p.Armor()",
+                    "Returns the player's current armor value (0..100+).",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "money",
+                    "entities",
+                    "player.money -> int",
+                    "host.player_get_money(slot)",
+                    "p.money()",
+                    "p.Money()",
+                    "Returns the player's CS 1.6 cash balance ($0..$16000).",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "team",
+                    "entities",
+                    "player.team -> int",
+                    "host.player_get_team(slot)",
+                    "p.team()",
+                    "p.Team()",
+                    "Returns the player's TeamKind (Unassigned=0, T=1, CT=2, Spec=3).",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "is_alive",
+                    "entities",
+                    "player.is_alive -> bool",
+                    "host.player_is_alive(slot)",
+                    "p.is_alive()",
+                    "p.IsAlive()",
+                    "Returns true if the player is currently spawned and alive in the round.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "aim_origin",
+                    "traces",
+                    "player.aim_origin -> Vec3",
+                    "host.player_get_aim_origin(slot)",
+                    "p.aim_origin(out_xyz)",
+                    "p.AimOrigin()",
+                    "Casts a ray from the player's eye position along their view angles to the first solid surface.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "steamid",
+                    "entities",
+                    "player.steamid -> str",
+                    "host.player_get_steamid(slot)",
+                    "p.steamid(buf, cap)",
+                    "p.SteamID()",
+                    "Returns the player's authenticated STEAM_0:* / BOT identifier.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "ip",
+                    "entities",
+                    "player.ip -> str",
+                    "host.player_get_ip(slot)",
+                    "p.ip(buf, cap)",
+                    "p.IP()",
+                    "Returns the player's remote IP address string for moderation and GeoIP logs.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "ping",
+                    "entities",
+                    "player.ping -> int",
+                    "host.player_get_ping(slot)",
+                    "p.ping()",
+                    "p.Ping()",
+                    "Returns the player's smoothed round-trip latency in milliseconds.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "reset_model",
+                    "entities",
+                    "player.reset_model()",
+                    "host.player_reset_model(slot)",
+                    "p.reset_model()",
+                    "p.ResetModel()",
+                    "Restores the player's default team/class StudioModel skin.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "get_weapon_clip",
+                    "weapons",
+                    "player.get_weapon_clip(weapon_id) -> int",
+                    "host.player_get_weapon_clip(slot, wid)",
+                    "p.weapon_clip(wid)",
+                    "p.WeaponClip(wid)",
+                    "Reads remaining magazine rounds for a carried CS 1.6 weapon.",
+                ),
+                m(
+                    "query",
+                    "Player",
+                    "get_bpammo",
+                    "weapons",
+                    "player.get_bpammo(weapon_id) -> int",
+                    "host.player_get_bpammo(slot, wid)",
+                    "p.bpammo(wid)",
+                    "p.Bpammo(wid)",
+                    "Reads reserve backpack ammo for a carried CS 1.6 weapon.",
+                ),
+            ],
+        },
+        ApiGroupDoc {
+            id: "client-hud-engine-api",
+            title: "Client HUD Canvas, NVault & EngineApi / GameApi Bridge",
+            description: "Client-side WASM VGUI2 HudCanvas draw commands, AMXX-compatible NVault handles, custom UserMsg packets, and EngineApi / GameDll host primitives.",
+            entries: vec![
+                m(
+                    "clienthud",
+                    "HudCanvas",
+                    "hud_draw_rect",
+                    "hud",
+                    "hud.rect(x, y, w, h, rgba)",
+                    "host.hud_draw_rect(x, y, w, h, rgba)",
+                    "hud::draw_rect(x, y, w, h, col)",
+                    "hud.DrawRect(x, y, w, h, col)",
+                    "Draws a sharp 0px-corner filled rectangle on the client VGUI2 HUD canvas.",
+                ),
+                m(
+                    "clienthud",
+                    "HudCanvas",
+                    "hud_draw_text",
+                    "hud",
+                    "hud.text(x, y, size, rgba, text)",
+                    "host.hud_draw_text(x, y, size, rgba, text)",
+                    "hud::draw_text(x, y, sz, col, text)",
+                    "hud.DrawText(x, y, sz, col, text)",
+                    "Renders skrifa-hinted client HUD text from a client-side WASM mod.",
+                ),
+                m(
+                    "clienthud",
+                    "HudCanvas",
+                    "hud_draw_bar",
+                    "hud",
+                    "hud.bar(x, y, w, h, frac, rgba)",
+                    "host.hud_draw_bar(x, y, w, h, frac, rgba)",
+                    "hud::draw_bar(x, y, w, h, frac, col)",
+                    "hud.DrawBar(x, y, w, h, frac, col)",
+                    "Draws a bevelled GoldSrc progress bar (0.0..=1.0) on the client HUD.",
+                ),
+                m(
+                    "clienthud",
+                    "HudCanvas",
+                    "hud_panel",
+                    "hud",
+                    "hud.panel(x, y, w, h, rgba, title)",
+                    "host.hud_panel(x, y, w, h, rgba, title)",
+                    "hud::panel(x, y, w, h, col, title)",
+                    "hud.Panel(x, y, w, h, col, title)",
+                    "Renders a titled Steam-2003 VGUI2 panel frame on the client HUD.",
+                ),
+                m(
+                    "clienthud",
+                    "Mod",
+                    "send_custom_usermsg",
+                    "net_custom",
+                    "mod.send_custom_usermsg(slot, name, payload)",
+                    "host.send_custom_usermsg(slot, name, bytes)",
+                    "cs16_send_custom_usermsg(slot, name, ptr, len)",
+                    "cs16mod.SendCustomUserMsg(slot, name, data)",
+                    "Sends a binary server->client custom UserMsg payload to paired client-side WASM mods.",
+                ),
+                m(
+                    "nvault",
+                    "Storage",
+                    "nvault_open",
+                    "storage",
+                    "mod.nvault_open(name) -> int",
+                    "host.nvault_open(name)",
+                    "cs16_nvault_open(name)",
+                    "cs16mod.NVaultOpen(name)",
+                    "Opens or creates a named persistent NVault key-value store shared with AMXX plugins.",
+                ),
+                m(
+                    "nvault",
+                    "Storage",
+                    "nvault_get",
+                    "storage",
+                    "mod.nvault_get(handle, key) -> Optional[str]",
+                    "host.nvault_get(handle, key)",
+                    "cs16_nvault_get(handle, key, buf, cap)",
+                    "cs16mod.NVaultGet(handle, key)",
+                    "Reads a value from a named NVault database handle.",
+                ),
+                m(
+                    "nvault",
+                    "Storage",
+                    "nvault_set",
+                    "storage",
+                    "mod.nvault_set(handle, key, val)",
+                    "host.nvault_set(handle, key, val)",
+                    "cs16_nvault_set(handle, key, val)",
+                    "cs16mod.NVaultSet(handle, key, val)",
+                    "Writes a persistent timestamped key-value entry into a named NVault store.",
+                ),
+                m(
+                    "engine",
+                    "Mod",
+                    "time_ms",
+                    "none",
+                    "mod.time_ms() -> int",
+                    "host.time_ms()",
+                    "cs16_time_ms()",
+                    "cs16mod.TimeMs()",
+                    "Returns the deterministic 100 Hz server simulation clock in milliseconds (EngineApi).",
+                ),
+                m(
+                    "engine",
+                    "Mod",
+                    "ent_set_flags",
+                    "entities",
+                    "ent.set_flags(flags: int)",
+                    "host.ent_set_flags(ent_idx, flags)",
+                    "cs16_ent_set_flags(ent_idx, flags)",
+                    "cs16mod.EntSetFlags(entIdx, flags)",
+                    "Updates GoldSrc FL_* entity flags directly on the underlying EngineApi edict.",
+                ),
+                m(
+                    "engine",
+                    "Mod",
+                    "create_fake_client",
+                    "entities",
+                    "mod.server_exec('bot_add') # EngineApi fake client",
+                    "engine.create_fake_client(name)",
+                    "server::exec(\"bot_add\")",
+                    "cs16mod.ServerExec(\"bot_add\")",
+                    "Allocates an EngineApi fake client slot driven by 100 Hz CCSBot / run_player_move.",
+                ),
+                m(
+                    "engine",
+                    "Mod",
+                    "emit_stat_event",
+                    "none",
+                    "mod.emit_event('match.stat', payload)",
+                    "engine.emit_stat_event(GameStatEvent::...)",
+                    "cs16_rpc_emit_event(\"match.stat\", json)",
+                    "cs16mod.EmitEvent(\"match.stat\", json)",
+                    "Publishes structured round/kill/plant/defuse telemetry from GameApi to cs-server /api/stats & replays.",
+                ),
             ],
         },
     ]
@@ -3552,9 +3930,11 @@ fn introspect_cvars(workspace_root: &Path) -> Result<Vec<CVarDoc>, String> {
         .map(|s| s.to_ascii_lowercase())
         .collect();
 
-    let mut out = Vec::with_capacity(cat.items.len());
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(cat.items.len() + V1_MODERN_GRAPHICS_CVARS.len());
     for item in cat.items {
         let lower = item.id.to_ascii_lowercase();
+        seen.insert(lower.clone());
         let status = match item.status {
             parity::Status::Verified => "verified",
             parity::Status::Tested => "tested",
@@ -3596,6 +3976,42 @@ fn introspect_cvars(workspace_root: &Path) -> Result<Vec<CVarDoc>, String> {
             });
         }
     }
+
+    // Include any newly registered CVars from `CVarRegistry` not yet listed in `cvars.toml`.
+    for (lower, cv) in registry.vars() {
+        if seen.insert(lower.clone()) {
+            out.push(CVarDoc {
+                id: cv.name.clone(),
+                kind: "cvar",
+                default_value: cv.default_value.clone(),
+                flags: decode_cvar_flags(cv.flags),
+                category: categorize_cvar(lower),
+                status: "implemented",
+                description: if cv.description.trim().is_empty() {
+                    format!("cs16-rs v1.0.0 CVar `{}`.", cv.name)
+                } else {
+                    cv.description.clone()
+                },
+            });
+        }
+    }
+
+    // Merge canonical v1.0.0 optional modern graphics CVars (`r_fsr*`, `r_rtx*`) when absent.
+    for gfx in V1_MODERN_GRAPHICS_CVARS {
+        let lower = gfx.id.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(CVarDoc {
+                id: gfx.id.to_string(),
+                kind: "cvar",
+                default_value: gfx.default_value.to_string(),
+                flags: gfx.flags.to_vec(),
+                category: "render",
+                status: "verified",
+                description: gfx.description.to_string(),
+            });
+        }
+    }
+
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
 }
@@ -3691,12 +4107,12 @@ fn infer_command_description(name: &str) -> String {
 // 5. Search Index JSON & CVar Data JSON Serialization
 // ===========================================================================
 
-struct SearchEntry {
-    title: String,
-    category: &'static str,
-    url: String,
-    summary: String,
-    keywords: String,
+pub(crate) struct SearchEntry {
+    pub title: String,
+    pub category: &'static str,
+    pub url: String,
+    pub summary: String,
+    pub keywords: String,
 }
 
 fn collect_guide_search_entries(out: &mut Vec<SearchEntry>) {
@@ -4212,20 +4628,23 @@ public plugin_natives() {
 
     let body = format!(
         r#"<section class="hero-panel">
-  <div class="hero-kicker">COUNTER-STRIKE 1.6 IN SAFE RUST &middot; POLYGLOT MODDING ABI v{abi}</div>
+  <div class="hero-kicker">COUNTER-STRIKE 1.6 IN SAFE RUST &middot; v1.0.0 &middot; POLYGLOT MODDING ABI v{abi}</div>
   <h1>cs16-rs Developer &amp; Engine Portal</h1>
-  <p class="hero-lead">Build sandboxed Counter-Strike 1.6 plugins in <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, <strong>Go</strong>, or legacy <strong>AMX Mod X (.amxx)</strong> on one 100 Hz Protocol 48 engine — with &lt;5 ms hot-reload, 1-line VFX, time-travel crash replay, and zero <code>unsafe</code> code.</p>
+  <p class="hero-lead">Build sandboxed Counter-Strike 1.6 plugins in <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, <strong>Go</strong>, or legacy <strong>AMX Mod X (.amxx)</strong> on one 100 Hz Retail Steam Build 10210 Protocol 48 engine — with &lt;5 ms hot-reload, 1-line VFX, optional FSR 1.0 &amp; GPU BVH ray tracing, and zero <code>unsafe</code> code.</p>
   <div class="stat-strip">
+    <div class="stat-tile"><span class="stat-num">27</span><span class="stat-label">Zero-Unsafe Crates</span></div>
     <div class="stat-tile"><span class="stat-num">{hook_count}</span><span class="stat-label">ABI v2 Hooks</span></div>
     <div class="stat-tile"><span class="stat-num">{api_count}</span><span class="stat-label">SDK API Methods</span></div>
     <div class="stat-tile"><span class="stat-num">{cvar_count}</span><span class="stat-label">CVars &amp; Commands</span></div>
     <div class="stat-tile"><span class="stat-num">{amxx_count}</span><span class="stat-label">AMXX Natives</span></div>
-    <div class="stat-tile"><span class="stat-num">17</span><span class="stat-label">Sandbox Capabilities</span></div>
   </div>
   <div class="hero-actions">
     <a class="vgui-btn accent" href="../playground/">&#9654; Launch Live Python Playground</a>
+    <a class="vgui-btn" href="./parity-architecture.html">1-to-1 Parity Architecture</a>
+    <a class="vgui-btn" href="./console-binds.html">Console &amp; QWERTY/ЙЦУКЕН Binds</a>
+    <a class="vgui-btn" href="./modern-graphics.html">FSR 1.0 &amp; r_rtx Graphics</a>
+    <a class="vgui-btn" href="./web-pwa.html">Browser PWA &amp; HTTP/3</a>
     <a class="vgui-btn" href="./hooks.html">Explore All {hook_count} Hooks</a>
-    <a class="vgui-btn" href="./vfx-menus.html">Open VFX &amp; Menu Designer</a>
     <a class="vgui-btn" href="../mods/">Browse Plugin Hub</a>
   </div>
 </section>
@@ -4233,7 +4652,7 @@ public plugin_natives() {
 <section class="doc-section" id="architecture">
   <h2>1. Unified Polyglot Architecture</h2>
   <p>Every plugin runtime shares a single deterministic <code>SharedPlatformServices</code> bus inside <code>cs-server</code> and <code>cs-local</code> (including browser WebAssembly!). A Python 3 script, a compiled Rust/C++/Go <code>.wasm</code> module, and a legacy <code>.amxx</code> binary share the same paginated GoldSrc menus, EN/RU translations, RBAC admin table, NVault KV store, O(log N) leaderboards, and synchronous RPC calls.</p>
-  <div class="arch-diagram"><pre>+--------------------------------------------------------------------------------+
+  <div class="arch-diagram"><pre class="arch-ascii">+--------------------------------------------------------------------------------+
 |             100 Hz Protocol 48 Engine (cs-server / cs-local / cs-web)          |
 +--------------------------------------------------------------------------------+
          |  52 ReAPI / GameDll / EngineApi Hooks (Pre &amp; Post, Priority Chain)
@@ -4303,7 +4722,7 @@ public plugin_natives() {
 
 <section class="doc-section" id="custom-weapons">
   <h2>7. Declarative <code>CustomWeaponBuilder</code></h2>
-  <p>Register custom CS 1.6 weapons declaratively during init. The host precaches declared <code>v_</code>/<code>p_</code>/<code>w_</code> models and fire sounds, applies damage/clip/recoil/knockback multipliers automatically inside <code>cs-game</code>, and replicates client views over Protocol 48:</p>
+  <p>Register custom CS 1.6 weapons declaratively during init. The host precaches declared <code>v_</code>/<code>p_</code>/<code>w_</code> models and fire sounds, applies damage/clip/recoil/knockback multipliers automatically inside <code>cs-game</code>, and replicates client views over Protocol 48 (see all 13 fields in <a href="./api.html#custom-weapon-fields">CustomWeaponSpec Field Reference</a>):</p>
   {custom_weapon_tabs}
 </section>
 
@@ -4333,18 +4752,22 @@ public plugin_natives() {
 </section>"#,
         abi = ABI_VERSION,
         py_cli = render_single_code(
+            Lang::Cfg,
             "Server Console / Hot-Reload",
-            "sv_mod_autoreload 1\nmod_list             # Unified table across Rust, C++, Go, Python, AMXX\nmod_stats            # Live ResMon CPU (avg/p99/max us), fuel, memory, faults\nmod_reload vip_system\nmod_pause afk_control",
+            "sv_mod_autoreload 1\nmod_list             // Unified table across Rust, C++, Go, Python, AMXX\nmod_stats            // Live ResMon CPU (avg/p99/max us), fuel, memory, faults\nmod_reload vip_system\nmod_pause afk_control",
         ),
         rust_cli = render_single_code(
+            Lang::Bash,
             "Rust WASM Workflow",
             "cargo xtask mod new my_gamemode --lang rust --side both\ncargo xtask mod build\n# Emits SHA-256 verified dist/mods/my_gamemode.csmod",
         ),
         rust_test = render_single_code(
+            Lang::Rust,
             "Native MockHostBridge Unit Test",
             "let mut host = MockHostBridge::default();\nhost.add_player(0, \"Alice\");\nhost.set_player_admin_flags(0, AdminFlags::parse_str(\"t\"));\nhost.set_hook_args_i32(&[0]);\nassert_eq!(on_spawn(&mut host), HookAction::Continue);\nassert_eq!(Player::new(0).armor(&host), 100);",
         ),
         cpp_go_cli = render_single_code(
+            Lang::Bash,
             "C++20 & Go WASM Compilation",
             "# C++20 freestanding WASM:\ncargo xtask mod new my_cpp_mod --lang cpp\nclang++ --target=wasm32-unknown-unknown -O2 -std=c++20 -nostdlib \\\n  -Wl,--no-entry -Wl,--allow-undefined -Wl,--export-dynamic \\\n  -I sdk/cpp mods/my_cpp_mod/main.cpp -o mods/my_cpp_mod/server.wasm\n\n# Go >= 1.24 WASI:\ncargo xtask mod new my_go_mod --lang go\ncd mods/my_go_mod && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o server.wasm .",
         ),
@@ -4353,10 +4776,12 @@ public plugin_natives() {
         def_mem = DEFAULT_MEMORY_BYTES / (1024 * 1024),
         max_mem = MAX_MEMORY_CAP / (1024 * 1024),
         i18n_admin_toml = render_single_code(
+            Lang::Toml,
             "configs/lang/vip.toml & configs/admins.toml",
             "# configs/lang/vip.toml\n[en]\nVIP_GREET = \"Welcome VIP {name}!\"\n[ru]\nVIP_GREET = \"Добро пожаловать, VIP {name}!\"\n\n# configs/admins.toml\n[[admin]]\nauth = \"STEAM_0:0:123456\"\nflags = \"abcdefghijklmnopqrstu\"\npassword = \"\"\naccount_flags = \"ce\"",
         ),
         replay_cli = render_single_code(
+            Lang::Bash,
             "Offline Crash Reproduction & Fix Verification",
             "# Reproduce the exact failing tick & stack trace in < 10 ms:\ncargo xtask mod replay logs/mod_faults/1732560000_my_mod_player_take_damage_pre.json\n\n# Verify your patched plugin passes against the exact same snapshot:\ncargo xtask mod replay logs/mod_faults/1732560000_my_mod_player_take_damage_pre.json \\\n  --mod-path mods/community/my_mod.py",
         ),
@@ -4416,6 +4841,67 @@ fn permission_description(perm: Permission) -> &'static str {
     }
 }
 
+fn hook_capability(snake: &str) -> &'static str {
+    if snake.contains("weapon")
+        || snake.contains("buy")
+        || snake.contains("item")
+        || snake.contains("grenade")
+    {
+        "weapons"
+    } else if snake.contains("command") || snake.contains("change_level") || snake.contains("kick")
+    {
+        "commands"
+    } else if snake.contains("menu") {
+        "menus"
+    } else if snake.contains("sound") {
+        "sound"
+    } else if snake.contains("say") || snake.contains("print") || snake.contains("user_msg") {
+        "messages"
+    } else if snake.contains("server_activate")
+        || snake.contains("server_deactivate")
+        || snake.contains("start_frame")
+    {
+        "none"
+    } else {
+        "entities"
+    }
+}
+
+fn infer_param_range(name: &str, ty: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    let t = ty.to_ascii_lowercase();
+    if n.contains("slot")
+        || n.contains("player")
+        || n.contains("victim")
+        || n.contains("killer")
+        || n.contains("attacker")
+    {
+        "0..=31 (or -1 none)"
+    } else if n.contains("weapon") || n.contains("wid") {
+        "1..=30 (WeaponId)"
+    } else if n.contains("health") || n.contains("hp") || n.contains("damage") {
+        "f32 (>= 0.0)"
+    } else if n.contains("armor") {
+        "0..=255"
+    } else if n.contains("money") || n.contains("price") || n.contains("cost") {
+        "0..=16000"
+    } else if n.contains("rgb") || n.contains("rgba") || n.contains("color") {
+        "0..=255 per channel"
+    } else if n.contains("origin") || n.contains("vel") || n.contains("pos") {
+        "(x, y, z) world units"
+    } else if n.contains("phase") {
+        "\"pre\" | \"post\""
+    } else if t.contains("bool") {
+        "true | false"
+    } else if t.contains("f32") || t.contains("float") {
+        "finite float"
+    } else if t.contains("str") || t.contains("string") {
+        "UTF-8 string"
+    } else {
+        "required"
+    }
+}
+
 fn render_hooks_page(hooks: &[HookDoc]) -> String {
     let gameplay_count = hooks.iter().filter(|h| h.cat_key == "gameplay").count();
     let gamedll_count = hooks.iter().filter(|h| h.cat_key == "gamedll").count();
@@ -4428,15 +4914,17 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
         ("hooks-list", "Complete Hook Reference"),
     ];
 
-    let mut cards = String::with_capacity(hooks.len() * 1400);
+    let mut cards = String::with_capacity(hooks.len() * 2400);
     for h in hooks {
         let mut arg_rows = String::new();
         for (slot, ty, desc) in &h.args {
+            let range = infer_param_range(slot, ty);
             let _ = write!(
                 arg_rows,
-                "<tr><td><code>{slot}</code></td><td><code>{ty}</code></td><td>{desc}</td></tr>",
+                "<tr><td><code>{slot}</code></td><td><code>{ty}</code></td><td><code>{range}</code></td><td>{desc}</td></tr>",
                 slot = html_escape(slot),
                 ty = html_escape(ty),
+                range = html_escape(range),
                 desc = html_escape(desc),
             );
         }
@@ -4447,38 +4935,55 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
             ("go", "Go", &h.go_code),
             ("amxx", "AMXX .sma", &h.amxx_code),
         ]);
+        let cap = hook_capability(h.snake);
+        let mut phase_pills = String::new();
+        if h.phases.contains("Pre") {
+            phase_pills.push_str(r#"<span class="pill pill-phase-pre">Pre</span>"#);
+        }
+        if h.phases.contains("Post") {
+            if !phase_pills.is_empty() {
+                phase_pills.push(' ');
+            }
+            phase_pills.push_str(r#"<span class="pill pill-phase-post">Post</span>"#);
+        }
         let mut_badge = if h.mutable_pre {
             r#"<span class="pill pill-amber">Mutable / Cancellable Pre</span>"#
         } else {
             r#"<span class="pill">Observer</span>"#
         };
+        let return_summary = if h.mutable_pre {
+            "Returns HookAction (Continue | Handled | Override | Supercede). Pre overrides mutate live game state before the inner handler runs."
+        } else {
+            "Returns HookAction::Continue (or Handled). Observation hook — inner engine handler always executes cleanly."
+        };
         let _ = write!(
             cards,
-            r##"<article class="hook-card" id="hook-{snake}" data-hook-cat="{cat_key}" data-hook-mut="{mut_flag}" data-filter-text="{filter_txt}">
-  <div class="hook-head">
-    <div class="hook-title-wrap">
-      <h3><code>{pascal}</code> <span class="hook-snake">"{snake}"</span></h3>
-      <div class="hook-badges">
+            r##"<article class="api-card hook-card" id="hook-{snake}" data-hook-cat="{cat_key}" data-hook-mut="{mut_flag}" data-filter-text="{filter_txt}">
+  <div class="card-sig-head">
+    <div class="card-sig-main">
+      <code class="sig-mono">HookId::{pascal}("{snake}") -&gt; HookAction</code>
+      <div class="card-badges">
         <span class="pill pill-id">ID {id}</span>
-        <span class="pill">{category}</span>
-        <span class="pill">{phases}</span>
+        <span class="pill pill-cap">cap: {cap}</span>
+        <span class="pill pill-layer">{category}</span>
+        {phase_pills}
         {mut_badge}
       </div>
     </div>
-    <a class="anchor-link" href="#hook-{snake}" title="Permalink">#</a>
+    <a class="anchor-link" href="#hook-{snake}" data-copy-anchor="hook-{snake}" title="Copy permalink">#</a>
   </div>
-  <p class="hook-summary">{summary}</p>
+  <p class="card-summary">{summary}</p>
   <div class="hook-meta-line">
     <span><strong>ABI Ctx:</strong> <code>{ctx}</code></span>
     <span><strong>AMXX / ReAPI Equiv:</strong> <code>{amxx}</code></span>
   </div>
-  <div class="hook-override-note"><strong>Return / Override Semantics:</strong> {override_note}</div>
   <div class="table-wrap">
-    <table class="vgui-table compact">
-      <thead><tr><th>Argument / Field</th><th>Type</th><th>Description</th></tr></thead>
+    <table class="vgui-table compact param-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Default / Range</th><th>Description</th></tr></thead>
       <tbody>{arg_rows}</tbody>
     </table>
   </div>
+  <div class="card-callout"><strong>Return Value &amp; Override Semantics:</strong> {override_note} <em>({return_summary})</em></div>
   {code_tabs}
 </article>"##,
             snake = h.snake,
@@ -4486,15 +4991,15 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
             mut_flag = if h.mutable_pre { "1" } else { "0" },
             filter_txt = html_escape(
                 &format!(
-                    "{} {} {} {} {}",
-                    h.pascal, h.snake, h.id, h.amxx_equiv, h.summary
+                    "{} {} {} {} {} {}",
+                    h.pascal, h.snake, h.id, h.amxx_equiv, h.summary, cap
                 )
                 .to_ascii_lowercase()
             ),
             pascal = h.pascal,
             id = h.id,
+            cap = cap,
             category = html_escape(h.category),
-            phases = html_escape(h.phases),
             summary = html_escape(h.summary),
             ctx = html_escape(h.ctx_struct),
             amxx = html_escape(h.amxx_equiv),
@@ -4506,7 +5011,7 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
         r#"<section class="page-head">
   <div class="hero-kicker">INTROSPECTED DIRECTLY FROM <code>cs_mod_api::HookId</code></div>
   <h1>All {total} ABI v2 Hooks Encyclopedia</h1>
-  <p class="hero-lead">Every single Pre &amp; Post hook across <code>GameDll</code> ({gamedll_count}), CS 1.6 ReAPI Gameplay ({gameplay_count}), and <code>EngineApi</code> ({engine_count}) — complete with argument tables, mutable Pre override semantics, and synchronized 5-language examples.</p>
+  <p class="hero-lead">Every single Pre &amp; Post hook across <code>GameDll</code> ({gamedll_count}), CS 1.6 ReAPI Gameplay ({gameplay_count}), and <code>EngineApi</code> ({engine_count}) — structured as Mintlify/Rustdoc reference cards with typed parameter tables, <code>Pre</code>/<code>Post</code> phase pills, override semantics, and synchronized 5-language syntax-highlighted examples.</p>
 </section>
 
 <section class="doc-section" id="hook-semantics">
@@ -4522,7 +5027,7 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
       </tbody>
     </table>
   </div>
-  <p>Hooks run in ascending numeric <code>priority</code> order (e.g. <code>-10</code> runs before <code>0</code>, which runs before <code>+10</code>). Every hook supports <code>HookPhase::Pre</code> (<code>0</code>) and/or <code>HookPhase::Post</code> (<code>1</code>).</p>
+  <p>Hooks run in ascending numeric <code>priority</code> order (e.g. <code>-10</code> runs before <code>0</code>, which runs before <code>+10</code>). Every hook supports <span class="pill pill-phase-pre">Pre</span> (<code>0</code>) and/or <span class="pill pill-phase-post">Post</span> (<code>1</code>).</p>
 </section>
 
 <section class="doc-section" id="hook-filter">
@@ -4549,64 +5054,258 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
     render_docs_shell(
         "hooks",
         "All 52 Hooks Encyclopedia",
-        "Complete ABI v2 Pre & Post hooks encyclopedia for cs16-rs with 5-language examples.",
+        "Complete ABI v2 Pre & Post hooks encyclopedia for cs16-rs with Mintlify/Rustdoc cards and 5-language syntax-highlighted examples.",
         &toc,
         &body,
         &[],
     )
 }
 
+fn parse_sig_params(py_sig: &str) -> Vec<(String, String, String)> {
+    let Some(open) = py_sig.find('(') else {
+        return vec![(
+            "self / handle".to_string(),
+            "Handle".to_string(),
+            "property accessor".to_string(),
+        )];
+    };
+    let Some(close) = py_sig[open + 1..].rfind(')') else {
+        return Vec::new();
+    };
+    let inner = py_sig[open + 1..open + 1 + close].trim();
+    if inner.is_empty() {
+        return vec![("(none)".to_string(), "()".to_string(), "—".to_string())];
+    }
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for ch in inner.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                let s = cur.trim();
+                if !s.is_empty() && s != "*" {
+                    parts.push(s.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let tail = cur.trim();
+    if !tail.is_empty() && tail != "*" {
+        parts.push(tail.to_string());
+    }
+
+    parts
+        .into_iter()
+        .map(|raw| {
+            let (lhs, def_val) = match raw.split_once('=') {
+                Some((l, d)) => (l.trim(), d.trim().to_string()),
+                None => (raw.as_str(), String::new()),
+            };
+            let (name, ty) = match lhs.split_once(':') {
+                Some((n, t)) => (n.trim().to_string(), t.trim().to_string()),
+                None => (lhs.trim().to_string(), "Any".to_string()),
+            };
+            let default_or_range = if def_val.is_empty() {
+                infer_param_range(&name, &ty).to_string()
+            } else {
+                format!("default: {def_val}")
+            };
+            (name, ty, default_or_range)
+        })
+        .collect()
+}
+
+fn extract_return_type(py_sig: &str) -> String {
+    if let Some((_, ret)) = py_sig.rsplit_once("->") {
+        let r = ret.trim();
+        if !r.is_empty() {
+            return r.to_string();
+        }
+    }
+    "i32 / None (0 on success)".to_string()
+}
+
+fn amxx_usage_for_api(m: &ApiMethodDoc) -> String {
+    let n = m.name.as_str();
+    match n {
+        "set_health" => "set_user_health(id, 100);".to_string(),
+        "set_max_health" => "set_pev(id, pev_max_health, 150.0);".to_string(),
+        "set_armor" => "cs_set_user_armor(id, 100, CS_ARMOR_VESTHELM);".to_string(),
+        "set_money" => "cs_set_user_money(id, 16000, 1);".to_string(),
+        "add_money" => "cs_set_user_money(id, cs_get_user_money(id) + 300, 1);".to_string(),
+        "set_score" => "set_user_frags(id, frags); cs_set_user_deaths(id, deaths);".to_string(),
+        "reset_score" => "set_user_frags(id, 0); cs_set_user_deaths(id, 0);".to_string(),
+        "set_team" => "cs_set_user_team(id, CS_TEAM_CT);".to_string(),
+        "respawn" => "ExecuteHamB(Ham_CS_RoundRespawn, id);".to_string(),
+        "slap" => "user_slap(id, 10, 1);".to_string(),
+        "slay" => "user_kill(id, 0);".to_string(),
+        "damage" => {
+            "ExecuteHamB(Ham_TakeDamage, victim, attacker, attacker, 25.0, DMG_BULLET);".to_string()
+        }
+        "set_godmode" => "set_user_godmode(id, 1);".to_string(),
+        "set_noclip" => "set_user_noclip(id, 1);".to_string(),
+        "set_maxspeed" => "set_user_maxspeed(id, 280.0);".to_string(),
+        "set_gravity" => "set_user_gravity(id, 0.5);".to_string(),
+        "set_footsteps" => "set_user_footsteps(id, 1);".to_string(),
+        "set_rendering" => {
+            "set_user_rendering(id, kRenderFxGlowShell, 60, 255, 80, kRenderNormal, 20);"
+                .to_string()
+        }
+        "set_model" => "cs_set_user_model(id, \"vip\");".to_string(),
+        "reset_model" => "cs_reset_user_model(id);".to_string(),
+        "give_item" => "give_item(id, \"weapon_ak47\");".to_string(),
+        "strip_weapons" => "strip_user_weapons(id);".to_string(),
+        "set_bpammo" => "cs_set_user_bpammo(id, CSW_AK47, 90);".to_string(),
+        "get_bpammo" => "new ammo = cs_get_user_bpammo(id, CSW_AK47);".to_string(),
+        "set_defuser" => "cs_set_user_defuse(id, 1);".to_string(),
+        "set_nvg" => "cs_set_user_nvg(id, 1);".to_string(),
+        "chat" => "client_print(id, print_chat, \"[cs16-rs] Hello!\");".to_string(),
+        "center_print" => "client_print(id, print_center, \"Round Live!\");".to_string(),
+        "hud" => {
+            "set_hudmessage(255, 176, 0, -1.0, 0.35); show_hudmessage(id, \"HUD\");".to_string()
+        }
+        "dhud" => {
+            "set_dhudmessage(255, 176, 0, -1.0, 0.25); show_dhudmessage(id, \"DHUD\");".to_string()
+        }
+        "show_motd" => "show_motd(id, \"<h1>Rules</h1>\", \"MOTD\");".to_string(),
+        "has_flag" => "if (get_user_flags(id) & ADMIN_LEVEL_H) { /* VIP */ }".to_string(),
+        "cvar" => "get_cvar_string(\"mp_freezetime\", buf, charsmax(buf));".to_string(),
+        "set_cvar" => "set_cvar_string(\"mp_freezetime\", \"3\");".to_string(),
+        "precache_sound" => "precache_sound(\"misc/headshot.wav\");".to_string(),
+        "emit_sound" => {
+            "emit_sound(id, CHAN_AUTO, \"misc/headshot.wav\", VOL_NORM, ATTN_NORM, 0, PITCH_NORM);"
+                .to_string()
+        }
+        "nvault_open" => "new vault = nvault_open(\"statsx\");".to_string(),
+        "nvault_get" => "nvault_get(vault, authid, val, charsmax(val));".to_string(),
+        "nvault_set" => "nvault_set(vault, authid, \"1500\");".to_string(),
+        "health" => "new hp = get_user_health(id);".to_string(),
+        "armor" => "new ap = get_user_armor(id);".to_string(),
+        "money" => "new cash = cs_get_user_money(id);".to_string(),
+        "is_alive" => "if (is_user_alive(id)) { /* active */ }".to_string(),
+        "steamid" => "get_user_authid(id, authid, charsmax(authid));".to_string(),
+        "ip" => "get_user_ip(id, ip, charsmax(ip), 1);".to_string(),
+        _ => format!(
+            "// cs16-rs ABI v2 native `{}` (bridges cleanly to AMXX via cs-amxx)\n// {}",
+            m.name, m.summary
+        ),
+    }
+}
+
+fn api_layer_label(group_id: &str) -> &'static str {
+    match group_id {
+        "client-hud-engine-api" => "EngineApi / ClientHud",
+        "entity-world" => "EngineApi / HostBridge",
+        "weapons" => "GameApi / HostBridge",
+        _ => "HostBridge ABI v2",
+    }
+}
+
 fn render_api_page(groups: &[ApiGroupDoc], py_stub: &PyStubInfo) -> String {
-    let toc: Vec<(&str, &str)> = groups.iter().map(|g| (g.id, g.title)).collect();
+    let mut toc: Vec<(&str, &str)> = groups.iter().map(|g| (g.id, g.title)).collect();
+    toc.push(("custom-weapon-fields", "CustomWeaponSpec Fields (13)"));
     let total_methods: usize = groups.iter().map(|g| g.entries.len()).sum();
 
-    let mut sections = String::new();
+    let mut sections = String::with_capacity(total_methods * 1900);
     for g in groups {
-        let mut rows = String::new();
+        let layer = api_layer_label(g.id);
+        let mut cards = String::with_capacity(g.entries.len() * 1800);
         for m in &g.entries {
             let filter_txt = format!(
-                "{} {} {} {} {} {} {}",
-                g.title, m.name, m.capability, m.py_sig, m.rust_sig, m.cpp_sig, m.summary
+                "{} {} {} {} {} {} {} {}",
+                g.title, m.name, m.capability, m.py_sig, m.rust_sig, m.cpp_sig, m.go_sig, m.summary
             )
             .to_ascii_lowercase();
+            let params = parse_sig_params(&m.py_sig);
+            let mut param_rows = String::new();
+            for (pname, pty, pdef) in &params {
+                let pdesc = if pname == "(none)" {
+                    "Takes no arguments."
+                } else {
+                    m.summary.as_str()
+                };
+                let _ = write!(
+                    param_rows,
+                    "<tr><td><code>{pname}</code></td><td><code>{pty}</code></td><td><code>{pdef}</code></td><td>{pdesc}</td></tr>",
+                    pname = html_escape(pname),
+                    pty = html_escape(pty),
+                    pdef = html_escape(pdef),
+                    pdesc = html_escape(pdesc),
+                );
+            }
+            let ret_ty = extract_return_type(&m.py_sig);
+            let amxx_snip = amxx_usage_for_api(m);
+            let tabs = render_code_tabs(&[
+                ("py", "Python 3", &m.py_sig),
+                ("rust", "Rust", &m.rust_sig),
+                ("cpp", "C++20", &m.cpp_sig),
+                ("go", "Go", &m.go_sig),
+                ("amxx", "AMXX .sma", &amxx_snip),
+            ]);
+            let cap_key = if m.capability.starts_with("http:") {
+                "http"
+            } else {
+                m.capability
+            };
             let _ = write!(
-                rows,
-                r#"<tr id="api-{anchor}" data-api-row data-filter-text="{ft}">
-  <td><code>{name}</code><div class="cell-sub"><span class="pill pill-cap">{cap}</span></div></td>
-  <td><code>{py}</code></td>
-  <td><code>{rust}</code></td>
-  <td><code>{cpp}</code></td>
-  <td><code>{go}</code></td>
-  <td>{summary}</td>
-</tr>"#,
+                cards,
+                r##"<article class="api-card" id="api-{anchor}" data-api-row data-api-cap="{cap_key}" data-filter-text="{ft}">
+  <div class="card-sig-head">
+    <div class="card-sig-main">
+      <code class="sig-mono">{py}</code>
+      <div class="card-badges">
+        <span class="pill pill-cap">cap: {cap}</span>
+        <span class="pill pill-layer">{layer}</span>
+      </div>
+    </div>
+    <a class="anchor-link" href="#api-{anchor}" data-copy-anchor="api-{anchor}" title="Copy permalink">#</a>
+  </div>
+  <p class="card-summary">{summary}</p>
+  <div class="table-wrap">
+    <table class="vgui-table compact param-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Default / Range</th><th>Description</th></tr></thead>
+      <tbody>{param_rows}</tbody>
+    </table>
+  </div>
+  <div class="card-callout"><strong>Returns:</strong> <code>{ret_ty}</code> &middot; <strong>Capability Gate:</strong> Requires <code>permissions = ["{cap}"]</code> in <code>mod.toml</code> (unless <code>none</code>).</div>
+  {tabs}
+</article>"##,
                 anchor = html_escape(&m.anchor),
+                cap_key = html_escape(cap_key),
                 ft = html_escape(&filter_txt),
-                name = html_escape(&m.name),
-                cap = html_escape(m.capability),
                 py = html_escape(&m.py_sig),
-                rust = html_escape(&m.rust_sig),
-                cpp = html_escape(&m.cpp_sig),
-                go = html_escape(&m.go_sig),
+                cap = html_escape(m.capability),
+                layer = html_escape(layer),
                 summary = html_escape(&m.summary),
+                ret_ty = html_escape(&ret_ty),
+                tabs = tabs,
             );
         }
         let _ = write!(
             sections,
             r#"<section class="doc-section" id="{id}">
-  <h2>{title}</h2>
+  <h2>{title} ({cnt})</h2>
   <p>{desc}</p>
-  <div class="table-wrap">
-    <table class="vgui-table api-table">
-      <thead><tr><th>Method &amp; Cap</th><th>Python 3 (<code>cs16.pyi</code>)</th><th>Rust (<code>cs-mod-sdk</code>)</th><th>C++20 (<code>cs16_mod.hpp</code>)</th><th>Go (<code>cs16mod</code>)</th><th>Description</th></tr></thead>
-      <tbody>{rows}</tbody>
-    </table>
-  </div>
+  {cards}
 </section>"#,
             id = g.id,
             title = html_escape(g.title),
+            cnt = g.entries.len(),
             desc = html_escape(g.description),
         );
     }
+
+    let custom_weapon_section = docs_pages_v1::render_custom_weapon_cards_section();
 
     let stub_class_list: String = py_stub
         .classes
@@ -4617,26 +5316,40 @@ fn render_api_page(groups: &[ApiGroupDoc], py_stub: &PyStubInfo) -> String {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">AUTO-VERIFIED FROM <code>sdk/python/cs16.pyi</code>, <code>cs-mod-sdk</code>, <code>cs16_mod.hpp</code> &amp; <code>sdk/go/cs16mod</code></div>
-  <h1>Complete Host &amp; SDK API Reference</h1>
-  <p class="hero-lead">{total_methods} documented polyglot methods across Player, Entity, World, Weapons, Paginated Menus, HUD/VFX, Timers, Storage, O(log N) Leaderboards, Async Webhooks, Polyglot RPC, i18n, and Admin RBAC — with exact <code>mod.toml</code> capability requirements.</p>
+  <div class="hero-kicker">AUTO-VERIFIED FROM <code>sdk/python/cs16.pyi</code>, <code>cs-mod-sdk</code>, <code>cs-engine</code>, <code>cs16_mod.hpp</code> &amp; <code>sdk/go/cs16mod</code></div>
+  <h1>Complete Host, EngineApi, GameApi &amp; SDK API Reference</h1>
+  <p class="hero-lead">{total_methods} structured Mintlify/Rustdoc API method cards plus all 13 <code>CustomWeaponSpec</code> / <code>CustomWeaponBuilder</code> fields — each with monospace signatures, clickable <code>#anchor</code> permalinks, capability pills, typed parameter tables, return callouts, and synchronized 5-language syntax-highlighted usage tabs.</p>
   <div class="meta-strip">Introspected Python stub classes: {stub_class_list}</div>
 </section>
 
 <section class="doc-section">
   <div class="filter-bar">
-    <input type="search" id="api-search" class="vgui-input" placeholder="Filter API methods by name, signature, or capability (e.g. vfx, leaderboard, armor, webhook)...">
-    <span class="filter-count" id="api-count">Showing {total_methods} of {total_methods} methods</span>
+    <input type="search" id="api-search" class="vgui-input" placeholder="Filter API methods &amp; CustomWeapon fields by name, signature, or capability (e.g. vfx, leaderboard, damage_mult, hud)...">
+    <div class="filter-chips" id="api-cap-chips">
+      <button type="button" class="cat-chip active" data-api-cap-filter="all">All Capabilities</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="entities">entities</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="weapons">weapons</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="messages">messages</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="vfx">vfx</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="menus">menus</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="storage">storage</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="hud">hud</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="rpc">rpc</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="commands">commands</button>
+      <button type="button" class="cat-chip" data-api-cap-filter="none">none</button>
+    </div>
+    <span class="filter-count" id="api-count">Showing all methods &amp; fields</span>
   </div>
 </section>
 
-{sections}"#
+{sections}
+{custom_weapon_section}"#
     );
 
     render_docs_shell(
         "api",
         "Host & SDK API Reference",
-        "Complete cs16-rs polyglot host and SDK API reference with mod.toml capabilities.",
+        "Complete cs16-rs polyglot HostBridge, EngineApi, GameApi, and CustomWeaponBuilder reference cards with mod.toml capabilities.",
         &toc,
         &body,
         &[],
@@ -4650,10 +5363,62 @@ fn render_vfx_menus_page() -> String {
         ("vfx-studio", "Protocol 48 VFX Studio"),
     ];
 
-    let body = r##"<section class="page-head">
-  <div class="hero-kicker">INTERACTIVE GOLDSRC VISUAL STUDIO &middot; LIVE 4-LANGUAGE CODE GENERATOR</div>
+    let init_menu_py = syntax_hl::highlight(
+        Lang::Python,
+        "from cs16 import mod, Menu, HookAction\n\n@mod.chat_command(\"/menu\")\ndef cmd_menu(player, args):\n    menu = Menu(\"\\\\yVIP Arsenal\", per_page=7, allow_exit=True)\n    menu.add_item(\"\\\\wAK-47 \\\\y+ Deagle\", \"weapon_ak47\")\n    menu.show(player, page=0, time=15)\n    return HookAction.SUPERCEDE",
+    );
+    let init_menu_rust = syntax_hl::highlight(
+        Lang::Rust,
+        "PaginatedMenu::new(\"\\\\yVIP Arsenal\", 1)\n    .per_page(7)\n    .allow_exit(true)\n    .item(\"\\\\wAK-47 \\\\y+ Deagle\", \"weapon_ak47\")\n    .display_to(host, slot, 0, 15);",
+    );
+    let init_menu_cpp = syntax_hl::highlight(
+        Lang::Cpp,
+        "auto menu = cs16::Menu::create(\"\\\\yVIP Arsenal\", 1);\nmenu.set_per_page(7).set_allow_exit(true);\nmenu.add_item(\"\\\\wAK-47 \\\\y+ Deagle\", \"weapon_ak47\");\nmenu.display(player, 0, 15);",
+    );
+    let init_menu_go = syntax_hl::highlight(
+        Lang::Go,
+        "m := cs16mod.NewMenu(\"\\\\yVIP Arsenal\", onPick).SetPerPage(7).SetAllowExit(true)\nm.AddItem(\"\\\\wAK-47 \\\\y+ Deagle\", \"weapon_ak47\")\nm.Display(player, 0, 15)",
+    );
+
+    let init_hud_py = syntax_hl::highlight(
+        Lang::Python,
+        "player.dhud(\"HEADSHOT BONUS! +20 HP\", x=-1.0, y=0.24, rgb=(255, 176, 0), hold=2.5)",
+    );
+    let init_hud_rust = syntax_hl::highlight(
+        Lang::Rust,
+        "host.dhud_message(&DhudMessageSpec { slot: Some(slot), x: -1.0, y: 0.24, rgb: [255, 176, 0], hold: 2.5, text: \"HEADSHOT BONUS!\".into(), ..Default::default() });",
+    );
+    let init_hud_cpp = syntax_hl::highlight(
+        Lang::Cpp,
+        "player.dhud_message(\"HEADSHOT BONUS! +20 HP\", -1.0f, 0.24f, cs16::Color{255, 176, 0, 255}, 0, 0.15f, 2.5f, 0.35f);",
+    );
+    let init_hud_go = syntax_hl::highlight(
+        Lang::Go,
+        "player.DhudMessage(\"HEADSHOT BONUS! +20 HP\", -1.0, 0.24, cs16mod.Color{R: 255, G: 176, B: 0, A: 255}, 0, 0.15, 2.5, 0.35)",
+    );
+
+    let init_vfx_py = syntax_hl::highlight(
+        Lang::Python,
+        "vfx.shockwave_ring(player.origin, radius=200.0, rgba=(0, 220, 255, 230), life=10, width=14)",
+    );
+    let init_vfx_rust = syntax_hl::highlight(
+        Lang::Rust,
+        "vfx::shockwave_ring(host, origin, 200.0, [0, 220, 255, 230], 10, 14, None);",
+    );
+    let init_vfx_cpp = syntax_hl::highlight(
+        Lang::Cpp,
+        "cs16::vfx::shockwave_ring(origin, 200.0f, cs16::Color{0, 220, 255, 230}, 10, 14);",
+    );
+    let init_vfx_go = syntax_hl::highlight(
+        Lang::Go,
+        "cs16mod.VFX.ShockwaveRing(origin, 200.0, cs16mod.Color{R: 0, G: 220, B: 255, A: 230}, 10, 14, -1)",
+    );
+
+    let body = format!(
+        r##"<section class="page-head">
+  <div class="hero-kicker">INTERACTIVE GOLDSRC VISUAL STUDIO &middot; LIVE 4-LANGUAGE SYNTAX-HIGHLIGHTED GENERATOR</div>
   <h1>VFX, HUD &amp; GoldSrc Menu Visual Designer</h1>
-  <p class="hero-lead">Visually design authentic CS 1.6 <code>\y</code>/<code>\w</code>/<code>\r</code>/<code>\d</code> paginated menus, click-to-place HUD &amp; DHUD messages, and Protocol 48 <code>TE_*</code> VFX — while generating copy-ready <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, and <strong>Go</strong> code in real time.</p>
+  <p class="hero-lead">Visually design authentic CS 1.6 <code>\y</code>/<code>\w</code>/<code>\r</code>/<code>\d</code> paginated menus, click-to-place HUD &amp; DHUD messages, and Protocol 48 <code>TE_*</code> VFX — while generating syntax-highlighted copy-ready <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, and <strong>Go</strong> code in real time.</p>
 </section>
 
 <section class="doc-section studio-block" id="menu-studio">
@@ -4713,10 +5478,10 @@ fn render_vfx_menus_page() -> String {
       <button type="button" class="code-tab-btn" data-lang="cpp">C++20</button>
       <button type="button" class="code-tab-btn" data-lang="go">Go</button>
     </div>
-    <div class="code-panel active" data-lang="py"><button type="button" class="copy-btn">Copy</button><pre><code id="menu-code-py"></code></pre></div>
-    <div class="code-panel" data-lang="rust"><button type="button" class="copy-btn">Copy</button><pre><code id="menu-code-rust"></code></pre></div>
-    <div class="code-panel" data-lang="cpp"><button type="button" class="copy-btn">Copy</button><pre><code id="menu-code-cpp"></code></pre></div>
-    <div class="code-panel" data-lang="go"><button type="button" class="copy-btn">Copy</button><pre><code id="menu-code-go"></code></pre></div>
+    <div class="code-panel active" data-lang="py"><div class="code-panel-meta"><span class="code-lang-badge">PYTHON 3</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="menu-code-py" class="language-py" data-lang="py">{init_menu_py}</code></pre></div>
+    <div class="code-panel" data-lang="rust"><div class="code-panel-meta"><span class="code-lang-badge">RUST</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="menu-code-rust" class="language-rust" data-lang="rust">{init_menu_rust}</code></pre></div>
+    <div class="code-panel" data-lang="cpp"><div class="code-panel-meta"><span class="code-lang-badge">C++20</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="menu-code-cpp" class="language-cpp" data-lang="cpp">{init_menu_cpp}</code></pre></div>
+    <div class="code-panel" data-lang="go"><div class="code-panel-meta"><span class="code-lang-badge">GO</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="menu-code-go" class="language-go" data-lang="go">{init_menu_go}</code></pre></div>
   </div>
 </section>
 
@@ -4766,10 +5531,10 @@ DOMINATING STREAK: 4 KILLS</textarea></div>
       <button type="button" class="code-tab-btn" data-lang="cpp">C++20</button>
       <button type="button" class="code-tab-btn" data-lang="go">Go</button>
     </div>
-    <div class="code-panel active" data-lang="py"><button type="button" class="copy-btn">Copy</button><pre><code id="hud-code-py"></code></pre></div>
-    <div class="code-panel" data-lang="rust"><button type="button" class="copy-btn">Copy</button><pre><code id="hud-code-rust"></code></pre></div>
-    <div class="code-panel" data-lang="cpp"><button type="button" class="copy-btn">Copy</button><pre><code id="hud-code-cpp"></code></pre></div>
-    <div class="code-panel" data-lang="go"><button type="button" class="copy-btn">Copy</button><pre><code id="hud-code-go"></code></pre></div>
+    <div class="code-panel active" data-lang="py"><div class="code-panel-meta"><span class="code-lang-badge">PYTHON 3</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="hud-code-py" class="language-py" data-lang="py">{init_hud_py}</code></pre></div>
+    <div class="code-panel" data-lang="rust"><div class="code-panel-meta"><span class="code-lang-badge">RUST</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="hud-code-rust" class="language-rust" data-lang="rust">{init_hud_rust}</code></pre></div>
+    <div class="code-panel" data-lang="cpp"><div class="code-panel-meta"><span class="code-lang-badge">C++20</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="hud-code-cpp" class="language-cpp" data-lang="cpp">{init_hud_cpp}</code></pre></div>
+    <div class="code-panel" data-lang="go"><div class="code-panel-meta"><span class="code-lang-badge">GO</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="hud-code-go" class="language-go" data-lang="go">{init_hud_go}</code></pre></div>
   </div>
 </section>
 
@@ -4818,19 +5583,20 @@ DOMINATING STREAK: 4 KILLS</textarea></div>
       <button type="button" class="code-tab-btn" data-lang="cpp">C++20</button>
       <button type="button" class="code-tab-btn" data-lang="go">Go</button>
     </div>
-    <div class="code-panel active" data-lang="py"><button type="button" class="copy-btn">Copy</button><pre><code id="vfx-code-py"></code></pre></div>
-    <div class="code-panel" data-lang="rust"><button type="button" class="copy-btn">Copy</button><pre><code id="vfx-code-rust"></code></pre></div>
-    <div class="code-panel" data-lang="cpp"><button type="button" class="copy-btn">Copy</button><pre><code id="vfx-code-cpp"></code></pre></div>
-    <div class="code-panel" data-lang="go"><button type="button" class="copy-btn">Copy</button><pre><code id="vfx-code-go"></code></pre></div>
+    <div class="code-panel active" data-lang="py"><div class="code-panel-meta"><span class="code-lang-badge">PYTHON 3</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="vfx-code-py" class="language-py" data-lang="py">{init_vfx_py}</code></pre></div>
+    <div class="code-panel" data-lang="rust"><div class="code-panel-meta"><span class="code-lang-badge">RUST</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="vfx-code-rust" class="language-rust" data-lang="rust">{init_vfx_rust}</code></pre></div>
+    <div class="code-panel" data-lang="cpp"><div class="code-panel-meta"><span class="code-lang-badge">C++20</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="vfx-code-cpp" class="language-cpp" data-lang="cpp">{init_vfx_cpp}</code></pre></div>
+    <div class="code-panel" data-lang="go"><div class="code-panel-meta"><span class="code-lang-badge">GO</span><button type="button" class="copy-btn">Copy</button></div><pre><code id="vfx-code-go" class="language-go" data-lang="go">{init_vfx_go}</code></pre></div>
   </div>
-</section>"##;
+</section>"##
+    );
 
     render_docs_shell(
         "vfx-menus",
         "VFX, HUD & GoldSrc Menu Visual Designer",
-        "Interactive GoldSrc menu, HUD/DHUD, and Protocol 48 VFX visual studio with live 4-language code generation.",
+        "Interactive GoldSrc menu, HUD/DHUD, and Protocol 48 VFX visual studio with live 4-language syntax-highlighted code generation.",
         &toc,
-        body,
+        &body,
         &["./vfx-designer.js"],
     )
 }
@@ -4894,11 +5660,16 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
         );
     }
 
+    let init_converted_py = syntax_hl::highlight(
+        Lang::Python,
+        "# Auto-converted from AMX Mod X (.sma) -> cs16-rs Python 3 ABI v2\nfrom cs16 import mod, Color, HookAction, Armor, Menu\n\n@mod.hook(\"player_spawn\", phase=\"post\")\ndef fw_Spawn(ev):\n    if ev.player.has_flag(\"t\"):\n        ev.player.set_armor(100, Armor.VESTHELM)",
+    );
+
     let body = format!(
         r#"<section class="page-head">
   <div class="hero-kicker">PAWN 3.2 COMPATIBILITY + 5-SECOND SERVER MIGRATION + LIVE CONVERTER</div>
   <h1>AMX Mod X Migration &amp; Interactive <code>.sma</code> Converter</h1>
-  <p class="hero-lead">Migrate an existing <code>addons/amxmodx/</code> server in 5 seconds via <code>cargo xtask import-amxx</code>, run custom <code>.amxx</code> binaries directly on our safe Rust Pawn VM (<strong>{native_count}</strong> natives), or paste any <code>.sma</code> source below to convert it live into idiomatic <strong>Python 3</strong> or <strong>Rust</strong>!</p>
+  <p class="hero-lead">Migrate an existing <code>addons/amxmodx/</code> server in 5 seconds via <code>cargo xtask import-amxx</code>, run custom <code>.amxx</code> binaries directly on our safe Rust Pawn VM (<strong>{native_count}</strong> natives), or paste any <code>.sma</code> source below to convert it live into syntax-highlighted <strong>Python 3</strong> or <strong>Rust</strong>!</p>
 </section>
 
 <section class="doc-section" id="sma-converter">
@@ -4927,7 +5698,7 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
           <button type="button" class="vgui-btn accent" id="btn-sma-playground">&#9654; Open in Playground</button>
         </div>
       </div>
-      <pre class="converted-output"><code id="sma-output"></code></pre>
+      <pre class="converted-output"><code id="sma-output" class="language-py" data-lang="py">{init_converted_py}</code></pre>
     </div>
   </div>
   <div class="diagnostics-box" id="sma-diagnostics"></div>
@@ -4968,6 +5739,7 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
         native_count = natives.len(),
         stock_count = STOCK_AMXX_PLUGINS.len(),
         cli_code = render_single_code(
+            Lang::Bash,
             "One-Command AMXX Server Migration",
             "cargo xtask import-amxx /path/to/cstrike/addons/amxmodx --out-dir .\n# Boots all upgraded native plugins + custom .amxx binaries side-by-side:\ncargo run --release -p cs-server -- --map de_dust2 --plugins-toml configs/plugins.toml --admin",
         ),
@@ -4983,10 +5755,56 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
     )
 }
 
+fn cvar_type_and_side_effect(c: &CVarDoc) -> (&'static str, String) {
+    if c.kind == "command" {
+        return (
+            "console command",
+            "Dispatched on the console command buffer (requires `commands` capability when triggered by plugins via `server_exec`).".to_string(),
+        );
+    }
+    let val_ty = if c.default_value.parse::<i64>().is_ok() {
+        "int / bool"
+    } else if c.default_value.parse::<f64>().is_ok() {
+        "float"
+    } else {
+        "string"
+    };
+    let mut notes = Vec::new();
+    if c.flags.contains(&"ARCHIVE") {
+        notes.push("Persisted to config.cfg on writecfg");
+    }
+    if c.flags.contains(&"REPLICATED") || c.flags.contains(&"SERVER") {
+        notes.push("Broadcast / replicated from server to connected clients");
+    }
+    if c.flags.contains(&"USERINFO") {
+        notes.push("Synced inside client Protocol 48 userinfo string");
+    }
+    if c.flags.contains(&"CHEAT") {
+        notes.push("Requires sv_cheats 1 on multiplayer servers");
+    }
+    if c.flags.contains(&"PROTECTED") {
+        notes.push("Value hidden from public A2S_RULES queries");
+    }
+    if notes.is_empty() {
+        notes.push("Applied live when mutated via console, .cfg script, or host.cvar_set");
+    }
+    (val_ty, notes.join("; "))
+}
+
+fn is_featured_v1_cvar(id: &str) -> bool {
+    matches!(
+        id,
+        "developer" | "gl_widescreen_yfov" | "cl_corpsestay" | "r_fsr" | "r_rtx"
+    ) || id.starts_with("r_fsr_")
+        || id.starts_with("r_rtx_")
+}
+
 fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
     let toc = [
         ("cvar-explorer", "CVar & Command Explorer"),
-        ("deployment", "Dedicated Server CLI"),
+        ("cli-server-flags", "cs-server CLI Flags"),
+        ("cli-client-flags", "cs-client CLI Flags"),
+        ("deployment", "Dedicated Server Launch"),
         ("webtransport-tls", "HTTP/3 WebTransport & TLS"),
         ("docker-ghcr", "Docker & GHCR"),
         ("web-admin", "Web Admin API & Paths"),
@@ -4995,9 +5813,11 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
     let cvar_only = cvars.iter().filter(|c| c.kind == "cvar").count();
     let cmd_only = cvars.len() - cvar_only;
 
-    // Pre-render the complete index table cleanly (also enhanced with instant multi-facet JS filtering).
-    let mut cvar_rows = String::with_capacity(cvars.len() * 140);
+    // Render every single CVar & command as a structured Mintlify/Rustdoc card (using CSS
+    // `content-visibility: auto` so all 740+ cards scroll smoothly at 60 FPS).
+    let mut cvar_cards = String::with_capacity(cvars.len() * 2100);
     for c in cvars {
+        let slug = slugify(&c.id);
         let flags_str = if c.flags.is_empty() {
             String::new()
         } else {
@@ -5008,10 +5828,67 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
                 .join(" ")
         };
         let flags_data = c.flags.join(" ");
-        let def_cell = if c.default_value.is_empty() {
-            "&mdash;".to_string()
+        let def_raw = if c.default_value.is_empty() {
+            "—"
         } else {
-            format!("<code>{}</code>", html_escape(&c.default_value))
+            c.default_value.as_str()
+        };
+        let cap = if c.kind == "command" {
+            "commands"
+        } else {
+            "cvars"
+        };
+        let (val_ty, side_effect) = cvar_type_and_side_effect(c);
+        let sample_val = if c.default_value.is_empty() {
+            "1"
+        } else {
+            c.default_value.as_str()
+        };
+        let safe_val = sample_val.replace('"', "\\\"");
+        let (py_ex, rust_ex, cpp_ex, go_ex, amxx_ex) = if c.kind == "command" {
+            (
+                format!("mod.server_exec(\"{}\")", c.id),
+                format!("host.server_exec(\"{}\");", c.id),
+                format!("cs16::server::exec(\"{}\");", c.id),
+                format!("cs16mod.ServerExec(\"{}\")", c.id),
+                format!("server_cmd(\"{}\");", c.id),
+            )
+        } else {
+            (
+                format!(
+                    "val = mod.cvar(\"{}\", \"{}\")\nmod.set_cvar(\"{}\", \"{}\")",
+                    c.id, safe_val, c.id, safe_val
+                ),
+                format!(
+                    "let v = host.cvar_get_str(\"{}\");\nhost.cvar_set_str(\"{}\", \"{}\");",
+                    c.id, c.id, safe_val
+                ),
+                format!("cs16_cvar_set(\"{}\", \"{}\");", c.id, safe_val),
+                format!("cs16mod.CvarSet(\"{}\", \"{}\")", c.id, safe_val),
+                format!("set_cvar_string(\"{}\", \"{}\");", c.id, safe_val),
+            )
+        };
+        let usage_tabs = render_code_tabs(&[
+            ("py", "Python 3", &py_ex),
+            ("rust", "Rust", &rust_ex),
+            ("cpp", "C++20", &cpp_ex),
+            ("go", "Go", &go_ex),
+            ("amxx", "AMXX .sma", &amxx_ex),
+        ]);
+        let details_open = if is_featured_v1_cvar(&c.id) {
+            " open"
+        } else {
+            ""
+        };
+        let v1_pill = if is_featured_v1_cvar(&c.id) {
+            r#" <span class="pill pill-amber">v1.0.0</span>"#
+        } else {
+            ""
+        };
+        let sig_rhs = if c.kind == "command" {
+            "()".to_string()
+        } else {
+            format!(" = \"{}\"", html_escape(&c.default_value))
         };
         let ft = format!(
             "{} {} {} {} {}",
@@ -5019,34 +5896,55 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
         )
         .to_ascii_lowercase();
         let _ = write!(
-            cvar_rows,
-            r#"<tr id="cvar-{slug}" data-cvar-row data-kind="{kind}" data-cat="{cat}" data-flags="{flags_data}" data-filter-text="{ft}">
-  <td><code>{id}</code></td>
-  <td><span class="pill">{kind}</span></td>
-  <td>{def_cell}</td>
-  <td>{flags_str}</td>
-  <td>{desc}</td>
-</tr>"#,
-            slug = html_escape(&slugify(&c.id)),
+            cvar_cards,
+            r##"<article class="api-card cvar-card" id="cvar-{slug}" data-cvar-row data-kind="{kind}" data-cat="{cat}" data-flags="{flags_data}" data-filter-text="{ft}">
+  <div class="card-sig-head">
+    <div class="card-sig-main">
+      <span class="sig-mono"><code>{id}</code>{sig_rhs}</span>
+      <div class="card-badges">
+        <span class="pill pill-id">{kind}</span>
+        <span class="pill pill-cap">cap: {cap}</span>
+        {flags_str}{v1_pill}
+      </div>
+    </div>
+    <a class="anchor-link" href="#cvar-{slug}" data-copy-anchor="cvar-{slug}" title="Copy permalink">#</a>
+  </div>
+  <p class="card-summary">{desc}</p>
+  <div class="table-wrap">
+    <table class="vgui-table compact param-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Default / Range</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>{id}</code></td><td><code>{val_ty}</code></td><td><code>{def}</code></td><td>{desc}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card-callout"><strong>Side-Effects &amp; Persistence:</strong> {side_effect}</div>
+  <details class="card-usage"{details_open}><summary>5-Language SDK Usage (Python 3 · Rust · C++20 · Go · AMXX .sma)</summary>{usage_tabs}</details>
+</article>"##,
+            slug = html_escape(&slug),
             kind = c.kind,
             cat = c.category,
             ft = html_escape(&ft),
             id = html_escape(&c.id),
+            def = html_escape(def_raw),
             desc = html_escape(&c.description),
+            side_effect = html_escape(&side_effect),
         );
     }
 
+    let cli_sections = docs_pages_v1::render_cli_flags_sections();
+
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">AUTO-GENERATED FROM <code>docs/parity/cvars.toml</code> &amp; <code>cs_cvar::CVarRegistry</code></div>
-  <h1>{total}/{total} CVar &amp; Console Command Encyclopedia + Deployment Manual</h1>
-  <p class="hero-lead">Complete searchable reference for all <strong>{cvar_only}</strong> CVars and <strong>{cmd_only}</strong> console commands, plus production deployment guides for single-binary <code>cs-server</code>, HTTP/3 WebTransport, TLS <code>wss://</code>, Docker/GHCR, and Web Admin.</p>
+  <div class="hero-kicker">AUTO-GENERATED FROM <code>docs/parity/cvars.toml</code>, <code>cs_cvar::CVarRegistry</code>, <code>cs-server</code> &amp; <code>cs-client</code></div>
+  <h1>{total} CVars, CLI Flags &amp; Production Deployment Manual</h1>
+  <p class="hero-lead">Structured Mintlify/Rustdoc reference cards for all <strong>{cvar_only}</strong> CVars (including v1.0.0 <code>developer</code>, <code>gl_widescreen_yfov</code>, <code>cl_corpsestay</code>, <code>r_fsr*</code>, and <code>r_rtx*</code>) and <strong>{cmd_only}</strong> console commands, plus every <code>cs-server</code> &amp; <code>cs-client</code> CLI flag, HTTP/3 WebTransport, Docker/GHCR, and Web Admin.</p>
 </section>
 
 <section class="doc-section" id="cvar-explorer">
-  <h2>1. Searchable CVar &amp; Console Command Explorer ({total} Entries)</h2>
+  <h2>1. Searchable CVar &amp; Console Command Cards ({total} Entries)</h2>
   <div class="filter-bar">
-    <input type="search" id="cvar-search" class="vgui-input" placeholder="Filter all {total} CVars &amp; commands (e.g. sv_airaccelerate, mp_freezetime, cl_righthand, bot_quota)...">
+    <input type="search" id="cvar-search" class="vgui-input" placeholder="Filter all {total} CVars &amp; commands (e.g. r_fsr, r_rtx, developer, gl_widescreen_yfov, cl_corpsestay, sv_airaccelerate)...">
     <div class="filter-row-selects">
       <select id="cvar-kind-filter" class="vgui-input">
         <option value="all">All Types ({total})</option>
@@ -5059,7 +5957,7 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
         <option value="mp_">mp_* (Match Rules)</option>
         <option value="cl_">cl_* (Client)</option>
         <option value="bot_">bot_* (ZBots)</option>
-        <option value="render">gl_* / r_* (Renderer)</option>
+        <option value="render">gl_* / r_* (Renderer, FSR &amp; RTX)</option>
         <option value="hud_ui">hud_* / vgui (HUD &amp; UI)</option>
         <option value="input">m_* / +/- (Input &amp; Mouse)</option>
         <option value="network">net_* / rate / rcon</option>
@@ -5080,35 +5978,32 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
     </div>
     <span class="filter-count" id="cvar-count">Showing {total} of {total} entries</span>
   </div>
-  <div class="table-wrap cvar-table-wrap">
-    <table class="vgui-table compact">
-      <thead><tr><th>Name</th><th>Kind</th><th>Default</th><th>Flags</th><th>Description</th></tr></thead>
-      <tbody id="cvar-tbody">{cvar_rows}</tbody>
-    </table>
-  </div>
+  <div class="cvar-cards-wrap" id="cvar-tbody">{cvar_cards}</div>
 </section>
 
+{cli_sections}
+
 <section class="doc-section" id="deployment">
-  <h2>2. Dedicated 100 Hz Server (<code>cs-server</code>)</h2>
+  <h2>3. Dedicated 100 Hz Server (<code>cs-server</code>)</h2>
   <p><code>cs-server</code> runs the full Protocol 48 UDP game server, browser WebSocket/HTTP static host, optional HTTP/3 WebTransport server, HLDEMO v5 per-round recorder, and polyglot mod host in a single zero-<code>unsafe</code> Rust binary:</p>
   {server_cli}
 </section>
 
 <section class="doc-section" id="webtransport-tls">
-  <h2>3. HTTP/3 WebTransport (<code>--webtransport-port</code>) &amp; TLS <code>wss://</code></h2>
-  <p>For lowest-latency browser play with unreliable UDP-style datagrams (zero head-of-line blocking), enable HTTP/3 WebTransport alongside TLS WebSockets:</p>
+  <h2>4. HTTP/3 WebTransport (<code>--webtransport-port</code>) &amp; TLS <code>wss://</code></h2>
+  <p>For lowest-latency browser play with unreliable UDP-style datagrams (zero head-of-line blocking), enable HTTP/3 WebTransport alongside TLS WebSockets (see full guide on <a href="./web-pwa.html#webtransport-http3">Browser PWA &amp; HTTP/3</a>):</p>
   {tls_code}
   <p>When connecting from an HTTPS origin (such as GitHub Pages), browsers require encrypted <code>wss://</code> or HTTP/3 WebTransport rather than plaintext <code>ws://</code>.</p>
 </section>
 
 <section class="doc-section" id="docker-ghcr">
-  <h2>4. Docker, Docker Compose &amp; GHCR</h2>
+  <h2>5. Docker, Docker Compose &amp; GHCR</h2>
   <p>Mount your local Half-Life / Counter-Strike 1.6 directory read-only into <code>/gamedir</code> (no Valve assets are ever baked into container images):</p>
   {docker_code}
 </section>
 
 <section class="doc-section" id="web-admin">
-  <h2>5. Web Admin Panel (<code>/admin.html</code>), REST API &amp; Asset Paths</h2>
+  <h2>6. Web Admin Panel (<code>/admin.html</code>), REST API &amp; Asset Paths</h2>
   <p>Authenticate with <code>Authorization: Bearer &lt;rcon_password&gt;</code> (constant-time verified):</p>
   <div class="table-wrap">
     <table class="vgui-table compact">
@@ -5135,14 +6030,17 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
 </section>"#,
         total = cvars.len(),
         server_cli = render_single_code(
+            Lang::Bash,
             "Single-Binary Production Launch",
             "cargo build --release -p cs-server --bin cs-server\n./target/release/cs-server \\\n  --gamedir /srv/steam/Half-Life \\\n  --port 27015 \\\n  --web-port 27016 \\\n  --web-dir ./dist/web \\\n  --webtransport-port 27017 \\\n  --wt-cert /etc/ssl/fullchain.pem \\\n  --wt-key /etc/ssl/privkey.pem \\\n  --plugins-toml configs/plugins.toml \\\n  --admin \\\n  --map de_dust2 --maxplayers 16 --bots 4 \\\n  --hostname \"cs16-rs 100Hz Dedicated\"",
         ),
         tls_code = render_single_code(
+            Lang::Bash,
             "Caddy Reverse Proxy (TLS wss:// + /docs/ + /playground/ + /mods/)",
             "play.example.com {\n    reverse_proxy 127.0.0.1:27016\n}\n# UDP 27015: Native GoldSrc / cs-client Protocol 48 & A2S\n# UDP 27017: HTTP/3 WebTransport datagrams (--webtransport-port 27017)\n# TCP 27016: Static portal (/, /docs/, /playground/, /mods/, /admin.html) + /ws",
         ),
         docker_code = render_single_code(
+            Lang::Bash,
             "Docker Compose & GHCR",
             "export CS16_GAMEDIR=/srv/steam/Half-Life\nexport CS16_MAP=de_dust2\ndocker compose up -d --build\n\n# Or run directly:\ndocker run -d --name cs16-server \\\n  -p 27015:27015/udp -p 27016:27016/tcp -p 27017:27017/udp \\\n  -v /srv/steam/Half-Life:/gamedir:ro \\\n  ghcr.io/maybewewill/cs16-rs:latest \\\n  --gamedir /gamedir --port 27015 --web-port 27016 --web-dir /app/web --map de_dust2 --admin",
         ),
@@ -5150,8 +6048,8 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
 
     render_docs_shell(
         "cvars-deployment",
-        "736 CVars & Deployment Manual",
-        "Searchable 736/736 Counter-Strike 1.6 CVar and console command reference plus Dedicated Server, Docker, HTTP/3 WebTransport, and Web Admin deployment manual.",
+        &format!("{} CVars, CLI & Deployment Manual", cvars.len()),
+        "Searchable 740+ Counter-Strike 1.6 CVar and console command Mintlify/Rustdoc reference cards, cs-server & cs-client CLI flags, Docker, HTTP/3 WebTransport, and Web Admin manual.",
         &toc,
         &body,
         &[],
@@ -5480,7 +6378,33 @@ p { margin-bottom: 10px; }
   text-decoration: none;
 }
 
-/* Synchronized Code Tabs & Single Code Boxes */
+/* Sticky Global 5-Language Switcher Bar */
+.sticky-lang-bar {
+  position: sticky;
+  top: 44px;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(31, 36, 28, 0.96);
+  border-top: 1px solid var(--border-light);
+  border-left: 1px solid var(--border-light);
+  border-right: 1px solid var(--border-dark);
+  border-bottom: 2px solid var(--amber);
+  padding: 6px 12px;
+  margin-bottom: 14px;
+}
+.sticky-lang-label {
+  font-size: 11px;
+  color: var(--amber);
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+/* Mintlify / VitePress / Rustdoc Dark IDE Code Theme & Synchronized Tabs */
 .code-tabs, .code-box {
   background: var(--terminal);
   border-top: 1px solid var(--border-dark);
@@ -5490,18 +6414,49 @@ p { margin-bottom: 10px; }
   margin: 10px 0;
 }
 
-.code-tab-bar, .code-box-head {
+.code-tab-bar, .code-box-head, .code-panel-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  background: var(--inset);
-  border-bottom: 1px solid var(--border-dark);
-  padding: 4px 6px;
+  gap: 6px;
+  background: #1b2118;
+  border-bottom: 1px solid #2c3528;
+  padding: 5px 8px;
 }
 
-.code-tab-bar { justify-content: flex-start; }
+.code-tab-bar {
+  position: sticky;
+  top: 84px;
+  z-index: 5;
+  justify-content: flex-start;
+  background: var(--inset);
+}
+
+.code-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.code-lang-badge {
+  display: inline-block;
+  background: #273123;
+  color: var(--amber);
+  border: 1px solid #59664e;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+}
+
+.code-box-label {
+  font-size: 11.5px;
+  color: var(--text-bright);
+  font-weight: bold;
+}
 
 .code-tab-btn {
   background: var(--panel);
@@ -5524,13 +6479,53 @@ p { margin-bottom: 10px; }
 .code-panel { display: none; position: relative; }
 .code-panel.active { display: block; }
 
+.code-body {
+  display: flex;
+  align-items: stretch;
+  background: var(--terminal);
+}
+
+.code-gutter {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 8px 12px 10px;
+  background: #10140e;
+  border-right: 1px solid #232a1f;
+  color: #6b7865;
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: right;
+  user-select: none;
+  min-width: 34px;
+}
+
+.code-body pre {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
 .code-panel pre, .code-box pre, .converted-output {
   padding: 12px 14px;
   overflow-x: auto;
   font-size: 12px;
-  line-height: 1.48;
-  color: #e4ecd9;
+  line-height: 1.5;
+  color: #e6eedd;
+  background: var(--terminal);
 }
+
+/* Tokyo-Night / GoldSrc-Amber WCAG AA+ Syntax Token Palette on #141812 */
+.tok-kw  { color: #ffbe5c; font-weight: bold; }
+.tok-ty  { color: #7dcfff; }
+.tok-fn  { color: #82aaff; }
+.tok-str { color: #9ece6a; }
+.tok-num { color: #ff9e64; }
+.tok-cmt { color: #8b9a84; font-style: italic; }
+.tok-mac { color: #c099ff; }
+.tok-op  { color: #89ddff; }
+.tok-var { color: #e6eedd; }
 
 .copy-btn {
   background: var(--panel);
@@ -5539,16 +6534,22 @@ p { margin-bottom: 10px; }
   border-left: 1px solid var(--border-light);
   border-right: 1px solid var(--border-dark);
   border-bottom: 1px solid var(--border-dark);
-  padding: 2px 8px;
+  padding: 2px 9px;
   font-size: 11px;
   cursor: pointer;
 }
 .copy-btn:hover { background: var(--panel-hover); color: var(--amber); }
-.code-panel .copy-btn { position: absolute; top: 6px; right: 8px; z-index: 2; }
+.copy-btn.copied {
+  background: #2b4728;
+  color: #9ece6a;
+  border-color: #74d474;
+  font-weight: bold;
+}
 
 /* Tables */
 .table-wrap { overflow-x: auto; margin: 8px 0; }
 .cvar-table-wrap { max-height: 620px; overflow-y: auto; border: 1px solid var(--border-dark); }
+.cvar-cards-wrap { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 
 .vgui-table {
   width: 100%;
@@ -5588,6 +6589,9 @@ p { margin-bottom: 10px; }
 .pill-id { background: var(--panel-alt); color: var(--amber); font-weight: bold; }
 .pill-cap { border-color: var(--green); color: var(--green); }
 .pill-flag { border-color: var(--ct); color: var(--ct); font-size: 10px; }
+.pill-layer { border-color: #c099ff; color: #c099ff; }
+.pill-phase-pre { background: #3d3319; border-color: #ffbe5c; color: #ffbe5c; font-weight: bold; }
+.pill-phase-post { background: #1d3528; border-color: #74d474; color: #74d474; font-weight: bold; }
 
 /* Filter Bars & Inputs */
 .filter-bar { display: flex; flex-direction: column; gap: 8px; }
@@ -5625,29 +6629,85 @@ p { margin-bottom: 10px; }
   border-top-color: var(--amber);
 }
 
-/* Hook Cards */
-.hook-card {
+/* Mintlify / Rustdoc Structured API, Hook, CVar & CLI Reference Cards */
+.api-card, .hook-card {
   background: var(--inset);
   border-top: 1px solid var(--border-light);
-  border-left: 1px solid var(--border-light);
+  border-left: 3px solid var(--amber);
   border-right: 1px solid var(--border-dark);
   border-bottom: 1px solid var(--border-dark);
   padding: 12px 14px;
   margin-bottom: 14px;
+  scroll-margin-top: 104px;
 }
-.hook-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 6px; }
-.hook-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.hook-snake { color: var(--muted); font-weight: normal; font-size: 12px; }
-.hook-badges { display: flex; flex-wrap: wrap; gap: 4px; }
-.anchor-link { color: var(--muted); font-weight: bold; font-size: 15px; }
-.hook-meta-line { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-.hook-override-note {
-  background: rgba(196, 181, 80, 0.08);
-  border-left: 3px solid var(--amber);
-  padding: 5px 8px;
-  font-size: 12px;
+.cvar-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+  margin-bottom: 0;
+}
+.card-sig-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 8px;
   margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-dark);
 }
+.card-sig-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sig-mono {
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 13px;
+  font-weight: bold;
+  color: #f0df78;
+  background: var(--terminal);
+  border: 1px solid var(--border-dark);
+  padding: 3px 8px;
+  word-break: break-word;
+}
+.sig-mono code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+.card-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.card-summary { font-size: 12.5px; color: var(--text-bright); margin-bottom: 8px; }
+.anchor-link {
+  color: var(--muted);
+  font-weight: bold;
+  font-size: 14px;
+  padding: 2px 6px;
+  background: var(--panel);
+  border: 1px solid var(--border-dark);
+  white-space: nowrap;
+}
+.anchor-link:hover, .anchor-link.copied {
+  color: var(--amber);
+  border-color: var(--amber);
+  text-decoration: none;
+}
+.hook-meta-line { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.card-callout, .hook-override-note {
+  background: rgba(196, 181, 80, 0.09);
+  border-left: 3px solid var(--amber);
+  padding: 6px 9px;
+  font-size: 12px;
+  margin: 8px 0;
+}
+.card-usage { margin-top: 8px; }
+.card-usage summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: bold;
+  color: var(--amber);
+  padding: 4px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border-dark);
+  user-select: none;
+}
+.card-usage summary:hover { background: var(--panel-alt); }
 
 /* Interactive Visual Designers */
 .studio-grid {
@@ -5943,12 +7003,36 @@ const DOCS_JS: &str = r##"(function () {
         const flash = () => {
           const prev = copyBtn.textContent;
           copyBtn.textContent = "Copied!";
-          setTimeout(() => { copyBtn.textContent = prev || "Copy"; }, 1400);
+          copyBtn.classList.add("copied");
+          setTimeout(() => {
+            copyBtn.textContent = prev || "Copy";
+            copyBtn.classList.remove("copied");
+          }, 1400);
         };
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(text).then(flash).catch(() => fallbackCopy(text, flash));
         } else {
           fallbackCopy(text, flash);
+        }
+        return;
+      }
+      const anchorBtn = ev.target.closest("[data-copy-anchor]");
+      if (anchorBtn) {
+        const id = anchorBtn.dataset.copyAnchor;
+        const url = window.location.origin + window.location.pathname + "#" + id;
+        const flashAnchor = () => {
+          const prev = anchorBtn.textContent;
+          anchorBtn.textContent = "Copied!";
+          anchorBtn.classList.add("copied");
+          setTimeout(() => {
+            anchorBtn.textContent = prev || "#";
+            anchorBtn.classList.remove("copied");
+          }, 1200);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(flashAnchor).catch(() => fallbackCopy(url, flashAnchor));
+        } else {
+          fallbackCopy(url, flashAnchor);
         }
       }
     });
@@ -6192,21 +7276,33 @@ const DOCS_JS: &str = r##"(function () {
       });
     }
 
-    // API page filter
+    // API page filter (search + capability chips)
     const apiSearch = document.getElementById("api-search");
     const apiCount = document.getElementById("api-count");
     if (apiSearch) {
+      let activeCap = "all";
       const rows = Array.from(document.querySelectorAll("[data-api-row]"));
-      apiSearch.addEventListener("input", () => {
+      const applyApi = () => {
         const q = apiSearch.value.trim().toLowerCase();
         let shown = 0;
         for (const r of rows) {
-          const vis = !q || (r.dataset.filterText || "").includes(q);
+          const capOk = activeCap === "all" || r.dataset.apiCap === activeCap;
+          const qOk = !q || (r.dataset.filterText || "").includes(q);
+          const vis = capOk && qOk;
           r.style.display = vis ? "" : "none";
           if (vis) shown++;
         }
-        if (apiCount) apiCount.textContent = `Showing ${shown} of ${rows.length} methods`;
+        if (apiCount) apiCount.textContent = `Showing ${shown} of ${rows.length} API cards`;
+      };
+      apiSearch.addEventListener("input", applyApi);
+      document.querySelectorAll("[data-api-cap-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeCap = btn.dataset.apiCapFilter || "all";
+          document.querySelectorAll("[data-api-cap-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+          applyApi();
+        });
       });
+      applyApi();
     }
 
     // AMXX natives filter
@@ -6280,6 +7376,16 @@ const DOCS_JS: &str = r##"(function () {
 
 const VFX_DESIGNER_JS: &str = r##"(function () {
   "use strict";
+
+  function setHighlightedCode(id, code, lang) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (window.Cs16Highlight && typeof window.Cs16Highlight.highlightCode === "function") {
+      el.innerHTML = window.Cs16Highlight.highlightCode(code, lang);
+    } else {
+      el.textContent = code;
+    }
+  }
 
   function hexToRgb(hex) {
     const clean = (hex || "#ffb000").replace("#", "");
@@ -6476,10 +7582,10 @@ const VFX_DESIGNER_JS: &str = r##"(function () {
       });
       goLines.push(`m.Display(player, 0, ${timeSec})`);
 
-      document.getElementById("menu-code-py").textContent = pyLines.join("\n");
-      document.getElementById("menu-code-rust").textContent = rustLines.join("\n");
-      document.getElementById("menu-code-cpp").textContent = cppLines.join("\n");
-      document.getElementById("menu-code-go").textContent = goLines.join("\n");
+      setHighlightedCode("menu-code-py", pyLines.join("\n"), "py");
+      setHighlightedCode("menu-code-rust", rustLines.join("\n"), "rust");
+      setHighlightedCode("menu-code-cpp", cppLines.join("\n"), "cpp");
+      setHighlightedCode("menu-code-go", goLines.join("\n"), "go");
     }
 
     [titleEl, perPageEl, timeEl, numColEl, allowExitEl, itemsEl].forEach((el) => {
@@ -6554,23 +7660,15 @@ const VFX_DESIGNER_JS: &str = r##"(function () {
       const yStr = y.toFixed(2);
 
       if (mode === "dhud") {
-        document.getElementById("hud-code-py").textContent =
-          `player.dhud(\n    "${esc}",\n    x=${xStr}, y=${yStr},\n    rgb=(${r}, ${g}, ${b}),\n    effect=${eff}, fadein=${fi.toFixed(2)}, hold=${hold.toFixed(1)}, fadeout=${fo.toFixed(2)},\n)`;
-        document.getElementById("hud-code-rust").textContent =
-          `host.dhud_message(&DhudMessageSpec {\n    slot: Some(slot), x: ${xStr}, y: ${yStr},\n    rgb: [${r}, ${g}, ${b}], effect: ${eff},\n    fadein: ${fi.toFixed(2)}, hold: ${hold.toFixed(1)}, fadeout: ${fo.toFixed(2)}, fxtime: 0.0,\n    text: "${esc}".into(),\n});`;
-        document.getElementById("hud-code-cpp").textContent =
-          `player.dhud_message("${esc}", ${xStr}f, ${yStr}f, cs16::Color{${r}, ${g}, ${b}, 255}, ${eff}, ${fi.toFixed(2)}f, ${hold.toFixed(1)}f, ${fo.toFixed(2)}f);`;
-        document.getElementById("hud-code-go").textContent =
-          `player.DhudMessage("${esc}", ${xStr}, ${yStr}, cs16mod.Color{R: ${r}, G: ${g}, B: ${b}, A: 255}, ${eff}, ${fi.toFixed(2)}, ${hold.toFixed(1)}, ${fo.toFixed(2)})`;
+        setHighlightedCode("hud-code-py", `player.dhud(\n    "${esc}",\n    x=${xStr}, y=${yStr},\n    rgb=(${r}, ${g}, ${b}),\n    effect=${eff}, fadein=${fi.toFixed(2)}, hold=${hold.toFixed(1)}, fadeout=${fo.toFixed(2)},\n)`, "py");
+        setHighlightedCode("hud-code-rust", `host.dhud_message(&DhudMessageSpec {\n    slot: Some(slot), x: ${xStr}, y: ${yStr},\n    rgb: [${r}, ${g}, ${b}], effect: ${eff},\n    fadein: ${fi.toFixed(2)}, hold: ${hold.toFixed(1)}, fadeout: ${fo.toFixed(2)}, fxtime: 0.0,\n    text: "${esc}".into(),\n});`, "rust");
+        setHighlightedCode("hud-code-cpp", `player.dhud_message("${esc}", ${xStr}f, ${yStr}f, cs16::Color{${r}, ${g}, ${b}, 255}, ${eff}, ${fi.toFixed(2)}f, ${hold.toFixed(1)}f, ${fo.toFixed(2)}f);`, "cpp");
+        setHighlightedCode("hud-code-go", `player.DhudMessage("${esc}", ${xStr}, ${yStr}, cs16mod.Color{R: ${r}, G: ${g}, B: ${b}, A: 255}, ${eff}, ${fi.toFixed(2)}, ${hold.toFixed(1)}, ${fo.toFixed(2)})`, "go");
       } else {
-        document.getElementById("hud-code-py").textContent =
-          `player.hud(\n    "${esc}",\n    x=${xStr}, y=${yStr}, channel=${ch},\n    rgba=(${r}, ${g}, ${b}, ${a}),\n    effect=${eff}, fadein=${fi.toFixed(2)}, hold=${hold.toFixed(1)}, fadeout=${fo.toFixed(2)},\n)`;
-        document.getElementById("hud-code-rust").textContent =
-          `host.hud_message(&HudMessageSpec {\n    slot: Some(slot), channel: ${ch}, x: ${xStr}, y: ${yStr},\n    rgba1: [${r}, ${g}, ${b}, ${a}], rgba2: [255, 255, 255, 255], effect: ${eff},\n    fadein: ${fi.toFixed(2)}, hold: ${hold.toFixed(1)}, fadeout: ${fo.toFixed(2)}, fxtime: 0.0,\n    text: "${esc}".into(),\n});`;
-        document.getElementById("hud-code-cpp").textContent =
-          `player.hud_message("${esc}", ${xStr}f, ${yStr}f, cs16::Color{${r}, ${g}, ${b}, ${a}}, ${ch}, ${eff}, ${fi.toFixed(2)}f, ${hold.toFixed(1)}f, ${fo.toFixed(2)}f);`;
-        document.getElementById("hud-code-go").textContent =
-          `player.HudMessage("${esc}", ${xStr}, ${yStr}, cs16mod.Color{R: ${r}, G: ${g}, B: ${b}, A: ${a}}, ${ch}, ${eff}, ${fi.toFixed(2)}, ${hold.toFixed(1)}, ${fo.toFixed(2)})`;
+        setHighlightedCode("hud-code-py", `player.hud(\n    "${esc}",\n    x=${xStr}, y=${yStr}, channel=${ch},\n    rgba=(${r}, ${g}, ${b}, ${a}),\n    effect=${eff}, fadein=${fi.toFixed(2)}, hold=${hold.toFixed(1)}, fadeout=${fo.toFixed(2)},\n)`, "py");
+        setHighlightedCode("hud-code-rust", `host.hud_message(&HudMessageSpec {\n    slot: Some(slot), channel: ${ch}, x: ${xStr}, y: ${yStr},\n    rgba1: [${r}, ${g}, ${b}, ${a}], rgba2: [255, 255, 255, 255], effect: ${eff},\n    fadein: ${fi.toFixed(2)}, hold: ${hold.toFixed(1)}, fadeout: ${fo.toFixed(2)}, fxtime: 0.0,\n    text: "${esc}".into(),\n});`, "rust");
+        setHighlightedCode("hud-code-cpp", `player.hud_message("${esc}", ${xStr}f, ${yStr}f, cs16::Color{${r}, ${g}, ${b}, ${a}}, ${ch}, ${eff}, ${fi.toFixed(2)}f, ${hold.toFixed(1)}f, ${fo.toFixed(2)}f);`, "cpp");
+        setHighlightedCode("hud-code-go", `player.HudMessage("${esc}", ${xStr}, ${yStr}, cs16mod.Color{R: ${r}, G: ${g}, B: ${b}, A: ${a}}, ${ch}, ${eff}, ${fi.toFixed(2)}, ${hold.toFixed(1)}, ${fo.toFixed(2)})`, "go");
       }
     }
 
@@ -6683,10 +7781,10 @@ const VFX_DESIGNER_JS: &str = r##"(function () {
       }
 
       wireEl.textContent = wire;
-      document.getElementById("vfx-code-py").textContent = py;
-      document.getElementById("vfx-code-rust").textContent = rust;
-      document.getElementById("vfx-code-cpp").textContent = cpp;
-      document.getElementById("vfx-code-go").textContent = go;
+      setHighlightedCode("vfx-code-py", py, "py");
+      setHighlightedCode("vfx-code-rust", rust, "rust");
+      setHighlightedCode("vfx-code-cpp", cpp, "cpp");
+      setHighlightedCode("vfx-code-go", go, "go");
     }
 
     function drawFrame() {
@@ -7163,13 +8261,24 @@ public cmd_heal(id) {
     let lastRust = "";
     let lastInfo = null;
 
+    function renderOutput() {
+      const code = outLang === "py" ? lastPy : lastRust;
+      if (window.Cs16Highlight && typeof window.Cs16Highlight.highlightCode === "function") {
+        outEl.innerHTML = window.Cs16Highlight.highlightCode(code, outLang);
+      } else {
+        outEl.textContent = code;
+      }
+      outEl.className = "language-" + outLang;
+      outEl.dataset.lang = outLang;
+    }
+
     function convert() {
       const src = inputEl.value || "";
       lineCountEl.textContent = `${src.split(/\r?\n/).length} lines`;
       lastInfo = analyzeSma(src);
       lastPy = buildPython(src, lastInfo);
       lastRust = buildRust(src, lastInfo);
-      outEl.textContent = outLang === "py" ? lastPy : lastRust;
+      renderOutput();
 
       const perms = Array.from(lastInfo.perms).join(", ");
       const notes = lastInfo.notes.length ? " · " + lastInfo.notes.join(" ") : "";
@@ -7190,14 +8299,22 @@ public cmd_heal(id) {
       btn.addEventListener("click", () => {
         outLang = btn.dataset.outLang || "py";
         document.querySelectorAll("[data-out-lang]").forEach((b) => b.classList.toggle("active", b === btn));
-        outEl.textContent = outLang === "py" ? lastPy : lastRust;
+        renderOutput();
       });
     });
 
-    document.getElementById("btn-copy-converted").addEventListener("click", () => {
+    const copyConvertedBtn = document.getElementById("btn-copy-converted");
+    copyConvertedBtn.addEventListener("click", () => {
       const txt = outEl.textContent || "";
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).catch(() => {});
+        navigator.clipboard.writeText(txt).then(() => {
+          copyConvertedBtn.textContent = "Copied!";
+          copyConvertedBtn.classList.add("copied");
+          setTimeout(() => {
+            copyConvertedBtn.textContent = "Copy";
+            copyConvertedBtn.classList.remove("copied");
+          }, 1400);
+        }).catch(() => {});
       }
     });
 

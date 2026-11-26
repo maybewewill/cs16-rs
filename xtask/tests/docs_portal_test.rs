@@ -1,6 +1,6 @@
 //! Integration verification for the `/docs/` Developer Portal and `/mods/` Plugin Hub generators.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,6 +82,92 @@ fn extract_attr_values(html: &str, attr: &str) -> Vec<String> {
     out
 }
 
+/// Extracts all `<pre...><code ...>...</code></pre>` blocks as `(code_open_tag, inner_html)`.
+fn extract_pre_code_blocks(html: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(pre_pos) = rest.find("<pre") {
+        let after_pre = &rest[pre_pos..];
+        let Some(pre_tag_end) = after_pre.find('>') else {
+            break;
+        };
+        let after_open = &after_pre[pre_tag_end + 1..];
+        if let Some(code_rest) = after_open.strip_prefix("<code") {
+            let Some(code_tag_end) = code_rest.find('>') else {
+                break;
+            };
+            let code_attrs = code_rest[..code_tag_end].to_string();
+            let body_start = &code_rest[code_tag_end + 1..];
+            let Some(close_pos) = body_start.find("</code></pre>") else {
+                panic!("unterminated <pre><code> block");
+            };
+            let inner = body_start[..close_pos].to_string();
+            out.push((code_attrs, inner));
+            rest = &body_start[close_pos + "</code></pre>".len()..];
+        } else {
+            rest = after_open;
+        }
+    }
+    out
+}
+
+/// Verifies that `inner` inside `<code>...</code>` contains ONLY valid `<span class="tok-...">`
+/// and `</span>` tags (zero raw unescaped `<` or `>` HTML corruption) and balanced spans.
+fn assert_clean_highlighted_code(page_name: &str, idx: usize, inner: &str) {
+    assert!(
+        inner.contains("<span class=\"tok-"),
+        "{page_name} code block #{idx} has no semantic <span class=\"tok-...\"> tokens:\n{inner}"
+    );
+    let mut depth = 0i32;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let tail = &inner[i..];
+            if let Some(after) = tail.strip_prefix("<span class=\"tok-") {
+                let Some(end) = after.find("\">") else {
+                    panic!("{page_name} code block #{idx} malformed opening tok span: {tail}");
+                };
+                let cls = &after[..end];
+                assert!(
+                    matches!(
+                        cls,
+                        "kw" | "ty" | "fn" | "str" | "num" | "cmt" | "mac" | "op" | "var"
+                    ),
+                    "{page_name} code block #{idx} unexpected token class `tok-{cls}`"
+                );
+                depth += 1;
+                i += "<span class=\"tok-".len() + end + 2;
+                continue;
+            } else if tail.starts_with("</span>") {
+                depth -= 1;
+                assert!(
+                    depth >= 0,
+                    "{page_name} code block #{idx} extra closing </span>"
+                );
+                i += "</span>".len();
+                continue;
+            } else {
+                panic!(
+                    "{page_name} code block #{idx} contains unescaped raw `<` HTML tag: {}",
+                    &tail[..tail.len().min(80)]
+                );
+            }
+        }
+        assert_ne!(
+            bytes[i],
+            b'>',
+            "{page_name} code block #{idx} contains unescaped raw `>` character near: {}",
+            &inner[i.saturating_sub(20)..(i + 40).min(inner.len())]
+        );
+        i += 1;
+    }
+    assert_eq!(
+        depth, 0,
+        "{page_name} code block #{idx} unbalanced <span> tags (depth={depth})"
+    );
+}
+
 #[test]
 fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
     let root = workspace_root();
@@ -92,13 +178,22 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
     let mods_stats = mods_hub_gen::generate_mods_hub_with_root(&root, &out)
         .expect("generate_mods_hub_with_root succeeds");
 
-    // 1. Every HookId variant in cs-mod-api is documented in hooks.html & indexed in search-index.json.
+    assert_eq!(docs_stats.pages, 10, "expected all 10 /docs/*.html pages");
+    assert!(
+        docs_stats.api_methods >= 92,
+        "expected >= 92 documented SDK/Engine/Game API methods, got {}",
+        docs_stats.api_methods
+    );
+
+    // 1. Every HookId variant in cs-mod-api is a structured Mintlify/Rustdoc card in hooks.html & search-index.json.
     let hooks_in_api = all_cs_mod_api_hooks();
-    assert!(hooks_in_api.len() >= 45, "expected 45+ HookId variants");
+    assert_eq!(hooks_in_api.len(), 52, "expected 52 HookId variants");
     assert_eq!(docs_stats.hooks, hooks_in_api.len());
 
     let hooks_html =
         fs::read_to_string(out.join("docs/hooks.html")).expect("read generated docs/hooks.html");
+    let api_html =
+        fs::read_to_string(out.join("docs/api.html")).expect("read generated docs/api.html");
     let search_json = fs::read_to_string(out.join("docs/search-index.json"))
         .expect("read generated docs/search-index.json");
 
@@ -109,23 +204,68 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
             hooks_html.contains(&anchor),
             "docs/hooks.html missing hook anchor {anchor}"
         );
+        let copy_anchor = format!("data-copy-anchor=\"hook-{snake}\"");
+        assert!(
+            hooks_html.contains(&copy_anchor),
+            "docs/hooks.html missing copy-permalink {copy_anchor}"
+        );
         let search_url = format!("./hooks.html#hook-{snake}");
         assert!(
             search_json.contains(&search_url),
             "docs/search-index.json missing hook entry {search_url}"
         );
     }
+    assert_eq!(
+        hooks_html.matches("class=\"api-card hook-card\"").count(),
+        hooks_in_api.len(),
+        "every HookId must render as a structured Mintlify/Rustdoc card"
+    );
+    assert!(
+        hooks_html.contains("pill-phase-pre") && hooks_html.contains("pill-phase-post"),
+        "hooks.html must render Pre and Post phase pills"
+    );
 
-    // 2. All entries from docs/parity/cvars.toml (735+) are indexed in cvars-deployment.html, cvars-data.json, and search-index.json.
+    // 2. api.html renders >= 92 SDK/Engine/Game method cards + all 13 CustomWeaponSpec fields.
+    let api_card_count = api_html.matches("class=\"api-card\"").count();
+    assert!(
+        api_card_count >= 92 + 13,
+        "expected >= 105 structured API + CustomWeapon cards on api.html, got {api_card_count}"
+    );
+    for cw_field in [
+        "cw-field-id-name",
+        "cw-field-base-weapon",
+        "cw-field-display-name",
+        "cw-field-v-model",
+        "cw-field-p-model",
+        "cw-field-w-model",
+        "cw-field-fire-sound",
+        "cw-field-damage-mult",
+        "cw-field-clip-size",
+        "cw-field-deploy-speed-mult",
+        "cw-field-recoil-mult",
+        "cw-field-knockback",
+        "cw-field-cost",
+    ] {
+        assert!(
+            api_html.contains(&format!("id=\"{cw_field}\"")),
+            "api.html missing CustomWeaponSpec field card #{cw_field}"
+        );
+    }
+
+    // 3. All entries from docs/parity/cvars.toml PLUS v1.0.0 CVars (740+) are structured cards in cvars-deployment.html, cvars-data.json, and search-index.json.
     let cvars_toml =
         fs::read_to_string(root.join("docs/parity/cvars.toml")).expect("read cvars.toml");
     let cvars_cat = parity::parse_category("cvars", &cvars_toml).expect("parse cvars.toml");
     assert!(
         cvars_cat.items.len() >= 735,
-        "expected >= 735 CVar entries, got {}",
+        "expected >= 735 CVar entries in cvars.toml, got {}",
         cvars_cat.items.len()
     );
-    assert_eq!(docs_stats.cvars, cvars_cat.items.len());
+    assert!(
+        docs_stats.cvars >= cvars_cat.items.len() && docs_stats.cvars >= 740,
+        "expected >= 740 CVars including v1.0.0 modern graphics CVars, got {}",
+        docs_stats.cvars
+    );
 
     let cvars_html = fs::read_to_string(out.join("docs/cvars-deployment.html"))
         .expect("read docs/cvars-deployment.html");
@@ -153,7 +293,111 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
         );
     }
 
-    // 3. All plugins in mods/ are emitted into mods/index.html & mods/plugins.json with required contract fields.
+    for v1_cvar in [
+        "developer",
+        "gl_widescreen_yfov",
+        "cl_corpsestay",
+        "r_fsr",
+        "r_fsr_quality",
+        "r_fsr_sharpness",
+        "r_fsr_scale",
+        "r_rtx",
+        "r_rtx_shadows",
+        "r_rtx_reflections",
+        "r_rtx_gi",
+        "r_rtx_ao",
+        "r_rtx_bounces",
+        "r_rtx_spp",
+        "r_rtx_denoise",
+    ] {
+        assert!(
+            cvars_html.contains(&format!("<code>{v1_cvar}</code>")),
+            "cvars-deployment.html missing v1.0.0 CVar {v1_cvar}"
+        );
+        assert!(
+            cvars_json.contains(&format!("\"id\":\"{v1_cvar}\"")),
+            "cvars-data.json missing v1.0.0 CVar {v1_cvar}"
+        );
+        assert!(
+            search_json.contains(&format!("\"t\":\"{v1_cvar}\"")),
+            "search-index.json missing v1.0.0 CVar {v1_cvar}"
+        );
+    }
+    assert_eq!(
+        cvars_html.matches("class=\"api-card cvar-card\"").count(),
+        docs_stats.cvars,
+        "every CVar must render as a structured Mintlify/Rustdoc card"
+    );
+    assert!(
+        cvars_html.matches("class=\"api-card cli-card\"").count() >= 40,
+        "cvars-deployment.html must render all cs-server & cs-client CLI flag cards"
+    );
+
+    // 4. All 10 /docs/*.html pages exist, every <pre><code> block has real syntax tokens across
+    //    all 9 languages (py, rust, cpp, go, pawn, toml, bash, json, cfg) with ZERO raw HTML corruption!
+    let doc_page_names = [
+        "index.html",
+        "hooks.html",
+        "api.html",
+        "vfx-menus.html",
+        "amxx-migration.html",
+        "cvars-deployment.html",
+        "parity-architecture.html",
+        "console-binds.html",
+        "modern-graphics.html",
+        "web-pwa.html",
+    ];
+    let mut seen_langs = BTreeSet::new();
+    let mut total_code_blocks = 0usize;
+    let mut page_ids: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+
+    for name in doc_page_names {
+        let path = out.join("docs").join(name);
+        let html = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("missing generated page {}: {e}", path.display()));
+        let ids: BTreeSet<String> = extract_attr_values(&html, "id").into_iter().collect();
+        page_ids.insert(path.clone(), ids);
+
+        let blocks = extract_pre_code_blocks(&html);
+        assert!(
+            !blocks.is_empty(),
+            "expected syntax-highlighted <pre><code> blocks on docs/{name}"
+        );
+        for (idx, (attrs, inner)) in blocks.iter().enumerate() {
+            assert_clean_highlighted_code(name, idx, inner);
+            for lang_val in extract_attr_values(attrs, "data-lang") {
+                seen_langs.insert(lang_val);
+            }
+            total_code_blocks += 1;
+        }
+    }
+    assert!(
+        total_code_blocks >= 4000,
+        "expected 4000+ syntax-highlighted code blocks across hooks/api/cvars/v1 pages, got {total_code_blocks}"
+    );
+    for required_lang in [
+        "py", "rust", "cpp", "go", "pawn", "toml", "bash", "json", "cfg",
+    ] {
+        assert!(
+            seen_langs.contains(required_lang),
+            "missing syntax-highlighted blocks for language `{required_lang}`; seen: {seen_langs:?}"
+        );
+    }
+
+    // Verify all 4 new v1.0.0 pages are indexed in search-index.json.
+    for v1_page_url in [
+        "./parity-architecture.html#",
+        "./console-binds.html#",
+        "./modern-graphics.html#",
+        "./web-pwa.html#",
+    ] {
+        assert!(
+            search_json.contains(v1_page_url),
+            "search-index.json missing entries for {v1_page_url}"
+        );
+    }
+
+    // 5. All plugins in mods/ are emitted into mods/index.html & mods/plugins.json with required contract fields.
     let expected_mods = collect_expected_mod_ids(&root);
     assert!(
         expected_mods.len() >= 13,
@@ -162,8 +406,12 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
     );
     assert_eq!(mods_stats.total_plugins, expected_mods.len());
 
-    let mods_html =
-        fs::read_to_string(out.join("mods/index.html")).expect("read generated mods/index.html");
+    let mods_path = out.join("mods/index.html");
+    let mods_html = fs::read_to_string(&mods_path).expect("read generated mods/index.html");
+    page_ids.insert(
+        mods_path.clone(),
+        extract_attr_values(&mods_html, "id").into_iter().collect(),
+    );
     let plugins_json = fs::read_to_string(out.join("mods/plugins.json"))
         .expect("read generated mods/plugins.json");
 
@@ -195,7 +443,8 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
         );
     }
 
-    // 4. Every generated JS file passes `node --check` AND valid JSON parses cleanly via Node.
+    // 6. Every generated JS file passes `node --check`, live JS `Cs16Highlight` works for all 9
+    //    languages with safe XSS escaping, and valid JSON parses cleanly via Node.
     let js_files = [
         out.join("docs/docs.js"),
         out.join("docs/vfx-designer.js"),
@@ -214,6 +463,45 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
             js.display()
         );
     }
+
+    let hl_smoke = Command::new("node")
+        .args([
+            "-e",
+            r#"
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const ctx = { window: {}, document: { addEventListener() {} } };
+ctx.globalThis = ctx;
+vm.runInNewContext(src, ctx);
+const hl = ctx.window.Cs16Highlight;
+if (!hl || typeof hl.highlightCode !== 'function') throw new Error('missing Cs16Highlight');
+const samples = {
+  py: '@mod.hook("player_spawn")\ndef f(ev): return 1 # hi',
+  rust: '#[cs_mod_init]\npub fn init() -> i32 { 0 }',
+  cpp: '#include <amxmodx>\nint32_t x = 1;',
+  go: '//go:build wasm\npackage main\nfunc main() {}',
+  pawn: '#include <amxmodx>\npublic plugin_init() { return PLUGIN_HANDLED; }',
+  toml: '[mod]\nid = "vip" # ok\nenabled = true',
+  bash: 'export X=1\ncargo xtask build-docs --out dist/web',
+  json: '{"k": "v", "n": 42, "ok": true}',
+  cfg: 'bind "w" "+forward"; r_fsr 0 // vanilla'
+};
+for (const [lang, code] of Object.entries(samples)) {
+  const out = hl.highlightCode(code, lang);
+  if (!out.includes('class="tok-')) throw new Error('no tokens for ' + lang);
+}
+const xss = hl.highlightCode('#include <script>alert(1)</script>', 'cpp');
+if (xss.includes('<script>')) throw new Error('XSS leak in JS highlighter');
+"#,
+        ])
+        .arg(out.join("docs/docs.js"))
+        .status()
+        .expect("invoke node Cs16Highlight smoke test");
+    assert!(
+        hl_smoke.success(),
+        "live JS Cs16Highlight smoke test failed"
+    );
 
     let json_files = [
         out.join("docs/search-index.json"),
@@ -236,33 +524,43 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
         );
     }
 
-    // 5. All internal relative href/src links in every generated HTML file resolve cleanly.
-    let html_pages = [
-        out.join("docs/index.html"),
-        out.join("docs/hooks.html"),
-        out.join("docs/api.html"),
-        out.join("docs/vfx-menus.html"),
-        out.join("docs/amxx-migration.html"),
-        out.join("docs/cvars-deployment.html"),
-        out.join("mods/index.html"),
-    ];
+    // 7. All internal relative href/src links AND `#anchor` fragments across all 10 /docs/*.html + /mods/index.html resolve cleanly.
+    let mut html_pages: Vec<PathBuf> = doc_page_names
+        .iter()
+        .map(|n| out.join("docs").join(n))
+        .collect();
+    html_pages.push(mods_path);
+
     for page in &html_pages {
         let content = fs::read_to_string(page).expect("read generated HTML page");
         let page_dir = page.parent().expect("page parent dir");
         for attr in ["href", "src"] {
             for raw_link in extract_attr_values(&content, attr) {
                 if raw_link.is_empty()
-                    || raw_link.starts_with('#')
                     || raw_link.starts_with("http://")
                     || raw_link.starts_with("https://")
                 {
                     continue;
                 }
-                let path_only = raw_link.split(['#', '?']).next().unwrap_or("");
+                if let Some(frag) = raw_link.strip_prefix('#') {
+                    if frag.is_empty() || frag == "search" {
+                        continue;
+                    }
+                    let ids = page_ids.get(page).expect("page id set");
+                    assert!(
+                        ids.contains(frag),
+                        "broken in-page anchor href=\"#{frag}\" in {}",
+                        page.display()
+                    );
+                    continue;
+                }
+                let mut split_hash = raw_link.splitn(2, '#');
+                let path_and_query = split_hash.next().unwrap_or("");
+                let fragment = split_hash.next();
+                let path_only = path_and_query.split('?').next().unwrap_or("");
                 if path_only.is_empty() {
                     continue;
                 }
-                // Sibling worker target `/playground/` is staged by `p18-s2-playground`.
                 if path_only == "../playground/" {
                     continue;
                 }
@@ -293,11 +591,65 @@ fn docs_portal_and_mods_hub_are_complete_valid_and_link_checked() {
                     page.display(),
                     resolved.display()
                 );
+                if let Some(frag) = fragment
+                    && !frag.is_empty()
+                    && frag != "search"
+                    && let Some(target_ids) = page_ids.get(&resolved)
+                {
+                    assert!(
+                        target_ids.contains(frag),
+                        "broken cross-page anchor {attr}=\"{raw_link}\" in {} (missing id=\"{frag}\" in {})",
+                        page.display(),
+                        resolved.display()
+                    );
+                }
             }
         }
     }
 
     let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn cli_supports_both_build_docs_and_docs_build_subcommands() {
+    let root = workspace_root();
+    let xtask_bin = env!("CARGO_BIN_EXE_xtask");
+
+    for subcmd in ["build-docs", "docs-build"] {
+        let out = fresh_temp_dir(subcmd);
+        let output = Command::new(xtask_bin)
+            .current_dir(&root)
+            .args([subcmd, "--out"])
+            .arg(&out)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to invoke xtask {subcmd}: {e}"));
+        assert!(
+            output.status.success(),
+            "xtask {subcmd} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for page in [
+            "docs/index.html",
+            "docs/hooks.html",
+            "docs/api.html",
+            "docs/vfx-menus.html",
+            "docs/amxx-migration.html",
+            "docs/cvars-deployment.html",
+            "docs/parity-architecture.html",
+            "docs/console-binds.html",
+            "docs/modern-graphics.html",
+            "docs/web-pwa.html",
+            "docs/search-index.json",
+            "mods/index.html",
+        ] {
+            assert!(
+                out.join(page).is_file(),
+                "xtask {subcmd} did not emit {page}"
+            );
+        }
+        let _ = fs::remove_dir_all(&out);
+    }
 }
 
 #[test]
