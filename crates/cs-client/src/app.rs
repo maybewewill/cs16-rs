@@ -3800,6 +3800,10 @@ impl Cs16App {
         }
         self.options_ui
             .set_gpu_info(&rt.renderer.adapter_name, &rt.renderer.backend_name);
+        self.options_ui.set_rtx_capability(
+            rt.renderer.rtx_supported(),
+            rt.renderer.rtx_unavailable_reason(),
+        );
         self.options_ui.show(
             &rt.egui_ctx,
             &mut self.vgui_rt,
@@ -4019,6 +4023,7 @@ impl Cs16App {
             }
         });
         rt.renderer.sync_swapchain_latency(gl_vsync, gl_lowlatency);
+        rt.renderer.sync_modern_graphics(&self.cvars);
         rt.renderer.set_entity_scene(scene_for_frame);
 
         let mut render_cam = self.camera.clone();

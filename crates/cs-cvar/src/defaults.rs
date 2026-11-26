@@ -519,6 +519,48 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         arch,
         "Emulate classic GoldSrc software renderer look (0 or 1)",
     );
+    reg.register(
+        "r_fsr",
+        "0",
+        arch,
+        "Enable AMD FidelityFX Super Resolution 1.0 spatial upscaling (0=Off, 1=On)",
+    );
+    reg.register(
+        "r_fsr_quality",
+        "0",
+        arch,
+        "FSR 1.0 quality preset (0=Ultra Quality 0.77x, 1=Quality 0.67x, 2=Balanced 0.59x, 3=Performance 0.50x)",
+    );
+    reg.register(
+        "r_fsr_sharpness",
+        "0.2",
+        arch,
+        "FSR 1.0 RCAS sharpening attenuation (0.0=max sharpness .. 2.0=softest)",
+    );
+    reg.register(
+        "r_rtx",
+        "0",
+        arch,
+        "Enable real-time GPU BVH ray tracing (0=Off, 1=Enabled, 2=Full)",
+    );
+    reg.register(
+        "r_rtx_shadows",
+        "1",
+        arch,
+        "Enable ray-traced sun and dynamic point-light shadows when r_rtx > 0 (0 or 1)",
+    );
+    reg.register(
+        "r_rtx_reflections",
+        "1",
+        arch,
+        "Enable ray-traced water and glossy surface reflections when r_rtx > 0 (0 or 1)",
+    );
+    reg.register(
+        "r_rtx_gi",
+        "1",
+        arch,
+        "Enable ray-traced 1-bounce indirect radiosity and contact AO when r_rtx > 0 (0 or 1)",
+    );
     reg.register("cl_bob", "0.01", arch, "View bobbing amplitude");
     reg.register(
         "cl_bobcycle",

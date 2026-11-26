@@ -689,6 +689,15 @@ impl BspRenderer {
         self.uploaded.is_some()
     }
 
+    /// Creates a read-only texture view of the live BSP lightmap atlas (used by `RtxRenderer`
+    /// so reflections and 1-bounce GI automatically reflect active lightstyles and dlights).
+    pub fn lightmap_texture_view(&self) -> Option<wgpu::TextureView> {
+        self.uploaded.as_ref().map(|u| {
+            u.lightmap_tex
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        })
+    }
+
     pub fn upload_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: &BspMap) {
         let gpu_verts: Vec<GpuBspVertex> = map
             .render_vertices

@@ -3682,3 +3682,38 @@ evidence = "crates/cs-cvar/src/lib.rs; crates/cs-server/src/proto48.rs::tests::p
 id = "developer"
 status = "tested"
 evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/ui/mod.rs; xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry"
+
+[[item]]
+id = "r_fsr"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/fsr.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_fsr_quality"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/fsr.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_fsr_sharpness"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/fsr.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_rtx"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_rtx_shadows"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_rtx_reflections"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "r_rtx_gi"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"

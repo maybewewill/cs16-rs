@@ -301,3 +301,31 @@ The following Phase 15 components were implemented cleanly from scratch in this 
 - **Pure-Rust Python 3 Scripting Runtime (`crates/cs-mod-py/` & `sdk/python/cs16.pyi`):** Clean-room lexer, parser, bytecode/AST evaluator, fuel meter, and `cs16` binding layer written entirely in safe Rust (no CPython or third-party interpreter code copied).
 - **Polyglot SDKs, Showcase Suite, AMXX Migrator, Black-Box Crash Replay & Plugin Studio (`crates/cs-mod-sdk/`, `crates/cs-mod-macros/`, `sdk/cpp/cs16_mod.hpp`, `sdk/go/cs16mod/`, `mods/`, `configs/`, `crates/cs-mod-host/src/{amxx_import.rs,crash_dump.rs}`, `crates/cs-server/src/admin_http.rs`, `web/admin.{html,js}`):** Original clean-room implementations referencing only the public AMX Mod X / ReAPI / GoldSrc behavioral specifications listed above.
 - **v1.0 Wave 1 Parity Overhaul (`crates/cs-assets/src/{bsp.rs,mdl.rs,materials.rs,vgui_font.rs}`, `crates/cs-clientcore/`, `crates/cs-client/`, `crates/cs-bot/`, `crates/cs-game/`, `crates/cs-web/`):** Pure-safe-Rust (`#![forbid(unsafe_code)]`) zero-hitch lightmap/decal spatial indexing, 1-to-1 StudioModel gait/pelvis/controller evaluation, `skrifa` (Apache-2.0 OR MIT, Google Fonts `fontations`) TrueType monochrome bytecode hinting, live VGUI2 console autocomplete, `100 Hz` ZBot AI, and stock map entity setpieces referencing the already-listed ReHLDS, ReGameDLL_CS (`doors.cpp`/`doors.h`, `buttons.cpp`, `func_break.h`, `effects.cpp`, `lights.cpp`, `sound.cpp`), Xash3D FWGS, and `cs16-client` specifications.
+
+## AMD FidelityFX Super Resolution 1.0 (Algorithm Reference)
+
+Upstream: https://github.com/GPUOpen-Effects/FidelityFX-FSR (MIT License).
+
+`crates/cs-client/src/render/fsr.rs`, `crates/cs-client/src/render/shaders/fsr_easu.wgsl`, and `crates/cs-client/src/render/shaders/fsr_rcas.wgsl` implement a clean-room WGSL/Rust port of the open FidelityFX Super Resolution 1.0 EASU (Edge-Adaptive Spatial Upsampling) and RCAS (Robust Contrast-Adaptive Sharpening) algorithms (off by default, `r_fsr 0`).
+
+```text
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```

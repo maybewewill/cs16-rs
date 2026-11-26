@@ -91,6 +91,26 @@ const ASPECT_MODES: &[(&str, &str)] = &[
     ("4:3_bars", "Normal (4:3 Bars)"),
 ];
 
+const FSR_SHARPNESS_MIN: f32 = 0.0;
+const FSR_SHARPNESS_MAX: f32 = 2.0;
+
+/// `(r_fsr, r_fsr_quality, display_label)` entries for `Options -> Video -> Upscaling`.
+const FSR_UPSCALING_PRESETS: &[(i32, i32, &str)] = &[
+    (0, 0, "Native (1.0x)"),
+    (1, 0, "FSR 1.0 - Ultra Quality (0.77x)"),
+    (1, 1, "FSR 1.0 - Quality (0.67x)"),
+    (1, 2, "FSR 1.0 - Balanced (0.59x)"),
+    (1, 3, "FSR 1.0 - Performance (0.50x)"),
+];
+
+/// `(r_rtx, r_rtx_shadows, r_rtx_reflections, r_rtx_gi, display_label)` entries for
+/// `Options -> Video -> Ray Tracing (RTX BVH)`.
+const RTX_PRESETS: &[(i32, i32, i32, i32, &str)] = &[
+    (0, 1, 1, 1, "Off (Classic GoldSrc)"),
+    (1, 1, 0, 1, "Shadows + Contact AO"),
+    (1, 1, 1, 1, "Full (Shadows + Reflections + GI)"),
+];
+
 const MANAGED_OPTION_CVARS: &[&str] = &[
     "name",
     "cl_logofile",
@@ -115,6 +135,13 @@ const MANAGED_OPTION_CVARS: &[&str] = &[
     "vid_aspect_mode",
     "gl_texturemode",
     "r_software_mode",
+    "r_fsr",
+    "r_fsr_quality",
+    "r_fsr_sharpness",
+    "r_rtx",
+    "r_rtx_shadows",
+    "r_rtx_reflections",
+    "r_rtx_gi",
     "gl_widescreen_yfov",
     "gl_vsync",
     "gl_lowlatency",
@@ -225,6 +252,48 @@ fn ensure_option_cvars(cvars: &mut CVarRegistry) {
         "1",
         "Show crosshair while spectating in first-person (0 or 1)",
     );
+    ensure_cvar(
+        cvars,
+        "r_fsr",
+        "0",
+        "Enable AMD FidelityFX Super Resolution 1.0 spatial upscaling (0=Off, 1=On)",
+    );
+    ensure_cvar(
+        cvars,
+        "r_fsr_quality",
+        "0",
+        "FSR 1.0 quality preset (0=Ultra Quality 0.77x..3=Performance 0.50x)",
+    );
+    ensure_cvar(
+        cvars,
+        "r_fsr_sharpness",
+        "0.2",
+        "FSR 1.0 RCAS sharpening attenuation (0.0..2.0)",
+    );
+    ensure_cvar(
+        cvars,
+        "r_rtx",
+        "0",
+        "Enable real-time GPU BVH ray tracing (0=Off, 1=Enabled, 2=Full)",
+    );
+    ensure_cvar(
+        cvars,
+        "r_rtx_shadows",
+        "1",
+        "Enable ray-traced sun and dynamic point-light shadows when r_rtx > 0",
+    );
+    ensure_cvar(
+        cvars,
+        "r_rtx_reflections",
+        "1",
+        "Enable ray-traced water and glossy surface reflections when r_rtx > 0",
+    );
+    ensure_cvar(
+        cvars,
+        "r_rtx_gi",
+        "1",
+        "Enable ray-traced 1-bounce indirect radiosity and contact AO when r_rtx > 0",
+    );
 }
 
 fn ensure_lowlatency_cvar(cvars: &mut CVarRegistry) {
@@ -283,6 +352,50 @@ fn texture_style_idx_from_cvars(cvars: &CVarRegistry) -> usize {
     }
 }
 
+fn fsr_preset_idx_from_cvars(cvars: &CVarRegistry) -> usize {
+    if !cvars.get_bool("r_fsr") {
+        return 0;
+    }
+    match cvars.get_i32("r_fsr_quality") {
+        1 => 2,
+        2 => 3,
+        3 => 4,
+        _ => 1,
+    }
+}
+
+fn apply_fsr_preset(cvars: &mut CVarRegistry, idx: usize) {
+    let (enabled, quality, _) = FSR_UPSCALING_PRESETS
+        .get(idx)
+        .copied()
+        .unwrap_or(FSR_UPSCALING_PRESETS[0]);
+    cvars.set("r_fsr", enabled.to_string());
+    if enabled != 0 {
+        cvars.set("r_fsr_quality", quality.to_string());
+    }
+}
+
+fn rtx_preset_idx_from_cvars(cvars: &CVarRegistry) -> usize {
+    let mode = cvars.get_i32("r_rtx");
+    if mode <= 0 {
+        0
+    } else if mode >= 2 || cvars.get_bool("r_rtx_reflections") {
+        2
+    } else {
+        1
+    }
+}
+
+fn apply_rtx_preset(cvars: &mut CVarRegistry, idx: usize) {
+    let (mode, shadows, refl, gi, _) = RTX_PRESETS.get(idx).copied().unwrap_or(RTX_PRESETS[0]);
+    cvars.set("r_rtx", mode.to_string());
+    if mode > 0 {
+        cvars.set("r_rtx_shadows", shadows.to_string());
+        cvars.set("r_rtx_reflections", refl.to_string());
+        cvars.set("r_rtx_gi", gi.to_string());
+    }
+}
+
 fn parse_resolution_label(label: &str) -> Option<(u32, u32)> {
     let mut parts = label.split('x');
     let w = parts.next()?.trim().parse::<u32>().ok()?;
@@ -336,6 +449,8 @@ pub struct OptionsUi {
     pub video_apply_requested: Option<VideoApplyRequest>,
     pub gpu_adapter: String,
     pub gpu_backend: String,
+    /// `None` = GPU supports `r_rtx` BVH ray tracing; `Some(reason)` = disabled with tooltip.
+    rtx_unavailable_reason: Option<String>,
     drag_offset: Vec2,
     adv_drag_offset: Vec2,
     content_dialog_open: bool,
@@ -537,6 +652,25 @@ impl OptionsUi {
         if self.gpu_backend != backend {
             self.gpu_backend = backend.to_string();
         }
+    }
+
+    /// Updates whether the active GPU adapter supports `r_rtx` BVH ray tracing.
+    /// When `supported == false`, `Options -> Video -> Ray Tracing (RTX BVH)` is greyed out with a tooltip.
+    pub fn set_rtx_capability(&mut self, supported: bool, reason: Option<&str>) {
+        if supported {
+            self.rtx_unavailable_reason = None;
+        } else {
+            let msg = reason
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Ray Tracing (RTX BVH) is not supported on this GPU adapter.");
+            if self.rtx_unavailable_reason.as_deref() != Some(msg) {
+                self.rtx_unavailable_reason = Some(msg.to_string());
+            }
+        }
+    }
+
+    pub fn rtx_supported(&self) -> bool {
+        self.rtx_unavailable_reason.is_none()
     }
 
     fn capture_snapshot(&self, cvars: &CVarRegistry) -> OptionsSnapshot {
@@ -1559,6 +1693,7 @@ impl OptionsUi {
             res_label(doc.as_ref(), o.loc, field, fb)
         };
         let s = tc.scale;
+        let lay = VideoTabLayout::default();
 
         // 1. Renderer Backend (`Auto / Best`, `Vulkan`, `Direct3D 12`, `Metal`, `OpenGL`) + live GPU info
         let (r_lbl, _, wrap, align) = label_or("Label2", "#GameUI_Renderer");
@@ -1567,7 +1702,7 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 14.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.renderer_lbl),
             &r_lbl,
             "Default",
             label_align,
@@ -1590,7 +1725,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_backend",
-            dlg_subrect(origin, s, 140.0, 14.0, 168.0, 24.0),
+            lay.rect(origin, s, lay.renderer_combo),
             &backend_items,
             &mut self.backend_idx,
             true,
@@ -1605,7 +1740,7 @@ impl OptionsUi {
                 ui.painter(),
                 rt,
                 tc,
-                dlg_subrect(origin, s, 314.0, 12.0, 190.0, 30.0),
+                lay.rect(origin, s, lay.gpu_info),
                 &gpu_line,
                 "DefaultSmall",
                 TextAlignment::NorthWest,
@@ -1621,7 +1756,7 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 44.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.res_lbl),
             &res_lbl,
             "Default",
             align,
@@ -1643,7 +1778,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_res",
-            dlg_subrect(origin, s, 140.0, 44.0, 168.0, 24.0),
+            lay.rect(origin, s, lay.res_combo),
             &res_items,
             &mut res_idx,
             true,
@@ -1660,7 +1795,7 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 74.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.aspect_lbl),
             &dm_lbl,
             "Default",
             align,
@@ -1680,7 +1815,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_aspect",
-            dlg_subrect(origin, s, 140.0, 74.0, 168.0, 24.0),
+            lay.rect(origin, s, lay.aspect_combo),
             &aspect_items,
             &mut aspect_idx,
             true,
@@ -1693,7 +1828,7 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 104.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.tex_lbl),
             "Texture Style",
             "Default",
             label_align,
@@ -1711,7 +1846,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_texstyle",
-            dlg_subrect(origin, s, 140.0, 104.0, 168.0, 24.0),
+            lay.rect(origin, s, lay.tex_combo),
             &tex_items,
             &mut self.texture_style_idx,
             true,
@@ -1721,14 +1856,14 @@ impl OptionsUi {
             cvars.set("r_software_mode", sw);
         }
 
-        // 5. Video checkboxes (2 crisp well-spaced columns, every checkbox wired live to CVars)
+        // 5. Classic Video checkboxes (right column beside dropdowns + bottom checkbox row)
         let (win_lbl, _, _, _) = label_or("Windowed", "#GameUI_Windowed");
         draw_tracker_check_button_rect(
             ui,
             rt,
             tc,
             "opt_vid_win",
-            dlg_subrect(origin, s, 28.0, 134.0, 236.0, 22.0),
+            lay.rect(origin, s, lay.cb_windowed),
             &mut self.windowed,
             &win_lbl,
             true,
@@ -1741,7 +1876,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_wfov",
-            dlg_subrect(origin, s, 28.0, 158.0, 236.0, 22.0),
+            lay.rect(origin, s, lay.cb_wfov),
             &mut wfov,
             &wfov_lbl,
             true,
@@ -1756,7 +1891,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_vsync",
-            dlg_subrect(origin, s, 28.0, 182.0, 236.0, 22.0),
+            lay.rect(origin, s, lay.cb_vsync),
             &mut vsync,
             &vs_lbl,
             true,
@@ -1771,7 +1906,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_lowlat",
-            dlg_subrect(origin, s, 278.0, 134.0, 218.0, 22.0),
+            lay.rect(origin, s, lay.cb_lowlat),
             &mut lowlat,
             "Low video latency",
             true,
@@ -1786,7 +1921,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_shaders",
-            dlg_subrect(origin, s, 278.0, 158.0, 218.0, 22.0),
+            lay.rect(origin, s, lay.cb_shaders),
             &mut shaders,
             &sh_lbl,
             true,
@@ -1800,7 +1935,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_hd_models",
-            dlg_subrect(origin, s, 278.0, 182.0, 218.0, 22.0),
+            lay.rect(origin, s, lay.cb_hd_models),
             &mut hd_models,
             "Enable HD models",
             true,
@@ -1809,12 +1944,171 @@ impl OptionsUi {
             self.hd_models_changed = true;
         }
 
+        // Etched divider above Modern Graphics (`FSR 1.0` + `RTX BVH`)
+        paint_etched_divider(ui.painter(), origin, s, 20.0, 140.0, 472.0, tc.palette);
+
+        // 6. AMD FidelityFX Super Resolution 1.0 (`Upscaling` dropdown + `FSR Sharpness` slider)
+        paint_tracker_label_rect(
+            ui.painter(),
+            rt,
+            tc,
+            lay.rect(origin, s, lay.fsr_lbl),
+            "Upscaling",
+            "Default",
+            label_align,
+            tc.palette.base_text,
+            false,
+            true,
+        );
+        let fsr_items: Vec<String> = FSR_UPSCALING_PRESETS
+            .iter()
+            .map(|(_, _, l)| (*l).to_string())
+            .collect();
+        let mut fsr_idx = fsr_preset_idx_from_cvars(cvars);
+        if draw_tracker_combo_box_rect(
+            ui,
+            rt,
+            tc,
+            "opt_vid_fsr",
+            lay.rect(origin, s, lay.fsr_combo),
+            &fsr_items,
+            &mut fsr_idx,
+            true,
+        ) {
+            apply_fsr_preset(cvars, fsr_idx);
+        }
+
+        let fsr_active = cvars.get_bool("r_fsr");
+        paint_tracker_label_rect(
+            ui.painter(),
+            rt,
+            tc,
+            lay.rect(origin, s, lay.fsr_sharp_lbl),
+            "FSR Sharpness",
+            "Default",
+            label_align,
+            tc.palette.base_text,
+            false,
+            fsr_active,
+        );
+        let raw_sharp = cvars.get_f32("r_fsr_sharpness");
+        let mut sharp = if raw_sharp.is_finite() {
+            raw_sharp.clamp(FSR_SHARPNESS_MIN, FSR_SHARPNESS_MAX)
+        } else {
+            0.2
+        };
+        let sharp_rect = lay.rect(origin, s, lay.fsr_sharp_slider);
+        if fsr_active {
+            if draw_tracker_slider_rect(
+                ui,
+                rt,
+                tc,
+                "opt_vid_fsr_sharp",
+                sharp_rect,
+                &mut sharp,
+                FSR_SHARPNESS_MIN,
+                FSR_SHARPNESS_MAX,
+                "Sharp (0.0)",
+                "Soft (2.0)",
+            ) {
+                cvars.set("r_fsr_sharpness", format!("{sharp:.2}"));
+            }
+        } else {
+            // Paint a disabled read-only preview of the slider when FSR is off.
+            let mut preview = sharp;
+            ui.add_enabled_ui(false, |ui| {
+                draw_tracker_slider_rect(
+                    ui,
+                    rt,
+                    tc,
+                    "opt_vid_fsr_sharp_dis",
+                    sharp_rect,
+                    &mut preview,
+                    FSR_SHARPNESS_MIN,
+                    FSR_SHARPNESS_MAX,
+                    "Sharp (0.0)",
+                    "Soft (2.0)",
+                );
+            });
+        }
+        paint_tracker_label_rect(
+            ui.painter(),
+            rt,
+            tc,
+            lay.rect(origin, s, lay.fsr_sharp_val),
+            &format!("{sharp:.2}"),
+            "DefaultSmall",
+            TextAlignment::East,
+            tc.palette.base_text,
+            false,
+            fsr_active,
+        );
+
+        // 7. Real-Time GPU BVH Ray Tracing (`Ray Tracing (RTX BVH)` dropdown + unavailable tooltip)
+        let rtx_ok = self.rtx_supported();
+        paint_tracker_label_rect(
+            ui.painter(),
+            rt,
+            tc,
+            lay.rect(origin, s, lay.rtx_lbl),
+            "Ray Tracing (RTX)",
+            "Default",
+            label_align,
+            tc.palette.base_text,
+            false,
+            rtx_ok,
+        );
+        let rtx_items: Vec<String> = if rtx_ok {
+            RTX_PRESETS
+                .iter()
+                .map(|(_, _, _, _, l)| (*l).to_string())
+                .collect()
+        } else {
+            vec!["Off (Unavailable on this GPU)".to_string()]
+        };
+        let mut rtx_idx = if rtx_ok {
+            rtx_preset_idx_from_cvars(cvars)
+        } else {
+            0
+        };
+        let rtx_rect = lay.rect(origin, s, lay.rtx_combo);
+        if draw_tracker_combo_box_rect(
+            ui,
+            rt,
+            tc,
+            "opt_vid_rtx",
+            rtx_rect,
+            &rtx_items,
+            &mut rtx_idx,
+            rtx_ok,
+        ) && rtx_ok
+        {
+            apply_rtx_preset(cvars, rtx_idx);
+        }
+        if !rtx_ok
+            && let Some(reason) = self.rtx_unavailable_reason.as_deref()
+            && ui.rect_contains_pointer(rtx_rect)
+        {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                ui.make_persistent_id("opt_vid_rtx_tooltip"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.label(reason);
+            });
+        }
+
+        // Etched divider above Brightness & Gamma
+        paint_etched_divider(ui.painter(), origin, s, 20.0, 244.0, 472.0, tc.palette);
+
         let (br_lbl, _, wrap, align) = label_or("brightness label", "#GameUI_Brightness");
         paint_tracker_label_rect(
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 218.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.bright_lbl),
             &br_lbl,
             "Default",
             align,
@@ -1830,7 +2124,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_bright",
-            dlg_subrect(origin, s, 140.0, 218.0, 300.0, 36.0),
+            lay.rect(origin, s, lay.bright_slider),
             &mut bright,
             0.0,
             2.0,
@@ -1845,7 +2139,7 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 260.0, 108.0, 24.0),
+            lay.rect(origin, s, lay.gamma_lbl),
             &gm_lbl,
             "Default",
             align,
@@ -1862,7 +2156,7 @@ impl OptionsUi {
             rt,
             tc,
             "opt_vid_gamma",
-            dlg_subrect(origin, s, 140.0, 260.0, 300.0, 36.0),
+            lay.rect(origin, s, lay.gamma_slider),
             &mut gamma,
             GAMMA_SLIDER_MIN,
             GAMMA_SLIDER_MAX,
@@ -1876,12 +2170,12 @@ impl OptionsUi {
             ui.painter(),
             rt,
             tc,
-            dlg_subrect(origin, s, 28.0, 304.0, 460.0, 40.0),
-            "Resolution, display mode, and GPU backend changes apply live on Apply / OK.",
+            lay.rect(origin, s, lay.footer_note),
+            "FSR & Ray Tracing apply immediately; Resolution/Backend apply on Apply / OK.",
             "DefaultSmall",
             TextAlignment::NorthWest,
             tc.palette.dim_text,
-            true,
+            false,
             true,
         );
     }
@@ -3326,6 +3620,136 @@ fn egui_key_to_goldsrc(key: egui::Key) -> String {
     }
 }
 
+/// Unscaled control layout inside the `512 x 352` `Options -> Video` PropertySheet.
+/// Kept in one struct so both `show_video` and layout-geometry unit tests share exact coordinates.
+#[derive(Debug, Clone, Copy)]
+struct VideoTabLayout {
+    renderer_lbl: [f32; 4],
+    renderer_combo: [f32; 4],
+    gpu_info: [f32; 4],
+    res_lbl: [f32; 4],
+    res_combo: [f32; 4],
+    aspect_lbl: [f32; 4],
+    aspect_combo: [f32; 4],
+    tex_lbl: [f32; 4],
+    tex_combo: [f32; 4],
+    cb_windowed: [f32; 4],
+    cb_wfov: [f32; 4],
+    cb_vsync: [f32; 4],
+    cb_lowlat: [f32; 4],
+    cb_shaders: [f32; 4],
+    cb_hd_models: [f32; 4],
+    fsr_lbl: [f32; 4],
+    fsr_combo: [f32; 4],
+    fsr_sharp_lbl: [f32; 4],
+    fsr_sharp_slider: [f32; 4],
+    fsr_sharp_val: [f32; 4],
+    rtx_lbl: [f32; 4],
+    rtx_combo: [f32; 4],
+    bright_lbl: [f32; 4],
+    bright_slider: [f32; 4],
+    gamma_lbl: [f32; 4],
+    gamma_slider: [f32; 4],
+    footer_note: [f32; 4],
+}
+
+impl Default for VideoTabLayout {
+    fn default() -> Self {
+        Self {
+            renderer_lbl: [20.0, 10.0, 106.0, 22.0],
+            renderer_combo: [130.0, 10.0, 168.0, 22.0],
+            gpu_info: [306.0, 8.0, 192.0, 26.0],
+            res_lbl: [20.0, 36.0, 106.0, 22.0],
+            res_combo: [130.0, 36.0, 168.0, 22.0],
+            aspect_lbl: [20.0, 62.0, 106.0, 22.0],
+            aspect_combo: [130.0, 62.0, 168.0, 22.0],
+            tex_lbl: [20.0, 88.0, 106.0, 22.0],
+            tex_combo: [130.0, 88.0, 168.0, 22.0],
+            cb_windowed: [306.0, 36.0, 192.0, 20.0],
+            cb_wfov: [306.0, 62.0, 192.0, 20.0],
+            cb_vsync: [306.0, 88.0, 192.0, 20.0],
+            cb_lowlat: [20.0, 114.0, 152.0, 20.0],
+            cb_shaders: [176.0, 114.0, 126.0, 20.0],
+            cb_hd_models: [306.0, 114.0, 192.0, 20.0],
+            fsr_lbl: [20.0, 148.0, 124.0, 22.0],
+            fsr_combo: [148.0, 148.0, 344.0, 22.0],
+            fsr_sharp_lbl: [20.0, 176.0, 124.0, 22.0],
+            fsr_sharp_slider: [148.0, 174.0, 290.0, 34.0],
+            fsr_sharp_val: [444.0, 176.0, 48.0, 22.0],
+            rtx_lbl: [20.0, 214.0, 124.0, 22.0],
+            rtx_combo: [148.0, 214.0, 344.0, 22.0],
+            bright_lbl: [20.0, 250.0, 106.0, 22.0],
+            bright_slider: [130.0, 250.0, 362.0, 34.0],
+            gamma_lbl: [20.0, 288.0, 106.0, 22.0],
+            gamma_slider: [130.0, 288.0, 362.0, 34.0],
+            footer_note: [20.0, 328.0, 472.0, 18.0],
+        }
+    }
+}
+
+impl VideoTabLayout {
+    fn rect(&self, origin: Pos2, s: f32, r: [f32; 4]) -> Rect {
+        dlg_subrect(origin, s, r[0], r[1], r[2], r[3])
+    }
+
+    #[cfg(test)]
+    fn all_named(&self) -> Vec<(&'static str, [f32; 4])> {
+        vec![
+            ("renderer_lbl", self.renderer_lbl),
+            ("renderer_combo", self.renderer_combo),
+            ("gpu_info", self.gpu_info),
+            ("res_lbl", self.res_lbl),
+            ("res_combo", self.res_combo),
+            ("aspect_lbl", self.aspect_lbl),
+            ("aspect_combo", self.aspect_combo),
+            ("tex_lbl", self.tex_lbl),
+            ("tex_combo", self.tex_combo),
+            ("cb_windowed", self.cb_windowed),
+            ("cb_wfov", self.cb_wfov),
+            ("cb_vsync", self.cb_vsync),
+            ("cb_lowlat", self.cb_lowlat),
+            ("cb_shaders", self.cb_shaders),
+            ("cb_hd_models", self.cb_hd_models),
+            ("fsr_lbl", self.fsr_lbl),
+            ("fsr_combo", self.fsr_combo),
+            ("fsr_sharp_lbl", self.fsr_sharp_lbl),
+            ("fsr_sharp_slider", self.fsr_sharp_slider),
+            ("fsr_sharp_val", self.fsr_sharp_val),
+            ("rtx_lbl", self.rtx_lbl),
+            ("rtx_combo", self.rtx_combo),
+            ("bright_lbl", self.bright_lbl),
+            ("bright_slider", self.bright_slider),
+            ("gamma_lbl", self.gamma_lbl),
+            ("gamma_slider", self.gamma_slider),
+            ("footer_note", self.footer_note),
+        ]
+    }
+}
+
+fn paint_etched_divider(
+    painter: &egui::Painter,
+    origin: Pos2,
+    s: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    palette: VguiPalette,
+) {
+    let x0 = origin.x + (x * s).round();
+    let y0 = origin.y + (y * s).round();
+    let x1 = x0 + (w * s).round();
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y0 + 1.0)),
+        0.0,
+        palette.border_dark,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(x0, y0 + 1.0), Pos2::new(x1, y0 + 2.0)),
+        0.0,
+        palette.border_bright,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3551,5 +3975,85 @@ mod tests {
                 ("ESCAPE".into(), "cancelselect".into()),
             ]
         );
+    }
+
+    #[test]
+    fn video_tab_modern_graphics_layout_fits_sheet_with_zero_overlap() {
+        let lay = VideoTabLayout::default();
+        let rects = lay.all_named();
+        for &(name, [x, y, w, h]) in &rects {
+            assert!(x >= 0.0 && y >= 0.0, "{name} negative origin: {x}, {y}");
+            assert!(
+                x + w <= 512.0 && y + h <= 352.0,
+                "{name} exceeds 512x352 sheet: ({x}, {y}, {w}, {h})"
+            );
+        }
+        for i in 0..rects.len() {
+            let (na, [ax, ay, aw, ah]) = rects[i];
+            let ra = Rect::from_min_size(Pos2::new(ax, ay), Vec2::new(aw, ah));
+            for &(nb, [bx, by, bw, bh]) in &rects[(i + 1)..] {
+                let rb = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
+                assert!(
+                    !ra.intersects(rb),
+                    "Options -> Video controls `{na}` {ra:?} and `{nb}` {rb:?} overlap!"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn video_tab_fsr_and_rtx_snapshot_apply_live_and_cancel_reverts_cleanly() {
+        let mut opts = OptionsUi {
+            open: true,
+            tab: OptionsTab::Video,
+            ..Default::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        // Default vanilla state: FSR off, RTX off.
+        assert!(!cvars.get_bool("r_fsr"));
+        assert_eq!(cvars.get_i32("r_rtx"), 0);
+        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
+
+        // Select FSR Quality + RTX Shadows+AO + sharpness 0.55.
+        apply_fsr_preset(&mut cvars, 2); // FSR Quality (0.67x)
+        cvars.set("r_fsr_sharpness", "0.55");
+        apply_rtx_preset(&mut cvars, 1); // Shadows + Contact AO
+        assert!(cvars.get_bool("r_fsr"));
+        assert_eq!(cvars.get_i32("r_fsr_quality"), 1);
+        assert_eq!(cvars.get_i32("r_rtx"), 1);
+        assert!(!cvars.get_bool("r_rtx_reflections"));
+        assert!(cvars.get_bool("r_rtx_gi"));
+        assert_eq!(fsr_preset_idx_from_cvars(&cvars), 2);
+        assert_eq!(rtx_preset_idx_from_cvars(&cvars), 1);
+
+        // Cancel reverts all FSR & RTX cvars cleanly back to vanilla!
+        opts.cancel_and_close(&mut cvars);
+        assert!(!cvars.get_bool("r_fsr"));
+        assert_eq!(cvars.get_i32("r_fsr_quality"), 0);
+        assert!((cvars.get_f32("r_fsr_sharpness") - 0.2).abs() < 1e-4);
+        assert_eq!(cvars.get_i32("r_rtx"), 0);
+        assert!(cvars.get_bool("r_rtx_reflections"));
+
+        // Re-open, enable FSR + Full RTX, Apply -> activates live WITHOUT emitting VideoApplyRequest!
+        opts.open = true;
+        opts.tab = OptionsTab::Video;
+        opts.video_apply_requested = None;
+        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
+        apply_fsr_preset(&mut cvars, 1);
+        apply_rtx_preset(&mut cvars, 2);
+        opts.apply_changes(&mut cvars);
+        assert_eq!(
+            opts.video_apply_requested, None,
+            "FSR/RTX Apply must activate live without recreating the window or restarting the map"
+        );
+        assert!(cvars.get_bool("r_fsr"));
+        assert_eq!(cvars.get_i32("r_rtx"), 1);
+        assert!(cvars.get_bool("r_rtx_reflections"));
+
+        // Unsupported GPU capability gracefully disables RTX dropdown without panicking.
+        opts.set_rtx_capability(false, Some("WebGL2 storage buffers unavailable"));
+        assert!(!opts.rtx_supported());
+        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
     }
 }
