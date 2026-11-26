@@ -6,7 +6,9 @@
 //! - `ScreenFade` (`FFADE_IN`, `FFADE_OUT`, `FFADE_MODULATE`, `FFADE_STAYOUT`, `FFADE_PURGE`)
 //! - Underwater color tint and FOV sinusoidal warp (`CONTENTS_WATER` / `SLIME` / `LAVA`)
 
-use cs_clientcore::hud::{FFADE_MODULATE, FFADE_OUT, FFADE_PURGE, FFADE_STAYOUT, ScreenFade, ScreenShake};
+use cs_clientcore::hud::{
+    FFADE_MODULATE, FFADE_OUT, FFADE_PURGE, FFADE_STAYOUT, ScreenFade, ScreenShake,
+};
 use cs_pm::collision::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER};
 use glam::Vec3;
 
@@ -52,23 +54,34 @@ pub fn calc_bob(time_sec: f32, velocity: Vec3, onground: bool, params: &BobParam
     (speed * params.cl_bob * (0.3 + 0.7 * cycle_phase.sin())).clamp(-7.0, 4.0)
 }
 
-/// Stateful GoldSrc `V_CalcBob` (`client.dll` `FUN_1006ab20`): freezes and returns the last
-/// grounded bob scalar while airborne (`!onground`).
+/// Stateful GoldSrc `V_CalcBob` (`client.dll` `FUN_1006ab20`): accumulates `bobtime` exclusively
+/// while grounded (`onground && dt > 0.0`) and freezes/returns `last_bob` while airborne or paused,
+/// eliminating landing phase snaps.
 #[derive(Debug, Clone, Default)]
 pub struct BobState {
+    bobtime: f64,
     last_bob: f32,
 }
 
 impl BobState {
     pub fn reset(&mut self) {
+        self.bobtime = 0.0;
         self.last_bob = 0.0;
     }
 
-    pub fn calc(&mut self, time_sec: f32, velocity: Vec3, onground: bool, params: &BobParams) -> f32 {
-        if !onground {
+    /// Accumulated grounded bob phase clock in seconds.
+    pub fn bobtime(&self) -> f64 {
+        self.bobtime
+    }
+
+    pub fn calc(&mut self, dt: f32, velocity: Vec3, onground: bool, params: &BobParams) -> f32 {
+        if !onground || !dt.is_finite() || dt <= 0.0 {
             return self.last_bob;
         }
-        let bob = calc_bob(time_sec, velocity, true, params);
+        self.bobtime += f64::from(dt);
+        let cycle_time = f64::from(params.cl_bobcycle.max(0.1));
+        let phase_t = (self.bobtime % cycle_time) as f32;
+        let bob = calc_bob(phase_t, velocity, true, params);
         self.last_bob = bob;
         bob
     }
@@ -237,43 +250,64 @@ pub fn evaluate_screen_fade(fade: Option<&ScreenFade>, now: f64) -> Option<Evalu
 }
 
 /// Stateful GoldSrc stair smoothing (`V_CalcFirstPersonView` `FUN_1006ab20`).
+///
+/// Tracks the player's foot/origin Z (`simorg.z`, NOT `eye.z`) so crouch/uncrouch `view_ofs.z`
+/// changes on flat ground are never smoothed like stairs, and resets immediately when
+/// `!on_ground`, `teleported`, or single-frame upward `step > 18.0`.
 #[derive(Debug, Clone, Default)]
 pub struct StairSmoothState {
     prev_z: Option<f32>,
+    last_foot_z: Option<f32>,
 }
 
 impl StairSmoothState {
     pub fn reset(&mut self) {
         self.prev_z = None;
+        self.last_foot_z = None;
     }
 
-    /// Returns a Z offset (`<= 0.0`) added to both eye and viewmodel origin when stepping up stairs.
-    pub fn offset(&mut self, view_z: f32, on_ground: bool, dt: f32) -> f32 {
-        if !view_z.is_finite() {
+    /// Returns a Z offset (`<= 0.0`) added to eye origin when stepping up stairs (`<= 18.0u`).
+    /// Resets immediately on `!on_ground`, `teleported`, or single-frame `step > 18.0`.
+    pub fn offset_ex(&mut self, foot_z: f32, on_ground: bool, teleported: bool, dt: f32) -> f32 {
+        if !foot_z.is_finite() {
+            return 0.0;
+        }
+        let step = self.last_foot_z.map_or(0.0, |lz| foot_z - lz);
+        self.last_foot_z = Some(foot_z);
+        if !on_ground || teleported || step > 18.0 {
+            self.prev_z = Some(foot_z);
             return 0.0;
         }
         if let Some(pz) = self.prev_z
-            && on_ground
-            && (view_z - pz) > 0.0
+            && (foot_z - pz) > 0.0
         {
             let mut next_z = pz + dt.max(0.0) * 150.0;
-            if next_z > view_z {
-                next_z = view_z;
+            if next_z > foot_z {
+                next_z = foot_z;
             }
-            if (view_z - next_z) > 18.0 {
-                next_z = view_z - 18.0;
+            if (foot_z - next_z) > 18.0 {
+                next_z = foot_z - 18.0;
             }
             self.prev_z = Some(next_z);
-            return next_z - view_z;
+            return next_z - foot_z;
         }
-        self.prev_z = Some(view_z);
+        self.prev_z = Some(foot_z);
         0.0
+    }
+
+    /// Convenience wrapper around [`Self::offset_ex`] with `teleported = false`.
+    pub fn offset(&mut self, foot_z: f32, on_ground: bool, dt: f32) -> f32 {
+        self.offset_ex(foot_z, on_ground, false, dt)
     }
 }
 
 /// Compute underwater screen tint (`rgba`) and FOV warp multiplier based on BSP eye `watertype`
 /// (`CONTENTS_WATER` / `CONTENTS_SLIME` / `CONTENTS_LAVA`).
-pub fn underwater_tint_and_fov(watertype: i32, waterlevel: u8, time_sec: f32) -> (Option<[f32; 4]>, f32) {
+pub fn underwater_tint_and_fov(
+    watertype: i32,
+    waterlevel: u8,
+    time_sec: f32,
+) -> (Option<[f32; 4]>, f32) {
     if waterlevel < 3 {
         return (None, 0.0);
     }
@@ -294,12 +328,18 @@ mod tests {
     #[test]
     fn bob_and_roll_follow_goldsrc_bounds() {
         let params = BobParams::default();
-        assert_eq!(calc_bob(1.0, Vec3::new(250.0, 0.0, 0.0), false, &params), 0.0);
+        assert_eq!(
+            calc_bob(1.0, Vec3::new(250.0, 0.0, 0.0), false, &params),
+            0.0
+        );
         let b = calc_bob(0.2, Vec3::new(250.0, 0.0, 0.0), true, &params);
         assert!((-7.0..=4.0).contains(&b) && b > 0.0);
 
         let r = calc_roll(0.0, Vec3::new(0.0, -300.0, 0.0), 2.0, 200.0);
-        assert!((r - 2.0).abs() < 1e-4, "expected clamped 2 deg roll, got {r}");
+        assert!(
+            (r - 2.0).abs() < 1e-4,
+            "expected clamped 2 deg roll, got {r}"
+        );
         let half = calc_roll(0.0, Vec3::new(0.0, -100.0, 0.0), 2.0, 200.0);
         assert!((half - 1.0).abs() < 1e-4);
     }
@@ -353,43 +393,111 @@ mod tests {
     }
 
     #[test]
-    fn stair_smooth_steps_up_and_caps_at_18() {
+    fn stair_smooth_steps_up_caps_consecutive_stairs_and_resets_on_teleport_or_big_step() {
         let mut s = StairSmoothState::default();
         assert_eq!(s.offset(0.0, true, 0.016), 0.0);
         // Step up 16 units at 10ms -> advances 1.5 units -> offset -14.5
         let off = s.offset(16.0, true, 0.01);
         assert!((off - (-14.5)).abs() < 1e-4, "got {off}");
-        // Jump by +50 units -> clamped to within 18 units -> offset -18.0
-        let big = s.offset(66.0, true, 0.01);
-        assert!((big - (-18.0)).abs() < 1e-4, "got {big}");
+        // Consecutive second 16u stair step -> single-frame step is 16 <= 18, total lag capped at -18.0
+        let second = s.offset(32.0, true, 0.01);
+        assert!((second - (-18.0)).abs() < 1e-4, "got {second}");
+        // Jump by +50 units in one frame (step > 18.0) -> resets cleanly to 0.0 (no smoothing)
+        let big = s.offset(82.0, true, 0.01);
+        assert_eq!(big, 0.0, "step > 18 must reset instead of smoothing: {big}");
+        // Explicit teleport resets immediately even for small upward delta
+        let _ = s.offset(90.0, true, 0.01);
+        assert_eq!(s.offset_ex(98.0, true, true, 0.01), 0.0);
+        // Flat foot origin (e.g. crouch/uncrouch changing view_ofs only) never smooths
+        assert_eq!(s.offset(98.0, true, 0.01), 0.0);
         // Not on ground resets baseline immediately
         assert_eq!(s.offset(100.0, false, 0.01), 0.0);
     }
 
     #[test]
-    fn bob_state_freezes_airborne_and_allows_unclamped_bobup() {
+    fn bob_state_accumulates_only_grounded_freezes_airborne_and_resumes_without_snap() {
         let params = BobParams {
             cl_bob: 0.01,
             cl_bobcycle: 0.8,
-            cl_bobup: 0.02,
+            cl_bobup: 0.5,
         };
+        let vel = Vec3::new(250.0, 0.0, 0.0);
         let mut bob_state = BobState::default();
-        let grounded = bob_state.calc(0.008, Vec3::new(250.0, 0.0, 0.0), true, &params);
-        assert!(grounded > 0.0);
-        // Airborne preserves last grounded bob instead of snapping to 0.0.
-        assert_eq!(bob_state.calc(0.4, Vec3::new(250.0, 0.0, 0.0), false, &params), grounded);
+
+        // Advance grounded for 0.10s (10 frames of 10ms).
+        let mut last_ground = 0.0;
+        for _ in 0..10 {
+            last_ground = bob_state.calc(0.01, vel, true, &params);
+        }
+        assert!(last_ground > 0.0);
+        let frozen_bobtime = bob_state.bobtime();
+        assert!((frozen_bobtime - 0.10).abs() < 1e-6);
+
+        // Zero or negative dt freezes phase and returns last_bob.
+        assert_eq!(bob_state.calc(0.0, vel, true, &params), last_ground);
+        assert_eq!(bob_state.calc(-0.05, vel, true, &params), last_ground);
+        assert!((bob_state.bobtime() - frozen_bobtime).abs() < 1e-9);
+
+        // Stay airborne for 1.5s (would cross multiple half-cycles on wall clock!):
+        // phase stays frozen and returns exact last_ground.
+        for _ in 0..150 {
+            assert_eq!(bob_state.calc(0.01, vel, false, &params), last_ground);
+        }
+        assert!((bob_state.bobtime() - frozen_bobtime).abs() < 1e-9);
+
+        // Land: next 10ms grounded step advances from 0.10s -> 0.11s with zero phase snap!
+        let landed = bob_state.calc(0.01, vel, true, &params);
+        let expected_next = calc_bob(0.11, vel, true, &params);
+        assert!(
+            (landed - expected_next).abs() < 1e-5,
+            "expected smooth resume {expected_next}, got {landed}"
+        );
+        assert!(
+            (landed - last_ground).abs() < 0.25,
+            "landing must not snap bob phase ({last_ground} -> {landed})"
+        );
+
         // Unclamped cl_bobup = 0.02 differs from 0.05 clamped behavior.
-        let b_low = calc_bob(0.03, Vec3::new(250.0, 0.0, 0.0), true, &params);
+        let low_params = BobParams {
+            cl_bobup: 0.02,
+            ..params
+        };
+        let b_low = calc_bob(0.03, vel, true, &low_params);
         let b_mid = calc_bob(
             0.03,
-            Vec3::new(250.0, 0.0, 0.0),
+            vel,
             true,
-            &BobParams { cl_bobup: 0.05, ..params },
+            &BobParams {
+                cl_bobup: 0.05,
+                ..params
+            },
         );
         assert!((b_low - b_mid).abs() > 0.01);
         // Edge values 0.0 / 1.0 remain finite.
-        assert!(calc_bob(0.1, Vec3::new(250.0, 0.0, 0.0), true, &BobParams { cl_bobup: 0.0, ..params }).is_finite());
-        assert!(calc_bob(0.1, Vec3::new(250.0, 0.0, 0.0), true, &BobParams { cl_bobup: 1.0, ..params }).is_finite());
+        assert!(
+            calc_bob(
+                0.1,
+                vel,
+                true,
+                &BobParams {
+                    cl_bobup: 0.0,
+                    ..params
+                }
+            )
+            .is_finite()
+        );
+        assert!(
+            calc_bob(
+                0.1,
+                vel,
+                true,
+                &BobParams {
+                    cl_bobup: 1.0,
+                    ..params
+                }
+            )
+            .is_finite()
+        );
     }
 
     #[test]

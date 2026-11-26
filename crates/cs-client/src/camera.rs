@@ -119,21 +119,25 @@ impl Camera {
         look_to_rh(Vec3::ZERO, self.forward(), self.view_up())
     }
 
-    /// Hor+ projection matrix anchored to the 4:3 vertical FOV corresponding to `fov_deg`,
-    /// keeping narrow viewports safe without clipping and widescreen viewports expanded horizontally.
-    pub fn proj_matrix_ex(
+    /// Projection matrix honoring `gl_widescreen_yfov`:
+    /// - `gl_widescreen_yfov = true` (Build 10210 Hor+ default): anchors vertical FOV to the
+    ///   4:3 vertical FOV corresponding to `fov_deg` (~73.74 deg at 90 deg), expanding horizontal
+    ///   FOV on widescreen viewports (~106.26 deg at 16:9).
+    /// - `gl_widescreen_yfov = false` (classic GoldSrc Vert-): keeps horizontal FOV fixed at
+    ///   `fov_deg` across all aspect ratios, narrowing vertical FOV on widescreen viewports.
+    #[allow(clippy::too_many_arguments)]
+    pub fn proj_matrix_ex_yfov(
         &self,
         viewport_w: f32,
         viewport_h: f32,
         fov_deg: f32,
         aspect_mode: &str,
+        gl_widescreen_yfov: bool,
         z_near: f32,
         z_far: f32,
     ) -> Mat4 {
         let safe_fov = if fov_deg.is_finite() { fov_deg } else { 90.0 };
         let fov_clamped = safe_fov.clamp(10.0, 120.0);
-        // Classic 4:3 vertical FOV corresponding to horizontal fov_default (90 deg -> ~73.74 deg)
-        let vfov = 2.0 * ((fov_clamped.to_radians() * 0.5).tan() * (3.0 / 4.0)).atan();
         let aspect = if aspect_mode.eq_ignore_ascii_case("4:3_stretch") {
             4.0 / 3.0
         } else if aspect_mode.eq_ignore_ascii_case("16:10") {
@@ -143,11 +147,55 @@ impl Camera {
         } else {
             4.0 / 3.0
         };
+        let vfov = calc_vertical_fov_rad(fov_clamped, aspect, gl_widescreen_yfov);
         perspective_rh_zo(vfov, aspect, z_near.max(0.5), z_far.max(z_near + 1.0))
     }
 
+    /// Hor+ projection matrix anchored to the 4:3 vertical FOV corresponding to `fov_deg`
+    /// (`gl_widescreen_yfov = true` Build 10210 default).
+    pub fn proj_matrix_ex(
+        &self,
+        viewport_w: f32,
+        viewport_h: f32,
+        fov_deg: f32,
+        aspect_mode: &str,
+        z_near: f32,
+        z_far: f32,
+    ) -> Mat4 {
+        self.proj_matrix_ex_yfov(
+            viewport_w,
+            viewport_h,
+            fov_deg,
+            aspect_mode,
+            true,
+            z_near,
+            z_far,
+        )
+    }
+
+    /// Compute wgpu-compatible right-handed perspective matrix (`z in [0, 1]`) with configurable
+    /// `gl_widescreen_yfov` (`true` = Build 10210 Hor+, `false` = classic GoldSrc Vert-).
+    pub fn proj_matrix_yfov(
+        &self,
+        viewport_w: f32,
+        viewport_h: f32,
+        fov_deg: f32,
+        aspect_mode: &str,
+        gl_widescreen_yfov: bool,
+    ) -> Mat4 {
+        self.proj_matrix_ex_yfov(
+            viewport_w,
+            viewport_h,
+            fov_deg,
+            aspect_mode,
+            gl_widescreen_yfov,
+            4.0,
+            16384.0,
+        )
+    }
+
     /// Compute wgpu-compatible right-handed perspective matrix (`z in [0, 1]`)
-    /// using GoldSrc Hor+ FOV (horizontal `fov_deg` at 4:3 -> constant vertical FOV).
+    /// using GoldSrc Hor+ FOV (`gl_widescreen_yfov = true`).
     pub fn proj_matrix(
         &self,
         viewport_w: f32,
@@ -155,7 +203,28 @@ impl Camera {
         fov_deg: f32,
         aspect_mode: &str,
     ) -> Mat4 {
-        self.proj_matrix_ex(viewport_w, viewport_h, fov_deg, aspect_mode, 4.0, 16384.0)
+        self.proj_matrix_yfov(viewport_w, viewport_h, fov_deg, aspect_mode, true)
+    }
+
+    /// Projection matrix with `z_near = 1.0`, configurable `viewmodel_fov`, and
+    /// `gl_widescreen_yfov` for first-person weapons.
+    pub fn viewmodel_proj_matrix_yfov(
+        &self,
+        viewport_w: f32,
+        viewport_h: f32,
+        viewmodel_fov: f32,
+        aspect_mode: &str,
+        gl_widescreen_yfov: bool,
+    ) -> Mat4 {
+        self.proj_matrix_ex_yfov(
+            viewport_w,
+            viewport_h,
+            viewmodel_fov,
+            aspect_mode,
+            gl_widescreen_yfov,
+            1.0,
+            256.0,
+        )
     }
 
     /// Projection matrix with `z_near = 1.0` and configurable `viewmodel_fov` for first-person weapons.
@@ -166,14 +235,7 @@ impl Camera {
         viewmodel_fov: f32,
         aspect_mode: &str,
     ) -> Mat4 {
-        self.proj_matrix_ex(
-            viewport_w,
-            viewport_h,
-            viewmodel_fov,
-            aspect_mode,
-            1.0,
-            256.0,
-        )
+        self.viewmodel_proj_matrix_yfov(viewport_w, viewport_h, viewmodel_fov, aspect_mode, true)
     }
 
     /// Projection matrix with `z_near = 1.0` for first-person weapon viewmodels.
@@ -185,6 +247,19 @@ impl Camera {
     ) -> Mat4 {
         self.viewmodel_proj_matrix_fov(viewport_w, viewport_h, 90.0, aspect_mode)
     }
+}
+
+/// Computes vertical FOV in radians from horizontal `fov_deg` and viewport `aspect`:
+/// - `gl_widescreen_yfov = true` (Hor+): preserves 4:3 vertical FOV (`tan(hfov/2) * 3/4`).
+/// - `gl_widescreen_yfov = false` (Vert-): preserves horizontal FOV (`tan(hfov/2) / aspect`).
+pub fn calc_vertical_fov_rad(fov_deg: f32, aspect: f32, gl_widescreen_yfov: bool) -> f32 {
+    let half_tan = (fov_deg.clamp(10.0, 120.0).to_radians() * 0.5).tan();
+    let denom = if gl_widescreen_yfov {
+        4.0 / 3.0
+    } else {
+        aspect.max(0.1)
+    };
+    2.0 * (half_tan / denom).atan()
 }
 
 /// Right-handed look-to view matrix mapping `dir` to `-Z` and `up` to `+Y` in view space.
@@ -245,5 +320,53 @@ mod tests {
         let vm = cam.view_matrix();
         let pm = cam.proj_matrix(f32::NAN, 800.0, f32::NAN, "widescreen");
         assert!(vm.is_finite() && pm.is_finite());
+    }
+
+    #[test]
+    fn gl_widescreen_yfov_switches_between_hor_plus_and_vert_minus() {
+        let cam = Camera::default();
+        let p_43_hor = cam.proj_matrix_yfov(800.0, 600.0, 90.0, "widescreen", true);
+        let p_43_vert = cam.proj_matrix_yfov(800.0, 600.0, 90.0, "widescreen", false);
+        // At 4:3, Hor+ and Vert- produce identical projection matrices (~73.74 deg vfov, 90 deg hfov).
+        assert!((p_43_hor.x_axis.x - p_43_vert.x_axis.x).abs() < 1e-5);
+        assert!((p_43_hor.y_axis.y - p_43_vert.y_axis.y).abs() < 1e-5);
+
+        let p_169_hor = cam.proj_matrix_yfov(1920.0, 1080.0, 90.0, "widescreen", true);
+        let p_169_vert = cam.proj_matrix_yfov(1920.0, 1080.0, 90.0, "widescreen", false);
+
+        // Hor+ (`gl_widescreen_yfov 1`): vertical focal length (`y_axis.y`) stays identical to 4:3,
+        // while horizontal focal length (`x_axis.x`) shrinks (~106.26 deg hfov).
+        assert!(
+            (p_169_hor.y_axis.y - p_43_hor.y_axis.y).abs() < 1e-5,
+            "Hor+ must preserve 4:3 vertical FOV"
+        );
+        let hfov_hor = 2.0 * (1.0 / p_169_hor.x_axis.x).atan().to_degrees();
+        assert!(
+            (hfov_hor - 106.2602).abs() < 0.05,
+            "expected ~106.26 deg Hor+ hfov at 16:9, got {hfov_hor}"
+        );
+
+        // Vert- (`gl_widescreen_yfov 0`): horizontal focal length (`x_axis.x`) stays locked to 90 deg,
+        // while vertical FOV narrows to ~58.72 deg at 16:9.
+        let hfov_vert = 2.0 * (1.0 / p_169_vert.x_axis.x).atan().to_degrees();
+        let vfov_vert = 2.0 * (1.0 / p_169_vert.y_axis.y).atan().to_degrees();
+        assert!(
+            (hfov_vert - 90.0).abs() < 0.05,
+            "expected 90 deg Vert- hfov at 16:9, got {hfov_vert}"
+        );
+        assert!(
+            (vfov_vert - 58.7155).abs() < 0.05,
+            "expected ~58.72 deg Vert- vfov at 16:9, got {vfov_vert}"
+        );
+        assert!(
+            p_169_vert.y_axis.y > p_169_hor.y_axis.y,
+            "Vert- must crop vertical FOV relative to Hor+ on 16:9"
+        );
+
+        // Viewmodel projection honors gl_widescreen_yfov identically.
+        let vm_hor = cam.viewmodel_proj_matrix_yfov(1920.0, 1080.0, 90.0, "widescreen", true);
+        let vm_vert = cam.viewmodel_proj_matrix_yfov(1920.0, 1080.0, 90.0, "widescreen", false);
+        assert!((vm_hor.x_axis.x - p_169_hor.x_axis.x).abs() < 1e-5);
+        assert!((vm_vert.x_axis.x - p_169_vert.x_axis.x).abs() < 1e-5);
     }
 }
