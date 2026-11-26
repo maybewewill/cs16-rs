@@ -89,6 +89,15 @@ pub const DEFAULT_PREWARM_SPRITES: &[&str] = &[
     "sprites/muzzleflash1.spr",
     "sprites/muzzleflash2.spr",
     "sprites/muzzleflash3.spr",
+    "sprites/muzzleflash4.spr",
+    "sprites/wall_puff1.spr",
+    "sprites/wall_puff2.spr",
+    "sprites/wall_puff3.spr",
+    "sprites/wall_puff4.spr",
+    "sprites/black_smoke1.spr",
+    "sprites/black_smoke2.spr",
+    "sprites/black_smoke3.spr",
+    "sprites/black_smoke4.spr",
     "sprites/gas_puff_01.spr",
     "sprites/smokepuff.spr",
     "sprites/blood.spr",
@@ -100,7 +109,7 @@ pub const DEFAULT_PREWARM_SPRITES: &[&str] = &[
     "sprites/zerogxplode.spr",
 ];
 
-/// Common player, shell-casing, and grenade models pre-warmed at map load.
+/// Common player, shell-casing, gib, and grenade models pre-warmed at map load.
 pub const DEFAULT_PREWARM_MDLS: &[&str] = &[
     "models/player/urban/urban.mdl",
     "models/player/gsg9/gsg9.mdl",
@@ -114,6 +123,10 @@ pub const DEFAULT_PREWARM_MDLS: &[&str] = &[
     "models/rshell.mdl",
     "models/rshell_big.mdl",
     "models/shotgunshell.mdl",
+    "models/hgibs.mdl",
+    "models/glassgibs.mdl",
+    "models/woodgibs.mdl",
+    "models/metalplategibs.mdl",
     "models/w_hegrenade.mdl",
     "models/w_flashbang.mdl",
     "models/w_smokegrenade.mdl",
@@ -209,6 +222,9 @@ pub struct RenderSettings<'a> {
     pub gl_round_down: i32,
     pub fov_deg: f32,
     pub viewmodel_fov: f32,
+    /// `gl_widescreen_yfov`: `true` = Hor+ (`4:3` vertical FOV preserved, Build 10210 default),
+    /// `false` = classic Vert- (horizontal FOV fixed).
+    pub gl_widescreen_yfov: bool,
     pub aspect_mode: &'a str,
     pub texture_mode: TextureFilterMode,
     pub anisotropy: u16,
@@ -236,6 +252,7 @@ impl Default for RenderSettings<'static> {
             gl_round_down: 3,
             fov_deg: 90.0,
             viewmodel_fov: 90.0,
+            gl_widescreen_yfov: true,
             aspect_mode: "widescreen",
             texture_mode: TextureFilterMode::LinearMipmapLinear,
             anisotropy: 1,
@@ -972,7 +989,7 @@ impl Renderer {
         let mut prepared_scene_studio = None;
         let mut prepared_sprites = None;
 
-        let draw_lists: Option<DrawLists> = self.entity_scene.as_ref().map(|frame| {
+        let mut draw_lists: Option<DrawLists> = self.entity_scene.as_ref().map(|frame| {
             build_draw_lists_tracked(frame, &self.models, Some(&mut self.fx_fade_tracker))
         });
         self.bsp.set_skip_submodels(draw_lists.is_some());
@@ -1045,7 +1062,13 @@ impl Renderer {
             );
             self.bsp
                 .prepare_world_pvs(&self.device, &self.queue, camera.position, settings.r_vis);
-            let proj = camera.proj_matrix(vw, vh, settings.fov_deg, settings.aspect_mode);
+            let proj = camera.proj_matrix_yfov(
+                vw,
+                vh,
+                settings.fov_deg,
+                settings.aspect_mode,
+                settings.gl_widescreen_yfov,
+            );
             let view_mat = camera.view_matrix();
             let view_proj = proj * view_mat;
 
@@ -1081,12 +1104,14 @@ impl Renderer {
                 Some(&self.models),
             );
 
+            let mut vm_muzzle_atts: Option<[Vec3; 4]> = None;
             if let (Some(vfs), Some(vm)) = (scene.vfs, scene.viewmodel.as_ref()) {
-                let vm_proj = camera.viewmodel_proj_matrix_fov(
+                let vm_proj = camera.viewmodel_proj_matrix_yfov(
                     vw,
                     vh,
                     settings.viewmodel_fov,
                     settings.aspect_mode,
+                    settings.gl_widescreen_yfov,
                 );
                 let vm_vp = vm_proj * view_mat;
                 let vm_inst = StudioInstance {
@@ -1144,6 +1169,7 @@ impl Renderer {
                     std::slice::from_ref(&vm_inst),
                     &vm_params,
                 ));
+                vm_muzzle_atts = self.query_viewmodel_attachments(&vm_inst);
             }
 
             if let (Some(lists), Some(_)) = (&draw_lists, &self.entity_scene) {
@@ -1159,42 +1185,53 @@ impl Renderer {
             }
 
             if let (Some(lists), Some(frame), Some(vfs)) =
-                (&draw_lists, &self.entity_scene, scene.vfs)
+                (&mut draw_lists, &self.entity_scene, scene.vfs)
             {
-                let to_instance = |d: &StudioDraw| -> Option<StudioInstance<'_>> {
+                let to_instance = |d: &StudioDraw| -> Option<(u16, StudioInstance<'_>)> {
                     let entry = self.models.get(d.model)?;
-                    (entry.kind == ModelKind::Studio).then(|| StudioInstance {
-                        model_path: entry.name.as_str(),
-                        transform: d.matrix,
-                        sequence: d.sequence,
-                        frame: d.frame,
-                        animtime: d.animtime,
-                        framerate: d.framerate,
-                        now: frame.time,
-                        body: d.body,
-                        skin: d.skin,
-                        controllers: d.controllers,
-                        mouth: d.mouth,
-                        blending: d.blending,
-                        gait: d.gait,
-                        prev_sequence: d.prev_sequence,
-                        prev_seq_blending: d.prev_seq_blending,
-                        light_rgb: sample_light_at(d.origin),
-                        rendermode: d.mode,
-                        renderfx: d.renderfx,
-                        rendercolor: d.rendercolor,
-                        renderamt: d.renderamt,
-                        blend: d.blend,
-                        flip_winding: false,
-                        attached_model: d
-                            .attached
-                            .and_then(|h| self.models.get(h))
-                            .map(|e| e.name.as_str()),
-                        xray_color: d.xray_color,
+                    (entry.kind == ModelKind::Studio).then(|| {
+                        (
+                            d.entity_index,
+                            StudioInstance {
+                                model_path: entry.name.as_str(),
+                                transform: d.matrix,
+                                sequence: d.sequence,
+                                frame: d.frame,
+                                animtime: d.animtime,
+                                framerate: d.framerate,
+                                now: frame.time,
+                                body: d.body,
+                                skin: d.skin,
+                                controllers: d.controllers,
+                                mouth: d.mouth,
+                                blending: d.blending,
+                                gait: d.gait,
+                                prev_sequence: d.prev_sequence,
+                                prev_seq_blending: d.prev_seq_blending,
+                                light_rgb: sample_light_at(d.origin),
+                                rendermode: d.mode,
+                                renderfx: d.renderfx,
+                                rendercolor: d.rendercolor,
+                                renderamt: d.renderamt,
+                                blend: d.blend,
+                                flip_winding: false,
+                                attached_model: d
+                                    .attached
+                                    .and_then(|h| self.models.get(h))
+                                    .map(|e| e.name.as_str()),
+                                xray_color: d.xray_color,
+                            },
+                        )
                     })
                 };
-                let studio: Vec<StudioInstance<'_>> =
-                    lists.studio.iter().filter_map(to_instance).collect();
+                let mut studio_entity_ids: Vec<u16> = Vec::with_capacity(lists.studio.len());
+                let mut studio: Vec<StudioInstance<'_>> = Vec::with_capacity(lists.studio.len());
+                for d in &lists.studio {
+                    if let Some((eid, inst)) = to_instance(d) {
+                        studio_entity_ids.push(eid);
+                        studio.push(inst);
+                    }
+                }
                 let scene_params = MdlPassParams {
                     view_proj,
                     camera_pos: camera.position,
@@ -1230,6 +1267,30 @@ impl Renderer {
                     &frame.shadows,
                     &scene_params,
                 );
+
+                // Snap muzzleflash sprites (`5001..5031` viewmodel & 3P `EF_MUZZLEFLASH`) to
+                // exact posed studio attachment barrel tips via `query_*_attachments`.
+                for spr in &mut lists.sprites {
+                    let Some((src_ent, att_idx)) = spr.attachment_anchor else {
+                        continue;
+                    };
+                    let idx = usize::from(att_idx).min(3);
+                    let pos = if src_ent == 0 {
+                        vm_muzzle_atts.map(|atts| atts[idx])
+                    } else {
+                        studio_entity_ids
+                            .iter()
+                            .position(|&eid| eid == src_ent)
+                            .and_then(|pos| studio.get(pos))
+                            .and_then(|inst| self.mdl_scene.query_instance_attachments(inst))
+                            .map(|atts| atts[idx])
+                    };
+                    if let Some(p) = pos
+                        && p.is_finite()
+                    {
+                        spr.origin = p;
+                    }
+                }
 
                 if !lists.sprites.is_empty() {
                     let spr_params = SpritePassParams {
@@ -1322,7 +1383,13 @@ impl Renderer {
                 pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
                 pass.set_scissor_rect(vx as u32, vy as u32, vw as u32, vh as u32);
 
-                let proj = camera.proj_matrix(vw, vh, settings.fov_deg, settings.aspect_mode);
+                let proj = camera.proj_matrix_yfov(
+                    vw,
+                    vh,
+                    settings.fov_deg,
+                    settings.aspect_mode,
+                    settings.gl_widescreen_yfov,
+                );
                 let view_proj = proj * camera.view_matrix();
                 let sky_view_proj = proj * camera.sky_view_matrix();
 

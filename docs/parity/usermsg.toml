@@ -362,3 +362,28 @@ evidence = "crates/cs-game/tests/objective_rounds.rs::give_c4_rotates (sent at r
 id = "HudTextArgs"
 status = "tested"
 evidence = "crates/cs-game/tests/hud_extras.rs::the_first_buy_hint_of_a_round_is_a_hudtextargs and the other hint tests of that file (the hint messages, the yellow tips; ported from hintmessage.cpp in crates/cs-game/src/hint.rs); crates/cs-proto48/src/usermsg.rs::tests::phase10_hud_usermsgs_roundtrip; crates/cs-clientcore/src/hud.rs::tests::phase10_hud_text_spec_and_damage_history_reduce; crates/cs-client/tests/phase10_ui.rs::ui_hud_center_and_hint_text_formats_hudtextargs_and_centertime. The golden join diff of 2026-11-22 shows a byte-identical HudTextArgs, but the item is not marked verified on that alone"
+
+[[item]]
+id = "BotProgress"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::build_10210_brass_25_byte_9_coord_roundtrip_and_registry_completeness"
+
+[[item]]
+id = "VoiceMask"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::build_10210_brass_25_byte_9_coord_roundtrip_and_registry_completeness"
+
+[[item]]
+id = "ReqState"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-proto48/src/usermsg.rs::tests::build_10210_brass_25_byte_9_coord_roundtrip_and_registry_completeness"
+
+[[item]]
+id = "Account"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
+
+[[item]]
+id = "HealthInfo"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"

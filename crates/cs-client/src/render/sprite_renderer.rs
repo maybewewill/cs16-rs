@@ -844,6 +844,7 @@ mod tests {
                 color: [0.5, 0.5, 0.5],
                 distance_sq: 10_000.0 - (i as f32),
                 rank: 0,
+                attachment_anchor: None,
             })
             .collect();
         let paths: Vec<Option<&str>> = vec![Some("sprites/gas_puff_01.spr"); 45];

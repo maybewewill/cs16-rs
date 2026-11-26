@@ -62,7 +62,10 @@ fn wav_2d_playback_renders_pcm() {
 
     let mut out = vec![0.0f32; (MIX_SAMPLE_RATE as usize / 20) * 2];
     mixer.mix_frames(&mut out);
-    assert!(rms(&out) > 0.15, "2D WAV playback must render non-silent PCM");
+    assert!(
+        rms(&out) > 0.15,
+        "2D WAV playback must render non-silent PCM"
+    );
 
     if let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) {
         let candidate = ["sound/weapons/ak47-1.wav", "sound/items/smallmedkit1.wav"]
@@ -101,7 +104,10 @@ fn wav_cue_and_smpl_loop_points_wrap() {
     mixer.mix_frames(&mut out);
 
     let tail = &out[out.len() - 4096..];
-    assert!(rms(tail) > 0.15, "looped smpl WAV must keep playing seamlessly in tail");
+    assert!(
+        rms(tail) > 0.15,
+        "looped smpl WAV must keep playing seamlessly in tail"
+    );
     let (dyn_active, _) = mixer.active_channel_counts();
     assert_eq!(dyn_active, 1);
 }
@@ -136,18 +142,35 @@ fn channels_priorities_alter_and_stopsound() {
     assert!((lg - 0.25).abs() < 0.03 && (rg - 0.25).abs() < 0.03);
 
     // 3. SND_STOP & SoundCommand::Stop kill only that channel; stop_all clears all dynamic + static.
-    let mut stop_flag = SoundStart::by_name("weapons/test_fire.wav", 2, 1, Vec3::ZERO, 0.0, 0.0, 100);
+    let mut stop_flag =
+        SoundStart::by_name("weapons/test_fire.wav", 2, 1, Vec3::ZERO, 0.0, 0.0, 100);
     stop_flag.flags = 1 << 5; // SND_STOP
     mixer.start_sound(None, &stop_flag, false, None);
     assert_eq!(mixer.active_channel_counts(), (4, 0));
 
     // Fill past MAX_DYNAMIC_CHANNELS + MAX_STATIC_CHANNELS to verify capped priority eviction.
     for i in 0..(MAX_DYNAMIC_CHANNELS + 16) {
-        let s = SoundStart::by_name("weapons/test_fire.wav", 10 + i as u16, 1, Vec3::ZERO, 0.5, 0.0, 100);
+        let s = SoundStart::by_name(
+            "weapons/test_fire.wav",
+            10 + i as u16,
+            1,
+            Vec3::ZERO,
+            0.5,
+            0.0,
+            100,
+        );
         mixer.start_sound(None, &s, false, None);
     }
     for i in 0..(MAX_STATIC_CHANNELS + 8) {
-        let s = SoundStart::by_name("weapons/test_fire.wav", 500 + i as u16, 6, Vec3::ZERO, 0.5, 0.8, 100);
+        let s = SoundStart::by_name(
+            "weapons/test_fire.wav",
+            500 + i as u16,
+            6,
+            Vec3::ZERO,
+            0.5,
+            0.8,
+            100,
+        );
         mixer.start_sound(None, &s, true, None);
     }
     let (dyn_cnt, stat_cnt) = mixer.active_channel_counts();
@@ -186,7 +209,10 @@ fn goldsrc_distance_attenuation_and_stereo_pan() {
     );
     mixer.start_sound(None, &right_src, false, None);
     let (l_pan, r_pan) = mixer.channel_gains(10, 2).expect("right source active");
-    assert!(r_pan > l_pan * 2.0, "right pan gain {r_pan} should dominate left {l_pan}");
+    assert!(
+        r_pan > l_pan * 2.0,
+        "right pan gain {r_pan} should dominate left {l_pan}"
+    );
 
     let mut pan_buf = vec![0.0f32; 4096];
     mixer.mix_frames(&mut pan_buf);
@@ -194,13 +220,32 @@ fn goldsrc_distance_attenuation_and_stereo_pan() {
     mixer.stop_all();
 
     // 2. Closer source vs farther source under ATTN_NORM (0.8) attenuates monotonically.
-    let near_src = SoundStart::by_name("player/step.wav", 11, 2, Vec3::new(100.0, 0.0, 0.0), 1.0, 0.8, 100);
-    let far_src = SoundStart::by_name("player/step.wav", 12, 2, Vec3::new(600.0, 0.0, 0.0), 1.0, 0.8, 100);
+    let near_src = SoundStart::by_name(
+        "player/step.wav",
+        11,
+        2,
+        Vec3::new(100.0, 0.0, 0.0),
+        1.0,
+        0.8,
+        100,
+    );
+    let far_src = SoundStart::by_name(
+        "player/step.wav",
+        12,
+        2,
+        Vec3::new(600.0, 0.0, 0.0),
+        1.0,
+        0.8,
+        100,
+    );
     mixer.start_sound(None, &near_src, false, None);
     mixer.start_sound(None, &far_src, false, None);
     let (near_l, _) = mixer.channel_gains(11, 2).expect("near active");
     let (far_l, _) = mixer.channel_gains(12, 2).expect("far active");
-    assert!(near_l > far_l * 1.5, "near gain {near_l} should exceed far gain {far_l}");
+    assert!(
+        near_l > far_l * 1.5,
+        "near gain {near_l} should exceed far gain {far_l}"
+    );
 }
 
 #[test]
@@ -266,7 +311,11 @@ fn goldsrc_fractional_pitch_shifting() {
     );
     let mut tmp = vec![0.0f32; (MIX_SAMPLE_RATE as usize / 10) * 2];
     mixer.mix_frames(&mut tmp); // 100 ms: at 2x speed, a 100 ms WAV completes (~50 ms)
-    assert_eq!(mixer.active_channel_counts().0, 0, "pitch=200 should finish in <=100ms");
+    assert_eq!(
+        mixer.active_channel_counts().0,
+        0,
+        "pitch=200 should finish in <=100ms"
+    );
 
     mixer.start_sound(
         None,
@@ -275,7 +324,11 @@ fn goldsrc_fractional_pitch_shifting() {
         None,
     );
     mixer.mix_frames(&mut tmp); // 100 ms at 0.5x speed -> takes ~200 ms, still active
-    assert_eq!(mixer.active_channel_counts().0, 1, "pitch=50 should still be playing at 100ms");
+    assert_eq!(
+        mixer.active_channel_counts().0,
+        1,
+        "pitch=50 should still be playing at 100ms"
+    );
 
     // Retail `hw.dll:FUN_10202bf0`: `(timescale + 1.0) * 0.5` pitch scaling.
     mixer.stop_all();
@@ -287,7 +340,11 @@ fn goldsrc_fractional_pitch_shifting() {
         None,
     );
     mixer.mix_frames(&mut tmp); // 100 ms WAV at 2.0x speed completes in ~50 ms
-    assert_eq!(mixer.active_channel_counts().0, 0, "timescale=3.0 should play at 2x pitch");
+    assert_eq!(
+        mixer.active_channel_counts().0,
+        0,
+        "timescale=3.0 should play at 2x pitch"
+    );
 }
 
 #[test]
@@ -339,7 +396,10 @@ fn sentences_txt_and_vox_concatenation() {
     {
         let retail = SentenceTable::parse(&raw);
         let hg = retail.resolve("!HG_GREN1");
-        assert!(hg.is_some(), "retail sentences.txt should resolve !HG_GREN1");
+        assert!(
+            hg.is_some(),
+            "retail sentences.txt should resolve !HG_GREN1"
+        );
         assert!(hg.unwrap().iter().all(|w| w.path.starts_with("hgrunt/")));
     }
 }
@@ -397,14 +457,20 @@ fn underwater_muffling_lowpass_filters_audio() {
     let low_in: Vec<f32> = (0..4_000)
         .map(|i| (2.0 * std::f32::consts::PI * 180.0 * i as f32 / MIX_SAMPLE_RATE as f32).sin())
         .collect();
-    let low_out: Vec<f32> = low_in.iter().map(|&x| uw_low.process_frame(x, x).0).collect();
+    let low_out: Vec<f32> = low_in
+        .iter()
+        .map(|&x| uw_low.process_frame(x, x).0)
+        .collect();
 
     let mut uw_high = RoomDsp::new(MIX_SAMPLE_RATE);
     uw_high.set_underwater(true);
     let high_in: Vec<f32> = (0..4_000)
         .map(|i| (2.0 * std::f32::consts::PI * 4_500.0 * i as f32 / MIX_SAMPLE_RATE as f32).sin())
         .collect();
-    let high_out: Vec<f32> = high_in.iter().map(|&x| uw_high.process_frame(x, x).0).collect();
+    let high_out: Vec<f32> = high_in
+        .iter()
+        .map(|&x| uw_high.process_frame(x, x).0)
+        .collect();
     assert!(rms(&low_out[500..]) > rms(&high_out[500..]) * 5.0);
 }
 
@@ -413,7 +479,13 @@ fn soundfade_attenuates_and_recovers_master_gain() {
     let mut mixer = GoldSrcMixer::new();
     mixer.set_volumes(1.0, 0.25);
     mixer.set_room_off(true);
-    let tone = encode_test_wav_pcm16(22_050, 1, &sine_i16(22_050, 300.0, 176_400, 0.8), None, None);
+    let tone = encode_test_wav_pcm16(
+        22_050,
+        1,
+        &sine_i16(22_050, 300.0, 176_400, 0.8),
+        None,
+        None,
+    );
     mixer.insert_cached_wav("ambience/drone.wav", &tone);
     mixer.start_sound(
         None,
@@ -437,7 +509,10 @@ fn soundfade_attenuates_and_recovers_master_gain() {
     mixer.mix_frames(&mut held); // t=0.5..1.0s
     let mut muted = vec![0.0f32; (MIX_SAMPLE_RATE as usize / 2) * 2];
     mixer.mix_frames(&mut muted); // t=1.0..1.5s inside hold
-    assert!(rms(&muted) < rms(&half_sec) * 0.1, "soundfade hold must attenuate output");
+    assert!(
+        rms(&muted) < rms(&half_sec) * 0.1,
+        "soundfade hold must attenuate output"
+    );
 
     // Advance through remainder of hold (1.5..2.0s) and fade_in (2.0..3.0s) into full recovery (3.0..3.5s).
     let mut fade_in = vec![0.0f32; (MIX_SAMPLE_RATE as usize * 3 / 2) * 2];
@@ -454,8 +529,16 @@ fn soundfade_attenuates_and_recovers_master_gain() {
 fn cdtrack_and_mp3_console_commands() {
     let mut cvars = CVarRegistry::new_with_defaults();
     let actions = cvars.execute_script("mp3 loop media/Half-Life03.mp3; cd play 5; stopsound");
-    assert!(actions.iter().any(|a| matches!(a, EngineAction::Mp3Command(_))));
-    assert!(actions.iter().any(|a| matches!(a, EngineAction::CdCommand(_))));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, EngineAction::Mp3Command(_)))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, EngineAction::CdCommand(_)))
+    );
     assert!(actions.iter().any(|a| matches!(a, EngineAction::StopSound)));
 
     let mut mc = MusicController::new();
@@ -519,8 +602,16 @@ fn gameplay_sound_events_radio_c4_footsteps_and_roomtype_drive_mixer() {
         mixer.insert_cached_wav(path, &clip);
     }
 
-    for token in ["%!MRAD_LOCKNLOAD", "%!MRAD_BOMBPL", "%!MRAD_BOMBDEF", "%!MRAD_RESCUED", "%!MRAD_TERWIN"] {
-        let words = sentences.resolve(token).unwrap_or_else(|| panic!("resolve {token}"));
+    for token in [
+        "%!MRAD_LOCKNLOAD",
+        "%!MRAD_BOMBPL",
+        "%!MRAD_BOMBDEF",
+        "%!MRAD_RESCUED",
+        "%!MRAD_TERWIN",
+    ] {
+        let words = sentences
+            .resolve(token)
+            .unwrap_or_else(|| panic!("resolve {token}"));
         let s = SoundStart::by_name(token, 0, 2, Vec3::ZERO, 1.0, 0.0, 100);
         mixer.start_vox_words(None, &words, &s, false, None);
     }
@@ -542,7 +633,10 @@ fn gameplay_sound_events_radio_c4_footsteps_and_roomtype_drive_mixer() {
 
     let mut out = vec![0.0f32; (MIX_SAMPLE_RATE as usize / 20) * 2];
     mixer.mix_frames(&mut out);
-    assert!(rms(&out) > 0.05, "gameplay event sounds must render active mixer PCM");
+    assert!(
+        rms(&out) > 0.05,
+        "gameplay event sounds must render active mixer PCM"
+    );
 }
 
 #[test]
@@ -568,20 +662,26 @@ fn material_impacts_and_predicted_footsteps() {
 
     let starts = build_impact_sounds(Vec3::new(10.0, 20.0, 30.0), b'M', 7);
     assert_eq!(starts.len(), 2);
-    assert_eq!(reload_sound_path(0), "weapons/generic_reload.wav");
-    assert_eq!(reload_sound_path(1), "weapons/generic_shot_reload.wav");
+    assert_eq!(reload_sound_path(0), "weapons/generic_shot_reload.wav");
+    assert_eq!(reload_sound_path(1), "weapons/generic_reload.wav");
 
     // Verify all mapped impact & reload WAV paths actually resolve in retail HL1/CS1.6 VFS.
     if let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) {
         for &tex in b"CMWGFDTVY" {
             for seed in 0..8 {
                 let (p, _, _) = material_impact_sound(tex, seed);
-                assert!(vfs.exists(&format!("sound/{p}")), "missing retail asset sound/{p}");
+                assert!(
+                    vfs.exists(&format!("sound/{p}")),
+                    "missing retail asset sound/{p}"
+                );
             }
         }
         for kind in [0u8, 1u8] {
             let rp = reload_sound_path(kind);
-            assert!(vfs.exists(&format!("sound/{rp}")), "missing retail asset sound/{rp}");
+            assert!(
+                vfs.exists(&format!("sound/{rp}")),
+                "missing retail asset sound/{rp}"
+            );
         }
     }
 }
@@ -600,7 +700,9 @@ fn voice_opus_native_loopback_jitter_and_plc() {
 
     // 60 ms of 440 Hz mic speech at 24 kHz (= 3 frames of 480 samples).
     let mic: Vec<f32> = (0..1_440)
-        .map(|i| 0.35 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / VOICE_SAMPLE_RATE as f32).sin())
+        .map(|i| {
+            0.35 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / VOICE_SAMPLE_RATE as f32).sin()
+        })
         .collect();
     mgr.push_mic_samples(&mic, VOICE_SAMPLE_RATE, 1.0, true, false, 0.5, 5.0);
     let pkts = mgr.take_outgoing();
@@ -633,7 +735,11 @@ fn voice_opus_native_loopback_jitter_and_plc() {
     );
     let decoded = rx.drain_decoded(true);
     assert_eq!(decoded.len(), 3, "frame 0 + PLC frame 1 + frame 2 expected");
-    assert!(decoded.iter().all(|(slot, rate, _)| *slot == 2 && *rate == VOICE_SAMPLE_RATE));
+    assert!(
+        decoded
+            .iter()
+            .all(|(slot, rate, _)| *slot == 2 && *rate == VOICE_SAMPLE_RATE)
+    );
     assert!(rx.active_speakers(1.05).contains(&2));
 
     // When `voice_enable = false`, drain yields empty playback.
@@ -658,7 +764,10 @@ fn voice_goldsrc_compat_steam_opus_miles_and_speex() {
 
     let mut corrupted = pkt.clone();
     corrupted[10] ^= 0xFF;
-    assert!(decode_steam_opus_plc(&corrupted).is_none(), "bad CRC must fail");
+    assert!(
+        decode_steam_opus_plc(&corrupted).is_none(),
+        "bad CRC must fail"
+    );
 
     // 2. voice_miles 11025 Hz 4-bit IMA-ADPCM roundtrip + VoiceManager ingest (2 frames prime jitter buffer).
     let src_i16 = sine_i16(11_025, 440.0, 1024, 0.5);
@@ -680,14 +789,19 @@ fn voice_goldsrc_compat_steam_opus_miles_and_speex() {
     miles.push_mic_samples(&mic_f32, 11_025, 0.5, true, true, 0.5, 5.0);
     let miles_pcm = miles.drain_decoded(true);
     assert!(
-        miles_pcm.iter().any(|(slot, rate, s)| *slot == 255 && *rate == 11_025 && !s.is_empty()),
+        miles_pcm
+            .iter()
+            .any(|(slot, rate, s)| *slot == 255 && *rate == 11_025 && !s.is_empty()),
         "voice_miles loopback must produce 11025 Hz PCM"
     );
 
     // 3. voice_speex narrowband framing & PLC fallback.
     let framed = frame_speex_nb_packet(3, 42, &[0x11; 28]);
     let framed2 = frame_speex_nb_packet(3, 43, &[0x11; 28]);
-    assert_eq!(parse_speex_nb_packet(&framed), Some((3, 42, [0x11; 28].as_slice())));
+    assert_eq!(
+        parse_speex_nb_packet(&framed),
+        Some((3, 42, [0x11; 28].as_slice()))
+    );
     let mut speex = VoiceManager::new();
     speex.handle_event(
         VoiceEvent::Init {
@@ -697,10 +811,26 @@ fn voice_goldsrc_compat_steam_opus_miles_and_speex() {
         0.0,
     );
     assert_eq!(speex.codec(), VoiceCodecKind::SpeexNb { quality: 3 });
-    speex.handle_event(VoiceEvent::Data { player_slot: 4, data: framed }, 0.2);
-    speex.handle_event(VoiceEvent::Data { player_slot: 4, data: framed2 }, 0.22);
+    speex.handle_event(
+        VoiceEvent::Data {
+            player_slot: 4,
+            data: framed,
+        },
+        0.2,
+    );
+    speex.handle_event(
+        VoiceEvent::Data {
+            player_slot: 4,
+            data: framed2,
+        },
+        0.22,
+    );
     let speex_out = speex.drain_decoded(true);
-    assert!(speex_out.iter().any(|(slot, rate, s)| *slot == 4 && *rate == 8_000 && s.len() == 160));
+    assert!(
+        speex_out
+            .iter()
+            .any(|(slot, rate, s)| *slot == 4 && *rate == 8_000 && s.len() == 160)
+    );
 }
 
 #[test]
@@ -721,7 +851,15 @@ fn classic_audio_defaults_and_resampling_and_sound_list() {
     mixer.update_listener_and_entities(listener, &HashMap::new(), None);
     mixer.insert_cached_wav("weapons/ak47-1.wav", &wav);
 
-    let start = SoundStart::by_name("weapons/ak47-1.wav", 1, 2, Vec3::new(60.0, 0.0, 0.0), 1.0, 0.0, 100);
+    let start = SoundStart::by_name(
+        "weapons/ak47-1.wav",
+        1,
+        2,
+        Vec3::new(60.0, 0.0, 0.0),
+        1.0,
+        0.0,
+        100,
+    );
     mixer.start_sound(None, &start, true, None);
 
     let list = mixer.format_sound_list();
@@ -757,7 +895,8 @@ fn lock_free_audio_engine_predecodes_and_warms_signon_precache() {
 
     let (mut engine, mut offline) = AudioEngine::new_offline();
     let ak_wav = encode_test_wav_pcm16(22_050, 1, &sine_i16(22_050, 440.0, 2_205, 0.7), None, None);
-    let step_wav = encode_test_wav_pcm16(22_050, 1, &sine_i16(22_050, 260.0, 2_205, 0.6), None, None);
+    let step_wav =
+        encode_test_wav_pcm16(22_050, 1, &sine_i16(22_050, 260.0, 2_205, 0.6), None, None);
     let ui_wav = encode_test_wav_pcm16(22_050, 1, &sine_i16(22_050, 880.0, 1_100, 0.5), None, None);
 
     let vfs = Vfs::from_memory([
@@ -794,14 +933,20 @@ fn lock_free_audio_engine_predecodes_and_warms_signon_precache() {
     engine.play_2d(None, "weapons/ak47-1.wav", 1.0);
     let mut out = vec![0.0f32; 2048];
     offline.mix_samples(&mut out);
-    assert!(rms(&out) > 0.1, "pre-decoded sound must mix on audio thread without VFS");
+    assert!(
+        rms(&out) > 0.1,
+        "pre-decoded sound must mix on audio thread without VFS"
+    );
     assert_eq!(offline.active_channel_counts(), (1, 0));
 
     // Also verify retail signon warmup if CS 1.6 gamedir is installed.
     if let Ok(retail_vfs) = Vfs::discover(None, VfsConfig::default()) {
         let (mut retail_engine, _) = AudioEngine::new_offline();
         let retail_warmed = retail_engine.warmup_precache(&retail_vfs, &precache);
-        assert!(retail_warmed >= 2, "expected retail ak47/step/ui WAVs warmed, got {retail_warmed}");
+        assert!(
+            retail_warmed >= 2,
+            "expected retail ak47/step/ui WAVs warmed, got {retail_warmed}"
+        );
         assert!(retail_engine.is_wav_cached("weapons/ak47-1.wav"));
     }
 }

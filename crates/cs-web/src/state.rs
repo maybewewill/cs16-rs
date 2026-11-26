@@ -194,6 +194,7 @@ pub struct WebClientState {
     crosshair_shots_fired: i32,
     crosshair_last_weapon: u8,
     crosshair_last_clip: i32,
+    crosshair_last_shot_time: f64,
     last_dt: f32,
     loc: Option<LocalizationTable>,
     vgui_rt: VguiRuntime,
@@ -259,6 +260,7 @@ impl WebClientState {
             crosshair_shots_fired: 0,
             crosshair_last_weapon: 0,
             crosshair_last_clip: 0,
+            crosshair_last_shot_time: 0.0,
             last_dt: 0.016,
             loc: None,
             vgui_rt: VguiRuntime::new(),
@@ -544,8 +546,62 @@ impl WebClientState {
         self.crosshair_shots_fired = 0;
         self.crosshair_last_weapon = 0;
         self.crosshair_last_clip = 0;
+        self.crosshair_last_shot_time = 0.0;
         self.buy_team_class_ui.close();
         self.queued_audio.push(WebAudioEvent::StopAll);
+    }
+
+    /// Returns `movevars.wave_height` from the active session's `svc_newmovevars` (or `0.0`).
+    pub fn movevars_wave_height(&self) -> f32 {
+        match &self.session {
+            SessionMode::Idle => 0.0,
+            SessionMode::Local { game, .. } => {
+                game.connection().movevars().map_or(0.0, |m| m.wave_height)
+            }
+            SessionMode::Remote { conn, .. } => conn.movevars().map_or(0.0, |m| m.wave_height),
+        }
+    }
+
+    /// Returns server sun lighting `(sky_vec, sky_color)` from `svc_newmovevars` when populated.
+    pub fn movevars_sky_lighting(&self) -> Option<(Vec3, Option<[f32; 3]>)> {
+        let mv = match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game.connection().movevars(),
+            SessionMode::Remote { conn, .. } => conn.movevars(),
+        }?;
+        let v = Vec3::from_array(mv.skyvec);
+        let has_vec = v.is_finite() && v.length_squared() > 1e-4;
+        let col = mv.skycolor;
+        let has_col =
+            col.iter().all(|c| c.is_finite()) && (col[0] > 0.0 || col[1] > 0.0 || col[2] > 0.0);
+        if has_vec || has_col {
+            Some((
+                if has_vec {
+                    v.normalize()
+                } else {
+                    Vec3::new(0.0, 0.0, -1.0)
+                },
+                has_col.then_some([
+                    col[0].clamp(0.0, 255.0),
+                    col[1].clamp(0.0, 255.0),
+                    col[2].clamp(0.0, 255.0),
+                ]),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Inspects in-memory `!MD5` custom spray WADs received via `svc_customization`.
+    pub fn with_custom_sprays<R>(
+        &self,
+        f: impl FnOnce(&BTreeMap<[u8; 16], Vec<u8>>) -> R,
+    ) -> Option<R> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => Some(f(&game.connection().fx().hud.custom_sprays)),
+            SessionMode::Remote { conn, .. } => Some(f(&conn.fx().hud.custom_sprays)),
+        }
     }
 
     pub fn push_net_packet(&mut self, bytes: Vec<u8>) {
@@ -1074,6 +1130,37 @@ impl WebClientState {
         };
 
         let default_fov = self.cvars.get_f32("default_fov").clamp(60.0, 120.0);
+        let corpsestay = {
+            let v = self.cvars.get_f32("cl_corpsestay");
+            if v.is_finite() { v.max(0.0) } else { 600.0 }
+        };
+        let cl_weather_i = self.cvars.get_i32("cl_weather").clamp(0, 3);
+        let (view_entity, predicted_view_anims) = match &mut self.session {
+            SessionMode::Idle => (None, Vec::new()),
+            SessionMode::Local { game, .. } => {
+                let conn = game.connection_mut();
+                conn.fx_mut().set_corpse_stay(f64::from(corpsestay));
+                conn.fx_mut().step_geiger(sess_now);
+                (
+                    conn.view_entity(),
+                    conn.drain_view_anims()
+                        .into_iter()
+                        .map(|a| (a.seq, a.body))
+                        .collect(),
+                )
+            }
+            SessionMode::Remote { conn, .. } => {
+                conn.fx_mut().set_corpse_stay(f64::from(corpsestay));
+                conn.fx_mut().step_geiger(sess_now);
+                (
+                    conn.view_entity(),
+                    conn.drain_view_anims()
+                        .into_iter()
+                        .map(|a| (a.seq, a.body))
+                        .collect(),
+                )
+            }
+        };
         let inputs = ViewInputs {
             now: sess_now,
             frametime: dt,
@@ -1087,11 +1174,17 @@ impl WebClientState {
             cl_rollangle: self.cvars.get_f32("cl_rollangle"),
             cl_rollspeed: self.cvars.get_f32("cl_rollspeed"),
             cl_viewmodel_lag: self.cvars.get_f32("cl_viewmodel_lag"),
-            cl_weather: self.cvars.get_bool("cl_weather"),
+            cl_weather: cl_weather_i > 0,
+            cl_weather_density: cl_weather_i.max(1) as u8,
             sv_cheats: self.cvars.get_bool("sv_cheats"),
             sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
             sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
             spec_xray: self.cvars.get_bool("spec_xray"),
+            cl_time: None,
+            view_entity,
+            predicted_view_anims,
+            cl_lw: self.cvars.get_bool("cl_lw"),
+            corpsestay,
         };
         let view_angles = Vec3::new(self.camera.pitch_deg, self.camera.yaw_deg, 0.0);
 
@@ -2026,19 +2119,35 @@ impl WebClientState {
             })
             .unwrap_or((100, 0, false, false, 0, 0, -1, 0));
         let hud_vis = compute_hud_visibility(fv.alive, hud_health, hud_hidden, hud_timer_vis);
+        let cur_sess_now = match &self.session {
+            SessionMode::Idle => 0.0,
+            SessionMode::Local { game, pending } => game.time() + *pending,
+            SessionMode::Remote { now, .. } => *now,
+        };
         if hud_vis.crosshair && !scoped && should_draw_dynamic_crosshair(fv.fov, wid) {
             if wid != self.crosshair_last_weapon {
                 self.crosshair_shots_fired = 0;
                 self.crosshair_last_weapon = wid;
                 self.crosshair_last_clip = clip;
+                self.crosshair_last_shot_time = cur_sess_now;
             } else if clip >= 0 {
                 if clip < self.crosshair_last_clip {
                     self.crosshair_shots_fired += self.crosshair_last_clip - clip;
+                    self.crosshair_last_shot_time = cur_sess_now;
                     if self.crosshair_shots_fired > 600 {
                         self.crosshair_shots_fired = 1;
                     }
+                } else if clip > self.crosshair_last_clip {
+                    self.crosshair_shots_fired = 0;
                 }
                 self.crosshair_last_clip = clip;
+            }
+            let firing = self.input.actions.contains("attack");
+            if !firing
+                && self.crosshair_shots_fired > 0
+                && cur_sess_now - self.crosshair_last_shot_time > 0.22
+            {
+                self.crosshair_shots_fired = 0;
             }
             let (on_ground, ducking, speed_2d, wflags) = match &self.session {
                 SessionMode::Idle => (true, false, 0.0, 0),

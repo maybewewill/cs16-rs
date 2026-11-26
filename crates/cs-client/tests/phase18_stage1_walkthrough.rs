@@ -139,10 +139,19 @@ fn step_with_view(
 ) -> FrameView {
     game.connection_mut().queue_cmd(cmd);
     game.step();
+    let conn = game.connection_mut();
+    let view_entity = conn.view_entity();
+    let predicted_view_anims = conn
+        .drain_view_anims()
+        .into_iter()
+        .map(|a| (a.seq, a.body))
+        .collect();
     let inputs = ViewInputs {
         now: game.time(),
         frametime: 0.01,
         right_hand: true,
+        view_entity,
+        predicted_view_anims,
         ..ViewInputs::default()
     };
     let (fv, _) = view.build(game.connection_mut(), angles, &inputs);
@@ -357,18 +366,20 @@ fn step1_options_video_and_new_game_bots_tab() {
     assert_eq!(cvars.get_str("cl_crosshair_size"), "auto");
     assert_eq!(cvars.get_str("gl_texturemode"), "GL_LINEAR_MIPMAP_LINEAR");
 
-    // Re-open with updated target display CVars -> Apply emits VideoApplyRequest + persists CVars.
-    cvars.set("width", "1920");
-    cvars.set("height", "1080");
-    cvars.set("fullscreen", "1");
-    cvars.set("r_refdll", "vulkan");
+    // Re-open on Video tab: unchanged video settings must NOT trigger window resize, then
+    // staging a real Video display mode change emits `VideoApplyRequest` + persists CVars.
+    opts.open = true;
+    opts.tab = OptionsTab::Video;
+    opts.video_apply_requested = None;
+    run_opts(&mut opts, &mut cvars, &mut rt);
+    opts.apply_changes(&mut cvars);
+    assert_eq!(opts.video_apply_requested, None);
+
     cvars.set("gl_vsync", "1");
     cvars.set("cl_crosshair_size", "small");
     cvars.set("cl_crosshair_color", "50 250 50");
     cvars.set("gl_texturemode", "GL_LINEAR");
-    opts.open = true;
-    opts.tab = OptionsTab::Video;
-    run_opts(&mut opts, &mut cvars, &mut rt);
+    opts.select_video_mode(1920, 1080, true, "vulkan");
     opts.apply_changes(&mut cvars);
     assert!(opts.save_requested);
     assert_eq!(
@@ -1311,20 +1322,34 @@ fn step6_zbot_combat_and_crimson_blood_dust2_and_inferno() {
             .map(|e| e.vars.origin)
             .unwrap_or(Vec3::ZERO);
 
-        // Find a clear line 110 units away from player along the horizontal plane.
+        // Find a clear line 100 units to the target, preferring a direction with a solid wall
+        // within `TraceBleed`'s 172u back-trace behind the bot so `{blood` decals land reliably.
         let mut aim_dir = Vec3::X;
+        let mut fallback_dir: Option<Vec3> = None;
         for deg in (0..360).step_by(15) {
             let r = (deg as f32).to_radians();
             let d = Vec3::new(r.cos(), r.sin(), 0.0);
             let tr = coll.trace_world(
                 local_pos + Vec3::new(0.0, 0.0, 18.0),
-                local_pos + d * 140.0 + Vec3::new(0.0, 0.0, 18.0),
+                local_pos + d * 125.0 + Vec3::new(0.0, 0.0, 18.0),
                 Hull::Standing,
             );
             if tr.fraction >= 0.99 {
-                aim_dir = d;
-                break;
+                fallback_dir.get_or_insert(d);
+                let back_tr = coll.trace_world(
+                    local_pos + d * 100.0 + Vec3::new(0.0, 0.0, 18.0),
+                    local_pos + d * 255.0 + Vec3::new(0.0, 0.0, 18.0),
+                    Hull::Point,
+                );
+                if back_tr.fraction < 0.98 {
+                    aim_dir = d;
+                    fallback_dir = None;
+                    break;
+                }
             }
+        }
+        if let Some(d) = fallback_dir {
+            aim_dir = d;
         }
         let target_pos = local_pos + aim_dir * 100.0;
         let t_slot = (1..game.server().config().max_clients)

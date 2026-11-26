@@ -16,15 +16,15 @@ use cs_assets::mdl::{MdlSeqEvent, StudioModel, studio_sequence_linear_movements}
 use cs_assets::spr::GoldSrcSprite;
 use cs_clientcore::cvars::ClientCvars;
 use cs_clientcore::entities::ef;
-use cs_clientcore::events::{EventFx, FiredEvent, ViewAnim};
-use cs_clientcore::hud::{CustomDecalInfo, evaluate_lightstyles};
+use cs_clientcore::events::{BulletType, EventFx, FiredEvent, ViewAnim};
+use cs_clientcore::hud::{CorpseRecord, CustomDecalInfo, evaluate_lightstyles};
 use cs_clientcore::tempents::{
     DynamicLight, FxTrace, FxWorld, ModelRef, RenderEffect, RenderMode, TempEnt, ftent,
     goldsrc_palette_rgb,
 };
 use cs_clientcore::{
     ClientEffects, Connection, DemoPlayer, EmitInputs, EntityKind, ModelKind as CoreModelKind,
-    PrecacheTables, Prediction, SoundStart, VisibleEntity,
+    PrecacheTables, Prediction, SoundStart, VisibleEntity, bullet_impact_spec,
 };
 use cs_pm::collision::{CONTENTS_SOLID, Hull, WorldCollision};
 use cs_pm::pm::consts::{
@@ -32,14 +32,15 @@ use cs_pm::pm::consts::{
     CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
 };
 use cs_proto48::tempent::TempEffect;
-use cs_proto48::usermsg::CsUserMsg;
 use cs_transport::PacketTransport;
 use cs_vfs::Vfs;
 use glam::Vec3;
 
 use crate::render::decal_renderer::{DecalSpawn, query_submodel_faces_in_sphere};
 use crate::render::fx_renderer::{FxBeam, FxPoint};
-use crate::render::lighting::{DLightPool, GpuLightsUniform, SpotLight, compute_flashlight_spot};
+use crate::render::lighting::{
+    DLightPool, GpuLightsUniform, SpotLight, compute_flashlight_spot_for_entity,
+};
 use crate::render::mdl_renderer::{STUDIO_LOOPING, studio_frame, viewmodel_transform_with_angles};
 use crate::render::particles::{BeamSystem, ParticleSystem};
 use crate::render::scene::{
@@ -81,6 +82,12 @@ const MUZZLEFLASH_SPRITES: [&str; 4] = [
 ];
 /// Duration of a spawned muzzleflash sprite in seconds.
 const MUZZLEFLASH_LIFE_SECS: f64 = 0.045;
+/// Raindrop impact ring sprite emitted from sky-clipped outdoor `cl_weather` splashes.
+const WEATHER_SPLASH_SPRITE: &str = "sprites/wsplash3.spr";
+/// Duration of a spawned raindrop splash ring sprite in seconds.
+const WEATHER_SPLASH_LIFE_SECS: f64 = 0.25;
+/// Cap on simultaneously active weather splash sprites.
+const MAX_WEATHER_SPLASHES: usize = 32;
 /// Smooth alpha fade-out window (seconds) after `cl_corpsestay` expires.
 const CORPSE_FADE_SECS: f64 = 2.0;
 
@@ -173,6 +180,8 @@ pub struct ViewInputs {
     pub cl_rollspeed: f32,
     pub cl_viewmodel_lag: f32,
     pub cl_weather: bool,
+    /// `cl_weather` density tier (`1..=3`, default `1`). Ignored when `cl_weather == false`.
+    pub cl_weather_density: u8,
     pub sv_cheats: bool,
     pub sv_showimpacts: i32,
     pub sv_showhitboxes: bool,
@@ -208,6 +217,7 @@ impl Default for ViewInputs {
             cl_rollspeed: 200.0,
             cl_viewmodel_lag: 1.0,
             cl_weather: true,
+            cl_weather_density: 1,
             sv_cheats: false,
             sv_showimpacts: 0,
             sv_showhitboxes: false,
@@ -413,7 +423,6 @@ struct ViewAnimState {
 #[derive(Debug, Clone)]
 struct ActiveCorpse {
     model_path: String,
-    raw_origin: [i32; 3],
     origin: Vec3,
     angles: Vec3,
     sequence: i32,
@@ -421,6 +430,14 @@ struct ActiveCorpse {
     player_id: u8,
     spawn_time: f64,
     anim_offset_sec: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveWeatherSplash {
+    origin: Vec3,
+    born: f64,
+    die: f64,
+    scale: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -759,6 +776,7 @@ pub struct ViewBuilder {
     corpses: Vec<ActiveCorpse>,
     last_hud_corpse_len: usize,
     muzzle_flashes: Vec<ActiveMuzzleFlash>,
+    weather_splashes: Vec<ActiveWeatherSplash>,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
     spotlights_scratch: Vec<SpotLight>,
     shadow_origins_scratch: Vec<Vec3>,
@@ -1151,6 +1169,7 @@ impl ViewBuilder {
             corpses: Vec::new(),
             last_hud_corpse_len: 0,
             muzzle_flashes: Vec::new(),
+            weather_splashes: Vec::new(),
             spotlights_scratch: Vec::new(),
             shadow_origins_scratch: Vec::new(),
             player_model_handles: [None; 32],
@@ -1228,6 +1247,7 @@ impl ViewBuilder {
         self.corpses.clear();
         self.last_hud_corpse_len = 0;
         self.muzzle_flashes.clear();
+        self.weather_splashes.clear();
         self.models_key = 0;
         self.pmodel_short_cache.clear();
     }
@@ -1312,17 +1332,18 @@ impl ViewBuilder {
         &mut self,
         userinfos: &BTreeMap<u8, String>,
         players: &BTreeMap<u8, cs_clientcore::hud::PlayerScore>,
-        corpses: &[CsUserMsg],
+        corpses: &[CorpseRecord],
         cvars: ViewCvarSnapshot,
         precache: &PrecacheTables,
     ) -> bool {
         let mut registry_changed = self.ensure_registry(precache);
         let prev_client_models = self.client_models.len();
 
-        // Pass 1: register client muzzleflash sprites, userinfo/minmodel players, and ClCorpse models.
+        // Pass 1: register client muzzleflash/splash sprites, userinfo/minmodel players, and ClCorpse models.
         for sprite in MUZZLEFLASH_SPRITES {
             let _ = register_client_model_slot(&mut self.client_models, sprite);
         }
+        let _ = register_client_model_slot(&mut self.client_models, WEATHER_SPLASH_SPRITE);
         for raw in userinfos.values() {
             if let Some(m) = info_value(raw, "model")
                 && !m.is_empty()
@@ -1340,10 +1361,8 @@ impl ViewBuilder {
                 );
             }
         }
-        for msg in corpses {
-            if let CsUserMsg::ClCorpse { model, .. } = msg
-                && let Some(path) = resolve_corpse_model_path(model)
-            {
+        for corpse in corpses {
+            if let Some(path) = resolve_corpse_model_path(&corpse.model) {
                 let _ = register_client_model_slot(&mut self.client_models, &path);
             }
         }
@@ -1823,6 +1842,20 @@ impl ViewBuilder {
             .and_then(|cam_id| emitted.entities.iter().find(|e| e.number == cam_id));
         let using_view_entity = non_local_view_ent.is_some();
 
+        let observed_target = cd.map_or(0, |c| c.observed_target);
+        let obs_target_ent = (observed_target > 0)
+            .then(|| {
+                let target_id = u16::from(observed_target);
+                emitted.entities.iter().find(|e| e.number == target_id)
+            })
+            .flatten();
+        let obs_in_eye = !alive && observer_mode == 4 && observed_target > 0 && !using_view_entity;
+        let obs_chase = !alive
+            && matches!(observer_mode, 1 | 2)
+            && observed_target > 0
+            && Some(u16::from(observed_target)) != local_number
+            && !using_view_entity;
+
         if !punch.is_finite() {
             punch = Vec3::ZERO;
         }
@@ -1838,6 +1871,56 @@ impl ViewBuilder {
             };
             out.view_angles_override = Some(cam_angles);
             cam_angles
+        } else if obs_in_eye && let Some(target_e) = obs_target_ent {
+            let target_view_ofs = cd.map_or(Vec3::new(0.0, 0.0, 17.0), |c| {
+                if c.view_ofs.z > 0.0 && c.view_ofs.is_finite() {
+                    c.view_ofs
+                } else {
+                    Vec3::new(0.0, 0.0, 17.0)
+                }
+            });
+            if target_e.origin.is_finite() {
+                eye = target_e.origin + target_view_ofs;
+            }
+            let target_ang = if target_e.angles.is_finite() {
+                Vec3::new(
+                    (-target_e.angles.x * 3.0).clamp(-89.0, 89.0),
+                    target_e.angles.y.rem_euclid(360.0),
+                    0.0,
+                ) + punch
+            } else {
+                view_angles + punch
+            };
+            out.view_angles_override = Some(target_ang);
+            target_ang
+        } else if obs_chase && let Some(target_e) = obs_target_ent {
+            let target_eye = target_e.origin + Vec3::new(0.0, 0.0, 17.0);
+            let chase_ang = if observer_mode == 1 && target_e.angles.is_finite() {
+                let locked = Vec3::new(
+                    (-target_e.angles.x * 3.0).clamp(-89.0, 89.0),
+                    target_e.angles.y.rem_euclid(360.0),
+                    0.0,
+                );
+                out.view_angles_override = Some(locked);
+                locked
+            } else {
+                view_angles
+            };
+            let (fwd, _, _) = crate::render::scene::angle_vectors(chase_ang);
+            let desired = target_eye - fwd * 100.0 + Vec3::new(0.0, 0.0, 16.0);
+            eye = if let Some(ref coll) = self.collision {
+                let tr = coll.trace_world(target_eye, desired, Hull::Point);
+                if tr.fraction < 1.0 && !tr.start_solid && !tr.all_solid {
+                    let ray = desired - target_eye;
+                    let backoff = ray.normalize_or_zero() * 4.0;
+                    tr.end_pos - backoff
+                } else {
+                    desired
+                }
+            } else {
+                desired
+            };
+            chase_ang
         } else {
             let on_ground_pred =
                 prediction.is_some_and(|p| p.predicted && p.onground >= 0 && alive);
@@ -1876,15 +1959,32 @@ impl ViewBuilder {
         let pred_effects = prediction.map_or(0, |p| p.effects);
         if alive && (fx.hud.flashlight_on || (pred_effects as u32 & ef::DIMLIGHT) != 0) {
             let (fwd, _, _) = crate::render::scene::angle_vectors(view_angles + punch);
-            let (spot, bounce) = compute_flashlight_spot(eye, fwd, self.collision.as_deref(), now);
+            let (spot, bounce) = compute_flashlight_spot_for_entity(
+                local_number.unwrap_or(0),
+                eye,
+                fwd,
+                self.collision.as_deref(),
+                now,
+            );
             self.spotlights_scratch.push(spot);
             if let Some(b) = bounce {
                 self.dlights.add_light(b);
             }
         }
+        // `CHudNightVision` 3D green illumination around the camera eye when NVG is active.
+        if fx.hud.night_vision && (alive || obs_in_eye) {
+            self.dlights.add_light(DynamicLight {
+                key: 9998,
+                entity_light: false,
+                origin: eye,
+                radius: 750.0,
+                color: [60, 255, 80],
+                die: now + 0.05,
+                decay: 0.0,
+            });
+        }
 
         self.shadow_origins_scratch.clear();
-        let observed_target = cd.map_or(0, |c| c.observed_target);
         let xray_enabled = inputs.spec_xray || cvars.spec_xray;
         let xray_policy = evaluate_spec_xray_policy(
             xray_enabled,
@@ -1944,7 +2044,10 @@ impl ViewBuilder {
                 if Some(e.number) == non_local_view_ent {
                     continue;
                 }
-            } else if e.local_player || Some(e.number) == local_number {
+            } else if e.local_player
+                || Some(e.number) == local_number
+                || (obs_in_eye && e.number == u16::from(observed_target))
+            {
                 continue;
             }
             let eff = e.state.effects;
@@ -1962,7 +2065,8 @@ impl ViewBuilder {
             if (eff & ef::DIMLIGHT) != 0 {
                 if e.kind == EntityKind::Player {
                     let (fwd, _, _) = crate::render::scene::angle_vectors(e.angles);
-                    let (spot, bounce) = compute_flashlight_spot(
+                    let (spot, bounce) = compute_flashlight_spot_for_entity(
+                        e.number,
                         e.origin + Vec3::new(0.0, 0.0, 24.0),
                         fwd,
                         self.collision.as_deref(),
@@ -2110,8 +2214,28 @@ impl ViewBuilder {
         }
         fx.hud.prune_te_text_messages(now);
         let weather = if inputs.cl_weather { fx.hud.weather } else { 0 };
-        self.particles.step_weather(now, dt, weather, eye);
+        let weather_density = inputs.cl_weather_density.clamp(1, 3);
+        self.particles.step_weather_world(
+            now,
+            dt,
+            weather,
+            weather_density,
+            eye,
+            self.collision.as_deref(),
+        );
+        for splash in self.particles.drain_weather_splashes() {
+            if self.weather_splashes.len() >= MAX_WEATHER_SPLASHES {
+                self.weather_splashes.remove(0);
+            }
+            self.weather_splashes.push(ActiveWeatherSplash {
+                origin: splash.origin + Vec3::new(0.0, 0.0, 1.5),
+                born: now,
+                die: now + WEATHER_SPLASH_LIFE_SECS,
+                scale: if splash.on_water { 0.22 } else { 0.12 },
+            });
+        }
         self.beam_sys.step(now, &pos_lookup);
+        self.emit_weather_splashes(out, now, entity_time);
         self.beams.retain(|b| b.die > now);
         self.glows.retain(|g| g.die > now);
         let overflow = self.beams.len().saturating_sub(MAX_ACTIVE_FX);
@@ -2139,7 +2263,7 @@ impl ViewBuilder {
         );
         self.populate_viewmodel_into(
             &mut out.viewmodel,
-            alive && !using_view_entity,
+            (alive || obs_in_eye) && !using_view_entity,
             fov,
             viewmodel_index,
             inputs,
@@ -2395,16 +2519,69 @@ impl ViewBuilder {
                         },
                     );
                 }
+                let spec = bullet_impact_spec(tex_type, fire.bullet, 0, seed);
+                if spec.emit_sparks {
+                    self.particles.spawn_effect(
+                        now,
+                        &cs_clientcore::tempents::ParticleEffect::Sparks { position: best_pos },
+                    );
+                }
                 if self.pending_decals.len() < 128 {
                     self.pending_decals.push(DecalSpawn {
                         origin: best_pos,
-                        decal_name: format!("{{shot{}", (seed % 5) + 1),
+                        decal_name: spec.decal_name.to_string(),
                         half_size: 4.0,
                         permanent: false,
                         player_spray: None,
                         entity_index: hit_entity,
                         model_index: hit_model,
                     });
+                }
+                // Heavy caliber penetration (`fire.penetration > 1`): if the bullet hits a thin
+                // world wall (`<= 32u`) and exits into air, trace the wallbang impact and emit `{bigshot1..5`.
+                if hit_brush.is_none()
+                    && fire.penetration > 1
+                    && matches!(
+                        fire.bullet,
+                        BulletType::Mm762
+                            | BulletType::Mm556
+                            | BulletType::Ae50
+                            | BulletType::Mag338
+                    )
+                    && best_fraction < 0.99
+                {
+                    let enter_probe = best_pos + dir * 2.0;
+                    let exit_probe = best_pos + dir * 32.0;
+                    if coll.point_contents(enter_probe, Hull::Point) == CONTENTS_SOLID
+                        && coll.point_contents(exit_probe, Hull::Point) != CONTENTS_SOLID
+                    {
+                        let pen_tr = coll.trace_world(exit_probe, end, Hull::Point);
+                        if pen_tr.fraction < 1.0 && pen_tr.fraction > 0.001 && !pen_tr.start_solid {
+                            let pen_tex =
+                                self.surface_char_at(pen_tr.end_pos, pen_tr.plane_normal, None);
+                            let pen_spec =
+                                bullet_impact_spec(pen_tex, fire.bullet, 1, seed.wrapping_add(1));
+                            if pen_spec.emit_sparks {
+                                self.particles.spawn_effect(
+                                    now,
+                                    &cs_clientcore::tempents::ParticleEffect::Sparks {
+                                        position: pen_tr.end_pos,
+                                    },
+                                );
+                            }
+                            if self.pending_decals.len() < 128 {
+                                self.pending_decals.push(DecalSpawn {
+                                    origin: pen_tr.end_pos,
+                                    decal_name: pen_spec.decal_name.to_string(),
+                                    half_size: 4.0,
+                                    permanent: false,
+                                    player_spray: None,
+                                    entity_index: 0,
+                                    model_index: 0,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2720,6 +2897,30 @@ impl ViewBuilder {
             r.rendermode = EntRenderMode::TransAdd;
             r.renderamt = 255;
             r.rendercolor = [255, 255, 255];
+            r.attachment_anchor = Some((mf.source_entity, mf.attachment));
+            out.scene.entities.push(r);
+            out.stats.sprites += 1;
+        }
+    }
+
+    fn emit_weather_splashes(&mut self, out: &mut FrameView, now: f64, entity_time: f32) {
+        self.weather_splashes.retain(|s| s.die > now);
+        if self.weather_splashes.is_empty() {
+            return;
+        }
+        let Some(handle) = self.client_handle(WEATHER_SPLASH_SPRITE) else {
+            return;
+        };
+        for (i, &sp) in self.weather_splashes.iter().enumerate() {
+            let frac = ((sp.die - now) / WEATHER_SPLASH_LIFE_SECS).clamp(0.0, 1.0) as f32;
+            let mut r = RenderEntity::new(6100u16.wrapping_add(i as u16), handle, sp.origin);
+            r.frame = ((now - sp.born).max(0.0) as f32 * 18.0).min(4.0);
+            r.animtime = entity_time;
+            r.framerate = 18.0;
+            r.scale = sp.scale;
+            r.rendermode = EntRenderMode::TransAdd;
+            r.renderamt = (frac * 200.0).round() as u8;
+            r.rendercolor = [220, 235, 255];
             out.scene.entities.push(r);
             out.stats.sprites += 1;
         }
@@ -2745,93 +2946,62 @@ impl ViewBuilder {
                 && hud_corpses
                     .last()
                     .zip(self.corpses.last())
-                    .is_some_and(|(msg, existing)| match msg {
-                        CsUserMsg::ClCorpse {
-                            origin,
-                            sequence,
-                            body,
-                            player_id,
-                            ..
-                        } => {
-                            existing.raw_origin != *origin
-                                || existing.sequence != i32::from(*sequence)
-                                || existing.body != i32::from(*body)
-                                || existing.player_id != *player_id
-                        }
-                        _ => false,
+                    .is_some_and(|(rec, existing)| {
+                        (existing.origin - rec.origin).length_squared() > 1e-4
+                            || existing.sequence != i32::from(rec.sequence)
+                            || existing.body != i32::from(rec.body)
+                            || existing.player_id != rec.player_id
                     }));
         if needs_resync {
             let prev = std::mem::take(&mut self.corpses);
-            for msg in hud_corpses {
-                if let CsUserMsg::ClCorpse {
-                    model,
-                    origin,
-                    angles,
-                    time_diff,
-                    sequence,
-                    body,
-                    player_id,
-                    ..
-                } = msg
-                    && let Some(model_path) = resolve_corpse_model_path(model)
-                {
-                    let seq_i32 = i32::from(*sequence);
-                    let body_i32 = i32::from(*body);
-                    let spawn_time = prev
-                        .iter()
-                        .find(|c| {
-                            c.model_path == model_path
-                                && c.raw_origin == *origin
-                                && c.sequence == seq_i32
-                                && c.body == body_i32
-                                && c.player_id == *player_id
-                        })
-                        .map_or(now, |c| c.spawn_time);
+            for rec in hud_corpses {
+                if let Some(model_path) = resolve_corpse_model_path(&rec.model) {
+                    let seq_i32 = i32::from(rec.sequence);
+                    let body_i32 = i32::from(rec.body);
+                    let spawn_time = if rec.spawn_time > 0.0 && rec.spawn_time.is_finite() {
+                        rec.spawn_time
+                    } else {
+                        prev.iter()
+                            .find(|c| {
+                                c.model_path == model_path
+                                    && (c.origin - rec.origin).length_squared() <= 1e-4
+                                    && c.sequence == seq_i32
+                                    && c.body == body_i32
+                                    && c.player_id == rec.player_id
+                            })
+                            .map_or(now, |c| c.spawn_time)
+                    };
                     self.corpses.push(ActiveCorpse {
                         model_path,
-                        raw_origin: *origin,
-                        origin: Vec3::new(
-                            origin[0] as f32 / 128.0,
-                            origin[1] as f32 / 128.0,
-                            origin[2] as f32 / 128.0,
-                        ),
-                        angles: *angles,
+                        // `CorpseRecord.origin` is already scaled `/ 128.0` in `cs-clientcore`.
+                        origin: rec.origin,
+                        angles: rec.angles,
                         sequence: seq_i32,
                         body: body_i32,
-                        player_id: *player_id,
+                        player_id: rec.player_id,
                         spawn_time,
-                        anim_offset_sec: (*time_diff as f32) / 100.0,
+                        anim_offset_sec: rec.delay,
                     });
                 }
             }
         } else if hud_len > self.last_hud_corpse_len {
-            for msg in &hud_corpses[self.last_hud_corpse_len..] {
-                if let CsUserMsg::ClCorpse {
-                    model,
-                    origin,
-                    angles,
-                    time_diff,
-                    sequence,
-                    body,
-                    player_id,
-                    ..
-                } = msg
-                    && let Some(model_path) = resolve_corpse_model_path(model)
-                {
+            for rec in &hud_corpses[self.last_hud_corpse_len..] {
+                if let Some(model_path) = resolve_corpse_model_path(&rec.model) {
+                    let spawn_time = if rec.spawn_time > 0.0 && rec.spawn_time.is_finite() {
+                        rec.spawn_time
+                    } else {
+                        now
+                    };
                     self.corpses.push(ActiveCorpse {
                         model_path,
-                        raw_origin: *origin,
-                        origin: Vec3::new(
-                            origin[0] as f32 / 128.0,
-                            origin[1] as f32 / 128.0,
-                            origin[2] as f32 / 128.0,
-                        ),
-                        angles: *angles,
-                        sequence: i32::from(*sequence),
-                        body: i32::from(*body),
-                        player_id: *player_id,
-                        spawn_time: now,
-                        anim_offset_sec: (*time_diff as f32) / 100.0,
+                        // `CorpseRecord.origin` is already scaled `/ 128.0` in `cs-clientcore`.
+                        origin: rec.origin,
+                        angles: rec.angles,
+                        sequence: i32::from(rec.sequence),
+                        body: i32::from(rec.body),
+                        player_id: rec.player_id,
+                        spawn_time,
+                        anim_offset_sec: rec.delay,
                     });
                 }
             }
@@ -3093,6 +3263,7 @@ impl ViewBuilder {
                 prev_frame_idx,
                 (1.0 - seq_elapsed / 0.1).clamp(0.0, 1.0),
             ));
+            r.prev_seq_blending = Some(e.latched.prevseqblending);
             out_prev_seq_blendings.push((e.number, e.latched.prevseqblending));
         }
 
@@ -5327,15 +5498,16 @@ mod tests {
         let mut builder = ViewBuilder::new();
         let precache = PrecacheTables::default();
         let mut fx = ClientEffects::default();
-        fx.hud.corpses.push(CsUserMsg::ClCorpse {
+        fx.hud.corpses.push(CorpseRecord {
             model: "urban".to_string(),
-            origin: [128 * 100, -128 * 50, 128 * 24],
+            origin: Vec3::new(100.0, -50.0, 24.0),
             angles: Vec3::new(0.0, 90.0, 0.0),
-            time_diff: -200, // died 2.0s ago
+            delay: -2.0, // died 2.0s ago
             sequence: 101,
             body: 2,
             team: 2,
             player_id: 3,
+            spawn_time: 10.0,
         });
 
         // At t=10.0s (age 0.0s < corpsestay 5.0s): opaque StudioModel at origin / 128.

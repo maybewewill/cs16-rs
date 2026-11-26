@@ -1,14 +1,16 @@
 //! 1-to-1 Counter-Strike 1.6 `TAB` Scoreboard driven by `Resource/UI/ScoreBoard.res`,
 //! `ClientScheme.res`, localization tokens, and `VguiFontAtlas`.
 
+use std::collections::BTreeMap;
+
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::ui::vgui_assets::ClientPalette;
 use crate::ui::vgui2::controls::{ListColumn, VguiListPanelState};
 use crate::ui::vgui2::runtime::{VguiRuntime, scheme_color_or};
-use crate::ui::vgui_assets::ClientPalette;
 
 /// One row of the board, from `ScoreInfo`, `TeamInfo`, `ScoreAttrib` and the userinfo name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,12 @@ pub struct ScoreboardRenderCtx<'a> {
     pub players: &'a [ScoreRow],
     pub local_slot: Option<u8>,
     pub short_headers: bool,
+    pub show_health: bool,
+    pub show_money: bool,
+    /// Build 10210 `HealthInfo` map keyed by 1-based `player_id`.
+    pub player_health: Option<&'a BTreeMap<u8, i32>>,
+    /// Build 10210 `Account` map keyed by 1-based `player_id`.
+    pub player_money: Option<&'a BTreeMap<u8, i32>>,
     pub fallback_palette: ClientPalette,
 }
 
@@ -94,8 +102,12 @@ fn loc_header_or(loc: Option<&LocalizationTable>, tokens: &[&str], fallback: &st
 /// and 1280x1024 `(85,149) 1109x725`.
 pub fn scoreboard_rect(screen: Rect) -> Rect {
     let s_h = (screen.height() / 480.0).max(0.5);
-    let w = (520.0 * s_h).round().min((screen.width() - 16.0).max(200.0));
-    let h = (340.0 * s_h).round().min((screen.height() - 16.0).max(160.0));
+    let w = (520.0 * s_h)
+        .round()
+        .min((screen.width() - 16.0).max(200.0));
+    let h = (340.0 * s_h)
+        .round()
+        .min((screen.height() - 16.0).max(160.0));
     let x = screen.left() + ((screen.width() - w) * 0.5).floor();
     let y = screen.top() + ((screen.height() - h) * 0.5).floor();
     Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
@@ -164,7 +176,25 @@ pub fn show_scoreboard_vgui(
             rect.right() - (11.5 * s_h).round(),
         )
     };
-    let x_status = x_score - (76.0 * s_h).round();
+    let show_money_col = s.show_money && s.player_money.is_some();
+    let show_health_col = s.show_health && s.player_health.is_some();
+    let x_money = x_score - (42.0 * s_h).round();
+    let x_health = if show_money_col {
+        x_money - (46.0 * s_h).round()
+    } else {
+        x_score - (42.0 * s_h).round()
+    };
+    let x_status = if show_health_col {
+        x_health - (52.0 * s_h).round()
+    } else if show_money_col {
+        x_money - (52.0 * s_h).round()
+    } else {
+        x_score - (76.0 * s_h).round()
+    };
+    let local_team = s
+        .local_slot
+        .and_then(|ls| s.players.iter().find(|p| p.slot == ls))
+        .map(|p| p.team.as_str());
     let top_y = rect.top() + (2.5 * s_h).round();
     let hdr_line_y = rect.top() + (13.2 * s_h).round();
     let row_h = (13.5 * s_h).round().max(14.0);
@@ -194,18 +224,51 @@ pub fn show_scoreboard_vgui(
         ("S".to_string(), "D".to_string(), "Ping".to_string())
     } else {
         (
-            loc_header_or(s.loc, &["#Cstrike_ScoreBoard_Score", "#Cstrike_TitlesTXT_SCORE"], "Score"),
-            loc_header_or(s.loc, &["#Cstrike_ScoreBoard_Deaths", "#Cstrike_TitlesTXT_DEATHS"], "Deaths"),
-            loc_header_or(s.loc, &["#Cstrike_ScoreBoard_Latency", "#Cstrike_TitlesTXT_LATENCY"], "Latency"),
+            loc_header_or(
+                s.loc,
+                &["#Cstrike_ScoreBoard_Score", "#Cstrike_TitlesTXT_SCORE"],
+                "Score",
+            ),
+            loc_header_or(
+                s.loc,
+                &["#Cstrike_ScoreBoard_Deaths", "#Cstrike_TitlesTXT_DEATHS"],
+                "Deaths",
+            ),
+            loc_header_or(
+                s.loc,
+                &["#Cstrike_ScoreBoard_Latency", "#Cstrike_TitlesTXT_LATENCY"],
+                "Latency",
+            ),
         )
     };
 
-    for (rx, hdr) in [
-        (x_score, &score_hdr),
-        (x_deaths, &deaths_hdr),
-        (x_ping, &latency_hdr),
-    ] {
-        let hr = Rect::from_min_size(Pos2::new(rx - 80.0, top_y), Vec2::new(80.0, row_h));
+    let mut header_cols: Vec<(f32, String)> = Vec::with_capacity(5);
+    if show_health_col {
+        header_cols.push((
+            x_health,
+            if s.short_headers {
+                "HP".to_string()
+            } else {
+                loc_header_or(s.loc, &["#Cstrike_ScoreBoard_Health"], "Health")
+            },
+        ));
+    }
+    if show_money_col {
+        header_cols.push((
+            x_money,
+            if s.short_headers {
+                "$".to_string()
+            } else {
+                loc_header_or(s.loc, &["#Cstrike_ScoreBoard_Money"], "Money")
+            },
+        ));
+    }
+    header_cols.push((x_score, score_hdr));
+    header_cols.push((x_deaths, deaths_hdr));
+    header_cols.push((x_ping, latency_hdr));
+
+    for (rx, hdr) in &header_cols {
+        let hr = Rect::from_min_size(Pos2::new(*rx - 80.0, top_y), Vec2::new(80.0, row_h));
         runtime.font_atlas.paint_text_with_scale(
             &painter,
             ctx,
@@ -224,7 +287,10 @@ pub fn show_scoreboard_vgui(
     }
 
     painter.rect_filled(
-        Rect::from_min_size(Pos2::new(line_x0, hdr_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+        Rect::from_min_size(
+            Pos2::new(line_x0, hdr_line_y),
+            Vec2::new(line_x1 - line_x0, 1.0),
+        ),
         0.0,
         border_col,
     );
@@ -242,7 +308,8 @@ pub fn show_scoreboard_vgui(
     ];
 
     for (title, team, team_rounds, col) in teams {
-        let mut team_players: Vec<&ScoreRow> = s.players.iter().filter(|p| p.team == team).collect();
+        let mut team_players: Vec<&ScoreRow> =
+            s.players.iter().filter(|p| p.team == team).collect();
         if team_players.is_empty() {
             continue;
         }
@@ -261,7 +328,10 @@ pub fn show_scoreboard_vgui(
             "client",
             "Default",
             screen_h,
-            Rect::from_min_size(Pos2::new(x_name, y), Vec2::new((x_score - x_name - 16.0).max(120.0), row_h)),
+            Rect::from_min_size(
+                Pos2::new(x_name, y),
+                Vec2::new((x_score - x_name - 16.0).max(120.0), row_h),
+            ),
             &header,
             col,
             TextAlignment::NorthWest,
@@ -301,7 +371,10 @@ pub fn show_scoreboard_vgui(
 
         let team_line_y = y + (9.7 * s_h).round();
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(line_x0, team_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+            Rect::from_min_size(
+                Pos2::new(line_x0, team_line_y),
+                Vec2::new(line_x1 - line_x0, 1.0),
+            ),
             0.0,
             col,
         );
@@ -332,7 +405,10 @@ pub fn show_scoreboard_vgui(
                 "client",
                 "Default",
                 screen_h,
-                Rect::from_min_size(Pos2::new(x_name, y), Vec2::new((x_status - x_name - 8.0).max(80.0), row_h)),
+                Rect::from_min_size(
+                    Pos2::new(x_name, y),
+                    Vec2::new((x_status - x_name - 8.0).max(80.0), row_h),
+                ),
                 &p.name,
                 row_col,
                 TextAlignment::NorthWest,
@@ -362,6 +438,54 @@ pub fn show_scoreboard_vgui(
                     status,
                     row_col,
                     TextAlignment::NorthWest,
+                    false,
+                    1.0,
+                );
+            }
+
+            let can_see_teammate_info =
+                matches!(local_team, None | Some("SPECTATOR" | "UNASSIGNED"))
+                    || local_team == Some(p.team.as_str());
+            let pid1 = p.slot.saturating_add(1);
+            if show_health_col
+                && can_see_teammate_info
+                && !p.dead
+                && let Some(&hp) = s.player_health.and_then(|m| m.get(&pid1))
+            {
+                let val = hp.max(0).to_string();
+                runtime.font_atlas.paint_text_with_scale(
+                    &painter,
+                    ctx,
+                    s.vfs,
+                    &client_fonts,
+                    "client",
+                    "Default",
+                    screen_h,
+                    Rect::from_min_size(Pos2::new(x_health - 44.0, y), Vec2::new(44.0, row_h)),
+                    &val,
+                    row_col,
+                    TextAlignment::NorthEast,
+                    false,
+                    1.0,
+                );
+            }
+            if show_money_col
+                && can_see_teammate_info
+                && let Some(&acct) = s.player_money.and_then(|m| m.get(&pid1))
+            {
+                let val = format!("${}", acct.max(0));
+                runtime.font_atlas.paint_text_with_scale(
+                    &painter,
+                    ctx,
+                    s.vfs,
+                    &client_fonts,
+                    "client",
+                    "Default",
+                    screen_h,
+                    Rect::from_min_size(Pos2::new(x_money - 54.0, y), Vec2::new(54.0, row_h)),
+                    &val,
+                    row_col,
+                    TextAlignment::NorthEast,
                     false,
                     1.0,
                 );
@@ -409,7 +533,10 @@ pub fn show_scoreboard_vgui(
             "client",
             "Default",
             screen_h,
-            Rect::from_min_size(Pos2::new(x_name, y), Vec2::new((line_x1 - x_name).max(120.0), row_h)),
+            Rect::from_min_size(
+                Pos2::new(x_name, y),
+                Vec2::new((line_x1 - x_name).max(120.0), row_h),
+            ),
             &spec_title,
             base_col,
             TextAlignment::NorthWest,
@@ -418,7 +545,10 @@ pub fn show_scoreboard_vgui(
         );
         let spec_line_y = y + (9.7 * s_h).round();
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(line_x0, spec_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+            Rect::from_min_size(
+                Pos2::new(line_x0, spec_line_y),
+                Vec2::new(line_x1 - line_x0, 1.0),
+            ),
             0.0,
             border_col,
         );
@@ -442,7 +572,10 @@ pub fn show_scoreboard_vgui(
                 "client",
                 "Default",
                 screen_h,
-                Rect::from_min_size(Pos2::new(x_name, y), Vec2::new((x_ping - x_name - 56.0).max(120.0), row_h)),
+                Rect::from_min_size(
+                    Pos2::new(x_name, y),
+                    Vec2::new((x_ping - x_name - 56.0).max(120.0), row_h),
+                ),
                 &p.name,
                 spec_col,
                 TextAlignment::NorthWest,
@@ -517,14 +650,41 @@ pub fn show_scoreboard(
     let x_status = x_score - (76.0 * s_h).round();
 
     let top_y = rect.top() + (3.5 * s_h).round();
-    painter.text(Pos2::new(rect.left() + (6.5 * s_h).round(), top_y), egui::Align2::LEFT_TOP, hostname, font_row.clone(), cp.title_text);
-    painter.text(Pos2::new(x_score, top_y), egui::Align2::RIGHT_TOP, "Score", font_row.clone(), cp.base_text);
-    painter.text(Pos2::new(x_deaths, top_y), egui::Align2::RIGHT_TOP, "Deaths", font_row.clone(), cp.base_text);
-    painter.text(Pos2::new(x_ping, top_y), egui::Align2::RIGHT_TOP, "Latency", font_row.clone(), cp.base_text);
+    painter.text(
+        Pos2::new(rect.left() + (6.5 * s_h).round(), top_y),
+        egui::Align2::LEFT_TOP,
+        hostname,
+        font_row.clone(),
+        cp.title_text,
+    );
+    painter.text(
+        Pos2::new(x_score, top_y),
+        egui::Align2::RIGHT_TOP,
+        "Score",
+        font_row.clone(),
+        cp.base_text,
+    );
+    painter.text(
+        Pos2::new(x_deaths, top_y),
+        egui::Align2::RIGHT_TOP,
+        "Deaths",
+        font_row.clone(),
+        cp.base_text,
+    );
+    painter.text(
+        Pos2::new(x_ping, top_y),
+        egui::Align2::RIGHT_TOP,
+        "Latency",
+        font_row.clone(),
+        cp.base_text,
+    );
 
     let hdr_line_y = rect.top() + (13.2 * s_h).round();
     painter.rect_filled(
-        Rect::from_min_size(Pos2::new(line_x0, hdr_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+        Rect::from_min_size(
+            Pos2::new(line_x0, hdr_line_y),
+            Vec2::new(line_x1 - line_x0, 1.0),
+        ),
         0.0,
         border_col,
     );
@@ -544,7 +704,11 @@ pub fn show_scoreboard(
         }
         team_players.sort_by(|a, b| b.frags.cmp(&a.frags).then(a.deaths.cmp(&b.deaths)));
 
-        let noun = if team_players.len() == 1 { "player" } else { "players" };
+        let noun = if team_players.len() == 1 {
+            "player"
+        } else {
+            "players"
+        };
         painter.text(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
@@ -552,10 +716,19 @@ pub fn show_scoreboard(
             font_row.clone(),
             col,
         );
-        painter.text(Pos2::new(x_score, y), egui::Align2::RIGHT_TOP, team_rounds.to_string(), font_row.clone(), cp.base_text);
+        painter.text(
+            Pos2::new(x_score, y),
+            egui::Align2::RIGHT_TOP,
+            team_rounds.to_string(),
+            font_row.clone(),
+            cp.base_text,
+        );
         let team_line_y = y + (9.7 * s_h).round();
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(line_x0, team_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+            Rect::from_min_size(
+                Pos2::new(line_x0, team_line_y),
+                Vec2::new(line_x1 - line_x0, 1.0),
+            ),
             0.0,
             col,
         );
@@ -577,23 +750,68 @@ pub fn show_scoreboard(
             } else {
                 Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 155)
             };
-            painter.text(Pos2::new(x_name, y), egui::Align2::LEFT_TOP, &p.name, font_row.clone(), row_col);
-            let status = if p.dead { "Dead" } else if p.bomb { "Bomb" } else if p.vip { "VIP" } else { "" };
+            painter.text(
+                Pos2::new(x_name, y),
+                egui::Align2::LEFT_TOP,
+                &p.name,
+                font_row.clone(),
+                row_col,
+            );
+            let status = if p.dead {
+                "Dead"
+            } else if p.bomb {
+                "Bomb"
+            } else if p.vip {
+                "VIP"
+            } else {
+                ""
+            };
             if !status.is_empty() {
-                painter.text(Pos2::new(x_status, y), egui::Align2::LEFT_TOP, status, font_row.clone(), row_col);
+                painter.text(
+                    Pos2::new(x_status, y),
+                    egui::Align2::LEFT_TOP,
+                    status,
+                    font_row.clone(),
+                    row_col,
+                );
             }
-            painter.text(Pos2::new(x_score, y), egui::Align2::RIGHT_TOP, p.frags.to_string(), font_row.clone(), row_col);
-            painter.text(Pos2::new(x_deaths, y), egui::Align2::RIGHT_TOP, p.deaths.to_string(), font_row.clone(), row_col);
-            painter.text(Pos2::new(x_ping, y), egui::Align2::RIGHT_TOP, p.ping.to_string(), font_row.clone(), row_col);
+            painter.text(
+                Pos2::new(x_score, y),
+                egui::Align2::RIGHT_TOP,
+                p.frags.to_string(),
+                font_row.clone(),
+                row_col,
+            );
+            painter.text(
+                Pos2::new(x_deaths, y),
+                egui::Align2::RIGHT_TOP,
+                p.deaths.to_string(),
+                font_row.clone(),
+                row_col,
+            );
+            painter.text(
+                Pos2::new(x_ping, y),
+                egui::Align2::RIGHT_TOP,
+                p.ping.to_string(),
+                font_row.clone(),
+                row_col,
+            );
             y += row_h;
         }
         y += (10.0 * s_h).round();
     }
 
-    let specs: Vec<&ScoreRow> = players.iter().filter(|p| p.team != "CT" && p.team != "TERRORIST").collect();
+    let specs: Vec<&ScoreRow> = players
+        .iter()
+        .filter(|p| p.team != "CT" && p.team != "TERRORIST")
+        .collect();
     if !specs.is_empty() && y + row_h * 2.0 <= rect.bottom() {
         let spec_col = Color32::from_rgb(204, 204, 204);
-        let noun = if specs.len() == 1 { "player" } else { "players" };
+        let noun = if specs.len() == 1 {
+            "player"
+        } else {
+            "players"
+        };
         painter.text(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
@@ -603,7 +821,10 @@ pub fn show_scoreboard(
         );
         let spec_line_y = y + (9.7 * s_h).round();
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(line_x0, spec_line_y), Vec2::new(line_x1 - line_x0, 1.0)),
+            Rect::from_min_size(
+                Pos2::new(line_x0, spec_line_y),
+                Vec2::new(line_x1 - line_x0, 1.0),
+            ),
             0.0,
             border_col,
         );
@@ -619,8 +840,20 @@ pub fn show_scoreboard(
                     local_row_bg,
                 );
             }
-            painter.text(Pos2::new(x_name, y), egui::Align2::LEFT_TOP, &p.name, font_row.clone(), spec_col);
-            painter.text(Pos2::new(x_ping, y), egui::Align2::RIGHT_TOP, p.ping.to_string(), font_row.clone(), spec_col);
+            painter.text(
+                Pos2::new(x_name, y),
+                egui::Align2::LEFT_TOP,
+                &p.name,
+                font_row.clone(),
+                spec_col,
+            );
+            painter.text(
+                Pos2::new(x_ping, y),
+                egui::Align2::RIGHT_TOP,
+                p.ping.to_string(),
+                font_row.clone(),
+                spec_col,
+            );
             y += row_h;
         }
     }
@@ -630,11 +863,26 @@ pub fn show_scoreboard(
 pub fn scoreboard_to_list_panel(players: &[ScoreRow], muted_mask: u32) -> VguiListPanelState {
     let mut state = VguiListPanelState {
         columns: vec![
-            ListColumn { name: "Player".into(), width: 180 },
-            ListColumn { name: "Team".into(), width: 90 },
-            ListColumn { name: "Score".into(), width: 56 },
-            ListColumn { name: "Deaths".into(), width: 56 },
-            ListColumn { name: "Voice".into(), width: 64 },
+            ListColumn {
+                name: "Player".into(),
+                width: 180,
+            },
+            ListColumn {
+                name: "Team".into(),
+                width: 90,
+            },
+            ListColumn {
+                name: "Score".into(),
+                width: 56,
+            },
+            ListColumn {
+                name: "Deaths".into(),
+                width: 56,
+            },
+            ListColumn {
+                name: "Voice".into(),
+                width: 64,
+            },
         ],
         ..Default::default()
     };

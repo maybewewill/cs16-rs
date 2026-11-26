@@ -610,6 +610,19 @@ impl OptionsUi {
     /// Commit pending options into `cvars`, emitting [`VideoApplyRequest`] ONLY when video
     /// mode/backend settings actually changed, request `config.cfg` persistence, and refresh
     /// the Cancel rollback snapshot.
+    /// Stages a Video tab display mode change (resolution, fullscreen/windowed, GPU backend)
+    /// so [`Self::apply_changes`] emits a [`VideoApplyRequest`] when the mode differs from the
+    /// snapshot captured when Options opened.
+    pub fn select_video_mode(&mut self, width: u32, height: u32, fullscreen: bool, backend: &str) {
+        self.selected_res_w = width.max(640);
+        self.selected_res_h = height.max(480);
+        self.windowed = !fullscreen;
+        self.backend_idx = VIDEO_BACKENDS
+            .iter()
+            .position(|(k, _)| k.eq_ignore_ascii_case(backend))
+            .unwrap_or(0);
+    }
+
     pub fn apply_changes(&mut self, cvars: &mut CVarRegistry) {
         ensure_option_cvars(cvars);
         let w = self.selected_res_w.max(640);

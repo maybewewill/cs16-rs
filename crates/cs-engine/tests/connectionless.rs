@@ -102,7 +102,10 @@ fn challenge_burst_from_one_address_is_limited() {
     let replies = tap.sent_to(PeerAddr::Loopback(from));
     assert!(replies <= 20, "{replies} replies");
     assert!(replies > 0, "the burst is answered");
-    assert_eq!(h.server.net_stats().oob_denied, denied + 100 - replies as u64);
+    assert_eq!(
+        h.server.net_stats().oob_denied,
+        denied + 100 - replies as u64
+    );
 }
 
 #[test]
@@ -127,6 +130,7 @@ fn a_flood_is_read_over_several_frames() {
     let mut h = Harness::new(4);
     let mut probe = joined(&mut h);
     // An update every frame.
+    h.server.console_command("sv_maxupdaterate 102");
     probe.send_stringcmd("setinfo cl_updaterate 102");
     h.step(&mut [&mut probe], 20);
     let me = PeerAddr::Loopback(probe.transport().id());
@@ -138,13 +142,20 @@ fn a_flood_is_read_over_several_frames() {
     }
     let first = h.step_tapped(&mut [&mut probe]);
     assert_eq!(first.received, MAX_DATAGRAMS_PER_FRAME);
-    assert_eq!(first.sent_to(me), 1, "the update goes out in the first frame");
+    assert_eq!(
+        first.sent_to(me),
+        1,
+        "the update goes out in the first frame"
+    );
     let second = h.step_tapped(&mut [&mut probe]);
     assert_eq!(second.received, MAX_DATAGRAMS_PER_FRAME);
     let third = h.step_tapped(&mut [&mut probe]);
     // The rest of the flood, and the probe's own datagrams.
     assert!(third.received >= 10_000 - 2 * MAX_DATAGRAMS_PER_FRAME);
-    assert!(third.received < MAX_DATAGRAMS_PER_FRAME, "all read by the third frame");
+    assert!(
+        third.received < MAX_DATAGRAMS_PER_FRAME,
+        "all read by the third frame"
+    );
     assert_eq!(h.server.client_state(0), ClientState::Active);
     h.step(&mut [&mut probe], 10);
     assert_eq!(probe.state(), &ProbeState::InGame);
@@ -165,7 +176,11 @@ fn garbage_does_not_spend_the_global_reply_budget() {
 
     let denied = h.server.net_stats().oob_denied;
     let tap = h.step_tapped(&mut []);
-    assert_eq!(tap.sent_to(PeerAddr::Loopback(asker)), 1, "the request is answered");
+    assert_eq!(
+        tap.sent_to(PeerAddr::Loopback(asker)),
+        1,
+        "the request is answered"
+    );
     assert_eq!(h.server.net_stats().oob_denied, denied);
 }
 
@@ -193,15 +208,25 @@ fn challenged_connect_passes_while_the_global_budget_is_empty() {
         &default_cs16_userinfo("Late"),
         &lan_steam_auth_ticket(76_561_197_960_265_999),
     );
-    ep.send(PeerAddr::Loopback(0), &connect).expect("loopback send");
+    ep.send(PeerAddr::Loopback(0), &connect)
+        .expect("loopback send");
     let denied = h.server.net_stats().oob_denied;
     let replies = forged_replies(&h.step_tapped(&mut [])).len();
 
-    assert_eq!(replies, OOB_GLOBAL_REPLIES_PER_SEC as usize, "the budget is spent");
-    assert_eq!(h.server.net_stats().oob_denied, denied + 3_000 - replies as u64);
+    assert_eq!(
+        replies, OOB_GLOBAL_REPLIES_PER_SEC as usize,
+        "the budget is spent"
+    );
+    assert_eq!(
+        h.server.net_stats().oob_denied,
+        denied + 3_000 - replies as u64
+    );
     let (_, reply) = ep.recv().expect("connect reply");
     assert!(
-        matches!(parse_oob_packet(&reply), Ok(OobPacket::S2cConnection { .. })),
+        matches!(
+            parse_oob_packet(&reply),
+            Ok(OobPacket::S2cConnection { .. })
+        ),
         "{reply:?}"
     );
     assert_eq!(h.server.client_count(), 1);

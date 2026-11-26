@@ -40,7 +40,7 @@ fn usermsg_registry_matches_cs16_default() {
         .iter()
         .map(|d| d.name.clone())
         .collect();
-    assert_eq!(expected.len(), 73);
+    assert_eq!(expected.len(), 78);
     assert_eq!(ids(&load("usermsg")), expected);
 }
 

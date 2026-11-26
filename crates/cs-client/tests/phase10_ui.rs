@@ -1293,7 +1293,7 @@ fn ui_hud_player_id_status_bar_formats_friend_enemy_hostage_hp() {
     let (rel, bar) = format_status_bar(&hud, &names, None).unwrap();
     assert_eq!(rel, 1);
     assert!(bar.contains("Friend: Alpha"));
-    assert!(bar.contains("HP: 100%"));
+    assert!(bar.contains("Health: 100%"));
 }
 
 #[test]
@@ -1802,7 +1802,7 @@ fn screen5_status_bar_strips_prefix_unescapes_percent_and_falls_back() {
     let empty_loc = LocalizationTable::default();
     let (team, line) = format_status_bar(&hud, &names, Some(&empty_loc)).expect("formatted");
     assert_eq!(team, 2);
-    assert_eq!(line, "Enemy: Minh2  HP: 100%");
+    assert_eq!(line, "Enemy: Minh2\nHealth: 100%");
 
     // When target clears (`StatusValue(1, 0)` / `StatusValue(2, 0)`), status bar hides cleanly.
     hud.status_values.insert(1, 0);
@@ -1902,6 +1902,10 @@ fn screen5_scoreboard_short_headers_local_highlight_and_spectators() {
         },
     ];
     let prims = run_egui_frame(|ctx| {
+        let mut hp_map = BTreeMap::new();
+        hp_map.insert(1u8, 100);
+        let mut money_map = BTreeMap::new();
+        money_map.insert(1u8, 4200);
         let sb = ScoreboardRenderCtx {
             vfs: vfs.as_ref(),
             loc: None,
@@ -1912,6 +1916,10 @@ fn screen5_scoreboard_short_headers_local_highlight_and_spectators() {
             players: &rows,
             local_slot: Some(0),
             short_headers: true,
+            show_health: true,
+            show_money: true,
+            player_health: Some(&hp_map),
+            player_money: Some(&money_map),
             fallback_palette: cp,
         };
         show_scoreboard_vgui(ctx, &mut rt, &sb);

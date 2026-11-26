@@ -7,9 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cs_assets::bsp::{
-    BspMap, BspModel, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo,
-};
+use cs_assets::bsp::{BspMap, BspModel, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo};
 use cs_assets::wad::DecodedTexture;
 use cs_client::render::decal_renderer::{
     DecalSpawn, build_brush_entity_lookup, project_decal_onto_faces,
@@ -26,7 +24,9 @@ use cs_clientcore::events::{EventFx, FxEnv, fev};
 use cs_clientcore::hud::PlayerScore;
 use cs_clientcore::interp::{EmitResult, VisibleEntity};
 use cs_clientcore::tempents::{GAS_PUFF_SPRITE, ModelRef, RenderMode, TempEntClock};
-use cs_clientcore::{ClientEffects, EntityKind, ModelKind as CoreModelKind, PrecacheEntry, PrecacheTables};
+use cs_clientcore::{
+    ClientEffects, EntityKind, ModelKind as CoreModelKind, PrecacheEntry, PrecacheTables,
+};
 use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, WorldCollision};
 use cs_proto48::delta::GoldSrcEntityState;
 use cs_proto48::event::EventArgs;
@@ -490,7 +490,12 @@ fn cl_minmodels_overrides_team_and_vip_models_and_respects_min_cvars() {
     );
     let reg2 = reg_opt2.expect("custom minmodels registry update");
     let path_of2 = |id: u16| -> &str {
-        let e = v_custom.scene.entities.iter().find(|e| e.index == id).unwrap();
+        let e = v_custom
+            .scene
+            .entities
+            .iter()
+            .find(|e| e.index == id)
+            .unwrap();
         reg2.get(e.model).unwrap().name.as_str()
     };
     assert_eq!(path_of2(2), "models/player/sas/sas.mdl");
@@ -619,12 +624,18 @@ fn brush_entity_decals_follow_door_rotation_and_evict_when_breakable_breaks() {
     // Rotate the door 90 degrees yaw: local +X (16.35) becomes world +Y (16.35) around pivot (100, 0, 0),
     // while local y in [-4, 4] maps to world x = 100 - y in [96, 104].
     door.angles = Vec3::new(0.0, 90.0, 0.0);
-    let world_verts = transform_decal_vertices(&local_verts, brush_matrix(door.origin, door.angles));
+    let world_verts =
+        transform_decal_vertices(&local_verts, brush_matrix(door.origin, door.angles));
     for v in &world_verts {
-        assert!((95.9..=104.1).contains(&v.position[0]), "x={}", v.position[0]);
+        assert!(
+            (95.9..=104.1).contains(&v.position[0]),
+            "x={}",
+            v.position[0]
+        );
         assert!((v.position[1] - 16.35).abs() < 1e-3, "y={}", v.position[1]);
     }
-    let avg_x: f32 = world_verts.iter().map(|v| v.position[0]).sum::<f32>() / world_verts.len() as f32;
+    let avg_x: f32 =
+        world_verts.iter().map(|v| v.position[0]).sum::<f32>() / world_verts.len() as f32;
     assert!((avg_x - 100.0).abs() < 1e-3, "avg_x={avg_x}");
 
     // Breakable shatters: SOLID_NOT (solid = 0) or EF_NODRAW -> evicted from lookup!
@@ -672,10 +683,14 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         Vec3::ZERO,
     );
     let fired0 = fx.update(&env0, 800.0);
-    assert!(matches!(fired0[0].fx, EventFx::CreateSmoke { first: true, .. }));
+    assert!(matches!(
+        fired0[0].fx,
+        EventFx::CreateSmoke { first: true, .. }
+    ));
     assert_eq!(fx.tempents.active_smoke_puff_count(), 20);
 
-    // Follow-up SG_Smoke event (`iparam2 = 4`, `bparam2 = 0` on wire) must NOT respawn 20 clouds!
+    // Follow-up SG_Smoke event (`iparam2 = 4`, `bparam2 = 0` on wire) sustains opacity with a
+    // small incremental puff burst (not respawning a full duplicate 20-puff cloud!).
     let env1 = FxEnv::new(11.0, &precache, &ents, &cs_clientcore::NoWorld);
     fx.events.queue(
         fev::SERVER,
@@ -692,40 +707,77 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         Vec3::ZERO,
     );
     let fired1 = fx.update(&env1, 800.0);
-    assert!(matches!(fired1[0].fx, EventFx::CreateSmoke { first: false, .. }));
-    assert_eq!(fx.tempents.active_smoke_puff_count(), 20);
+    assert!(matches!(
+        fired1[0].fx,
+        EventFx::CreateSmoke { first: false, .. }
+    ));
+    let count_after_followup = fx.tempents.active_smoke_puff_count();
+    assert!(
+        (21..=26).contains(&count_after_followup),
+        "follow-up SG_Smoke tick should sustain cloud without respawning 20 puffs; got {count_after_followup}"
+    );
 
     // Verify 32-bit grey alpha layering (not additive white) and ~115-130 u effective cloud radius.
     for t in fx.tempents.active() {
         assert_eq!(t.model, ModelRef::Client(GAS_PUFF_SPRITE));
         assert_eq!(t.render_mode, RenderMode::TransAlpha);
         assert!(t.render_color[0] >= 100 && t.render_color[0] <= 145);
-        let horiz = Vec3::new(t.origin.x - burst_origin.x, t.origin.y - burst_origin.y, 0.0).length();
-        assert!(horiz <= 75.0, "puff center within ~72 u scatter: {horiz}");
+        let horiz = Vec3::new(
+            t.origin.x - burst_origin.x,
+            t.origin.y - burst_origin.y,
+            0.0,
+        )
+        .length();
+        assert!(
+            horiz <= 135.0,
+            "puff center within ~130 u smoke radius: {horiz}"
+        );
         assert!(t.scale >= 2.5 && t.scale <= 3.3, "scale={}", t.scale);
     }
 
     // Hold for 25s (at t = 34.5 -> 24.5s elapsed, still full 255), fade over 25..30s (at t = 37.5 -> ~half).
     fx.tempents.update(
-        TempEntClock { time: 34.5, frametime: 1.0, gravity: 800.0 },
+        TempEntClock {
+            time: 34.5,
+            frametime: 1.0,
+            gravity: 800.0,
+        },
         &cs_clientcore::NoWorld,
         &mut fx.rng,
         &mut fx.sounds,
     );
     assert_eq!(fx.tempents.active_smoke_puff_count(), 20);
-    assert!(fx.tempents.active().iter().all(|t| (t.render_amt - 255.0).abs() < 1e-3));
+    assert!(
+        fx.tempents
+            .active()
+            .iter()
+            .all(|t| (t.render_amt - 255.0).abs() < 1e-3)
+    );
 
     fx.tempents.update(
-        TempEntClock { time: 37.5, frametime: 2.5, gravity: 800.0 },
+        TempEntClock {
+            time: 37.5,
+            frametime: 2.5,
+            gravity: 800.0,
+        },
         &cs_clientcore::NoWorld,
         &mut fx.rng,
         &mut fx.sounds,
     );
-    assert!(fx.tempents.active().iter().all(|t| t.render_amt > 100.0 && t.render_amt < 150.0));
+    assert!(
+        fx.tempents
+            .active()
+            .iter()
+            .all(|t| t.render_amt > 100.0 && t.render_amt < 150.0)
+    );
 
     // Expire after 30s.
     fx.tempents.update(
-        TempEntClock { time: 40.1, frametime: 0.1, gravity: 800.0 },
+        TempEntClock {
+            time: 40.1,
+            frametime: 0.1,
+            gravity: 800.0,
+        },
         &cs_clientcore::NoWorld,
         &mut fx.rng,
         &mut fx.sounds,
@@ -740,7 +792,11 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         1,
         0.0,
         50.0,
-        EventArgs { origin: burst_origin, iparam2: 1, ..Default::default() },
+        EventArgs {
+            origin: burst_origin,
+            iparam2: 1,
+            ..Default::default()
+        },
         Vec3::ZERO,
     );
     fx.update(&env_cap, 800.0);

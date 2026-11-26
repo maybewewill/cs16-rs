@@ -275,6 +275,9 @@ pub struct RenderEntity {
     /// Team-colored X-Ray silhouette RGB (`spec_xray 1`, strict spectator/demo gate enforced by
     /// `ViewBuilder`). `None` suppresses the second occluded pass.
     pub xray_color: Option<[f32; 3]>,
+    /// Optional studio attachment anchor `(source_entity, attachment_index)` for muzzleflash
+    /// sprites (`source_entity == 0` = local viewmodel, `> 0` = 3rd-person player entity index).
+    pub attachment_anchor: Option<(u16, u8)>,
 }
 
 impl RenderEntity {
@@ -308,6 +311,7 @@ impl RenderEntity {
             prev_seq_blending: None,
             scroll_speed: 0.0,
             xray_color: None,
+            attachment_anchor: None,
         }
     }
 }
@@ -813,6 +817,7 @@ pub struct BrushDraw {
 /// A studio model entity ready to draw.
 #[derive(Debug, Clone)]
 pub struct StudioDraw {
+    pub entity_index: u16,
     pub model: ModelHandle,
     pub origin: Vec3,
     pub matrix: Mat4,
@@ -854,6 +859,7 @@ pub struct SpriteDraw {
     pub color: [f32; 3],
     pub distance_sq: f32,
     pub rank: u8,
+    pub attachment_anchor: Option<(u16, u8)>,
 }
 
 /// Draw lists of one frame. `solid_*` are in submission order; translucent and sprite lists are
@@ -948,6 +954,7 @@ pub fn build_draw_lists_tracked(
                 }
             }
             ModelKind::Studio => lists.studio.push(StudioDraw {
+                entity_index: e.index,
                 model: e.model,
                 origin: e.origin,
                 matrix: studio_matrix(e.origin, e.angles, e.scale, e.player),
@@ -986,6 +993,7 @@ pub fn build_draw_lists_tracked(
                 color: render_color(e.rendercolor),
                 distance_sq,
                 rank,
+                attachment_anchor: e.attachment_anchor,
             }),
             ModelKind::World | ModelKind::Unknown => {}
         }

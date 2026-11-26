@@ -43,7 +43,7 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::buy::{SIGNAL_BOMB, SIGNAL_BUY};
-use crate::entity::{FCAP_CONTINUOUS_USE, FCAP_IMPULSE_USE, FCAP_ONOFF_USE, GameEntity, UseType};
+use crate::entity::GameEntity;
 use crate::inventory::{KNIFE_SLOT, PISTOL_SLOT, PRIMARY_WEAPON_SLOT};
 use crate::player::{self, DEAD_NO, MAX_PLAYERS, Team};
 use crate::teams::{
@@ -3379,7 +3379,6 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
 
         // Pre-query usable hostage / door / breakable candidates with immutable `eng`.
         let difficulty = g.bots.settings.bot_difficulty;
-        let mut fired_door_use: Option<(EdictId, bool)> = None;
         let mut emit_hostage_chatter = false;
 
         let nav_mesh_ref = g.bots.nav_mesh.as_ref();
@@ -3453,7 +3452,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 && b.defuse_bomb_pos.is_none()
                 && b.hostage_use_target.is_none()
                 && b.move_goal.is_some()
-                && let Some((door_id, door_center, dist_box, is_use_only)) =
+                && let Some((door_id, door_center, dist_box, _is_use_only)) =
                     find_blocking_door(eng, id, origin, eye, steer_dir_xy, b.last_used_door, now)
             {
                 if dist_box < 96.0 {
@@ -3478,7 +3477,6 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                         use_key = true;
                         b.door_use_cooldown = now + 0.35;
                         b.last_used_door = Some((door_id, now));
-                        fired_door_use = Some((door_id, is_use_only));
                     } else if !aligned {
                         fwd *= 0.2;
                         right *= 0.2;
@@ -3685,18 +3683,6 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             0,
             msec,
         );
-
-        // Pre-merge compatibility bridge: if a `SF_DOOR_USE_ONLY` door's `object_caps()` does not
-        // yet advertise `FCAP_IMPULSE_USE`, trigger its `use_` handler on our verified rising
-        // `IN_USE` edge (becomes a 100% no-op once `doors.rs` returns `FCAP_IMPULSE_USE`).
-        if let Some((door_id, is_use_only)) = fired_door_use {
-            let caps = crate::entity::object_caps_of(eng, door_id);
-            if is_use_only
-                && (caps & (FCAP_IMPULSE_USE | FCAP_CONTINUOUS_USE | FCAP_ONOFF_USE)) == 0
-            {
-                crate::entity::use_entity(g, eng, door_id, Some(id), Some(id), UseType::Set, 1.0);
-            }
-        }
 
         if emit_hostage_chatter && let Some(bot_team) = to_bot_team(my_team) {
             let place = g

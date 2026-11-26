@@ -586,6 +586,7 @@ impl LocalGame {
         let cfg = ServerConfig {
             hostname: opts.hostname.clone(),
             max_clients: opts.max_clients,
+            max_update_rate: 100,
             ..ServerConfig::default()
         };
         let server = LocalServer::Vanilla(Box::new(new_server_with(
@@ -615,6 +616,7 @@ impl LocalGame {
         let cfg = ServerConfig {
             hostname: opts.hostname.clone(),
             max_clients: opts.max_clients,
+            max_update_rate: 100,
             ..ServerConfig::default()
         };
         let modded = ModdedGame::new(game, host);

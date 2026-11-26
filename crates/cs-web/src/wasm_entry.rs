@@ -7,11 +7,12 @@ use std::rc::Rc;
 use cs_assets::bsp::BspMap;
 use cs_assets::scheme::{SkyboxTextures, VguiColors};
 use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
-use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform};
+use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
 use cs_client::render::{RenderSettings, Renderer, SceneDynamicData};
 use cs_client::ui::hud::HudSprites;
 use cs_client::ui::vgui_assets::VguiAssetBank;
 use cs_client::ui::vgui_theme::{VguiPalette, apply_vgui2_theme};
+use cs_client::view_effects::{calc_view_idle, calc_viewmodel_angles};
 use cs_platform::{Clock, WebClock, WebLocalStorage};
 use glam::Vec3;
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
@@ -679,6 +680,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
                 if let Some(r) = &mut g.renderer {
                     r.clear_model_caches();
                     r.load_map(&bsp, &sky);
+                    let _ = r.prewarm_default_combat_assets(&vfs);
                 }
             }
         }
@@ -729,7 +731,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         .tessellate(full_output.shapes, full_output.pixels_per_point);
 
     let mut cam = g.state.camera.clone();
-    let mut fov = g.state.cvars.get_f32("default_fov").clamp(60.0, 120.0);
+    let default_fov = g.state.cvars.get_f32("default_fov").clamp(60.0, 120.0);
+    let mut fov = default_fov;
+    let time_sec = (sample_ms / 1000.0) as f32;
     let mut viewmodel_inst: Option<(String, glam::Mat4, i32, i32, f32, bool)> = None;
     let mut beams = Vec::new();
     let mut points = Vec::new();
@@ -742,14 +746,59 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let mut scene = None;
 
     if let Some(v) = out.view {
-        cam.position.z += v.bob + v.shake_z;
-        cam.pitch_deg = (cam.pitch_deg + v.punch.x + v.shake_angles.x).clamp(-89.0, 89.0);
-        cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y).rem_euclid(360.0);
-        cam.roll_deg = (v.punch.z + v.roll_deg + v.shake_angles.z).clamp(-90.0, 90.0);
+        let v_idlescale = g.state.cvars.get_f32("v_idlescale");
+        let idle = calc_view_idle(
+            time_sec,
+            if v_idlescale.is_finite() {
+                v_idlescale
+            } else {
+                0.0
+            },
+        );
+        // Retail CS 1.6 keeps world camera Z steady (`cl_bob` applies strictly to viewmodel).
+        if let Some(ang) = v.view_angles_override {
+            cam.pitch_deg = ang.x.clamp(-89.0, 89.0);
+            cam.yaw_deg = ang.y.rem_euclid(360.0);
+            cam.roll_deg = ang.z.clamp(-90.0, 90.0);
+        } else {
+            cam.position.z += v.shake_z;
+            cam.pitch_deg =
+                (cam.pitch_deg + v.punch.x + v.shake_angles.x + idle.pitch).clamp(-89.0, 89.0);
+            cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y + idle.yaw).rem_euclid(360.0);
+            cam.roll_deg =
+                (v.punch.z + v.roll_deg + v.shake_angles.z + idle.roll).clamp(-90.0, 90.0);
+        }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
         if let Some(vm) = v.viewmodel {
-            let bob_off = Vec3::new(0.0, 0.0, v.bob * 0.4) + v.viewmodel_lag;
-            let xf = viewmodel_transform(v.eye, cam.yaw_deg, cam.pitch_deg, bob_off, vm.right_hand);
+            let b = if v.bob.is_finite() { v.bob } else { 0.0 };
+            let fov_z = if (fov - 90.0).abs() < 0.5 || (fov - 110.0).abs() < 0.5 {
+                1.0
+            } else if (fov - 100.0).abs() < 0.5 {
+                2.0
+            } else if (fov - 80.0).abs() < 0.5 {
+                0.5
+            } else {
+                0.0
+            };
+            let (view_fwd, _, _) = cs_client::render::scene::angle_vectors(Vec3::new(
+                cam.pitch_deg,
+                cam.yaw_deg,
+                cam.roll_deg,
+            ));
+            let vm_eye = cam.position
+                + Vec3::new(0.0, 0.0, b - 1.0 + fov_z)
+                + view_fwd * (b * 0.4)
+                + v.viewmodel_lag;
+            let (vm_yaw, vm_pitch, vm_roll) =
+                calc_viewmodel_angles(cam.yaw_deg, cam.pitch_deg, cam.roll_deg, b, idle);
+            let xf = viewmodel_transform_with_angles(
+                vm_eye,
+                vm_yaw,
+                vm_pitch,
+                vm_roll,
+                Vec3::ZERO,
+                vm.right_hand,
+            );
             viewmodel_inst = Some((
                 vm.path,
                 xf,
@@ -782,7 +831,13 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         } else {
             0.0
         };
-    let time_sec = (sample_ms / 1000.0) as f32;
+    let base_vm_fov = g.state.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0);
+    let viewmodel_fov = (base_vm_fov * (fov / default_fov.max(1.0))).clamp(10.0, 120.0);
+    let gl_wateramp = g.state.cvars.get_f32("gl_wateramp").max(0.0);
+    let movevars_wave = g.state.movevars_wave_height();
+    let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
+    let wave_height = movevars_wave.max(map_wave).max(gl_wateramp);
+    let movevars_sky = g.state.movevars_sky_lighting();
     let settings = RenderSettings {
         gamma,
         texgamma,
@@ -794,7 +849,8 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         gl_max_size: g.state.cvars.get_i32("gl_max_size").clamp(64, 4096) as u32,
         gl_round_down: g.state.cvars.get_i32("gl_round_down").clamp(0, 3),
         fov_deg: fov,
-        viewmodel_fov: g.state.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0),
+        viewmodel_fov,
+        gl_widescreen_yfov: g.state.cvars.get_bool("gl_widescreen_yfov"),
         aspect_mode: "widescreen",
         texture_mode: TextureFilterMode::parse(g.state.cvars.get_str("gl_texturemode")),
         anisotropy: g.state.cvars.get_i32("gl_ansio").clamp(1, 16) as u16,
@@ -806,7 +862,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         software_mode: g.state.cvars.get_bool("r_software_mode"),
         r_vis: g.state.cvars.get_bool("r_vis"),
         r_decals: g.state.cvars.get_i32("r_decals").max(0) as usize,
-        wave_height: 0.0,
+        wave_height,
         debug_mode,
         time_sec,
         fog,
@@ -816,6 +872,14 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         state, renderer, ..
     } = &mut *g;
     if let Some(r) = renderer {
+        if let Some((sky_vec, sky_color)) = movevars_sky {
+            r.set_sky_lighting(sky_vec, sky_color);
+        }
+        let _ = state.with_custom_sprays(|sprays| {
+            if !sprays.is_empty() {
+                r.decals.sync_custom_spray_wads(sprays);
+            }
+        });
         r.set_entity_scene(scene);
         let vm_ref = viewmodel_inst
             .as_ref()

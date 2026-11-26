@@ -627,6 +627,94 @@ impl Session {
         with_conn!(self, c => Some(f(c.net_graph())), else None)
     }
 
+    /// Active `svc_setview` camera entity (`None` or local player entity uses 1st-person eye).
+    pub fn view_entity(&self) -> Option<u16> {
+        match &self.kind {
+            Kind::Demo { player, .. } => player.view_entity(),
+            _ => with_conn!(self, c => c.view_entity(), else None),
+        }
+    }
+
+    /// Drains predicted `EV_WeaponAnimation(seq, body)` events emitted on first-time client
+    /// weapon prediction (`cl_lw 1`).
+    pub fn drain_view_anims(&mut self) -> Vec<(i32, i32)> {
+        with_conn_mut!(
+            self,
+            c => c
+                .drain_view_anims()
+                .into_iter()
+                .map(|a| (a.seq, a.body))
+                .collect(),
+            else Vec::new()
+        )
+    }
+
+    /// Updates `cl_corpsestay` corpse retention duration on the session's `ClientEffects`.
+    pub fn set_corpse_stay(&mut self, secs: f64) {
+        match &mut self.kind {
+            Kind::Demo { player, .. } => player.fx_mut().set_corpse_stay(secs),
+            _ => with_conn_mut!(self, c => c.fx_mut().set_corpse_stay(secs), else ()),
+        }
+    }
+
+    /// Steps Geiger radiation clicks on the session's `ClientEffects` (throttled internally).
+    pub fn step_geiger(&mut self, now: f64) {
+        match &mut self.kind {
+            Kind::Demo { player, .. } => player.fx_mut().step_geiger(now),
+            _ => with_conn_mut!(self, c => c.fx_mut().step_geiger(now), else ()),
+        }
+    }
+
+    /// Returns `movevars.wave_height` from `svc_newmovevars` (or `0.0` if unavailable).
+    pub fn movevars_wave_height(&self) -> f32 {
+        match &self.kind {
+            Kind::Demo { player, .. } => player.movevars().map_or(0.0, |m| m.wave_height),
+            _ => with_conn!(self, c => c.movevars().map_or(0.0, |m| m.wave_height), else 0.0),
+        }
+    }
+
+    /// Returns server sun lighting `(sky_vec, sky_color)` from `svc_newmovevars` when populated.
+    pub fn movevars_sky_lighting(&self) -> Option<(Vec3, Option<[f32; 3]>)> {
+        let extract = |m: &cs_proto48::messages::MoveVarsMsg| {
+            let v = Vec3::from_array(m.skyvec);
+            let has_vec = v.is_finite() && v.length_squared() > 1e-4;
+            let col = m.skycolor;
+            let has_col =
+                col.iter().all(|c| c.is_finite()) && (col[0] > 0.0 || col[1] > 0.0 || col[2] > 0.0);
+            if has_vec || has_col {
+                Some((
+                    if has_vec {
+                        v.normalize()
+                    } else {
+                        Vec3::new(0.0, 0.0, -1.0)
+                    },
+                    has_col.then_some([
+                        col[0].clamp(0.0, 255.0),
+                        col[1].clamp(0.0, 255.0),
+                        col[2].clamp(0.0, 255.0),
+                    ]),
+                ))
+            } else {
+                None
+            }
+        };
+        match &self.kind {
+            Kind::Demo { player, .. } => player.movevars().and_then(extract),
+            _ => with_conn!(self, c => c.movevars().and_then(extract), else None),
+        }
+    }
+
+    /// Inspects in-memory `!MD5` custom spray WADs received via `svc_customization`.
+    pub fn with_custom_sprays<R>(
+        &self,
+        f: impl FnOnce(&BTreeMap<[u8; 16], Vec<u8>>) -> R,
+    ) -> Option<R> {
+        match &self.kind {
+            Kind::Demo { player, .. } => Some(f(&player.hud().custom_sprays)),
+            _ => with_conn!(self, c => Some(f(&c.fx().hud.custom_sprays)), else None),
+        }
+    }
+
     pub fn with_precache<R>(
         &self,
         f: impl FnOnce(&cs_clientcore::PrecacheTables) -> R,

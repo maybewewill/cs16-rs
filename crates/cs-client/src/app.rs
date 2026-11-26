@@ -200,6 +200,7 @@ pub struct Cs16App {
     loc: Option<LocalizationTable>,
     audio: AudioEngine,
     audio_precache_warmed: bool,
+    render_precache_warmed: bool,
     buy_scripts_synced: bool,
     runtime: Option<WindowRuntime>,
 
@@ -421,6 +422,7 @@ impl Cs16App {
             loc,
             audio,
             audio_precache_warmed: false,
+            render_precache_warmed: false,
             buy_scripts_synced: false,
             runtime: None,
             session: Session::none(),
@@ -753,9 +755,11 @@ impl Cs16App {
             .audio
             .warmup_precache(vfs, &cs_clientcore::PrecacheTables::default());
         self.audio_precache_warmed = false;
+        self.render_precache_warmed = false;
         if let Some(rt) = &mut self.runtime {
             rt.renderer.set_model_registry(ModelRegistry::default());
             rt.renderer.clear_model_caches();
+            let _ = rt.renderer.prewarm_default_combat_assets(vfs);
         }
         self.cvars.info(format!(
             "Loaded {} in {:.0} ms ({} faces, {} batches, sky: {})",
@@ -985,6 +989,7 @@ impl Cs16App {
         }
         self.audio.stop_all();
         self.audio_precache_warmed = false;
+        self.render_precache_warmed = false;
         self.buy_scripts_synced = false;
         self.feeds = HudFeeds::default();
         self.hud_anim = HudAnimState::default();
@@ -2582,6 +2587,30 @@ impl Cs16App {
                     }
                 }
             }
+            if !self.render_precache_warmed {
+                self.render_precache_warmed = true;
+                if let (Some(vfs), Some(rt)) = (self.vfs.as_ref(), self.runtime.as_mut()) {
+                    let (mdl_owned, spr_owned): (Vec<String>, Vec<String>) = self
+                        .session
+                        .with_precache(|precache| {
+                            let mut mdls = Vec::new();
+                            let mut sprs = Vec::new();
+                            for entry in precache.models.values() {
+                                let lower = entry.name.to_ascii_lowercase();
+                                if lower.ends_with(".mdl") {
+                                    mdls.push(entry.name.clone());
+                                } else if lower.ends_with(".spr") {
+                                    sprs.push(entry.name.clone());
+                                }
+                            }
+                            (mdls, sprs)
+                        })
+                        .unwrap_or_default();
+                    let mdl_refs: Vec<&str> = mdl_owned.iter().map(String::as_str).collect();
+                    let spr_refs: Vec<&str> = spr_owned.iter().map(String::as_str).collect();
+                    let _ = rt.renderer.prewarm_assets(vfs, &mdl_refs, &spr_refs, &[]);
+                }
+            }
             if !self.buy_scripts_synced {
                 self.buy_scripts_synced = true;
                 if let Some(vfs) = self.vfs.as_ref() {
@@ -3016,8 +3045,13 @@ impl Cs16App {
                     self.sync_cursor_capture();
                 }
             }
+            let corpsestay = finite_or(self.cvars.get_f32("cl_corpsestay"), 600.0).max(0.0);
+            let sess_now_pre = self.session.now();
+            self.session.set_corpse_stay(f64::from(corpsestay));
+            self.session.step_geiger(sess_now_pre);
+            let cl_weather_i = self.cvars.get_i32("cl_weather").clamp(0, 3);
             let inputs = ViewInputs {
-                now: self.session.now(),
+                now: sess_now_pre,
                 frametime: f64::from(dt),
                 right_hand: self.cvars.get_bool("cl_righthand"),
                 draw_viewmodel: self.cvars.get_bool("r_drawviewmodel"),
@@ -3030,11 +3064,17 @@ impl Cs16App {
                 cl_rollangle: finite_or(self.cvars.get_f32("cl_rollangle"), 2.0),
                 cl_rollspeed: finite_or(self.cvars.get_f32("cl_rollspeed"), 200.0),
                 cl_viewmodel_lag: finite_or(self.cvars.get_f32("cl_viewmodel_lag"), 0.0),
-                cl_weather: self.cvars.get_bool("cl_weather"),
+                cl_weather: cl_weather_i > 0,
+                cl_weather_density: cl_weather_i.max(1) as u8,
                 sv_cheats: self.cvars.get_bool("sv_cheats"),
                 sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
                 sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
                 spec_xray: self.cvars.get_bool("spec_xray"),
+                cl_time: None,
+                view_entity: self.session.view_entity(),
+                predicted_view_anims: self.session.drain_view_anims(),
+                cl_lw: self.cvars.get_bool("cl_lw"),
+                corpsestay,
             };
             let angles = Vec3::new(
                 finite_or(self.camera.pitch_deg, 0.0),
@@ -3627,6 +3667,19 @@ impl Cs16App {
                 );
             }
             if show_scores {
+                let (sb_health, sb_money) = self
+                    .session
+                    .with_hud(|h| {
+                        let mut hp = h.player_health.clone();
+                        let mut acct = h.player_money.clone();
+                        if let Some(local_slot0) = self.session.local_slot() {
+                            let pid1 = local_slot0.saturating_add(1);
+                            hp.entry(pid1).or_insert_with(|| i32::from(h.health));
+                            acct.entry(pid1).or_insert(h.money);
+                        }
+                        (hp, acct)
+                    })
+                    .unwrap_or_default();
                 let sb_ctx = ScoreboardRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
@@ -3637,6 +3690,10 @@ impl Cs16App {
                     players: &score_rows,
                     local_slot: self.session.local_slot(),
                     short_headers: self.cvars.get_bool("scoreboard_shortheaders"),
+                    show_health: self.cvars.get_bool("scoreboard_showhealth"),
+                    show_money: self.cvars.get_bool("scoreboard_showmoney"),
+                    player_health: Some(&sb_health),
+                    player_money: Some(&sb_money),
                     fallback_palette: rt.vgui_bank.client_palette,
                 };
                 show_scoreboard_vgui(&rt.egui_ctx, &mut self.vgui_rt, &sb_ctx);
@@ -3944,6 +4001,8 @@ impl Cs16App {
         // 4. The 3D frame: sync swapchain latency controls (`gl_vsync` / `gl_lowlatency`).
         let gl_vsync = self.cvars.get_bool("gl_vsync");
         let gl_lowlatency = self.cvars.get_bool("gl_lowlatency");
+        let movevars_wave_height = self.session.movevars_wave_height();
+        let movevars_sky = self.session.movevars_sky_lighting();
         let scene_for_frame = has_view.then(|| self.frame_view.take_scene());
         let Some(rt) = &mut self.runtime else {
             if let Some(prev_scene) = scene_for_frame {
@@ -3951,6 +4010,14 @@ impl Cs16App {
             }
             return false;
         };
+        if let Some((sky_vec, sky_color)) = movevars_sky {
+            rt.renderer.set_sky_lighting(sky_vec, sky_color);
+        }
+        let _ = self.session.with_custom_sprays(|sprays| {
+            if !sprays.is_empty() {
+                rt.renderer.decals.sync_custom_spray_wads(sprays);
+            }
+        });
         rt.renderer.sync_swapchain_latency(gl_vsync, gl_lowlatency);
         rt.renderer.set_entity_scene(scene_for_frame);
 
@@ -3977,33 +4044,39 @@ impl Cs16App {
             let idle = calc_view_idle(time_sec, v_idlescale);
             // Retail CS 1.6 keeps the world camera eye steady during walking (`cl_bob` applies
             // exclusively to the first-person viewmodel, NEVER to `render_cam.position.z`).
-            render_cam.position.z += finite_or(v.shake_z, 0.0);
-            render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
-                + punch_x
-                + finite_or(v.shake_angles.x, 0.0)
-                + idle.pitch)
-                .clamp(-89.0, 89.0);
-            render_cam.yaw_deg = (finite_or(render_cam.yaw_deg, 0.0)
-                + punch_y
-                + finite_or(v.shake_angles.y, 0.0)
-                + idle.yaw)
-                .rem_euclid(360.0);
-            let death_roll = if !alive
-                && observer_mode == 0
-                && local_has_team
-                && in_game
-                && finite_or(v.roll_deg, 0.0).abs() < 1.0
-            {
-                80.0
+            if let Some(ang) = v.view_angles_override {
+                render_cam.pitch_deg = finite_or(ang.x, 0.0).clamp(-89.0, 89.0);
+                render_cam.yaw_deg = finite_or(ang.y, 0.0).rem_euclid(360.0);
+                render_cam.roll_deg = finite_or(ang.z, 0.0).clamp(-90.0, 90.0);
             } else {
-                0.0
-            };
-            render_cam.roll_deg = (punch_z
-                + finite_or(v.roll_deg, 0.0)
-                + death_roll
-                + finite_or(v.shake_angles.z, 0.0)
-                + idle.roll)
-                .clamp(-90.0, 90.0);
+                render_cam.position.z += finite_or(v.shake_z, 0.0);
+                render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
+                    + punch_x
+                    + finite_or(v.shake_angles.x, 0.0)
+                    + idle.pitch)
+                    .clamp(-89.0, 89.0);
+                render_cam.yaw_deg = (finite_or(render_cam.yaw_deg, 0.0)
+                    + punch_y
+                    + finite_or(v.shake_angles.y, 0.0)
+                    + idle.yaw)
+                    .rem_euclid(360.0);
+                let death_roll = if !alive
+                    && observer_mode == 0
+                    && local_has_team
+                    && in_game
+                    && finite_or(v.roll_deg, 0.0).abs() < 1.0
+                {
+                    80.0
+                } else {
+                    0.0
+                };
+                render_cam.roll_deg = (punch_z
+                    + finite_or(v.roll_deg, 0.0)
+                    + death_roll
+                    + finite_or(v.shake_angles.z, 0.0)
+                    + idle.roll)
+                    .clamp(-90.0, 90.0);
+            }
             let base_fov = finite_or(v.fov, default_fov).clamp(10.0, 120.0);
             fov = (base_fov + finite_or(v.underwater_fov_delta, 0.0)).clamp(10.0, 120.0);
             let zoom_ratio = finite_or(self.cvars.get_f32("zoom_sensitivity_ratio"), 1.2).max(0.0);
@@ -4102,6 +4175,10 @@ impl Cs16App {
             .get_i32("mp_decals")
             .min(self.cvars.get_i32("r_decals"))
             .max(0) as usize;
+        let gl_wateramp = finite_or(self.cvars.get_f32("gl_wateramp"), 0.0).max(0.0);
+        let wave_height = movevars_wave_height
+            .max(rt.renderer.map_wave_height())
+            .max(gl_wateramp);
         let settings = RenderSettings {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
@@ -4114,6 +4191,7 @@ impl Cs16App {
             gl_round_down: self.cvars.get_i32("gl_round_down").clamp(0, 3),
             fov_deg: fov,
             viewmodel_fov,
+            gl_widescreen_yfov: self.cvars.get_bool("gl_widescreen_yfov"),
             aspect_mode: self.cvars.get_str("vid_aspect_mode"),
             texture_mode,
             anisotropy,
@@ -4121,7 +4199,7 @@ impl Cs16App {
             software_mode: self.cvars.get_bool("r_software_mode"),
             r_vis: self.cvars.get_bool("r_vis"),
             r_decals: decal_limit,
-            wave_height: 0.0,
+            wave_height,
             debug_mode,
             time_sec,
             fog,
@@ -4402,6 +4480,8 @@ impl Cs16App {
                         {
                             let sky = SkyboxTextures::load(vfs, &bsp.skyname);
                             new_renderer.load_map(&bsp, &sky);
+                            let _ = new_renderer.prewarm_default_combat_assets(vfs);
+                            self.render_precache_warmed = false;
                         }
                         self.cvars.info(format!(
                             "Switched GPU renderer backend to {} ({})",

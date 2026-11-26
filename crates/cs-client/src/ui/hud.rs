@@ -1301,8 +1301,9 @@ fn draw_cs16_hud_impl(
     ));
     let state = hud.hud;
 
-    // 1. Night vision overlay and the sniper scope mask.
-    if hud.alive && state.night_vision {
+    // 1. Night vision overlay and the sniper scope mask (also active in `OBS_IN_EYE == 4`).
+    let first_person_view = hud.alive || extras.observer_mode == 4;
+    if first_person_view && state.night_vision {
         painter.rect_filled(
             screen,
             0.0,
@@ -1318,7 +1319,7 @@ fn draw_cs16_hud_impl(
             sy += 3.0;
         }
     }
-    if hud.alive && hud.scoped {
+    if first_person_view && hud.scoped {
         draw_sniper_scope(&painter, screen, sprites);
     }
     if hud.alive
