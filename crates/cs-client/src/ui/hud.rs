@@ -177,12 +177,13 @@ pub fn center_print_layout(screen: Rect) -> (Pos2, Color32) {
     )
 }
 
-/// GoldSrc `CHudRadar::Draw` (`client.dll` `FUN_1004e6c0`) player dot size and RGBA.
+/// GoldSrc `CHudRadar::Draw` (`client.dll` `FUN_1004e6c0`) player dot size and RGBA:
+/// classic cyan-green for teammates and bright amber for VIP / bomb carrier (never purple).
 pub fn radar_player_dot_style(is_vip_or_bomb: bool, dot_sz: i32) -> (i32, [u8; 4]) {
     if is_vip_or_bomb {
-        (dot_sz * 2, [185, 20, 20, 235])
+        (dot_sz * 2, [255, 180, 30, 235])
     } else {
-        (dot_sz, [150, 75, 250, 235])
+        (dot_sz, [80, 240, 180, 235])
     }
 }
 
@@ -1178,6 +1179,8 @@ pub struct HudExtrasContext<'a> {
     pub observer_mode: i32,
     pub con_color: [u8; 3],
     pub scr_centertime: f32,
+    /// Local player team (`"CT"` / `"TERRORIST"`) used to filter radar allies and hide bomb from CTs.
+    pub local_team: Option<&'a str>,
 }
 
 impl Default for HudExtrasContext<'_> {
@@ -1203,6 +1206,7 @@ impl Default for HudExtrasContext<'_> {
             observer_mode: 0,
             con_color: [255, 180, 30],
             scr_centertime: 2.0,
+            local_team: None,
         }
     }
 }
@@ -2297,6 +2301,16 @@ fn draw_cs16_hud_impl(
                 let _ =
                     sp.draw_sprite(&painter, &d_spr, Pos2::new(cursor_x, kf_y), scale, spr_tint);
                 drew_icon = true;
+            } else if let Some(w_sz) = sp.sprite_size("d_skull", scale) {
+                cursor_x -= w_sz.x;
+                let _ = sp.draw_sprite(
+                    &painter,
+                    "d_skull",
+                    Pos2::new(cursor_x, kf_y),
+                    scale,
+                    spr_tint,
+                );
+                drew_icon = true;
             }
         }
         if !drew_icon {
@@ -2334,7 +2348,10 @@ fn draw_cs16_hud_impl(
                 k_col,
             );
         }
-        kf_y += 20.0 * scale;
+        let kf_stride = hud_measure_text(ctx, &painter, &mut font_ctx, "Ay", kf_fallback_sz)
+            .y
+            .max(16.0);
+        kf_y += (20.0 * scale).max(kf_stride + 4.0);
     }
 
     // 10. The plant / defuse progress bar (`CHudProgressBar::Draw`, `FUN_1004dc20`).
@@ -2406,33 +2423,46 @@ fn draw_cs16_hud_impl(
         let col = match team_rel {
             1 => TEAM_CT_COLOR,
             2 => TEAM_T_COLOR,
-            3 => Color32::from_rgb(130, 210, 255),
+            3 => Color32::from_rgb(100, 230, 100),
+            4 => Color32::from_rgb(255, 220, 60),
             _ => HUD_AMBER,
         };
+        let status_lines: Vec<&str> = line.lines().filter(|l| !l.trim().is_empty()).collect();
+        let line_h = hud_measure_text(ctx, &painter, &mut font_ctx, "Ay", 14.5 * scale)
+            .y
+            .max(15.0 * scale);
         if extras.hud_centerid {
-            let pos = Pos2::new(center_x, screen.center().y + 34.0 * scale);
-            hud_paint_text(
-                ctx,
-                &painter,
-                &mut font_ctx,
-                egui::Align2::CENTER_TOP,
-                pos,
-                &line,
-                14.5 * scale,
-                col,
-            );
+            let base_y = screen.center().y + 34.0 * scale;
+            for (idx, part) in status_lines.iter().enumerate() {
+                let pos = Pos2::new(center_x, base_y + idx as f32 * (line_h + 2.0));
+                hud_paint_text(
+                    ctx,
+                    &painter,
+                    &mut font_ctx,
+                    egui::Align2::CENTER_TOP,
+                    pos,
+                    part,
+                    14.5 * scale,
+                    col,
+                );
+            }
         } else {
-            let pos = Pos2::new(16.0 * scale, bottom_y - 34.0 * scale);
-            hud_paint_text(
-                ctx,
-                &painter,
-                &mut font_ctx,
-                egui::Align2::LEFT_BOTTOM,
-                pos,
-                &line,
-                14.5 * scale,
-                col,
-            );
+            let base_y = bottom_y - 34.0 * scale;
+            let count = status_lines.len();
+            for (idx, part) in status_lines.iter().enumerate() {
+                let offset_up = (count.saturating_sub(1 + idx)) as f32 * (line_h + 2.0);
+                let pos = Pos2::new(16.0 * scale, base_y - offset_up);
+                hud_paint_text(
+                    ctx,
+                    &painter,
+                    &mut font_ctx,
+                    egui::Align2::LEFT_BOTTOM,
+                    pos,
+                    part,
+                    14.5 * scale,
+                    col,
+                );
+            }
         }
     }
 
@@ -2508,6 +2538,9 @@ fn draw_cs16_hud_impl(
     }
 
     // 12. Notifications under the radar, chat bottom-left above the health.
+    let eng_line_h = hud_measure_text(ctx, &painter, &mut font_ctx, "Ay", 13.0 * scale)
+        .y
+        .max(14.0);
     let mut ny = 150.0 * scale;
     for raw_line in hud.notify {
         let line_owned;
@@ -2532,7 +2565,7 @@ fn draw_cs16_hud_impl(
             13.0 * scale,
             Color32::from_rgb(255, 220, 110),
         );
-        ny += 16.0 * scale;
+        ny += (16.0 * scale).max(eng_line_h + 2.0);
     }
     if extras.hud_saytext_internal {
         let normal_col = Color32::from_rgb(
@@ -2566,6 +2599,7 @@ fn draw_cs16_hud_impl(
             hud.now,
             extras.hud_saytext_time,
         );
+        let chat_stride = (17.0 * scale).max(eng_line_h + 3.0);
         for entry in shown_chat.into_iter().rev() {
             let team_col = chat_team_color(entry.team.as_deref());
             let mut sx = 10.0 * scale;
@@ -2590,7 +2624,7 @@ fn draw_cs16_hud_impl(
                 sx += sz.x;
             }
             let _ = cur_col;
-            cy -= 17.0 * scale;
+            cy -= chat_stride;
         }
     }
 
@@ -2676,46 +2710,73 @@ struct SayTextSpan {
     text: String,
 }
 
-/// Split CS 1.6 `SayText` control codes (`\x01` normal, `\x02` author-name team prefix, `\x03` team, `\x04` green).
+/// Split CS 1.6 `SayText` control codes (`\x01` normal/`con_color`, `\x02` author-name team
+/// prefix, `\x03` team, `\x04` green location) token-by-token without `\x02` swallowing
+/// embedded color switches.
 fn parse_saytext_spans(
     line: &str,
     normal_col: Color32,
     team_col: Color32,
     green_col: Color32,
 ) -> Vec<SayTextSpan> {
+    let mut spans = Vec::new();
+    let mut tail = line;
+
+    // Leading `\x02` colors only the author name prefix up to `(RADIO):` / ` : ` / `:`
+    // (unless an explicit `\x01`/`\x03`/`\x04` control code appears first), then continues
+    // token-by-token parsing for the remainder so embedded `\x04` green locations etc. work!
     if let Some(rest) = line.strip_prefix('\x02') {
-        if let Some(idx) = rest
+        let first_ctrl = rest.find(['\x01', '\x03', '\x04']);
+        let delim = rest
             .find(" (RADIO):")
             .or_else(|| rest.find(" :  "))
             .or_else(|| rest.find(" : "))
-            .or_else(|| rest.find(':'))
+            .or_else(|| rest.find(':'));
+        if let Some(idx) = delim
             && idx > 0
+            && first_ctrl.is_none_or(|c| idx < c)
         {
-            return vec![
-                SayTextSpan {
-                    color: team_col,
-                    text: rest[..idx].to_string(),
-                },
-                SayTextSpan {
-                    color: normal_col,
-                    text: rest[idx..].to_string(),
-                },
-            ];
-        }
-        return if rest.is_empty() {
-            Vec::new()
-        } else {
-            vec![SayTextSpan {
+            spans.push(SayTextSpan {
                 color: team_col,
-                text: rest.to_string(),
-            }]
-        };
+                text: rest[..idx].to_string(),
+            });
+            tail = &rest[idx..];
+        } else {
+            let mut cur_col = team_col;
+            let mut buf = String::new();
+            for ch in rest.chars() {
+                let next = match ch {
+                    '\x01' => Some(normal_col),
+                    '\x03' => Some(team_col),
+                    '\x04' => Some(green_col),
+                    '\x02' => continue,
+                    _ => None,
+                };
+                if let Some(col) = next {
+                    if !buf.is_empty() {
+                        spans.push(SayTextSpan {
+                            color: cur_col,
+                            text: std::mem::take(&mut buf),
+                        });
+                    }
+                    cur_col = col;
+                } else {
+                    buf.push(ch);
+                }
+            }
+            if !buf.is_empty() {
+                spans.push(SayTextSpan {
+                    color: cur_col,
+                    text: buf,
+                });
+            }
+            return spans;
+        }
     }
 
-    let mut spans = Vec::new();
     let mut cur_col = normal_col;
     let mut buf = String::new();
-    for ch in line.chars() {
+    for ch in tail.chars() {
         let next = match ch {
             '\x01' => Some(normal_col),
             '\x03' => Some(team_col),
@@ -2878,7 +2939,7 @@ fn killfeed_sprite_name(weapon: &str) -> String {
         "mp5" => "d_mp5navy".to_string(),
         "glock" => "d_glock18".to_string(),
         "grenade" | "hegrenade" => "d_grenade".to_string(),
-        "" => "d_skull".to_string(),
+        "" | "world" | "worldspawn" | "trigger_hurt" | "env_explosion" => "d_skull".to_string(),
         other => format!("d_{other}"),
     }
 }
@@ -3076,7 +3137,21 @@ fn draw_radar_with_extras(
     };
 
     let radio_blink = ((hud.time_sec / 0.15) as i32) % 2 == 0;
+    let local_team = extras.local_team;
     for (&slot, &pos) in &hud.hud.radar {
+        if let Some(player) = hud.hud.players.get(&slot) {
+            // Hide dead players (`attrib & 1 != 0`) and opposing-team enemies from radar.
+            if (player.attrib & 1) != 0 {
+                continue;
+            }
+            if let Some(lt) = local_team
+                && !lt.is_empty()
+                && !player.team.is_empty()
+                && !player.team.eq_ignore_ascii_case(lt)
+            {
+                continue;
+            }
+        }
         let Some((ix, iy)) = blip_xy(pos) else {
             continue;
         };
@@ -3107,7 +3182,10 @@ fn draw_radar_with_extras(
             draw_radar_dot(painter, ix, iy, dz, dot_sz, 2, 50, 50, 255, 245);
         }
     }
-    if let Some((pos, planted)) = hud.hud.bomb
+    // Retail CS 1.6 rule: NEVER show dropped/planted C4 on Counter-Terrorist radar (Terrorist-only).
+    let is_terrorist = local_team.is_some_and(|t| t.eq_ignore_ascii_case("TERRORIST"));
+    if is_terrorist
+        && let Some((pos, planted)) = hud.hud.bomb
         && let Some((ix, iy)) = blip_xy(pos)
     {
         let iv = if planted { 0.15 } else { 0.35 };
@@ -3400,20 +3478,32 @@ mod tests {
         assert_eq!(t, TEAM_T_COLOR);
         assert_eq!(spec, CHAT_SPEC_COLOR);
 
-        // Leading \x02 colors only author up to " :  " or " (RADIO):" and resets to normal.
-        let all = parse_saytext_spans("\x02Alice :  hi \x04ignore", normal, ct, CHAT_GREEN_COLOR);
-        assert_eq!(all.len(), 2);
+        // Leading \x02 colors author up to " :  " or " (RADIO):" and resets to normal,
+        // without swallowing subsequent inline \x01 / \x03 / \x04 color switches.
+        let all = parse_saytext_spans("\x02Alice :  hi \x04green", normal, ct, CHAT_GREEN_COLOR);
+        assert_eq!(all.len(), 3);
         assert_eq!(all[0].color, ct);
         assert_eq!(all[0].text, "Alice");
         assert_eq!(all[1].color, normal);
-        assert_eq!(all[1].text, " :  hi \x04ignore");
+        assert_eq!(all[1].text, " :  hi ");
+        assert_eq!(all[2].color, CHAT_GREEN_COLOR);
+        assert_eq!(all[2].text, "green");
 
-        let radio = parse_saytext_spans("\x02Bob (RADIO): Go go go!", normal, t, CHAT_GREEN_COLOR);
-        assert_eq!(radio.len(), 2);
+        let radio = parse_saytext_spans(
+            "\x02Bob (RADIO): \x04Bombsite A\x01 Go go go!",
+            normal,
+            t,
+            CHAT_GREEN_COLOR,
+        );
+        assert_eq!(radio.len(), 4);
         assert_eq!(radio[0].color, t);
         assert_eq!(radio[0].text, "Bob");
         assert_eq!(radio[1].color, normal);
-        assert_eq!(radio[1].text, " (RADIO): Go go go!");
+        assert_eq!(radio[1].text, " (RADIO): ");
+        assert_eq!(radio[2].color, CHAT_GREEN_COLOR);
+        assert_eq!(radio[2].text, "Bombsite A");
+        assert_eq!(radio[3].color, normal);
+        assert_eq!(radio[3].text, " Go go go!");
 
         // Inline \x01 / \x03 / \x04 switches cleanly, while stray \x02 does not.
         let inline = parse_saytext_spans(
@@ -3644,8 +3734,36 @@ mod tests {
         assert_eq!(pos, Pos2::new(640.0, 280.0));
         assert_eq!(col, Color32::from_rgb(255, 180, 30));
 
-        assert_eq!(radar_player_dot_style(true, 2), (4, [185, 20, 20, 235]));
-        assert_eq!(radar_player_dot_style(false, 2), (2, [150, 75, 250, 235]));
+        assert_eq!(radar_player_dot_style(true, 2), (4, [255, 180, 30, 235]));
+        assert_eq!(radar_player_dot_style(false, 2), (2, [80, 240, 180, 235]));
+
+        // World/fall deaths map to `d_skull`, never `[world]`.
+        assert_eq!(killfeed_sprite_name("world"), "d_skull");
+        assert_eq!(killfeed_sprite_name("worldspawn"), "d_skull");
+        assert_eq!(killfeed_sprite_name("trigger_hurt"), "d_skull");
+
+        // Leading `\x02` must NOT swallow subsequent `\x04` green location / `\x01` switches.
+        let spans = parse_saytext_spans(
+            "\x02Player @ \x04Bombsite A\x01 (RADIO): Fire in the hole!",
+            HUD_AMBER,
+            TEAM_CT_COLOR,
+            CHAT_GREEN_COLOR,
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.color == TEAM_CT_COLOR && s.text.contains("Player"))
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.color == CHAT_GREEN_COLOR && s.text.contains("Bombsite A"))
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.color == HUD_AMBER && s.text.contains("Fire in the hole!"))
+        );
     }
 
     #[test]

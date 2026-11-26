@@ -769,6 +769,42 @@ pub fn draw_tracker_button_rect(
     resp
 }
 
+/// Paint a crisp 1-bit `Marlett` symbol glyph (`CLOSE`, `CHECK`, arrows) via `font_atlas`,
+/// returning `true` when the font glyph was rendered.
+pub fn paint_tracker_marlett_glyph(
+    painter: &egui::Painter,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    rect: Rect,
+    ch: char,
+    color: Color32,
+) -> bool {
+    let fonts = rt.tracker_scheme.fonts.clone();
+    let has_marlett = fonts.resolve("Marlett", tc.screen_h).is_some()
+        && tc.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"));
+    if !has_marlett {
+        return false;
+    }
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    let sz = rt.font_atlas.paint_text_with_scale(
+        painter,
+        tc.ctx,
+        tc.vfs,
+        &fonts,
+        "tracker",
+        "Marlett",
+        tc.screen_h,
+        rect,
+        s,
+        color,
+        TextAlignment::Center,
+        false,
+        tc.scale,
+    );
+    sz.x > 0.0 && sz.y > 0.0
+}
+
 pub fn draw_tracker_close_button(
     ui: &mut egui::Ui,
     rt: &mut VguiRuntime,
@@ -798,11 +834,13 @@ pub fn draw_tracker_close_button(
     } else {
         Color32::from_rgb(200, 206, 195)
     };
-    let c = r.center();
-    let half = (3.5 * tc.scale).round().max(3.0);
-    let s = Stroke::new((1.5 * tc.scale).max(1.2), x_col);
-    p.line_segment([c + Vec2::new(-half, -half), c + Vec2::new(half, half)], s);
-    p.line_segment([c + Vec2::new(half, -half), c + Vec2::new(-half, half)], s);
+    if !paint_tracker_marlett_glyph(p, rt, tc, r, MarlettGlyph::CLOSE, x_col) {
+        let c = r.center();
+        let half = (3.5 * tc.scale).round().max(3.0);
+        let s = Stroke::new((1.5 * tc.scale).max(1.2), x_col);
+        p.line_segment([c + Vec2::new(-half, -half), c + Vec2::new(half, half)], s);
+        p.line_segment([c + Vec2::new(half, -half), c + Vec2::new(-half, half)], s);
+    }
     resp.clicked()
 }
 
@@ -890,18 +928,7 @@ pub fn draw_tracker_check_button_rect(
         } else {
             Color32::from_rgb(160, 170, 149)
         };
-        let has_marlett = tc
-            .ctx
-            .fonts(|f| f.definitions().font_data.contains_key("marlett"));
-        if has_marlett {
-            paint_marlett_glyph(
-                p,
-                box_rect.center(),
-                box_sz * 0.9,
-                MarlettGlyph::CHECK,
-                chk_col,
-            );
-        } else {
+        if !paint_tracker_marlett_glyph(p, rt, tc, box_rect, MarlettGlyph::CHECK, chk_col) {
             p.line_segment(
                 [
                     box_rect.left_top() + Vec2::new(box_sz * 0.22, box_sz * 0.52),
@@ -1183,26 +1210,108 @@ pub fn draw_tracker_text_entry_rect(
     }
 
     let inner = r.shrink2(Vec2::new(
-        (4.0 * tc.scale).round(),
+        (5.0 * tc.scale).round(),
         (2.0 * tc.scale).round(),
     ));
     let mut changed = false;
+    let mut cursor_char_idx: Option<usize> = None;
+    let mut sel_char_range: Option<(usize, usize)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        // Hide egui's smooth-antialiased TextEdit glyph rendering & caret so we can paint crisp
+        // TrueType-hinted `font_atlas` glyphs + pixel-aligned selection/caret right over it.
+        ui.visuals_mut().text_cursor.stroke.width = 0.0;
+        ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
         let te = egui::TextEdit::singleline(text)
             .id(edit_id)
             .frame(egui::Frame::NONE)
             .password(password)
-            .text_color(tc.palette.base_text)
+            .text_color(Color32::TRANSPARENT)
             .font(FontId::proportional((13.0 * tc.scale).round()))
             .desired_width(inner.width());
-        let resp = ui.add(te);
-        if resp.changed() {
+        let out = te.show(ui);
+        if out.response.changed() {
             if numeric_only {
                 text.retain(|c| c.is_ascii_digit() || c == '.' || c == '-');
             }
             changed = true;
         }
+        if let Some(cr) = out.cursor_range {
+            let a = usize::from(cr.primary.index);
+            let b = usize::from(cr.secondary.index);
+            cursor_char_idx = Some(a);
+            if a != b {
+                sel_char_range = Some((a.min(b), a.max(b)));
+            }
+        }
     });
+
+    let shown = if password {
+        "*".repeat(text.chars().count())
+    } else {
+        text.clone()
+    };
+    let fonts = rt.tracker_scheme.fonts.clone();
+    let text_rect = r.shrink2(Vec2::new((5.0 * tc.scale).round(), 0.0));
+    let char_count = shown.chars().count();
+    let prefix_w = |rt: &mut VguiRuntime, n_chars: usize| -> f32 {
+        let clamped = n_chars.min(char_count);
+        let prefix: String = shown.chars().take(clamped).collect();
+        rt.font_atlas
+            .measure_text_with_scale(
+                tc.ctx,
+                tc.vfs,
+                &fonts,
+                "tracker",
+                "Default",
+                tc.screen_h,
+                &prefix,
+                tc.scale,
+            )
+            .x
+    };
+    if let Some((s0, s1)) = sel_char_range {
+        let x0 = (text_rect.left() + prefix_w(rt, s0)).round();
+        let x1 = (text_rect.left() + prefix_w(rt, s1)).round();
+        let sel_r = Rect::from_min_max(
+            Pos2::new(x0.max(text_rect.left()), (r.top() + 3.0).round()),
+            Pos2::new(x1.min(text_rect.right()), (r.bottom() - 3.0).round()),
+        );
+        if sel_r.width() > 0.0 {
+            ui.painter()
+                .rect_filled(sel_r, CornerRadius::ZERO, tc.palette.selection_bg);
+        }
+    }
+    rt.font_atlas.paint_text_with_scale(
+        ui.painter(),
+        tc.ctx,
+        tc.vfs,
+        &fonts,
+        "tracker",
+        "Default",
+        tc.screen_h,
+        text_rect,
+        &shown,
+        tc.palette.base_text,
+        TextAlignment::West,
+        false,
+        tc.scale,
+    );
+    if let Some(ci) = cursor_char_idx {
+        let blink_on = ((tc.ctx.input(|i| i.time) * 2.0) as u64).is_multiple_of(2);
+        if blink_on {
+            let cx = (text_rect.left() + prefix_w(rt, ci))
+                .clamp(text_rect.left(), text_rect.right() - 1.0)
+                .round();
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(cx, (r.top() + 4.0).round()),
+                    Pos2::new(cx + 1.0, (r.bottom() - 4.0).round()),
+                ),
+                CornerRadius::ZERO,
+                tc.palette.bright_text,
+            );
+        }
+    }
     changed
 }
 

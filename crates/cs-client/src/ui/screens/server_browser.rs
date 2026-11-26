@@ -12,9 +12,9 @@ use std::time::Duration;
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 #[cfg(not(target_arch = "wasm32"))]
-use cs_proto48::bitbuf::MsgReader;
-#[cfg(not(target_arch = "wasm32"))]
 use cs_proto48::CONNECTIONLESS_HEADER;
+#[cfg(not(target_arch = "wasm32"))]
+use cs_proto48::bitbuf::MsgReader;
 #[cfg(not(target_arch = "wasm32"))]
 use cs_proto48::query::{
     S2A_PLAYERS, S2C_CHALLENGE_QUERY, discover_goldsrc_lan_servers, encode_a2s_player_request,
@@ -23,13 +23,13 @@ use cs_proto48::query::{
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
+use crate::ui::vgui_theme::VguiPalette;
 use crate::ui::vgui2::controls::{ListColumn, VguiListPanelState};
 use crate::ui::vgui2::{
     TrackerCtx, VguiRuntime, draw_tracker_button_rect, draw_tracker_check_button_rect,
     draw_tracker_close_button, draw_tracker_combo_box_rect, draw_tracker_text_entry_rect,
     paint_tracker_bevel_rect, paint_tracker_label_rect,
 };
-use crate::ui::vgui_theme::VguiPalette;
 
 /// Render context for [`ServerBrowserUi`].
 pub struct ServerBrowserRenderCtx<'a> {
@@ -300,11 +300,26 @@ impl Default for ServerBrowserUi {
             master_addr: "127.0.0.1:27010".to_string(),
             list_state: VguiListPanelState {
                 columns: vec![
-                    ListColumn { name: "Servers".into(), width: 210 },
-                    ListColumn { name: "Game".into(), width: 112 },
-                    ListColumn { name: "Players".into(), width: 55 },
-                    ListColumn { name: "Map".into(), width: 90 },
-                    ListColumn { name: "Latency".into(), width: 55 },
+                    ListColumn {
+                        name: "Servers".into(),
+                        width: 210,
+                    },
+                    ListColumn {
+                        name: "Game".into(),
+                        width: 112,
+                    },
+                    ListColumn {
+                        name: "Players".into(),
+                        width: 55,
+                    },
+                    ListColumn {
+                        name: "Map".into(),
+                        width: 90,
+                    },
+                    ListColumn {
+                        name: "Latency".into(),
+                        width: 55,
+                    },
                 ],
                 ..Default::default()
             },
@@ -387,7 +402,10 @@ impl ServerBrowserUi {
     pub fn active_entries(&self) -> Vec<&ServerBrowserEntry> {
         self.raw_tab_entries()
             .iter()
-            .filter(|s| self.filter.matches_with_steam(s, self.server_has_steam_account(s)))
+            .filter(|s| {
+                self.filter
+                    .matches_with_steam(s, self.server_has_steam_account(s))
+            })
             .collect()
     }
 
@@ -464,49 +482,47 @@ impl ServerBrowserUi {
                 Duration::from_millis(500),
             ) {
                 for v4 in addrs.into_iter().take(64) {
-                    let entry = match query_server_info(
-                        SocketAddr::V4(v4),
-                        Duration::from_millis(200),
-                    ) {
-                        Ok(q) => {
-                            self.bots_by_addr.insert(q.addr.clone(), q.bots);
-                            self.steam_account_by_addr
-                                .insert(q.addr.clone(), q.protocol >= 48 || q.vac_secure);
-                            ServerBrowserEntry {
-                                addr: q.addr,
-                                name: q.name,
-                                game: if q.game.is_empty() {
-                                    "Counter-Strike".to_string()
-                                } else {
-                                    q.game
-                                },
-                                map: q.map,
-                                players: q.players,
-                                max_players: q.max_players,
-                                ping_ms: q.ping_ms,
-                                password: q.password_protected,
-                                vac: q.vac_secure,
-                                spectate_port: spectate_only || q.server_type == b'p',
+                    let entry =
+                        match query_server_info(SocketAddr::V4(v4), Duration::from_millis(200)) {
+                            Ok(q) => {
+                                self.bots_by_addr.insert(q.addr.clone(), q.bots);
+                                self.steam_account_by_addr
+                                    .insert(q.addr.clone(), q.protocol >= 48 || q.vac_secure);
+                                ServerBrowserEntry {
+                                    addr: q.addr,
+                                    name: q.name,
+                                    game: if q.game.is_empty() {
+                                        "Counter-Strike".to_string()
+                                    } else {
+                                        q.game
+                                    },
+                                    map: q.map,
+                                    players: q.players,
+                                    max_players: q.max_players,
+                                    ping_ms: q.ping_ms,
+                                    password: q.password_protected,
+                                    vac: q.vac_secure,
+                                    spectate_port: spectate_only || q.server_type == b'p',
+                                }
                             }
-                        }
-                        Err(_) => {
-                            let addr_str = v4.to_string();
-                            self.bots_by_addr.insert(addr_str.clone(), 0);
-                            self.steam_account_by_addr.insert(addr_str.clone(), true);
-                            ServerBrowserEntry {
-                                addr: addr_str.clone(),
-                                name: addr_str,
-                                game: "Counter-Strike".to_string(),
-                                map: String::new(),
-                                players: 0,
-                                max_players: 0,
-                                ping_ms: 0,
-                                password: false,
-                                vac: false,
-                                spectate_port: spectate_only,
+                            Err(_) => {
+                                let addr_str = v4.to_string();
+                                self.bots_by_addr.insert(addr_str.clone(), 0);
+                                self.steam_account_by_addr.insert(addr_str.clone(), true);
+                                ServerBrowserEntry {
+                                    addr: addr_str.clone(),
+                                    name: addr_str,
+                                    game: "Counter-Strike".to_string(),
+                                    map: String::new(),
+                                    players: 0,
+                                    max_players: 0,
+                                    ping_ms: 0,
+                                    password: false,
+                                    vac: false,
+                                    spectate_port: spectate_only,
+                                }
                             }
-                        }
-                    };
+                        };
                     entries.push(entry);
                 }
             }
@@ -587,12 +603,30 @@ impl ServerBrowserUi {
 
         let title = loc_or(s.loc, "#ServerBrowser_ServerBrowserTitle", "Servers");
         let tab_labels = [
-            (ServerBrowserTab::Internet, loc_or(s.loc, "#ServerBrowser_InternetTab", "Internet")),
-            (ServerBrowserTab::Favorites, loc_or(s.loc, "#ServerBrowser_FavoritesTab", "Favorites")),
-            (ServerBrowserTab::History, loc_or(s.loc, "#ServerBrowser_HistoryTab", "History")),
-            (ServerBrowserTab::Spectate, loc_or(s.loc, "#ServerBrowser_SpectateTab", "Spectate")),
-            (ServerBrowserTab::Lan, loc_or(s.loc, "#ServerBrowser_LanTab", "Lan")),
-            (ServerBrowserTab::Friends, loc_or(s.loc, "#ServerBrowser_FriendsTab", "Friends")),
+            (
+                ServerBrowserTab::Internet,
+                loc_or(s.loc, "#ServerBrowser_InternetTab", "Internet"),
+            ),
+            (
+                ServerBrowserTab::Favorites,
+                loc_or(s.loc, "#ServerBrowser_FavoritesTab", "Favorites"),
+            ),
+            (
+                ServerBrowserTab::History,
+                loc_or(s.loc, "#ServerBrowser_HistoryTab", "History"),
+            ),
+            (
+                ServerBrowserTab::Spectate,
+                loc_or(s.loc, "#ServerBrowser_SpectateTab", "Spectate"),
+            ),
+            (
+                ServerBrowserTab::Lan,
+                loc_or(s.loc, "#ServerBrowser_LanTab", "Lan"),
+            ),
+            (
+                ServerBrowserTab::Friends,
+                loc_or(s.loc, "#ServerBrowser_FriendsTab", "Friends"),
+            ),
         ];
 
         let mut entries: Vec<ServerBrowserEntry> =
@@ -604,8 +638,14 @@ impl ServerBrowserUi {
                     1 => self.server_bots(&a.addr).cmp(&self.server_bots(&b.addr)),
                     2 => a.vac.cmp(&b.vac),
                     3 => a.players.cmp(&b.players),
-                    4 => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
-                    5 => a.game.to_ascii_lowercase().cmp(&b.game.to_ascii_lowercase()),
+                    4 => a
+                        .name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase()),
+                    5 => a
+                        .game
+                        .to_ascii_lowercase()
+                        .cmp(&b.game.to_ascii_lowercase()),
                     6 => a.map.to_ascii_lowercase().cmp(&b.map.to_ascii_lowercase()),
                     7 => a.ping_ms.cmp(&b.ping_ms),
                     _ => a.addr.cmp(&b.addr),
@@ -626,7 +666,10 @@ impl ServerBrowserUi {
                 // Titlebar (`0..29*s`)
                 let title_drag = Rect::from_min_size(
                     dlg_min,
-                    Vec2::new((dlg_w - 28.0 * s_chrome).max(40.0), (29.0 * s_chrome).round()),
+                    Vec2::new(
+                        (dlg_w - 28.0 * s_chrome).max(40.0),
+                        (29.0 * s_chrome).round(),
+                    ),
                 );
                 let drag_resp = ui.interact(
                     title_drag,
@@ -679,7 +722,10 @@ impl ServerBrowserUi {
                 let margin_x = (8.0 * s_chrome).round();
                 let sheet_rect = Rect::from_min_max(
                     Pos2::new(dlg_min.x + margin_x, dlg_min.y + (72.0 * s_chrome).round()),
-                    Pos2::new(dlg_rect.right() - margin_x, dlg_rect.bottom() - (34.0 * s_chrome).round()),
+                    Pos2::new(
+                        dlg_rect.right() - margin_x,
+                        dlg_rect.bottom() - (34.0 * s_chrome).round(),
+                    ),
                 );
                 ui.painter()
                     .rect_filled(sheet_rect, CornerRadius::ZERO, tc.palette.control_bg);
@@ -695,14 +741,7 @@ impl ServerBrowserUi {
                     let tw = runtime
                         .font_atlas
                         .measure_text_with_scale(
-                            ctx,
-                            s.vfs,
-                            &fonts,
-                            "tracker",
-                            "Default",
-                            screen_h,
-                            label,
-                            s_chrome,
+                            ctx, s.vfs, &fonts, "tracker", "Default", screen_h, label, s_chrome,
                         )
                         .x;
                     let tab_w = (tw + tab_pad_w).round().max(min_tab_w);
@@ -727,17 +766,26 @@ impl ServerBrowserUi {
                     let tp = ui.painter();
                     tp.rect_filled(tab_rect, CornerRadius::ZERO, tc.palette.control_bg);
                     tp.rect_filled(
-                        Rect::from_min_max(tab_rect.min, Pos2::new(tab_rect.right(), tab_rect.top() + 1.0)),
+                        Rect::from_min_max(
+                            tab_rect.min,
+                            Pos2::new(tab_rect.right(), tab_rect.top() + 1.0),
+                        ),
                         0.0,
                         tc.palette.border_bright,
                     );
                     tp.rect_filled(
-                        Rect::from_min_max(tab_rect.min, Pos2::new(tab_rect.left() + 1.0, tab_rect.bottom())),
+                        Rect::from_min_max(
+                            tab_rect.min,
+                            Pos2::new(tab_rect.left() + 1.0, tab_rect.bottom()),
+                        ),
                         0.0,
                         tc.palette.border_bright,
                     );
                     tp.rect_filled(
-                        Rect::from_min_max(Pos2::new(tab_rect.right() - 1.0, tab_rect.top()), tab_rect.max),
+                        Rect::from_min_max(
+                            Pos2::new(tab_rect.right() - 1.0, tab_rect.top()),
+                            tab_rect.max,
+                        ),
                         0.0,
                         tc.palette.border_dark,
                     );
@@ -758,8 +806,14 @@ impl ServerBrowserUi {
                     };
                     let inset_x = (8.0 * s_chrome).round();
                     let lbl_rect = Rect::from_min_max(
-                        Pos2::new(tab_rect.left() + inset_x, tab_rect.top() + (1.0 * s_chrome).round()),
-                        Pos2::new(tab_rect.right() - (2.0 * s_chrome).round(), tab_rect.bottom()),
+                        Pos2::new(
+                            tab_rect.left() + inset_x,
+                            tab_rect.top() + (1.0 * s_chrome).round(),
+                        ),
+                        Pos2::new(
+                            tab_rect.right() - (2.0 * s_chrome).round(),
+                            tab_rect.bottom(),
+                        ),
                     );
                     paint_tracker_label_rect(
                         tp,
@@ -788,7 +842,10 @@ impl ServerBrowserUi {
                     0.0
                 };
                 let list_rect = Rect::from_min_max(
-                    Pos2::new(sheet_rect.left() + 1.0, sheet_rect.top() + (9.0 * s_chrome).round()),
+                    Pos2::new(
+                        sheet_rect.left() + 1.0,
+                        sheet_rect.top() + (9.0 * s_chrome).round(),
+                    ),
                     Pos2::new(
                         sheet_rect.right() - 1.0,
                         (btn_y - (10.0 * s_chrome).round() - filter_h).max(sheet_rect.top() + 60.0),
@@ -898,7 +955,10 @@ impl ServerBrowserUi {
                         ui.painter(),
                         runtime,
                         &tc,
-                        Rect::from_min_size(Pos2::new(left_x, fy0 + row_step), Vec2::new(lbl_w1, btn_h)),
+                        Rect::from_min_size(
+                            Pos2::new(left_x, fy0 + row_step),
+                            Vec2::new(lbl_w1, btn_h),
+                        ),
                         &loc_or(s.loc, "#ServerBrowser_Map", "Map"),
                         "Default",
                         TextAlignment::East,
@@ -911,7 +971,10 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_filter_map",
-                        Rect::from_min_size(Pos2::new(ctrl_x1, fy0 + row_step), Vec2::new(ctrl_w1, btn_h)),
+                        Rect::from_min_size(
+                            Pos2::new(ctrl_x1, fy0 + row_step),
+                            Vec2::new(ctrl_w1, btn_h),
+                        ),
                         &mut self.filter.map,
                         false,
                         false,
@@ -961,7 +1024,10 @@ impl ServerBrowserUi {
                         ui.painter(),
                         runtime,
                         &tc,
-                        Rect::from_min_size(Pos2::new(lbl_x2, fy0 + row_step), Vec2::new(lbl_w2, btn_h)),
+                        Rect::from_min_size(
+                            Pos2::new(lbl_x2, fy0 + row_step),
+                            Vec2::new(lbl_w2, btn_h),
+                        ),
                         &loc_or(s.loc, "#ServerBrowser_AntiCheat", "Anti-cheat"),
                         "Default",
                         TextAlignment::East,
@@ -976,7 +1042,11 @@ impl ServerBrowserUi {
                     ];
                     let mut sec_idx = match self.filter.secure_filter {
                         SecureFilter::All => {
-                            if self.filter.secure_only { 1 } else { 0 }
+                            if self.filter.secure_only {
+                                1
+                            } else {
+                                0
+                            }
                         }
                         SecureFilter::SecureOnly => 1,
                         SecureFilter::InsecureOnly => 2,
@@ -986,7 +1056,10 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_filter_secure",
-                        Rect::from_min_size(Pos2::new(ctrl_x2, fy0 + row_step), Vec2::new(ctrl_w2, btn_h)),
+                        Rect::from_min_size(
+                            Pos2::new(ctrl_x2, fy0 + row_step),
+                            Vec2::new(ctrl_w2, btn_h),
+                        ),
                         &sec_items,
                         &mut sec_idx,
                         true,
@@ -1001,7 +1074,8 @@ impl ServerBrowserUi {
 
                     // Col 3: Checkboxes (`InternetGamesPage_Filters.res:251-326`)
                     let cx0 = ctrl_x2 + ctrl_w2 + (12.0 * s_chrome).round();
-                    let cw = (sheet_rect.right() - cx0 - (6.0 * s_chrome).round()).max(120.0 * s_chrome);
+                    let cw =
+                        (sheet_rect.right() - cx0 - (6.0 * s_chrome).round()).max(120.0 * s_chrome);
                     let chk_h = (22.0 * s_chrome).round();
                     let chk_step = (23.0 * s_chrome).round();
                     draw_tracker_check_button_rect(
@@ -1029,9 +1103,16 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_filt_nopw",
-                        Rect::from_min_size(Pos2::new(cx0, fy0 + chk_step * 2.0), Vec2::new(cw, chk_h)),
+                        Rect::from_min_size(
+                            Pos2::new(cx0, fy0 + chk_step * 2.0),
+                            Vec2::new(cw, chk_h),
+                        ),
                         &mut self.filter.no_password,
-                        &loc_or(s.loc, "#ServerBrowser_IsNotPasswordProtected", "Is not password protected"),
+                        &loc_or(
+                            s.loc,
+                            "#ServerBrowser_IsNotPasswordProtected",
+                            "Is not password protected",
+                        ),
                         true,
                     );
                     draw_tracker_check_button_rect(
@@ -1039,9 +1120,16 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_filt_steam_acct",
-                        Rect::from_min_size(Pos2::new(cx0, fy0 + chk_step * 3.0), Vec2::new(cw, chk_h)),
+                        Rect::from_min_size(
+                            Pos2::new(cx0, fy0 + chk_step * 3.0),
+                            Vec2::new(cw, chk_h),
+                        ),
                         &mut self.filter.valid_steam_account,
-                        &loc_or(s.loc, "#ServerBrowser_ValidSteamAccount", "Has associated Steam account"),
+                        &loc_or(
+                            s.loc,
+                            "#ServerBrowser_ValidSteamAccount",
+                            "Has associated Steam account",
+                        ),
                         true,
                     );
                 }
@@ -1091,7 +1179,9 @@ impl ServerBrowserUi {
                 match self.filter.secure_filter {
                     SecureFilter::SecureOnly => summary_parts.push("secure;".into()),
                     SecureFilter::InsecureOnly => summary_parts.push("not secure;".into()),
-                    SecureFilter::All if self.filter.secure_only => summary_parts.push("secure;".into()),
+                    SecureFilter::All if self.filter.secure_only => {
+                        summary_parts.push("secure;".into())
+                    }
                     SecureFilter::All => {}
                 }
                 if self.filter.valid_steam_account {
@@ -1232,7 +1322,9 @@ impl ServerBrowserUi {
                 // Bottom status bar below sheet + bottom-right 3x3 resize grip
                 let status = if entries.is_empty() {
                     match self.tab {
-                        ServerBrowserTab::Lan => "There are no servers running on your local network.",
+                        ServerBrowserTab::Lan => {
+                            "There are no servers running on your local network."
+                        }
                         _ => "Refreshing server list...",
                     }
                     .to_string()
@@ -1244,8 +1336,14 @@ impl ServerBrowserUi {
                     runtime,
                     &tc,
                     Rect::from_min_max(
-                        Pos2::new(sheet_rect.left(), sheet_rect.bottom() + (3.0 * s_chrome).round()),
-                        Pos2::new(dlg_rect.right() - (22.0 * s_chrome).round(), dlg_rect.bottom() - 2.0),
+                        Pos2::new(
+                            sheet_rect.left(),
+                            sheet_rect.bottom() + (3.0 * s_chrome).round(),
+                        ),
+                        Pos2::new(
+                            dlg_rect.right() - (22.0 * s_chrome).round(),
+                            dlg_rect.bottom() - 2.0,
+                        ),
                     ),
                     &status,
                     "Default",
@@ -1298,8 +1396,12 @@ impl ServerBrowserUi {
             let adx = screen.left() + ((screen.width() - aw) * 0.5).floor();
             let ady = screen.top() + ((screen.height() - ah) * 0.5).floor();
             let amin = Pos2::new(
-                (adx + self.add_drag_offset.x).clamp(screen.left(), (screen.right() - aw).max(screen.left())).round(),
-                (ady + self.add_drag_offset.y).clamp(screen.top(), (screen.bottom() - ah).max(screen.top())).round(),
+                (adx + self.add_drag_offset.x)
+                    .clamp(screen.left(), (screen.right() - aw).max(screen.left()))
+                    .round(),
+                (ady + self.add_drag_offset.y)
+                    .clamp(screen.top(), (screen.bottom() - ah).max(screen.top()))
+                    .round(),
             );
             let arect = Rect::from_min_size(amin, Vec2::new(aw, ah));
             let add_title = loc_or(s.loc, "#ServerBrowser_AddServersTitle", "Add Server");
@@ -1340,7 +1442,10 @@ impl ServerBrowserUi {
                         &tc,
                         "sb_add_x",
                         Rect::from_min_size(
-                            Pos2::new(arect.right() - (25.0 * s_chrome).round(), amin.y + (8.0 * s_chrome).round()),
+                            Pos2::new(
+                                arect.right() - (25.0 * s_chrome).round(),
+                                amin.y + (8.0 * s_chrome).round(),
+                            ),
                             Vec2::splat((18.0 * s_chrome).round()),
                         ),
                     ) {
@@ -1384,7 +1489,10 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_add_fav",
-                        Rect::from_min_size(Pos2::new(amin.x + (16.0 * s_chrome).round(), by), Vec2::new((128.0 * s_chrome).round(), bh)),
+                        Rect::from_min_size(
+                            Pos2::new(amin.x + (16.0 * s_chrome).round(), by),
+                            Vec2::new((128.0 * s_chrome).round(), bh),
+                        ),
                         "Add to Favorites",
                         TextAlignment::West,
                         true,
@@ -1413,7 +1521,10 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_add_conn",
-                        Rect::from_min_size(Pos2::new(amin.x + (152.0 * s_chrome).round(), by), Vec2::new((100.0 * s_chrome).round(), bh)),
+                        Rect::from_min_size(
+                            Pos2::new(amin.x + (152.0 * s_chrome).round(), by),
+                            Vec2::new((100.0 * s_chrome).round(), bh),
+                        ),
                         "Connect Now",
                         TextAlignment::West,
                         false,
@@ -1430,7 +1541,10 @@ impl ServerBrowserUi {
                         runtime,
                         &tc,
                         "sb_add_cancel",
-                        Rect::from_min_size(Pos2::new(arect.right() - (88.0 * s_chrome).round(), by), Vec2::new((72.0 * s_chrome).round(), bh)),
+                        Rect::from_min_size(
+                            Pos2::new(arect.right() - (88.0 * s_chrome).round(), by),
+                            Vec2::new((72.0 * s_chrome).round(), bh),
+                        ),
                         "Cancel",
                         TextAlignment::West,
                         false,
@@ -1448,7 +1562,9 @@ impl ServerBrowserUi {
 
         if let Some(mut info_state) = self.game_info.take() {
             let mut keep_open = true;
-            if let Some(addr) = draw_game_info_dialog(ctx, runtime, &tc, s.loc, &mut info_state, &mut keep_open) {
+            if let Some(addr) =
+                draw_game_info_dialog(ctx, runtime, &tc, s.loc, &mut info_state, &mut keep_open)
+            {
                 self.record_history(info_state.entry.clone());
                 connect_to = Some(addr);
                 keep_open = false;
@@ -1539,7 +1655,10 @@ fn draw_game_info_dialog(
                 ui.painter(),
                 runtime,
                 tc,
-                Rect::from_min_size(gmin + Vec2::new((10.0 * s).round(), (4.0 * s).round()), Vec2::new(gw - (38.0 * s).round(), (22.0 * s).round())),
+                Rect::from_min_size(
+                    gmin + Vec2::new((10.0 * s).round(), (4.0 * s).round()),
+                    Vec2::new(gw - (38.0 * s).round(), (22.0 * s).round()),
+                ),
                 &title,
                 "DefaultBold",
                 TextAlignment::West,
@@ -1553,7 +1672,10 @@ fn draw_game_info_dialog(
                 tc,
                 "sb_gi_x",
                 Rect::from_min_size(
-                    Pos2::new(grect.right() - (25.0 * s).round(), gmin.y + (8.0 * s).round()),
+                    Pos2::new(
+                        grect.right() - (25.0 * s).round(),
+                        gmin.y + (8.0 * s).round(),
+                    ),
                     Vec2::splat((18.0 * s).round()),
                 ),
             ) {
@@ -1568,20 +1690,51 @@ fn draw_game_info_dialog(
             let players_txt = format!("{} / {}", state.entry.players, state.entry.max_players);
             let ping_txt = state.entry.ping_ms.to_string();
             let rows = [
-                (42.0, loc_or(loc, "#ServerBrowser_ServerName", "Name:"), state.entry.name.as_str()),
-                (66.0, loc_or(loc, "#ServerBrowser_IPAddressLabel", "IP Address:"), state.entry.addr.as_str()),
-                (90.0, loc_or(loc, "#ServerBrowser_GameLabel", "Game:"), state.entry.game.as_str()),
-                (114.0, loc_or(loc, "#ServerBrowser_MapLabel", "Map:"), state.entry.map.as_str()),
-                (138.0, loc_or(loc, "#ServerBrowser_PlayersLabel", "Players:"), players_txt.as_str()),
-                (162.0, loc_or(loc, "#ServerBrowser_ValveAntiCheat", "Valve Anti-Cheat:"), vac_txt.as_str()),
-                (186.0, loc_or(loc, "#ServerBrowser_LatencyLabel", "Latency:"), ping_txt.as_str()),
+                (
+                    42.0,
+                    loc_or(loc, "#ServerBrowser_ServerName", "Name:"),
+                    state.entry.name.as_str(),
+                ),
+                (
+                    66.0,
+                    loc_or(loc, "#ServerBrowser_IPAddressLabel", "IP Address:"),
+                    state.entry.addr.as_str(),
+                ),
+                (
+                    90.0,
+                    loc_or(loc, "#ServerBrowser_GameLabel", "Game:"),
+                    state.entry.game.as_str(),
+                ),
+                (
+                    114.0,
+                    loc_or(loc, "#ServerBrowser_MapLabel", "Map:"),
+                    state.entry.map.as_str(),
+                ),
+                (
+                    138.0,
+                    loc_or(loc, "#ServerBrowser_PlayersLabel", "Players:"),
+                    players_txt.as_str(),
+                ),
+                (
+                    162.0,
+                    loc_or(loc, "#ServerBrowser_ValveAntiCheat", "Valve Anti-Cheat:"),
+                    vac_txt.as_str(),
+                ),
+                (
+                    186.0,
+                    loc_or(loc, "#ServerBrowser_LatencyLabel", "Latency:"),
+                    ping_txt.as_str(),
+                ),
             ];
             for (y, lbl, val) in rows {
                 paint_tracker_label_rect(
                     ui.painter(),
                     runtime,
                     tc,
-                    Rect::from_min_size(gmin + Vec2::new((16.0 * s).round(), (y * s).round()), Vec2::new((108.0 * s).round(), (20.0 * s).round())),
+                    Rect::from_min_size(
+                        gmin + Vec2::new((16.0 * s).round(), (y * s).round()),
+                        Vec2::new((108.0 * s).round(), (20.0 * s).round()),
+                    ),
                     &lbl,
                     "Default",
                     TextAlignment::East,
@@ -1593,7 +1746,10 @@ fn draw_game_info_dialog(
                     ui.painter(),
                     runtime,
                     tc,
-                    Rect::from_min_size(gmin + Vec2::new((128.0 * s).round(), (y * s).round()), Vec2::new(gw - (144.0 * s).round(), (20.0 * s).round())),
+                    Rect::from_min_size(
+                        gmin + Vec2::new((128.0 * s).round(), (y * s).round()),
+                        Vec2::new(gw - (144.0 * s).round(), (20.0 * s).round()),
+                    ),
                     val,
                     "Default",
                     TextAlignment::West,
@@ -1608,7 +1764,8 @@ fn draw_game_info_dialog(
                 gmin + Vec2::new((24.0 * s).round(), (228.0 * s).round()),
                 Vec2::new((gw - 48.0 * s).max(120.0), (140.0 * s).round()),
             );
-            ui.painter().rect_filled(pl_rect, CornerRadius::ZERO, tc.palette.window_bg);
+            ui.painter()
+                .rect_filled(pl_rect, CornerRadius::ZERO, tc.palette.window_bg);
             paint_tracker_bevel_rect(ui.painter(), pl_rect, false, tc.palette);
             let pl_inner = pl_rect.shrink(1.0);
             let hdr_h = (18.0 * s).round();
@@ -1625,7 +1782,8 @@ fn draw_game_info_dialog(
             let mut hx = pl_inner.left();
             for (cw, lbl) in col_w.iter().zip(hdr_labels.iter()) {
                 let cr = Rect::from_min_size(Pos2::new(hx, pl_inner.top()), Vec2::new(*cw, hdr_h));
-                ui.painter().rect_filled(cr, CornerRadius::ZERO, tc.palette.control_bg);
+                ui.painter()
+                    .rect_filled(cr, CornerRadius::ZERO, tc.palette.control_bg);
                 paint_tracker_bevel_rect(ui.painter(), cr, true, tc.palette);
                 paint_tracker_label_rect(
                     ui.painter(),
@@ -1641,7 +1799,10 @@ fn draw_game_info_dialog(
                 );
                 hx += *cw;
             }
-            let pl_body = Rect::from_min_max(Pos2::new(pl_inner.left(), pl_inner.top() + hdr_h), pl_inner.max);
+            let pl_body = Rect::from_min_max(
+                Pos2::new(pl_inner.left(), pl_inner.top() + hdr_h),
+                pl_inner.max,
+            );
             let pl_clip = ui.painter().with_clip_rect(pl_body);
             let row_h = (18.0 * s).round();
             for (idx, pl) in state.players.iter().enumerate() {
@@ -1701,7 +1862,10 @@ fn draw_game_info_dialog(
                 ui.painter(),
                 runtime,
                 tc,
-                Rect::from_min_size(gmin + Vec2::new((26.0 * s).round(), (371.0 * s).round()), Vec2::new(gw - (52.0 * s).round(), (24.0 * s).round())),
+                Rect::from_min_size(
+                    gmin + Vec2::new((26.0 * s).round(), (371.0 * s).round()),
+                    Vec2::new(gw - (52.0 * s).round(), (24.0 * s).round()),
+                ),
                 &info_msg,
                 "Default",
                 TextAlignment::West,
@@ -1718,7 +1882,10 @@ fn draw_game_info_dialog(
                 runtime,
                 tc,
                 "sb_gi_autoretry",
-                Rect::from_min_size(Pos2::new(gmin.x + (28.0 * s).round(), by), Vec2::new(bw, bh)),
+                Rect::from_min_size(
+                    Pos2::new(gmin.x + (28.0 * s).round(), by),
+                    Vec2::new(bw, bh),
+                ),
                 &loc_or(loc, "#ServerBrowser_AutoRetry", "Auto-Retry"),
                 TextAlignment::West,
                 state.auto_retry,
@@ -1734,7 +1901,10 @@ fn draw_game_info_dialog(
                 runtime,
                 tc,
                 "sb_gi_join",
-                Rect::from_min_size(Pos2::new(gmin.x + (122.0 * s).round(), by), Vec2::new(bw, bh)),
+                Rect::from_min_size(
+                    Pos2::new(gmin.x + (122.0 * s).round(), by),
+                    Vec2::new(bw, bh),
+                ),
                 &loc_or(loc, "#ServerBrowser_JoinGame", "Join Game"),
                 TextAlignment::West,
                 true,
@@ -1749,7 +1919,10 @@ fn draw_game_info_dialog(
                 runtime,
                 tc,
                 "sb_gi_refresh",
-                Rect::from_min_size(Pos2::new(gmin.x + (218.0 * s).round(), by), Vec2::new(bw, bh)),
+                Rect::from_min_size(
+                    Pos2::new(gmin.x + (218.0 * s).round(), by),
+                    Vec2::new(bw, bh),
+                ),
                 &loc_or(loc, "#ServerBrowser_Refresh", "Refresh"),
                 TextAlignment::West,
                 false,
@@ -1764,7 +1937,10 @@ fn draw_game_info_dialog(
                 runtime,
                 tc,
                 "sb_gi_close",
-                Rect::from_min_size(Pos2::new(gmin.x + (312.0 * s).round(), by), Vec2::new(bw, bh)),
+                Rect::from_min_size(
+                    Pos2::new(gmin.x + (312.0 * s).round(), by),
+                    Vec2::new(bw, bh),
+                ),
                 &loc_or(loc, "#ServerBrowser_Close", "Close"),
                 TextAlignment::West,
                 false,
@@ -1782,7 +1958,10 @@ fn draw_game_info_dialog(
                     runtime,
                     tc,
                     "sb_gi_alert_mode",
-                    Rect::from_min_size(gmin + Vec2::new((27.0 * s).round(), (435.0 * s).round()), Vec2::new(gw - (48.0 * s).round(), (22.0 * s).round())),
+                    Rect::from_min_size(
+                        gmin + Vec2::new((27.0 * s).round(), (435.0 * s).round()),
+                        Vec2::new(gw - (48.0 * s).round(), (22.0 * s).round()),
+                    ),
                     &mut alert_sel,
                     &loc_or(
                         loc,
@@ -1799,7 +1978,10 @@ fn draw_game_info_dialog(
                     runtime,
                     tc,
                     "sb_gi_join_mode",
-                    Rect::from_min_size(gmin + Vec2::new((27.0 * s).round(), (458.0 * s).round()), Vec2::new(gw - (48.0 * s).round(), (22.0 * s).round())),
+                    Rect::from_min_size(
+                        gmin + Vec2::new((27.0 * s).round(), (458.0 * s).round()),
+                        Vec2::new(gw - (48.0 * s).round(), (22.0 * s).round()),
+                    ),
                     &mut join_sel,
                     &loc_or(
                         loc,
@@ -1816,9 +1998,13 @@ fn draw_game_info_dialog(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn query_server_players(addr: SocketAddr, timeout: Duration) -> Result<Vec<GameInfoPlayer>, String> {
+fn query_server_players(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> Result<Vec<GameInfoPlayer>, String> {
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     let mut challenge = -1i32;
     let mut buf = [0u8; 4096];
     for _ in 0..2 {
@@ -1890,10 +2076,9 @@ fn draw_server_browser_list(
     let ip_w = if show_ip_column { 64.0 } else { 0.0 };
     let fixed_sum = ((16.0 + 20.0 + 16.0 + 55.0 + 112.0 + 90.0 + 55.0 + ip_w) * s).round();
     let servers_w = (body_w - fixed_sum).max((50.0 * s).round());
-    let latency_w = (body_w
-        - ((16.0 + 20.0 + 16.0 + 55.0 + 112.0 + 90.0 + ip_w) * s).round()
-        - servers_w)
-        .max((45.0 * s).round());
+    let latency_w =
+        (body_w - ((16.0 + 20.0 + 16.0 + 55.0 + 112.0 + 90.0 + ip_w) * s).round() - servers_w)
+            .max((45.0 * s).round());
     let mut col_widths = vec![
         (16.0 * s).round(),
         (20.0 * s).round(),
@@ -1909,7 +2094,11 @@ fn draw_server_browser_list(
         "".to_string(),
         "".to_string(),
         loc_or(loc, "#ServerBrowser_Players", "Players"),
-        format!("{} ({})", loc_or(loc, "#ServerBrowser_Servers", "Servers"), entries.len()),
+        format!(
+            "{} ({})",
+            loc_or(loc, "#ServerBrowser_Servers", "Servers"),
+            entries.len()
+        ),
         loc_or(loc, "#ServerBrowser_Game", "Game"),
         loc_or(loc, "#ServerBrowser_Map", "Map"),
         loc_or(loc, "#ServerBrowser_Latency", "Latency"),
@@ -1937,52 +2126,100 @@ fn draw_server_browser_list(
         paint_tracker_bevel_rect(p, cr, true, tc.palette);
         let clipped = p.with_clip_rect(cr);
         if idx == 0 {
-            // Miniature lock icon (`icon_password` column)
-            let c = cr.center();
-            let bw = (7.0 * s).round();
-            let bh = (5.0 * s).round();
-            let body = Rect::from_center_size(Pos2::new(c.x, c.y + 1.5 * s), Vec2::new(bw, bh));
-            clipped.rect_filled(body, 0.0, tc.palette.base_text);
-            let sw = (4.0 * s).round();
-            clipped.rect_stroke(
-                Rect::from_center_size(Pos2::new(c.x, body.top() - 1.5 * s), Vec2::new(sw, 3.0 * s)),
-                1.0,
-                Stroke::new(1.0, tc.palette.base_text),
-                egui::StrokeKind::Inside,
-            );
+            let icon = rt
+                .ensure_texture(tc.ctx, tc.vfs, "servers/icon_password_column.tga")
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "servers/icon_password.tga"))
+                .or_else(|| {
+                    rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_password.tga")
+                });
+            if let Some(tex) = icon {
+                let sz = (12.0 * s).round();
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat(sz));
+                clipped.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                let c = cr.center();
+                let bw = (7.0 * s).round();
+                let bh = (5.0 * s).round();
+                let body = Rect::from_center_size(Pos2::new(c.x, c.y + 1.5 * s), Vec2::new(bw, bh));
+                clipped.rect_filled(body, 0.0, tc.palette.base_text);
+                let sw = (4.0 * s).round();
+                clipped.rect_stroke(
+                    Rect::from_center_size(
+                        Pos2::new(c.x, body.top() - 1.5 * s),
+                        Vec2::new(sw, 3.0 * s),
+                    ),
+                    1.0,
+                    Stroke::new(1.0, tc.palette.base_text),
+                    egui::StrokeKind::Inside,
+                );
+            }
         } else if idx == 1 {
-            // Miniature bot 'B' badge (`ServerBrowser.dll` `CGameListPanel` col 1)
-            let c = cr.center();
-            let badge = Rect::from_center_size(c, Vec2::splat((10.0 * s).round()));
-            clipped.rect_filled(badge, 0.0, tc.palette.base_text);
-            paint_tracker_label_rect(
-                &clipped,
-                rt,
-                tc,
-                badge,
-                "B",
-                "DefaultSmall",
-                TextAlignment::Center,
-                tc.palette.window_bg,
-                false,
-                true,
-            );
+            let icon = rt
+                .ensure_texture(tc.ctx, tc.vfs, "servers/icon_bots_column.tga")
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "servers/icon_bots.tga"))
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_bots.tga"));
+            if let Some(tex) = icon {
+                let sz = (12.0 * s).round();
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat(sz));
+                clipped.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                let c = cr.center();
+                let badge = Rect::from_center_size(c, Vec2::splat((10.0 * s).round()));
+                clipped.rect_filled(badge, 0.0, tc.palette.base_text);
+                paint_tracker_label_rect(
+                    &clipped,
+                    rt,
+                    tc,
+                    badge,
+                    "B",
+                    "DefaultSmall",
+                    TextAlignment::Center,
+                    tc.palette.window_bg,
+                    false,
+                    true,
+                );
+            }
         } else if idx == 2 {
-            // Miniature VAC shield icon (`ServerBrowser.dll` `CGameListPanel` col 2)
-            let c = cr.center();
-            let sw = (3.5 * s).round();
-            let sh = (4.5 * s).round();
-            clipped.add(egui::Shape::convex_polygon(
-                vec![
-                    Pos2::new(c.x - sw, c.y - sh * 0.7),
-                    Pos2::new(c.x + sw, c.y - sh * 0.7),
-                    Pos2::new(c.x + sw * 0.7, c.y + sh * 0.3),
-                    Pos2::new(c.x, c.y + sh),
-                    Pos2::new(c.x - sw * 0.7, c.y + sh * 0.3),
-                ],
-                tc.palette.base_text,
-                Stroke::NONE,
-            ));
+            let icon = rt
+                .ensure_texture(tc.ctx, tc.vfs, "servers/icon_robotron_column.tga")
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "servers/icon_robotron.tga"))
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "servers/icon_vac.tga"))
+                .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_vac.tga"));
+            if let Some(tex) = icon {
+                let sz = (12.0 * s).round();
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat(sz));
+                clipped.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                let c = cr.center();
+                let sw = (3.5 * s).round();
+                let sh = (4.5 * s).round();
+                clipped.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(c.x - sw, c.y - sh * 0.7),
+                        Pos2::new(c.x + sw, c.y - sh * 0.7),
+                        Pos2::new(c.x + sw * 0.7, c.y + sh * 0.3),
+                        Pos2::new(c.x, c.y + sh),
+                        Pos2::new(c.x - sw * 0.7, c.y + sh * 0.3),
+                    ],
+                    tc.palette.base_text,
+                    Stroke::NONE,
+                ));
+            }
         } else if !label.is_empty() {
             let tr = cr.shrink2(Vec2::new((4.0 * s).round(), 0.0));
             rt.font_atlas.paint_text_with_scale(
@@ -2007,9 +2244,7 @@ fn draw_server_browser_list(
     let mut toggle_ip_col = false;
     let hdr_menu_id = ui.make_persistent_id("sb_hdr_col_menu");
     let hdr_menu_pos_id = hdr_menu_id.with("pos");
-    if header_right_clicked
-        && let Some(pos) = tc.ctx.input(|i| i.pointer.interact_pos())
-    {
+    if header_right_clicked && let Some(pos) = tc.ctx.input(|i| i.pointer.interact_pos()) {
         tc.ctx.data_mut(|d| d.insert_temp(hdr_menu_pos_id, pos));
     }
     if let Some(menu_pos) = tc.ctx.data(|d| d.get_temp::<Pos2>(hdr_menu_pos_id)) {
@@ -2021,7 +2256,8 @@ fn draw_server_browser_list(
                 let w = (128.0 * s).round();
                 let h = (24.0 * s).round();
                 let (item_r, item_resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-                ui.painter().rect_filled(item_r, CornerRadius::ZERO, tc.palette.control_bg);
+                ui.painter()
+                    .rect_filled(item_r, CornerRadius::ZERO, tc.palette.control_bg);
                 paint_tracker_bevel_rect(ui.painter(), item_r, true, tc.palette);
                 let mut chk = show_ip_column;
                 if draw_tracker_check_button_rect(
@@ -2040,8 +2276,7 @@ fn draw_server_browser_list(
                 }
             });
         if close_menu
-            || (tc.ctx.input(|i| i.pointer.any_pressed())
-                && !area_resp.response.contains_pointer())
+            || (tc.ctx.input(|i| i.pointer.any_pressed()) && !area_resp.response.contains_pointer())
         {
             tc.ctx.data_mut(|d| d.remove::<Pos2>(hdr_menu_pos_id));
         }
@@ -2118,9 +2353,21 @@ fn draw_server_browser_list(
         };
         let bots = bots_by_addr.get(&srv.addr).copied().unwrap_or(0);
         let mut cells = vec![
-            if srv.password { "P".to_string() } else { String::new() },
-            if bots > 0 { bots.to_string() } else { String::new() },
-            if srv.vac { "V".to_string() } else { String::new() },
+            if srv.password {
+                "P".to_string()
+            } else {
+                String::new()
+            },
+            if bots > 0 {
+                bots.to_string()
+            } else {
+                String::new()
+            },
+            if srv.vac {
+                "V".to_string()
+            } else {
+                String::new()
+            },
             format!("{}/{}", srv.players, srv.max_players),
             srv.name.clone(),
             srv.game.clone(),
@@ -2130,10 +2377,60 @@ fn draw_server_browser_list(
         if show_ip_column {
             cells.push(srv.addr.clone());
         }
+        let icon_pw = rt
+            .ensure_texture(tc.ctx, tc.vfs, "servers/icon_password.tga")
+            .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_password.tga"));
+        let icon_bots = rt
+            .ensure_texture(tc.ctx, tc.vfs, "servers/icon_bots.tga")
+            .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_bots.tga"));
+        let icon_vac = rt
+            .ensure_texture(tc.ctx, tc.vfs, "servers/icon_robotron.tga")
+            .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "servers/icon_vac.tga"))
+            .or_else(|| rt.ensure_texture(tc.ctx, tc.vfs, "platform/servers/icon_vac.tga"));
         let mut x = row_r.left();
         for (c_idx, (&cw, val)) in col_widths.iter().zip(cells.iter()).enumerate() {
+            let cr = Rect::from_min_size(Pos2::new(x, ry), Vec2::new(cw, row_h));
+            if c_idx == 0
+                && srv.password
+                && let Some(ref tex) = icon_pw
+            {
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat((12.0 * s).round()));
+                body_clip.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                x += cw;
+                continue;
+            } else if c_idx == 1
+                && bots > 0
+                && let Some(ref tex) = icon_bots
+            {
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat((12.0 * s).round()));
+                body_clip.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                x += cw;
+                continue;
+            } else if c_idx == 2
+                && srv.vac
+                && let Some(ref tex) = icon_vac
+            {
+                let ir = Rect::from_center_size(cr.center(), Vec2::splat((12.0 * s).round()));
+                body_clip.image(
+                    tex.id(),
+                    ir,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                x += cw;
+                continue;
+            }
             if !val.is_empty() {
-                let cr = Rect::from_min_size(Pos2::new(x, ry), Vec2::new(cw, row_h));
                 let align = if c_idx == 7 {
                     TextAlignment::East
                 } else if c_idx < 3 {
@@ -2161,7 +2458,9 @@ fn draw_server_browser_list(
         }
     }
 
-    if let Some((menu_row, menu_pos)) = tc.ctx.data(|d| d.get_temp::<(usize, Pos2)>(row_menu_data_id))
+    if let Some((menu_row, menu_pos)) = tc
+        .ctx
+        .data(|d| d.get_temp::<(usize, Pos2)>(row_menu_data_id))
         && menu_row < entries.len()
     {
         let mut close_menu = false;
@@ -2174,10 +2473,16 @@ fn draw_server_browser_list(
                 let items = [
                     loc_or(loc, "#ServerBrowser_ConnectToServer", "Connect to server"),
                     loc_or(loc, "#ServerBrowser_ViewServerInfo", "View server info"),
-                    loc_or(loc, "#ServerBrowser_AddServerToFavorites", "Add server to favorites"),
+                    loc_or(
+                        loc,
+                        "#ServerBrowser_AddServerToFavorites",
+                        "Add server to favorites",
+                    ),
                 ];
-                let box_r = Rect::from_min_size(menu_pos, Vec2::new(w, item_h * items.len() as f32));
-                ui.painter().rect_filled(box_r, CornerRadius::ZERO, tc.palette.control_bg);
+                let box_r =
+                    Rect::from_min_size(menu_pos, Vec2::new(w, item_h * items.len() as f32));
+                ui.painter()
+                    .rect_filled(box_r, CornerRadius::ZERO, tc.palette.control_bg);
                 paint_tracker_bevel_rect(ui.painter(), box_r, true, tc.palette);
                 for (idx, lbl) in items.iter().enumerate() {
                     let (ir, iresp) = ui.allocate_exact_size(Vec2::new(w, item_h), Sense::click());
@@ -2192,7 +2497,11 @@ fn draw_server_browser_list(
                         lbl,
                         "Default",
                         TextAlignment::West,
-                        if iresp.hovered() { tc.palette.bright_text } else { tc.palette.base_text },
+                        if iresp.hovered() {
+                            tc.palette.bright_text
+                        } else {
+                            tc.palette.base_text
+                        },
                         false,
                         true,
                     );
@@ -2207,21 +2516,21 @@ fn draw_server_browser_list(
                 }
             });
         if close_menu
-            || (tc.ctx.input(|i| i.pointer.any_pressed())
-                && !area_resp.response.contains_pointer())
+            || (tc.ctx.input(|i| i.pointer.any_pressed()) && !area_resp.response.contains_pointer())
         {
-            tc.ctx.data_mut(|d| d.remove::<(usize, Pos2)>(row_menu_data_id));
+            tc.ctx
+                .data_mut(|d| d.remove::<(usize, Pos2)>(row_menu_data_id));
         }
     }
 
     // VGUI2 vertical scrollbar on right (`18 * s` wide, `control_dark_bg` track + arrow buttons)
-    let sb_rect = Rect::from_min_max(
-        Pos2::new(inner.right() - sb_w, inner.top()),
-        inner.max,
-    );
+    let sb_rect = Rect::from_min_max(Pos2::new(inner.right() - sb_w, inner.top()), inner.max);
     p.rect_filled(sb_rect, 0.0, tc.palette.control_dark_bg);
     let up_r = Rect::from_min_size(sb_rect.min, Vec2::splat(sb_w));
-    let dn_r = Rect::from_min_size(Pos2::new(sb_rect.left(), sb_rect.bottom() - sb_w), Vec2::splat(sb_w));
+    let dn_r = Rect::from_min_size(
+        Pos2::new(sb_rect.left(), sb_rect.bottom() - sb_w),
+        Vec2::splat(sb_w),
+    );
     p.rect_filled(up_r, 0.0, tc.palette.control_bg);
     paint_tracker_bevel_rect(p, up_r, true, tc.palette);
     p.rect_filled(dn_r, 0.0, tc.palette.control_bg);
@@ -2249,19 +2558,32 @@ fn draw_server_browser_list(
         tri_col,
         Stroke::NONE,
     ));
-    if ui.interact(up_r, list_id.with("up"), Sense::click()).clicked() {
+    if ui
+        .interact(up_r, list_id.with("up"), Sense::click())
+        .clicked()
+    {
         scroll_off = scroll_off.saturating_sub(2);
     }
-    if ui.interact(dn_r, list_id.with("dn"), Sense::click()).clicked() {
+    if ui
+        .interact(dn_r, list_id.with("dn"), Sense::click())
+        .clicked()
+    {
         scroll_off = (scroll_off + 2).min(max_off);
     }
     let track_h = (dn_r.top() - up_r.bottom()).max(8.0);
     if entries.len() > visible_rows {
         let thumb_h = (track_h * (visible_rows as f32 / entries.len() as f32))
             .clamp((16.0 * s).round(), track_h);
-        let frac = if max_off > 0 { scroll_off as f32 / max_off as f32 } else { 0.0 };
+        let frac = if max_off > 0 {
+            scroll_off as f32 / max_off as f32
+        } else {
+            0.0
+        };
         let ty = up_r.bottom() + frac * (track_h - thumb_h);
-        let thumb_r = Rect::from_min_size(Pos2::new(sb_rect.left(), ty.round()), Vec2::new(sb_w, thumb_h.round()));
+        let thumb_r = Rect::from_min_size(
+            Pos2::new(sb_rect.left(), ty.round()),
+            Vec2::new(sb_w, thumb_h.round()),
+        );
         p.rect_filled(thumb_r, 0.0, tc.palette.control_bg);
         paint_tracker_bevel_rect(p, thumb_r, true, tc.palette);
     }
@@ -2290,7 +2612,13 @@ fn loc_or(loc: Option<&LocalizationTable>, token: &str, fallback: &str) -> Strin
 mod tests {
     use super::*;
 
-    fn sample_entry(addr: &str, game: &str, map: &str, ping_ms: u32, vac: bool) -> ServerBrowserEntry {
+    fn sample_entry(
+        addr: &str,
+        game: &str,
+        map: &str,
+        ping_ms: u32,
+        vac: bool,
+    ) -> ServerBrowserEntry {
         ServerBrowserEntry {
             addr: addr.to_string(),
             name: format!("Server {addr}"),
@@ -2308,12 +2636,24 @@ mod tests {
     #[test]
     fn default_size_is_640x384_scaled_and_clamped_and_persists_custom() {
         let mut sb = ServerBrowserUi::default();
-        assert_eq!(sb.resolve_dialog_size(Vec2::new(1280.0, 720.0), 1.0), Vec2::new(640.0, 384.0));
-        assert_eq!(sb.resolve_dialog_size(Vec2::new(1920.0, 1080.0), 1.5), Vec2::new(960.0, 576.0));
-        assert_eq!(sb.resolve_dialog_size(Vec2::new(500.0, 300.0), 1.0), Vec2::new(500.0, 300.0));
+        assert_eq!(
+            sb.resolve_dialog_size(Vec2::new(1280.0, 720.0), 1.0),
+            Vec2::new(640.0, 384.0)
+        );
+        assert_eq!(
+            sb.resolve_dialog_size(Vec2::new(1920.0, 1080.0), 1.5),
+            Vec2::new(960.0, 576.0)
+        );
+        assert_eq!(
+            sb.resolve_dialog_size(Vec2::new(500.0, 300.0), 1.0),
+            Vec2::new(500.0, 300.0)
+        );
 
         sb.custom_size = Some(Vec2::new(820.0, 500.0));
-        assert_eq!(sb.resolve_dialog_size(Vec2::new(1280.0, 720.0), 1.0), Vec2::new(820.0, 500.0));
+        assert_eq!(
+            sb.resolve_dialog_size(Vec2::new(1280.0, 720.0), 1.0),
+            Vec2::new(820.0, 500.0)
+        );
         assert!(!sb.show_ip_column, "col 8 IPAddr must be hidden by default");
     }
 
@@ -2321,9 +2661,14 @@ mod tests {
     fn filters_handle_game_ping_3_state_secure_and_steam_account() {
         let mut sb = ServerBrowserUi::default();
         let s_cs_vac_low = sample_entry("10.0.0.1:27015", "Counter-Strike", "de_dust2", 42, true);
-        let s_cs_insec_mid = sample_entry("10.0.0.2:27015", "Counter-Strike", "de_inferno", 95, false);
+        let s_cs_insec_mid =
+            sample_entry("10.0.0.2:27015", "Counter-Strike", "de_inferno", 95, false);
         let s_hl_vac_hi = sample_entry("10.0.0.3:27015", "Half-Life", "crossfire", 180, true);
-        sb.internet = vec![s_cs_vac_low.clone(), s_cs_insec_mid.clone(), s_hl_vac_hi.clone()];
+        sb.internet = vec![
+            s_cs_vac_low.clone(),
+            s_cs_insec_mid.clone(),
+            s_hl_vac_hi.clone(),
+        ];
         sb.set_server_steam_account("10.0.0.1:27015", true);
         sb.set_server_steam_account("10.0.0.2:27015", false);
         sb.set_server_steam_account("10.0.0.3:27015", true);
@@ -2357,7 +2702,8 @@ mod tests {
             tab: ServerBrowserTab::Favorites,
             ..Default::default()
         };
-        let mut full_srv = sample_entry("192.168.1.50:27015", "Counter-Strike", "de_nuke", 18, true);
+        let mut full_srv =
+            sample_entry("192.168.1.50:27015", "Counter-Strike", "de_nuke", 18, true);
         full_srv.players = 16;
         full_srv.max_players = 16;
         sb.set_server_bots(&full_srv.addr, 4);
@@ -2374,7 +2720,10 @@ mod tests {
         if let Some(ref mut gi) = sb.game_info {
             gi.retry_mode = AutoRetryMode::Join;
             gi.entry.players = 15;
-            assert_eq!(gi.evaluate_auto_retry().as_deref(), Some("192.168.1.50:27015"));
+            assert_eq!(
+                gi.evaluate_auto_retry().as_deref(),
+                Some("192.168.1.50:27015")
+            );
         }
 
         let mut rt = VguiRuntime::new();

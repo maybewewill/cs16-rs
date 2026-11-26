@@ -359,10 +359,11 @@ impl VguiRuntime {
         }
     }
 
-    /// Clear cached `.res` layouts (e.g. after mounting server/mod resource packs).
+    /// Clear cached `.res` layouts (e.g. after mounting server/mod resource packs or GPU backend rebuild).
     pub fn invalidate_cache(&mut self) {
         self.docs.clear();
         self.textures.clear();
+        self.brand_panel_logo = None;
         self.font_atlas.clear();
     }
 
@@ -592,7 +593,12 @@ impl VguiRuntime {
             [img.width as usize, img.height as usize],
             &img.rgba,
         );
-        let tex = ctx.load_texture(format!("vgui_{norm}"), col, egui::TextureOptions::LINEAR);
+        let filter = if img.width <= 64 && img.height <= 64 {
+            egui::TextureOptions::NEAREST
+        } else {
+            egui::TextureOptions::LINEAR
+        };
+        let tex = ctx.load_texture(format!("vgui_{norm}"), col, filter);
         self.textures.insert(norm, tex.clone());
         Some(tex)
     }
@@ -811,15 +817,22 @@ impl VguiRuntime {
             img_path.to_ascii_lowercase().as_str(),
             "gfx/vgui/cs_logo" | "gfx/vgui/cs_logo.tga"
         );
-        let panel_logo = if is_cs_brand_logo {
-            self.brand_panel_logo
-                .get_or_insert_with(|| {
-                    crate::ui::vgui_assets::load_brand_logo_texture(ctx, "vgui_cs16rs_panel_logo")
-                })
-                .clone()
-        } else {
-            self.ensure_texture(ctx, vfs, &img_path)
-        };
+        // Load retail `gfx/vgui/CS_logo.tga` from VFS first; only fall back to the clean-room
+        // brand emblem when VFS lacks Steam assets (e.g. `--demo` mode).
+        let panel_logo = self.ensure_texture(ctx, vfs, &img_path).or_else(|| {
+            if is_cs_brand_logo {
+                self.brand_panel_logo
+                    .get_or_insert_with(|| {
+                        crate::ui::vgui_assets::load_brand_logo_texture(
+                            ctx,
+                            "vgui_cs16rs_panel_logo",
+                        )
+                    })
+                    .clone()
+            } else {
+                None
+            }
+        });
         if let Some(tex) = panel_logo {
             draw_vgui_image_panel(painter, icon_rect, Some(&tex), icon_col);
         }

@@ -8,7 +8,7 @@ use cs_cvar::{CVarRegistry, EngineAction};
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, TextureHandle, Vec2};
 
-use crate::ui::options::render_scr_options;
+use crate::ui::options::render_scr_options_tracker;
 use crate::ui::screens::{ServerBrowserRenderCtx, ServerBrowserUi};
 use crate::ui::vgui_theme::VguiPalette;
 use crate::ui::vgui2::{
@@ -91,7 +91,11 @@ pub struct MainMenuUi {
     pub game_menu: Vec<GameMenuEntry>,
     pub settings_script: Option<SettingsScript>,
     pub loc: Option<LocalizationTable>,
-    /// Transparent `cs16-rs` brand emblem rendered below the main menu, loaded on first draw.
+    /// Retail `resource/game_menu.tga` (+ `_mouseover.tga`) bottom-left logo banner from VFS.
+    game_menu_logo: Option<egui::TextureHandle>,
+    game_menu_logo_hover: Option<egui::TextureHandle>,
+    game_menu_logo_tried: bool,
+    /// Clean-room fallback `cs16-rs` brand emblem rendered only when VFS lacks `game_menu.tga`.
     logo: Option<egui::TextureHandle>,
     logo_tried: bool,
     /// The armed (highlighted) menu row: the first row until the mouse arms another one.
@@ -121,6 +125,9 @@ impl Default for MainMenuUi {
             game_menu: Vec::new(),
             settings_script: None,
             loc: None,
+            game_menu_logo: None,
+            game_menu_logo_hover: None,
+            game_menu_logo_tried: false,
             logo: None,
             logo_tried: false,
             armed_item: 0,
@@ -146,6 +153,16 @@ impl MainMenuUi {
         self.game_menu = GameMenuEntry::load(vfs);
         self.settings_script = SettingsScript::load(vfs, "settings.scr");
         self.loc = Some(LocalizationTable::load_language(vfs, lang));
+        self.clear_texture_caches();
+    }
+
+    /// Clear cached `egui::TextureHandle`s (call when VFS changes or GPU renderer backend is rebuilt).
+    pub fn clear_texture_caches(&mut self) {
+        self.game_menu_logo = None;
+        self.game_menu_logo_hover = None;
+        self.game_menu_logo_tried = false;
+        self.logo = None;
+        self.logo_tried = false;
     }
 
     pub fn show(
@@ -247,80 +264,134 @@ impl MainMenuUi {
         let last_baseline = screen.max.y - 63.0 * s_menu;
         let menu_top = last_baseline - (rows - 1.0) * item_pitch - item_pitch * 0.75;
 
-        // Transparent `cs16-rs` emblem + classic gold `CS16-RS` wordmark anchored below the menu.
-        if !self.logo_tried {
-            self.logo_tried = true;
-            self.logo =
-                crate::ui::vgui_assets::load_brand_logo_texture(ctx, "cs16_menu_brand_logo");
-        }
-        if !in_game && let Some(logo) = &self.logo {
-            let icon_sz = (28.0 * s_menu).round();
-            let min = Pos2::new(menu_x - 5.0 * s_menu, screen.max.y - (14.0 + 28.0) * s_menu);
-            let icon_rect = Rect::from_min_size(min, Vec2::splat(icon_sz));
-            let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            let menu_gold = Color32::from_rgb(236, 227, 20);
-            let shadow_col = Color32::from_black_alpha(165);
-
-            const MENU_LOGO_FONT_FACTOR: f32 = 0.775;
-            let mut tracker_fonts = runtime.tracker_scheme.fonts.clone();
-            if let Some(variants) = tracker_fonts.fonts.get_mut("menularge") {
-                for v in variants.iter_mut() {
-                    v.tall = (v.tall * MENU_LOGO_FONT_FACTOR * s_menu).round();
+        // Retail `resource/game_menu.tga` (+ `game_menu_mouseover.tga` on hover) anchored below
+        // the menu column (`16 * s_menu` above bottom), falling back to the clean-room `CS16-RS`
+        // emblem + wordmark only when VFS lacks Steam assets (e.g. `--demo` mode).
+        if !self.game_menu_logo_tried {
+            self.game_menu_logo_tried = true;
+            if let Some(vfs) = m.vfs {
+                if let Ok(img) = cs_assets::scheme::load_image_rgba(vfs, "resource/game_menu.tga") {
+                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                        [img.width as usize, img.height as usize],
+                        &img.rgba,
+                    );
+                    self.game_menu_logo = Some(ctx.load_texture(
+                        "cs16_game_menu_tga",
+                        color_img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                if let Ok(img) =
+                    cs_assets::scheme::load_image_rgba(vfs, "resource/game_menu_mouseover.tga")
+                {
+                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                        [img.width as usize, img.height as usize],
+                        &img.rgba,
+                    );
+                    self.game_menu_logo_hover = Some(ctx.load_texture(
+                        "cs16_game_menu_mouseover_tga",
+                        color_img,
+                        egui::TextureOptions::LINEAR,
+                    ));
                 }
             }
-            let word_pos = Pos2::new(
-                icon_rect.right() + (8.0 * s_menu).round(),
-                icon_rect.top() + (1.0 * s_menu).round(),
+        }
+        if !in_game && let Some(retail_logo) = &self.game_menu_logo {
+            let tex_sz = retail_logo.size_vec2();
+            let draw_sz = Vec2::new((tex_sz.x * s_menu).round(), (tex_sz.y * s_menu).round());
+            let min = Pos2::new(
+                menu_x.round(),
+                (screen.max.y - 16.0 * s_menu - draw_sz.y).round(),
             );
-            let word_rect =
-                Rect::from_min_size(word_pos, Vec2::new((220.0 * s_menu).round(), icon_sz));
-            let shadow_off = Vec2::splat(s_menu.round().max(1.0));
-
+            let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             egui::Area::new(egui::Id::unique("cs16_menu_logo"))
                 .order(egui::Order::Middle)
                 .fixed_pos(min)
-                .interactable(false)
                 .show(ctx, |ui| {
-                    let painter = ui.painter();
-                    painter.image(
-                        logo.id(),
-                        icon_rect.translate(shadow_off),
-                        uv_full,
-                        shadow_col,
-                    );
-                    painter.image(logo.id(), icon_rect, uv_full, menu_gold);
-                    let opts = VguiTextDrawOpts {
-                        align: TextAlignment::West,
-                        process_hotkey: false,
-                        proportional_scale: false,
+                    let (rect, resp) = ui.allocate_exact_size(draw_sz, Sense::hover());
+                    let active_tex = if resp.hovered() {
+                        self.game_menu_logo_hover.as_ref().unwrap_or(retail_logo)
+                    } else {
+                        retail_logo
                     };
-                    runtime.font_atlas.paint_text(
-                        painter,
-                        ctx,
-                        m.vfs,
-                        &tracker_fonts,
-                        "tracker",
-                        "MenuLarge",
-                        480,
-                        word_rect.translate(shadow_off),
-                        "CS16-RS",
-                        shadow_col,
-                        opts,
-                    );
-                    runtime.font_atlas.paint_text(
-                        painter,
-                        ctx,
-                        m.vfs,
-                        &tracker_fonts,
-                        "tracker",
-                        "MenuLarge",
-                        480,
-                        word_rect,
-                        "CS16-RS",
-                        menu_gold,
-                        opts,
-                    );
+                    ui.painter()
+                        .image(active_tex.id(), rect, uv_full, Color32::WHITE);
                 });
+        } else {
+            if !self.logo_tried {
+                self.logo_tried = true;
+                self.logo =
+                    crate::ui::vgui_assets::load_brand_logo_texture(ctx, "cs16_menu_brand_logo");
+            }
+            if !in_game && let Some(logo) = &self.logo {
+                let icon_sz = (28.0 * s_menu).round();
+                let min = Pos2::new(menu_x - 5.0 * s_menu, screen.max.y - (14.0 + 28.0) * s_menu);
+                let icon_rect = Rect::from_min_size(min, Vec2::splat(icon_sz));
+                let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let menu_gold = Color32::from_rgb(236, 227, 20);
+                let shadow_col = Color32::from_black_alpha(165);
+
+                const MENU_LOGO_FONT_FACTOR: f32 = 0.775;
+                let mut tracker_fonts = runtime.tracker_scheme.fonts.clone();
+                if let Some(variants) = tracker_fonts.fonts.get_mut("menularge") {
+                    for v in variants.iter_mut() {
+                        v.tall = (v.tall * MENU_LOGO_FONT_FACTOR * s_menu).round();
+                    }
+                }
+                let word_pos = Pos2::new(
+                    icon_rect.right() + (8.0 * s_menu).round(),
+                    icon_rect.top() + (1.0 * s_menu).round(),
+                );
+                let word_rect =
+                    Rect::from_min_size(word_pos, Vec2::new((220.0 * s_menu).round(), icon_sz));
+                let shadow_off = Vec2::splat(s_menu.round().max(1.0));
+
+                egui::Area::new(egui::Id::unique("cs16_menu_logo"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(min)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        let painter = ui.painter();
+                        painter.image(
+                            logo.id(),
+                            icon_rect.translate(shadow_off),
+                            uv_full,
+                            shadow_col,
+                        );
+                        painter.image(logo.id(), icon_rect, uv_full, menu_gold);
+                        let opts = VguiTextDrawOpts {
+                            align: TextAlignment::West,
+                            process_hotkey: false,
+                            proportional_scale: false,
+                        };
+                        runtime.font_atlas.paint_text(
+                            painter,
+                            ctx,
+                            m.vfs,
+                            &tracker_fonts,
+                            "tracker",
+                            "MenuLarge",
+                            480,
+                            word_rect.translate(shadow_off),
+                            "CS16-RS",
+                            shadow_col,
+                            opts,
+                        );
+                        runtime.font_atlas.paint_text(
+                            painter,
+                            ctx,
+                            m.vfs,
+                            &tracker_fonts,
+                            "tracker",
+                            "MenuLarge",
+                            480,
+                            word_rect,
+                            "CS16-RS",
+                            menu_gold,
+                            opts,
+                        );
+                    });
+            }
         }
 
         egui::Area::new(egui::Id::unique("cs16_main_menu_items"))
@@ -807,41 +878,62 @@ impl MainMenuUi {
                                     .max_height(inner.height())
                                     .show(ui, |ui| {
                                         if let Some(ref scr) = self.settings_script {
-                                            render_scr_options(ui, cvars, scr, loc_ref);
+                                            render_scr_options_tracker(
+                                                ui, runtime, &tc, cvars, scr, loc_ref,
+                                            );
                                         } else {
-                                            cvar_edit_row(ui, cvars, "hostname", "Server Name:");
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
+                                                cvars,
+                                                "hostname",
+                                                "Server Name:",
+                                            );
+                                            cvar_edit_row(
+                                                ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_startmoney",
                                                 "Starting Money ($):",
                                             );
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_freezetime",
                                                 "Freeze Time (sec):",
                                             );
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_roundtime",
                                                 "Time per Round (min):",
                                             );
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_buytime",
                                                 "Buy Time (min):",
                                             );
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_timelimit",
                                                 "Time Limit (min):",
                                             );
                                             cvar_edit_row(
                                                 ui,
+                                                runtime,
+                                                &tc,
                                                 cvars,
                                                 "mp_friendlyfire",
                                                 "Friendly Fire (0/1):",
@@ -1306,14 +1398,54 @@ fn loc_or(loc: Option<&LocalizationTable>, token: &str, fallback: &str) -> Strin
     fallback.to_string()
 }
 
-fn cvar_edit_row(ui: &mut egui::Ui, cvars: &mut CVarRegistry, key: &str, label: &str) {
+fn cvar_edit_row(
+    ui: &mut egui::Ui,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    cvars: &mut CVarRegistry,
+    key: &str,
+    label: &str,
+) {
+    let row_h = (24.0 * tc.scale).round();
+    let row_w = ui.available_width().max(260.0);
+    let label_w = (row_w * 0.56).round().max(120.0);
+    let ctrl_w = (row_w - label_w - (8.0 * tc.scale).round()).max(90.0);
+    let (row_r, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+    let lbl_r = Rect::from_min_size(row_r.min, Vec2::new(label_w, row_h));
+    let ed_r = Rect::from_min_size(
+        Pos2::new(
+            row_r.left() + label_w + (6.0 * tc.scale).round(),
+            row_r.top() + 1.0,
+        ),
+        Vec2::new(ctrl_w, (row_h - 2.0).max(18.0)),
+    );
+    paint_tracker_label_rect(
+        ui.painter(),
+        rt,
+        tc,
+        lbl_r,
+        label,
+        "Default",
+        TextAlignment::West,
+        tc.palette.base_text,
+        false,
+        true,
+    );
     let mut val = cvars.get_str(key).to_string();
-    ui.horizontal(|ui| {
-        ui.label(label);
-        if ui.text_edit_singleline(&mut val).changed() {
-            cvars.set(key, val);
-        }
-    });
+    if draw_tracker_text_entry_rect(
+        ui,
+        rt,
+        tc,
+        &format!("ng_cvar_{key}"),
+        ed_r,
+        &mut val,
+        false,
+        false,
+        true,
+    ) {
+        cvars.set(key, val);
+    }
+    ui.add_space(2.0);
 }
 
 #[cfg(test)]

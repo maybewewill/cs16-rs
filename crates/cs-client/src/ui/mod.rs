@@ -939,7 +939,7 @@ pub fn draw_top_left_console_overlays(
 ) {
     let show_fps = cvars.get_i32("cl_showfps") != 0;
     let notify_time = f64::from(cvars.get_f32("con_notifytime").max(0.0));
-    let show_notify = !console_open && notify_time > 0.0;
+    let show_notify = cvars.get_i32("developer") != 0 && !console_open && notify_time > 0.0;
     if !show_fps && !show_notify {
         return;
     }

@@ -3677,3 +3677,8 @@ evidence = "crates/cs-cvar/src/lib.rs; crates/cs-mod-host/tests/mod_host.rs::pac
 id = "mod_stats"
 status = "tested"
 evidence = "crates/cs-cvar/src/lib.rs; crates/cs-server/src/proto48.rs::tests::phase15_five_language_polyglot_resmon_and_studio_e2e"
+
+[[item]]
+id = "developer"
+status = "tested"
+evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/ui/mod.rs; xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry"

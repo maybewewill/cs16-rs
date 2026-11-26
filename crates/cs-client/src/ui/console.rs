@@ -1,13 +1,19 @@
 //! Authentic Counter-Strike 1.6 VGUI2 Developer Console (`~`).
 
 use cs_assets::scheme::LocalizationTable;
+use cs_assets::vgui_font::MarlettGlyph;
 use cs_assets::vgui_res::TextAlignment;
-use cs_cvar::{CVarRegistry, EngineAction, LogLevel};
+use cs_cvar::{CVarRegistry, CompletionEntry, EngineAction, LogLevel};
 use cs_vfs::Vfs;
-use egui::{Color32, FontId, Key, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, Vec2};
+use egui::{
+    Color32, CornerRadius, FontId, Key, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit,
+    TextureHandle, Vec2,
+};
 
-use crate::ui::vgui2::VguiRuntime;
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
+use crate::ui::vgui2::VguiRuntime;
+
+const MAX_POPUP_ROWS: usize = 10;
 
 /// Render context for [`ConsoleUi`].
 pub struct ConsoleRenderCtx<'a> {
@@ -43,6 +49,18 @@ pub struct ConsoleUi {
     drag_offset: Vec2,
     size_delta: Vec2,
     scroll_y: f32,
+    /// Original query prefix preserved while cycling `Tab` / `Shift+Tab` through popup items.
+    tab_prefix: Option<String>,
+    /// Currently highlighted row inside the `m_pCompletionList` popup.
+    popup_selected: Option<usize>,
+    /// Input value for which the user explicitly dismissed the popup via `Esc` or mouse click.
+    popup_dismissed_for: String,
+    /// Tracks whether the live suggestion popup was open on the most recent frame.
+    popup_was_open: bool,
+    /// Previous frame's input string to detect manual typing edits.
+    last_input: String,
+    /// Move `TextEdit` caret to end on next pass (after Tab/click/history fill).
+    move_cursor_to_end: bool,
 }
 
 impl ConsoleUi {
@@ -51,6 +69,8 @@ impl ConsoleUi {
         if self.open {
             self.request_focus = true;
             self.scroll_to_bottom = true;
+        } else {
+            self.reset_popup_state();
         }
     }
 
@@ -58,6 +78,26 @@ impl ConsoleUi {
         self.open = true;
         self.request_focus = true;
         self.scroll_to_bottom = true;
+    }
+
+    /// Dismiss the live autocomplete popup without closing the console (`Esc` first-press behavior).
+    /// Returns `true` if a popup was open and consumed the `Esc` key.
+    pub fn dismiss_popup(&mut self) -> bool {
+        if self.open && self.popup_was_open {
+            self.popup_dismissed_for = self.input.clone();
+            self.tab_prefix = None;
+            self.popup_selected = None;
+            self.popup_was_open = false;
+            return true;
+        }
+        false
+    }
+
+    fn reset_popup_state(&mut self) {
+        self.tab_prefix = None;
+        self.popup_selected = None;
+        self.popup_dismissed_for.clear();
+        self.popup_was_open = false;
     }
 
     pub fn show(
@@ -81,10 +121,14 @@ impl ConsoleUi {
         let screen_h = screen.height().round().max(480.0) as u32;
         let s = (screen.height() / 720.0).max(1.0);
         let base_rect = console_default_rect(screen);
-        let w = (base_rect.width() + self.size_delta.x).clamp(360.0 * s, (screen.width() - 16.0).max(360.0));
-        let h = (base_rect.height() + self.size_delta.y).clamp(220.0 * s, (screen.height() - 16.0).max(220.0));
-        let min_x = (base_rect.left() + self.drag_offset.x).clamp(screen.left(), (screen.right() - w).max(screen.left()));
-        let min_y = (base_rect.top() + self.drag_offset.y).clamp(screen.top(), (screen.bottom() - h).max(screen.top()));
+        let w = (base_rect.width() + self.size_delta.x)
+            .clamp(360.0 * s, (screen.width() - 16.0).max(360.0));
+        let h = (base_rect.height() + self.size_delta.y)
+            .clamp(220.0 * s, (screen.height() - 16.0).max(220.0));
+        let min_x = (base_rect.left() + self.drag_offset.x)
+            .clamp(screen.left(), (screen.right() - w).max(screen.left()));
+        let min_y = (base_rect.top() + self.drag_offset.y)
+            .clamp(screen.top(), (screen.bottom() - h).max(screen.top()));
         let win_rect = Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::new(w, h));
 
         let palette = c.palette;
@@ -112,7 +156,10 @@ impl ConsoleUi {
                 let title_h = (35.0 * s).round();
                 let icon_sz = (16.0 * s).round();
                 let icon_rect = Rect::from_min_size(
-                    Pos2::new(win_rect.left() + (8.0 * s).round(), win_rect.top() + (8.0 * s).round()),
+                    Pos2::new(
+                        win_rect.left() + (8.0 * s).round(),
+                        win_rect.top() + (8.0 * s).round(),
+                    ),
                     Vec2::splat(icon_sz),
                 );
                 if let Some(icon) = c.steam_icon {
@@ -125,7 +172,10 @@ impl ConsoleUi {
                 }
 
                 let title_rect = Rect::from_min_size(
-                    Pos2::new(win_rect.left() + (28.0 * s).round(), win_rect.top() + (8.0 * s).round()),
+                    Pos2::new(
+                        win_rect.left() + (28.0 * s).round(),
+                        win_rect.top() + (8.0 * s).round(),
+                    ),
                     Vec2::new((w - 64.0 * s).max(80.0), (18.0 * s).round()),
                 );
                 runtime.font_atlas.paint_text_with_scale(
@@ -146,19 +196,30 @@ impl ConsoleUi {
 
                 let close_sz = (18.0 * s).round();
                 let close_rect = Rect::from_min_size(
-                    Pos2::new(win_rect.right() - (25.0 * s).round(), win_rect.top() + (8.0 * s).round()),
+                    Pos2::new(
+                        win_rect.right() - (25.0 * s).round(),
+                        win_rect.top() + (8.0 * s).round(),
+                    ),
                     Vec2::splat(close_sz),
                 );
                 let drag_rect = Rect::from_min_max(
                     win_rect.min,
                     Pos2::new(close_rect.left() - 4.0, win_rect.top() + title_h),
                 );
-                let drag_resp = ui.interact(drag_rect, ui.make_persistent_id("cs16_con_drag"), Sense::drag());
+                let drag_resp = ui.interact(
+                    drag_rect,
+                    ui.make_persistent_id("cs16_con_drag"),
+                    Sense::drag(),
+                );
                 if drag_resp.dragged() {
                     self.drag_offset += drag_resp.drag_delta();
                 }
 
-                let close_resp = ui.interact(close_rect, ui.make_persistent_id("cs16_con_close"), Sense::click());
+                let close_resp = ui.interact(
+                    close_rect,
+                    ui.make_persistent_id("cs16_con_close"),
+                    Sense::click(),
+                );
                 runtime.track_interactive("cs16_vgui_console_close", &close_resp);
                 let close_down = close_resp.is_pointer_button_down_on();
                 let close_bg = if close_down {
@@ -170,12 +231,53 @@ impl ConsoleUi {
                 };
                 ui.painter().rect_filled(close_rect, 0.0, close_bg);
                 paint_vgui_bevel(ui.painter(), close_rect, !close_down, palette);
-                let x_col = if close_resp.hovered() { palette.bright_text } else { palette.base_text };
-                let cc = close_rect.center();
-                let x_half = (3.5 * s).round().max(3.0);
-                let xs = Stroke::new((1.5 * s).clamp(1.2, 2.5), x_col);
-                ui.painter().line_segment([cc + Vec2::new(-x_half, -x_half), cc + Vec2::new(x_half, x_half)], xs);
-                ui.painter().line_segment([cc + Vec2::new(x_half, -x_half), cc + Vec2::new(-x_half, x_half)], xs);
+                let x_col = if close_resp.hovered() {
+                    palette.bright_text
+                } else {
+                    palette.base_text
+                };
+                let mut marlett_buf = [0u8; 4];
+                let marlett_ch = MarlettGlyph::CLOSE.encode_utf8(&mut marlett_buf);
+                let marlett_ok = c.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"))
+                    && tracker_fonts.resolve("Marlett", screen_h).is_some()
+                    && runtime
+                        .font_atlas
+                        .paint_text_with_scale(
+                            ui.painter(),
+                            ctx,
+                            c.vfs,
+                            &tracker_fonts,
+                            "tracker",
+                            "Marlett",
+                            screen_h,
+                            close_rect,
+                            marlett_ch,
+                            x_col,
+                            TextAlignment::Center,
+                            false,
+                            s,
+                        )
+                        .x
+                        > 0.0;
+                if !marlett_ok {
+                    let cc = close_rect.center();
+                    let x_half = (3.5 * s).round().max(3.0);
+                    let xs = Stroke::new((1.5 * s).clamp(1.2, 2.5), x_col);
+                    ui.painter().line_segment(
+                        [
+                            cc + Vec2::new(-x_half, -x_half),
+                            cc + Vec2::new(x_half, x_half),
+                        ],
+                        xs,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            cc + Vec2::new(x_half, -x_half),
+                            cc + Vec2::new(-x_half, x_half),
+                        ],
+                        xs,
+                    );
+                }
                 if close_resp.clicked() {
                     close_clicked = true;
                 }
@@ -195,7 +297,8 @@ impl ConsoleUi {
                     Pos2::new(log_rect.right() - sb_w - 1.0, log_rect.top() + 1.0),
                     Pos2::new(log_rect.right() - 1.0, log_rect.bottom() - 1.0),
                 );
-                ui.painter().rect_filled(sb_rect, 0.0, Color32::from_rgb(88, 102, 78));
+                ui.painter()
+                    .rect_filled(sb_rect, 0.0, Color32::from_rgb(88, 102, 78));
                 let up_btn = Rect::from_min_size(sb_rect.min, Vec2::splat(sb_w));
                 let dn_btn = Rect::from_min_size(
                     Pos2::new(sb_rect.left(), sb_rect.bottom() - sb_w),
@@ -211,68 +314,84 @@ impl ConsoleUi {
                 }
 
                 let inner_log = Rect::from_min_max(
-                    Pos2::new(log_rect.left() + (6.0 * s).round(), log_rect.top() + (4.0 * s).round()),
-                    Pos2::new(sb_rect.left() - (4.0 * s).round(), log_rect.bottom() - (4.0 * s).round()),
+                    Pos2::new(
+                        log_rect.left() + (6.0 * s).round(),
+                        log_rect.top() + (4.0 * s).round(),
+                    ),
+                    Pos2::new(
+                        sb_rect.left() - (4.0 * s).round(),
+                        log_rect.bottom() - (4.0 * s).round(),
+                    ),
                 );
                 let line_h = runtime
                     .font_atlas
                     .measure_text_with_scale(
-                        ctx, c.vfs, &tracker_fonts, "tracker", "Default", screen_h, "Ay", s,
+                        ctx,
+                        c.vfs,
+                        &tracker_fonts,
+                        "tracker",
+                        "Default",
+                        screen_h,
+                        "Ay",
+                        s,
                     )
                     .y
                     .max((13.0 * s).round());
-                let scroll_out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner_log), |ui| {
-                    let mut sa = ScrollArea::vertical()
-                        .id_salt("cs16_console_scroll")
-                        .max_height(inner_log.height())
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-                    sa = if self.scroll_to_bottom {
-                        sa.stick_to_bottom(true)
-                    } else {
-                        sa.vertical_scroll_offset(self.scroll_y)
-                    };
-                    sa.show(ui, |ui| {
-                        let lines = cvars.log_lines();
-                        let total_h = (lines.len() as f32 * line_h).max(inner_log.height());
-                        let (alloc, _) = ui.allocate_exact_size(
-                            Vec2::new(inner_log.width(), total_h),
-                            Sense::hover(),
-                        );
-                        let clipped = ui.painter().with_clip_rect(inner_log);
-                        for (idx, line) in lines.iter().enumerate() {
-                            let y = (alloc.top() + idx as f32 * line_h).round();
-                            if y + line_h < inner_log.top() || y > inner_log.bottom() {
-                                continue;
+                let scroll_out =
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_log), |ui| {
+                        let mut sa = ScrollArea::vertical()
+                            .id_salt("cs16_console_scroll")
+                            .max_height(inner_log.height())
+                            .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            );
+                        sa = if self.scroll_to_bottom {
+                            sa.stick_to_bottom(true)
+                        } else {
+                            sa.vertical_scroll_offset(self.scroll_y)
+                        };
+                        sa.show(ui, |ui| {
+                            let lines = cvars.log_lines();
+                            let total_h = (lines.len() as f32 * line_h).max(inner_log.height());
+                            let (alloc, _) = ui.allocate_exact_size(
+                                Vec2::new(inner_log.width(), total_h),
+                                Sense::hover(),
+                            );
+                            let clipped = ui.painter().with_clip_rect(inner_log);
+                            for (idx, line) in lines.iter().enumerate() {
+                                let y = (alloc.top() + idx as f32 * line_h).round();
+                                if y + line_h < inner_log.top() || y > inner_log.bottom() {
+                                    continue;
+                                }
+                                let color = match line.level {
+                                    LogLevel::Info => palette.base_text,
+                                    LogLevel::Command => palette.bright_text,
+                                    LogLevel::Warning => Color32::from_rgb(235, 190, 95),
+                                    LogLevel::Error => Color32::from_rgb(235, 105, 95),
+                                };
+                                let lr = Rect::from_min_size(
+                                    Pos2::new(alloc.left(), y),
+                                    Vec2::new(inner_log.width(), line_h + 2.0),
+                                );
+                                runtime.font_atlas.paint_text_with_scale(
+                                    &clipped,
+                                    ctx,
+                                    c.vfs,
+                                    &tracker_fonts,
+                                    "tracker",
+                                    "Default",
+                                    screen_h,
+                                    lr,
+                                    &line.text,
+                                    color,
+                                    TextAlignment::NorthWest,
+                                    false,
+                                    s,
+                                );
                             }
-                            let color = match line.level {
-                                LogLevel::Info => palette.base_text,
-                                LogLevel::Command => palette.bright_text,
-                                LogLevel::Warning => Color32::from_rgb(235, 190, 95),
-                                LogLevel::Error => Color32::from_rgb(235, 105, 95),
-                            };
-                            let lr = Rect::from_min_size(
-                                Pos2::new(alloc.left(), y),
-                                Vec2::new(inner_log.width(), line_h + 2.0),
-                            );
-                            runtime.font_atlas.paint_text_with_scale(
-                                &clipped,
-                                ctx,
-                                c.vfs,
-                                &tracker_fonts,
-                                "tracker",
-                                "Default",
-                                screen_h,
-                                lr,
-                                &line.text,
-                                color,
-                                TextAlignment::NorthWest,
-                                false,
-                                s,
-                            );
-                        }
-                    })
-                });
+                        })
+                    });
                 self.scroll_y = scroll_out.inner.state.clamped_offset().y;
                 self.scroll_to_bottom = false;
 
@@ -292,19 +411,36 @@ impl ConsoleUi {
                 ui.painter().rect_filled(entry_rect, 0.0, palette.window_bg);
                 paint_vgui_bevel(ui.painter(), entry_rect, false, palette);
 
-                let inner_entry = entry_rect.shrink2(Vec2::new((5.0 * s).round(), (2.0 * s).round()));
-                let edit_resp = ui
+                let inner_entry =
+                    entry_rect.shrink2(Vec2::new((5.0 * s).round(), (2.0 * s).round()));
+                let input_id = ui.make_persistent_id("cs16_console_input");
+                let mut cursor_char_idx: Option<usize> = None;
+                let mut sel_char_range: Option<(usize, usize)> = None;
+                let edit_out = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(inner_entry), |ui| {
+                        // Hide egui's smooth-antialiased TextEdit glyphs/caret and paint crisp
+                        // TrueType-hinted `TrackerScheme` `Default` glyphs + caret over it.
+                        ui.visuals_mut().text_cursor.stroke.width = 0.0;
+                        ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
                         let edit = TextEdit::singleline(&mut self.input)
-                            .id_salt("cs16_console_input")
+                            .id(input_id)
                             .frame(egui::Frame::NONE)
                             .font(FontId::proportional((12.0 * s).round()))
-                            .text_color(palette.base_text)
+                            .text_color(Color32::TRANSPARENT)
                             .desired_width(inner_entry.width())
                             .lock_focus(true);
-                        ui.add(edit)
+                        edit.show(ui)
                     })
                     .inner;
+                let edit_resp = edit_out.response;
+                if let Some(cr) = edit_out.cursor_range {
+                    let a = usize::from(cr.primary.index);
+                    let b = usize::from(cr.secondary.index);
+                    cursor_char_idx = Some(a);
+                    if a != b {
+                        sel_char_range = Some((a.min(b), a.max(b)));
+                    }
+                }
 
                 if self.request_focus {
                     edit_resp.request_focus();
@@ -312,65 +448,214 @@ impl ConsoleUi {
                 }
 
                 // Strip accidental ` or ~ typed while opening/closing the console
-                if self.input.contains('`') || self.input.contains('~') || self.input.contains('ё') || self.input.contains('Ё') {
+                if self.input.contains('`')
+                    || self.input.contains('~')
+                    || self.input.contains('ё')
+                    || self.input.contains('Ё')
+                {
                     self.input.retain(|ch| !matches!(ch, '`' | '~' | 'ё' | 'Ё'));
                 }
 
-                // Handle Tab autocomplete and Up/Down history when input is focused
+                // Manual text change clears any active Tab-cycle prefix / Esc dismissal.
+                if self.input != self.last_input {
+                    self.tab_prefix = None;
+                    self.popup_selected = None;
+                    self.popup_dismissed_for.clear();
+                }
+
+                // Compute live `m_pCompletionList` entries for current input (or active Tab prefix).
+                let popup_query = self
+                    .tab_prefix
+                    .as_deref()
+                    .unwrap_or(self.input.as_str())
+                    .to_string();
+                let completion_entries: Vec<CompletionEntry> =
+                    if popup_query.trim().is_empty() || self.popup_dismissed_for == self.input {
+                        Vec::new()
+                    } else {
+                        cvars.completion_entries(&popup_query, available_maps)
+                    };
+                let mut popup_open = !completion_entries.is_empty();
+                if let Some(sel) = self.popup_selected
+                    && sel >= completion_entries.len()
+                {
+                    self.popup_selected = None;
+                }
+
+                // Handle Esc, Tab/Shift+Tab, and Up/Down when input is focused.
                 if edit_resp.has_focus() {
-                    if ui.input(|i| i.key_pressed(Key::Tab)) {
-                        let (completed, matches) = cvars.complete(&self.input, available_maps);
-                        if let Some(comp) = completed {
-                            self.input = if matches.len() == 1 && !comp.ends_with(' ') {
-                                format!("{comp} ")
-                            } else {
-                                comp
+                    let (tab_pressed, shift_held, up_pressed, down_pressed, esc_pressed) = ui
+                        .input(|i| {
+                            (
+                                i.key_pressed(Key::Tab),
+                                i.modifiers.shift,
+                                i.key_pressed(Key::ArrowUp),
+                                i.key_pressed(Key::ArrowDown),
+                                i.key_pressed(Key::Escape),
+                            )
+                        });
+
+                    if esc_pressed && popup_open {
+                        self.popup_dismissed_for = self.input.clone();
+                        self.tab_prefix = None;
+                        self.popup_selected = None;
+                        popup_open = false;
+                    } else if tab_pressed {
+                        let base_query = self
+                            .tab_prefix
+                            .clone()
+                            .unwrap_or_else(|| self.input.clone());
+                        let tab_entries = cvars.completion_entries(&base_query, available_maps);
+                        if !tab_entries.is_empty() {
+                            let len = tab_entries.len();
+                            let next_idx = match (self.popup_selected, shift_held) {
+                                (None, false) => 0,
+                                (None, true) => len - 1,
+                                (Some(cur), false) => (cur + 1) % len,
+                                (Some(cur), true) => (cur + len - 1) % len,
                             };
-                        }
-                        if matches.len() > 1 {
-                            let preview = matches
-                                .iter()
-                                .take(24)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join("  ");
-                            cvars.info(format!("Matches ({}): {preview}", matches.len()));
-                            self.scroll_to_bottom = true;
+                            let entry = &tab_entries[next_idx];
+                            self.input = if len == 1 && !entry.fill.ends_with(' ') {
+                                format!("{} ", entry.fill)
+                            } else {
+                                entry.fill.clone()
+                            };
+                            self.tab_prefix = if len > 1 { Some(base_query) } else { None };
+                            self.popup_selected = if len > 1 { Some(next_idx) } else { None };
+                            self.popup_dismissed_for.clear();
+                            self.move_cursor_to_end = true;
+                            popup_open = len > 1;
                         }
                     }
 
-                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                        let len = cvars.history().len();
-                        if len > 0 {
-                            let next_idx = match self.history_cursor {
-                                None => len - 1,
-                                Some(0) => 0,
-                                Some(idx) => idx - 1,
-                            };
-                            self.history_cursor = Some(next_idx);
-                            if let Some(h) = cvars.history().get(next_idx) {
-                                self.input = h.clone();
+                    if down_pressed {
+                        if popup_open && !completion_entries.is_empty() {
+                            let len = completion_entries.len();
+                            self.popup_selected = Some(match self.popup_selected {
+                                None => 0,
+                                Some(cur) => (cur + 1) % len,
+                            });
+                            self.move_cursor_to_end = true;
+                        } else {
+                            let len = cvars.history().len();
+                            if let Some(idx) = self.history_cursor {
+                                if idx + 1 < len {
+                                    self.history_cursor = Some(idx + 1);
+                                    if let Some(h) = cvars.history().get(idx + 1) {
+                                        self.input = h.clone();
+                                        self.move_cursor_to_end = true;
+                                    }
+                                } else {
+                                    self.history_cursor = None;
+                                    self.input.clear();
+                                }
                             }
                         }
                     }
 
-                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                        let len = cvars.history().len();
-                        if let Some(idx) = self.history_cursor {
-                            if idx + 1 < len {
-                                self.history_cursor = Some(idx + 1);
-                                if let Some(h) = cvars.history().get(idx + 1) {
+                    if up_pressed {
+                        if popup_open && !completion_entries.is_empty() {
+                            let len = completion_entries.len();
+                            self.popup_selected = Some(match self.popup_selected {
+                                None => len - 1,
+                                Some(cur) => (cur + len - 1) % len,
+                            });
+                            self.move_cursor_to_end = true;
+                        } else {
+                            let len = cvars.history().len();
+                            if len > 0 {
+                                let next_idx = match self.history_cursor {
+                                    None => len - 1,
+                                    Some(0) => 0,
+                                    Some(idx) => idx - 1,
+                                };
+                                self.history_cursor = Some(next_idx);
+                                if let Some(h) = cvars.history().get(next_idx) {
                                     self.input = h.clone();
+                                    self.move_cursor_to_end = true;
                                 }
-                            } else {
-                                self.history_cursor = None;
-                                self.input.clear();
                             }
                         }
                     }
                 }
 
-                let enter_pressed = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                // Paint crisp `TrackerScheme` `Default` text, selection, and blinking caret inside `entry_rect`.
+                let entry_text_rect = entry_rect.shrink2(Vec2::new((5.0 * s).round(), 0.0));
+                let input_chars = self.input.chars().count();
+                let measure_prefix = |rt: &mut VguiRuntime, n: usize| -> f32 {
+                    let prefix: String = self.input.chars().take(n.min(input_chars)).collect();
+                    rt.font_atlas
+                        .measure_text_with_scale(
+                            ctx,
+                            c.vfs,
+                            &tracker_fonts,
+                            "tracker",
+                            "Default",
+                            screen_h,
+                            &prefix,
+                            s,
+                        )
+                        .x
+                };
+                if edit_resp.has_focus()
+                    && let Some((s0, s1)) = sel_char_range
+                {
+                    let x0 = (entry_text_rect.left() + measure_prefix(runtime, s0)).round();
+                    let x1 = (entry_text_rect.left() + measure_prefix(runtime, s1)).round();
+                    let sel_r = Rect::from_min_max(
+                        Pos2::new(
+                            x0.max(entry_text_rect.left()),
+                            (entry_rect.top() + 3.0).round(),
+                        ),
+                        Pos2::new(
+                            x1.min(entry_text_rect.right()),
+                            (entry_rect.bottom() - 3.0).round(),
+                        ),
+                    );
+                    if sel_r.width() > 0.0 {
+                        ui.painter()
+                            .rect_filled(sel_r, CornerRadius::ZERO, palette.selection_bg);
+                    }
+                }
+                runtime.font_atlas.paint_text_with_scale(
+                    ui.painter(),
+                    ctx,
+                    c.vfs,
+                    &tracker_fonts,
+                    "tracker",
+                    "Default",
+                    screen_h,
+                    entry_text_rect,
+                    &self.input,
+                    palette.base_text,
+                    TextAlignment::West,
+                    false,
+                    s,
+                );
+                if edit_resp.has_focus() {
+                    let blink_on = ((ctx.input(|i| i.time) * 2.0) as u64).is_multiple_of(2);
+                    if blink_on {
+                        let ci = if self.move_cursor_to_end {
+                            input_chars
+                        } else {
+                            cursor_char_idx.unwrap_or(input_chars)
+                        };
+                        let cx = (entry_text_rect.left() + measure_prefix(runtime, ci))
+                            .clamp(entry_text_rect.left(), entry_text_rect.right() - 1.0)
+                            .round();
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(cx, (entry_rect.top() + 4.0).round()),
+                                Pos2::new(cx + 1.0, (entry_rect.bottom() - 4.0).round()),
+                            ),
+                            CornerRadius::ZERO,
+                            palette.bright_text,
+                        );
+                    }
+                }
+
+                let enter_pressed =
+                    edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let submit_resp = ui.interact(
                     submit_rect,
                     ui.make_persistent_id("console_submit_btn"),
@@ -397,19 +682,147 @@ impl ConsoleUi {
                     screen_h,
                     submit_rect.shrink2(Vec2::new((6.0 * s).round(), 0.0)),
                     "Submit",
-                    if submit_resp.hovered() { palette.bright_control_text } else { palette.base_text },
+                    if submit_resp.hovered() {
+                        palette.bright_control_text
+                    } else {
+                        palette.base_text
+                    },
                     TextAlignment::West,
                     false,
                     s,
                 );
 
                 if enter_pressed || submit_resp.clicked() {
-                    let cmd = std::mem::take(&mut self.input);
+                    let cmd = if popup_open
+                        && self.tab_prefix.is_none()
+                        && let Some(sel_idx) = self.popup_selected
+                        && let Some(entry) = completion_entries.get(sel_idx)
+                    {
+                        self.input.clear();
+                        entry.fill.clone()
+                    } else {
+                        std::mem::take(&mut self.input)
+                    };
                     self.history_cursor = None;
+                    self.reset_popup_state();
+                    popup_open = false;
                     actions.extend(cvars.execute_console_line(&cmd));
                     self.scroll_to_bottom = true;
                     edit_resp.request_focus();
                 }
+
+                // Authentic VGUI2 `m_pCompletionList` live suggestion popup anchored to `entry_rect`.
+                if popup_open && !completion_entries.is_empty() {
+                    let row_h = (18.0 * s).round().max(16.0);
+                    let visible_count = completion_entries.len().min(MAX_POPUP_ROWS);
+                    let window_start = match self.popup_selected {
+                        Some(sel) if sel >= MAX_POPUP_ROWS => {
+                            (sel + 1 - MAX_POPUP_ROWS).min(completion_entries.len() - visible_count)
+                        }
+                        _ => 0,
+                    };
+                    let popup_h = (visible_count as f32 * row_h + 4.0).round();
+                    let popup_w = entry_rect.width().max((260.0 * s).round());
+                    let below_y = entry_rect.bottom() + 1.0;
+                    let popup_y = if below_y + popup_h <= screen.bottom() - 4.0 {
+                        below_y
+                    } else {
+                        (entry_rect.top() - popup_h - 1.0).max(screen.top() + 4.0)
+                    };
+                    let popup_pos = Pos2::new(entry_rect.left().round(), popup_y.round());
+                    let mut clicked_fill: Option<String> = None;
+
+                    egui::Area::new(egui::Id::unique("cs16_vgui_console_completion"))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(popup_pos)
+                        .show(ctx, |ui| {
+                            let (popup_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(popup_w, popup_h), Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(popup_rect, CornerRadius::ZERO, palette.control_bg);
+                            paint_vgui_bevel(p, popup_rect, true, palette);
+                            let inner_clip = p.with_clip_rect(popup_rect.shrink(2.0));
+
+                            for vis_i in 0..visible_count {
+                                let entry_idx = window_start + vis_i;
+                                let entry = &completion_entries[entry_idx];
+                                let ry = popup_rect.top() + 2.0 + vis_i as f32 * row_h;
+                                let row_r = Rect::from_min_size(
+                                    Pos2::new(popup_rect.left() + 2.0, ry),
+                                    Vec2::new((popup_w - 4.0).max(16.0), row_h),
+                                );
+                                let row_resp = ui.interact(
+                                    row_r,
+                                    ui.make_persistent_id(("cs16_con_comp", entry_idx)),
+                                    Sense::click(),
+                                );
+                                let is_sel = self.popup_selected == Some(entry_idx);
+                                let is_hi = is_sel || row_resp.hovered();
+                                if is_hi {
+                                    inner_clip.rect_filled(
+                                        row_r,
+                                        CornerRadius::ZERO,
+                                        palette.selection_bg,
+                                    );
+                                }
+                                let fg = if is_hi {
+                                    palette.bright_text
+                                } else if entry.is_cvar {
+                                    palette.bright_control_text
+                                } else {
+                                    palette.base_text
+                                };
+                                runtime.font_atlas.paint_text_with_scale(
+                                    &inner_clip,
+                                    ctx,
+                                    c.vfs,
+                                    &tracker_fonts,
+                                    "tracker",
+                                    "Default",
+                                    screen_h,
+                                    row_r.shrink2(Vec2::new((5.0 * s).round(), 0.0)),
+                                    &entry.display,
+                                    fg,
+                                    TextAlignment::West,
+                                    false,
+                                    s,
+                                );
+                                if row_resp.clicked() {
+                                    clicked_fill = Some(entry.fill.clone());
+                                }
+                            }
+                        });
+
+                    if let Some(fill) = clicked_fill {
+                        self.input = if fill.ends_with(' ') {
+                            fill
+                        } else {
+                            format!("{fill} ")
+                        };
+                        self.tab_prefix = None;
+                        self.popup_selected = None;
+                        self.popup_dismissed_for = self.input.clone();
+                        self.move_cursor_to_end = true;
+                        edit_resp.request_focus();
+                        popup_open = false;
+                    }
+                }
+
+                if self.move_cursor_to_end {
+                    self.move_cursor_to_end = false;
+                    let end = self.input.chars().count();
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, input_id) {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(end),
+                            )));
+                        state.store(ctx, input_id);
+                    }
+                }
+
+                self.popup_was_open = popup_open;
+                self.last_input = self.input.clone();
 
                 // Bottom-right 3x3 dotted resize grip (`w - 9*s, h - 9*s`)
                 let grip_sz = (12.0 * s).round();
@@ -417,7 +830,11 @@ impl ConsoleUi {
                     Pos2::new(win_rect.right() - grip_sz, win_rect.bottom() - grip_sz),
                     Vec2::splat(grip_sz),
                 );
-                let grip_resp = ui.interact(grip_rect, ui.make_persistent_id("cs16_con_resize"), Sense::drag());
+                let grip_resp = ui.interact(
+                    grip_rect,
+                    ui.make_persistent_id("cs16_con_resize"),
+                    Sense::drag(),
+                );
                 if grip_resp.dragged() {
                     self.size_delta += grip_resp.drag_delta();
                 }
@@ -447,7 +864,11 @@ impl ConsoleUi {
 fn draw_tracker_sb_arrow(ui: &mut egui::Ui, rect: Rect, palette: VguiPalette, up: bool) -> bool {
     let resp = ui.interact(
         rect,
-        ui.make_persistent_id(if up { "cs16_con_sb_up" } else { "cs16_con_sb_dn" }),
+        ui.make_persistent_id(if up {
+            "cs16_con_sb_up"
+        } else {
+            "cs16_con_sb_dn"
+        }),
         Sense::click(),
     );
     let down = resp.is_pointer_button_down_on();
@@ -468,10 +889,22 @@ fn draw_tracker_sb_arrow(ui: &mut egui::Ui, rect: Rect, palette: VguiPalette, up
     let cx = rect.center().x.round();
     let cy = rect.center().y.round();
     let pts = if up {
-        vec![Pos2::new(cx, cy - hh), Pos2::new(cx - hw, cy + hh), Pos2::new(cx + hw, cy + hh)]
+        vec![
+            Pos2::new(cx, cy - hh),
+            Pos2::new(cx - hw, cy + hh),
+            Pos2::new(cx + hw, cy + hh),
+        ]
     } else {
-        vec![Pos2::new(cx - hw, cy - hh), Pos2::new(cx + hw, cy - hh), Pos2::new(cx, cy + hh)]
+        vec![
+            Pos2::new(cx - hw, cy - hh),
+            Pos2::new(cx + hw, cy - hh),
+            Pos2::new(cx, cy + hh),
+        ]
     };
-    ui.painter().add(egui::Shape::convex_polygon(pts, palette.bright_text, Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(
+        pts,
+        palette.bright_text,
+        Stroke::NONE,
+    ));
     resp.clicked()
 }

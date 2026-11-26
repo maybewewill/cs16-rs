@@ -1,10 +1,15 @@
-//! TrueType font rasterizer (`ab_glyph`), Marlett symbol font loader (`resource/marlett.ttf`),
-//! and `TrackerScheme.res` / `ClientScheme.res` `Fonts` block resolver (`yres` resolution tiers).
+//! TrueType bytecode-hinted font rasterizer (`skrifa` + `ab_glyph`), Marlett symbol font loader
+//! (`resource/marlett.ttf`), and `TrackerScheme.res` / `ClientScheme.res` `Fonts` block resolver
+//! (`yres` resolution tiers).
 
 use std::collections::HashMap;
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use cs_vfs::Vfs;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, Target};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 /// Classic GoldSrc `marlett.ttf` window/checkbox/arrow symbol codepoints.
 pub struct MarlettGlyph;
@@ -317,30 +322,50 @@ pub struct SchemeFontLoadReport {
     pub missing: Vec<MissingSchemeFont>,
 }
 
-/// Pure-Rust TrueType/OpenType font rasterizer (`ab_glyph`).
+/// Pure-safe-Rust TrueType/OpenType font rasterizer with TrueType bytecode hinting (`skrifa`).
 #[derive(Clone)]
 pub struct VguiTrueTypeFont {
     font: FontArc,
     raw: Vec<u8>,
+    native_bold: bool,
 }
 
 impl VguiTrueTypeFont {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let font =
             FontArc::try_from_vec(bytes.clone()).map_err(|e| format!("invalid font: {e}"))?;
-        Ok(Self { font, raw: bytes })
+        let native_bold = FontRef::new(&bytes)
+            .ok()
+            .and_then(|f| f.os2().ok())
+            .is_some_and(|os2| os2.us_weight_class() >= 600);
+        Ok(Self {
+            font,
+            raw: bytes,
+            native_bold,
+        })
     }
 
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
     }
 
-    /// Calibrate `PxScale` so `(ascent - descent)` matches Windows GDI `CreateFont(-tall)` cell height.
+    /// Returns `true` when the loaded TTF face itself is natively bold (`OS/2 usWeightClass >= 600`),
+    /// so `synthetic_bold` must not double-embolden it.
+    pub fn is_native_bold(&self) -> bool {
+        self.native_bold
+    }
+
+    /// Calibrate `PxScale` so `(ascent - descent)` matches Windows GDI `CreateFont(tall)` cell height.
     fn gdi_px_scale(&self, tall: f32) -> f32 {
         let target = tall.max(6.0);
         let unscaled = self.font.as_scaled(PxScale::from(target));
         let cell = (unscaled.ascent() - unscaled.descent()).max(1.0);
-        (target * (target / cell)).clamp(target * 0.85, target * 1.35)
+        (target * (target / cell)).clamp(target * 0.72, target * 1.35)
+    }
+
+    /// Effective synthetic bold embolden width (`0` when the loaded face is already natively bold).
+    fn effective_embolden(&self, opts: &RasterizeOptions) -> i32 {
+        i32::from(opts.synthetic_bold && !self.native_bold)
     }
 
     pub fn metrics(&self, px_height: f32) -> FontLineMetrics {
@@ -358,22 +383,21 @@ impl VguiTrueTypeFont {
     }
 
     pub fn measure_text(&self, text: &str, px_height: f32) -> (f32, f32) {
-        let px = self.gdi_px_scale(px_height);
-        let scaled = self.font.as_scaled(PxScale::from(px));
+        let opts = RasterizeOptions {
+            tall: px_height,
+            ..Default::default()
+        };
         let mut width = 0i32;
         let mut prev = None;
         for ch in text.chars() {
-            let gid = self.font.glyph_id(ch);
             if let Some(p) = prev {
-                width += scaled.kern(p, gid).round() as i32;
+                width += self.kern_i32(p, ch, px_height);
             }
-            width += scaled.h_advance(gid).round() as i32;
-            prev = Some(gid);
+            width += self.advance_i32_for_opts(ch, &opts);
+            prev = Some(ch);
         }
-        (
-            width as f32,
-            (scaled.ascent() - scaled.descent()).round().max(px_height),
-        )
+        let m = self.metrics(px_height);
+        (width as f32, m.line_height.max(px_height))
     }
 
     pub fn kern_i32(&self, prev: char, curr: char, px_height: f32) -> i32 {
@@ -385,9 +409,152 @@ impl VguiTrueTypeFont {
     }
 
     pub fn advance_i32(&self, ch: char, px_height: f32) -> i32 {
-        let px = self.gdi_px_scale(px_height);
+        let opts = RasterizeOptions {
+            tall: px_height,
+            ..Default::default()
+        };
+        self.advance_i32_for_opts(ch, &opts)
+    }
+
+    /// Integer horizontal advance matching [`rasterize_glyph_rgba`](Self::rasterize_glyph_rgba)
+    /// (including TrueType hinted advance width and effective `synthetic_bold` `+1`).
+    pub fn advance_i32_for_opts(&self, ch: char, opts: &RasterizeOptions) -> i32 {
+        let px = self.gdi_px_scale(opts.tall);
+        let embolden = self.effective_embolden(opts);
+        if let Some(adv) = self.skrifa_hinted_advance(ch, px, opts.antialias) {
+            return adv + embolden;
+        }
         let scaled = self.font.as_scaled(PxScale::from(px));
-        scaled.h_advance(self.font.glyph_id(ch)).round() as i32
+        scaled.h_advance(self.font.glyph_id(ch)).round() as i32 + embolden
+    }
+
+    fn skrifa_hinted_advance(&self, ch: char, px: f32, antialias: bool) -> Option<i32> {
+        let font_ref = FontRef::new(&self.raw).ok()?;
+        let gid = map_skrifa_glyph(&font_ref, ch)?;
+        let ppem = if antialias { px } else { px.round().max(6.0) };
+        let size = Size::new(ppem);
+        let outlines = font_ref.outline_glyphs();
+        if let Some(outline) = outlines.get(gid) {
+            let target = if antialias {
+                Target::default()
+            } else {
+                Target::Mono
+            };
+            let hint_opts = HintingOptions {
+                engine: Engine::AutoFallback,
+                target,
+            };
+            if let Ok(hinter) =
+                HintingInstance::new(&outlines, size, LocationRef::default(), hint_opts)
+            {
+                let mut null_pen = skrifa::outline::pen::NullPen;
+                if let Ok(adj) = outline.draw(DrawSettings::hinted(&hinter, false), &mut null_pen)
+                    && let Some(adv) = adj.advance_width
+                {
+                    return Some(adv.round() as i32);
+                }
+            }
+        }
+        font_ref
+            .glyph_metrics(size, LocationRef::default())
+            .advance_width(gid)
+            .map(|a| a.round() as i32)
+    }
+
+    fn rasterize_skrifa_hinted(
+        &self,
+        ch: char,
+        px: f32,
+        baseline_i: i32,
+        antialias: bool,
+    ) -> Option<SkrifaGlyphBitmap> {
+        let font_ref = FontRef::new(&self.raw).ok()?;
+        let gid = map_skrifa_glyph(&font_ref, ch)?;
+        let ppem = if antialias { px } else { px.round().max(6.0) };
+        let size = Size::new(ppem);
+        let outlines = font_ref.outline_glyphs();
+        let fallback_adv = font_ref
+            .glyph_metrics(size, LocationRef::default())
+            .advance_width(gid)
+            .map(|a| a.round() as i32);
+
+        let Some(outline) = outlines.get(gid) else {
+            return Some(SkrifaGlyphBitmap {
+                bx0: 0,
+                by0: baseline_i,
+                width: 0,
+                height: 0,
+                advance_x: fallback_adv?,
+                alpha: Vec::new(),
+            });
+        };
+
+        let target = if antialias {
+            Target::default()
+        } else {
+            Target::Mono
+        };
+        let hint_opts = HintingOptions {
+            engine: Engine::AutoFallback,
+            target,
+        };
+        let hinter = HintingInstance::new(&outlines, size, LocationRef::default(), hint_opts).ok();
+        let settings = match &hinter {
+            Some(h) => DrawSettings::hinted(h, false),
+            None => DrawSettings::unhinted(size, LocationRef::default()),
+        };
+
+        let mut pen = FlattenPen::new(baseline_i as f32);
+        let adjusted = outline.draw(settings, &mut pen).ok()?;
+        pen.finish();
+
+        let advance_x = adjusted
+            .advance_width
+            .map(|a| a.round() as i32)
+            .or(fallback_adv)?;
+
+        if pen.edges.is_empty() {
+            return Some(SkrifaGlyphBitmap {
+                bx0: 0,
+                by0: baseline_i,
+                width: 0,
+                height: 0,
+                advance_x,
+                alpha: Vec::new(),
+            });
+        }
+
+        let bx0 = pen.min_x.floor() as i32;
+        let by0 = pen.min_y.floor() as i32;
+        let bx1 = pen.max_x.ceil() as i32;
+        let by1 = pen.max_y.ceil() as i32;
+        let width = (bx1 - bx0).max(0);
+        let height = (by1 - by0).max(0);
+        if width == 0 || height == 0 {
+            return Some(SkrifaGlyphBitmap {
+                bx0: 0,
+                by0: baseline_i,
+                width: 0,
+                height: 0,
+                advance_x,
+                alpha: Vec::new(),
+            });
+        }
+
+        let alpha = if antialias {
+            rasterize_edges_smooth(&pen.edges, bx0, by0, width, height)
+        } else {
+            rasterize_edges_mono(&pen.edges, bx0, by0, width, height)
+        };
+
+        Some(SkrifaGlyphBitmap {
+            bx0,
+            by0,
+            width,
+            height,
+            advance_x,
+            alpha,
+        })
     }
 
     pub fn rasterize_glyph(&self, ch: char, px_height: f32) -> Option<RasterizedGlyph> {
@@ -421,8 +588,10 @@ impl VguiTrueTypeFont {
         })
     }
 
-    /// Rasterize a glyph using Valve Windows GDI & `vgui2.dll` rules:
-    /// - 1-bit hard coverage threshold when `!opts.antialias`
+    /// Rasterize a glyph using TrueType bytecode hinting (`skrifa`) + Valve Windows GDI &
+    /// `vgui2.dll` rules:
+    /// - TrueType `Target::Mono` bytecode hinting + 1-bit scanline rasterizer when `!opts.antialias`
+    /// - TrueType `Target::Smooth` bytecode hinting + analytical AA when `opts.antialias`
     /// - 1px black outline when `opts.outline`
     /// - `(+1, +1)` black drop shadow when `opts.dropshadow`
     /// - `underline` & `strikeout` horizontal strokes (`vgui2.dll:FUN_1000daf0`)
@@ -435,18 +604,33 @@ impl VguiTrueTypeFont {
     ) -> Option<RasterizedGlyphRgba> {
         let px = self.gdi_px_scale(opts.tall);
         let scaled = self.font.as_scaled(PxScale::from(px));
-        let gid = self.font.glyph_id(ch);
-        let advance_x = scaled.h_advance(gid).round() as i32 + i32::from(opts.synthetic_bold);
         let baseline = scaled.ascent().round();
         let baseline_i = baseline as i32;
         let ascent_i = scaled.ascent().round() as i32;
         let descent_i = scaled.descent().round() as i32;
-        let glyph = gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(0.0, baseline));
-        let outlined = self.font.outline_glyph(glyph);
+        let embolden = self.effective_embolden(opts);
 
-        let embolden = i32::from(opts.synthetic_bold);
-        let (bx0, by0, orig_gw, orig_gh) = match &outlined {
-            Some(o) => {
+        let skrifa_bmp = self.rasterize_skrifa_hinted(ch, px, baseline_i, opts.antialias);
+        let fallback_outlined = if skrifa_bmp.is_none() {
+            let gid = self.font.glyph_id(ch);
+            let glyph =
+                gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(0.0, baseline));
+            self.font.outline_glyph(glyph)
+        } else {
+            None
+        };
+
+        let advance_x = match &skrifa_bmp {
+            Some(bmp) => bmp.advance_x + embolden,
+            None => scaled.h_advance(self.font.glyph_id(ch)).round() as i32 + embolden,
+        };
+
+        let (bx0, by0, orig_gw, orig_gh) = match (&skrifa_bmp, &fallback_outlined) {
+            (Some(bmp), _) if bmp.width > 0 && bmp.height > 0 => {
+                (bmp.bx0, bmp.by0, bmp.width + embolden, bmp.height)
+            }
+            (Some(_), _) => (0, baseline_i, 0, 0),
+            (None, Some(o)) => {
                 let bounds = o.px_bounds();
                 let w = bounds.width().ceil().max(0.0) as i32 + embolden;
                 let h = bounds.height().ceil().max(0.0) as i32;
@@ -457,7 +641,7 @@ impl VguiTrueTypeFont {
                     h,
                 )
             }
-            None => (0, baseline_i, 0, 0),
+            (None, None) => (0, baseline_i, 0, 0),
         };
         let has_strokes = (opts.underline || opts.strikeout) && advance_x > 0;
         if (orig_gw == 0 || orig_gh == 0) && !has_strokes {
@@ -510,104 +694,38 @@ impl VguiTrueTypeFont {
         let gw = (gx1 - gx0).max(0);
         let gh = (gy1 - gy0).max(0);
         let mut raw_alpha = vec![0u8; (gw * gh) as usize];
-        if let Some(o) = outlined
-            && orig_gw > 0
-            && orig_gh > 0
-        {
+        if orig_gw > 0 && orig_gh > 0 {
             let ox_off = (bx0 - gx0) as usize;
             let oy_off = (by0 - gy0) as usize;
-            if opts.antialias {
+            if let Some(bmp) = skrifa_bmp {
+                let sw = bmp.width as usize;
+                let sh = bmp.height as usize;
+                for y in 0..sh {
+                    for x in 0..sw {
+                        let a = bmp.alpha[y * sw + x];
+                        if a > 0 {
+                            let idx = (oy_off + y) * (gw as usize) + (ox_off + x);
+                            if let Some(dst) = raw_alpha.get_mut(idx) {
+                                *dst = a;
+                            }
+                        }
+                    }
+                }
+            } else if let Some(o) = fallback_outlined {
                 o.draw(|x, y, cov| {
                     let dx = ox_off + x as usize;
                     let dy = oy_off + y as usize;
                     let idx = dy * (gw as usize) + dx;
                     if let Some(dst) = raw_alpha.get_mut(idx) {
-                        *dst = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        *dst = if opts.antialias {
+                            (cov.clamp(0.0, 1.0) * 255.0).round() as u8
+                        } else if cov >= 0.48 {
+                            255
+                        } else {
+                            0
+                        };
                     }
                 });
-            } else {
-                // Collect raw sub-pixel coverage so unhinted 1px stems split across two pixel
-                // columns/rows (e.g. 'i', 'l', '1' at 10-12px Tahoma where both columns have
-                // cov ~0.40) never drop below the 0.48 binary cutoff (matching GDI grid-fitting).
-                let gwu = gw as usize;
-                let ghu = gh as usize;
-                let mut cov_grid = vec![0.0f32; gwu * ghu];
-                o.draw(|x, y, cov| {
-                    let dx = ox_off + x as usize;
-                    let dy = oy_off + y as usize;
-                    let idx = dy * gwu + dx;
-                    if let Some(dst) = cov_grid.get_mut(idx) {
-                        *dst = cov.clamp(0.0, 1.0);
-                    }
-                });
-                for (i, &c) in cov_grid.iter().enumerate() {
-                    if c >= 0.48 {
-                        raw_alpha[i] = 255;
-                    }
-                }
-                // Horizontal pass: recover thin vertical stems split across <=2 adjacent columns.
-                for y in 0..ghu {
-                    let row = y * gwu;
-                    let mut x = 0usize;
-                    while x < gwu {
-                        if cov_grid[row + x] <= 0.08 {
-                            x += 1;
-                            continue;
-                        }
-                        let start = x;
-                        let mut any_solid = false;
-                        let mut best_x = x;
-                        let mut best_cov = 0.0f32;
-                        let mut sum_cov = 0.0f32;
-                        while x < gwu && cov_grid[row + x] > 0.08 {
-                            let c = cov_grid[row + x];
-                            if raw_alpha[row + x] > 0 {
-                                any_solid = true;
-                            }
-                            if c > best_cov {
-                                best_cov = c;
-                                best_x = x;
-                            }
-                            sum_cov += c;
-                            x += 1;
-                        }
-                        let run_len = x - start;
-                        if !any_solid && run_len <= 3 && (best_cov >= 0.22 || sum_cov >= 0.35) {
-                            raw_alpha[row + best_x] = 255;
-                        }
-                    }
-                }
-                // Vertical pass: recover thin horizontal bars split across <=2 adjacent rows.
-                for x in 0..gwu {
-                    let mut y = 0usize;
-                    while y < ghu {
-                        if cov_grid[y * gwu + x] <= 0.08 {
-                            y += 1;
-                            continue;
-                        }
-                        let start = y;
-                        let mut any_solid = false;
-                        let mut best_y = y;
-                        let mut best_cov = 0.0f32;
-                        let mut sum_cov = 0.0f32;
-                        while y < ghu && cov_grid[y * gwu + x] > 0.08 {
-                            let c = cov_grid[y * gwu + x];
-                            if raw_alpha[y * gwu + x] > 0 {
-                                any_solid = true;
-                            }
-                            if c > best_cov {
-                                best_cov = c;
-                                best_y = y;
-                            }
-                            sum_cov += c;
-                            y += 1;
-                        }
-                        let run_len = y - start;
-                        if !any_solid && run_len <= 2 && (best_cov >= 0.25 || sum_cov >= 0.38) {
-                            raw_alpha[best_y * gwu + x] = 255;
-                        }
-                    }
-                }
             }
             if embolden > 0 {
                 // Smear one pixel to the right, right to left so the source is the unsmeared row.
@@ -741,6 +859,323 @@ impl VguiTrueTypeFont {
             rgba,
         })
     }
+}
+
+struct SkrifaGlyphBitmap {
+    bx0: i32,
+    by0: i32,
+    width: i32,
+    height: i32,
+    advance_x: i32,
+    alpha: Vec<u8>,
+}
+
+fn map_skrifa_glyph(font: &FontRef<'_>, ch: char) -> Option<GlyphId> {
+    let charmap = font.charmap();
+    charmap.map(ch).or_else(|| {
+        let cp = u32::from(ch);
+        (cp < 0x100).then(|| charmap.map(0xF000 + cp)).flatten()
+    })
+}
+
+/// Flattens `skrifa` hinted Y-up quadratic/cubic contours into Y-down line segments.
+struct FlattenPen {
+    baseline: f32,
+    edges: Vec<(f32, f32, f32, f32)>,
+    cur: (f32, f32),
+    start: (f32, f32),
+    has_open: bool,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+impl FlattenPen {
+    fn new(baseline: f32) -> Self {
+        Self {
+            baseline,
+            edges: Vec::new(),
+            cur: (0.0, 0.0),
+            start: (0.0, 0.0),
+            has_open: false,
+            min_x: f32::INFINITY,
+            min_y: f32::INFINITY,
+            max_x: f32::NEG_INFINITY,
+            max_y: f32::NEG_INFINITY,
+        }
+    }
+
+    fn push_edge(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        if (x0 - x1).abs() < 1e-6 && (y0 - y1).abs() < 1e-6 {
+            return;
+        }
+        self.min_x = self.min_x.min(x0).min(x1);
+        self.max_x = self.max_x.max(x0).max(x1);
+        self.min_y = self.min_y.min(y0).min(y1);
+        self.max_y = self.max_y.max(y0).max(y1);
+        self.edges.push((x0, y0, x1, y1));
+    }
+
+    fn finish(&mut self) {
+        if self.has_open {
+            let (cx, cy) = self.cur;
+            let (sx, sy) = self.start;
+            self.push_edge(cx, cy, sx, sy);
+            self.cur = self.start;
+            self.has_open = false;
+        }
+    }
+
+    fn flatten_quad(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), depth: u8) {
+        let mx = 0.5 * (p0.0 + p2.0);
+        let my = 0.5 * (p0.1 + p2.1);
+        let dx = p1.0 - mx;
+        let dy = p1.1 - my;
+        if depth >= 7 || (dx * dx + dy * dy) <= 0.01 {
+            self.push_edge(p0.0, p0.1, p2.0, p2.1);
+            return;
+        }
+        let p01 = (0.5 * (p0.0 + p1.0), 0.5 * (p0.1 + p1.1));
+        let p12 = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
+        let mid = (0.5 * (p01.0 + p12.0), 0.5 * (p01.1 + p12.1));
+        self.flatten_quad(p0, p01, mid, depth + 1);
+        self.flatten_quad(mid, p12, p2, depth + 1);
+    }
+
+    fn flatten_cubic(
+        &mut self,
+        p0: (f32, f32),
+        p1: (f32, f32),
+        p2: (f32, f32),
+        p3: (f32, f32),
+        depth: u8,
+    ) {
+        let d1x = p1.0 - (2.0 * p0.0 + p3.0) / 3.0;
+        let d1y = p1.1 - (2.0 * p0.1 + p3.1) / 3.0;
+        let d2x = p2.0 - (p0.0 + 2.0 * p3.0) / 3.0;
+        let d2y = p2.1 - (p0.1 + 2.0 * p3.1) / 3.0;
+        let err = (d1x * d1x + d1y * d1y).max(d2x * d2x + d2y * d2y);
+        if depth >= 7 || err <= 0.01 {
+            self.push_edge(p0.0, p0.1, p3.0, p3.1);
+            return;
+        }
+        let p01 = (0.5 * (p0.0 + p1.0), 0.5 * (p0.1 + p1.1));
+        let p12 = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
+        let p23 = (0.5 * (p2.0 + p3.0), 0.5 * (p2.1 + p3.1));
+        let p012 = (0.5 * (p01.0 + p12.0), 0.5 * (p01.1 + p12.1));
+        let p123 = (0.5 * (p12.0 + p23.0), 0.5 * (p12.1 + p23.1));
+        let mid = (0.5 * (p012.0 + p123.0), 0.5 * (p012.1 + p123.1));
+        self.flatten_cubic(p0, p01, p012, mid, depth + 1);
+        self.flatten_cubic(mid, p123, p23, p3, depth + 1);
+    }
+}
+
+impl OutlinePen for FlattenPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.finish();
+        let pt = (x, self.baseline - y);
+        self.start = pt;
+        self.cur = pt;
+        self.has_open = true;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let pt = (x, self.baseline - y);
+        let prev = self.cur;
+        self.push_edge(prev.0, prev.1, pt.0, pt.1);
+        self.cur = pt;
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let p0 = self.cur;
+        let p1 = (cx0, self.baseline - cy0);
+        let p2 = (x, self.baseline - y);
+        self.flatten_quad(p0, p1, p2, 0);
+        self.cur = p2;
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let p0 = self.cur;
+        let p1 = (cx0, self.baseline - cy0);
+        let p2 = (cx1, self.baseline - cy1);
+        let p3 = (x, self.baseline - y);
+        self.flatten_cubic(p0, p1, p2, p3, 0);
+        self.cur = p3;
+    }
+
+    fn close(&mut self) {
+        self.finish();
+    }
+}
+
+/// 1-bit monochrome scanline rasterizer with TrueType non-zero winding + horizontal/vertical
+/// dropout control (matching Win32 GDI `NONANTIALIASED_QUALITY` / `FT_LOAD_TARGET_MONO`).
+fn rasterize_edges_mono(
+    edges: &[(f32, f32, f32, f32)],
+    bx0: i32,
+    by0: i32,
+    width: i32,
+    height: i32,
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut alpha = vec![0u8; w * h];
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+
+    // Horizontal scanlines at pixel centers `sy = by0 + y + 0.5`.
+    for y in 0..height {
+        let sy = (by0 + y) as f32 + 0.5;
+        crossings.clear();
+        for &(x0, y0, x1, y1) in edges {
+            if y0 <= sy && y1 > sy {
+                let t = (sy - y0) / (y1 - y0);
+                crossings.push((x0 + t * (x1 - x0), 1));
+            } else if y1 <= sy && y0 > sy {
+                let t = (sy - y1) / (y0 - y1);
+                crossings.push((x1 + t * (x0 - x1), -1));
+            }
+        }
+        if crossings.is_empty() {
+            continue;
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut winding = 0i32;
+        let mut span_start = 0.0f32;
+        for &(cx, dir) in &crossings {
+            let prev = winding;
+            winding += dir;
+            if prev == 0 && winding != 0 {
+                span_start = cx;
+            } else if prev != 0 && winding == 0 {
+                let x_start = span_start;
+                let x_end = cx;
+                let px_first = (x_start - 0.5).ceil() as i32;
+                let px_last = (x_end - 0.5).floor() as i32;
+                if px_first <= px_last {
+                    let c0 = (px_first - bx0).max(0);
+                    let c1 = (px_last - bx0).min(width - 1);
+                    for px in c0..=c1 {
+                        alpha[(y as usize) * w + (px as usize)] = 255;
+                    }
+                } else if (x_end - x_start) > 0.05 {
+                    // Horizontal dropout control: thin vertical stem between two pixel centers.
+                    let mid_px = ((x_start + x_end) * 0.5).floor() as i32 - bx0;
+                    if mid_px >= 0 && mid_px < width {
+                        alpha[(y as usize) * w + (mid_px as usize)] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    // Vertical dropout control pass along pixel-center columns `sx = bx0 + x + 0.5`.
+    for x in 0..width {
+        let sx = (bx0 + x) as f32 + 0.5;
+        crossings.clear();
+        for &(x0, y0, x1, y1) in edges {
+            if x0 <= sx && x1 > sx {
+                let t = (sx - x0) / (x1 - x0);
+                crossings.push((y0 + t * (y1 - y0), 1));
+            } else if x1 <= sx && x0 > sx {
+                let t = (sx - x1) / (x0 - x1);
+                crossings.push((y1 + t * (y0 - y1), -1));
+            }
+        }
+        if crossings.is_empty() {
+            continue;
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut winding = 0i32;
+        let mut span_start = 0.0f32;
+        for &(cy, dir) in &crossings {
+            let prev = winding;
+            winding += dir;
+            if prev == 0 && winding != 0 {
+                span_start = cy;
+            } else if prev != 0 && winding == 0 {
+                let y_start = span_start;
+                let y_end = cy;
+                let py_first = (y_start - 0.5).ceil() as i32;
+                let py_last = (y_end - 0.5).floor() as i32;
+                if py_first > py_last && (y_end - y_start) > 0.05 {
+                    let mid_py = ((y_start + y_end) * 0.5).floor() as i32 - by0;
+                    if mid_py >= 0 && mid_py < height {
+                        alpha[(mid_py as usize) * w + (x as usize)] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    alpha
+}
+
+/// Smooth anti-aliased scanline rasterizer (4x vertical sub-scanlines + exact horizontal overlap).
+fn rasterize_edges_smooth(
+    edges: &[(f32, f32, f32, f32)],
+    bx0: i32,
+    by0: i32,
+    width: i32,
+    height: i32,
+) -> Vec<u8> {
+    const SUB_Y: usize = 4;
+    let w = width as usize;
+    let h = height as usize;
+    let mut cov = vec![0.0f32; w * h];
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    let weight = 1.0 / (SUB_Y as f32);
+
+    for y in 0..height {
+        let row_base = (y as usize) * w;
+        for sub in 0..SUB_Y {
+            let sy = (by0 + y) as f32 + (sub as f32 + 0.5) * weight;
+            crossings.clear();
+            for &(x0, y0, x1, y1) in edges {
+                if y0 <= sy && y1 > sy {
+                    let t = (sy - y0) / (y1 - y0);
+                    crossings.push((x0 + t * (x1 - x0), 1));
+                } else if y1 <= sy && y0 > sy {
+                    let t = (sy - y1) / (y0 - y1);
+                    crossings.push((x1 + t * (x0 - x1), -1));
+                }
+            }
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut winding = 0i32;
+            let mut span_start = 0.0f32;
+            for &(cx, dir) in &crossings {
+                let prev = winding;
+                winding += dir;
+                if prev == 0 && winding != 0 {
+                    span_start = cx;
+                } else if prev != 0 && winding == 0 {
+                    let x0 = span_start;
+                    let x1 = cx;
+                    if x1 <= x0 {
+                        continue;
+                    }
+                    let px_first = (x0.floor() as i32 - bx0).max(0);
+                    let px_last = (x1.ceil() as i32 - 1 - bx0).min(width - 1);
+                    for px in px_first..=px_last {
+                        let cell_l = (bx0 + px) as f32;
+                        let cell_r = cell_l + 1.0;
+                        let overlap = (x1.min(cell_r) - x0.max(cell_l)).clamp(0.0, 1.0);
+                        cov[row_base + (px as usize)] += overlap * weight;
+                    }
+                }
+            }
+        }
+    }
+
+    cov.into_iter()
+        .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1300,12 +1735,52 @@ mod tests {
                         },
                     )
                     .expect("thin stem glyph");
-                let lit_pixels = g.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+                let lit_pixels = g
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[3] > 0)
+                    .count();
                 assert!(
                     lit_pixels >= 4,
                     "glyph '{ch}' at {tall}px non-AA dropped out ({lit_pixels} lit pixels)"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn native_bold_ttf_does_not_double_embolden_and_advance_stays_synced() {
+        let variant = SchemeFontVariant {
+            name: "Tahoma".to_string(),
+            tall: 16.0,
+            weight: 700,
+            ..Default::default()
+        };
+        let Ok((bytes, _)) = resolve_font_bytes(None, &variant, &[]) else {
+            return;
+        };
+        let font = VguiTrueTypeFont::from_bytes(bytes).expect("parse Tahoma Bold");
+        let opts = RasterizeOptions::from(&variant);
+        assert!(opts.synthetic_bold);
+        let g = font.rasterize_glyph_rgba('H', &opts).expect("rasterize H");
+        assert_eq!(
+            font.advance_i32_for_opts('H', &opts),
+            g.advance_x,
+            "advance_i32_for_opts must stay 100% synced with rasterize_glyph_rgba"
+        );
+        if font.is_native_bold() {
+            let mut no_syn = opts;
+            no_syn.synthetic_bold = false;
+            let g_plain = font
+                .rasterize_glyph_rgba('H', &no_syn)
+                .expect("plain bold H");
+            assert_eq!(
+                g.width, g_plain.width,
+                "native bold TTF must not be double-emboldened by synthetic_bold"
+            );
+            assert_eq!(g.advance_x, g_plain.advance_x);
         }
     }
 }

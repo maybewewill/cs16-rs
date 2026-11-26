@@ -3,13 +3,11 @@
 use cs_assets::scheme::ClientVguiColors;
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
-use egui::{
-    Color32, CornerRadius, Pos2, RichText, Sense, Stroke, TextureHandle, Vec2,
-};
+use egui::{Color32, CornerRadius, Pos2, RichText, Sense, Stroke, TextureHandle, Vec2};
 
+use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 use crate::ui::vgui2::VguiRuntime;
 use crate::ui::vgui2::font_atlas::VguiTextDrawOpts;
-use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 
 /// Exact in-game CS 1.6 `ClientScheme.res` color palette (translucent black + glowing amber).
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +37,8 @@ pub const BRAND_LOGO_UI_PNG: &[u8] = include_bytes!("../../assets/logo-ui.png");
 
 /// Decode [`BRAND_LOGO_UI_PNG`] into `(width, height, rgba8)` for UI texture uploads or tests.
 pub fn decode_brand_logo_ui_rgba() -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::load_from_memory_with_format(BRAND_LOGO_UI_PNG, image::ImageFormat::Png).ok()?;
+    let img =
+        image::load_from_memory_with_format(BRAND_LOGO_UI_PNG, image::ImageFormat::Png).ok()?;
     let rgba = img.into_rgba8();
     let (w, h) = rgba.dimensions();
     Some((w, h, rgba.into_raw()))
@@ -65,7 +64,22 @@ impl VguiAssetBank {
         } else {
             ClientPalette::from(ClientVguiColors::default())
         };
-        let steam_icon = load_brand_logo_texture(ctx, "vgui_cs16rs_icon");
+        let steam_icon = vfs
+            .and_then(|v| {
+                cs_assets::scheme::load_image_rgba(v, "resource/icon_steam.tga")
+                    .or_else(|_| {
+                        cs_assets::scheme::load_image_rgba(v, "platform/resource/icon_steam.tga")
+                    })
+                    .ok()
+            })
+            .map(|img| {
+                let col = egui::ColorImage::from_rgba_unmultiplied(
+                    [img.width as usize, img.height as usize],
+                    &img.rgba,
+                );
+                ctx.load_texture("vgui_icon_steam", col, egui::TextureOptions::NEAREST)
+            })
+            .or_else(|| load_brand_logo_texture(ctx, "vgui_cs16rs_icon"));
         Self {
             client_palette,
             steam_icon,
@@ -113,7 +127,10 @@ pub fn show_steam2003_window(
             // Custom Steam 2003 titlebar: [Steam Icon] Title ....... [×]
             ui.horizontal(|ui| {
                 if let Some(icon) = steam_icon {
-                    ui.image(egui::load::SizedTexture::new(icon.id(), Vec2::new(15.0, 15.0)));
+                    ui.image(egui::load::SizedTexture::new(
+                        icon.id(),
+                        Vec2::new(15.0, 15.0),
+                    ));
                 }
                 ui.label(
                     RichText::new(title)
@@ -130,7 +147,12 @@ pub fn show_steam2003_window(
                         palette.control_bg
                     };
                     ui.painter().rect_filled(btn_rect, CornerRadius::ZERO, bg);
-                    paint_vgui_bevel(ui.painter(), btn_rect, !btn_resp.is_pointer_button_down_on(), palette);
+                    paint_vgui_bevel(
+                        ui.painter(),
+                        btn_rect,
+                        !btn_resp.is_pointer_button_down_on(),
+                        palette,
+                    );
                     let x_col = if btn_resp.hovered() {
                         palette.bright_text
                     } else {
@@ -138,8 +160,10 @@ pub fn show_steam2003_window(
                     };
                     let c = btn_rect.center();
                     let s = Stroke::new(1.5, x_col);
-                    ui.painter().line_segment([c + Vec2::new(-3.5, -3.5), c + Vec2::new(3.5, 3.5)], s);
-                    ui.painter().line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(-3.5, 3.5)], s);
+                    ui.painter()
+                        .line_segment([c + Vec2::new(-3.5, -3.5), c + Vec2::new(3.5, 3.5)], s);
+                    ui.painter()
+                        .line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(-3.5, 3.5)], s);
                     if btn_resp.clicked() {
                         close_clicked = true;
                     }
@@ -208,11 +232,15 @@ pub fn show_tracker_window(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(icon) = cfg.steam_icon {
-                    ui.image(egui::load::SizedTexture::new(icon.id(), Vec2::new(15.0, 15.0)));
+                    ui.image(egui::load::SizedTexture::new(
+                        icon.id(),
+                        Vec2::new(15.0, 15.0),
+                    ));
                 }
                 let tracker_fonts = runtime.tracker_scheme.fonts.clone();
                 let title_w = (ui.available_width() - 26.0).max(80.0);
-                let (title_rect, _) = ui.allocate_exact_size(Vec2::new(title_w, 18.0), Sense::hover());
+                let (title_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(title_w, 18.0), Sense::hover());
                 runtime.font_atlas.paint_text(
                     ui.painter(),
                     ctx,
@@ -249,10 +277,37 @@ pub fn show_tracker_window(
                     } else {
                         palette.base_text
                     };
-                    let c = btn_rect.center();
-                    let s = Stroke::new(1.5, x_col);
-                    ui.painter().line_segment([c + Vec2::new(-3.5, -3.5), c + Vec2::new(3.5, 3.5)], s);
-                    ui.painter().line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(-3.5, 3.5)], s);
+                    let marlett_ok = cfg.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"))
+                        && tracker_fonts.resolve("Marlett", screen_h).is_some()
+                        && runtime
+                            .font_atlas
+                            .paint_text(
+                                ui.painter(),
+                                ctx,
+                                cfg.vfs,
+                                &tracker_fonts,
+                                "tracker",
+                                "Marlett",
+                                screen_h,
+                                btn_rect,
+                                "r",
+                                x_col,
+                                VguiTextDrawOpts {
+                                    align: TextAlignment::Center,
+                                    process_hotkey: false,
+                                    proportional_scale: false,
+                                },
+                            )
+                            .x
+                            > 0.0;
+                    if !marlett_ok {
+                        let c = btn_rect.center();
+                        let s = Stroke::new(1.5, x_col);
+                        ui.painter()
+                            .line_segment([c + Vec2::new(-3.5, -3.5), c + Vec2::new(3.5, 3.5)], s);
+                        ui.painter()
+                            .line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(-3.5, 3.5)], s);
+                    }
                     if btn_resp.clicked() {
                         close_clicked = true;
                     }

@@ -47,13 +47,39 @@ const COMMON_CLIENT_WARMUP_WAVS: &[&str] = &[
     "player/pl_step2.wav",
     "player/pl_step3.wav",
     "player/pl_step4.wav",
+    "player/pl_shell1.wav",
+    "player/pl_shell2.wav",
+    "player/pl_shell3.wav",
     "weapons/generic_reload.wav",
     "weapons/generic_shot_reload.wav",
+    "weapons/sshell1.wav",
+    "weapons/sshell2.wav",
+    "weapons/sshell3.wav",
     "weapons/ric1.wav",
     "weapons/ric2.wav",
     "weapons/ric3.wav",
     "weapons/ric4.wav",
     "weapons/ric5.wav",
+    "weapons/ric_conc-1.wav",
+    "weapons/ric_conc-2.wav",
+    "weapons/ric_metal-1.wav",
+    "weapons/ric_metal-2.wav",
+    "debris/metal1.wav",
+    "debris/metal2.wav",
+    "debris/metal3.wav",
+    "debris/metal4.wav",
+    "debris/metal5.wav",
+    "debris/metal6.wav",
+    "debris/wood1.wav",
+    "debris/wood2.wav",
+    "debris/wood3.wav",
+    "debris/wood4.wav",
+    "debris/glass1.wav",
+    "debris/glass2.wav",
+    "debris/glass3.wav",
+    "debris/glass4.wav",
+    "debris/bustflesh1.wav",
+    "debris/bustflesh2.wav",
 ];
 
 enum AudioCommand {
@@ -305,10 +331,12 @@ impl MicCapture {
         let config = device.default_input_config().ok()?;
         let sample_rate = config.sample_rate();
         let channels = usize::from(config.channels().max(1));
+        let sample_format = config.sample_format();
         let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
         let stream_cfg: cpal::StreamConfig = config.into();
-        let stream = device
-            .build_input_stream(
+        let err_fn = |err| warn!(%err, "voice mic input stream error");
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => device.build_input_stream(
                 stream_cfg,
                 move |data: &[f32], _| {
                     let mut mono_buf = Vec::with_capacity(data.len() / channels);
@@ -320,10 +348,48 @@ impl MicCapture {
                         let _ = tx.try_send(mono_buf);
                     }
                 },
-                |err| warn!(%err, "voice mic input stream error"),
+                err_fn,
                 None,
-            )
-            .ok()?;
+            ),
+            cpal::SampleFormat::I16 => device.build_input_stream(
+                stream_cfg,
+                move |data: &[i16], _| {
+                    let mut mono_buf = Vec::with_capacity(data.len() / channels);
+                    for frame in data.chunks(channels) {
+                        let sum: f32 = frame.iter().map(|&s| f32::from(s) / 32768.0).sum();
+                        mono_buf.push(sum / (frame.len() as f32));
+                    }
+                    if !mono_buf.is_empty() {
+                        let _ = tx.try_send(mono_buf);
+                    }
+                },
+                err_fn,
+                None,
+            ),
+            cpal::SampleFormat::U16 => device.build_input_stream(
+                stream_cfg,
+                move |data: &[u16], _| {
+                    let mut mono_buf = Vec::with_capacity(data.len() / channels);
+                    for frame in data.chunks(channels) {
+                        let sum: f32 = frame
+                            .iter()
+                            .map(|&s| (f32::from(s) - 32768.0) / 32768.0)
+                            .sum();
+                        mono_buf.push(sum / (frame.len() as f32));
+                    }
+                    if !mono_buf.is_empty() {
+                        let _ = tx.try_send(mono_buf);
+                    }
+                },
+                err_fn,
+                None,
+            ),
+            other => {
+                warn!(format = ?other, "unsupported microphone sample format");
+                return None;
+            }
+        }
+        .ok()?;
         stream.play().ok()?;
         Some(Self {
             _stream: stream,
@@ -451,8 +517,25 @@ impl AudioEngine {
         if self.sentences_loaded {
             return;
         }
-        if let Ok(text) = vfs.read_string_lossy("sound/sentences.txt") {
-            self.sentences = SentenceTable::parse(&text);
+        // Layer `valve/sound/sentences.txt` first, then overlay `cstrike/sound/sentences.txt`
+        // (and higher-priority layers like `cstrike_downloads`) so Valve VOX + CS radio sentences
+        // are both available.
+        let mut table = SentenceTable::default();
+        let mut loaded_any = false;
+        for layer in vfs.layers().iter().rev() {
+            let candidate = layer.join("sound").join("sentences.txt");
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                let text = String::from_utf8_lossy(&bytes);
+                table.parse_append(&text);
+                loaded_any = true;
+            }
+        }
+        if !loaded_any && let Ok(text) = vfs.read_string_lossy("sound/sentences.txt") {
+            table.parse_append(&text);
+            loaded_any = true;
+        }
+        if loaded_any {
+            self.sentences = table;
             self.sentences_loaded = true;
         }
     }
@@ -617,9 +700,8 @@ impl AudioEngine {
     ) {
         self.music.set_params(mp3_vol, bgm_enabled, fade_time);
         let menu_path = vfs.and_then(|v| {
-            ["media/gamestartup.mp3", "media/Half-Life01.mp3"]
-                .into_iter()
-                .find(|p| v.exists(p))
+            v.exists("media/gamestartup.mp3")
+                .then_some("media/gamestartup.mp3")
         });
         self.music.sync_menu_music(should_play, menu_path);
         self.step_music(vfs, dt);
@@ -885,8 +967,16 @@ impl AudioEngine {
         let _ = self.try_send(AudioCommand::StopChannel { entity, channel });
     }
 
+    pub fn stop_music_immediate(&mut self) {
+        self.music.stop_immediate();
+        if let Some(p) = self.music_player.take() {
+            p.stop();
+        }
+    }
+
     pub fn stop_all(&mut self) {
         let _ = self.try_send(AudioCommand::StopAll);
+        self.stop_music_immediate();
     }
 
     pub fn play_2d(&mut self, vfs: Option<&Vfs>, sound_path: &str, volume: f32) {

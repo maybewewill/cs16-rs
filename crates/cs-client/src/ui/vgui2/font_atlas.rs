@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use cs_assets::vgui_font::{
-    MissingSchemeFont, RasterizeOptions, SchemeFontLoadEntry, SchemeFontLoadReport,
-    SchemeFontSet, SchemeFontVariant, VguiTrueTypeFont, resolve_font_bytes,
+    MissingSchemeFont, RasterizeOptions, SchemeFontLoadEntry, SchemeFontLoadReport, SchemeFontSet,
+    SchemeFontVariant, VguiTrueTypeFont, resolve_font_bytes,
 };
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
@@ -59,9 +59,17 @@ struct FontTierAtlas {
 }
 
 impl FontTierAtlas {
-    fn new(tex_id: String, ttf: Option<VguiTrueTypeFont>, variant: &SchemeFontVariant, tall: f32) -> Self {
+    fn new(
+        tex_id: String,
+        ttf: Option<VguiTrueTypeFont>,
+        variant: &SchemeFontVariant,
+        tall: f32,
+    ) -> Self {
         let mut opts = RasterizeOptions::from(variant);
         opts.tall = tall;
+        if ttf.as_ref().is_some_and(VguiTrueTypeFont::is_native_bold) {
+            opts.synthetic_bold = false;
+        }
         let (ascent, line_height) = ttf.as_ref().map_or((tall * 0.8, tall), |f| {
             let m = f.metrics(tall);
             (m.ascent, m.line_height)
@@ -163,7 +171,11 @@ impl FontTierAtlas {
         self.dirty = true;
     }
 
-    fn ensure_text_and_upload(&mut self, ctx: &egui::Context, text: &str) -> Option<&TextureHandle> {
+    fn ensure_text_and_upload(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+    ) -> Option<&TextureHandle> {
         self.ttf.as_ref()?;
         if self.glyphs.is_empty() {
             for code in 32u32..=126 {
@@ -202,7 +214,7 @@ impl FontTierAtlas {
             if let Some(g) = self.glyphs.get(&c) {
                 w += g.advance_x;
             } else {
-                w += ttf.advance_i32(c, self.tall) as f32;
+                w += ttf.advance_i32_for_opts(c, &self.opts) as f32;
             }
             prev = Some(c);
         }
@@ -253,8 +265,17 @@ impl VguiFontAtlas {
         self.recorded_keys.clear();
     }
 
-    fn effective_tall(font_name: &str, variant: &SchemeFontVariant, screen_h: u32, proportional_scale: bool) -> f32 {
+    fn effective_tall(
+        scheme_tag: &str,
+        font_name: &str,
+        variant: &SchemeFontVariant,
+        screen_h: u32,
+        proportional_scale: bool,
+    ) -> f32 {
+        // Non-`yres` `TrackerScheme.res` fonts (`Default`, `DefaultBold`, etc.) stay at their
+        // exact pixel `tall` in retail CS 1.6 rather than scaling by `screen_h / 480`.
         if proportional_scale
+            && scheme_tag != "tracker"
             && variant.yres_min.is_none()
             && variant.yres_max.is_none()
             && !variant.symbol
@@ -285,7 +306,12 @@ impl VguiFontAtlas {
         if let Some(existing) = self.ttfs.get(&cache_key) {
             return existing.clone();
         }
-        let rec_id = format!("{scheme_tag}:{}:{}:{}", font_name.to_ascii_lowercase(), variant.name, variant.weight);
+        let rec_id = format!(
+            "{scheme_tag}:{}:{}:{}",
+            font_name.to_ascii_lowercase(),
+            variant.name,
+            variant.weight
+        );
         match resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files)
             .and_then(|(bytes, src)| VguiTrueTypeFont::from_bytes(bytes).map(|f| (f, src)))
         {
@@ -344,13 +370,11 @@ impl VguiFontAtlas {
             tall_px: rounded_tall as u32,
         };
         if !self.tiers.contains_key(&key) {
-            let ttf = self.resolve_or_load_ttf(vfs, scheme_fonts, scheme_tag, effective_name, &variant);
+            let ttf =
+                self.resolve_or_load_ttf(vfs, scheme_fonts, scheme_tag, effective_name, &variant);
             let tex_id = format!(
                 "vgui_font_{}_{}_{}_{}",
-                scheme_tag,
-                key.font_name,
-                key.screen_h_bucket,
-                key.tall_px
+                scheme_tag, key.font_name, key.screen_h_bucket, key.tall_px
             );
             let tier = FontTierAtlas::new(tex_id, ttf, &variant, rounded_tall);
             self.tiers.insert(key.clone(), tier);
@@ -377,19 +401,31 @@ impl VguiFontAtlas {
             .or_else(|| scheme_fonts.resolve("Default", screen_h))
             .cloned()
             .unwrap_or_default();
-        let tall = Self::effective_tall(effective_name, &variant, screen_h, proportional_scale);
-        self.ensure_tier_with_tall(vfs, scheme_fonts, scheme_tag, effective_name, screen_h, tall)
+        let tall = Self::effective_tall(
+            scheme_tag,
+            effective_name,
+            &variant,
+            screen_h,
+            proportional_scale,
+        );
+        self.ensure_tier_with_tall(
+            vfs,
+            scheme_fonts,
+            scheme_tag,
+            effective_name,
+            screen_h,
+            tall,
+        )
     }
 
-    /// Scale Windows GDI cell height (`TrackerScheme.res` `tall`) to `ab_glyph` em-height (`~0.82`),
-    /// matching GDI Tahoma cap/cell metrics (`Options` 11px / `Player name` 12px at `1280x720`).
+    /// Resolve scheme cell height (`tall * tall_scale`) directly — `VguiTrueTypeFont::gdi_px_scale`
+    /// already maps `(ascent - descent)` to `tall`, so no extra `0.82` shrinkage factor is applied.
     fn resolved_tall_for_scale(
         scheme_fonts: &SchemeFontSet,
         font_name: &str,
         screen_h: u32,
         tall_scale: f32,
     ) -> f32 {
-        const GDI_CELL_TO_EM: f32 = 0.82;
         let effective_name = if font_name.trim().is_empty() {
             "Default"
         } else {
@@ -399,7 +435,7 @@ impl VguiFontAtlas {
             .resolve(effective_name, screen_h)
             .or_else(|| scheme_fonts.resolve("Default", screen_h))
             .map_or(16.0, |v| v.tall);
-        (base * GDI_CELL_TO_EM * tall_scale).round().max(1.0)
+        (base * tall_scale).round().max(1.0)
     }
 
     /// Measure `(width, height)` with an explicit `tall_scale` multiplier on the scheme's base `tall`.
@@ -437,7 +473,16 @@ impl VguiFontAtlas {
         screen_h: u32,
         text: &str,
     ) -> Vec2 {
-        self.measure_text_scaled(ctx, vfs, scheme_fonts, scheme_tag, font_name, screen_h, text, true)
+        self.measure_text_scaled(
+            ctx,
+            vfs,
+            scheme_fonts,
+            scheme_tag,
+            font_name,
+            screen_h,
+            text,
+            true,
+        )
     }
 
     /// [`measure_text`](Self::measure_text) with the same `proportional_scale` choice as the
@@ -454,9 +499,14 @@ impl VguiFontAtlas {
         text: &str,
         proportional_scale: bool,
     ) -> Vec2 {
-        let Some(tier) =
-            self.ensure_tier(vfs, scheme_fonts, scheme_tag, font_name, screen_h, proportional_scale)
-        else {
+        let Some(tier) = self.ensure_tier(
+            vfs,
+            scheme_fonts,
+            scheme_tag,
+            font_name,
+            screen_h,
+            proportional_scale,
+        ) else {
             return Vec2::ZERO;
         };
         tier.ensure_text_and_upload(ctx, text);
@@ -490,10 +540,27 @@ impl VguiFontAtlas {
             .or_else(|| scheme_fonts.resolve("Default", screen_h))
             .cloned()
             .unwrap_or_default();
-        let tall = Self::effective_tall(effective_name, &variant, screen_h, opts.proportional_scale);
+        let tall = Self::effective_tall(
+            scheme_tag,
+            effective_name,
+            &variant,
+            screen_h,
+            opts.proportional_scale,
+        );
         self.paint_text_at_tall(
-            painter, ctx, vfs, scheme_fonts, scheme_tag, effective_name, screen_h, rect, text,
-            color, opts.align, opts.process_hotkey, tall,
+            painter,
+            ctx,
+            vfs,
+            scheme_fonts,
+            scheme_tag,
+            effective_name,
+            screen_h,
+            rect,
+            text,
+            color,
+            opts.align,
+            opts.process_hotkey,
+            tall,
         )
     }
 
@@ -517,8 +584,19 @@ impl VguiFontAtlas {
     ) -> Vec2 {
         let tall = Self::resolved_tall_for_scale(scheme_fonts, font_name, screen_h, tall_scale);
         self.paint_text_at_tall(
-            painter, ctx, vfs, scheme_fonts, scheme_tag, font_name, screen_h, rect, text, color,
-            align, process_hotkey, tall,
+            painter,
+            ctx,
+            vfs,
+            scheme_fonts,
+            scheme_tag,
+            font_name,
+            screen_h,
+            rect,
+            text,
+            color,
+            align,
+            process_hotkey,
+            tall,
         )
     }
 
@@ -559,7 +637,14 @@ impl VguiFontAtlas {
                 };
                 let w = self
                     .measure_text_with_scale(
-                        ctx, vfs, scheme_fonts, scheme_tag, font_name, screen_h, &candidate, tall_scale,
+                        ctx,
+                        vfs,
+                        scheme_fonts,
+                        scheme_tag,
+                        font_name,
+                        screen_h,
+                        &candidate,
+                        tall_scale,
                     )
                     .x;
                 if w <= max_w || cur.is_empty() {
@@ -575,13 +660,22 @@ impl VguiFontAtlas {
         }
         let line_h = self
             .measure_text_with_scale(
-                ctx, vfs, scheme_fonts, scheme_tag, font_name, screen_h, "Ay", tall_scale,
+                ctx,
+                vfs,
+                scheme_fonts,
+                scheme_tag,
+                font_name,
+                screen_h,
+                "Ay",
+                tall_scale,
             )
             .y
             .max(12.0 * tall_scale);
         let total_h = lines.len() as f32 * line_h;
         let start_y = match align {
-            TextAlignment::NorthWest | TextAlignment::North | TextAlignment::NorthEast => rect.top(),
+            TextAlignment::NorthWest | TextAlignment::North | TextAlignment::NorthEast => {
+                rect.top()
+            }
             TextAlignment::SouthWest | TextAlignment::South | TextAlignment::SouthEast => {
                 (rect.bottom() - total_h).max(rect.top())
             }
@@ -605,10 +699,24 @@ impl VguiFontAtlas {
         let tall = Self::resolved_tall_for_scale(scheme_fonts, font_name, screen_h, tall_scale);
         for (idx, line) in lines.iter().enumerate() {
             let y = (start_y + idx as f32 * line_h).round();
-            let row_rect = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), line_h + 2.0));
+            let row_rect = Rect::from_min_size(
+                Pos2::new(rect.left(), y),
+                Vec2::new(rect.width(), line_h + 2.0),
+            );
             self.paint_text_at_tall(
-                painter, ctx, vfs, scheme_fonts, scheme_tag, font_name, screen_h, row_rect, line,
-                color, row_align, false, tall,
+                painter,
+                ctx,
+                vfs,
+                scheme_fonts,
+                scheme_tag,
+                font_name,
+                screen_h,
+                row_rect,
+                line,
+                color,
+                row_align,
+                false,
+                tall,
             );
         }
     }
@@ -643,7 +751,9 @@ impl VguiFontAtlas {
         else {
             return Vec2::ZERO;
         };
-        let tex_id = tier.ensure_text_and_upload(ctx, &clean).map(TextureHandle::id);
+        let tex_id = tier
+            .ensure_text_and_upload(ctx, &clean)
+            .map(TextureHandle::id);
         let line_w = tier.measure_line(&clean);
         let line_h = tier.line_height;
         let ascent = tier.ascent;
@@ -657,15 +767,27 @@ impl VguiFontAtlas {
         };
 
         let start_x = match align {
-            TextAlignment::West | TextAlignment::NorthWest | TextAlignment::SouthWest => rect.left(),
-            TextAlignment::Center | TextAlignment::North | TextAlignment::South => rect.center().x - line_w * 0.5,
-            TextAlignment::East | TextAlignment::NorthEast | TextAlignment::SouthEast => rect.right() - line_w,
+            TextAlignment::West | TextAlignment::NorthWest | TextAlignment::SouthWest => {
+                rect.left()
+            }
+            TextAlignment::Center | TextAlignment::North | TextAlignment::South => {
+                rect.center().x - line_w * 0.5
+            }
+            TextAlignment::East | TextAlignment::NorthEast | TextAlignment::SouthEast => {
+                rect.right() - line_w
+            }
         }
         .round();
         let top_y = match align {
-            TextAlignment::NorthWest | TextAlignment::North | TextAlignment::NorthEast => rect.top(),
-            TextAlignment::West | TextAlignment::Center | TextAlignment::East => rect.center().y - line_h * 0.5,
-            TextAlignment::SouthWest | TextAlignment::South | TextAlignment::SouthEast => rect.bottom() - line_h,
+            TextAlignment::NorthWest | TextAlignment::North | TextAlignment::NorthEast => {
+                rect.top()
+            }
+            TextAlignment::West | TextAlignment::Center | TextAlignment::East => {
+                rect.center().y - line_h * 0.5
+            }
+            TextAlignment::SouthWest | TextAlignment::South | TextAlignment::SouthEast => {
+                rect.bottom() - line_h
+            }
         }
         .round();
         let baseline_y = (top_y + ascent).round();
@@ -702,7 +824,10 @@ impl VguiFontAtlas {
         clipped.add(egui::Shape::mesh(mesh));
         if let Some((u0, u1)) = underline_span {
             let uy = (baseline_y + 2.0).round();
-            clipped.line_segment([Pos2::new(u0, uy), Pos2::new(u1, uy)], Stroke::new(1.0, color));
+            clipped.line_segment(
+                [Pos2::new(u0, uy), Pos2::new(u1, uy)],
+                Stroke::new(1.0, color),
+            );
         }
         Vec2::new(line_w, line_h)
     }
@@ -734,15 +859,39 @@ pub fn strip_vgui_hotkey(text: &str) -> (String, Option<usize>) {
 
 fn egui_align_pos(rect: Rect, align: TextAlignment) -> (egui::Align2, Pos2) {
     match align {
-        TextAlignment::West => (egui::Align2::LEFT_CENTER, Pos2::new(rect.left() + 4.0, rect.center().y)),
+        TextAlignment::West => (
+            egui::Align2::LEFT_CENTER,
+            Pos2::new(rect.left() + 4.0, rect.center().y),
+        ),
         TextAlignment::Center => (egui::Align2::CENTER_CENTER, rect.center()),
-        TextAlignment::East => (egui::Align2::RIGHT_CENTER, Pos2::new(rect.right() - 4.0, rect.center().y)),
-        TextAlignment::NorthWest => (egui::Align2::LEFT_TOP, Pos2::new(rect.left() + 4.0, rect.top() + 2.0)),
-        TextAlignment::North => (egui::Align2::CENTER_TOP, Pos2::new(rect.center().x, rect.top() + 2.0)),
-        TextAlignment::NorthEast => (egui::Align2::RIGHT_TOP, Pos2::new(rect.right() - 4.0, rect.top() + 2.0)),
-        TextAlignment::SouthWest => (egui::Align2::LEFT_BOTTOM, Pos2::new(rect.left() + 4.0, rect.bottom() - 2.0)),
-        TextAlignment::South => (egui::Align2::CENTER_BOTTOM, Pos2::new(rect.center().x, rect.bottom() - 2.0)),
-        TextAlignment::SouthEast => (egui::Align2::RIGHT_BOTTOM, Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0)),
+        TextAlignment::East => (
+            egui::Align2::RIGHT_CENTER,
+            Pos2::new(rect.right() - 4.0, rect.center().y),
+        ),
+        TextAlignment::NorthWest => (
+            egui::Align2::LEFT_TOP,
+            Pos2::new(rect.left() + 4.0, rect.top() + 2.0),
+        ),
+        TextAlignment::North => (
+            egui::Align2::CENTER_TOP,
+            Pos2::new(rect.center().x, rect.top() + 2.0),
+        ),
+        TextAlignment::NorthEast => (
+            egui::Align2::RIGHT_TOP,
+            Pos2::new(rect.right() - 4.0, rect.top() + 2.0),
+        ),
+        TextAlignment::SouthWest => (
+            egui::Align2::LEFT_BOTTOM,
+            Pos2::new(rect.left() + 4.0, rect.bottom() - 2.0),
+        ),
+        TextAlignment::South => (
+            egui::Align2::CENTER_BOTTOM,
+            Pos2::new(rect.center().x, rect.bottom() - 2.0),
+        ),
+        TextAlignment::SouthEast => (
+            egui::Align2::RIGHT_BOTTOM,
+            Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0),
+        ),
     }
 }
 
@@ -753,8 +902,39 @@ mod tests {
 
     #[test]
     fn strip_hotkey_extracts_first_ampersand_position() {
-        assert_eq!(strip_vgui_hotkey("&1 TERRORIST FORCE"), ("1 TERRORIST FORCE".to_string(), Some(0)));
-        assert_eq!(strip_vgui_hotkey("Save && &Exit"), ("Save & Exit".to_string(), Some(7)));
+        assert_eq!(
+            strip_vgui_hotkey("&1 TERRORIST FORCE"),
+            ("1 TERRORIST FORCE".to_string(), Some(0))
+        );
+        assert_eq!(
+            strip_vgui_hotkey("Save && &Exit"),
+            ("Save & Exit".to_string(), Some(7))
+        );
+    }
+
+    #[test]
+    fn tracker_non_yres_fonts_stay_exact_pixel_tall_and_no_082_shrinkage() {
+        let v = SchemeFontVariant {
+            name: "Tahoma".to_string(),
+            tall: 16.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            VguiFontAtlas::effective_tall("tracker", "Default", &v, 1080, true),
+            16.0,
+            "TrackerScheme non-yres Default must stay at exact 16px at 1080p"
+        );
+        assert!(
+            VguiFontAtlas::effective_tall("client", "Title", &v, 960, true) > 16.0,
+            "ClientScheme Title scales proportionally"
+        );
+        let mut set = SchemeFontSet::default();
+        set.fonts.insert("default".to_string(), vec![v]);
+        assert_eq!(
+            VguiFontAtlas::resolved_tall_for_scale(&set, "Default", 720, 1.0),
+            16.0,
+            "resolved_tall_for_scale must not apply 0.82 shrinkage"
+        );
     }
 
     #[test]
@@ -771,13 +951,40 @@ mod tests {
         let ctx = egui::Context::default();
         let mut atlas = VguiFontAtlas::new();
 
-        let title_sz = atlas.measure_text(&ctx, Some(&vfs), &client_scheme.fonts, "client", "Title", 720, "Counter-Strike");
-        assert!(title_sz.x > 40.0 && title_sz.y >= 18.0, "title_sz={title_sz:?}");
+        let title_sz = atlas.measure_text(
+            &ctx,
+            Some(&vfs),
+            &client_scheme.fonts,
+            "client",
+            "Title",
+            720,
+            "Counter-Strike",
+        );
+        assert!(
+            title_sz.x > 40.0 && title_sz.y >= 18.0,
+            "title_sz={title_sz:?}"
+        );
 
-        let def_sz = atlas.measure_text(&ctx, Some(&vfs), &client_scheme.fonts, "client", "Default", 720, "1. Terrorist Force");
+        let def_sz = atlas.measure_text(
+            &ctx,
+            Some(&vfs),
+            &client_scheme.fonts,
+            "client",
+            "Default",
+            720,
+            "1. Terrorist Force",
+        );
         assert!(def_sz.x > 40.0 && def_sz.y >= 12.0, "def_sz={def_sz:?}");
 
-        let eng_sz = atlas.measure_text(&ctx, Some(&vfs), &tracker_scheme.fonts, "tracker", "EngineFont", 720, "Player connected");
+        let eng_sz = atlas.measure_text(
+            &ctx,
+            Some(&vfs),
+            &tracker_scheme.fonts,
+            "tracker",
+            "EngineFont",
+            720,
+            "Player connected",
+        );
         assert!(eng_sz.x > 40.0 && eng_sz.y >= 12.0, "eng_sz={eng_sz:?}");
 
         assert!(

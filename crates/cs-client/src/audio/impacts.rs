@@ -114,19 +114,35 @@ pub fn ricochet_sound(tex_type: u8, rng_seed: u32) -> Option<(&'static str, f32,
 pub fn build_impact_sounds(origin: Vec3, tex_type: u8, rng_seed: u32) -> Vec<SoundStart> {
     let mut out = Vec::with_capacity(2);
     let (sample, vol, pitch) = material_impact_sound(tex_type, rng_seed);
-    out.push(SoundStart::by_name(sample, 0, chan::AUTO, origin, vol, 1.2, pitch));
+    out.push(SoundStart::by_name(
+        sample,
+        0,
+        chan::AUTO,
+        origin,
+        vol,
+        1.2,
+        pitch,
+    ));
     if let Some((ric, rvol, rpitch)) = ricochet_sound(tex_type, rng_seed) {
-        out.push(SoundStart::by_name(ric, 0, chan::AUTO, origin, rvol, 1.0, rpitch));
+        out.push(SoundStart::by_name(
+            ric,
+            0,
+            chan::AUTO,
+            origin,
+            rvol,
+            1.0,
+            rpitch,
+        ));
     }
     out
 }
 
-/// Maps `ReloadSound` message `kind` byte (`0` rifle/pistol, `1` shotgun shell) to retail WAV path.
+/// Maps `ReloadSound` message `kind` byte (`1` rifle/pistol, `0` shotgun shell) to retail WAV path.
 pub fn reload_sound_path(kind: u8) -> &'static str {
     if kind == 1 {
-        "weapons/generic_shot_reload.wav"
-    } else {
         "weapons/generic_reload.wav"
+    } else {
+        "weapons/generic_shot_reload.wav"
     }
 }
 
@@ -154,7 +170,7 @@ mod tests {
             assert!(sample.ends_with(".wav"));
             assert!(vol > 0.0 && pitch >= 96);
         }
-        assert_eq!(reload_sound_path(0), "weapons/generic_reload.wav");
-        assert_eq!(reload_sound_path(1), "weapons/generic_shot_reload.wav");
+        assert_eq!(reload_sound_path(1), "weapons/generic_reload.wav");
+        assert_eq!(reload_sound_path(0), "weapons/generic_shot_reload.wav");
     }
 }

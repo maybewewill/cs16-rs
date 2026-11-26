@@ -88,7 +88,14 @@ fn decode_app_icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, rgba.into_raw()))
 }
 
-fn load_window_icon() -> Option<winit::window::Icon> {
+fn load_window_icon(vfs: Option<&Vfs>) -> Option<winit::window::Icon> {
+    if let Some(v) = vfs
+        && let Ok(img) = cs_assets::scheme::load_image_rgba(v, "resource/game.tga")
+            .or_else(|_| cs_assets::scheme::load_image_rgba(v, "game.tga"))
+        && let Ok(icon) = winit::window::Icon::from_rgba(img.rgba, img.width, img.height)
+    {
+        return Some(icon);
+    }
     let (w, h, rgba) = decode_app_icon_rgba()?;
     winit::window::Icon::from_rgba(rgba, w, h).ok()
 }
@@ -193,6 +200,7 @@ pub struct Cs16App {
     loc: Option<LocalizationTable>,
     audio: AudioEngine,
     audio_precache_warmed: bool,
+    buy_scripts_synced: bool,
     runtime: Option<WindowRuntime>,
 
     session: Session,
@@ -209,6 +217,7 @@ pub struct Cs16App {
     crosshair_shots_fired: i32,
     crosshair_last_weapon: u8,
     crosshair_last_clip: i32,
+    crosshair_last_shot_time: f64,
     prev_mouse_delta: (f32, f32),
     pending_mouse_delta: (f64, f64),
     frame_view: FrameView,
@@ -372,6 +381,12 @@ impl Cs16App {
             console_ui.open();
         }
 
+        // Execute authentic GoldSrc startup config chain (`valve.rc` -> `config.cfg` ->
+        // `autoexec.cfg` -> `userconfig.cfg`) from VFS + user config path, recursively
+        // processing `EngineAction::ExecFile`.
+        exec_startup_config_chain(&mut cvars, vfs.as_ref(), &config_path);
+        cvars.clear_dirty();
+
         let mut menu_ui = MainMenuUi::default();
         let mut options_ui = OptionsUi::default();
         let mut vgui_rt = VguiRuntime::new();
@@ -406,6 +421,7 @@ impl Cs16App {
             loc,
             audio,
             audio_precache_warmed: false,
+            buy_scripts_synced: false,
             runtime: None,
             session: Session::none(),
             camera: Camera::default(),
@@ -424,6 +440,7 @@ impl Cs16App {
             crosshair_shots_fired: 0,
             crosshair_last_weapon: 0,
             crosshair_last_clip: 0,
+            crosshair_last_shot_time: 0.0,
             prev_mouse_delta: (0.0, 0.0),
             pending_mouse_delta: (0.0, 0.0),
             frame_view: FrameView::default(),
@@ -718,10 +735,7 @@ impl Cs16App {
         if let Some(rt) = &mut self.runtime {
             rt.renderer.load_map(&map, &sky);
             if let Some(win) = &rt.window {
-                win.set_title(&format!(
-                    "Counter-Strike 1.6 (Rust) - {} [{}]",
-                    map.name, rt.renderer.adapter_name
-                ));
+                win.set_title("Counter-Strike");
             }
         }
         // The prediction walks the map's hulls and the effects trace against it; the sound
@@ -733,6 +747,11 @@ impl Cs16App {
         self.session.set_map_bsp(Some(Arc::new(map.clone())));
         self.feeds = HudFeeds::default();
         self.audio.stop_all();
+        // Pre-warm common weapon/ricochet/impact/shell WAVs immediately on map load so the very
+        // first shot has zero synchronous VFS/WAV decode stall.
+        let _ = self
+            .audio
+            .warmup_precache(vfs, &cs_clientcore::PrecacheTables::default());
         self.audio_precache_warmed = false;
         if let Some(rt) = &mut self.runtime {
             rt.renderer.set_model_registry(ModelRegistry::default());
@@ -882,7 +901,10 @@ impl Cs16App {
             self.vgui_rt.load_scheme_fonts(v);
         }
         self.strafe_sidemove = 0.0;
+        self.audio.stop_music_immediate();
         self.audio_precache_warmed = false;
+        self.buy_scripts_synced = false;
+        self.crosshair_last_shot_time = 0.0;
         self.sync_client_cvars_to_session(true);
         self.menu_ui.visible = false;
         self.console_ui.open = false;
@@ -933,6 +955,10 @@ impl Cs16App {
             "cl_min_t",
             "fastsprites",
             "max_smokepuffs",
+            "mp_decals",
+            "cl_corpsestay",
+            "max_shells",
+            "cl_observercrosshair",
         ] {
             let desired = self.cvars.get_str(name).to_string();
             if full || self.session.client_cvar(name).as_deref() != Some(desired.as_str()) {
@@ -954,17 +980,19 @@ impl Cs16App {
             rt.renderer.set_model_registry(ModelRegistry::default());
             rt.renderer.clear_model_caches();
             if let Some(win) = &rt.window {
-                win.set_title("Counter-Strike 1.6 (Rust)");
+                win.set_title("Counter-Strike");
             }
         }
         self.audio.stop_all();
         self.audio_precache_warmed = false;
+        self.buy_scripts_synced = false;
         self.feeds = HudFeeds::default();
         self.hud_anim = HudAnimState::default();
         self.crosshair_state = CrosshairState::default();
         self.crosshair_shots_fired = 0;
         self.crosshair_last_weapon = 0;
         self.crosshair_last_clip = 0;
+        self.crosshair_last_shot_time = 0.0;
         self.view_stats = ViewStats::default();
         self.menu_ui.visible = true;
         self.chat_ui.open = false;
@@ -1026,7 +1054,10 @@ impl Cs16App {
         let master = finite_or(self.cvars.get_f32("volume"), 1.0).clamp(0.0, 1.0);
         let suit_vol = finite_or(self.cvars.get_f32("suitvolume"), 0.25).clamp(0.0, 1.0);
         let listener_eye = self.frame_view.eye;
-        let coll = self.session.collision().cloned();
+        let use_occlusion = self.cvars.get_bool("snd_occlusion");
+        let coll = use_occlusion
+            .then(|| self.session.collision().cloned())
+            .flatten();
         let occ = |pos: Vec3| {
             coll.as_ref()
                 .is_some_and(|c| c.trace_world(listener_eye, pos, Hull::Point).fraction < 0.99)
@@ -1041,7 +1072,11 @@ impl Cs16App {
             &self.frame_view.entity_positions,
         );
 
-        let occ_ref = coll.as_ref().map(|_| &occ as &dyn Fn(Vec3) -> bool);
+        let occ_ref = if use_occlusion {
+            coll.as_ref().map(|_| &occ as &dyn Fn(Vec3) -> bool)
+        } else {
+            None
+        };
         for cmd in self.session.take_sounds() {
             if let SoundCommand::RoomType(rt) = &cmd {
                 self.cvars.set("room_type", rt.to_string());
@@ -1196,14 +1231,25 @@ impl Cs16App {
                         got_dest4 = true;
                     }
                     3 | 5 => {
-                        let team = line.params.first().and_then(|sender_name| {
-                            names
-                                .iter()
-                                .find(|(_, n)| *n == sender_name)
-                                .and_then(|(slot0, _)| slot0.checked_add(1))
-                                .and_then(|slot1| hud.players.get(&slot1))
-                                .map(|p| p.team.clone())
-                        });
+                        // On GoldSrc radio `TextMsg` (`dest == 5`), `line.message` holds the
+                        // 1-based sender entity index while `line.params` holds
+                        // `["#Game_radio", sender_name, ...]`. Resolve by entity slot first, then
+                        // search all params against `names` so radio messages keep sender team color.
+                        let team = (line.dest == 5)
+                            .then(|| line.message.trim().parse::<u8>().ok())
+                            .flatten()
+                            .and_then(|slot1| hud.players.get(&slot1))
+                            .map(|p| p.team.clone())
+                            .or_else(|| {
+                                line.params.iter().find_map(|param| {
+                                    names
+                                        .iter()
+                                        .find(|(_, n)| *n == param)
+                                        .and_then(|(slot0, _)| slot0.checked_add(1))
+                                        .and_then(|slot1| hud.players.get(&slot1))
+                                        .map(|p| p.team.clone())
+                                })
+                            });
                         feeds.chat.push((HudChatEntry { text, team }, now));
                     }
                     1 => feeds.notify.push((text, now)),
@@ -2127,6 +2173,9 @@ impl Cs16App {
         }
 
         if code == KeyCode::Escape && pressed && !event.repeat {
+            if self.console_ui.dismiss_popup() {
+                return true;
+            }
             let _ = self.process_actions(vec![EngineAction::ToggleMenu], Some(event_loop));
             return true;
         }
@@ -2257,20 +2306,6 @@ impl Cs16App {
             return;
         }
         self.apply_processed_mouse_delta(fx, fy);
-    }
-
-    /// Flushes any raw mouse motion that arrived after `queue_usercmd` immediately before
-    /// camera matrix construction without double-applying `m_filter` on idle frames.
-    fn flush_late_mouse_delta(&mut self) {
-        if self.pending_mouse_delta.0 == 0.0 && self.pending_mouse_delta.1 == 0.0 {
-            return;
-        }
-        let (raw_x64, raw_y64) = std::mem::take(&mut self.pending_mouse_delta);
-        let raw_dx = raw_x64 as f32;
-        let raw_dy = raw_y64 as f32;
-        self.prev_mouse_delta.0 += raw_dx;
-        self.prev_mouse_delta.1 += raw_dy;
-        self.apply_processed_mouse_delta(raw_dx, raw_dy);
     }
 
     fn apply_processed_mouse_delta(&mut self, fx: f32, fy: f32) {
@@ -2544,6 +2579,25 @@ impl Cs16App {
                         .unwrap_or(0);
                     if warmed > 0 {
                         info!(warmed, "Pre-decoded signon precache WAVs into audio cache");
+                    }
+                }
+            }
+            if !self.buy_scripts_synced {
+                self.buy_scripts_synced = true;
+                if let Some(vfs) = self.vfs.as_ref() {
+                    if let Ok(text) = vfs.read_string_lossy("autobuy.txt") {
+                        let tokens = parse_buy_script_file(&text);
+                        if !tokens.is_empty() {
+                            self.session
+                                .send_stringcmd(&format!("cl_setautobuy {}", tokens.join(" ")));
+                        }
+                    }
+                    if let Ok(text) = vfs.read_string_lossy("rebuy.txt") {
+                        let tokens = parse_buy_script_file(&text);
+                        if !tokens.is_empty() {
+                            self.session
+                                .send_stringcmd(&format!("cl_setrebuy {}", tokens.join(" ")));
+                        }
                     }
                 }
             }
@@ -2975,7 +3029,7 @@ impl Cs16App {
                 cl_bobup: finite_or(self.cvars.get_f32("cl_bobup"), 0.5),
                 cl_rollangle: finite_or(self.cvars.get_f32("cl_rollangle"), 2.0),
                 cl_rollspeed: finite_or(self.cvars.get_f32("cl_rollspeed"), 200.0),
-                cl_viewmodel_lag: finite_or(self.cvars.get_f32("cl_viewmodel_lag"), 1.0),
+                cl_viewmodel_lag: finite_or(self.cvars.get_f32("cl_viewmodel_lag"), 0.0),
                 cl_weather: self.cvars.get_bool("cl_weather"),
                 sv_cheats: self.cvars.get_bool("sv_cheats"),
                 sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
@@ -3274,20 +3328,35 @@ impl Cs16App {
             let v = &self.frame_view;
             let (wid, wflags, on_ground, ducking, ch_spd, clip) =
                 self.session.local_crosshair_state();
-            if !paused && hud_vis.crosshair && !scoped && should_draw_dynamic_crosshair(v.fov, wid)
-            {
+            let allow_crosshair = hud_vis.crosshair
+                || (!alive
+                    && observer_mode == 4
+                    && self.cvars.get_bool("cl_observercrosshair")
+                    && (hud_hidden & (1 << 6)) == 0);
+            if !paused && allow_crosshair && !scoped && should_draw_dynamic_crosshair(v.fov, wid) {
                 if wid != self.crosshair_last_weapon {
                     self.crosshair_shots_fired = 0;
                     self.crosshair_last_weapon = wid;
                     self.crosshair_last_clip = clip;
+                    self.crosshair_last_shot_time = sess_now;
                 } else if clip >= 0 {
                     if clip < self.crosshair_last_clip {
                         self.crosshair_shots_fired += self.crosshair_last_clip - clip;
+                        self.crosshair_last_shot_time = sess_now;
                         if self.crosshair_shots_fired > 600 {
                             self.crosshair_shots_fired = 1;
                         }
+                    } else if clip > self.crosshair_last_clip {
+                        self.crosshair_shots_fired = 0;
                     }
                     self.crosshair_last_clip = clip;
+                }
+                let firing = self.input_state.active_actions.contains("attack");
+                if !firing
+                    && self.crosshair_shots_fired > 0
+                    && sess_now - self.crosshair_last_shot_time > 0.22
+                {
+                    self.crosshair_shots_fired = 0;
                 }
                 let ch_inputs = CrosshairInputs {
                     weapon_id: wid,
@@ -3308,6 +3377,12 @@ impl Cs16App {
                     dt,
                 );
             }
+            let local_team_owned = self.session.local_slot().and_then(|slot0| {
+                let slot1 = slot0.saturating_add(1);
+                self.session
+                    .with_hud(|h| h.players.get(&slot1).map(|p| p.team.clone()))
+                    .flatten()
+            });
             let mut extras = HudExtrasContext {
                 titles: Some(&self.titles),
                 loc: self.loc.as_ref(),
@@ -3320,6 +3395,7 @@ impl Cs16App {
                 chat_input_open: self.chat_ui.open,
                 pickup_history: &pickups,
                 observer_mode,
+                local_team: local_team_owned.as_deref(),
                 ..Default::default()
             };
             extras.apply_cvars(&self.cvars);
@@ -3865,11 +3941,7 @@ impl Cs16App {
                 .play_ui_sound(self.vfs.as_ref(), ui_snd.vfs_path());
         }
 
-        // 4. The 3D frame: flush any late mouse motion before camera matrix build and sync
-        //    swapchain latency controls (`gl_vsync` / `gl_lowlatency`).
-        if self.wants_mouse_capture() {
-            self.flush_late_mouse_delta();
-        }
+        // 4. The 3D frame: sync swapchain latency controls (`gl_vsync` / `gl_lowlatency`).
         let gl_vsync = self.cvars.get_bool("gl_vsync");
         let gl_lowlatency = self.cvars.get_bool("gl_lowlatency");
         let scene_for_frame = has_view.then(|| self.frame_view.take_scene());
@@ -3903,7 +3975,9 @@ impl Cs16App {
             let punch_z = finite_or(v.punch.z, 0.0);
             let v_idlescale = finite_or(self.cvars.get_f32("v_idlescale"), 0.0);
             let idle = calc_view_idle(time_sec, v_idlescale);
-            render_cam.position.z += finite_or(v.bob, 0.0) + finite_or(v.shake_z, 0.0);
+            // Retail CS 1.6 keeps the world camera eye steady during walking (`cl_bob` applies
+            // exclusively to the first-person viewmodel, NEVER to `render_cam.position.z`).
+            render_cam.position.z += finite_or(v.shake_z, 0.0);
             render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
                 + punch_x
                 + finite_or(v.shake_angles.x, 0.0)
@@ -3935,7 +4009,6 @@ impl Cs16App {
             let zoom_ratio = finite_or(self.cvars.get_f32("zoom_sensitivity_ratio"), 1.2).max(0.0);
             sensitivity_scale = compute_zoom_sens_scale(base_fov, default_fov, zoom_ratio);
             if let Some(vm) = &v.viewmodel {
-                let eye = if v.eye.is_finite() { v.eye } else { Vec3::ZERO };
                 let b = finite_or(v.bob, 0.0);
                 let fov_z = if (fov - 90.0).abs() < 0.5 || (fov - 110.0).abs() < 0.5 {
                     1.0
@@ -3952,7 +4025,7 @@ impl Cs16App {
                     render_cam.yaw_deg,
                     render_cam.roll_deg,
                 ));
-                let vm_eye = eye
+                let vm_eye = render_cam.position
                     + Vec3::new(0.0, 0.0, b - 1.0 + fov_z)
                     + view_fwd * (b * 0.4)
                     + v.viewmodel_lag;
@@ -4022,7 +4095,13 @@ impl Cs16App {
         } else {
             1
         };
-        let viewmodel_fov = finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0).clamp(50.0, 120.0);
+        let base_vm_fov = finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0).clamp(50.0, 120.0);
+        let viewmodel_fov = (base_vm_fov * (fov / default_fov.max(1.0))).clamp(10.0, 120.0);
+        let decal_limit = self
+            .cvars
+            .get_i32("mp_decals")
+            .min(self.cvars.get_i32("r_decals"))
+            .max(0) as usize;
         let settings = RenderSettings {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
@@ -4041,7 +4120,7 @@ impl Cs16App {
             msaa_samples,
             software_mode: self.cvars.get_bool("r_software_mode"),
             r_vis: self.cvars.get_bool("r_vis"),
-            r_decals: self.cvars.get_i32("r_decals").max(0) as usize,
+            r_decals: decal_limit,
             wave_height: 0.0,
             debug_mode,
             time_sec,
@@ -4329,6 +4408,13 @@ impl Cs16App {
                             new_renderer.backend_name, new_renderer.adapter_name
                         ));
                         self.active_backend_cvar = desired_backend;
+                        self.vgui_rt.invalidate_cache();
+                        if let Some(vfs) = &self.vfs {
+                            self.vgui_rt.load_scheme_fonts(vfs);
+                        }
+                        self.overview_tex = None;
+                        self.overview_map_name.clear();
+                        self.menu_ui.clear_texture_caches();
                         self.runtime = Some(WindowRuntime {
                             window: Some(win),
                             renderer: new_renderer,
@@ -4550,12 +4636,12 @@ impl ApplicationHandler for Cs16App {
         }
 
         let mut attrs = Window::default_attributes()
-            .with_title("Counter-Strike 1.6 (Rust)")
+            .with_title("Counter-Strike")
             .with_inner_size(PhysicalSize::new(self.launch.width, self.launch.height));
         if self.cvars.get_bool("fullscreen") {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
-        if let Some(icon) = load_window_icon() {
+        if let Some(icon) = load_window_icon(self.vfs.as_ref()) {
             attrs = attrs.with_window_icon(Some(icon));
         }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
@@ -4915,8 +5001,83 @@ fn physical_key_to_goldsrc(code: KeyCode) -> Option<&'static str> {
         KeyCode::F10 => "f10",
         KeyCode::F11 => "f11",
         KeyCode::F12 => "f12",
+        KeyCode::Pause => "pause",
+        KeyCode::Backquote => "`",
+        KeyCode::Escape => "escape",
         _ => return None,
     })
+}
+
+/// Execute the GoldSrc startup config chain (`valve.rc` -> `config.cfg` -> `autoexec.cfg` ->
+/// `userconfig.cfg`) from VFS and user config directory, processing `EngineAction::ExecFile`
+/// recursively with depth & cycle protection.
+fn exec_startup_config_chain(cvars: &mut CVarRegistry, vfs: Option<&Vfs>, config_path: &Path) {
+    let user_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    // Push in reverse so `valve.rc` runs first, then `config.cfg`, `autoexec.cfg`, `userconfig.cfg`.
+    for name in ["userconfig.cfg", "autoexec.cfg", "config.cfg", "valve.rc"] {
+        stack.push((name.to_string(), 0));
+    }
+
+    while let Some((file, depth)) = stack.pop() {
+        if depth > 16 {
+            continue;
+        }
+        let norm = file.trim().replace('\\', "/").to_ascii_lowercase();
+        if norm.is_empty() || !visited.insert(norm.clone()) {
+            continue;
+        }
+
+        let mut sources: Vec<String> = Vec::new();
+        if let Some(v) = vfs
+            && let Ok(content) = v.read_string_lossy(&file)
+        {
+            sources.push(content);
+        }
+        let local_candidate = if norm == "config.cfg" {
+            config_path.to_path_buf()
+        } else {
+            user_dir.join(&file)
+        };
+        if let Ok(content) = std::fs::read_to_string(&local_candidate) {
+            sources.push(content);
+        }
+
+        for content in sources {
+            let actions = cvars.execute_script(&content);
+            let mut nested: Vec<String> = actions
+                .into_iter()
+                .filter_map(|a| match a {
+                    EngineAction::ExecFile(next) => Some(next),
+                    _ => None,
+                })
+                .collect();
+            nested.reverse();
+            for next in nested {
+                stack.push((next, depth + 1));
+            }
+        }
+    }
+}
+
+/// Parse retail `cstrike/autobuy.txt` or `cstrike/rebuy.txt` into ordered tokens (stripping
+/// `//` comments and blank lines).
+fn parse_buy_script_file(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw_line in text.lines() {
+        let code = raw_line.split("//").next().unwrap_or("").trim();
+        for tok in code.split_whitespace() {
+            if !tok.is_empty() {
+                tokens.push(tok.to_string());
+            }
+        }
+    }
+    tokens
 }
 
 fn finite_or(v: f32, fallback: f32) -> f32 {
@@ -4947,16 +5108,20 @@ fn compute_mouse_move_params(
     m_yaw: f32,
     m_pitch: f32,
 ) -> (f32, f32, f32) {
-    let (mut adj_x, mut adj_y) = (fx, fy);
     let mut sens = base_sens.max(0.0);
-    if m_customaccel != 0 {
-        if m_customaccel == 2 {
-            adj_x *= m_yaw;
-            adj_y *= m_pitch;
-        }
-        let mag = (adj_x * adj_x + adj_y * adj_y).sqrt();
+    if (1..=3).contains(&m_customaccel) {
+        // Mode 2 weights magnitude by `m_yaw`/`m_pitch` WITHOUT modifying returned `(fx, fy)`,
+        // avoiding double-multiplication since `camera.apply_mouse_delta_clamped` applies
+        // `m_yaw`/`m_pitch` once.
+        let (mx, my) = if m_customaccel == 2 {
+            (fx * m_yaw.abs(), fy * m_pitch.abs())
+        } else {
+            (fx, fy)
+        };
+        let mag = (mx * mx + my * my).sqrt();
+        let exp = (accel_exp - 1.0).max(0.0);
         let accel = if mag > 0.0 {
-            finite_or(mag.powf(accel_exp) * accel_scale, 0.0)
+            finite_or(mag.powf(exp) * accel_scale, 0.0)
         } else {
             0.0
         };
@@ -4965,7 +5130,7 @@ fn compute_mouse_move_params(
             sens = sens.min(accel_max);
         }
     }
-    (adj_x, adj_y, sens * zoom_sens_scale)
+    (fx, fy, sens * zoom_sens_scale)
 }
 
 /// GoldSrc frame rate cap (`hw.dll` `FUN_101d43d0`, `1 < maxclients`): enforces `fps_max >= 20.0`
@@ -5248,12 +5413,12 @@ mod tests {
         assert_eq!((dx, dy), (10.0, 0.0));
         assert!((sens - 2.5).abs() < 1e-5);
 
-        // m_customaccel == 2 applies extra m_yaw / m_pitch scaling.
+        // m_customaccel == 2 scales accel magnitude by m_yaw/m_pitch WITHOUT double-multiplying
+        // returned (dx, dy), and uses exponent `(m_customaccel_exponent - 1.0).max(0.0)`.
         let (dx2, dy2, sens2) =
-            compute_mouse_move_params(100.0, -50.0, 2.0, 1.0, 2, 0.5, 0.0, 1.0, 0.022, 0.03);
-        assert!((dx2 - 2.2).abs() < 1e-5);
-        assert!((dy2 - (-1.5)).abs() < 1e-5);
-        let expected_mag = (dx2 * dx2 + dy2 * dy2).sqrt();
+            compute_mouse_move_params(100.0, -50.0, 2.0, 1.0, 2, 0.5, 0.0, 2.0, 0.022, 0.03);
+        assert_eq!((dx2, dy2), (100.0, -50.0));
+        let expected_mag = ((100.0f32 * 0.022).powi(2) + (-50.0f32 * 0.03).powi(2)).sqrt();
         assert!((sens2 - (2.0 + expected_mag * 0.5)).abs() < 1e-5);
 
         // Multiplayer enforces fps_max >= 20.0.
@@ -5301,6 +5466,61 @@ mod tests {
     }
 
     #[test]
+    fn startup_config_chain_execs_recursively_and_parses_buy_scripts() {
+        let mut files = std::collections::HashMap::new();
+        files.insert("valve.rc".to_string(), b"exec nested.cfg\n".to_vec());
+        files.insert(
+            "nested.cfg".to_string(),
+            b"sensitivity \"4.5\"\nexec userconfig.cfg\n".to_vec(),
+        );
+        files.insert(
+            "userconfig.cfg".to_string(),
+            b"cl_crosshair_size \"small\"\n".to_vec(),
+        );
+        let vfs = Vfs::from_memory(files);
+        let mut cvars = CVarRegistry::new_with_defaults();
+        exec_startup_config_chain(
+            &mut cvars,
+            Some(&vfs),
+            Path::new("nonexistent_test_cfg.cfg"),
+        );
+        assert_eq!(cvars.get_str("sensitivity"), "4.5");
+        assert_eq!(cvars.get_str("cl_crosshair_size"), "small");
+
+        let autobuy = parse_buy_script_file("// comment\nm4a1\nak47\n\nprimammo\nvesthelm\n");
+        assert_eq!(autobuy, vec!["m4a1", "ak47", "primammo", "vesthelm"]);
+
+        // Layout-independent physical key mapping covers every retail gameplay bind (QWERTY & ЙЦУКЕН).
+        for (code, expected) in [
+            (KeyCode::KeyG, "g"),
+            (KeyCode::KeyB, "b"),
+            (KeyCode::KeyO, "o"),
+            (KeyCode::F1, "f1"),
+            (KeyCode::F2, "f2"),
+            (KeyCode::KeyQ, "q"),
+            (KeyCode::KeyE, "e"),
+            (KeyCode::KeyR, "r"),
+            (KeyCode::KeyT, "t"),
+            (KeyCode::KeyF, "f"),
+            (KeyCode::KeyN, "n"),
+            (KeyCode::KeyM, "m"),
+            (KeyCode::KeyH, "h"),
+            (KeyCode::KeyZ, "z"),
+            (KeyCode::KeyX, "x"),
+            (KeyCode::KeyC, "c"),
+            (KeyCode::KeyY, "y"),
+            (KeyCode::KeyU, "u"),
+            (KeyCode::Backquote, "`"),
+            (KeyCode::Tab, "tab"),
+            (KeyCode::Digit0, "0"),
+            (KeyCode::Digit9, "9"),
+            (KeyCode::Pause, "pause"),
+        ] {
+            assert_eq!(physical_key_to_goldsrc(code), Some(expected));
+        }
+    }
+
+    #[test]
     fn high_hz_cmd_grid_gating_respects_fps_override_and_cvar() {
         assert!(!should_use_100hz_cmd_grid(100.0, false, true, true, 16));
         assert!(!should_use_100hz_cmd_grid(240.0, false, true, true, 16));
@@ -5330,11 +5550,6 @@ mod tests {
         assert!((app.camera.yaw_deg - expected_yaw).abs() < 1e-4);
         assert!((app.camera.pitch_deg - expected_pitch).abs() < 1e-4);
         assert_eq!(app.pending_mouse_delta, (0.0, 0.0));
-
-        // Late mouse motion arriving before camera matrix build flushes on the same frame.
-        app.accumulate_raw_mouse_delta(5.0, 0.0);
-        app.flush_late_mouse_delta();
-        assert!((app.camera.yaw_deg - (expected_yaw - 5.0 * 2.0 * 0.022)).abs() < 1e-4);
 
         // `m_filter 1` averages current frame delta with previous frame delta.
         app.cvars.set("m_filter", "1");

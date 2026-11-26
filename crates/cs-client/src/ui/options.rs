@@ -135,6 +135,10 @@ const MANAGED_OPTION_CVARS: &[&str] = &[
     "voice_scale",
     "voice_loopback",
     "cl_allowdownload",
+    "mp_decals",
+    "cl_corpsestay",
+    "max_shells",
+    "cl_observercrosshair",
     "violence_hblood",
     "violence_ablood",
     "violence_hgibs",
@@ -196,6 +200,30 @@ fn ensure_option_cvars(cvars: &mut CVarRegistry) {
         "cl_allowdownload",
         "1",
         "Allow custom addon/server downloads",
+    );
+    ensure_cvar(
+        cvars,
+        "mp_decals",
+        "300",
+        "Maximum multiplayer world decals",
+    );
+    ensure_cvar(
+        cvars,
+        "cl_corpsestay",
+        "600",
+        "Time in seconds player corpses remain before fading",
+    );
+    ensure_cvar(
+        cvars,
+        "max_shells",
+        "120",
+        "Maximum simultaneous ejected brass shells",
+    );
+    ensure_cvar(
+        cvars,
+        "cl_observercrosshair",
+        "1",
+        "Show crosshair while spectating in first-person (0 or 1)",
     );
 }
 
@@ -322,8 +350,68 @@ pub struct OptionsUi {
     backend_idx: usize,
     texture_style_idx: usize,
     windowed: bool,
+    initial_video: Option<(u32, u32, bool, usize)>,
     was_open: bool,
     snapshot: Option<OptionsSnapshot>,
+    adv_snapshot: Option<Vec<(String, String)>>,
+}
+
+/// Parse Valve/CS 1.6 `gfx/shell/kb_def.lst` into default `(key, command)` bind pairs.
+pub fn parse_kb_def_list(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        let mut parts = Vec::new();
+        let mut chars = trimmed.chars().peekable();
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() {
+                chars.next();
+                continue;
+            }
+            if c == '"' {
+                chars.next();
+                let mut val = String::new();
+                while let Some(ch) = chars.next() {
+                    if ch == '\\'
+                        && let Some(&next) = chars.peek()
+                    {
+                        chars.next();
+                        val.push(next);
+                        continue;
+                    }
+                    if ch == '"' {
+                        break;
+                    }
+                    val.push(ch);
+                }
+                parts.push(val);
+            } else {
+                let mut val = String::new();
+                while let Some(&ch) = chars.peek() {
+                    if ch.is_whitespace() {
+                        break;
+                    }
+                    val.push(ch);
+                    chars.next();
+                }
+                parts.push(val);
+            }
+        }
+        if parts.len() >= 2 {
+            let key = parts[0].trim();
+            let mut cmd = parts[1].trim().to_string();
+            if cmd.eq_ignore_ascii_case("escape") {
+                cmd = "cancelselect".to_string();
+            }
+            if !key.is_empty() && !cmd.is_empty() {
+                out.push((key.to_string(), cmd));
+            }
+        }
+    }
+    out
 }
 
 /// Parse Valve/CS 1.6 `gfx/shell/kb_act.lst` into section headers and bindable commands.
@@ -511,10 +599,17 @@ impl OptionsUi {
         {
             self.spray_color_idx = idx;
         }
+        self.initial_video = Some((
+            self.selected_res_w.max(640),
+            self.selected_res_h.max(480),
+            !self.windowed,
+            self.backend_idx,
+        ));
     }
 
-    /// Commit pending video/display selections into `cvars`, emit [`VideoApplyRequest`],
-    /// request `config.cfg` persistence, and refresh the Cancel rollback snapshot.
+    /// Commit pending options into `cvars`, emitting [`VideoApplyRequest`] ONLY when video
+    /// mode/backend settings actually changed, request `config.cfg` persistence, and refresh
+    /// the Cancel rollback snapshot.
     pub fn apply_changes(&mut self, cvars: &mut CVarRegistry) {
         ensure_option_cvars(cvars);
         let w = self.selected_res_w.max(640);
@@ -524,22 +619,32 @@ impl OptionsUi {
             .get(self.backend_idx)
             .map_or("auto", |(k, _)| *k)
             .to_string();
-        cvars.set("width", w.to_string());
-        cvars.set("height", h.to_string());
-        cvars.set("fullscreen", if fullscreen { "1" } else { "0" });
-        cvars.set("r_refdll", &backend);
-        self.video_apply_requested = Some(VideoApplyRequest {
-            width: w,
-            height: h,
-            fullscreen,
-            backend,
-        });
+        let cur_video = (w, h, fullscreen, self.backend_idx);
+        let video_changed = self.initial_video.is_some_and(|prev| prev != cur_video);
+        if video_changed {
+            cvars.set("width", w.to_string());
+            cvars.set("height", h.to_string());
+            cvars.set("fullscreen", if fullscreen { "1" } else { "0" });
+            cvars.set("r_refdll", &backend);
+            self.video_apply_requested = Some(VideoApplyRequest {
+                width: w,
+                height: h,
+                fullscreen,
+                backend,
+            });
+            self.initial_video = Some(cur_video);
+        }
+        // Sync `mp_decals` into `r_decals` so Multiplayer Advanced decal limit takes effect immediately.
+        let mp_decals = cvars.get_str("mp_decals").to_string();
+        if !mp_decals.is_empty() {
+            cvars.set("r_decals", mp_decals);
+        }
         self.save_requested = true;
         self.snapshot = Some(self.capture_snapshot(cvars));
     }
 
     /// Revert all un-applied Option CVars & keybinds back to the snapshot taken on dialog open
-    /// (or last Apply), then close the Options dialog cleanly.
+    /// (or last Apply), disable microphone loopback test, then close the Options dialog cleanly.
     pub fn cancel_and_close(&mut self, cvars: &mut CVarRegistry) {
         if let Some(snap) = self.snapshot.take() {
             let cur_hd = cvars.get_bool("cl_hd_models");
@@ -554,9 +659,11 @@ impl OptionsUi {
                 cvars.bind(&k, &cmd);
             }
         }
+        cvars.set("voice_loopback", "0");
         self.open = false;
         self.was_open = false;
         self.advanced_open = false;
+        self.adv_snapshot = None;
         self.content_dialog_open = false;
         self.rebinding_cmd = None;
         self.rebind_arm_frame = false;
@@ -812,6 +919,9 @@ impl OptionsUi {
                         true,
                     );
                     if tresp.clicked() {
+                        if self.tab == OptionsTab::Voice && *tab_val != OptionsTab::Voice {
+                            cvars.set("voice_loopback", "0");
+                        }
                         self.tab = *tab_val;
                         self.rebinding_cmd = None;
                     }
@@ -889,10 +999,12 @@ impl OptionsUi {
             });
 
         if close_ok {
+            cvars.set("voice_loopback", "0");
             self.apply_changes(cvars);
             self.open = false;
             self.was_open = false;
             self.advanced_open = false;
+            self.adv_snapshot = None;
             self.content_dialog_open = false;
             self.snapshot = None;
         } else if close_cancel {
@@ -1141,6 +1253,7 @@ impl OptionsUi {
         )
         .clicked()
         {
+            self.adv_snapshot = Some(self.capture_advanced_snapshot(cvars));
             self.advanced_open = true;
         }
 
@@ -2039,41 +2152,39 @@ impl OptionsUi {
             res_label(doc.as_ref(), o.loc, field, fb)
         };
 
-        let mut row_cmds: Vec<String> = Vec::new();
+        let mut row_cmds: Vec<Option<String>> = Vec::new();
         let mut rows: Vec<Vec<String>> = Vec::new();
+        let keys_pair = |cmd: &str| -> (String, String) {
+            if self.rebinding_cmd.as_deref() == Some(cmd) {
+                return ("<press key>".to_string(), String::new());
+            }
+            let keys = cvars.keys_for_command(cmd);
+            let primary = keys.first().map(|k| pretty_key_name(k)).unwrap_or_default();
+            let alt = keys.get(1).map(|k| pretty_key_name(k)).unwrap_or_default();
+            (primary, alt)
+        };
         if !self.kb_actions.is_empty() {
             for entry in &self.kb_actions {
                 if entry.is_header {
+                    let hdr = loc_or(o.loc, &entry.label, &entry.label);
+                    row_cmds.push(None);
+                    rows.push(vec![format!("-- {hdr} --"), String::new(), String::new()]);
                     continue;
                 }
                 let lbl = loc_or(o.loc, &entry.label, &entry.label);
-                let bound = if self.rebinding_cmd.as_deref() == Some(entry.command.as_str()) {
-                    "<press key>".to_string()
-                } else {
-                    cvars
-                        .key_for_command(&entry.command)
-                        .map(pretty_key_name)
-                        .unwrap_or_default()
-                };
-                row_cmds.push(entry.command.clone());
-                rows.push(vec![lbl, bound, String::new()]);
+                let (bound, alt) = keys_pair(&entry.command);
+                row_cmds.push(Some(entry.command.clone()));
+                rows.push(vec![lbl, bound, alt]);
             }
         } else {
             for &(lbl, cmd) in STANDARD_BIND_ACTIONS {
-                let bound = if self.rebinding_cmd.as_deref() == Some(cmd) {
-                    "<press key>".to_string()
-                } else {
-                    cvars
-                        .key_for_command(cmd)
-                        .map(pretty_key_name)
-                        .unwrap_or_default()
-                };
-                row_cmds.push(cmd.to_string());
-                rows.push(vec![lbl.to_string(), bound, String::new()]);
+                let (bound, alt) = keys_pair(cmd);
+                row_cmds.push(Some(cmd.to_string()));
+                rows.push(vec![lbl.to_string(), bound, alt]);
             }
         }
-        if self.selected_bind_row.is_none() && !rows.is_empty() {
-            self.selected_bind_row = Some(0);
+        if self.selected_bind_row.is_none() {
+            self.selected_bind_row = row_cmds.iter().position(Option::is_some);
         }
 
         let col_action = loc_or(o.loc, "#GameUI_Action", "ACTION");
@@ -2088,7 +2199,7 @@ impl OptionsUi {
             &[(&col_action, 224.0), (&col_key, 120.0), (&col_alt, 114.0)],
             &rows,
             &mut self.selected_bind_row,
-        ) && let Some(cmd) = row_cmds.get(dbl)
+        ) && let Some(Some(cmd)) = row_cmds.get(dbl)
         {
             self.rebinding_cmd = Some(cmd.clone());
             self.rebind_arm_frame = true;
@@ -2109,11 +2220,26 @@ impl OptionsUi {
         .clicked()
         {
             cvars.unbind_all();
-            cs_cvar::defaults::register_default_binds(cvars);
+            let loaded_kb_def = o
+                .vfs
+                .and_then(|v| v.read_string_lossy("gfx/shell/kb_def.lst").ok())
+                .map(|txt| parse_kb_def_list(&txt))
+                .filter(|pairs| !pairs.is_empty());
+            if let Some(pairs) = loaded_kb_def {
+                for (key, cmd) in pairs {
+                    cvars.bind(&key, &cmd);
+                }
+            } else {
+                cs_cvar::defaults::register_default_binds(cvars);
+            }
             self.rebinding_cmd = None;
         }
 
         let (chg_lbl, _, _, chg_align) = label_or("ChangeKeyButton", "#GameUI_SetNewKey");
+        let selected_cmd = self
+            .selected_bind_row
+            .and_then(|idx| row_cmds.get(idx))
+            .and_then(Option::as_ref);
         if draw_tracker_button_rect(
             ui,
             rt,
@@ -2123,11 +2249,10 @@ impl OptionsUi {
             &chg_lbl,
             chg_align,
             true,
-            true,
+            selected_cmd.is_some(),
         )
         .clicked()
-            && let Some(idx) = self.selected_bind_row
-            && let Some(cmd) = row_cmds.get(idx)
+            && let Some(cmd) = selected_cmd
         {
             self.rebinding_cmd = Some(cmd.clone());
             self.rebind_arm_frame = true;
@@ -2143,11 +2268,10 @@ impl OptionsUi {
             &clr_lbl,
             clr_align,
             false,
-            true,
+            selected_cmd.is_some(),
         )
         .clicked()
-            && let Some(idx) = self.selected_bind_row
-            && let Some(cmd) = row_cmds.get(idx)
+            && let Some(cmd) = selected_cmd
             && let Some(old) = cvars.key_for_command(cmd).map(str::to_string)
         {
             cvars.unbind(&old);
@@ -2407,6 +2531,28 @@ impl OptionsUi {
         );
     }
 
+    fn capture_advanced_snapshot(&self, cvars: &CVarRegistry) -> Vec<(String, String)> {
+        let mut names: Vec<&str> = vec![
+            "cl_righthand",
+            "hud_fastswitch",
+            "hud_centerid",
+            "cl_radartype",
+            "mp_decals",
+            "cl_corpsestay",
+            "max_shells",
+            "cl_observercrosshair",
+        ];
+        if let Some(ref scr) = self.user_script {
+            for opt in &scr.options {
+                names.push(opt.cvar.as_str());
+            }
+        }
+        names
+            .into_iter()
+            .filter_map(|name| cvars.get(name).map(|v| (name.to_string(), v.value.clone())))
+            .collect()
+    }
+
     fn show_multiplayer_advanced(
         &mut self,
         ctx: &egui::Context,
@@ -2415,6 +2561,9 @@ impl OptionsUi {
         cvars: &mut CVarRegistry,
         o: &OptionsRenderCtx<'_>,
     ) {
+        if self.adv_snapshot.is_none() {
+            self.adv_snapshot = Some(self.capture_advanced_snapshot(cvars));
+        }
         let doc = rt.doc("resource/MultiplayerAdvancedDialog.res").cloned();
         let (rw, rh) = doc_frame_size(doc.as_ref(), 472.0, 376.0);
         let s = tc.scale;
@@ -2430,7 +2579,8 @@ impl OptionsUi {
             (def_pos.y + self.adv_drag_offset.y).round(),
         );
         let dlg_rect = Rect::from_min_size(dlg_min, Vec2::new(w, h));
-        let mut close_adv = false;
+        let mut adv_ok = false;
+        let mut adv_cancel = false;
         let adv_title = loc_or(o.loc, "#GameUI_MultiplayerAdvanced", "Multiplayer Advanced");
 
         egui::Area::new(egui::Id::unique("cs16_vgui_options_advanced"))
@@ -2466,7 +2616,7 @@ impl OptionsUi {
                 );
                 let close_r = dlg_subrect(dlg_min, s, rw - 24.0, 8.0, 18.0, 18.0);
                 if draw_tracker_close_button(ui, rt, tc, "opt_adv_x", close_r) {
-                    close_adv = true;
+                    adv_cancel = true;
                 }
 
                 let list_r = res_rect(
@@ -2487,17 +2637,33 @@ impl OptionsUi {
                         .id_salt("opt_adv_scr")
                         .show(ui, |ui| {
                             if let Some(ref scr) = self.user_script {
-                                render_scr_options(ui, cvars, scr, o.loc);
+                                render_scr_options_tracker(ui, rt, tc, cvars, scr, o.loc);
                             } else {
-                                cvar_checkbox(
-                                    ui,
-                                    cvars,
-                                    "cl_righthand",
-                                    "Right-handed weapon models",
-                                );
-                                cvar_checkbox(ui, cvars, "hud_fastswitch", "Fast weapon switch");
-                                cvar_checkbox(ui, cvars, "hud_centerid", "Center player ID names");
-                                cvar_checkbox(ui, cvars, "cl_radartype", "Solid radar type");
+                                for (cvar, lbl) in [
+                                    ("cl_righthand", "Right-handed weapon models"),
+                                    ("hud_fastswitch", "Fast weapon switch"),
+                                    ("hud_centerid", "Center player ID names"),
+                                    ("cl_radartype", "Solid radar type"),
+                                ] {
+                                    let row_h = (22.0 * tc.scale).round();
+                                    let (row_r, _) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width().max(200.0), row_h),
+                                        Sense::hover(),
+                                    );
+                                    let mut val = cvars.get_bool(cvar);
+                                    if draw_tracker_check_button_rect(
+                                        ui,
+                                        rt,
+                                        tc,
+                                        &format!("adv_fb_{cvar}"),
+                                        row_r,
+                                        &mut val,
+                                        lbl,
+                                        true,
+                                    ) {
+                                        cvars.set(cvar, if val { "1" } else { "0" });
+                                    }
+                                }
                             }
                         });
                 });
@@ -2519,23 +2685,34 @@ impl OptionsUi {
                     true,
                 )
                 .clicked()
-                    || draw_tracker_button_rect(
-                        ui,
-                        rt,
-                        tc,
-                        "opt_adv_cancel",
-                        cancel_r,
-                        &cancel_lbl,
-                        TextAlignment::West,
-                        false,
-                        true,
-                    )
-                    .clicked()
                 {
-                    close_adv = true;
+                    adv_ok = true;
+                }
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    tc,
+                    "opt_adv_cancel",
+                    cancel_r,
+                    &cancel_lbl,
+                    TextAlignment::West,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    adv_cancel = true;
                 }
             });
-        if close_adv {
+        if adv_cancel {
+            if let Some(saved) = self.adv_snapshot.take() {
+                for (k, v) in saved {
+                    cvars.set(&k, v);
+                }
+            }
+            self.advanced_open = false;
+        } else if adv_ok {
+            self.adv_snapshot = None;
             self.advanced_open = false;
         }
     }
@@ -2934,65 +3111,154 @@ pub fn render_scr_options(
     scr: &SettingsScript,
     loc: Option<&LocalizationTable>,
 ) {
-    for opt in &scr.options {
-        let prompt = loc.map_or(opt.prompt.as_str(), |l| l.resolve(&opt.prompt));
-        match &opt.kind {
-            ScrOptionKind::Bool => cvar_checkbox(ui, cvars, &opt.cvar, prompt),
-            ScrOptionKind::String => {
-                let mut v = cvars.get_str(&opt.cvar).to_string();
-                ui.horizontal(|ui| {
-                    ui.label(prompt);
-                    if ui.text_edit_singleline(&mut v).changed() {
-                        cvars.set(&opt.cvar, v);
-                    }
-                });
-            }
-            ScrOptionKind::Number { min, max } => {
-                let mut val = cvars.get_f32(&opt.cvar);
-                let hi = if *max > *min {
-                    *max
-                } else {
-                    (*min + 100.0).max(16000.0)
-                };
-                ui.horizontal(|ui| {
-                    ui.label(prompt);
-                    if ui
-                        .add(egui::DragValue::new(&mut val).range(*min..=hi))
-                        .changed()
-                    {
-                        cvars.set(&opt.cvar, format!("{val}"));
-                    }
-                });
-            }
-            ScrOptionKind::List(items) => {
-                let cur = cvars.get_str(&opt.cvar).to_string();
-                let sel_lbl = items
-                    .iter()
-                    .find(|(_, v)| v == &cur)
-                    .map(|(k, _)| loc.map_or(k.as_str(), |l| l.resolve(k)))
-                    .unwrap_or(&cur);
-                ui.horizontal(|ui| {
-                    ui.label(prompt);
-                    egui::ComboBox::from_id_salt(&opt.cvar)
-                        .selected_text(sel_lbl)
-                        .show_ui(ui, |ui| {
-                            for (lbl, val) in items {
-                                let txt = loc.map_or(lbl.as_str(), |l| l.resolve(lbl));
-                                if ui.selectable_label(&cur == val, txt).clicked() {
-                                    cvars.set(&opt.cvar, val.clone());
-                                }
-                            }
-                        });
-                });
-            }
-        }
-    }
+    let mut rt = VguiRuntime::new();
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let tc = TrackerCtx {
+        ctx: &ctx,
+        vfs: None,
+        palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+        screen_h: screen.height().round().max(480.0) as u32,
+        scale: (screen.height() / 720.0).max(1.0),
+    };
+    render_scr_options_tracker(ui, &mut rt, &tc, cvars, scr, loc);
 }
 
-fn cvar_checkbox(ui: &mut egui::Ui, cvars: &mut CVarRegistry, name: &str, label: &str) {
-    let mut val = cvars.get_bool(name);
-    if ui.checkbox(&mut val, label).changed() {
-        cvars.set(name, if val { "1" } else { "0" });
+pub fn render_scr_options_tracker(
+    ui: &mut egui::Ui,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    cvars: &mut CVarRegistry,
+    scr: &SettingsScript,
+    loc: Option<&LocalizationTable>,
+) {
+    let row_h = (24.0 * tc.scale).round();
+    let row_w = ui.available_width().max(260.0);
+    let label_w = (row_w * 0.56).round().max(120.0);
+    let ctrl_w = (row_w - label_w - (8.0 * tc.scale).round()).max(90.0);
+
+    for (idx, opt) in scr.options.iter().enumerate() {
+        let prompt = loc.map_or(opt.prompt.as_str(), |l| l.resolve(&opt.prompt));
+        let (row_r, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+        let id_base = format!("scr_{idx}_{}", opt.cvar);
+        match &opt.kind {
+            ScrOptionKind::Bool => {
+                let mut val = cvars.get_bool(&opt.cvar);
+                if draw_tracker_check_button_rect(
+                    ui, rt, tc, &id_base, row_r, &mut val, prompt, true,
+                ) {
+                    cvars.set(&opt.cvar, if val { "1" } else { "0" });
+                }
+            }
+            ScrOptionKind::String => {
+                let lbl_r = Rect::from_min_size(row_r.min, Vec2::new(label_w, row_h));
+                let ed_r = Rect::from_min_size(
+                    Pos2::new(
+                        row_r.left() + label_w + (6.0 * tc.scale).round(),
+                        row_r.top() + 1.0,
+                    ),
+                    Vec2::new(ctrl_w, (row_h - 2.0).max(18.0)),
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    tc,
+                    lbl_r,
+                    prompt,
+                    "Default",
+                    TextAlignment::West,
+                    tc.palette.base_text,
+                    false,
+                    true,
+                );
+                let mut v = cvars.get_str(&opt.cvar).to_string();
+                if draw_tracker_text_entry_rect(
+                    ui, rt, tc, &id_base, ed_r, &mut v, false, false, true,
+                ) {
+                    cvars.set(&opt.cvar, v);
+                }
+            }
+            ScrOptionKind::Number { min, max } => {
+                let lbl_r = Rect::from_min_size(row_r.min, Vec2::new(label_w, row_h));
+                let ed_r = Rect::from_min_size(
+                    Pos2::new(
+                        row_r.left() + label_w + (6.0 * tc.scale).round(),
+                        row_r.top() + 1.0,
+                    ),
+                    Vec2::new(ctrl_w, (row_h - 2.0).max(18.0)),
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    tc,
+                    lbl_r,
+                    prompt,
+                    "Default",
+                    TextAlignment::West,
+                    tc.palette.base_text,
+                    false,
+                    true,
+                );
+                let mut buf = cvars.get_str(&opt.cvar).to_string();
+                if draw_tracker_text_entry_rect(
+                    ui, rt, tc, &id_base, ed_r, &mut buf, false, true, true,
+                ) {
+                    if let Ok(parsed) = buf.trim().parse::<f32>() {
+                        let hi = if *max > *min {
+                            *max
+                        } else {
+                            (*min + 100.0).max(16000.0)
+                        };
+                        let clamped = parsed.clamp(*min, hi);
+                        cvars.set(&opt.cvar, format!("{clamped}"));
+                    } else if buf.trim().is_empty() {
+                        cvars.set(&opt.cvar, buf);
+                    }
+                }
+            }
+            ScrOptionKind::List(items) => {
+                let lbl_r = Rect::from_min_size(row_r.min, Vec2::new(label_w, row_h));
+                let cb_r = Rect::from_min_size(
+                    Pos2::new(
+                        row_r.left() + label_w + (6.0 * tc.scale).round(),
+                        row_r.top() + 1.0,
+                    ),
+                    Vec2::new(ctrl_w, (row_h - 2.0).max(18.0)),
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    tc,
+                    lbl_r,
+                    prompt,
+                    "Default",
+                    TextAlignment::West,
+                    tc.palette.base_text,
+                    false,
+                    true,
+                );
+                let cur = cvars.get_str(&opt.cvar).to_string();
+                let display_items: Vec<String> = items
+                    .iter()
+                    .map(|(lbl, _)| loc.map_or(lbl.as_str(), |l| l.resolve(lbl)).to_string())
+                    .collect();
+                let mut sel_idx = items.iter().position(|(_, v)| v == &cur).unwrap_or(0);
+                if draw_tracker_combo_box_rect(
+                    ui,
+                    rt,
+                    tc,
+                    &id_base,
+                    cb_r,
+                    &display_items,
+                    &mut sel_idx,
+                    true,
+                ) && let Some((_, val)) = items.get(sel_idx)
+                {
+                    cvars.set(&opt.cvar, val.clone());
+                }
+            }
+        }
+        ui.add_space(2.0);
     }
 }
 
@@ -3167,11 +3433,21 @@ mod tests {
         assert_eq!(cvars.bind_for_key("v"), Some("+voicerecord"));
         assert_eq!(cvars.bind_for_key("mouse4"), None);
 
-        // Re-open, change Video resolution/fullscreen/backend, and Apply.
+        // Re-open on Audio tab and Apply without changing Video -> MUST NOT emit VideoApplyRequest.
         opts.open = true;
+        opts.tab = OptionsTab::Audio;
+        opts.video_apply_requested = None;
+        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
+        cvars.set("volume", "0.60");
+        opts.apply_changes(&mut cvars);
+        assert_eq!(
+            opts.video_apply_requested, None,
+            "clicking OK/Apply without changing Video settings must not resize window"
+        );
+
+        // Now change Video resolution/fullscreen/backend and Apply -> emits VideoApplyRequest.
         opts.tab = OptionsTab::Video;
         opts.set_gpu_info("TestGPU", "Vulkan");
-        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
         opts.selected_res_w = 1920;
         opts.selected_res_h = 1080;
         opts.windowed = false;
@@ -3246,5 +3522,21 @@ mod tests {
         let mut out = ctx.run_ui(raw_btn, |ui| opts.handle_rebind_input(ui.ctx(), &mut cvars));
         out.textures_delta.clear();
         assert_eq!(cvars.key_for_command("+voicerecord"), Some("mouse4"));
+    }
+
+    #[test]
+    fn kb_def_lst_parser_restores_primary_and_alternate_binds() {
+        let parsed = parse_kb_def_list(
+            "\"w\"\t\"+forward\"\n\"UPARROW\"\t\"+forward\"\n\"F1\"\t\"autobuy\"\n\"ESCAPE\"\t\"escape\"\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                ("w".into(), "+forward".into()),
+                ("UPARROW".into(), "+forward".into()),
+                ("F1".into(), "autobuy".into()),
+                ("ESCAPE".into(), "cancelselect".into()),
+            ]
+        );
     }
 }

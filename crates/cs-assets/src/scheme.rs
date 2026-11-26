@@ -1103,7 +1103,6 @@ impl ClassResPanel {
             labels: Vec::new(),
         };
 
-        let mut label_keys: Vec<(String, i32)> = Vec::new();
         for (block_name, props) in blocks {
             let ctrl = props.get("controlname").map(String::as_str).unwrap_or("");
             let x = parse_f32_prop(&props, "xpos", 0.0);
@@ -1145,25 +1144,10 @@ impl ClassResPanel {
                     small_font,
                     bright,
                 };
-                // Valve EditablePanel::LoadControlSettings keys controls by `fieldName`, so a
-                // later entry sharing `fieldName` at the same column (e.g. `classes/urban.res`
-                // `className` + `infolabel` at `x=0`) overwrites the earlier entry, while paired
-                // label/value columns in equipment `.res` files (`classes/kevlar.res` `pricelabel`
-                // at `x=0` and `price` at `x=140`, both named `infolabel`) remain side by side.
-                let key = (
-                    props
-                        .get("fieldname")
-                        .map(String::as_str)
-                        .unwrap_or(block_name.as_str())
-                        .to_ascii_lowercase(),
-                    x.round() as i32,
-                );
-                if let Some(idx) = label_keys.iter().position(|k| k == &key) {
-                    panel.labels[idx] = lbl;
-                } else {
-                    label_keys.push(key);
-                    panel.labels.push(lbl);
-                }
+                // Preserve every Label block even when two controls share `(fieldName, xpos)`
+                // (e.g. `classes/urban.res` has both `className` at `y=204` and `infolabel` at
+                // `y=228` with `"fieldName" "infolabel"` and `"xpos" "0"`).
+                panel.labels.push(lbl);
             }
         }
 
@@ -1394,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn class_res_panel_overwrites_duplicate_field_name() {
+    fn class_res_panel_preserves_duplicate_field_name() {
         let res = r#"
         "classes/urban.res"
         {
@@ -1423,9 +1407,12 @@ mod tests {
         "#;
         let loc = LocalizationTable::default();
         let panel = ClassResPanel::parse(res, &loc);
-        assert_eq!(panel.labels.len(), 1);
-        assert_eq!(panel.labels[0].y, 228.0);
-        assert_eq!(panel.labels[0].text, "ST-6 description");
-        assert!(panel.labels[0].small_font);
+        assert_eq!(panel.labels.len(), 2);
+        assert_eq!(panel.labels[0].y, 204.0);
+        assert_eq!(panel.labels[0].text, "SEAL TEAM 6");
+        assert!(!panel.labels[0].small_font);
+        assert_eq!(panel.labels[1].y, 228.0);
+        assert_eq!(panel.labels[1].text, "ST-6 description");
+        assert!(panel.labels[1].small_font);
     }
 }

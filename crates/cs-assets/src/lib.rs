@@ -19,7 +19,7 @@ pub mod wad;
 mod tests {
     use cs_vfs::{Vfs, VfsConfig};
 
-    use crate::bsp::{BspMap, BrushVolumeKind, SpawnTeam};
+    use crate::bsp::{BrushVolumeKind, BspMap, SpawnTeam};
     use crate::materials::{MaterialTable, SurfaceMaterial};
     use crate::mdl::StudioModel;
     use crate::scheme::{SkyboxTextures, VguiColors, load_hud_txt, load_menu_background};
@@ -178,12 +178,18 @@ mod tests {
         assert_eq!(ak_panel.image_path.as_deref(), Some("gfx/vgui/ak47.tga"));
         assert!(ak_panel.labels.len() >= 10);
 
-        let urban_panel = crate::scheme::ClassResPanel::load(&vfs, "urban", &loc).expect("urban.res");
-        assert_eq!(urban_panel.image_path.as_deref(), Some("gfx/vgui/urban.tga"));
-        assert_eq!(urban_panel.labels.len(), 1);
-        assert_eq!(urban_panel.labels[0].y, 228.0);
+        let urban_panel =
+            crate::scheme::ClassResPanel::load(&vfs, "urban", &loc).expect("urban.res");
+        assert_eq!(
+            urban_panel.image_path.as_deref(),
+            Some("gfx/vgui/urban.tga")
+        );
+        assert_eq!(urban_panel.labels.len(), 2);
+        assert_eq!(urban_panel.labels[0].y, 204.0);
+        assert_eq!(urban_panel.labels[1].y, 228.0);
 
-        let cs_logo = crate::scheme::load_tga_image(&vfs, "gfx/vgui/CS_logo.tga").expect("CS_logo.tga");
+        let cs_logo =
+            crate::scheme::load_tga_image(&vfs, "gfx/vgui/CS_logo.tga").expect("CS_logo.tga");
         assert_eq!((cs_logo.width, cs_logo.height), (64, 64));
 
         let dust2_brief = crate::scheme::load_map_briefing(&vfs, "de_dust2").expect("de_dust2.txt");
@@ -199,9 +205,19 @@ mod tests {
             let wad = WadArchive::parse(bytes).expect("parse decals.wad");
             let shot = wad.decode_decal("{shot1").expect("decode").expect("{shot1");
             assert_eq!((shot.width, shot.height), (16, 16));
-            let blood = wad.decode_decal("{blood1").expect("decode").expect("{blood1");
+            let blood = wad
+                .decode_decal("{blood1")
+                .expect("decode")
+                .expect("{blood1");
             assert!(blood.alpha_test);
-            assert!(blood.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0 && px[0] > 0));
+            assert!(
+                blood
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|px| px[3] > 0 && px[0] > 0)
+            );
         }
 
         // 2. de_dust2 PVS mask, lightmap rects, world face spans, styled lightpoint, decal sphere query
@@ -225,10 +241,16 @@ mod tests {
             let near = map.query_faces_in_sphere(map.spawns[0].position, 64.0);
             assert!(!near.is_empty(), "expected floor/wall faces near spawn");
             let mut prev = [1.0f32; 64];
-            let dirty = map.lightmap_atlas.rebuild_for_styles(&map.lighting, &rects, &styles, &prev);
+            let dirty =
+                map.lightmap_atlas
+                    .rebuild_for_styles(&map.lighting, &rects, &styles, &prev);
             assert!(!dirty.is_empty());
             prev = styles;
-            assert!(map.lightmap_atlas.rebuild_for_styles(&map.lighting, &rects, &styles, &prev).is_empty());
+            assert!(
+                map.lightmap_atlas
+                    .rebuild_for_styles(&map.lighting, &rects, &styles, &prev)
+                    .is_empty()
+            );
         }
 
         // 3. urban.mdl 9-way blending, controllers, attachments, spine gait split; v_ak47.mdl events

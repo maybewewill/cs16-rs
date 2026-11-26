@@ -51,7 +51,15 @@ impl OverviewMapTex {
     }
 }
 
-/// Format GoldSrc `StatusText` (`"1 %c1: %p2  %h: %i3%%"`) using `StatusValue` indices.
+/// Format GoldSrc `StatusText` (e.g. `"1 %c1: %p2\n2 %h: %i3%%"` or `"1 : %p2\n2 : Health: %i1%%"`)
+/// using `StatusValue` indices.
+///
+/// Returns `(color_kind, formatted_text)` where `color_kind` is:
+/// - `1`: CT target (`[153, 204, 255]`)
+/// - `2`: Terrorist target (`[255, 64, 64]`)
+/// - `3`: Hostage (`[100, 230, 100]`)
+/// - `4`: VIP target (`[255, 220, 60]`)
+/// - `0`: fallback HUD amber
 pub fn format_status_bar(
     state: &HudState,
     names: &BTreeMap<u8, String>,
@@ -81,6 +89,7 @@ pub fn format_status_bar(
     if (trimmed.contains("%c") || trimmed.contains("%p")) && team_id <= 0 {
         return None;
     }
+    let mut target_slot1: Option<u8> = None;
     let mut lines_out = Vec::new();
     for raw_line in trimmed.split(['\n', '\r']) {
         let mut line = raw_line.trim_start();
@@ -114,6 +123,7 @@ pub fn format_status_bar(
                 match kind {
                     'p' => {
                         if let Some(slot1) = val.filter(|&v| v > 0) {
+                            target_slot1 = u8::try_from(slot1).ok();
                             let slot0 = (slot1 - 1) as u8;
                             let name = names
                                 .get(&slot0)
@@ -143,7 +153,7 @@ pub fn format_status_bar(
                         continue;
                     }
                     'h' => {
-                        out.push_str("HP");
+                        out.push_str(resolve_lbl("#Cstrike_Status_Health", "Health"));
                         i += if idx.is_some() { 3 } else { 2 };
                         continue;
                     }
@@ -161,8 +171,29 @@ pub fn format_status_bar(
             lines_out.push(clean.to_string());
         }
     }
-    let clean = lines_out.join("  ");
-    (!clean.is_empty()).then_some((team_id.max(0) as u8, clean))
+    let clean = lines_out.join("\n");
+    if clean.is_empty() {
+        return None;
+    }
+    // Color by target's actual team (`CT` blue, `TERRORIST` red, VIP yellow, Hostage green).
+    let color_kind = if team_id == 3 {
+        3
+    } else if let Some(slot1) = target_slot1
+        && let Some(player) = state.players.get(&slot1)
+    {
+        if (player.attrib & 4) != 0 {
+            4
+        } else if player.team.eq_ignore_ascii_case("CT") {
+            1
+        } else if player.team.eq_ignore_ascii_case("TERRORIST") {
+            2
+        } else {
+            team_id.max(0) as u8
+        }
+    } else {
+        team_id.max(0) as u8
+    };
+    Some((color_kind, clean))
 }
 
 /// Active directional damage intensities `[front, right, back, left]` in `0.0..=1.0`.

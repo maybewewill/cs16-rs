@@ -51,6 +51,7 @@ image = { version = "0.25", default-features = false, features = ["tga", "png", 
 pollster = "0.4"
 rodio = { version = "0.23", default-features = false, features = ["wav", "mp3", "playback"] }
 serde = { version = "1", features = ["derive"] }
+skrifa = "0.44"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

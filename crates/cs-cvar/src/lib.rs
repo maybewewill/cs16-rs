@@ -159,8 +159,13 @@ pub enum EngineAction {
     RestartRound,
     BotAdd(Option<String>),
     BotKick,
-    Say { team_only: bool, text: String },
-    OpenChat { team_only: bool },
+    Say {
+        team_only: bool,
+        text: String,
+    },
+    OpenChat {
+        team_only: bool,
+    },
     DropWeapon,
     LastInv,
     InvNext,
@@ -175,7 +180,10 @@ pub enum EngineAction {
     /// `cd <play|loop|stop|off> [track]`.
     CdCommand(Vec<String>),
     /// `play <file>` / `playvol <file> <vol>`.
-    PlaySound { sample: String, volume: f32 },
+    PlaySound {
+        sample: String,
+        volume: f32,
+    },
     /// `spk <sentence>` / `speak <sentence>`.
     SpeakSentence(String),
     /// `stopsound`.
@@ -223,7 +231,10 @@ pub enum EngineAction {
     /// `showbriefing`: open map briefing / MOTD.
     ShowBriefing,
     /// `demos` / `startdemos` / `lastdemo`: demo playlist control.
-    Demos { kind: String, args: Vec<String> },
+    Demos {
+        kind: String,
+        args: Vec<String>,
+    },
     /// `displaysoundlist`: print active mixer sound channels.
     DisplaySoundList,
     /// `mcache`: print cached studio/BSP models.
@@ -243,10 +254,16 @@ pub enum EngineAction {
     /// `demo_goto <seconds>`: seek active demo playback to timestamp.
     DemoGoto(f64),
     /// `voice_scale_player <slot> <0.0..2.0>`: set per-player voice gain multiplier.
-    VoiceScalePlayer { slot: u8, scale: f32 },
+    VoiceScalePlayer {
+        slot: u8,
+        scale: f32,
+    },
     /// Server/admin console command (`maps`, `version`, `ping`, `stats`, `user`, etc.).
     ServerCmd(Vec<String>),
-    ActionInput { name: String, pressed: bool },
+    ActionInput {
+        name: String,
+        pressed: bool,
+    },
     /// A command the console does not know, handed on while the client is connected
     /// ([`CVarRegistry::set_forward_unknown`]): the shell sends the line to the server
     /// (`jointeam`, `menuselect`, `radio1` and the rest of the game's own commands).
@@ -274,14 +291,20 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("map", "Load a BSP map (e.g. map de_dust2)"),
     ("changelevel", "Change current map (alias for map)"),
     ("changelevel2", "Change current map in multiplayer"),
-    ("disconnect", "Disconnect from current map/server to main menu"),
+    (
+        "disconnect",
+        "Disconnect from current map/server to main menu",
+    ),
     ("retry", "Reconnect to the last server address"),
     ("reconnect", "Reconnect to the current/last server"),
     ("restart", "Restart current local map"),
     ("_restart", "Restart current local map"),
     ("shutdownserver", "Stop local server and disconnect to menu"),
     ("fullupdate", "Force full uncompressed entity snapshot"),
-    ("dlfile", "Download a resource file from the connected server"),
+    (
+        "dlfile",
+        "Download a resource file from the connected server",
+    ),
     ("showbriefing", "Display map briefing / MOTD window"),
     ("demos", "Cycle/play queued demo playlist"),
     ("startdemos", "Start playing a list of demos"),
@@ -294,7 +317,10 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("exit", "Exit the game"),
     ("status", "Show current engine / map status"),
     ("version", "Show engine build and Protocol 48 version"),
-    ("maps", "List available BSP maps (optional substring filter)"),
+    (
+        "maps",
+        "List available BSP maps (optional substring filter)",
+    ),
     ("ping", "Show connected clients and ping"),
     ("stats", "Show server/engine CPU and tick stats"),
     ("stat", "Show server/engine CPU and tick stats"),
@@ -327,8 +353,14 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("motd_write", "Write message of the day to motdfile"),
     ("tell", "Send a private message to a player"),
     ("noclip", "Toggle free-camera flight mode"),
-    ("notarget", "Toggle FL_NOTARGET (bots ignore player, requires sv_cheats 1)"),
-    ("fly", "Toggle MOVETYPE_FLY flight mode (requires sv_cheats 1)"),
+    (
+        "notarget",
+        "Toggle FL_NOTARGET (bots ignore player, requires sv_cheats 1)",
+    ),
+    (
+        "fly",
+        "Toggle MOVETYPE_FLY flight mode (requires sv_cheats 1)",
+    ),
     ("setpos", "Teleport camera/player to X Y Z"),
     ("getpos", "Print current position and view angles"),
     ("writecfg", "Save archived CVars and binds to config.cfg"),
@@ -341,6 +373,14 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("buyammo2", "Buy one secondary ammo clip"),
     ("autobuy", "Execute autobuy equipment purchase"),
     ("rebuy", "Rebuy previous round equipment"),
+    ("cl_autobuy", "Execute autobuy equipment purchase"),
+    ("cl_rebuy", "Rebuy previous round equipment"),
+    ("cl_setautobuy", "Configure autobuy priority item list"),
+    ("cl_setrebuy", "Configure rebuy priority category list"),
+    (
+        "stuffcmds",
+        "Execute queued startup command-line statements",
+    ),
     ("chooseteam", "Open team selection menu"),
     ("give", "Give a weapon directly (e.g. give ak47)"),
     ("god", "Toggle invulnerability"),
@@ -372,9 +412,18 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("radio1", "Open standard radio menu"),
     ("radio2", "Open group radio menu"),
     ("radio3", "Open report radio menu"),
-    ("impulse", "Send impulse command (100=flashlight, 201=spray)"),
-    ("mp3", "Control MP3 background music playback (play/loop/stop)"),
-    ("cd", "Control CD/soundtrack track playback (play/loop/stop/off)"),
+    (
+        "impulse",
+        "Send impulse command (100=flashlight, 201=spray)",
+    ),
+    (
+        "mp3",
+        "Control MP3 background music playback (play/loop/stop)",
+    ),
+    (
+        "cd",
+        "Control CD/soundtrack track playback (play/loop/stop/off)",
+    ),
     ("play", "Play a sound effect locally"),
     ("playvol", "Play a sound effect locally at specified volume"),
     ("spk", "Speak a sentences.txt / VOX phrase locally"),
@@ -464,33 +513,96 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("_sethdmodels", "[compat] HD models helper"),
     ("_setrenderer", "[compat] Renderer helper"),
     ("_setvideomode", "[compat] Video mode helper"),
-    ("rethrow", "Re-throw last thrown grenade (requires sv_cheats 1)"),
-    ("sv_rethrow_last_grenade", "Re-throw last thrown grenade (requires sv_cheats 1)"),
-    ("give_all", "Give full armor, defuser, grenades, and full ammo (requires sv_cheats 1)"),
-    ("ammo_full", "Refill primary and secondary reserve ammo (requires sv_cheats 1)"),
-    ("demo_timescale", "Set demo playback speed multiplier (0.1..4.0)"),
+    (
+        "rethrow",
+        "Re-throw last thrown grenade (requires sv_cheats 1)",
+    ),
+    (
+        "sv_rethrow_last_grenade",
+        "Re-throw last thrown grenade (requires sv_cheats 1)",
+    ),
+    (
+        "give_all",
+        "Give full armor, defuser, grenades, and full ammo (requires sv_cheats 1)",
+    ),
+    (
+        "ammo_full",
+        "Refill primary and secondary reserve ammo (requires sv_cheats 1)",
+    ),
+    (
+        "demo_timescale",
+        "Set demo playback speed multiplier (0.1..4.0)",
+    ),
     ("demo_pause", "Pause active demo playback"),
     ("demo_resume", "Resume active demo playback"),
     ("demo_togglepause", "Toggle active demo playback pause"),
-    ("demo_goto", "Seek active demo playback to timestamp in seconds"),
-    ("voice_scale_player", "Set per-player incoming voice gain multiplier (<slot> <0.0..2.0>)"),
-    ("cfg_diff", "Print only CVars whose value differs from the vanilla CS 1.6 default"),
-    ("lo3", "Run competitive Live on Three (3-restart) scrim sequence"),
-    ("mp_live_on_three", "Run competitive Live on Three (3-restart) scrim sequence"),
-    ("cp", "Save a KZ checkpoint on solid ground (requires sv_kz_mode 1)"),
-    ("tp", "Teleport to latest KZ checkpoint (requires sv_kz_mode 1)"),
-    ("gocheck", "Teleport to latest KZ checkpoint (requires sv_kz_mode 1)"),
-    ("prevcp", "Step back to previous KZ checkpoint (requires sv_kz_mode 1)"),
-    ("stuck", "Step back to previous KZ checkpoint (requires sv_kz_mode 1)"),
-    ("start", "Teleport to KZ run start and reset timer (requires sv_kz_mode 1)"),
-    ("reset", "Reset KZ timer and checkpoints (requires sv_kz_mode 1)"),
-    ("mod_list", "List loaded polyglot server plugins (WASM, Python, AMXX)"),
-    ("amx_plugins", "List loaded polyglot server plugins (AMX Mod X alias)"),
+    (
+        "demo_goto",
+        "Seek active demo playback to timestamp in seconds",
+    ),
+    (
+        "voice_scale_player",
+        "Set per-player incoming voice gain multiplier (<slot> <0.0..2.0>)",
+    ),
+    (
+        "cfg_diff",
+        "Print only CVars whose value differs from the vanilla CS 1.6 default",
+    ),
+    (
+        "lo3",
+        "Run competitive Live on Three (3-restart) scrim sequence",
+    ),
+    (
+        "mp_live_on_three",
+        "Run competitive Live on Three (3-restart) scrim sequence",
+    ),
+    (
+        "cp",
+        "Save a KZ checkpoint on solid ground (requires sv_kz_mode 1)",
+    ),
+    (
+        "tp",
+        "Teleport to latest KZ checkpoint (requires sv_kz_mode 1)",
+    ),
+    (
+        "gocheck",
+        "Teleport to latest KZ checkpoint (requires sv_kz_mode 1)",
+    ),
+    (
+        "prevcp",
+        "Step back to previous KZ checkpoint (requires sv_kz_mode 1)",
+    ),
+    (
+        "stuck",
+        "Step back to previous KZ checkpoint (requires sv_kz_mode 1)",
+    ),
+    (
+        "start",
+        "Teleport to KZ run start and reset timer (requires sv_kz_mode 1)",
+    ),
+    (
+        "reset",
+        "Reset KZ timer and checkpoints (requires sv_kz_mode 1)",
+    ),
+    (
+        "mod_list",
+        "List loaded polyglot server plugins (WASM, Python, AMXX)",
+    ),
+    (
+        "amx_plugins",
+        "List loaded polyglot server plugins (AMX Mod X alias)",
+    ),
     ("mod_pause", "Pause a loaded server plugin by ID"),
     ("mod_unpause", "Resume a paused server plugin by ID"),
-    ("mod_reload", "Hot-reload one server plugin or 'all' from disk"),
+    (
+        "mod_reload",
+        "Hot-reload one server plugin or 'all' from disk",
+    ),
     ("mod_unload", "Unload a server plugin by ID"),
-    ("mod_stats", "Show live per-plugin CPU/memory resource monitor (resmon)"),
+    (
+        "mod_stats",
+        "Show live per-plugin CPU/memory resource monitor (resmon)",
+    ),
 ];
 
 /// Commands that never go to a server, even when the console does not know them: the rcon and
@@ -516,6 +628,17 @@ pub const NEVER_FORWARDED: &[&str] = &[
     "map",
     "changelevel",
 ];
+
+/// A single live autocomplete suggestion entry for `CGameConsoleDialog`'s `m_pCompletionList`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionEntry {
+    /// Text inserted into the console input entry when selected.
+    pub fill: String,
+    /// Formatted popup row (`<cvar> = "<val>" (def. "<def>")` or `<cmd>` / `map <bsp>`).
+    pub display: String,
+    /// `true` when this entry is a registered CVar.
+    pub is_cvar: bool,
+}
 
 /// Whether a command (lowercase) must stay local.
 pub fn is_never_forwarded(cmd: &str) -> bool {
@@ -665,7 +788,9 @@ impl CVarRegistry {
 
     /// Drains `FCVAR_USERINFO` CVars modified since the last call as `(name, value)` pairs.
     pub fn take_dirty_userinfo(&mut self) -> Vec<(String, String)> {
-        let keys: Vec<String> = std::mem::take(&mut self.userinfo_dirty).into_iter().collect();
+        let keys: Vec<String> = std::mem::take(&mut self.userinfo_dirty)
+            .into_iter()
+            .collect();
         keys.into_iter()
             .filter_map(|k| self.vars.get(&k).map(|c| (k, c.value.clone())))
             .collect()
@@ -769,6 +894,15 @@ impl CVarRegistry {
             .iter()
             .find(|(_, cmd)| cmd.eq_ignore_ascii_case(command))
             .map(|(k, _)| k.as_str())
+    }
+
+    /// Return all keys bound to `command` (primary + alternate), ordered deterministically.
+    pub fn keys_for_command(&self, command: &str) -> Vec<&str> {
+        self.binds
+            .iter()
+            .filter(|(_, cmd)| cmd.eq_ignore_ascii_case(command))
+            .map(|(k, _)| k.as_str())
+            .collect()
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -992,7 +1126,12 @@ impl CVarRegistry {
         None
     }
 
-    fn execute_tokens(&mut self, tokens: &[String], _depth: usize, actions: &mut Vec<EngineAction>) {
+    fn execute_tokens(
+        &mut self,
+        tokens: &[String],
+        _depth: usize,
+        actions: &mut Vec<EngineAction>,
+    ) {
         if tokens.is_empty() {
             return;
         }
@@ -1147,7 +1286,10 @@ impl CVarRegistry {
                 };
                 let next = if args.len() >= 3 {
                     let choices = &args[1..];
-                    let pos = choices.iter().position(|c| c == &current).unwrap_or(choices.len() - 1);
+                    let pos = choices
+                        .iter()
+                        .position(|c| c == &current)
+                        .unwrap_or(choices.len() - 1);
                     choices[(pos + 1) % choices.len()].clone()
                 } else if current == "0" || current.eq_ignore_ascii_case("false") {
                     "1".to_string()
@@ -1158,7 +1300,10 @@ impl CVarRegistry {
                 self.info(format!("\"{key}\" is \"{next}\""));
             }
             "cvarlist" => {
-                let prefix = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                let prefix = args
+                    .first()
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
                 let lines: Vec<String> = self
                     .vars
                     .values()
@@ -1172,7 +1317,10 @@ impl CVarRegistry {
                 self.info(format!("{count} CVars total"));
             }
             "cmdlist" => {
-                let prefix = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                let prefix = args
+                    .first()
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
                 let mut count = 0;
                 for (name, desc) in KNOWN_COMMANDS {
                     if name.starts_with(&prefix) {
@@ -1202,7 +1350,12 @@ impl CVarRegistry {
                         c.name.contains(&needle_l)
                             || c.description.to_ascii_lowercase().contains(&needle_l)
                     })
-                    .map(|c| format!("  [cvar] {:<22} = \"{}\" - {}", c.name, c.value, c.description))
+                    .map(|c| {
+                        format!(
+                            "  [cvar] {:<22} = \"{}\" - {}",
+                            c.name, c.value, c.description
+                        )
+                    })
                     .collect();
                 found += matched_vars.len();
                 for line in matched_vars {
@@ -1252,10 +1405,27 @@ impl CVarRegistry {
             "status" => actions.push(EngineAction::Status),
             "force_centerview" | "centerview" => actions.push(EngineAction::ForceCenterView),
             "noclip" => actions.push(EngineAction::ToggleNoclip),
-            "notarget" | "fly" | "rethrow" | "sv_rethrow_last_grenade" | "give_all"
-            | "ammo_full" | "cp" | "tp" | "gocheck" | "prevcp" | "stuck" | "start"
-            | "reset" | "autobuy" | "rebuy" | "setinfo" | "fullinfo" | "new" | "sendres"
-            | "spawn" | "sendents" => {
+            "notarget"
+            | "fly"
+            | "rethrow"
+            | "sv_rethrow_last_grenade"
+            | "give_all"
+            | "ammo_full"
+            | "cp"
+            | "tp"
+            | "gocheck"
+            | "prevcp"
+            | "stuck"
+            | "start"
+            | "reset"
+            | "autobuy"
+            | "rebuy"
+            | "setinfo"
+            | "fullinfo"
+            | "new"
+            | "sendres"
+            | "spawn"
+            | "sendents" => {
                 if self.forward_unknown {
                     actions.push(EngineAction::Forward(tokens.to_vec()));
                 } else if matches!(
@@ -1310,8 +1480,7 @@ impl CVarRegistry {
             }
             "voice_scale_player" => {
                 if args.len() >= 2
-                    && let (Ok(slot), Ok(scale)) =
-                        (args[0].parse::<u8>(), args[1].parse::<f32>())
+                    && let (Ok(slot), Ok(scale)) = (args[0].parse::<u8>(), args[1].parse::<f32>())
                     && slot < 32
                     && scale.is_finite()
                 {
@@ -1382,20 +1551,19 @@ impl CVarRegistry {
                 actions.push(EngineAction::BuyItem(cmd));
             }
             "ak47" | "m4a1" | "awp" | "deagle" | "usp" | "glock" | "p228" | "fiveseven"
-            | "elites" | "elite" | "m3" | "xm1014" | "mp5" | "mac10" | "tmp" | "ump45"
-            | "p90" | "famas" | "galil" | "aug" | "sg552" | "scout" | "g3sg1" | "sg550"
-            | "m249" | "vest" | "vesthelm" | "defuser" | "hegren" | "flash" | "sgren"
-            | "nvgs" => actions.push(EngineAction::BuyItem(cmd)),
+            | "elites" | "elite" | "m3" | "xm1014" | "mp5" | "mac10" | "tmp" | "ump45" | "p90"
+            | "famas" | "galil" | "aug" | "sg552" | "scout" | "g3sg1" | "sg550" | "m249"
+            | "vest" | "vesthelm" | "defuser" | "hegren" | "flash" | "sgren" | "nvgs" => {
+                actions.push(EngineAction::BuyItem(cmd))
+            }
             "nightvision" => actions.push(EngineAction::ToggleNightVision),
             "radio1" => actions.push(EngineAction::OpenRadio(1)),
             "radio2" => actions.push(EngineAction::OpenRadio(2)),
             "radio3" => actions.push(EngineAction::OpenRadio(3)),
-            "impulse" => {
-                match args.first().and_then(|a| a.parse::<u8>().ok()) {
-                    Some(n) => actions.push(EngineAction::Impulse(n)),
-                    None => self.info("Usage: impulse <0-255>"),
-                }
-            }
+            "impulse" => match args.first().and_then(|a| a.parse::<u8>().ok()) {
+                Some(n) => actions.push(EngineAction::Impulse(n)),
+                None => self.info("Usage: impulse <0-255>"),
+            },
             "chooseteam" => actions.push(EngineAction::ChooseTeam),
             "give" => {
                 if let Some(w) = args.first() {
@@ -1512,17 +1680,23 @@ impl CVarRegistry {
                 actions.push(EngineAction::SetMaster(args.to_vec()));
             }
             "spec_mode" => {
-                let mode = args.first().and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
+                let mode = args
+                    .first()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(-1);
                 actions.push(EngineAction::SpecMode(mode));
             }
             "spec_menu" => {
-                let vis = args.first().and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
+                let vis = args
+                    .first()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(1);
                 actions.push(EngineAction::SpecMenu(vis));
             }
             "toggleconsole" => actions.push(EngineAction::ToggleConsole),
             "cancelselect" => actions.push(EngineAction::ToggleMenu),
             "heartbeat" | "reload" | "soundfade" | "key_rotate" | "viewframe" | "viewmodel"
-            | "viewnext" | "viewprev" | "_set_vid_level" | "_setaddons_folder"
+            | "viewnext" | "viewprev" | "stuffcmds" | "_set_vid_level" | "_setaddons_folder"
             | "_setgamedir" | "_sethdmodels" | "_setrenderer" | "_setvideomode" => {
                 // Handled/accepted legacy and compatibility commands (no unknown-command warning).
             }
@@ -1543,7 +1717,9 @@ impl CVarRegistry {
                     }
                 } else if is_never_forwarded(&cmd) {
                     // The user's own: passwords, config and key commands stay on this machine.
-                    self.warn(format!("\"{cmd}\" is a local command and is not sent to the server"));
+                    self.warn(format!(
+                        "\"{cmd}\" is a local command and is not sent to the server"
+                    ));
                 } else if self.forward_unknown {
                     actions.push(EngineAction::Forward(tokens.to_vec()));
                 } else {
@@ -1556,7 +1732,11 @@ impl CVarRegistry {
 
     /// Tab-complete the current console input string.
     /// Returns `(completed_text, matching_candidates)`.
-    pub fn complete(&self, input: &str, available_maps: &[String]) -> (Option<String>, Vec<String>) {
+    pub fn complete(
+        &self,
+        input: &str,
+        available_maps: &[String],
+    ) -> (Option<String>, Vec<String>) {
         let trimmed_start = input.trim_start();
         if trimmed_start.is_empty() {
             return (None, Vec::new());
@@ -1600,6 +1780,75 @@ impl CVarRegistry {
         matches.dedup();
         let completed = common_prefix(&matches);
         (completed, matches)
+    }
+
+    /// Live `CGameConsoleDialog` autocomplete dropdown entries matching `input`:
+    /// - For `map <partial>` / `changelevel <partial>`, returns `map <bsp_name>`.
+    /// - For single-word input, returns CVars formatted as `<name> = "<value>" (def. "<default>")`
+    ///   and commands formatted as `<cmd_name>`, sorted alphabetically.
+    pub fn completion_entries(
+        &self,
+        input: &str,
+        available_maps: &[String],
+    ) -> Vec<CompletionEntry> {
+        let trimmed_start = input.trim_start();
+        if trimmed_start.is_empty() {
+            return Vec::new();
+        }
+
+        let lower = trimmed_start.to_ascii_lowercase();
+        for prefix_cmd in ["map ", "changelevel "] {
+            if let Some(rest) = lower.strip_prefix(prefix_cmd) {
+                let needle = rest.trim_start();
+                let mut out: Vec<CompletionEntry> = available_maps
+                    .iter()
+                    .filter(|m| m.to_ascii_lowercase().starts_with(needle))
+                    .map(|m| {
+                        let full = format!("{prefix_cmd}{m}");
+                        CompletionEntry {
+                            display: full.clone(),
+                            fill: full,
+                            is_cvar: false,
+                        }
+                    })
+                    .collect();
+                out.sort_by(|a, b| a.fill.cmp(&b.fill));
+                out.dedup_by(|a, b| a.fill == b.fill);
+                return out;
+            }
+        }
+
+        if trimmed_start.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+
+        let mut map: BTreeMap<String, CompletionEntry> = BTreeMap::new();
+        for (cmd, _) in KNOWN_COMMANDS {
+            if cmd.starts_with(&lower) {
+                let name = (*cmd).to_string();
+                map.entry(name.clone()).or_insert(CompletionEntry {
+                    fill: name.clone(),
+                    display: name,
+                    is_cvar: false,
+                });
+            }
+        }
+        for (name, cvar) in &self.vars {
+            if name.starts_with(&lower) {
+                map.insert(
+                    name.clone(),
+                    CompletionEntry {
+                        fill: name.clone(),
+                        display: format!(
+                            "{name} = \"{}\" (def. \"{}\")",
+                            cvar.value, cvar.default_value
+                        ),
+                        is_cvar: true,
+                    },
+                );
+            }
+        }
+        map.into_values().collect()
     }
 
     /// Serialize archived CVars and key bindings to authentic CS 1.6 `config.cfg` format.
@@ -1663,6 +1912,55 @@ fn common_prefix(items: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn retail_defaults_binds_and_completion_entries_match_cs16() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert_eq!(reg.get_str("developer"), "0");
+        assert_eq!(reg.get_str("sv_maxupdaterate"), "100.0");
+        assert_eq!(reg.get_str("cl_viewmodel_lag"), "0");
+        assert_eq!(reg.get_str("m_customaccel_exponent"), "1");
+        assert_eq!(reg.get_str("gl_widescreen_yfov"), "1");
+        assert_eq!(reg.get_str("cl_corpsestay"), "600");
+
+        for (key, expected) in [
+            ("f1", "autobuy"),
+            ("f2", "rebuy"),
+            ("o", "buyequip"),
+            ("i", "showbriefing"),
+            ("6", "slot6"),
+            ("7", "slot7"),
+            ("8", "slot8"),
+            ("9", "slot9"),
+            ("0", "slot10"),
+            ("mwheelup", "invprev"),
+            ("mwheeldown", "invnext"),
+            ("pause", "pause"),
+        ] {
+            assert_eq!(
+                reg.bind_for_key(key),
+                Some(expected),
+                "default bind for {key}"
+            );
+        }
+
+        reg.set("sv_gravity", "700");
+        let cvar_hits = reg.completion_entries("sv_grav", &[]);
+        assert_eq!(cvar_hits.len(), 1);
+        assert!(cvar_hits[0].is_cvar);
+        assert_eq!(cvar_hits[0].fill, "sv_gravity");
+        assert_eq!(cvar_hits[0].display, "sv_gravity = \"700\" (def. \"800\")");
+
+        let maps = vec![
+            "de_dust2".to_string(),
+            "de_inferno".to_string(),
+            "cs_office".to_string(),
+        ];
+        let map_hits = reg.completion_entries("map de_", &maps);
+        assert_eq!(map_hits.len(), 2);
+        assert_eq!(map_hits[0].fill, "map de_dust2");
+        assert_eq!(map_hits[1].fill, "map de_inferno");
+    }
+
+    #[test]
     fn unknown_commands_are_forwarded_only_while_connected() {
         let mut reg = CVarRegistry::new_with_defaults();
         let none = reg.execute_script("jointeam 2");
@@ -1682,10 +1980,18 @@ mod tests {
     fn known_commands_and_cvars_are_not_forwarded() {
         let mut reg = CVarRegistry::new_with_defaults();
         reg.set_forward_unknown(true);
-        for line in ["sensitivity 4", "echo hi", "bind x +use", "map de_dust2", "say hello"] {
+        for line in [
+            "sensitivity 4",
+            "echo hi",
+            "bind x +use",
+            "map de_dust2",
+            "say hello",
+        ] {
             let actions = reg.execute_script(line);
             assert!(
-                !actions.iter().any(|a| matches!(a, EngineAction::Forward(_))),
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, EngineAction::Forward(_))),
                 "{line}: {actions:?}"
             );
         }
@@ -1820,10 +2126,16 @@ mod tests {
             multiplayer: true,
             cheats_enabled: false,
         };
-        assert!(reg.set_with_context("sv_test_sp", "1", mp_no_cheats).is_err());
-        assert!(reg.set_with_context("sv_test_cheat", "1", mp_no_cheats).is_err());
-        assert!(reg
-            .set_with_context(
+        assert!(
+            reg.set_with_context("sv_test_sp", "1", mp_no_cheats)
+                .is_err()
+        );
+        assert!(
+            reg.set_with_context("sv_test_cheat", "1", mp_no_cheats)
+                .is_err()
+        );
+        assert!(
+            reg.set_with_context(
                 "sv_test_cheat",
                 "1",
                 CvarSetContext {
@@ -1832,7 +2144,8 @@ mod tests {
                     cheats_enabled: true,
                 },
             )
-            .unwrap());
+            .unwrap()
+        );
         assert_eq!(reg.get_str("sv_test_cheat"), "1");
 
         reg.set_with_context("sv_test_print", "hi\x07\x7F!", mp_no_cheats)
@@ -1843,12 +2156,18 @@ mod tests {
         assert_eq!(reg.get_str("sv_test_trim"), "padded");
 
         assert_eq!(
-            reg.vars().get("sv_test_secret").unwrap().public_rules_value(),
+            reg.vars()
+                .get("sv_test_secret")
+                .unwrap()
+                .public_rules_value(),
             "1"
         );
         reg.set("sv_test_secret", "");
         assert_eq!(
-            reg.vars().get("sv_test_secret").unwrap().public_rules_value(),
+            reg.vars()
+                .get("sv_test_secret")
+                .unwrap()
+                .public_rules_value(),
             "0"
         );
 
@@ -1966,7 +2285,11 @@ mod tests {
         let _ = reg.take_dirty_userinfo();
         reg.set("cl_autowepswitch", "0");
         let dirty = reg.take_dirty_userinfo();
-        assert!(dirty.iter().any(|(k, v)| k == "_cl_autowepswitch" && v == "0"));
+        assert!(
+            dirty
+                .iter()
+                .any(|(k, v)| k == "_cl_autowepswitch" && v == "0")
+        );
         assert_eq!(reg.get_str("_cl_autowepswitch"), "0");
     }
 
@@ -1999,13 +2322,27 @@ mod tests {
         reg.set("sensitivity", "2.5");
         let diffs = reg.diff_default_cvars();
         assert_eq!(diffs.len(), 2);
-        assert!(diffs.iter().any(|(n, v, d)| *n == "cl_showspeed" && *v == "1" && *d == "0"));
-        assert!(diffs.iter().any(|(n, v, d)| *n == "sensitivity" && *v == "2.5" && *d == "3.0"));
+        assert!(
+            diffs
+                .iter()
+                .any(|(n, v, d)| *n == "cl_showspeed" && *v == "1" && *d == "0")
+        );
+        assert!(
+            diffs
+                .iter()
+                .any(|(n, v, d)| *n == "sensitivity" && *v == "2.5" && *d == "3.0")
+        );
         let _ = reg.execute_script("cfg_diff");
-        assert!(reg.log_lines().iter().any(|l| l.text.contains("2 modified CVars")));
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text.contains("2 modified CVars"))
+        );
 
         assert_eq!(
-            reg.execute_script("demo_timescale 0.5; demo_pause; demo_resume; demo_togglepause; demo_goto 12.5"),
+            reg.execute_script(
+                "demo_timescale 0.5; demo_pause; demo_resume; demo_togglepause; demo_goto 12.5"
+            ),
             vec![
                 EngineAction::DemoTimescale(0.5),
                 EngineAction::DemoPause,
@@ -2016,7 +2353,10 @@ mod tests {
         );
         assert_eq!(
             reg.execute_script("voice_scale_player 3 0.75"),
-            vec![EngineAction::VoiceScalePlayer { slot: 3, scale: 0.75 }]
+            vec![EngineAction::VoiceScalePlayer {
+                slot: 3,
+                scale: 0.75
+            }]
         );
     }
 }

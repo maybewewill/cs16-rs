@@ -10,18 +10,28 @@ use std::collections::BTreeMap;
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
-use egui::{Color32, CornerRadius, Key, Pos2, Rect, RichText, Sense, TextureHandle, Vec2};
+use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, TextureHandle, Vec2};
 
-use crate::ui::vgui2::controls::{
-    ListColumn, VguiListPanelState, draw_vgui_progress_bar, draw_vgui_text_entry,
-};
-use crate::ui::vgui2::{
-    TrackerButtonCfg, TrackerCtx, VguiRuntime, draw_tracker_button_rect,
-    draw_tracker_close_button, draw_tracker_list_panel_rect, paint_tracker_bevel_rect,
-    paint_tracker_label_rect,
-};
 use crate::ui::vgui_assets::{TrackerWindowCfg, show_tracker_window};
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
+use crate::ui::vgui2::controls::{
+    ListColumn, VguiListPanelState, draw_tracker_text_entry_rect, draw_vgui_progress_bar,
+};
+use crate::ui::vgui2::{
+    TrackerButtonCfg, TrackerCtx, VguiRuntime, draw_tracker_button_rect, draw_tracker_close_button,
+    draw_tracker_list_panel_rect, paint_tracker_bevel_rect, paint_tracker_label_rect,
+};
+
+fn dialog_tracker_ctx<'a>(ctx: &'a egui::Context, d: &'a DialogRenderCtx<'a>) -> TrackerCtx<'a> {
+    let screen = ctx.content_rect();
+    TrackerCtx {
+        ctx,
+        vfs: d.vfs,
+        palette: d.palette,
+        screen_h: screen.height().round().max(480.0) as u32,
+        scale: (screen.height() / 720.0).max(1.0),
+    }
+}
 
 /// Render context for modal `TrackerScheme.res` GameUI dialogs.
 pub struct DialogRenderCtx<'a> {
@@ -86,10 +96,27 @@ impl LoadingDialogUi {
                 vfs: d.vfs,
             },
             |ui, rt| {
-                ui.label(RichText::new(status).color(d.palette.base_text));
+                let tc = dialog_tracker_ctx(ctx, d);
+                let (st_r, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width().max(260.0), 18.0),
+                    Sense::hover(),
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    st_r,
+                    &status,
+                    "Default",
+                    TextAlignment::West,
+                    d.palette.base_text,
+                    false,
+                    true,
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 22.0), egui::Sense::hover());
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(260.0, 22.0), egui::Sense::hover());
                     draw_vgui_progress_bar(ui.painter(), bar_rect, self.progress, d.palette);
                     if rt
                         .draw_tracker_button(
@@ -111,8 +138,24 @@ impl LoadingDialogUi {
                 });
                 if let Some((ref label, frac)) = self.secondary_progress {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(label).small().color(d.palette.dim_text));
-                    let (b2, _) = ui.allocate_exact_size(Vec2::new(260.0, 16.0), egui::Sense::hover());
+                    let (sub_r, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width().max(260.0), 16.0),
+                        Sense::hover(),
+                    );
+                    paint_tracker_label_rect(
+                        ui.painter(),
+                        rt,
+                        &tc,
+                        sub_r,
+                        label,
+                        "DefaultSmall",
+                        TextAlignment::West,
+                        d.palette.dim_text,
+                        false,
+                        true,
+                    );
+                    let (b2, _) =
+                        ui.allocate_exact_size(Vec2::new(260.0, 16.0), egui::Sense::hover());
                     draw_vgui_progress_bar(ui.painter(), b2, frac, d.palette);
                 }
             },
@@ -142,8 +185,14 @@ impl Default for PlayerListDialogUi {
             muted_mask: 0,
             list: VguiListPanelState {
                 columns: vec![
-                    ListColumn { name: "Player Name".into(), width: 240 },
-                    ListColumn { name: "Properties".into(), width: 150 },
+                    ListColumn {
+                        name: "Player Name".into(),
+                        width: 240,
+                    },
+                    ListColumn {
+                        name: "Properties".into(),
+                        width: 150,
+                    },
                 ],
                 ..Default::default()
             },
@@ -165,7 +214,11 @@ impl PlayerListDialogUi {
             self.slot_order.push(slot);
             self.list.rows.push(vec![
                 name.clone(),
-                if muted { "Muted".into() } else { "Active".into() },
+                if muted {
+                    "Muted".into()
+                } else {
+                    "Active".into()
+                },
             ]);
         }
     }
@@ -229,8 +282,12 @@ impl PlayerListDialogUi {
         let max_x = (screen.right() - dlg_w).max(screen.left());
         let max_y = (screen.bottom() - dlg_h).max(screen.top());
         let dlg_min = Pos2::new(
-            (default_x + self.drag_offset.x).clamp(screen.left(), max_x).round(),
-            (default_y + self.drag_offset.y).clamp(screen.top(), max_y).round(),
+            (default_x + self.drag_offset.x)
+                .clamp(screen.left(), max_x)
+                .round(),
+            (default_y + self.drag_offset.y)
+                .clamp(screen.top(), max_y)
+                .round(),
         );
         let dlg_rect = Rect::from_min_size(dlg_min, Vec2::new(dlg_w, dlg_h));
 
@@ -239,7 +296,10 @@ impl PlayerListDialogUi {
         let title = loc_or("#GameUI_CurrentPlayers", "Current Players");
         let col_name = loc_or("#GameUI_PlayerName", "Player Name");
         let col_props = loc_or("#GameUI_Properties", "Properties");
-        let empty_lbl = loc_or("#GameUI_NoOtherPlayersInGame", "There are no other players in the game.");
+        let empty_lbl = loc_or(
+            "#GameUI_NoOtherPlayersInGame",
+            "There are no other players in the game.",
+        );
         let mute_lbl = loc_or("#GameUI_MuteIngameVoice", "Mute in-game voice");
         let close_lbl = loc_or("#GameUI_Close", "Close");
 
@@ -493,10 +553,49 @@ impl DemoPlayerUi {
                 vfs: d.vfs,
             },
             |ui, rt| {
+                let tc = dialog_tracker_ctx(ctx, d);
                 ui.horizontal(|ui| {
-                    ui.label("Demo:");
-                    ui.text_edit_singleline(&mut self.selected_demo);
-                    if ui.button("Load").clicked() && !self.selected_demo.trim().is_empty() {
+                    let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), Sense::hover());
+                    paint_tracker_label_rect(
+                        ui.painter(),
+                        rt,
+                        &tc,
+                        lbl_r,
+                        "Demo:",
+                        "Default",
+                        TextAlignment::West,
+                        d.palette.base_text,
+                        false,
+                        true,
+                    );
+                    let (ed_r, _) = ui.allocate_exact_size(Vec2::new(220.0, 22.0), Sense::hover());
+                    draw_tracker_text_entry_rect(
+                        ui,
+                        rt,
+                        &tc,
+                        "dlg_demo_path",
+                        ed_r,
+                        &mut self.selected_demo,
+                        false,
+                        false,
+                        true,
+                    );
+                    if rt
+                        .draw_tracker_button(
+                            ui,
+                            d.vfs,
+                            d.palette,
+                            &TrackerButtonCfg {
+                                id: "dlg_demo_load",
+                                label: "Load",
+                                min_size: Vec2::new(58.0, 22.0),
+                                default_btn: true,
+                                enabled: true,
+                            },
+                        )
+                        .clicked()
+                        && !self.selected_demo.trim().is_empty()
+                    {
                         let name = self.selected_demo.trim().to_string();
                         self.load_demo(&name);
                         actions.push(DemoUiAction::Load(name));
@@ -504,7 +603,10 @@ impl DemoPlayerUi {
                 });
                 let prev_tick = self.tick;
                 if ui
-                    .add(egui::Slider::new(&mut self.tick, 0..=self.total_ticks.max(1)).text("Tick"))
+                    .add(
+                        egui::Slider::new(&mut self.tick, 0..=self.total_ticks.max(1))
+                            .show_value(false),
+                    )
                     .changed()
                     && self.tick != prev_tick
                     && self.duration_secs > 0.0
@@ -546,12 +648,17 @@ impl DemoPlayerUi {
                                 Color32::WHITE,
                             );
                         } else {
-                            ui.painter().text(
-                                btn_r.center(),
-                                egui::Align2::CENTER_CENTER,
+                            paint_tracker_label_rect(
+                                ui.painter(),
+                                rt,
+                                &tc,
+                                btn_r,
                                 lbl,
-                                egui::FontId::proportional(11.0),
+                                "DefaultSmall",
+                                TextAlignment::Center,
                                 d.palette.base_text,
+                                false,
+                                true,
                             );
                         }
                         if resp.clicked() {
@@ -570,7 +677,19 @@ impl DemoPlayerUi {
                             }
                         }
                     }
-                    ui.label(format!("{:.2}x", self.speed));
+                    let (spd_r, _) = ui.allocate_exact_size(Vec2::new(48.0, 22.0), Sense::hover());
+                    paint_tracker_label_rect(
+                        ui.painter(),
+                        rt,
+                        &tc,
+                        spd_r,
+                        &format!("{:.2}x", self.speed),
+                        "Default",
+                        TextAlignment::West,
+                        d.palette.base_text,
+                        false,
+                        true,
+                    );
                 });
             },
         );
@@ -624,8 +743,32 @@ impl ServerPasswordUi {
                 vfs: d.vfs,
             },
             |ui, rt| {
-                ui.label(format!("Enter password for {}:", self.target_addr));
-                draw_vgui_text_entry(ui, &mut self.password, true, false, 280.0);
+                let tc = dialog_tracker_ctx(ctx, d);
+                let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(290.0, 20.0), Sense::hover());
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    lbl_r,
+                    &format!("Enter password for {}:", self.target_addr),
+                    "Default",
+                    TextAlignment::West,
+                    d.palette.base_text,
+                    false,
+                    true,
+                );
+                let (ed_r, _) = ui.allocate_exact_size(Vec2::new(280.0, 24.0), Sense::hover());
+                draw_tracker_text_entry_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_server_password",
+                    ed_r,
+                    &mut self.password,
+                    true,
+                    false,
+                    true,
+                );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if rt
@@ -709,7 +852,11 @@ impl DisconnectErrorDialog {
             &mut still_open,
             &TrackerWindowCfg {
                 id: "cs16_vgui_disconnect_err",
-                title: if self.title.is_empty() { "Disconnected" } else { &self.title },
+                title: if self.title.is_empty() {
+                    "Disconnected"
+                } else {
+                    &self.title
+                },
                 default_pos: Pos2::new(250.0, 210.0),
                 default_size: Vec2::new(370.0, 145.0),
                 min_size: Vec2::new(300.0, 120.0),
@@ -719,7 +866,20 @@ impl DisconnectErrorDialog {
                 vfs: d.vfs,
             },
             |ui, rt| {
-                ui.label(RichText::new(&self.message).color(d.palette.bright_control_text));
+                let tc = dialog_tracker_ctx(ctx, d);
+                let (msg_r, _) = ui.allocate_exact_size(Vec2::new(340.0, 48.0), Sense::hover());
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    msg_r,
+                    &self.message,
+                    "Default",
+                    TextAlignment::NorthWest,
+                    d.palette.bright_control_text,
+                    true,
+                    true,
+                );
                 ui.add_space(10.0);
                 if rt
                     .draw_tracker_button(

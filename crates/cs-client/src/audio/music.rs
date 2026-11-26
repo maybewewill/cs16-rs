@@ -3,7 +3,11 @@
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MusicCommand {
-    Play { path: String, looping: bool, volume: f32 },
+    Play {
+        path: String,
+        looping: bool,
+        volume: f32,
+    },
     SetVolume(f32),
     Stop,
 }
@@ -71,7 +75,12 @@ impl MusicController {
     }
 
     pub fn effective_volume(&self) -> f32 {
-        if !self.bgm_enabled || self.current_path.is_none() {
+        if self.current_path.is_none() {
+            return 0.0;
+        }
+        // In GoldSrc, `MP3Volume` governs MP3 playback (`gamestartup.mp3` & `mp3 play/loop`)
+        // independently of `bgmvolume` (which gates legacy CD audio tracks).
+        if self.source_kind == MusicSourceKind::CdTrack && !self.bgm_enabled {
             return 0.0;
         }
         let fade_mul = if self.fading_out && self.fade_duration > 0.0 {
@@ -148,7 +157,7 @@ impl MusicController {
         }
     }
 
-    /// Synchronize menu startup music when no explicit/server track is active.
+    /// Synchronize menu startup music (`media/gamestartup.mp3`) when no explicit/server track is active.
     pub fn sync_menu_music(&mut self, want_menu_music: bool, menu_path: Option<&str>) {
         if matches!(
             self.source_kind,
@@ -156,7 +165,13 @@ impl MusicController {
         ) {
             return;
         }
-        if !want_menu_music || self.master_mp3_volume <= 0.01 || !self.bgm_enabled {
+        if !want_menu_music {
+            if self.source_kind == MusicSourceKind::MenuFallback {
+                self.stop_immediate();
+            }
+            return;
+        }
+        if self.master_mp3_volume <= 0.01 {
             if self.source_kind == MusicSourceKind::MenuFallback {
                 self.stop_with_fade();
             }
@@ -166,7 +181,7 @@ impl MusicController {
             return;
         }
         if let Some(path) = menu_path {
-            self.play_internal(MusicSourceKind::MenuFallback, path.to_string(), false);
+            self.play_internal(MusicSourceKind::MenuFallback, path.to_string(), true);
         }
     }
 
@@ -269,6 +284,26 @@ mod tests {
         assert!(matches!(mid.last(), Some(MusicCommand::SetVolume(v)) if *v < 0.45 && *v > 0.35));
         let end = mc.step(0.6);
         assert!(end.contains(&MusicCommand::Stop));
+        assert!(mc.current_path().is_none());
+    }
+
+    #[test]
+    fn menu_music_loops_ignores_bgmvolume_and_stops_immediately_on_map_join() {
+        let mut mc = MusicController::new();
+        // `bgmvolume 0` must NOT mute MP3 menu music (`MP3Volume` controls it).
+        mc.set_params(0.75, false, 2.0);
+        mc.sync_menu_music(true, Some("media/gamestartup.mp3"));
+        let cmds = mc.step(0.01);
+        assert!(matches!(
+            cmds.first(),
+            Some(MusicCommand::Play { path, looping: true, volume })
+                if path == "media/gamestartup.mp3" && (*volume - 0.75).abs() < 0.01
+        ));
+
+        // Leaving the main menu stops startup music immediately without fading over gameplay.
+        mc.sync_menu_music(false, Some("media/gamestartup.mp3"));
+        let stop_cmds = mc.step(0.01);
+        assert!(stop_cmds.contains(&MusicCommand::Stop));
         assert!(mc.current_path().is_none());
     }
 }
