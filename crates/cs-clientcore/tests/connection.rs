@@ -14,8 +14,7 @@ use cs_proto48::delta::DeltaRegistry;
 use cs_proto48::handshake::{encode_s2c_challenge, encode_s2c_connection};
 use cs_proto48::messages::{
     ClcMessage, ResourceEntry, ServerInfoMsg, parse_clc_stream, svc, write_svc_print,
-    write_svc_resourcerequest, write_svc_serverinfo, write_svc_signonnum,
-    write_svc_stufftext,
+    write_svc_resourcerequest, write_svc_serverinfo, write_svc_signonnum, write_svc_stufftext,
 };
 use cs_proto48::netchan::{FRAGMENT_S2C_MAX_SIZE, NetChan};
 use cs_transport::{LoopbackEndpoint, LoopbackHub, PacketTransport, PeerAddr};
@@ -33,7 +32,11 @@ struct Server {
 }
 
 fn config() -> ConnectionConfig {
-    ConnectionConfig::new("core", 76_561_197_960_265_729, &md5_hex(b"cs-clientcore test key"))
+    ConnectionConfig::new(
+        "core",
+        76_561_197_960_265_729,
+        &md5_hex(b"cs-clientcore test key"),
+    )
 }
 
 fn new_pair(cfg: ConnectionConfig) -> (Server, Connection<LoopbackEndpoint>) {
@@ -278,7 +281,12 @@ fn fills_the_precache_tables_as_the_server_sent_them() {
     assert_eq!(conn.resources().needed().len(), 0);
 
     // A `reconnect` starts the next map with empty tables.
-    exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_stufftext(w, "reconnect\n")));
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "reconnect\n")),
+    );
     assert!(conn.precache().models.is_empty());
 }
 
@@ -368,15 +376,39 @@ fn a_hostile_server_cannot_make_the_client_store_files() {
         ("models/wanted.mdl", "", 0, b""),
         ("models/wanted.mdl", "lzss", 3, b"abc"),
     ] {
-        deliver_file(&mut server, &mut conn, &mut now, name, compressor, size, data);
+        deliver_file(
+            &mut server,
+            &mut conn,
+            &mut now,
+            name,
+            compressor,
+            size,
+            data,
+        );
     }
-    assert!(stored.lock().unwrap().is_empty(), "{:?}", stored.lock().unwrap());
+    assert!(
+        stored.lock().unwrap().is_empty(),
+        "{:?}",
+        stored.lock().unwrap()
+    );
     assert_eq!(conn.resources().pending_downloads(), 1);
-    assert!(conn.console_log().iter().any(|l| l.contains("unrequested file models/unrequested.mdl")));
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("unrequested file models/unrequested.mdl"))
+    );
     assert_eq!(conn.state(), &ConnState::Signon);
 
     // The one that was asked for is kept.
-    deliver_file(&mut server, &mut conn, &mut now, "models/wanted.mdl", "", 3, b"abc");
+    deliver_file(
+        &mut server,
+        &mut conn,
+        &mut now,
+        "models/wanted.mdl",
+        "",
+        3,
+        b"abc",
+    );
     assert_eq!(*stored.lock().unwrap(), vec!["models/wanted.mdl"]);
     let cmds = string_cmds(&server.recv_clc());
     assert!(cmds.iter().any(|c| c.starts_with("spawn 3 ")), "{cmds:?}");
@@ -408,7 +440,12 @@ fn a_flood_of_shell_commands_ends_the_connection() {
     let mut now = handshake(&mut server, &mut conn);
     let text = format!("{}\n", "spk a;".repeat(300));
     for _ in 0..10 {
-        exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_stufftext(w, &text)));
+        exchange(
+            &mut server,
+            &mut conn,
+            &mut now,
+            &msg(|w| write_svc_stufftext(w, &text)),
+        );
         if conn.state() != &ConnState::Signon {
             break;
         }
@@ -425,11 +462,20 @@ fn shell_commands_not_marked_for_stufftext_stay_the_users() {
     conn.register_command("exec", 0);
     conn.register_command("spk", CMD_STUFFTEXT_OK);
     let mut now = handshake(&mut server, &mut conn);
-    exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_stufftext(w, "exec evil.cfg; spk hi\n")));
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "exec evil.cfg; spk hi\n")),
+    );
     let shell = conn.take_shell_commands();
     assert_eq!(shell.len(), 1);
     assert_eq!(shell[0].name, "spk");
-    assert!(conn.console_log().iter().any(|l| l.contains("privileged command exec")));
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("privileged command exec"))
+    );
     // The user runs it freely.
     conn.execute_local("exec mine.cfg");
     assert_eq!(conn.take_shell_commands()[0].name, "exec");
@@ -468,7 +514,12 @@ fn a_stalled_signon_times_out() {
     conn.pump(now);
     assert_eq!(conn.state(), &ConnState::Signon);
     // A step by the server restarts the clock.
-    exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_serverinfo(w, &server_info())));
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_serverinfo(w, &server_info())),
+    );
     now += 29.0;
     conn.pump(now);
     assert_eq!(conn.state(), &ConnState::Signon);
@@ -499,7 +550,9 @@ fn a_fatal_missing_file_with_downloads_off_ends_the_connection_with_its_name() {
 #[test]
 fn answers_consistency_as_the_original() {
     let (mut server, mut conn) = new_pair(config());
-    conn.set_files(Box::new(game_files(&["maps/de_dust2.bsp", "models/p_ak47.mdl"]).0));
+    conn.set_files(Box::new(
+        game_files(&["maps/de_dust2.bsp", "models/p_ak47.mdl"]).0,
+    ));
     let mut now = handshake(&mut server, &mut conn);
     up_to_resource_request(&mut server, &mut conn, &mut now);
 
@@ -507,7 +560,12 @@ fn answers_consistency_as_the_original() {
         entry(res_type::MODEL, "maps/de_dust2.bsp", 1, 1024, 1),
         entry(res_type::MODEL, "models/p_ak47.mdl", 7, 100, 0),
     ];
-    let reply = exchange(&mut server, &mut conn, &mut now, &resource_list(&list, &[1]));
+    let reply = exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &resource_list(&list, &[1]),
+    );
     let flat: Vec<&ClcMessage> = reply.iter().flatten().collect();
     let consistency = flat
         .iter()
@@ -517,7 +575,10 @@ fn answers_consistency_as_the_original() {
         .iter()
         .position(|m| matches!(m, ClcMessage::StringCmd(s) if s.starts_with("spawn")))
         .expect("spawn expected");
-    assert!(consistency < spawn, "the answer goes before spawn: {flat:?}");
+    assert!(
+        consistency < spawn,
+        "the answer goes before spawn: {flat:?}"
+    );
 
     let ClcMessage::FileConsistency(payload) = flat[consistency] else {
         unreachable!();
@@ -541,7 +602,12 @@ fn the_probe_policy_leaves_a_server_that_demands_consistency() {
     let mut now = handshake(&mut server, &mut conn);
     up_to_resource_request(&mut server, &mut conn, &mut now);
     let list = [entry(res_type::MODEL, "maps/de_dust2.bsp", 1, 1024, 1)];
-    let reply = exchange(&mut server, &mut conn, &mut now, &resource_list(&list, &[0]));
+    let reply = exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &resource_list(&list, &[0]),
+    );
     assert!(string_cmds(&reply).iter().all(|c| !c.starts_with("spawn")));
     assert!(matches!(conn.state(), ConnState::Disconnected(_)));
 }
@@ -554,7 +620,12 @@ fn stufftext_runs_allowed_commands_only() {
 
     let text = "echo hello; spk \"vox/ready\"; say_team hi; quit; cl_lw 0; name stolen; \
                 setinfo evil 1; fullserverinfo \"\\\\hostname\\\\x\"; sv_gravity 800\n";
-    let reply = exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_stufftext(w, text)));
+    let reply = exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, text)),
+    );
 
     // `echo` ran, `spk` went to the shell, unknown commands were forwarded to the server.
     assert!(conn.console_log().iter().any(|l| l == "hello"));
@@ -566,15 +637,33 @@ fn stufftext_runs_allowed_commands_only() {
     assert!(cmds.contains(&"say_team hi".to_string()), "{cmds:?}");
     assert!(cmds.contains(&"sv_gravity 800".to_string()), "{cmds:?}");
     // Restricted and filtered commands and cvars did nothing.
-    assert!(!cmds.iter().any(|c| c.contains("quit") || c.contains("evil")));
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c.contains("quit") || c.contains("evil"))
+    );
     assert_eq!(conn.cvars().string("cl_lw"), "1");
     assert_eq!(conn.cvars().string("name"), "core");
     assert!(conn.userinfo().get("evil").is_none());
     let log: Vec<&String> = conn.console_log().iter().collect();
-    assert!(log.iter().any(|l| l.contains("privileged command quit")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("cl_lw is a privileged variable")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("name is a privileged variable")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("privileged command setinfo")), "{log:?}");
+    assert!(
+        log.iter().any(|l| l.contains("privileged command quit")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("cl_lw is a privileged variable")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("name is a privileged variable")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l.contains("privileged command setinfo")),
+        "{log:?}"
+    );
     assert_eq!(conn.full_server_info(), "\\hostname\\x");
 
     // With the filter off the filterable cvar goes through; privileged things still do not.
@@ -589,8 +678,14 @@ fn stufftext_runs_allowed_commands_only() {
     assert_eq!(conn.cvars().string("cl_lw"), "0");
     // The userinfo cvars told the server.
     let cmds = string_cmds(&reply);
-    assert!(cmds.contains(&"setinfo \"name\" \"renamed\"\n".to_string()), "{cmds:?}");
-    assert!(cmds.contains(&"setinfo \"cl_lw\" \"0\"\n".to_string()), "{cmds:?}");
+    assert!(
+        cmds.contains(&"setinfo \"name\" \"renamed\"\n".to_string()),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds.contains(&"setinfo \"cl_lw\" \"0\"\n".to_string()),
+        "{cmds:?}"
+    );
     assert!(conn.take_shell_commands().is_empty());
 }
 
@@ -624,10 +719,16 @@ fn server_prints_and_cvar_queries_are_answered() {
         cvar_name: name.to_string(),
         value: value.to_string(),
     };
-    assert_eq!(answers[0], &cvar2(77, "cl_updaterate", "20"));
-    assert_eq!(answers[1], &cvar2(78, "cl_filterstuffcmd", "CVAR is privileged"));
+    assert_eq!(answers[0], &cvar2(77, "cl_updaterate", "60"));
+    assert_eq!(
+        answers[1],
+        &cvar2(78, "cl_filterstuffcmd", "CVAR is privileged")
+    );
     assert_eq!(answers[2], &cvar2(79, "no_such_cvar", "Bad CVAR request"));
-    assert_eq!(answers[3], &ClcMessage::CvarValue("1.1.2.2/Stdio,48,10211".to_string()));
+    assert_eq!(
+        answers[3],
+        &ClcMessage::CvarValue("1.1.2.2/Stdio,48,10211".to_string())
+    );
 }
 
 /// Netchan packets the client sends over `seconds` of 1 ms steps with the given `cl_cmdrate`.
@@ -677,10 +778,15 @@ fn cmd_rate_is_clamped_in_the_cvar_too() {
 fn signon_number_is_tracked_and_userinfo_follows_the_cvars() {
     let (mut server, mut conn) = new_pair(config());
     let mut now = handshake(&mut server, &mut conn);
-    exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_signonnum(w, 1)));
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_signonnum(w, 1)),
+    );
     assert_eq!(conn.signon_num(), 1);
     assert_eq!(conn.userinfo().get("name"), Some("core"));
-    assert_eq!(conn.userinfo().get("cl_updaterate"), Some("20"));
+    assert_eq!(conn.userinfo().get("cl_updaterate"), Some("60"));
     assert_eq!(conn.userinfo().get("_vgui_menus"), Some("1"));
 }
 
@@ -724,7 +830,12 @@ fn downloads_have_an_absolute_cap_even_with_signon_progress() {
     let (mut server, mut conn, mut now) = waiting_for_a_download();
     for _ in 0..40 {
         // Sign-on steps every 20 s keep the stall timer quiet; the download cap still fires.
-        exchange(&mut server, &mut conn, &mut now, &msg(|w| write_svc_signonnum(w, 0)));
+        exchange(
+            &mut server,
+            &mut conn,
+            &mut now,
+            &msg(|w| write_svc_signonnum(w, 0)),
+        );
         now += 20.0;
         conn.pump(now);
         if conn.state() != &ConnState::Signon {
@@ -751,11 +862,23 @@ fn a_custom_map_wad_is_downloaded_by_its_exact_name() {
     ];
     let reply = exchange(&mut server, &mut conn, &mut now, &resource_list(&list, &[]));
     assert_eq!(string_cmds(&reply), vec!["dlfile custom_tex.wad"]);
-    assert!(conn.console_log().iter().any(|l| l.contains("not downloading ../x.dll")));
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("not downloading ../x.dll"))
+    );
     // Another name, even a safe one, is not what was asked for.
     deliver_file(&mut server, &mut conn, &mut now, "other.wad", "", 3, b"abc");
     assert!(stored.lock().unwrap().is_empty());
-    deliver_file(&mut server, &mut conn, &mut now, "custom_tex.wad", "", 3, b"abc");
+    deliver_file(
+        &mut server,
+        &mut conn,
+        &mut now,
+        "custom_tex.wad",
+        "",
+        3,
+        b"abc",
+    );
     assert_eq!(*stored.lock().unwrap(), vec!["custom_tex.wad"]);
 }
 
@@ -774,9 +897,21 @@ fn slowhack_defense_blocks_exec_director_and_restricted_cmds() {
     assert!(string_cmds(&reply).is_empty());
     assert_eq!(conn.cvars().string("rate"), "30000");
     assert!(conn.console_log().iter().any(|l| l == "safe_ok"));
-    assert!(conn.console_log().iter().any(|l| l.contains("privileged command bind")));
-    assert!(conn.console_log().iter().any(|l| l.contains("privileged command unbindall")));
-    assert!(conn.console_log().iter().any(|l| l.contains("rate is a privileged") || l.contains("filter")));
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("privileged command bind"))
+    );
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("privileged command unbindall"))
+    );
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("rate is a privileged") || l.contains("filter"))
+    );
 }
 
 #[test]
@@ -791,7 +926,8 @@ fn autowepswitch_and_userinfo_live_sync_and_fullupdate() {
     let reply = exchange(&mut server, &mut conn, &mut now, &msg(|_| {}));
     let cmds = string_cmds(&reply);
     assert!(
-        cmds.iter().any(|c| c.contains("setinfo \"_cl_autowepswitch\" \"0\"")),
+        cmds.iter()
+            .any(|c| c.contains("setinfo \"_cl_autowepswitch\" \"0\"")),
         "expected _cl_autowepswitch setinfo, got {cmds:?}"
     );
     assert!(

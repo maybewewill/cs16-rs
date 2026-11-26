@@ -22,7 +22,9 @@ use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 
 use crate::events::{EventFx, EventQueue, FiredEvent, FxEnv, ViewAnim};
-use crate::sound::{SoundCommand, SoundQueue, VoiceEvent, VoiceQueue};
+use crate::sound::{
+    ATTN_NORM, PITCH_NORM, SoundCommand, SoundQueue, SoundStart, VoiceEvent, VoiceQueue, chan,
+};
 use crate::tempents::{
     FxRandom, ModelRef, RenderEffect, SmokeCloudConfig, TeTextMessage, TempEntClock, TempEnts,
 };
@@ -196,6 +198,29 @@ pub struct ScenarioIcon {
     pub flash: Option<(i16, i16)>,
 }
 
+/// A client-side 3D dead body spawned by `CsUserMsg::ClCorpse` (`CBasePlayer::SpawnClientSideCorpse`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorpseRecord {
+    /// Player model short name (e.g. `"gign"`, `"leet"` -> `models/player/<model>/<model>.mdl`).
+    pub model: String,
+    /// World-space origin (`wire_origin / 128.0`).
+    pub origin: Vec3,
+    /// Orientation angles in degrees.
+    pub angles: Vec3,
+    /// Animation delay offset in seconds (`time_diff as f32 / 100.0`).
+    pub delay: f32,
+    /// Death sequence index.
+    pub sequence: u8,
+    /// Studio model bodygroup value.
+    pub body: u8,
+    /// Player team id (`1` = T, `2` = CT).
+    pub team: u8,
+    /// 1-based player slot id.
+    pub player_id: u8,
+    /// Client time (`cl.time`) when `ClCorpse` arrived.
+    pub spawn_time: f64,
+}
+
 /// A user message the reducer keeps raw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownUserMsg {
@@ -360,6 +385,12 @@ pub struct HudState {
     pub scenario: Option<ScenarioIcon>,
     /// Monotonic counter incremented on every `Scenario` user message.
     pub scenario_seq: u32,
+    /// Client time the most recent `Scenario` user message arrived.
+    pub scenario_received_at: f64,
+    /// `Geiger` radiation distance byte (`range / 4`; `0` or `>= 250` = silent).
+    pub geiger_range: u8,
+    /// `Train` HUD gear indicator (`0` off, `1..=5` speed gear).
+    pub train_speed: u8,
     pub night_vision: bool,
     pub flashlight_on: bool,
     pub flash_battery: u8,
@@ -371,8 +402,8 @@ pub struct HudState {
     pub custom_sprays: BTreeMap<[u8; 16], Vec<u8>>,
     pub static_entities: Vec<SpawnStaticMsg>,
     pub te_text_messages: Vec<TeTextMessage>,
-    /// `ClCorpse`: the bodies the shell draws.
-    pub corpses: Vec<CsUserMsg>,
+    /// `ClCorpse`: client-side 3D dead body records ready for StudioModel rendering.
+    pub corpses: Vec<CorpseRecord>,
     pub server_weapon_anim: Option<ViewAnim>,
     /// Messages nothing here models, in order of arrival.
     pub unknown_messages: VecDeque<UnknownUserMsg>,
@@ -445,6 +476,9 @@ impl Default for HudState {
             screen_shake: None,
             scenario: None,
             scenario_seq: 0,
+            scenario_received_at: 0.0,
+            geiger_range: 0,
+            train_speed: 0,
             night_vision: false,
             flashlight_on: false,
             flash_battery: 100,
@@ -574,6 +608,16 @@ impl HudState {
             }
         }
         self.te_text_messages.push(msg);
+    }
+
+    /// Removes expired `ClCorpse` records older than `corpse_stay_secs` (`cl_corpsestay`).
+    pub fn prune_corpses(&mut self, now: f64, corpse_stay_secs: f64) {
+        if !corpse_stay_secs.is_finite() || corpse_stay_secs <= 0.0 {
+            self.corpses.clear();
+            return;
+        }
+        self.corpses
+            .retain(|c| now < c.spawn_time || (now - c.spawn_time) < corpse_stay_secs);
     }
 
     /// Removes expired `TE_TEXTMESSAGE` / DHUD messages whose fade+hold window has elapsed.
@@ -1011,6 +1055,7 @@ impl HudState {
                 flash,
             } => {
                 self.scenario_seq = self.scenario_seq.wrapping_add(1);
+                self.scenario_received_at = now;
                 self.scenario = active.then(|| ScenarioIcon {
                     sprite: sprite.clone(),
                     alpha: *alpha,
@@ -1034,12 +1079,35 @@ impl HudState {
             CsUserMsg::ReceiveW(weather) => {
                 self.weather = *weather;
             }
-            CsUserMsg::Brass(_) => {}
-            CsUserMsg::ClCorpse { .. } => {
+            CsUserMsg::Brass { .. } => {}
+            CsUserMsg::ClCorpse {
+                model,
+                origin,
+                angles,
+                time_diff,
+                sequence,
+                body,
+                team,
+                player_id,
+            } => {
                 if self.corpses.len() >= LOG_CAPACITY {
                     self.corpses.remove(0);
                 }
-                self.corpses.push(msg.clone());
+                self.corpses.push(CorpseRecord {
+                    model: model.clone(),
+                    origin: Vec3::new(
+                        origin[0] as f32 / 128.0,
+                        origin[1] as f32 / 128.0,
+                        origin[2] as f32 / 128.0,
+                    ),
+                    angles: *angles,
+                    delay: *time_diff as f32 / 100.0,
+                    sequence: *sequence,
+                    body: *body,
+                    team: *team,
+                    player_id: *player_id,
+                    spawn_time: now,
+                });
             }
             // `ResetHUD` starts a life over: what is drawn from the last one goes; the values
             // the server sends again (health, money, ammo) stay until it does (assumption).
@@ -1055,8 +1123,17 @@ impl HudState {
                 self.screen_fade = None;
                 self.screen_shake = None;
                 self.status_icons.clear();
+                self.geiger_range = 0;
+                self.train_speed = 0;
             }
             CsUserMsg::InitHud => self.initialized = true,
+            // `HLTV(0, 0)` is CS 1.6's `NewRound` broadcast; clear round-scoped corpses cleanly.
+            CsUserMsg::Hltv {
+                client: 0,
+                flags: 0,
+            } => {
+                self.corpses.clear();
+            }
             CsUserMsg::ViewMode
             | CsUserMsg::GameTitle(_)
             | CsUserMsg::GameMode(_)
@@ -1067,17 +1144,29 @@ impl HudState {
             | CsUserMsg::TaskTime { .. }
             | CsUserMsg::BotVoice { .. }
             | CsUserMsg::Location { .. } => {}
-            CsUserMsg::Unknown { name, payload } => {
-                self.unknown_total = self.unknown_total.saturating_add(1);
-                if self.unknown_messages.len() >= UNKNOWN_CAPACITY {
-                    self.unknown_messages.pop_front();
+            CsUserMsg::Unknown { name, payload } => match name.as_str() {
+                "Geiger" => {
+                    if let Some(&range) = payload.first() {
+                        self.geiger_range = range;
+                    }
                 }
-                self.unknown_messages.push_back(UnknownUserMsg {
-                    id: msg_id,
-                    name: name.clone(),
-                    payload: payload.clone(),
-                });
-            }
+                "Train" => {
+                    if let Some(&gear) = payload.first() {
+                        self.train_speed = gear;
+                    }
+                }
+                _ => {
+                    self.unknown_total = self.unknown_total.saturating_add(1);
+                    if self.unknown_messages.len() >= UNKNOWN_CAPACITY {
+                        self.unknown_messages.pop_front();
+                    }
+                    self.unknown_messages.push_back(UnknownUserMsg {
+                        id: msg_id,
+                        name: name.clone(),
+                        payload: payload.clone(),
+                    });
+                }
+            },
         }
     }
 }
@@ -1095,6 +1184,10 @@ pub struct ClientEffects {
     pub max_smokepuffs: usize,
     /// `fastsprites` CVar value (default `0`).
     pub fastsprites: u8,
+    /// `cl_corpsestay` lifetime in seconds (default `600.0`).
+    pub corpse_stay: f64,
+    /// Earliest client time for the next Geiger counter click.
+    geiger_next_time: f64,
     /// The last time [`ClientEffects::update`] ran, for the frame time of the next.
     last_update: Option<f64>,
 }
@@ -1110,6 +1203,8 @@ impl Default for ClientEffects {
             rng: FxRandom::default(),
             max_smokepuffs: 120,
             fastsprites: 0,
+            corpse_stay: 600.0,
+            geiger_next_time: 0.0,
             last_update: None,
         }
     }
@@ -1130,12 +1225,18 @@ impl ClientEffects {
         self.fastsprites = fastsprites;
     }
 
+    /// Update `cl_corpsestay` corpse retention duration in seconds.
+    pub fn set_corpse_stay(&mut self, secs: f64) {
+        self.corpse_stay = secs;
+    }
+
     /// Forgets the effects of the map that ended (`CL_ClearEffects`); the HUD state stays.
     pub fn clear_effects(&mut self) {
         self.events.clear();
         self.tempents.clear();
         self.sounds.clear();
         self.voice.clear();
+        self.geiger_next_time = 0.0;
         self.last_update = None;
     }
 
@@ -1226,9 +1327,29 @@ impl ClientEffects {
                 }
             }
             SvcMessage::UserMsg { decoded, .. } => {
-                if let CsUserMsg::Brass(payload) = decoded {
-                    self.tempents.spawn_brass_usermsg(
-                        payload,
+                if let CsUserMsg::Brass {
+                    origin,
+                    left,
+                    velocity,
+                    rotation,
+                    model_index,
+                    sound_type,
+                    life,
+                    player_id,
+                    ..
+                } = decoded
+                {
+                    self.tempents.spawn_brass(
+                        *origin,
+                        *left,
+                        *velocity,
+                        *rotation,
+                        *model_index,
+                        *sound_type,
+                        *life,
+                        *player_id,
+                        env.local_player,
+                        env.right_hand,
                         env.time,
                         env.precache,
                         env.world,
@@ -1289,9 +1410,26 @@ impl ClientEffects {
                         env.time,
                     );
                 }
-                EventFx::CreateSmoke { .. } | EventFx::CreateExplo | EventFx::Unhandled => {}
+                EventFx::CreateSmoke { first: false, args } => {
+                    self.tempents.spawn_smoke_puff_tick(
+                        args.origin,
+                        args.angles,
+                        [args.fparam1, args.fparam2],
+                        SmokeCloudConfig {
+                            light_smoke: args.bparam1 != 0,
+                            max_smokepuffs: self.max_smokepuffs,
+                            fastsprites: self.fastsprites,
+                        },
+                        env.world,
+                        &mut self.rng,
+                        env.time,
+                    );
+                }
+                EventFx::CreateExplo | EventFx::Unhandled => {}
             }
         }
+        self.step_geiger(env);
+        self.hud.prune_corpses(env.time, self.corpse_stay);
         let frametime = self
             .last_update
             .map_or(0.0, |t| (env.time - t).max(0.0) as f32);
@@ -1307,6 +1445,97 @@ impl ClientEffects {
             &mut self.sounds,
         );
         fired
+    }
+
+    /// `CHudGeiger::Think` (`cl_dll/geiger.cpp`): emits `player/geiger1..6.wav` clicks whose
+    /// frequency and volume increase as radiation distance (`geiger_range * 4`) decreases.
+    fn step_geiger(&mut self, env: &FxEnv) {
+        let range = u32::from(self.hud.geiger_range) * 4;
+        if range == 0 || range >= 800 || env.time < self.geiger_next_time {
+            return;
+        }
+        self.geiger_next_time = env.time + 0.08;
+        let (pct, vol, pool): (i32, f32, &[&str]) = if range > 600 {
+            (2, 0.40, &["player/geiger1.wav", "player/geiger2.wav"])
+        } else if range > 500 {
+            (4, 0.50, &["player/geiger1.wav", "player/geiger2.wav"])
+        } else if range > 400 {
+            (
+                8,
+                0.60,
+                &[
+                    "player/geiger1.wav",
+                    "player/geiger2.wav",
+                    "player/geiger3.wav",
+                ],
+            )
+        } else if range > 300 {
+            (
+                8,
+                0.70,
+                &[
+                    "player/geiger2.wav",
+                    "player/geiger3.wav",
+                    "player/geiger4.wav",
+                ],
+            )
+        } else if range > 200 {
+            (
+                28,
+                0.78,
+                &[
+                    "player/geiger2.wav",
+                    "player/geiger3.wav",
+                    "player/geiger4.wav",
+                ],
+            )
+        } else if range > 150 {
+            (
+                40,
+                0.80,
+                &[
+                    "player/geiger3.wav",
+                    "player/geiger4.wav",
+                    "player/geiger5.wav",
+                ],
+            )
+        } else if range > 100 {
+            (
+                60,
+                0.85,
+                &[
+                    "player/geiger3.wav",
+                    "player/geiger4.wav",
+                    "player/geiger5.wav",
+                ],
+            )
+        } else if range > 75 {
+            (
+                80,
+                0.90,
+                &[
+                    "player/geiger4.wav",
+                    "player/geiger5.wav",
+                    "player/geiger6.wav",
+                ],
+            )
+        } else if range > 50 {
+            (90, 0.95, &["player/geiger5.wav", "player/geiger6.wav"])
+        } else {
+            (95, 1.00, &["player/geiger5.wav", "player/geiger6.wav"])
+        };
+        if self.rng.long(0, 127) < pct {
+            let pick = self.rng.long(0, pool.len() as i32 - 1) as usize;
+            self.sounds.push(SoundCommand::Start(SoundStart::by_name(
+                pool[pick],
+                env.local_player,
+                chan::STATIC,
+                env.local_origin,
+                vol,
+                ATTN_NORM,
+                PITCH_NORM,
+            )));
+        }
     }
 
     /// The decals, lights, beams and particle bursts asked for since the last call.

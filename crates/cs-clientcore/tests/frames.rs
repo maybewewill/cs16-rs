@@ -79,10 +79,7 @@ impl Rig {
         from: Option<u8>,
         states: &[GoldSrcEntityState],
     ) -> SvcMessage {
-        let entities: BTreeMap<_, _> = states
-            .iter()
-            .map(|s| (s.number, self.record(s)))
-            .collect();
+        let entities: BTreeMap<_, _> = states.iter().map(|s| (s.number, self.record(s))).collect();
         SvcMessage::PacketEntities(Box::new(PacketEntitiesMsg {
             is_delta,
             delta_from_seq: from,
@@ -154,8 +151,16 @@ fn interpolates_between_two_frames() {
 
     // The render time is the client time minus ex_interp (0.1): 1.15 shows the middle.
     let r = emit_at(&mut rig, 1.15);
-    assert!((find(&r, 2).origin.x - 50.0).abs() < 0.05, "{:?}", find(&r, 2).origin);
-    assert!((find(&r, 20).origin.x - 50.0).abs() < 0.05, "{:?}", find(&r, 20).origin);
+    assert!(
+        (find(&r, 2).origin.x - 50.0).abs() < 0.05,
+        "{:?}",
+        find(&r, 2).origin
+    );
+    assert!(
+        (find(&r, 20).origin.x - 50.0).abs() < 0.05,
+        "{:?}",
+        find(&r, 20).origin
+    );
     assert_eq!(find(&r, 2).kind, EntityKind::Player);
     assert_eq!(find(&r, 20).kind, EntityKind::Normal);
     assert_eq!(find(&r, 20).modelindex, PROP_MODEL);
@@ -167,8 +172,16 @@ fn interpolates_between_two_frames() {
     // Past the newest update: a player is extrapolated up to 1.2 intervals, a prop stops at
     // the newest position (1.5 intervals past would be x = 150).
     let r = emit_at(&mut rig, 1.25);
-    assert!((find(&r, 2).origin.x - 120.0).abs() < 0.05, "{:?}", find(&r, 2).origin);
-    assert!((find(&r, 20).origin.x - 100.0).abs() < 0.05, "{:?}", find(&r, 20).origin);
+    assert!(
+        (find(&r, 2).origin.x - 120.0).abs() < 0.05,
+        "{:?}",
+        find(&r, 2).origin
+    );
+    assert!(
+        (find(&r, 20).origin.x - 100.0).abs() < 0.05,
+        "{:?}",
+        find(&r, 20).origin
+    );
 }
 
 #[test]
@@ -194,7 +207,11 @@ fn nointerp_snaps() {
     rig.frames.settings.nointerp = true;
     let msg = rig.update(false, None, &[player(2, 0.0, 1.0), prop(20, 0.0, 1.0)]);
     rig.packet(1, 1.0, msg);
-    let msg = rig.update(true, Some(1), &[player(2, 100.0, 1.1), prop(20, 100.0, 1.1)]);
+    let msg = rig.update(
+        true,
+        Some(1),
+        &[player(2, 100.0, 1.1), prop(20, 100.0, 1.1)],
+    );
     rig.packet(2, 1.1, msg);
     let r = emit_at(&mut rig, 1.15);
     // A player takes the newest state with `cl_nointerp`. (`CL_InterpolateModel` does not
@@ -230,14 +247,23 @@ fn a_new_entity_waits_for_its_render_time_and_then_appears_in_place() {
     let mut rig = Rig::new();
     let msg = rig.update(false, None, &[player(2, 0.0, 1.0)]);
     rig.packet(1, 1.0, msg);
-    // Entity 20 shows up in the second frame: it has no history, so it is not drawn until
-    // the render time (client time minus ex_interp) reaches its first update, and it is not
-    // dragged in from the origin.
-    let msg = rig.update(true, Some(1), &[player(2, 0.0, 1.1), prop(20, 500.0, 1.1)]);
+    // Entity 21 (MOVETYPE_STEP non-player, e.g. hostage) has no history, so it waits until
+    // render time (client time minus ex_interp) reaches its first update and is not dragged in
+    // from the origin. Prop 20 (MOVETYPE_TOSS, e.g. dropped weapon/C4) clamps to its spawn origin
+    // immediately at t = 0.00s so dropped weapons are never invisible during the ex_interp window.
+    let mut npc = prop(21, 500.0, 1.1);
+    npc.movetype = movetype::STEP;
+    let msg = rig.update(
+        true,
+        Some(1),
+        &[player(2, 0.0, 1.1), npc, prop(20, 500.0, 1.1)],
+    );
     rig.packet(2, 1.1, msg);
     let r = emit_at(&mut rig, 1.15);
-    assert!(r.entities.iter().all(|e| e.number != 20));
+    assert!(r.entities.iter().all(|e| e.number != 21));
+    assert_eq!(find(&r, 20).origin.x, 500.0);
     let r = emit_at(&mut rig, 1.25);
+    assert_eq!(find(&r, 21).origin.x, 500.0);
     assert_eq!(find(&r, 20).origin.x, 500.0);
 }
 
@@ -299,12 +325,23 @@ fn deltas_keep_working_past_sequence_255() {
         );
         assert_eq!(rig.packet(seq, t, msg), FrameOutcome::Applied, "seq {seq}");
         let f = rig.frames.current_frame().unwrap();
-        assert!(f.entities.iter().all(|e| !e.is_new), "seq {seq}: an entity was reset");
+        assert!(
+            f.entities.iter().all(|e| !e.is_new),
+            "seq {seq}: an entity was reset"
+        );
     }
     // Render time between the last two updates: the middle of 500 and 600.
     let r = emit_at(&mut rig, f64::from(t) - 0.05 + 0.1);
-    assert!((find(&r, 2).origin.x - 550.0).abs() < 0.1, "{:?}", find(&r, 2).origin);
-    assert!((find(&r, 20).origin.x - 550.0).abs() < 0.1, "{:?}", find(&r, 20).origin);
+    assert!(
+        (find(&r, 2).origin.x - 550.0).abs() < 0.1,
+        "{:?}",
+        find(&r, 2).origin
+    );
+    assert!(
+        (find(&r, 20).origin.x - 550.0).abs() < 0.1,
+        "{:?}",
+        find(&r, 20).origin
+    );
 }
 
 #[test]
@@ -315,9 +352,15 @@ fn a_packet_without_an_entity_update_changes_nothing() {
     let before = emit_at(&mut rig, 1.1);
     assert!(!before.entities.is_empty());
     // Packet 2 carries a time and a print only.
-    rig.frames.handle(&SvcMessage::Time(1.1), &rig.ctx, &rig.models, 2, 0.0);
     rig.frames
-        .handle(&SvcMessage::Print("hi".into()), &rig.ctx, &rig.models, 2, 0.0);
+        .handle(&SvcMessage::Time(1.1), &rig.ctx, &rig.models, 2, 0.0);
+    rig.frames.handle(
+        &SvcMessage::Print("hi".into()),
+        &rig.ctx,
+        &rig.models,
+        2,
+        0.0,
+    );
     assert_eq!(rig.frames.parsecount, 1);
     let after = emit_at(&mut rig, 1.1);
     assert_eq!(before, after);
@@ -439,8 +482,7 @@ fn replays_a_golden_capture_into_the_entity_store() {
                 continue;
             };
             ctx.last_incoming_seq = (incoming.sequence & 0xFF) as u8;
-            let streams =
-                std::iter::once(incoming.payload).chain(incoming.completed_normal_stream);
+            let streams = std::iter::once(incoming.payload).chain(incoming.completed_normal_stream);
             for stream in streams {
                 for msg in parse_svc_stream(&stream, &mut ctx).expect("svc stream") {
                     if let SvcMessage::ResourceList { resources, .. } = &msg {
@@ -508,7 +550,10 @@ fn replays_a_golden_capture_into_the_entity_store() {
             frames.entities.len()
         );
         assert!(applied > 0, "{file}: no entity update applied");
-        assert_eq!(refused, 0, "{file}: the server's deltas must be based on frames we hold");
+        assert_eq!(
+            refused, 0,
+            "{file}: the server's deltas must be based on frames we hold"
+        );
         assert!(emitted > 0, "{file}: nothing was ever visible");
         assert!(frames.entities.len() > 1, "{file}: only one entity known");
         assert!(frames.entities.get(0).is_some(), "{file}: no world entity");

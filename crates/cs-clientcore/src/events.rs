@@ -269,10 +269,11 @@ impl EventQueue {
                             }
                         }
                         None => {
-                            // The invoker is not in the update: the angles keep the packing,
-                            // undone the other way.
+                            // The invoker is not in the packet update; server `EV_Playback`
+                            // copied `pev->angles` (`-v_angle.x / 3.0`) into `eargs.angles`, so
+                            // unpack pitch identically with `*= -3.0`.
                             if env.is_player(args.entindex) {
-                                args.angles.x /= -3.0;
+                                args.angles.x *= -3.0;
                             }
                         }
                     }
@@ -384,6 +385,78 @@ pub enum EventFx {
 pub struct ViewAnim {
     pub sequence: i32,
     pub body: i32,
+}
+
+/// Surface material texture characters (`pm_materials.h` `CHAR_TEX_*`).
+pub mod char_tex {
+    pub const CONCRETE: u8 = b'C';
+    pub const METAL: u8 = b'M';
+    pub const DIRT: u8 = b'D';
+    pub const VENT: u8 = b'V';
+    pub const GRATE: u8 = b'G';
+    pub const TILE: u8 = b'T';
+    pub const SLOSH: u8 = b'S';
+    pub const WOOD: u8 = b'W';
+    pub const COMPUTER: u8 = b'P';
+    pub const GLASS: u8 = b'Y';
+    pub const FLESH: u8 = b'F';
+    pub const SNOW: u8 = b'N';
+}
+
+/// Client-side bullet impact decal + spark decision for a surface hit (`EV_HLDM_GunshotDecalTrace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulletImpactSpec {
+    /// WAD3 decal name (e.g. `"{bproof1"`, `"{bigshot1"`..`"{bigshot5"`, `"{shot1"`..`"{shot5"`).
+    pub decal_name: &'static str,
+    /// Whether metallic ricochet sparks (`TE_SPARKS`) should spawn at the impact point.
+    pub emit_sparks: bool,
+}
+
+/// Chooses the authentic CS 1.6 impact decal and spark behavior for surface material `tex_type`,
+/// caliber `bullet`, penetration depth `penetration_step` (`0` = primary hit, `>= 1` = wallbang),
+/// and deterministic `seed`:
+/// - `CHAR_TEX_METAL` / `VENT` / `GRATE` / `COMPUTER`: `{bproof1` + `TE_SPARKS`
+/// - Heavy caliber penetrations (`Mag338` or wallbang with `Mm762` / `Mm556` / `Ae50` / `Mag338`):
+///   `{bigshot1..5`
+/// - Standard surfaces: `{shot1..5`
+pub fn bullet_impact_spec(
+    tex_type: u8,
+    bullet: BulletType,
+    penetration_step: i32,
+    seed: u32,
+) -> BulletImpactSpec {
+    const SHOTS: [&str; 5] = ["{shot1", "{shot2", "{shot3", "{shot4", "{shot5"];
+    const BIGSHOTS: [&str; 5] = [
+        "{bigshot1",
+        "{bigshot2",
+        "{bigshot3",
+        "{bigshot4",
+        "{bigshot5",
+    ];
+    let idx = (seed % 5) as usize;
+    match tex_type {
+        char_tex::METAL | char_tex::VENT | char_tex::GRATE | char_tex::COMPUTER => {
+            BulletImpactSpec {
+                decal_name: "{bproof1",
+                emit_sparks: true,
+            }
+        }
+        _ => {
+            let heavy = matches!(bullet, BulletType::Mag338)
+                || (penetration_step > 0
+                    && matches!(
+                        bullet,
+                        BulletType::Mm762
+                            | BulletType::Mm556
+                            | BulletType::Ae50
+                            | BulletType::Mag338
+                    ));
+            BulletImpactSpec {
+                decal_name: if heavy { BIGSHOTS[idx] } else { SHOTS[idx] },
+                emit_sparks: false,
+            }
+        }
+    }
 }
 
 /// The bullet types of `BULLET_PLAYER_*`.
@@ -710,6 +783,7 @@ static WEAPONS: &[Weapon] = &[
     Weapon {
         shots: 9,
         spread: Spread::Fixed(0.0675),
+        aim_div: 0.0,
         ..weapon!(
             "m3",
             &["weapons/m3-1.wav"],
@@ -827,6 +901,7 @@ static WEAPONS: &[Weapon] = &[
     Weapon {
         shots: 6,
         spread: Spread::Fixed(0.0725),
+        aim_div: 0.0,
         ..weapon!(
             "xm1014",
             &["weapons/xm1014-1.wav"],
@@ -883,6 +958,7 @@ fn knife(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Event
         sound: event_sound(
             w.sounds[rng.long(0, w.sounds.len() as i32 - 1) as usize],
             ev,
+            ATTN_NORM,
         ),
     }
 }
@@ -925,16 +1001,56 @@ fn vehicle(ev: &QueuedEvent) -> EventFx {
     }))
 }
 
-/// `PLAY_EVENT_SOUND`: `EV_PlaySound( idx, origin, CHAN_WEAPON, name, VOL_NORM, ATTN_NORM, 0,
-/// PITCH_NORM )` (assumption: the macro is in a header that was not fetched).
-fn event_sound(name: &str, ev: &QueuedEvent) -> SoundStart {
+/// Exact Build 10210 `cstrike/cl_dlls/client.dll` per-weapon `EV_PlaySound` attenuation values
+/// (verified directly from `client.dll` `EV_Fire*` float immediates):
+/// - AWP: `0.28` (loudest, heard across the map)
+/// - AK47 / G3SG1 / SG550 / SG552 / Galil: `0.40`
+/// - AUG / FAMAS / M3: `0.48`
+/// - M4A1 unsilenced / M249 / XM1014: `0.52` (M4A1 silenced: `1.40`)
+/// - Deagle: `0.60`
+/// - MP5 / P90 / UMP45: `0.64`
+/// - MAC10: `0.72`
+/// - Glock18 / P228 / FiveSeven / Elite / USP unsilenced: `0.80` (`ATTN_NORM`)
+/// - TMP / Scout: `1.60` (quiet/muffled report; `client.dll @ 0x1000fa07` passes `0x3fcccccd = 1.60`)
+/// - USP silenced: `2.00` (stealthiest)
+pub fn weapon_shot_attenuation(weapon_name: &str, silenced: bool) -> f32 {
+    match weapon_name {
+        "awp" => 0.28,
+        "ak47" | "g3sg1" | "sg550" | "sg552" | "galil" => 0.40,
+        "aug" | "famas" | "m3" => 0.48,
+        "m4a1" => {
+            if silenced {
+                1.40
+            } else {
+                0.52
+            }
+        }
+        "m249" | "xm1014" => 0.52,
+        "deagle" => 0.60,
+        "mp5n" | "p90" | "ump45" => 0.64,
+        "mac10" => 0.72,
+        "glock18" | "p228" | "fiveseven" | "elite_left" | "elite_right" => 0.80,
+        "usp" => {
+            if silenced {
+                2.00
+            } else {
+                0.80
+            }
+        }
+        "tmp" | "scout" => 1.60,
+        _ => ATTN_NORM,
+    }
+}
+
+/// `EV_PlaySound( idx, origin, CHAN_WEAPON, name, VOL_NORM, attenuation, 0, PITCH_NORM )`.
+fn event_sound(name: &str, ev: &QueuedEvent, attenuation: f32) -> SoundStart {
     SoundStart::by_name(
         name,
         ev.args.entindex.clamp(0, i32::from(u16::MAX)) as u16,
         chan::WEAPON,
         ev.args.origin,
         1.0,
-        ATTN_NORM,
+        attenuation,
         PITCH_NORM,
     )
 }
@@ -1049,7 +1165,16 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
         eject_shell(&s, offsets, eye, (forward, right, up), env, local, rng)
     });
 
-    let sound = Some(event_sound(pick_sound(w, a, env, rng), ev));
+    let silenced = match w.pick {
+        Pick::M4a1 => a.bparam1 != 0,
+        Pick::Usp => a.bparam2 != 0,
+        _ => false,
+    };
+    let sound = Some(event_sound(
+        pick_sound(w, a, env, rng),
+        ev,
+        weapon_shot_attenuation(w.name, silenced),
+    ));
 
     // `EV_FireElite` moves the muzzle five units to its own side.
     let mut gun = eye;

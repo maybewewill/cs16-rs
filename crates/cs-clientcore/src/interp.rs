@@ -40,7 +40,7 @@ const EQUAL_EPSILON: f64 = 0.001;
 /// `MIN_UPDATERATE`, `MAX_UPDATERATE`, `DEFAULT_UPDATERATE`, `MAX_EX_INTERP*` (`hw.dll:0x101a3c79`).
 const MIN_UPDATERATE: f32 = 10.0;
 const MAX_UPDATERATE: f32 = 102.0;
-const DEFAULT_UPDATERATE: f32 = 20.0;
+const DEFAULT_UPDATERATE: f32 = 60.0;
 const MAX_EX_INTERP: f32 = 0.1;
 const MAX_EX_INTERP_SPECTATOR: f32 = 0.2;
 
@@ -92,9 +92,9 @@ impl InterpSettings {
         let mut updaterate = cvars.float("cl_updaterate");
         if !updaterate.is_finite() || updaterate < MIN_UPDATERATE {
             // `Cvar_Reset`: back to retail `"20"`.
-            updaterate = cvars
-                .find("cl_updaterate")
-                .map_or(DEFAULT_UPDATERATE, |c| crate::cvars::parse_float(&c.default));
+            updaterate = cvars.find("cl_updaterate").map_or(DEFAULT_UPDATERATE, |c| {
+                crate::cvars::parse_float(&c.default)
+            });
             if !updaterate.is_finite() || updaterate < MIN_UPDATERATE {
                 updaterate = DEFAULT_UPDATERATE;
             }
@@ -264,7 +264,11 @@ fn quaternion_angle(q: Quat) -> Vec3 {
 
 /// `QuaternionSlerp( AngleQuaternion(from), AngleQuaternion(to), frac )` as angles.
 fn slerp_angles(from: Vec3, to: Vec3, frac: f64) -> Vec3 {
-    quaternion_angle(quaternion_slerp(angle_quaternion(from), angle_quaternion(to), frac as f32))
+    quaternion_angle(quaternion_slerp(
+        angle_quaternion(from),
+        angle_quaternion(to),
+        frac as f32,
+    ))
 }
 
 /// `VectorMA( base, frac, delta, out )` with a `double` fraction: computed in double, stored
@@ -345,14 +349,21 @@ fn pure_origin(ent: &ClientEntity, t: f64) -> (Vec3, Vec3) {
 
     if t0 != 0.0 {
         let delta = ph0.origin - ph1.origin;
-        let mut frac = if !q_equal(t0, t1) { (t - t1) / (t0 - t1) } else { 1.0 };
+        let mut frac = if !q_equal(t0, t1) {
+            (t - t1) / (t0 - t1)
+        } else {
+            1.0
+        };
         // `bound( 0.0, frac, 1.2 )`
         frac = if frac >= 0.0 {
             if frac < 1.2 { frac } else { 1.2 }
         } else {
             0.0
         };
-        (vector_ma(ph1.origin, frac, delta), slerp_angles(ph1.angles, ph0.angles, frac))
+        (
+            vector_ma(ph1.origin, frac, delta),
+            slerp_angles(ph1.angles, ph0.angles, frac),
+        )
     } else {
         // No backup found.
         (ph1.origin, ph1.angles)
@@ -374,6 +385,21 @@ pub(crate) fn compute_player_origin(ent: &mut ClientEntity, time: f64, settings:
     let (origin, angles) = pure_origin(ent, targettime);
     ent.angles = angles;
     ent.origin = origin;
+}
+
+/// Returns the oldest recorded position history sample with a non-zero `animtime` (the entity's
+/// spawn pose while its history is shorter than `HISTORY_MAX`).
+fn oldest_position_history(ent: &ClientEntity) -> Option<PositionHistory> {
+    let imod = ent.current_position;
+    let mut oldest = None;
+    for i in 0..(crate::entities::HISTORY_MAX as u32) {
+        let ph = ent.ph[(imod.wrapping_sub(i) & HISTORY_MASK) as usize];
+        if ph.animtime == 0.0 {
+            break;
+        }
+        oldest = Some(ph);
+    }
+    oldest
 }
 
 /// `CL_InterpolateModel`: interpolates any other entity; `false` when it is not drawn this
@@ -406,14 +432,36 @@ fn interpolate_model(
     let (ph0, ph1, _) = find_interpolation_updates(ent, t);
     let t1 = f64::from(ph1.animtime);
     let t2 = f64::from(ph0.animtime);
+    let clamp_newly_spawned = entity_custom_lerp(ent)
+        || matches!(
+            ent.curstate.movetype,
+            movetype::TOSS | movetype::BOUNCE | movetype::BOUNCEMISSILE
+        );
 
     if t - t1 < 0.0 {
+        if clamp_newly_spawned {
+            // Newly spawned `MOVETYPE_TOSS` weaponboxes and `MOVETYPE_BOUNCE` grenades arrive
+            // with `t < t1` during the initial `ex_interp` window; clamp to their earliest
+            // recorded pose (spawn origin) rather than culling them invisible!
+            let pose = oldest_position_history(ent).unwrap_or(if t1 != 0.0 { ph1 } else { ph0 });
+            ent.origin = pose.origin;
+            ent.angles = pose.angles;
+            return true;
+        }
         return false;
     }
     if t1 == 0.0 {
-        ent.origin = ph0.origin;
-        ent.angles = ph0.angles;
-        return false;
+        ent.origin = if t2 != 0.0 {
+            ph0.origin
+        } else {
+            ent.curstate.origin
+        };
+        ent.angles = if t2 != 0.0 {
+            ph0.angles
+        } else {
+            ent.curstate.angles
+        };
+        return clamp_newly_spawned;
     }
     if q_equal(t2, t1) {
         ent.origin = ph0.origin;
@@ -424,6 +472,12 @@ fn interpolate_model(
     let delta = ph0.origin - ph1.origin;
     let mut frac = (t - t1) / (t2 - t1);
     if frac < 0.0 {
+        if clamp_newly_spawned {
+            let pose = oldest_position_history(ent).unwrap_or(ph1);
+            ent.origin = pose.origin;
+            ent.angles = pose.angles;
+            return true;
+        }
         return false;
     }
     if frac > 1.0 {
@@ -439,7 +493,11 @@ fn parametric_move(ent: &mut ClientEntity, time: f64) {
     let delta = ent.curstate.endpos - ent.curstate.startpos;
     let dt = ent.curstate.impacttime - ent.curstate.starttime;
     if dt != 0.0 {
-        let t = if f64::from(ent.lastmove) > time { f64::from(ent.lastmove) } else { time };
+        let t = if f64::from(ent.lastmove) > time {
+            f64::from(ent.lastmove)
+        } else {
+            time
+        };
         let frac = ((t - f64::from(ent.curstate.starttime)) / f64::from(dt)) as f32;
         let frac = frac.clamp(0.0, 1.0);
         ent.curstate.origin = ent.curstate.startpos + delta * frac;
@@ -454,7 +512,13 @@ fn parametric_move(ent: &mut ClientEntity, time: f64) {
 
 // ---- linking ----------------------------------------------------------------------------
 
-fn visible(ent: &ClientEntity, kind: EntityKind, model: ModelKind, local_player: bool, studio_lerp: bool) -> VisibleEntity {
+fn visible(
+    ent: &ClientEntity,
+    kind: EntityKind,
+    model: ModelKind,
+    local_player: bool,
+    studio_lerp: bool,
+) -> VisibleEntity {
     VisibleEntity {
         number: ent.index,
         kind,
@@ -570,16 +634,22 @@ fn link_packet_entities(
             continue;
         };
 
-        // The animtime must keep an actual.
-        ent.curstate.animtime = state.animtime;
-        ent.curstate.frame = state.frame;
-        let mut interpolate = false;
-
         let Some(model) = ent.model else {
             continue;
         };
 
         let parametric = ent.is_parametric();
+
+        // Keep `animtime` current without clobbering the synthesized `cur_msg_time` timestamp
+        // that `process_entity_update` assigned to `Brush` and `entity_custom_lerp` entities
+        // (`MOVETYPE_TOSS` weaponboxes, `MOVETYPE_BOUNCE` grenades whose wire `animtime` is 0.0).
+        if model == ModelKind::Brush || (entity_custom_lerp(ent) && !parametric) {
+            ent.curstate.animtime = ent.cur_msg_time;
+        } else {
+            ent.curstate.animtime = state.animtime;
+        }
+        ent.curstate.frame = state.frame;
+        let mut interpolate = false;
 
         if !parametric && ent.curstate.movetype != movetype::COMPOUND {
             if ent.curstate.animtime == ent.prevstate.animtime
@@ -637,8 +707,7 @@ fn link_packet_entities(
                 ent.angles = ent.curstate.angles;
             }
         }
-        let studio_lerp =
-            model == ModelKind::Studio && interpolate && settings.compute_studio_lerp;
+        let studio_lerp = model == ModelKind::Studio && interpolate && settings.compute_studio_lerp;
 
         if fe.state.entity_type & ENTITY_NORMAL == 0 {
             // `CL_LinkCustomEntity`. Deviation: the source stores the model index in
@@ -727,7 +796,10 @@ mod tests {
         let to = Vec3::new(40.0, 0.0, 20.0);
         let mid = slerp_angles(from, to, 0.5);
         assert!(close(mid, slerp_angles(to, from, 0.5)));
-        assert!(mid.x > 15.0 && mid.x < 25.0 && mid.z > 5.0 && mid.z < 15.0, "{mid:?}");
+        assert!(
+            mid.x > 15.0 && mid.x < 25.0 && mid.z > 5.0 && mid.z < 15.0,
+            "{mid:?}"
+        );
         assert!(close(slerp_angles(from, to, 1.0), to));
     }
 
@@ -743,13 +815,19 @@ mod tests {
         let mut cvars = ClientCvars::new();
         let mut s = InterpSettings::default();
 
-        // cl_updaterate < 10.0 resets to 20.0 -> min_ms = floor(1000/20) = 50 ms.
+        // Default cl_updaterate = 60 -> min_ms = floor(1000/60) = 16 ms.
+        cvars.set("ex_interp", "0.01");
+        s.apply_cvars(&cvars);
+        assert!((s.interp - 0.016).abs() < 1e-6, "{}", s.interp);
+
+        // cl_updaterate < 10.0 resets to default (60.0) -> min_ms = 16 ms.
         cvars.set("cl_updaterate", "5");
         cvars.set("ex_interp", "0.01");
         s.apply_cvars(&cvars);
-        assert!((s.interp - 0.05).abs() < 1e-6, "{}", s.interp);
+        assert!((s.interp - 0.016).abs() < 1e-6, "{}", s.interp);
 
-        // 1 ms tolerance below min_ms keeps 49.5 ms when min_ms is 50 ms.
+        // Explicit cl_updaterate = 20 -> min_ms = floor(1000/20) = 50 ms, with 1 ms tolerance.
+        cvars.set("cl_updaterate", "20");
         cvars.set("ex_interp", "0.0495");
         s.apply_cvars(&cvars);
         assert!((s.interp - 0.0495).abs() < 1e-6, "{}", s.interp);

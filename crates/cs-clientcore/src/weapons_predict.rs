@@ -78,6 +78,15 @@ pub struct PredictedWeaponEvent {
     pub args: EventArgs,
 }
 
+/// A locally predicted viewmodel animation (`EV_WeaponAnimation(seq, body)`), emitted strictly
+/// on first-time prediction (`runfuncs && cl_lw`) so command replays never double-trigger or
+/// stutter consecutive sequences (e.g. shotgun shell inserts or knife slashes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PredictedViewAnim {
+    pub seq: i32,
+    pub body: i32,
+}
+
 /// Cross-step accuracy/recoil bookkeeping per weapon predicted locally between server updates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PredictWeaponExtras {
@@ -95,6 +104,16 @@ pub struct PredictWeaponExtras {
     pub play_empty_sound: bool,
     pub resume_zoom: bool,
     pub last_zoom: f32,
+    /// Grenade pin has been pulled and release will throw once `m_fl_time_weapon_idle <= 0`.
+    pub grenade_start_throw: bool,
+    /// Player released `+attack` after pulling pin (or finished throw awaiting redraw).
+    pub grenade_released: bool,
+    /// C4 bomb arming sequence is in progress (`maxspeed = 1.0`).
+    pub c4_arming: bool,
+    /// Seconds elapsed since C4 arming began (plants at `3.0s`, plays `drop` at `2.25s`).
+    pub c4_arm_elapsed: f32,
+    /// Whether `C4_DROP` (`seq 2`) was already emitted at `0.75s` remaining.
+    pub c4_drop_anim_sent: bool,
 }
 
 impl Default for PredictWeaponExtras {
@@ -114,6 +133,11 @@ impl Default for PredictWeaponExtras {
             play_empty_sound: true,
             resume_zoom: false,
             last_zoom: DEFAULT_FOV,
+            grenade_start_throw: false,
+            grenade_released: false,
+            c4_arming: false,
+            c4_arm_elapsed: 0.0,
+            c4_drop_anim_sent: false,
         }
     }
 }
@@ -1499,15 +1523,45 @@ pub fn deploy_delay_for_weapon(wid: i32) -> f32 {
     }
 }
 
+/// Helper matching GoldSrc `EV_WeaponAnimation(seq, body)`: always updates predicted
+/// `state.weapon.weaponanim` (so replays reconcile cleanly), and pushes a [`PredictedViewAnim`]
+/// strictly when `emit_fx` (`runfuncs && cl_lw`) is true.
+fn emit_view_anim(
+    state: &mut LocalState,
+    seq: i32,
+    body: i32,
+    emit_fx: bool,
+    out_view_anims: &mut Vec<PredictedViewAnim>,
+) {
+    state.weapon.weaponanim = seq;
+    if emit_fx {
+        out_view_anims.push(PredictedViewAnim { seq, body });
+    }
+}
+
 /// Applies ReGameDLL_CS `DefaultDeploy` + weapon-specific `Deploy` state on weapon switch:
 /// immediately cancels zoom FOV, clears `resume_zoom` and pending reloads/bursts, updates
-/// `weaponanim` to the new weapon's deploy sequence, and enforces `m_flNextAttack`
+/// `weaponanim` to the new weapon's deploy sequence, sets `time_weapon_idle = 1.5` so
+/// `WeaponIdle` never cuts off `draw` early, and enforces `m_flNextAttack`
 /// (`0.75` default, `1.25` Scout, `1.45` AWP).
 pub fn apply_weapon_deploy(
     state: &mut LocalState,
     extras: &mut BTreeMap<i32, PredictWeaponExtras>,
     new_wid: i32,
     reset_timers: bool,
+) {
+    let mut ignored = Vec::new();
+    apply_weapon_deploy_ex(state, extras, new_wid, reset_timers, false, &mut ignored);
+}
+
+/// Variant of [`apply_weapon_deploy`] that also emits a [`PredictedViewAnim`] when `emit_fx` is true.
+pub fn apply_weapon_deploy_ex(
+    state: &mut LocalState,
+    extras: &mut BTreeMap<i32, PredictWeaponExtras>,
+    new_wid: i32,
+    reset_timers: bool,
+    emit_fx: bool,
+    out_view_anims: &mut Vec<PredictedViewAnim>,
 ) {
     let Some(spec) = weapon_spec(new_wid) else {
         return;
@@ -1519,6 +1573,11 @@ pub fn apply_weapon_deploy(
         ex.last_zoom = DEFAULT_FOV;
         ex.burst_shots_fired = 0;
         ex.burst_timer = 0.0;
+        ex.grenade_start_throw = false;
+        ex.grenade_released = false;
+        ex.c4_arming = false;
+        ex.c4_arm_elapsed = 0.0;
+        ex.c4_drop_anim_sent = false;
     }
     extras.insert(new_wid, PredictWeaponExtras::for_weapon(new_wid));
     for w in state.weapon.weapons.values_mut() {
@@ -1539,7 +1598,10 @@ pub fn apply_weapon_deploy(
         w.m_i_weapon_state &= !WPNSTATE_USP_SILENCED;
     }
     let weapon_state = w.m_i_weapon_state;
-    state.weapon.weaponanim = deploy_anim_for_weapon_ex(new_wid, weapon_state, holding_shield);
+    let draw_seq = deploy_anim_for_weapon_ex(new_wid, weapon_state, holding_shield);
+    // `CBasePlayerWeapon::DefaultDeploy`: keep `time_weapon_idle = 1.5` so `WeaponIdle` never
+    // cuts off the draw sequence prematurely.
+    w.m_fl_time_weapon_idle = 1.5;
     let deploy_delay = deploy_delay_for_weapon(new_wid);
     if reset_timers || state.weapon.next_attack <= 0.0 {
         state.weapon.next_attack = deploy_delay;
@@ -1550,6 +1612,7 @@ pub fn apply_weapon_deploy(
         w.m_fl_next_primary_attack = deploy_delay;
         w.m_fl_next_secondary_attack = 1.0;
     }
+    emit_view_anim(state, draw_seq, 0, emit_fx, out_view_anims);
     let freeze_locked = (state.iuser[2] & PLAYER_FREEZE_TIME_OVER != 0)
         || (state.maxspeed > 0.0 && state.maxspeed <= 1.5);
     if !freeze_locked {
@@ -1574,14 +1637,49 @@ pub fn predict_weapon_step(
     out_events: &mut Vec<PredictedWeaponEvent>,
     out_sounds: &mut Vec<PredictedSound>,
 ) {
+    let mut ignored = Vec::new();
+    predict_weapon_step_ex(
+        state,
+        extras,
+        cmd,
+        old_buttons,
+        random_seed,
+        on_ground,
+        ducking,
+        runfuncs,
+        cl_lw,
+        out_events,
+        out_sounds,
+        &mut ignored,
+    );
+}
+
+/// Full client-predicted weapon step (`cl_lw`) that also records predicted viewmodel animations
+/// (`EV_WeaponAnimation`) into `out_view_anims` strictly on first-time prediction (`runfuncs && cl_lw`).
+#[allow(clippy::too_many_arguments)]
+pub fn predict_weapon_step_ex(
+    state: &mut LocalState,
+    extras: &mut BTreeMap<i32, PredictWeaponExtras>,
+    cmd: &GoldSrcUserCmd,
+    old_buttons: u16,
+    random_seed: u32,
+    on_ground: bool,
+    ducking: bool,
+    runfuncs: bool,
+    cl_lw: bool,
+    out_events: &mut Vec<PredictedWeaponEvent>,
+    out_sounds: &mut Vec<PredictedSound>,
+    out_view_anims: &mut Vec<PredictedViewAnim>,
+) {
+    let emit_fx = runfuncs && cl_lw;
     if cmd.weaponselect > 0 {
         let sel = i32::from(cmd.weaponselect);
         if sel != state.weapon.weapon_id && weapon_spec(sel).is_some() {
-            apply_weapon_deploy(state, extras, sel, true);
+            apply_weapon_deploy_ex(state, extras, sel, true, emit_fx, out_view_anims);
         }
     } else if state.prev_weapon_id != 0 && state.prev_weapon_id != state.weapon.weapon_id {
         let cur = state.weapon.weapon_id;
-        apply_weapon_deploy(state, extras, cur, false);
+        apply_weapon_deploy_ex(state, extras, cur, false, emit_fx, out_view_anims);
     }
 
     let wid = state.weapon.weapon_id;
@@ -1595,14 +1693,16 @@ pub fn predict_weapon_step(
     };
 
     let holding_shield = state.iuser[2] & PLAYER_HOLDING_SHIELD != 0;
+    let in_bomb_zone = state.iuser[2] & PLAYER_IN_BOMB_ZONE != 0;
+    let c4_arming = wid == weapon_id::C4 && extras.get(&wid).is_some_and(|e| e.c4_arming);
     // Valve CS 1.6 quirk (`cs-game/src/player.rs:3179`): PLAYER_FREEZE_TIME_OVER is SET during freeze time.
+    // Do not treat C4 plant's intentional `maxspeed = 1.0` freeze as round freeze-time!
     let freeze_locked = (state.iuser[2] & PLAYER_FREEZE_TIME_OVER != 0)
-        || (state.maxspeed > 0.0 && state.maxspeed <= 1.5);
+        || (!c4_arming && state.maxspeed > 0.0 && state.maxspeed <= 1.5);
     let can_shoot = !freeze_locked
         && (state.iuser[2] & (PLAYER_CAN_SHOOT | PLAYER_FREEZE_TIME_OVER) == 0
             || state.iuser[2] & PLAYER_CAN_SHOOT != 0);
     let dt = f32::from(cmd.msec) / 1000.0;
-    let emit_fx = runfuncs && cl_lw;
     let pressed_attack = cmd.buttons & IN_ATTACK != 0;
     let pressed_attack2 = cmd.buttons & IN_ATTACK2 != 0;
     let pressed_reload = cmd.buttons & IN_RELOAD != 0;
@@ -1618,6 +1718,10 @@ pub fn predict_weapon_step(
     if extra.shots_fired > 0 {
         extra.decrease_shots_timer = (extra.decrease_shots_timer - dt).max(-1.0);
     }
+    if extra.c4_arming {
+        extra.c4_arm_elapsed += dt;
+        state.maxspeed = 1.0;
+    }
     let w = state.weapon.weapons.entry(wid_u8).or_default();
     if w.m_i_id == 0 {
         w.m_i_id = wid;
@@ -1627,6 +1731,13 @@ pub fn predict_weapon_step(
     if extra.resume_zoom && state.weapon.next_attack <= 0.0 && w.m_fl_next_primary_attack <= 0.0 {
         state.weapon.fov = extra.last_zoom;
         w.m_f_in_zoom = i32::from(extra.last_zoom < DEFAULT_FOV);
+        if !freeze_locked && let WeaponKind::Sniper { zoom_max_speed, .. } = spec.kind {
+            state.maxspeed = if extra.last_zoom < DEFAULT_FOV {
+                zoom_max_speed
+            } else {
+                spec.max_speed
+            };
+        }
         extra.resume_zoom = false;
     }
 
@@ -1647,8 +1758,9 @@ pub fn predict_weapon_step(
             };
             let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
             if emit_fx {
+                let pre_punch = state.punchangle;
                 let punch_scale = if wid == weapon_id::GLOCK18 {
-                    10_000.0_f32
+                    100.0_f32
                 } else {
                     10_000_000.0_f32
                 };
@@ -1656,12 +1768,12 @@ pub fn predict_weapon_step(
                     event_name: spec.event_name,
                     args: EventArgs {
                         origin: state.origin,
-                        angles: cmd.viewangles,
+                        angles: cmd.viewangles + pre_punch,
                         ducking: i32::from(ducking),
                         fparam1: dx,
                         fparam2: dy,
-                        iparam1: (state.punchangle.x * punch_scale) as i32,
-                        iparam2: (state.punchangle.y * punch_scale) as i32,
+                        iparam1: (pre_punch.x * punch_scale) as i32,
+                        iparam2: (pre_punch.y * punch_scale) as i32,
                         bparam1: i32::from(wid == weapon_id::GLOCK18 && w.m_i_clip == 0),
                         bparam2: 0,
                         ..Default::default()
@@ -1687,48 +1799,6 @@ pub fn predict_weapon_step(
         extra.delay_fire = false;
     }
 
-    // Complete pending shotgun special reload shell insertion step (`start_reload` -> `insert` ->
-    // `after_reload`) when timer expires (`wpn_m3.cpp` / `wpn_xm1014.cpp`).
-    if w.m_f_in_special_reload != 0 && state.weapon.next_attack <= 0.0 && spec.max_clip > 0 {
-        let insert_time = if wid == weapon_id::M3 { 0.45 } else { 0.30 };
-        if w.m_f_in_special_reload == 1 {
-            if w.m_i_clip < spec.max_clip {
-                w.m_f_in_special_reload = 2;
-                state.weapon.weaponanim = 3; // `insert`
-                state.weapon.next_attack = insert_time;
-                w.m_fl_time_weapon_idle = insert_time;
-                if emit_fx && wid == weapon_id::XM1014 {
-                    let sample = if shared_random_long(random_seed, 0, 1) == 0 {
-                        "weapons/reload1.wav"
-                    } else {
-                        "weapons/reload3.wav"
-                    };
-                    out_sounds.push(PredictedSound {
-                        channel: 6,
-                        sample: sample.to_string(),
-                        volume: 0.8,
-                        attenuation: 0.8,
-                        flags: 0,
-                        pitch: 100,
-                    });
-                }
-            } else {
-                w.m_f_in_special_reload = 0;
-                state.weapon.weaponanim = 4; // `after_reload`
-                w.m_fl_time_weapon_idle = 1.5;
-            }
-        } else {
-            w.m_i_clip = (w.m_i_clip + 1).min(spec.max_clip);
-            if w.m_i_clip < spec.max_clip {
-                w.m_f_in_special_reload = 1;
-            } else {
-                w.m_f_in_special_reload = 0;
-                state.weapon.weaponanim = 4; // `after_reload`
-                w.m_fl_time_weapon_idle = 1.5;
-            }
-        }
-    }
-
     // Shield bearer pressing IN_ATTACK2 cuts reload short (`player.cpp:7435`).
     if holding_shield && w.m_f_in_reload != 0 && pressed_attack2 {
         state.weapon.next_attack = 0.0;
@@ -1741,7 +1811,10 @@ pub fn predict_weapon_step(
 
     // Secondary attack (shield toggle, zoom, silencer, burst, knife stab).
     if pressed_attack2 && w.m_fl_next_secondary_attack <= 0.0 {
-        if holding_shield && spec.allows_shield {
+        if holding_shield
+            && spec.allows_shield
+            && !(matches!(spec.kind, WeaponKind::Grenade) && extra.grenade_start_throw)
+        {
             let now_drawn = if w.m_i_weapon_state & WPNSTATE_SHIELD_DRAWN != 0 {
                 w.m_i_weapon_state &= !WPNSTATE_SHIELD_DRAWN;
                 if !freeze_locked {
@@ -1756,7 +1829,7 @@ pub fn predict_weapon_step(
                 true
             };
             // `v_shield_<pistol>.mdl`: 7=shield_up, 8=shield_down; knife/grenades: 5=up, 6=down.
-            state.weapon.weaponanim = if spec.is_pistol {
+            let seq = if spec.is_pistol {
                 if now_drawn { 7 } else { 8 }
             } else if now_drawn {
                 5
@@ -1766,6 +1839,7 @@ pub fn predict_weapon_step(
             w.m_fl_next_primary_attack = 0.4;
             w.m_fl_next_secondary_attack = 0.4;
             w.m_fl_time_weapon_idle = 0.6;
+            emit_view_anim(state, seq, 0, emit_fx, out_view_anims);
             return;
         }
         match spec.kind {
@@ -1818,6 +1892,14 @@ pub fn predict_weapon_step(
                     };
                 state.weapon.fov = next_fov;
                 w.m_f_in_zoom = i32::from(next_fov < DEFAULT_FOV);
+                // `CSG552::GetMaxSpeed`: 200 while scoped, 235 unscoped (`AUG` keeps 240).
+                if !freeze_locked && wid == weapon_id::SG552 {
+                    state.maxspeed = if next_fov < DEFAULT_FOV {
+                        200.0
+                    } else {
+                        spec.max_speed
+                    };
+                }
                 w.m_fl_next_secondary_attack = 0.3;
                 return;
             }
@@ -1831,7 +1913,7 @@ pub fn predict_weapon_step(
             } => {
                 w.m_i_weapon_state ^= bit;
                 let now_silenced = w.m_i_weapon_state & bit != 0;
-                state.weapon.weaponanim = match wid {
+                let seq = match wid {
                     weapon_id::M4A1 => {
                         if now_silenced {
                             6
@@ -1852,6 +1934,7 @@ pub fn predict_weapon_step(
                 w.m_fl_next_secondary_attack = sil_delay;
                 w.m_fl_next_primary_attack = sil_delay;
                 w.m_fl_time_weapon_idle = sil_delay;
+                emit_view_anim(state, seq, 0, emit_fx, out_view_anims);
                 return;
             }
             WeaponKind::Automatic {
@@ -1867,12 +1950,13 @@ pub fn predict_weapon_step(
                 return;
             }
             WeaponKind::Knife => {
-                // `v_knife.mdl`: seq 5 = `stab_miss` (server overrides to 4 = `stab` on hit).
+                // `v_knife.mdl`: seq 5 = `stab_miss` (server overrides to 4 = `stab` on hit);
+                // `CKnife::Stab` miss waits 1.0s on both primary and secondary timers.
                 let stab_seq = 5;
-                state.weapon.weaponanim = stab_seq;
-                w.m_fl_next_primary_attack = 1.1;
-                w.m_fl_next_secondary_attack = 1.1;
+                w.m_fl_next_primary_attack = 1.0;
+                w.m_fl_next_secondary_attack = 1.0;
                 w.m_fl_time_weapon_idle = 2.0;
+                emit_view_anim(state, stab_seq, 0, emit_fx, out_view_anims);
                 if emit_fx {
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
@@ -1897,21 +1981,71 @@ pub fn predict_weapon_step(
     // Primary attack.
     if can_shoot && pressed_attack && !shield_drawn && w.m_fl_next_primary_attack <= 0.0 {
         match spec.kind {
-            WeaponKind::C4 | WeaponKind::Grenade => {}
-            WeaponKind::Knife => {
-                // `v_knife.mdl`: alternates 6 (`midslash1`) / 7 (`midslash2`); shield: 1 (`slash`).
-                let slash_seq = if holding_shield {
-                    1
-                } else if extra.shots_fired % 2 == 0 {
-                    6
+            WeaponKind::Grenade => {
+                // `PrimaryAttack` pulls the pin (`seq 1 = pullpin`, 0.5s windup before release).
+                if !extra.grenade_start_throw {
+                    extra.grenade_start_throw = true;
+                    extra.grenade_released = false;
+                    w.m_fl_time_weapon_idle = 0.5;
+                    emit_view_anim(state, 1, 0, emit_fx, out_view_anims);
+                }
+                return;
+            }
+            WeaponKind::C4 => {
+                // `CC4::PrimaryAttack` (`wpn_c4.cpp`): requires bomb zone + on_ground, freezes
+                // `maxspeed = 1.0`, plays `pressbutton (3)` at start and `drop (2)` at 0.75s left.
+                if !extra.c4_arming {
+                    if in_bomb_zone && on_ground {
+                        extra.c4_arming = true;
+                        extra.c4_arm_elapsed = 0.0;
+                        extra.c4_drop_anim_sent = false;
+                        state.maxspeed = 1.0;
+                        w.m_fl_next_primary_attack = 0.3;
+                        w.m_fl_time_weapon_idle = 10.0;
+                        emit_view_anim(state, 3, 0, emit_fx, out_view_anims);
+                    } else {
+                        w.m_fl_next_primary_attack = 1.0;
+                    }
+                } else if in_bomb_zone && on_ground {
+                    state.maxspeed = 1.0;
+                    w.m_fl_next_primary_attack = 0.3;
+                    w.m_fl_time_weapon_idle = 10.0;
+                    if extra.c4_arm_elapsed >= 3.0 {
+                        extra.c4_arming = false;
+                        extra.c4_drop_anim_sent = false;
+                        if !freeze_locked {
+                            state.maxspeed = spec.max_speed;
+                        }
+                    } else if extra.c4_arm_elapsed >= 2.25 && !extra.c4_drop_anim_sent {
+                        extra.c4_drop_anim_sent = true;
+                        emit_view_anim(state, 2, 0, emit_fx, out_view_anims);
+                    }
                 } else {
-                    7
+                    extra.c4_arming = false;
+                    let cancel_seq = if extra.c4_drop_anim_sent { 1 } else { 0 };
+                    extra.c4_drop_anim_sent = false;
+                    if !freeze_locked {
+                        state.maxspeed = spec.max_speed;
+                    }
+                    w.m_fl_next_primary_attack = 1.5;
+                    emit_view_anim(state, cancel_seq, 0, emit_fx, out_view_anims);
+                }
+                return;
+            }
+            WeaponKind::Knife => {
+                // `v_knife.mdl`: alternates 6 (`midslash1`) / 7 (`midslash2`), miss 0.35s / 0.5s.
+                // `v_shield_knife.mdl`: `KNIFE_SHIELD_ATTACKHIT (2)`, 1.0s / 1.2s (`knife.rs:270-272`).
+                let (slash_seq, next_primary, next_secondary) = if holding_shield {
+                    (2, 1.0, 1.2)
+                } else {
+                    let seq = if extra.shots_fired % 2 == 0 { 6 } else { 7 };
+                    (seq, 0.35, 0.5)
                 };
                 extra.shots_fired = extra.shots_fired.wrapping_add(1);
-                state.weapon.weaponanim = slash_seq;
-                w.m_fl_next_primary_attack = 0.4;
-                w.m_fl_next_secondary_attack = 0.5;
+                w.m_fl_next_primary_attack = next_primary;
+                w.m_fl_next_secondary_attack = next_secondary;
                 w.m_fl_time_weapon_idle = 2.0;
+                emit_view_anim(state, slash_seq, 0, emit_fx, out_view_anims);
                 if emit_fx {
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
@@ -1926,14 +2060,28 @@ pub fn predict_weapon_step(
                 }
                 return;
             }
-            WeaponKind::Shotgun { cycle_time, .. } => {
+            WeaponKind::Shotgun {
+                reload_step_anim,
+                cycle_time,
+            } => {
                 if w.m_i_clip <= 0 {
-                    w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge {
+                    // `shotguns.rs:empty_primary`: start special reload on empty `+attack`, play
+                    // dryfire click once, and wait 1.0s before next empty primary attempt.
+                    w.m_fl_next_primary_attack = 1.0;
+                    if w.m_f_in_special_reload == 0 {
+                        w.m_f_in_special_reload = 1;
+                        state.weapon.next_attack = spec.reload_time;
+                        w.m_fl_next_secondary_attack = spec.reload_time;
+                        w.m_fl_time_weapon_idle = spec.reload_time;
+                        emit_view_anim(state, reload_step_anim, 0, emit_fx, out_view_anims);
+                    }
+                    if emit_fx && attack_edge && extra.play_empty_sound {
                         out_sounds.push(dryfire_sound(false));
+                        extra.play_empty_sound = false;
                     }
                     return;
                 }
+                // Immediately abort any in-progress shotgun shell reload and fire!
                 w.m_f_in_special_reload = 0;
                 w.m_i_clip -= 1;
                 w.m_fl_next_primary_attack = cycle_time;
@@ -1945,6 +2093,7 @@ pub fn predict_weapon_step(
                 } else {
                     0.75
                 };
+                let pre_punch = state.punchangle;
                 let (lo, hi) = if wid == weapon_id::M3 {
                     if on_ground { (4, 6) } else { (8, 11) }
                 } else if on_ground {
@@ -1957,16 +2106,17 @@ pub fn predict_weapon_step(
                 if emit_fx {
                     let spread = if wid == weapon_id::M3 { 0.0675 } else { 0.0725 };
                     let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
+                    // Shotguns have `aim_div == 0.0` in `events.rs`, so pass full `2.0 * pre_punch`.
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
                         args: EventArgs {
                             origin: state.origin,
-                            angles: cmd.viewangles,
+                            angles: cmd.viewangles + pre_punch * 2.0,
                             ducking: i32::from(ducking),
                             fparam1: dx,
                             fparam2: dy,
-                            iparam1: (state.punchangle.x * 100.0) as i32,
-                            iparam2: (state.punchangle.y * 100.0) as i32,
+                            iparam1: 0,
+                            iparam2: 0,
                             ..Default::default()
                         },
                     });
@@ -2051,11 +2201,13 @@ pub fn predict_weapon_step(
                 }
                 let clip_empty = i32::from(w.m_i_clip == 0);
                 let silenced = i32::from(is_silenced);
+                let pre_punch = state.punchangle;
                 if emit_fx {
                     let args = if wid == weapon_id::ELITE {
+                        // Dual Elites have `aim_div == 0.0` in `events.rs`, so pass full `2.0 * pre_punch`.
                         EventArgs {
                             origin: state.origin,
-                            angles: cmd.viewangles,
+                            angles: cmd.viewangles + pre_punch * 2.0,
                             ducking: i32::from(ducking),
                             fparam1: time_diff,
                             fparam2: dx,
@@ -2066,19 +2218,17 @@ pub fn predict_weapon_step(
                             ..Default::default()
                         }
                     } else {
-                        let glock_scale = if wid == weapon_id::GLOCK18 {
-                            10_000.0_f32
-                        } else {
-                            100.0_f32
-                        };
+                        // `events.rs` divides `iparam1/2` by `100.0` and adds to `angles`, so
+                        // passing `cmd.viewangles + pre_punch` + `pre_punch * 100.0` matches
+                        // server `FireBullets3` `v_angle + 2.0 * punchangle` 1:1 (including Glock18!).
                         EventArgs {
                             origin: state.origin,
-                            angles: cmd.viewangles,
+                            angles: cmd.viewangles + pre_punch,
                             ducking: i32::from(ducking),
                             fparam1: dx,
                             fparam2: dy,
-                            iparam1: (state.punchangle.x * glock_scale) as i32,
-                            iparam2: (state.punchangle.y * glock_scale) as i32,
+                            iparam1: (pre_punch.x * 100.0) as i32,
+                            iparam2: (pre_punch.y * 100.0) as i32,
                             bparam1: clip_empty,
                             bparam2: silenced,
                             ..Default::default()
@@ -2191,17 +2341,18 @@ pub fn predict_weapon_step(
 
                 let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
                 let silenced = i32::from(is_silenced);
+                let pre_punch = state.punchangle;
                 if emit_fx {
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
                         args: EventArgs {
                             origin: state.origin,
-                            angles: cmd.viewangles,
+                            angles: cmd.viewangles + pre_punch,
                             ducking: i32::from(ducking),
                             fparam1: dx,
                             fparam2: dy,
-                            iparam1: (state.punchangle.x * punch_scale) as i32,
-                            iparam2: (state.punchangle.y * punch_scale) as i32,
+                            iparam1: (pre_punch.x * punch_scale) as i32,
+                            iparam2: (pre_punch.y * punch_scale) as i32,
                             bparam1: silenced,
                             bparam2: 0,
                             ..Default::default()
@@ -2243,6 +2394,8 @@ pub fn predict_weapon_step(
                     extra.last_zoom = state.weapon.fov;
                     state.weapon.fov = DEFAULT_FOV;
                     w.m_f_in_zoom = 0;
+                    // ReGameDLL `CAWP::AWPFire`/`CSCOUT::SCOUTFire` do NOT call `ResetMaxSpeed`
+                    // while bolt-cycling with `resume_zoom` armed (maxspeed resets on reload/unzoom).
                 }
                 let speed_2d = state.velocity.truncate().length();
                 let mut spread = match wid {
@@ -2339,17 +2492,18 @@ pub fn predict_weapon_step(
                 } else {
                     (dx, dy)
                 };
+                let pre_punch = state.punchangle;
                 if emit_fx {
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
                         args: EventArgs {
                             origin: state.origin,
-                            angles: cmd.viewangles,
+                            angles: cmd.viewangles + pre_punch,
                             ducking: i32::from(ducking),
                             fparam1: fp1,
                             fparam2: fp2,
-                            iparam1: (state.punchangle.x * 100.0) as i32,
-                            iparam2: (state.punchangle.x * 100.0) as i32,
+                            iparam1: (pre_punch.x * 100.0) as i32,
+                            iparam2: (pre_punch.y * 100.0) as i32,
                             bparam1: i32::from(wid == weapon_id::SG550),
                             ..Default::default()
                         },
@@ -2393,9 +2547,6 @@ pub fn predict_weapon_step(
         {
             extra.decrease_shots_timer = 0.0225;
             extra.shots_fired -= 1;
-            if extra.shots_fired == 0 {
-                extra.accuracy = 0.2;
-            }
         }
         extra.play_empty_sound = true;
     }
@@ -2406,11 +2557,14 @@ pub fn predict_weapon_step(
             WeaponKind::Shotgun {
                 reload_step_anim, ..
             } => {
-                if w.m_f_in_special_reload == 0 {
+                if w.m_f_in_special_reload == 0 && w.m_fl_next_primary_attack <= 0.0 {
                     w.m_f_in_special_reload = 1;
                     state.weapon.next_attack = spec.reload_time;
+                    w.m_fl_next_primary_attack = spec.reload_time;
+                    w.m_fl_next_secondary_attack = spec.reload_time;
                     w.m_fl_time_weapon_idle = spec.reload_time;
-                    state.weapon.weaponanim = reload_step_anim;
+                    emit_view_anim(state, reload_step_anim, 0, emit_fx, out_view_anims);
+                    return;
                 }
             }
             _ => {
@@ -2418,30 +2572,142 @@ pub fn predict_weapon_step(
                 w.m_i_weapon_state &= !WPNSTATE_SHIELD_DRAWN;
                 state.weapon.fov = DEFAULT_FOV;
                 w.m_f_in_zoom = 0;
+                extra.resume_zoom = false;
                 if !freeze_locked {
                     state.maxspeed = spec.max_speed;
                 }
                 state.weapon.next_attack = spec.reload_time;
                 w.m_fl_time_weapon_idle = spec.reload_time + 0.5;
-                state.weapon.weaponanim =
-                    reload_anim_for_weapon(wid, w.m_i_weapon_state, holding_shield);
+                let rel_seq = reload_anim_for_weapon(wid, w.m_i_weapon_state, holding_shield);
+                emit_view_anim(state, rel_seq, 0, emit_fx, out_view_anims);
+                return;
             }
         }
-        return;
     }
 
-    // `WeaponIdle`: transition cleanly into the weapon's state-aware idle sequence once the
-    // idle timer expires (crucial for M4A1/USP silenced vs unsilenced & Tactical Shield stance).
-    if w.m_f_in_reload == 0
-        && w.m_f_in_special_reload == 0
-        && w.m_fl_time_weapon_idle <= 0.0
-        && !matches!(spec.kind, WeaponKind::Grenade | WeaponKind::C4)
-    {
-        let idle_seq = idle_anim_for_weapon(wid, w.m_i_weapon_state, holding_shield);
-        if matches!(wid, weapon_id::M4A1 | weapon_id::USP) || holding_shield {
-            state.weapon.weaponanim = idle_seq;
+    // Special `WeaponIdle` handlers (Shotgun shell-by-shell continuation, Grenade throw, C4 cancel/idle).
+    match spec.kind {
+        WeaponKind::Shotgun {
+            reload_step_anim, ..
+        } => {
+            if w.m_fl_time_weapon_idle <= 0.0 {
+                let insert_time = if wid == weapon_id::M3 { 0.45 } else { 0.30 };
+                if w.m_i_clip == 0
+                    && w.m_f_in_special_reload == 0
+                    && w.m_fl_next_primary_attack <= 0.0
+                {
+                    w.m_f_in_special_reload = 1;
+                    state.weapon.next_attack = spec.reload_time;
+                    w.m_fl_next_primary_attack = spec.reload_time;
+                    w.m_fl_next_secondary_attack = spec.reload_time;
+                    w.m_fl_time_weapon_idle = spec.reload_time;
+                    emit_view_anim(state, reload_step_anim, 0, emit_fx, out_view_anims);
+                } else if w.m_f_in_special_reload == 1 {
+                    if w.m_i_clip < spec.max_clip {
+                        // Stage 1 -> 2: insert shell tracked in `m_fl_time_weapon_idle` (NOT
+                        // `next_attack`!), so `+attack` mid-reload immediately aborts and fires.
+                        w.m_f_in_special_reload = 2;
+                        w.m_fl_time_weapon_idle = insert_time;
+                        emit_view_anim(state, 3, 0, emit_fx, out_view_anims);
+                        if emit_fx && wid == weapon_id::XM1014 {
+                            let sample = if shared_random_long(random_seed, 0, 1) == 0 {
+                                "weapons/reload1.wav"
+                            } else {
+                                "weapons/reload3.wav"
+                            };
+                            out_sounds.push(PredictedSound {
+                                channel: 6,
+                                sample: sample.to_string(),
+                                volume: 0.8,
+                                attenuation: 0.8,
+                                flags: 0,
+                                pitch: 100,
+                            });
+                        }
+                    } else {
+                        w.m_f_in_special_reload = 0;
+                        w.m_fl_time_weapon_idle = 1.5;
+                        emit_view_anim(state, 4, 0, emit_fx, out_view_anims);
+                    }
+                } else if w.m_f_in_special_reload == 2 {
+                    w.m_i_clip = (w.m_i_clip + 1).min(spec.max_clip);
+                    if w.m_i_clip < spec.max_clip {
+                        w.m_f_in_special_reload = 1;
+                    } else {
+                        w.m_f_in_special_reload = 0;
+                        w.m_fl_time_weapon_idle = 1.5;
+                        emit_view_anim(state, 4, 0, emit_fx, out_view_anims);
+                    }
+                } else {
+                    w.m_fl_time_weapon_idle = 20.0;
+                    emit_view_anim(state, 0, 0, emit_fx, out_view_anims);
+                }
+            }
+            return;
         }
+        WeaponKind::Grenade => {
+            if !pressed_attack && extra.grenade_start_throw {
+                extra.grenade_released = true;
+            }
+            if w.m_fl_time_weapon_idle <= 0.0 {
+                if extra.grenade_start_throw && extra.grenade_released {
+                    extra.grenade_start_throw = false;
+                    w.m_fl_next_primary_attack = 0.5;
+                    w.m_fl_time_weapon_idle = 0.75;
+                    emit_view_anim(state, 2, 0, emit_fx, out_view_anims);
+                } else if extra.grenade_released {
+                    extra.grenade_released = false;
+                    w.m_fl_time_weapon_idle = 10.0;
+                    emit_view_anim(state, 3, 0, emit_fx, out_view_anims);
+                } else if !extra.grenade_start_throw {
+                    let idle_seq = idle_anim_for_weapon(wid, w.m_i_weapon_state, holding_shield);
+                    w.m_fl_time_weapon_idle = if holding_shield { 20.0 } else { 10.0 };
+                    emit_view_anim(state, idle_seq, 0, emit_fx, out_view_anims);
+                }
+            }
+            return;
+        }
+        WeaponKind::C4 => {
+            if !pressed_attack && extra.c4_arming {
+                extra.c4_arming = false;
+                let cancel_seq = if extra.c4_drop_anim_sent { 1 } else { 0 };
+                extra.c4_drop_anim_sent = false;
+                if !freeze_locked {
+                    state.maxspeed = spec.max_speed;
+                }
+                w.m_fl_next_primary_attack = 1.0;
+                emit_view_anim(state, cancel_seq, 0, emit_fx, out_view_anims);
+                return;
+            }
+            if !extra.c4_arming && w.m_fl_time_weapon_idle <= 0.0 {
+                w.m_fl_time_weapon_idle = 20.0;
+                emit_view_anim(state, 0, 0, emit_fx, out_view_anims);
+            }
+            return;
+        }
+        WeaponKind::Knife => {
+            if w.m_fl_time_weapon_idle <= 0.0 {
+                if holding_shield && shield_drawn {
+                    return;
+                }
+                w.m_fl_time_weapon_idle = 20.0;
+                emit_view_anim(state, 0, 0, emit_fx, out_view_anims);
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    // `WeaponIdle` across all remaining weapons (every retail `v_*.mdl` idle sequence has
+    // `flags == 0` non-looping one-shot triggered when `m_fl_time_weapon_idle <= 0`).
+    if w.m_f_in_reload == 0 && w.m_f_in_special_reload == 0 && w.m_fl_time_weapon_idle <= 0.0 {
+        let idle_seq = if wid == weapon_id::ELITE && w.m_i_clip == 1 {
+            1 // `ELITE_IDLE_LEFTEMPTY`
+        } else {
+            idle_anim_for_weapon(wid, w.m_i_weapon_state, holding_shield)
+        };
         w.m_fl_time_weapon_idle = if wid == weapon_id::USP { 60.0 } else { 20.0 };
+        emit_view_anim(state, idle_seq, 0, emit_fx, out_view_anims);
     }
 }
 

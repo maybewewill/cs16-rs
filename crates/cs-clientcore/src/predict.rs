@@ -61,7 +61,8 @@ use crate::frames::{ClientFrames, Frame, UPDATE_BACKUP, UPDATE_MASK};
 use crate::interp::compute_player_origin;
 use crate::precache::PrecacheTables;
 use crate::weapons_predict::{
-    PLAYER_HOLDING_SHIELD, PredictWeaponExtras, PredictedWeaponEvent, predict_weapon_step,
+    PLAYER_HOLDING_SHIELD, PredictWeaponExtras, PredictedViewAnim, PredictedWeaponEvent,
+    predict_weapon_step_ex,
 };
 
 /// `MAX_PREDICTION_ERROR`: a larger error is a teleport (or a pause): nothing is smoothed.
@@ -647,12 +648,14 @@ pub struct Predictor {
     /// When the last command the server acknowledged was made.
     last_acked_time: f64,
     out: Prediction,
-    /// `cls.correction_time` and `cl.local.lastorigin`.
+    /// `cls.correction_time` and active decaying prediction error offset (GoldSrc offset decay:
+    /// `simorg -= smooth_error * (correction_time / smooth)` so ongoing movement is never damped).
     correction_time: f32,
-    lastorigin: Vec3,
+    smooth_error: Vec3,
     rng: u32,
     sounds: Vec<PredictedSound>,
     weapon_events: Vec<PredictedWeaponEvent>,
+    view_anims: Vec<PredictedViewAnim>,
     /// Next monotonic local command sequence number assigned in [`push_cmd`](Self::push_cmd).
     next_cmd_seq: u64,
     /// Highest `cmd_seq` already simulated once (`runfuncs = true`); replays never re-emit.
@@ -690,10 +693,11 @@ impl Predictor {
             last_acked_time: 0.0,
             out: Prediction::default(),
             correction_time: 0.0,
-            lastorigin: Vec3::ZERO,
+            smooth_error: Vec3::ZERO,
             rng: 0x2545_f491,
             sounds: Vec::new(),
             weapon_events: Vec::new(),
+            view_anims: Vec::new(),
             next_cmd_seq: 1,
             last_processed_cmd_seq: 0,
             last_step_emitted_seq: 0,
@@ -838,6 +842,22 @@ impl Predictor {
         std::mem::take(&mut self.weapon_events)
     }
 
+    /// Predicted viewmodel animations (`EV_WeaponAnimation`) emitted on first-time prediction
+    /// (`runfuncs && cl_lw`) since the last drain.
+    pub fn drain_view_anims(&mut self) -> Vec<PredictedViewAnim> {
+        std::mem::take(&mut self.view_anims)
+    }
+
+    /// Alias for [`drain_view_anims`](Self::drain_view_anims).
+    pub fn take_view_anims(&mut self) -> Vec<PredictedViewAnim> {
+        self.drain_view_anims()
+    }
+
+    /// Pending predicted viewmodel animations (`EV_WeaponAnimation`) awaiting consumption.
+    pub fn predicted_view_anims(&self) -> &[PredictedViewAnim] {
+        &self.view_anims
+    }
+
     /// Predicted `m_iWeaponState` bits of the active weapon (`WPNSTATE_*`).
     pub fn predicted_weapon_state(&self) -> i32 {
         u8::try_from(self.out.weapon.weapon_id)
@@ -973,12 +993,27 @@ impl Predictor {
         if teleport {
             // A teleport or something, or a paused game.
             self.out.prediction_error = Vec3::ZERO;
+            self.smooth_error = Vec3::ZERO;
+            self.correction_time = 0.0;
         } else {
             self.predicted_origins[(ack & UPDATE_MASK) as usize] = Some((ack, server_origin));
             self.out.prediction_error = delta;
             // GoldSrc checks for single player; Xash3D for a local server.
             if dist > MIN_CORRECTION_DISTANCE && !remote_is_local {
-                self.correction_time = self.settings.smoothtime;
+                let smooth =
+                    if !self.settings.smoothtime.is_finite() || self.settings.smoothtime <= 0.0 {
+                        0.1
+                    } else {
+                        self.settings.smoothtime.min(10.0)
+                    };
+                // Fold any still-decaying offset so consecutive corrections stay continuous.
+                let remaining = if self.correction_time > 0.0 {
+                    self.smooth_error * (self.correction_time / smooth).clamp(0.0, 1.0)
+                } else {
+                    Vec3::ZERO
+                };
+                self.smooth_error = remaining + delta;
+                self.correction_time = smooth;
             }
         }
         if self.checks.len() >= CHECK_LOG_CAPACITY {
@@ -1106,7 +1141,8 @@ impl Predictor {
         self.out.viewmodel = s.weapon.viewmodel;
         self.out.weapon = s.weapon.clone();
         self.out.holding_shield = s.iuser[2] & PLAYER_HOLDING_SHIELD != 0;
-        self.lastorigin = s.origin;
+        self.smooth_error = Vec3::ZERO;
+        self.correction_time = 0.0;
     }
 
     /// The end of `CL_PredictMovement`: a blend between the last two states by the time since
@@ -1165,9 +1201,11 @@ impl Predictor {
                 let dy = delta.y;
                 if (dx * dx + dy * dy).sqrt() > 0.0 {
                     self.correction_time = 0.0;
+                    self.smooth_error = Vec3::ZERO;
                     self.out.moving = true;
                 } else if delta.z != 0.0 && self.out.lastground <= i32::from(inp.max_clients) {
                     self.correction_time = 0.0;
+                    self.smooth_error = Vec3::ZERO;
                 }
             }
         } else {
@@ -1194,12 +1232,14 @@ impl Predictor {
                 self.settings.smoothtime.min(10.0)
             };
             self.correction_time = self.correction_time.clamp(0.0, smooth);
-            // How far along the correction is, and how much of the error is left to make up.
-            let frac = 1.0 - self.correction_time / smooth;
-            let delta = (self.out.simorg - self.lastorigin) * frac;
-            self.out.simorg = self.lastorigin + delta;
+            // GoldSrc offset decay: subtract `smooth_error * (correction_time / smooth)` so the
+            // visual correction blends linearly to zero while keeping local movement 100% crisp.
+            let decay = self.correction_time / smooth;
+            self.out.simorg -= self.smooth_error * decay;
+            if self.correction_time == 0.0 {
+                self.smooth_error = Vec3::ZERO;
+            }
         }
-        self.lastorigin = self.out.simorg;
     }
 
     /// `CL_RunUsercmd`: one command from `from`; a long one is run as halves.
@@ -1282,7 +1322,7 @@ impl Predictor {
             let on_ground = to.flags & FL_ONGROUND != 0;
             let ducking = to.flags & FL_DUCKING != 0;
             let mut weapon_extras = std::mem::take(&mut to.weapon_extras);
-            predict_weapon_step(
+            predict_weapon_step_ex(
                 &mut to,
                 &mut weapon_extras,
                 cmd,
@@ -1294,6 +1334,7 @@ impl Predictor {
                 self.cl_lw,
                 &mut self.weapon_events,
                 &mut self.sounds,
+                &mut self.view_anims,
             );
             to.weapon_extras = weapon_extras;
         }
@@ -1889,7 +1930,7 @@ mod tests {
     #[test]
     fn finish_uses_to_state_when_timestamps_match_and_survives_non_finite_smooth() {
         let mut p = Predictor::new();
-        p.lastorigin = Vec3::ZERO;
+        p.smooth_error = Vec3::new(10.0, 0.0, 0.0);
         p.correction_time = 0.05;
         p.settings.smoothtime = f32::INFINITY;
         let from = LocalState {

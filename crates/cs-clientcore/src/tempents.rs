@@ -751,7 +751,57 @@ impl TempEnts {
         }));
     }
 
-    /// Spawns a shell casing from a `Brass` usermsg payload.
+    /// Spawns a shell casing from decoded Build 10210 `Brass` usermsg fields
+    /// (`CBasePlayerWeapon::EjectBrassLate`: AWP, Scout, M3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_brass(
+        &mut self,
+        origin: Vec3,
+        left: Vec3,
+        velocity: Vec3,
+        rotation: f32,
+        model_index: u16,
+        sound_type: u8,
+        life: u8,
+        player_id: u8,
+        local_player: u16,
+        right_hand: bool,
+        now: f64,
+        precache: &PrecacheTables,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+    ) -> bool {
+        // `EjectBrassLate` sends `left = right * -9.0`; apply `+left` for a left-handed local
+        // viewmodel and `-left` (`+9.0 * right`) for right-handed / remote shooters.
+        let pos = if left == Vec3::ZERO {
+            origin
+        } else if local_player != 0 && u16::from(player_id) == local_player && !right_hand {
+            origin + left
+        } else {
+            origin - left
+        };
+        let mref = if model_index != 0 && precache.models.contains_key(&model_index) {
+            ModelRef::Precached(model_index)
+        } else if sound_type == te_bounce::SHOTSHELL {
+            ModelRef::Client("models/shotgunshell.mdl")
+        } else {
+            ModelRef::Client("models/rshell.mdl")
+        };
+        self.spawn_temp_model(
+            pos,
+            velocity,
+            Vec3::new(0.0, rotation, 0.0),
+            f32::from(life.max(1)) * 0.1,
+            mref,
+            sound_type,
+            world,
+            rng,
+            now,
+        )
+    }
+
+    /// Spawns a shell casing from a raw `Brass` usermsg payload (Build 10210 25-byte 9-coord
+    /// layout or compact 17/18-byte `TE_MODEL` layout).
     pub fn spawn_brass_usermsg(
         &mut self,
         payload: &[u8],
@@ -760,40 +810,81 @@ impl TempEnts {
         world: &dyn FxWorld,
         rng: &mut FxRandom,
     ) {
-        // ReGameDLL writes `[te_model(106)?, coord x3 origin, coord x3 vel, coord/angle? yaw, short model, byte soundtype, ...]`
-        // Accept both 17-byte `TE_MODEL` layout or 18-byte prefixed `[106, ...]` layout safely.
-        let slice = if payload.len() >= 18 && payload[0] == cs_proto48::tempent::te::MODEL {
-            &payload[1..]
-        } else {
-            payload
-        };
-        if let Ok(TempEffect::Model {
-            position,
+        if let Ok(cs_proto48::usermsg::CsUserMsg::Brass {
+            origin,
+            left,
             velocity,
-            angle,
-            model,
+            rotation,
+            model_index,
             sound_type,
             life,
-        }) = TempEffect::parse(cs_proto48::tempent::te::MODEL, slice)
+            player_id,
+            ..
+        }) = cs_proto48::usermsg::decode_cs_usermsg("Brass", payload)
         {
-            let yaw = f32::from(angle) * (360.0 / 256.0);
-            let mref = if precache.models.contains_key(&model) {
-                ModelRef::Precached(model)
-            } else {
-                ModelRef::Client("models/rshell.mdl")
-            };
-            self.spawn_temp_model(
-                position,
+            self.spawn_brass(
+                origin,
+                left,
                 velocity,
-                Vec3::new(0.0, yaw, 0.0),
-                f32::from(life.max(1)) * 0.1,
-                mref,
+                rotation,
+                model_index,
                 sound_type,
+                life,
+                player_id,
+                0,
+                true,
+                now,
+                precache,
                 world,
                 rng,
-                now,
             );
         }
+    }
+
+    /// Spawns a client-side bullet impact decal (`{bproof1` on metal/vent/grate/computer,
+    /// `{bigshot1..5` on heavy caliber penetrations, `{shot1..5` otherwise) plus `TE_SPARKS`
+    /// ricochet shower on metallic surfaces.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_bullet_impact(
+        &mut self,
+        position: Vec3,
+        entity: u16,
+        tex_type: u8,
+        bullet: crate::events::BulletType,
+        penetration_step: i32,
+        seed: u32,
+        precache: &PrecacheTables,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+        now: f64,
+    ) -> crate::events::BulletImpactSpec {
+        let spec = crate::events::bullet_impact_spec(tex_type, bullet, penetration_step, seed);
+        let decal_id = precache
+            .decals
+            .iter()
+            .find(|(_, e)| e.name.eq_ignore_ascii_case(spec.decal_name))
+            .map_or(0, |(&id, _)| id);
+        self.push_effect(RenderEffect::Decal {
+            position,
+            decal: decal_id,
+            decal_name: Some(spec.decal_name.to_string()),
+            entity,
+            model: 0,
+            permanent: false,
+        });
+        if spec.emit_sparks {
+            let mut sounds = SoundQueue::default();
+            let mut s = Spawn {
+                now,
+                precache,
+                world,
+                rng,
+                sounds: &mut sounds,
+            };
+            self.spark_shower(&mut s, position);
+            self.push_effect(RenderEffect::Particles(ParticleEffect::Sparks { position }));
+        }
+        spec
     }
 
     /// Count active smoke puff tempents (`sprites/gas_puff_01.spr`).
@@ -851,13 +942,13 @@ impl TempEnts {
         for i in 0..spawn_count {
             let mut org = origin;
             if i != 0 {
-                // Polar scatter within ~72 u horizontal radius so puffs of scale ~2.9 (64x64)
-                // layer densely across a ~115-130 u smoke cloud radius.
+                // Polar scatter across ~130u effective radius (center offset up to 85u plus
+                // ~45-60u billboard half-extent at scale ~2.9..3.2) for opaque multi-layer cover.
                 let angle = rng.float(0.0, std::f32::consts::TAU);
-                let dist = rng.float(15.0, 72.0);
+                let dist = rng.float(15.0, 85.0);
                 org.x += angle.cos() * dist;
                 org.y += angle.sin() * dist;
-                org.z += rng.float(18.0, 54.0);
+                org.z += rng.float(18.0, 58.0);
             } else {
                 org.z += 30.0;
             }
@@ -880,6 +971,96 @@ impl TempEnts {
             t.die = now + 30.0;
             // 25s hold at full opacity + 5s linear fadeout (255 / 5 = 51.0 per second).
             t.late_fade = Some((now + 25.0, 51.0));
+            t.render_amt = 255.0;
+            t.base_render_amt = 255.0;
+            t.render_mode = RenderMode::TransAlpha;
+            t.render_color = grey;
+            t.scale = base_scale
+                + if cfg.fastsprites == 0 {
+                    rng.float(-0.25, 0.3)
+                } else {
+                    0.0
+                };
+            t.velocity = velocity;
+            t.round_scoped = true;
+        }
+    }
+
+    /// Sustains a smoke grenade cloud on follow-up `SG_Smoke` ticks (`EventFx::CreateSmoke {
+    /// first: false }`, emitted at 1 Hz for 21s by `CGrenade::SG_Smoke`).
+    ///
+    /// Anchors supplemental `gas_puff_01.spr` billboards around the detonation center (`angles`
+    /// when non-zero, otherwise `origin`), drifting along `(drift_x, drift_y)` within the ~130u
+    /// cloud volume while strictly honoring `max_smokepuffs` and `fastsprites`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_smoke_puff_tick(
+        &mut self,
+        origin: Vec3,
+        detonate_origin: Vec3,
+        drift_xy: [f32; 2],
+        cfg: SmokeCloudConfig,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+        now: f64,
+    ) {
+        let active_puffs = self.active_smoke_puff_count();
+        let budget = cfg.max_smokepuffs.saturating_sub(active_puffs);
+        let desired = match cfg.fastsprites {
+            0 => 2usize,
+            1 => 1usize,
+            _ => 1usize,
+        };
+        let spawn_count = desired.min(budget);
+        if spawn_count == 0 {
+            return;
+        }
+        let center = if detonate_origin != Vec3::ZERO {
+            detonate_origin
+        } else {
+            origin
+        };
+        let base_scale = match cfg.fastsprites {
+            0 => 2.9,
+            1 => 3.6,
+            _ => 4.4,
+        };
+        let (grey_lo, grey_hi) = if cfg.light_smoke {
+            (160, 195)
+        } else {
+            (100, 145)
+        };
+        let dir = Vec3::new(drift_xy[0], drift_xy[1], 0.0);
+        for _ in 0..spawn_count {
+            let angle = rng.float(0.0, std::f32::consts::TAU);
+            let dist = rng.float(10.0, 78.0);
+            let org = Vec3::new(
+                center.x + angle.cos() * dist + dir.x * 4.0,
+                center.y + angle.sin() * dist + dir.y * 4.0,
+                center.z + rng.float(16.0, 56.0),
+            );
+            let c = rng.long(grey_lo, grey_hi) as u8;
+            let grey = [c, c, c];
+            let velocity = Vec3::new(
+                dir.x.clamp(-12.0, 12.0) + rng.float(-4.0, 4.0),
+                dir.y.clamp(-12.0, 12.0) + rng.float(-4.0, 4.0),
+                rng.float(0.0, 3.0),
+            );
+            let Some(t) = self.alloc(org, ModelRef::Client(GAS_PUFF_SPRITE), world, now) else {
+                return;
+            };
+            if cfg.fastsprites >= 2 {
+                t.flags |= ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
+                t.frame = 0.0;
+                t.framerate = 0.0;
+            } else {
+                t.flags |= ftent::SPRANIMATELOOP | ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
+                t.frame = rng.long(0, t.frame_max as i32) as f32;
+                t.framerate = if cfg.fastsprites == 0 { 2.0 } else { 0.0 };
+            }
+            t.flags &= !ftent::NOMODEL;
+            // Sustain thick cloud across the 25s lifetime without outliving the grenade long after.
+            t.die = now + 18.0;
+            t.late_fade = Some((now + 13.0, 51.0));
             t.render_amt = 255.0;
             t.base_render_amt = 255.0;
             t.render_mode = RenderMode::TransAlpha;
@@ -1387,17 +1568,24 @@ impl TempEnts {
                 entity,
                 decal,
             } => {
-                self.push_effect(decal_effect(
-                    precache,
-                    *position,
-                    u16::from(*decal),
-                    *entity,
-                    0,
-                    false,
-                ));
+                let eff = decal_effect(precache, *position, u16::from(*decal), *entity, 0, false);
+                let is_bproof = matches!(
+                    &eff,
+                    RenderEffect::Decal {
+                        decal_name: Some(name),
+                        ..
+                    } if name.eq_ignore_ascii_case("{bproof1")
+                );
+                self.push_effect(eff);
                 self.push_effect(RenderEffect::Particles(ParticleEffect::BulletImpact {
                     position: *position,
                 }));
+                if is_bproof {
+                    self.spark_shower(&mut s, *position);
+                    self.push_effect(RenderEffect::Particles(ParticleEffect::Sparks {
+                        position: *position,
+                    }));
+                }
                 // `flags = COM_RandomLong( 0, 0x7fff ); if( flags < 0x3fff ) ...`: about half
                 // of the hits ricochet, with the sound `flags % count`.
                 let roll = s.rng.long(0, 0x7fff);

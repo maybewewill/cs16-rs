@@ -39,7 +39,7 @@ use cs_transport::{PacketTransport, PeerAddr};
 use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, tokenize};
 use crate::cvars::{CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_USERINFO, ClientCvars};
 use crate::demo::DemoRecorder;
-use crate::events::{FiredEvent, FxEnv};
+use crate::events::{EventFx, FiredEvent, FxEnv, fev};
 use crate::frames::{ClientFrames, FrameOutcome};
 use crate::hud::ClientEffects;
 use crate::net_graph::NetGraphTelemetry;
@@ -50,7 +50,9 @@ use crate::resources::{
     parse_md5_filename,
 };
 use crate::tempents::{FxWorld, NoWorld};
+use crate::weapons_predict::PredictedViewAnim;
 use cs_proto48::demo::{DemoMoveVars, DemoNetMsgInfo, DemoUserCmd};
+use cs_proto48::usermsg::CsUserMsg;
 
 /// Reliable bytes the connection lets pile up unacknowledged before it gives the server up:
 /// stuffed commands forwarded to a server that does not answer, mostly.
@@ -226,6 +228,9 @@ pub struct Connection<T: PacketTransport> {
     pending_console: VecDeque<String>,
     shell_commands: VecDeque<ConsoleCommand>,
     view_angle_updates: Vec<ViewAngleUpdate>,
+    /// Active `svc_setview` entity override (`Some(ent)` for security cameras / `trigger_camera`,
+    /// `None` when viewing the local player).
+    view_entity: Option<u16>,
     /// When the sign-on last advanced; `None` until the next pump stamps it.
     signon_progress: Option<f64>,
     /// When the downloads of this sign-on started waiting; `None` when none wait.
@@ -299,6 +304,7 @@ impl<T: PacketTransport> Connection<T> {
             pending_console: VecDeque::new(),
             shell_commands: VecDeque::new(),
             view_angle_updates: Vec::new(),
+            view_entity: None,
             signon_progress: None,
             download_started: None,
             buffered_fragments: 0,
@@ -882,6 +888,22 @@ impl<T: PacketTransport> Connection<T> {
         &mut self.predict
     }
 
+    /// Active `svc_setview` camera entity override (`None` when viewing the local player).
+    pub fn view_entity(&self) -> Option<u16> {
+        self.view_entity
+    }
+
+    /// Drains predicted viewmodel animations (`EV_WeaponAnimation`) emitted on first-time
+    /// `cl_lw` prediction steps for consumption by the viewmodel renderer.
+    pub fn drain_view_anims(&mut self) -> Vec<PredictedViewAnim> {
+        self.predict.drain_view_anims()
+    }
+
+    /// Pending predicted viewmodel animations (`EV_WeaponAnimation`) awaiting drain.
+    pub fn predicted_view_anims(&self) -> &[PredictedViewAnim] {
+        self.predict.predicted_view_anims()
+    }
+
     /// The map's collision hulls, which the prediction walks in (the shell loads the BSP and
     /// calls this after each map change: `forget_map` clears it, and without it the player is
     /// not predicted).
@@ -982,7 +1004,18 @@ impl<T: PacketTransport> Connection<T> {
             self.fx_local,
             prediction_active,
         );
-        self.fx.update(&env, gravity)
+        let fired = self.fx.update(&env, gravity);
+        for ev in &fired {
+            if matches!(ev.fx, EventFx::DecalReset) {
+                self.view_entity = None;
+            }
+            if ev.flags & fev::CLIENT != 0
+                && let Some(rec) = self.recorder.as_mut()
+            {
+                rec.record_fired_event(now, ev);
+            }
+        }
+        fired
     }
 
     pub fn precache(&self) -> &PrecacheTables {
@@ -1316,6 +1349,7 @@ impl<T: PacketTransport> Connection<T> {
             }
             SvcMessage::ServerInfo(info) => {
                 self.signon_progress = Some(now);
+                self.view_entity = None;
                 if let Some(rec) = self.recorder.as_mut() {
                     rec.set_map_info(&info.map_path, &info.game_dir, info.map_crc);
                 }
@@ -1390,6 +1424,30 @@ impl<T: PacketTransport> Connection<T> {
                     .get(&self.ctx.last_incoming_seq)
                     .cloned()
                     .unwrap_or_default();
+            }
+            // `svc_setview`: switches camera view to `ent` (e.g. `trigger_camera` monitors),
+            // resetting back to `None` when `ent == 0` or `ent == local_player`.
+            SvcMessage::SetView(ent) => {
+                let local_ent = self
+                    .server_info
+                    .as_ref()
+                    .map(|i| u16::from(i.player_slot) + 1);
+                self.view_entity = if ent == 0 || local_ent == Some(ent) {
+                    None
+                } else {
+                    Some(ent)
+                };
+            }
+            SvcMessage::UserMsg {
+                decoded:
+                    CsUserMsg::ResetHud
+                    | CsUserMsg::Hltv {
+                        client: 0,
+                        flags: 0,
+                    },
+                ..
+            } => {
+                self.view_entity = None;
             }
             // The client takes the view the server forces (`svc_setangle`), as the engine's
             // client does: the commands it sends from then on look that way.
@@ -1647,6 +1705,7 @@ impl<T: PacketTransport> Connection<T> {
         self.sent_cmds.clear();
         self.pending_voice.clear();
         self.view_angle_updates.clear();
+        self.view_entity = None;
         self.last_entity_seq = None;
         self.resources.clear();
         self.precache.clear();

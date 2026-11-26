@@ -48,7 +48,11 @@ impl GameDll for Bare {
 }
 
 fn config() -> ConnectionConfig {
-    ConnectionConfig::new("core", 76_561_197_960_265_730, &md5_hex(b"cs-clientcore loopback"))
+    ConnectionConfig::new(
+        "core",
+        76_561_197_960_265_730,
+        &md5_hex(b"cs-clientcore loopback"),
+    )
 }
 
 #[test]
@@ -86,14 +90,30 @@ fn connects_to_our_server_over_loopback() {
     // The server's resource list landed in the tables the client keeps, at the server's indices.
     assert!(conn.resources().needed().is_empty());
     let tables = conn.precache();
-    let named = |table: &std::collections::BTreeMap<u16, cs_clientcore::PrecacheEntry>, name: &str| {
+    let named = |table: &std::collections::BTreeMap<u16, cs_clientcore::PrecacheEntry>,
+                 name: &str| {
         table.iter().find(|(_, e)| e.name == name).map(|(&i, _)| i)
     };
-    assert!(named(&tables.models, "models/test.mdl").is_some(), "{:?}", tables.models);
-    assert!(named(&tables.sounds, "weapons/test.wav").is_some(), "{:?}", tables.sounds);
-    assert!(named(&tables.generic, "sprites/test.txt").is_some(), "{:?}", tables.generic);
+    assert!(
+        named(&tables.models, "models/test.mdl").is_some(),
+        "{:?}",
+        tables.models
+    );
+    assert!(
+        named(&tables.sounds, "weapons/test.wav").is_some(),
+        "{:?}",
+        tables.sounds
+    );
+    assert!(
+        named(&tables.generic, "sprites/test.txt").is_some(),
+        "{:?}",
+        tables.generic
+    );
     // The map is model 1.
-    assert_eq!(tables.world_model(), conn.server_info().map(|i| i.map_path.as_str()));
+    assert_eq!(
+        tables.world_model(),
+        conn.server_info().map(|i| i.map_path.as_str())
+    );
 
     // A few more frames: the delta stream keeps flowing and no packet goes unparsed.
     for _ in 0..100 {
@@ -154,14 +174,17 @@ fn svc_sendcvarvalue2_and_rcon_client_roundtrip_over_loopback() {
         server.take_cvar_responses(0),
         vec![
             (None, "cl_lw".to_string(), "1".to_string()),
-            (Some(77), "cl_updaterate".to_string(), "20".to_string()),
+            (Some(77), "cl_updaterate".to_string(), "60".to_string()),
         ]
     );
 
     let mut rcon_ep = hub.connect();
     let mut rcon = RconClient::new();
     rcon_ep
-        .send(PeerAddr::Loopback(0), &rcon.start_command("topsecret", "users"))
+        .send(
+            PeerAddr::Loopback(0),
+            &rcon.start_command("topsecret", "users"),
+        )
         .unwrap();
     for _ in 0..10 {
         now += FRAME;

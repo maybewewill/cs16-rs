@@ -7,12 +7,15 @@ use std::collections::{BTreeMap, VecDeque};
 use cs_proto48::bitbuf::ProtoError;
 use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState, GoldSrcWeaponData};
 use cs_proto48::demo::{
-    DEMO_PROTOCOL, DemoClientData, DemoDirectoryEntry, DemoFile, DemoFrame, DemoFrameData,
-    DemoHeader, DemoNetMsgFrame, DemoNetMsgInfo, DemoUserCmd, parse_demo, write_demo,
+    DEMO_PROTOCOL, DemoClientData, DemoDirectoryEntry, DemoEvent, DemoEventArgs, DemoFile,
+    DemoFrame, DemoFrameData, DemoHeader, DemoNetMsgFrame, DemoNetMsgInfo, DemoUserCmd, parse_demo,
+    write_demo,
 };
+use cs_proto48::event::EventArgs;
 use cs_proto48::messages::{
     MoveVarsMsg, ServerInfoMsg, SvcMessage, SvcParseContext, parse_svc_stream_partial,
 };
+use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 
 use crate::events::{FiredEvent, FxEnv};
@@ -156,6 +159,46 @@ impl DemoRecorder {
             frame: frame_num,
             data: DemoFrameData::ClientData(cd),
         });
+    }
+
+    /// Records a GoldSrc `DemoFrameData::Event` (opcode 6) frame (e.g. a locally predicted
+    /// weapon/effect event fired during `cl_lw 1` gameplay).
+    pub fn record_event(&mut self, now: f64, event: DemoEvent) {
+        let time = self.rel_time(now);
+        let frame_num = self.frame_counter;
+        self.frame_counter = self.frame_counter.saturating_add(1);
+        self.playback_frames.push(DemoFrame {
+            frame_type_raw: 6,
+            time,
+            frame: frame_num,
+            data: DemoFrameData::Event(event),
+        });
+    }
+
+    /// Convenience helper converting a [`FiredEvent`] into a [`DemoEvent`] frame.
+    pub fn record_fired_event(&mut self, now: f64, ev: &FiredEvent) {
+        self.record_event(
+            now,
+            DemoEvent {
+                flags: ev.flags as i32,
+                index: i32::from(ev.index),
+                delay: 0.0,
+                args: DemoEventArgs {
+                    flags: ev.args.flags,
+                    entity_index: ev.args.entindex,
+                    origin: ev.args.origin,
+                    angles: ev.args.angles,
+                    velocity: ev.velocity,
+                    ducking: ev.args.ducking,
+                    fparam1: ev.args.fparam1,
+                    fparam2: ev.args.fparam2,
+                    iparam1: ev.args.iparam1,
+                    iparam2: ev.args.iparam2,
+                    bparam1: ev.args.bparam1,
+                    bparam2: ev.args.bparam2,
+                },
+            },
+        );
     }
 
     pub fn frame_count(&self) -> usize {
@@ -308,6 +351,7 @@ struct DemoSnapshotState {
     weapon_data: BTreeMap<u8, GoldSrcWeaponData>,
     userinfos: BTreeMap<u8, String>,
     view_angles: Option<Vec3>,
+    view_entity: Option<u16>,
     latest_cmd: Option<DemoUserCmd>,
     demo_client_data: Option<DemoClientData>,
     cursor: usize,
@@ -329,6 +373,7 @@ impl Default for DemoSnapshotState {
             weapon_data: BTreeMap::new(),
             userinfos: BTreeMap::new(),
             view_angles: None,
+            view_entity: None,
             latest_cmd: None,
             demo_client_data: None,
             cursor: 0,
@@ -696,7 +741,46 @@ impl DemoPlayer {
                         )));
                 }
             }
-            DemoFrameData::Event(_) | DemoFrameData::DemoStart | DemoFrameData::DemoBuffer(_) => {}
+            DemoFrameData::Event(ev) => {
+                let idx = u16::try_from(ev.index).unwrap_or(0);
+                let is_decal_reset = self
+                    .state
+                    .precache
+                    .event(idx)
+                    .is_some_and(|n| n.eq_ignore_ascii_case("events/decal_reset.sc"));
+                if is_decal_reset {
+                    self.state.view_entity = None;
+                }
+                if idx != 0 && (record_lines || is_decal_reset) {
+                    let args = EventArgs {
+                        flags: ev.args.flags,
+                        entindex: ev.args.entity_index,
+                        origin: ev.args.origin,
+                        angles: ev.args.angles,
+                        ducking: ev.args.ducking,
+                        fparam1: ev.args.fparam1,
+                        fparam2: ev.args.fparam2,
+                        iparam1: ev.args.iparam1,
+                        iparam2: ev.args.iparam2,
+                        bparam1: ev.args.bparam1,
+                        bparam2: ev.args.bparam2,
+                    };
+                    let delay = if ev.delay.is_finite() {
+                        ev.delay.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    self.state.fx.events.queue(
+                        ev.flags as u32,
+                        idx,
+                        delay,
+                        now,
+                        args,
+                        ev.args.velocity,
+                    );
+                }
+            }
+            DemoFrameData::DemoStart | DemoFrameData::DemoBuffer(_) => {}
             DemoFrameData::NextSection => {
                 self.state.finished = true;
             }
@@ -743,7 +827,31 @@ impl DemoPlayer {
                 self.state.precache.clear();
                 self.state.userinfos.clear();
                 self.state.latest_entities.clear();
+                self.state.view_entity = None;
                 self.state.server_info = Some(*info);
+            }
+            SvcMessage::SetView(ent) => {
+                let local_ent = self
+                    .state
+                    .server_info
+                    .as_ref()
+                    .map(|i| u16::from(i.player_slot) + 1);
+                self.state.view_entity = if ent == 0 || local_ent == Some(ent) {
+                    None
+                } else {
+                    Some(ent)
+                };
+            }
+            SvcMessage::UserMsg {
+                decoded:
+                    CsUserMsg::ResetHud
+                    | CsUserMsg::Hltv {
+                        client: 0,
+                        flags: 0,
+                    },
+                ..
+            } => {
+                self.state.view_entity = None;
             }
             SvcMessage::NewMoveVars(mv) => {
                 self.state.movevars = Some(*mv);
@@ -783,6 +891,10 @@ impl DemoPlayer {
 
     pub fn hud(&self) -> &HudState {
         &self.state.fx.hud
+    }
+
+    pub fn view_entity(&self) -> Option<u16> {
+        self.state.view_entity
     }
 
     pub fn hud_mut(&mut self) -> &mut HudState {

@@ -50,6 +50,12 @@ pub mod movetype {
     pub const WALK: u8 = 3;
     pub const STEP: u8 = 4;
     pub const FLY: u8 = 5;
+    pub const TOSS: u8 = 6;
+    pub const PUSH: u8 = 7;
+    pub const NOCLIP: u8 = 8;
+    pub const FLYMISSILE: u8 = 9;
+    pub const BOUNCE: u8 = 10;
+    pub const BOUNCEMISSILE: u8 = 11;
     pub const FOLLOW: u8 = 12;
     pub const COMPOUND: u8 = 14;
 }
@@ -384,7 +390,7 @@ impl EntityStore {
             ent.cur_msg_time = cx.mtime as f32;
             ent.messagenum = cx.parsecount;
 
-            process_entity_update(ent, aiment_origin, cx);
+            process_entity_update(ent, aiment_origin, fe.is_new, cx);
             if fe.is_new {
                 reset_latched_state(ent, cx);
             }
@@ -393,7 +399,12 @@ impl EntityStore {
 }
 
 /// `CL_ProcessEntityUpdate`: changes since a new frame arrived.
-fn process_entity_update(ent: &mut ClientEntity, aiment_origin: Option<Vec3>, cx: &ProcessContext<'_>) {
+fn process_entity_update(
+    ent: &mut ClientEntity,
+    aiment_origin: Option<Vec3>,
+    is_new: bool,
+    cx: &ProcessContext<'_>,
+) {
     ent.model = cx
         .models
         .model(ent.curstate.modelindex)
@@ -413,7 +424,8 @@ fn process_entity_update(ent: &mut ClientEntity, aiment_origin: Option<Vec3>, cx
 
     let parametric = ent.is_parametric();
 
-    // Allow interpolation on bmodels too.
+    // Allow interpolation on bmodels and custom-lerp entities (`MOVETYPE_TOSS` weaponboxes,
+    // `MOVETYPE_BOUNCE` grenades) whose wire `state.animtime` is `0.0`.
     if ent.model == Some(ModelKind::Brush) {
         ent.curstate.animtime = ent.cur_msg_time;
     }
@@ -421,7 +433,8 @@ fn process_entity_update(ent: &mut ClientEntity, aiment_origin: Option<Vec3>, cx
         ent.curstate.animtime = ent.cur_msg_time;
     }
 
-    if !compare_timestamps(ent.curstate.animtime, ent.prevstate.animtime)
+    if is_new
+        || !compare_timestamps(ent.curstate.animtime, ent.prevstate.animtime)
         || entity_ignore_lerp(ent, cx.settings)
     {
         ent.update_latched_vars();
@@ -467,10 +480,19 @@ mod tests {
 
     #[test]
     fn model_kind_follows_the_name() {
-        assert_eq!(ModelKind::from_name("maps/de_dust2.bsp"), Some(ModelKind::Brush));
+        assert_eq!(
+            ModelKind::from_name("maps/de_dust2.bsp"),
+            Some(ModelKind::Brush)
+        );
         assert_eq!(ModelKind::from_name("*12"), Some(ModelKind::Brush));
-        assert_eq!(ModelKind::from_name("models/w_ak47.MDL"), Some(ModelKind::Studio));
-        assert_eq!(ModelKind::from_name("sprites/muzzleflash1.spr"), Some(ModelKind::Sprite));
+        assert_eq!(
+            ModelKind::from_name("models/w_ak47.MDL"),
+            Some(ModelKind::Studio)
+        );
+        assert_eq!(
+            ModelKind::from_name("sprites/muzzleflash1.spr"),
+            Some(ModelKind::Sprite)
+        );
         assert_eq!(ModelKind::from_name("sprites/hud.txt"), None);
         assert_eq!(ModelKind::from_name(""), None);
     }

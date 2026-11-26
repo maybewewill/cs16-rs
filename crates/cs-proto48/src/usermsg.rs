@@ -48,7 +48,8 @@ impl UserMsgRegistry {
         if let Some(id) = self.by_name.get(&name).copied() {
             return Some(id);
         }
-        let id = (USERMSG_BASE_ID..=u8::MAX).find(|candidate| !self.by_id.contains_key(candidate))?;
+        let id =
+            (USERMSG_BASE_ID..=u8::MAX).find(|candidate| !self.by_id.contains_key(candidate))?;
         self.register(id, size, name);
         Some(id)
     }
@@ -141,6 +142,11 @@ impl UserMsgRegistry {
             ("Fog", 7),
             ("ShowTimer", 0),
             ("HudTextArgs", -1),
+            ("BotProgress", -1),
+            ("VoiceMask", 8),
+            ("ReqState", 0),
+            ("Account", 5),
+            ("HealthInfo", 5),
         ];
         let mut reg = Self::new();
         for (idx, &(name, size)) in DEFS.iter().enumerate() {
@@ -356,7 +362,20 @@ pub enum CsUserMsg {
     },
     FlashBat(u8),
     ReceiveW(u8),
-    Brass(Vec<u8>),
+    /// `gmsgBrass` (`CBasePlayerWeapon::EjectBrassLate`, Build 10210 `mp.dll` / ReGameDLL `weapons.cpp`):
+    /// `TE_MODEL` (106) tag byte + 9 coords (`origin`, `left`, `velocity`) + rotation angle +
+    /// model index (u16) + sound type (u8) + life in 0.1s ticks (u8) + shooter player entity (u8).
+    Brass {
+        te_type: u8,
+        origin: Vec3,
+        left: Vec3,
+        velocity: Vec3,
+        rotation: f32,
+        model_index: u16,
+        sound_type: u8,
+        life: u8,
+        player_id: u8,
+    },
     /// `gmsgHudText` / `gmsgHudTextPro`: localized `titles.txt` message name or raw text.
     HudText {
         text: String,
@@ -668,7 +687,56 @@ pub fn decode_cs_usermsg(name: &str, payload: &[u8]) -> Result<CsUserMsg, ProtoE
         },
         "FlashBat" => CsUserMsg::FlashBat(r.read_u8()?),
         "ReceiveW" => CsUserMsg::ReceiveW(r.read_u8()?),
-        "Brass" => CsUserMsg::Brass(r.remaining_slice().to_vec()),
+        "Brass" => {
+            // Build 10210 `EjectBrassLate` writes 25 bytes:
+            // byte TE_MODEL (106) + 9 coords (origin, left, velocity) + angle + short model + byte sound + byte life + byte player_id.
+            // Also accept compact 17/18-byte `TE_MODEL` (6-coord) payloads defensively.
+            if payload.len() >= 24 {
+                let te_type = r.read_u8()?;
+                let origin = Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?);
+                let left = Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?);
+                let velocity = Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?);
+                let rotation = r.read_angle()?;
+                let model_index = r.read_u16()?;
+                let sound_type = r.read_u8()?;
+                let life = r.read_u8()?;
+                let player_id = if r.remaining() > 0 { r.read_u8()? } else { 0 };
+                CsUserMsg::Brass {
+                    te_type,
+                    origin,
+                    left,
+                    velocity,
+                    rotation,
+                    model_index,
+                    sound_type,
+                    life,
+                    player_id,
+                }
+            } else {
+                let te_type = if payload.len() >= 18 && payload[0] == crate::tempent::te::MODEL {
+                    r.read_u8()?
+                } else {
+                    crate::tempent::te::MODEL
+                };
+                let origin = Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?);
+                let velocity = Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?);
+                let rotation = r.read_angle()?;
+                let model_index = r.read_u16()?;
+                let sound_type = r.read_u8()?;
+                let life = r.read_u8()?;
+                CsUserMsg::Brass {
+                    te_type,
+                    origin,
+                    left: Vec3::ZERO,
+                    velocity,
+                    rotation,
+                    model_index,
+                    sound_type,
+                    life,
+                    player_id: 0,
+                }
+            }
+        }
         "HudText" | "HudTextPro" => CsUserMsg::HudText {
             text: r.read_str()?,
             style: if r.remaining() > 0 { r.read_u8()? } else { 0 },
@@ -1129,8 +1197,28 @@ pub fn encode_cs_usermsg(msg: &CsUserMsg) -> (&'static str, Vec<u8>) {
             w.write_u8(*weather);
             "ReceiveW"
         }
-        CsUserMsg::Brass(raw) => {
-            w.write_bytes(raw);
+        CsUserMsg::Brass {
+            te_type,
+            origin,
+            left,
+            velocity,
+            rotation,
+            model_index,
+            sound_type,
+            life,
+            player_id,
+        } => {
+            w.write_u8(*te_type);
+            for v in [*origin, *left, *velocity] {
+                w.write_coord(v.x);
+                w.write_coord(v.y);
+                w.write_coord(v.z);
+            }
+            w.write_angle(*rotation);
+            w.write_u16(*model_index);
+            w.write_u8(*sound_type);
+            w.write_u8(*life);
+            w.write_u8(*player_id);
             "Brass"
         }
         CsUserMsg::HudText { text, style } => {
@@ -1261,7 +1349,8 @@ mod tests {
             CsUserMsg::StatusText {
                 line: 0,
                 text: "1 %c1: %p2
-2  %h: %i3%%".to_string(),
+2  %h: %i3%%"
+                    .to_string(),
             },
             CsUserMsg::StatusValue {
                 index: 3,
@@ -1297,9 +1386,15 @@ mod tests {
                 weapon_id: 28,
                 flags: 0,
             },
-            CsUserMsg::AmmoPickup { ammo_id: 5, amount: 24 },
+            CsUserMsg::AmmoPickup {
+                ammo_id: 5,
+                amount: 24,
+            },
             CsUserMsg::WeapPickup(16),
-            CsUserMsg::ReloadSound { volume: 200, kind: 1 },
+            CsUserMsg::ReloadSound {
+                volume: 200,
+                kind: 1,
+            },
             CsUserMsg::Crosshair(0),
             CsUserMsg::BarTime(3),
             CsUserMsg::BarTime2 {
@@ -1363,7 +1458,17 @@ mod tests {
             },
             CsUserMsg::FlashBat(42),
             CsUserMsg::ReceiveW(1),
-            CsUserMsg::Brass(vec![106, 1, 2, 3, 4]),
+            CsUserMsg::Brass {
+                te_type: crate::tempent::te::MODEL,
+                origin: Vec3::new(128.0, -64.0, 48.0),
+                left: Vec3::new(0.0, -9.0, 0.0),
+                velocity: Vec3::new(25.0, 60.0, 120.0),
+                rotation: 90.0,
+                model_index: 42,
+                sound_type: 1,
+                life: 25,
+                player_id: 3,
+            },
         ];
         for m in msgs {
             let (name, raw) = encode_cs_usermsg(&m);
@@ -1379,7 +1484,12 @@ mod tests {
         assert!(id >= USERMSG_BASE_ID);
         assert_eq!(reg.register_next(-1, "CsModEvent"), Some(id));
         let mut w = crate::bitbuf::MsgWriter::new();
-        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "CsModEvent", b"hi!"));
+        assert!(crate::messages::write_svc_raw_usermsg(
+            &mut w,
+            &reg,
+            "CsModEvent",
+            b"hi!"
+        ));
         assert_eq!(w.as_slice(), &[id, 3, b'h', b'i', b'!']);
     }
 
@@ -1411,10 +1521,7 @@ mod tests {
                 line: 0,
                 text: "1 %c1: %p2  %h: %i3%%".to_string(),
             },
-            CsUserMsg::StatusValue {
-                index: 2,
-                value: 3,
-            },
+            CsUserMsg::StatusValue { index: 2, value: 3 },
             CsUserMsg::BarTime2 {
                 duration: 10,
                 start_percent: 45,
@@ -1507,6 +1614,58 @@ mod tests {
             let (name, raw) = encode_cs_usermsg(&m);
             let decoded = decode_cs_usermsg(name, &raw).unwrap();
             assert_eq!(decoded, m, "roundtrip mismatch for {name}");
+        }
+    }
+
+    #[test]
+    fn build_10210_brass_25_byte_9_coord_roundtrip_and_registry_completeness() {
+        let brass = CsUserMsg::Brass {
+            te_type: crate::tempent::te::MODEL,
+            origin: Vec3::new(100.5, -200.25, 64.0),
+            left: Vec3::new(0.0, -9.0, 0.0),
+            velocity: Vec3::new(25.0, 62.5, 130.0),
+            rotation: 90.0,
+            model_index: 77,
+            sound_type: 2,
+            life: 25,
+            player_id: 4,
+        };
+        let (name, raw) = encode_cs_usermsg(&brass);
+        assert_eq!(name, "Brass");
+        // Exact Build 10210 EjectBrassLate layout:
+        // 1 (TE_MODEL) + 18 (9 coords) + 1 (angle) + 2 (model) + 1 (sound) + 1 (life) + 1 (ent) = 25B.
+        assert_eq!(raw.len(), 25);
+        assert_eq!(raw[0], crate::tempent::te::MODEL);
+        let decoded = decode_cs_usermsg("Brass", &raw).expect("decode Build 10210 Brass");
+        assert_eq!(decoded, brass);
+
+        // Verify UserMsgRegistry::cs16_default() includes all required CS 1.6 & Build 10210 usermsgs.
+        let reg = UserMsgRegistry::cs16_default();
+        for required in [
+            "VoiceMask",
+            "ReqState",
+            "TaskTime",
+            "Scenario",
+            "ShadowIdx",
+            "BotVoice",
+            "Location",
+            "SpecHealth2",
+            "BarTime2",
+            "BotProgress",
+            "Brass",
+            "Fog",
+            "ShowTimer",
+            "HudTextArgs",
+            "Geiger",
+            "Train",
+            "ClCorpse",
+            "Account",
+            "HealthInfo",
+        ] {
+            assert!(
+                reg.id_for_name(required).is_some(),
+                "missing {required} in UserMsgRegistry::cs16_default()"
+            );
         }
     }
 }

@@ -69,7 +69,8 @@ impl Default for ClientCvars {
 impl ClientCvars {
     /// The cvars the connection needs, with their defaults.
     ///
-    /// `cl_updaterate` defaults to `"20"` (`hw.dll:0x101a3c79` / `DAT_102b6df8`).
+    /// `cl_updaterate` defaults to `"60"` for smooth modern snapshot delivery (clamped cleanly
+    /// against `ex_interp` in `InterpSettings::apply_cvars`).
     /// Deviations kept for `cs-probe` userinfo compatibility: `rate` 30000, `cl_cmdrate` 100,
     /// `topcolor`/`bottomcolor` 30/6, `model` `gordon`, `cl_dlmax` 512.
     pub fn new() -> Self {
@@ -78,7 +79,7 @@ impl ClientCvars {
         };
         let userinfo = CVAR_USERINFO | CVAR_ARCHIVE;
         let table: &[(&str, &str, u32)] = &[
-            ("cl_updaterate", "20", userinfo),
+            ("cl_updaterate", "60", userinfo),
             ("cl_cmdrate", "100", CVAR_ARCHIVE),
             ("rate", "30000", userinfo | CVAR_FILTERABLE),
             ("ex_interp", "0.1", CVAR_ARCHIVE | CVAR_FILTERABLE),
@@ -217,7 +218,7 @@ mod tests {
     fn userinfo_cvars_are_the_probe_defaults() {
         let c = ClientCvars::new();
         let pairs: BTreeMap<_, _> = c.userinfo_pairs().collect();
-        assert_eq!(pairs["cl_updaterate"], "20");
+        assert_eq!(pairs["cl_updaterate"], "60");
         assert_eq!(pairs["rate"], "30000");
         assert_eq!(pairs["cl_lw"], "1");
         assert_eq!(pairs["model"], "gordon");
