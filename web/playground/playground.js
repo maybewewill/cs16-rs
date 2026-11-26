@@ -990,6 +990,7 @@ async function main() {
   function frame(nowMs) {
     input.pollGamepadAndTouch();
     cs16Web.stepAndRender?.(nowMs);
+    input.syncPointerLock(false);
     const audioEvents = cs16Web.takeAudioEvents?.();
     if (audio && audioEvents && audioEvents.length > 0) {
       audio.processEvents(audioEvents);

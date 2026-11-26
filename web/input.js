@@ -6,20 +6,58 @@ export class WebInputController {
     this.touchMove = { lx: 0, ly: 0 };
     this.touchLookDelta = { dx: 0, dy: 0 };
     this.touchButtons = 0;
+    this._wasLocked = false;
+    this._lastWantedCapture = false;
     this._bindEvents();
+  }
+
+  _canvasPos(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 ? this.canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? this.canvas.height / rect.height : 1;
+    return [(e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY];
+  }
+
+  _wantsCapture() {
+    if (typeof this.cs16Web?.wantsMouseCapture === 'function') {
+      return Boolean(this.cs16Web.wantsMouseCapture());
+    }
+    return true;
   }
 
   async lockPointer() {
     this.onGesture();
     if (!this.canvas || typeof this.canvas.requestPointerLock !== 'function') return;
+    if (!this._wantsCapture()) return;
     try {
       const maybePromise = this.canvas.requestPointerLock({ unadjustedMovement: true });
       if (maybePromise && typeof maybePromise.catch === 'function') {
         await maybePromise.catch(() => this.canvas.requestPointerLock());
       }
     } catch {
-      this.canvas.requestPointerLock();
+      try {
+        this.canvas.requestPointerLock();
+      } catch {}
     }
+  }
+
+  exitPointerLock() {
+    if (document.pointerLockElement === this.canvas && typeof document.exitPointerLock === 'function') {
+      try {
+        document.exitPointerLock();
+      } catch {}
+    }
+  }
+
+  syncPointerLock(allowAcquire = false) {
+    const want = this._wantsCapture();
+    const locked = document.pointerLockElement === this.canvas;
+    if (!want && locked) {
+      this.exitPointerLock();
+    } else if (want && !this._lastWantedCapture && allowAcquire && !locked) {
+      this.lockPointer();
+    }
+    this._lastWantedCapture = want;
   }
 
   toggleFullscreen() {
@@ -32,10 +70,74 @@ export class WebInputController {
   }
 
   _bindEvents() {
-    this.canvas.addEventListener('click', () => {
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === this.canvas;
+      if (this._wasLocked && !locked && this._wantsCapture()) {
+        this.cs16Web.onPointerLockLost?.();
+      }
+      this._wasLocked = locked;
+      this._lastWantedCapture = this._wantsCapture();
+    });
+
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
+
+    this.canvas.addEventListener('pointerdown', (e) => {
       this.onGesture();
-      if (document.pointerLockElement !== this.canvas) {
+      if (document.pointerLockElement === this.canvas) {
+        e.preventDefault();
+        this.cs16Web.onMouseButton?.(e.button, true);
+      } else if (this._wantsCapture()) {
+        e.preventDefault();
         this.lockPointer();
+      } else {
+        e.preventDefault();
+        const [x, y] = this._canvasPos(e);
+        this.cs16Web.onUiPointerButton?.(
+          x,
+          y,
+          e.button,
+          true,
+          e.ctrlKey,
+          e.shiftKey,
+          e.altKey,
+          e.metaKey
+        );
+      }
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (document.pointerLockElement === this.canvas) {
+        this.cs16Web.onMouseButton?.(e.button, false);
+      } else if (!this._wantsCapture()) {
+        const [x, y] = this._canvasPos(e);
+        this.cs16Web.onUiPointerButton?.(
+          x,
+          y,
+          e.button,
+          false,
+          e.ctrlKey,
+          e.shiftKey,
+          e.altKey,
+          e.metaKey
+        );
+      }
+      this.syncPointerLock(true);
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (document.pointerLockElement === this.canvas) {
+        this.cs16Web.onMouseMove?.(e.movementX || 0, e.movementY || 0);
+      } else if (!this._wantsCapture()) {
+        const [x, y] = this._canvasPos(e);
+        this.cs16Web.onUiPointerMove?.(x, y);
+      }
+    });
+
+    this.canvas.addEventListener('pointerleave', () => {
+      if (document.pointerLockElement !== this.canvas && !this._wantsCapture()) {
+        this.cs16Web.onUiPointerGone?.();
       }
     });
 
@@ -44,43 +146,92 @@ export class WebInputController {
         return;
       }
       this.onGesture();
-      if (e.repeat) return;
-      if (e.code === 'F11') {
+      if (e.code === 'F11' && !e.repeat) {
         e.preventDefault();
         this.toggleFullscreen();
         return;
       }
-      this.cs16Web.onKey?.(e.code, true);
+      const wantCapture = this._wantsCapture();
+      if (
+        e.code === 'Tab' ||
+        e.code === 'Backquote' ||
+        e.code === 'F1' ||
+        e.code === 'F2' ||
+        (wantCapture &&
+          (e.code === 'Space' ||
+            e.code === 'ArrowUp' ||
+            e.code === 'ArrowDown' ||
+            e.code === 'ArrowLeft' ||
+            e.code === 'ArrowRight' ||
+            e.code === 'AltLeft' ||
+            e.code === 'AltRight' ||
+            e.code === 'Slash'))
+      ) {
+        e.preventDefault();
+      }
+      this.cs16Web.onKey?.(
+        e.code,
+        true,
+        e.repeat,
+        e.key,
+        e.ctrlKey,
+        e.shiftKey,
+        e.altKey,
+        e.metaKey
+      );
+      this.syncPointerLock(true);
     });
 
     window.addEventListener('keyup', (e) => {
-      this.cs16Web.onKey?.(e.code, false);
+      if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+        return;
+      }
+      this.cs16Web.onKey?.(
+        e.code,
+        false,
+        false,
+        e.key,
+        e.ctrlKey,
+        e.shiftKey,
+        e.altKey,
+        e.metaKey
+      );
+      this.syncPointerLock(false);
     });
 
-    window.addEventListener('mousemove', (e) => {
-      if (document.pointerLockElement === this.canvas) {
-        this.cs16Web.onMouseMove?.(e.movementX || 0, e.movementY || 0);
+    window.addEventListener('paste', (e) => {
+      if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+        return;
+      }
+      if (!this._wantsCapture()) {
+        const text = e.clipboardData?.getData('text');
+        if (text) {
+          this.cs16Web.onUiPaste?.(text);
+        }
       }
     });
 
-    this.canvas.addEventListener('mousedown', (e) => {
-      this.onGesture();
-      if (document.pointerLockElement === this.canvas) {
-        e.preventDefault();
-        this.cs16Web.onMouseButton?.(e.button, true);
-      }
-    });
-
-    window.addEventListener('mouseup', (e) => {
-      this.cs16Web.onMouseButton?.(e.button, false);
-    });
-
-    this.canvas.addEventListener('wheel', (e) => {
-      if (document.pointerLockElement === this.canvas) {
-        e.preventDefault();
-        this.cs16Web.onMouseWheel?.(e.deltaY, e.deltaMode);
-      }
-    }, { passive: false });
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (document.pointerLockElement === this.canvas) {
+          e.preventDefault();
+          this.cs16Web.onMouseWheel?.(e.deltaY, e.deltaMode);
+        } else if (!this._wantsCapture()) {
+          e.preventDefault();
+          this.cs16Web.onUiWheel?.(
+            e.deltaX,
+            e.deltaY,
+            e.deltaMode,
+            e.ctrlKey,
+            e.shiftKey,
+            e.altKey,
+            e.metaKey
+          );
+        }
+      },
+      { passive: false }
+    );
   }
 
   pollGamepadAndTouch() {

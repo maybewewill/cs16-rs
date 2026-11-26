@@ -5,13 +5,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cs_assets::bsp::BspMap;
-use cs_assets::scheme::{SkyboxTextures, VguiColors};
+use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background};
 use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
 use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
 use cs_client::render::{RenderSettings, Renderer, SceneDynamicData};
 use cs_client::ui::hud::HudSprites;
-use cs_client::ui::vgui_assets::VguiAssetBank;
+use cs_client::ui::vgui_assets::{ClientPalette, VguiAssetBank};
 use cs_client::ui::vgui_theme::{VguiPalette, apply_vgui2_theme};
+use cs_client::ui::vgui2::install_scheme_fonts_into_egui;
 use cs_client::view_effects::{calc_view_idle, calc_viewmodel_angles};
 use cs_platform::{Clock, WebClock, WebLocalStorage};
 use glam::Vec3;
@@ -22,12 +23,18 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::future_to_promise;
 use web_sys::HtmlCanvasElement;
 
-use crate::state::{MapSyncAction, WebAudioEvent, WebClientState};
+use crate::state::{MapSyncAction, WebAudioEvent, WebClientState, WebUiRenderCtx};
+
+type OnKeyClosure =
+    Closure<dyn FnMut(String, bool, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> bool>;
+type OnUiPointerButtonClosure = Closure<dyn FnMut(f64, f64, u32, bool, bool, bool, bool, bool)>;
+type OnUiWheelClosure = Closure<dyn FnMut(f64, f64, u32, bool, bool, bool, bool)>;
 
 struct WebRuntime {
     state: WebClientState,
     renderer: Option<Renderer>,
     egui_ctx: egui::Context,
+    bg_texture: Option<egui::TextureHandle>,
     hud_sprites: Option<HudSprites>,
     vgui_bank: Option<VguiAssetBank>,
     vgui_palette: VguiPalette,
@@ -38,14 +45,19 @@ struct WebRuntime {
 impl WebRuntime {
     fn new() -> Self {
         let egui_ctx = egui::Context::default();
+        egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        egui_ctx.set_zoom_factor(1.0);
+        egui_ctx.set_pixels_per_point(1.0);
         let vgui_palette = VguiPalette::from(VguiColors::default());
         apply_vgui2_theme(&egui_ctx, vgui_palette);
+        let vgui_bank = Some(VguiAssetBank::load(&egui_ctx, None));
         Self {
             state: WebClientState::new(Box::new(WebLocalStorage)),
             renderer: None,
             egui_ctx,
+            bg_texture: None,
             hud_sprites: None,
-            vgui_bank: None,
+            vgui_bank,
             vgui_palette,
             clock: WebClock::new(),
             last_ms: None,
@@ -59,8 +71,21 @@ fn refresh_ui_assets(g: &mut WebRuntime) {
         let colors = VguiColors::load(v);
         g.vgui_palette = VguiPalette::from(colors);
         apply_vgui2_theme(&g.egui_ctx, g.vgui_palette);
+        install_scheme_fonts_into_egui(&g.egui_ctx, v, &g.state.vgui_rt.scheme_fonts);
+        g.bg_texture = load_menu_background(v).ok().map(|img| {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [img.width as usize, img.height as usize],
+                &img.rgba,
+            );
+            g.egui_ctx.load_texture(
+                "cs16_menu_background",
+                color_image,
+                egui::TextureOptions::LINEAR,
+            )
+        });
         g.hud_sprites = Some(HudSprites::load(&g.egui_ctx, v));
         g.vgui_bank = Some(VguiAssetBank::load(&g.egui_ctx, Some(v)));
+        g.state.menu_ui.clear_texture_caches();
     }
 }
 
@@ -381,6 +406,23 @@ pub fn install() {
         );
     }
 
+    // takePendingConnect() -> string | undefined
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut() -> JsValue> =
+            Closure::new(
+                move || match rt_c.borrow_mut().state.take_pending_remote_connect() {
+                    Some(addr) => JsValue::from_str(&addr),
+                    None => JsValue::UNDEFINED,
+                },
+            );
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("takePendingConnect"),
+            &closure.into_js_value(),
+        );
+    }
+
     // takeAudioEvents() -> Array<Object>
     {
         let rt_c = Rc::clone(&rt);
@@ -428,13 +470,66 @@ pub fn install() {
         );
     }
 
-    // onKey(code, pressed)
+    // wantsMouseCapture() -> bool
     {
         let rt_c = Rc::clone(&rt);
-        let closure: Closure<dyn FnMut(String, bool)> =
-            Closure::new(move |code: String, pressed: bool| {
-                rt_c.borrow_mut().state.input.on_key(&code, pressed);
-            });
+        let closure: Closure<dyn FnMut() -> bool> =
+            Closure::new(move || rt_c.borrow().state.wants_mouse_capture());
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("wantsMouseCapture"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // anyModalOpen() -> bool
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut() -> bool> =
+            Closure::new(move || rt_c.borrow().state.any_modal_open());
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("anyModalOpen"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onPointerLockLost()
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut()> = Closure::new(move || {
+            rt_c.borrow_mut().state.on_pointer_lock_lost();
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onPointerLockLost"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onKey(code, pressed, repeat?, key?, ctrl?, shift?, alt?, meta?) -> bool
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: OnKeyClosure = Closure::new(
+            move |code: String,
+                  pressed: bool,
+                  repeat_v: JsValue,
+                  key_v: JsValue,
+                  ctrl_v: JsValue,
+                  shift_v: JsValue,
+                  alt_v: JsValue,
+                  meta_v: JsValue| {
+                let repeat = repeat_v.as_bool().unwrap_or(false);
+                let key = key_v.as_string().unwrap_or_default();
+                let ctrl = ctrl_v.as_bool().unwrap_or(false);
+                let shift = shift_v.as_bool().unwrap_or(false);
+                let alt = alt_v.as_bool().unwrap_or(false);
+                let meta = meta_v.as_bool().unwrap_or(false);
+                rt_c.borrow_mut()
+                    .state
+                    .on_key_event(&code, &key, pressed, repeat, ctrl, shift, alt, meta)
+            },
+        );
         let _ = Reflect::set(&api, &JsValue::from_str("onKey"), &closure.into_js_value());
     }
 
@@ -442,13 +537,9 @@ pub fn install() {
     {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(f64, f64)> = Closure::new(move |dx: f64, dy: f64| {
-            let mut g = rt_c.borrow_mut();
-            let sens = g.state.cvars.get_f32("sensitivity").clamp(0.1, 20.0);
-            let mut cam = g.state.camera.clone();
-            g.state
-                .input
-                .on_mouse_move(&mut cam, dx as f32, dy as f32, sens);
-            g.state.camera = cam;
+            rt_c.borrow_mut()
+                .state
+                .on_mouse_move_event(dx as f32, dy as f32);
         });
         let _ = Reflect::set(
             &api,
@@ -462,11 +553,9 @@ pub fn install() {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(u32, bool)> =
             Closure::new(move |button: u32, pressed: bool| {
-                let mut g = rt_c.borrow_mut();
-                let state = &mut g.state;
-                state
-                    .input
-                    .on_mouse_button_bound(button, pressed, &mut state.cvars);
+                rt_c.borrow_mut()
+                    .state
+                    .on_mouse_button_event(button, pressed);
             });
         let _ = Reflect::set(
             &api,
@@ -480,15 +569,116 @@ pub fn install() {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(f64, u32)> =
             Closure::new(move |delta_y: f64, delta_mode: u32| {
-                let mut g = rt_c.borrow_mut();
-                let state = &mut g.state;
-                state
-                    .input
-                    .on_mouse_wheel(delta_y as f32, delta_mode, &mut state.cvars);
+                rt_c.borrow_mut()
+                    .state
+                    .on_mouse_wheel_event(delta_y as f32, delta_mode);
             });
         let _ = Reflect::set(
             &api,
             &JsValue::from_str("onMouseWheel"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiPointerMove(x, y)
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut(f64, f64)> = Closure::new(move |x: f64, y: f64| {
+            rt_c.borrow_mut()
+                .state
+                .egui_bridge
+                .push_pointer_move(x as f32, y as f32);
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiPointerMove"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiPointerButton(x, y, button, pressed, ctrl, shift, alt, meta)
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: OnUiPointerButtonClosure = Closure::new(
+            move |x: f64,
+                  y: f64,
+                  button: u32,
+                  pressed: bool,
+                  ctrl: bool,
+                  shift: bool,
+                  alt: bool,
+                  meta: bool| {
+                rt_c.borrow_mut().state.egui_bridge.push_pointer_button(
+                    x as f32, y as f32, button, pressed, ctrl, shift, alt, meta,
+                );
+            },
+        );
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiPointerButton"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiPointerGone()
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut()> = Closure::new(move || {
+            rt_c.borrow_mut().state.egui_bridge.push_pointer_gone();
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiPointerGone"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiWheel(dx, dy, delta_mode, ctrl, shift, alt, meta)
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: OnUiWheelClosure = Closure::new(
+            move |dx: f64,
+                  dy: f64,
+                  delta_mode: u32,
+                  ctrl: bool,
+                  shift: bool,
+                  alt: bool,
+                  meta: bool| {
+                rt_c.borrow_mut()
+                    .state
+                    .egui_bridge
+                    .push_wheel(dx as f32, dy as f32, delta_mode, ctrl, shift, alt, meta);
+            },
+        );
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiWheel"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiText(text)
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut(String)> = Closure::new(move |text: String| {
+            rt_c.borrow_mut().state.egui_bridge.push_text(&text);
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiText"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onUiPaste(text)
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut(String)> = Closure::new(move |text: String| {
+            rt_c.borrow_mut().state.egui_bridge.push_paste(&text);
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onUiPaste"),
             &closure.into_js_value(),
         );
     }
@@ -516,7 +706,8 @@ pub fn install() {
         let closure: Closure<dyn FnMut(f64, f64, f64, f64, u32)> =
             Closure::new(move |lx: f64, ly: f64, dx: f64, dy: f64, mask: u32| {
                 let mut g = rt_c.borrow_mut();
-                let sens = g.state.cvars.get_f32("sensitivity").clamp(0.1, 20.0);
+                let sens = g.state.cvars.get_f32("sensitivity").clamp(0.1, 20.0)
+                    * g.state.mouse_sens_scale;
                 let mut cam = g.state.camera.clone();
                 g.state.input.on_touch(
                     &mut cam, lx as f32, ly as f32, dx as f32, dy as f32, mask, sens,
@@ -660,6 +851,13 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
 
     let out = g.state.step(dt);
 
+    if g.state.hd_models_dirty {
+        g.state.hd_models_dirty = false;
+        if let Some(r) = &mut g.renderer {
+            r.clear_model_caches();
+        }
+    }
+
     match out.map_sync {
         MapSyncAction::None => {}
         MapSyncAction::Unload => {
@@ -692,40 +890,41 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
 
     let width = g.renderer.as_ref().map_or(1280, |r| r.config.width.max(1)) as f32;
     let height = g.renderer.as_ref().map_or(720, |r| r.config.height.max(1)) as f32;
+    let gpu_adapter = g
+        .renderer
+        .as_ref()
+        .map_or_else(|| "WebGPU/WebGL2".to_string(), |r| r.adapter_name.clone());
+    let gpu_backend = g
+        .renderer
+        .as_ref()
+        .map_or_else(|| "Web".to_string(), |r| r.backend_name.clone());
+
+    // Build `egui::RawInput` from DOM pointer/wheel/key/text bridge locked to `pixels_per_point = 1.0`.
     g.egui_ctx.set_zoom_factor(1.0);
-    let mut raw_input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::Vec2::new(width, height),
-        )),
-        ..Default::default()
-    };
-    raw_input.viewports.insert(
-        egui::ViewportId::ROOT,
-        egui::ViewportInfo {
-            native_pixels_per_point: Some(1.0),
-            ..Default::default()
-        },
-    );
-    g.egui_ctx.begin_pass(raw_input);
+    g.egui_ctx.set_pixels_per_point(1.0);
+    let raw_input =
+        g.state
+            .egui_bridge
+            .take_raw_input(width, height, sample_ms / 1000.0, dt as f32);
     let view_ref = out.view.as_ref();
     let client_pal = g.vgui_bank.as_ref().map_or_else(
-        || {
-            cs_client::ui::vgui_assets::ClientPalette::from(
-                cs_assets::scheme::ClientVguiColors::default(),
-            )
-        },
+        || ClientPalette::from(cs_assets::scheme::ClientVguiColors::default()),
         |b| b.client_palette,
     );
     let gi = &mut *g;
-    gi.state.draw_hud_ui(
-        &gi.egui_ctx,
-        gi.hud_sprites.as_ref(),
-        client_pal,
-        gi.vgui_palette,
-        view_ref,
-    );
-    let full_output = g.egui_ctx.end_pass();
+    let ui_ctx = WebUiRenderCtx {
+        hud_sprites: gi.hud_sprites.as_ref(),
+        bg_texture: gi.bg_texture.as_ref(),
+        steam_icon: gi.vgui_bank.as_ref().and_then(|b| b.steam_icon.as_ref()),
+        client_palette: client_pal,
+        vgui_palette: gi.vgui_palette,
+        view: view_ref,
+        gpu_adapter: &gpu_adapter,
+        gpu_backend: &gpu_backend,
+    };
+    let full_output = gi.egui_ctx.run_ui(raw_input, |ui| {
+        gi.state.draw_ui(ui.ctx(), &ui_ctx);
+    });
     let paint_jobs = g
         .egui_ctx
         .tessellate(full_output.shapes, full_output.pixels_per_point);
@@ -734,6 +933,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let default_fov = g.state.cvars.get_f32("default_fov").clamp(60.0, 120.0);
     let mut fov = default_fov;
     let time_sec = (sample_ms / 1000.0) as f32;
+    let sess_now = g.state.session_time() as f32;
     let mut viewmodel_inst: Option<(String, glam::Mat4, i32, i32, f32, bool)> = None;
     let mut beams = Vec::new();
     let mut points = Vec::new();
@@ -765,8 +965,13 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             cam.pitch_deg =
                 (cam.pitch_deg + v.punch.x + v.shake_angles.x + idle.pitch).clamp(-89.0, 89.0);
             cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y + idle.yaw).rem_euclid(360.0);
-            cam.roll_deg =
-                (v.punch.z + v.roll_deg + v.shake_angles.z + idle.roll).clamp(-90.0, 90.0);
+            let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
+                80.0
+            } else {
+                0.0
+            };
+            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_angles.z + idle.roll)
+                .clamp(-90.0, 90.0);
         }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
         if let Some(vm) = v.viewmodel {
@@ -815,7 +1020,11 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         lightstyles = v.lightstyles;
         lights = v.lights;
         elights = v.elights;
-        fog = v.fog;
+        fog = if g.state.cvars.get_bool("gl_fog") {
+            v.fog
+        } else {
+            None
+        };
         scene = Some(v.scene);
     }
 
@@ -838,6 +1047,13 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
     let wave_height = movevars_wave.max(map_wave).max(gl_wateramp);
     let movevars_sky = g.state.movevars_sky_lighting();
+    let decal_limit = g
+        .state
+        .cvars
+        .get_i32("mp_decals")
+        .min(g.state.cvars.get_i32("r_decals"))
+        .max(0) as usize;
+    let aspect_mode = g.state.cvars.get_str("vid_aspect_mode").to_string();
     let settings = RenderSettings {
         gamma,
         texgamma,
@@ -851,7 +1067,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         fov_deg: fov,
         viewmodel_fov,
         gl_widescreen_yfov: g.state.cvars.get_bool("gl_widescreen_yfov"),
-        aspect_mode: "widescreen",
+        aspect_mode: &aspect_mode,
         texture_mode: TextureFilterMode::parse(g.state.cvars.get_str("gl_texturemode")),
         anisotropy: g.state.cvars.get_i32("gl_ansio").clamp(1, 16) as u16,
         msaa_samples: if g.state.cvars.get_i32("gl_msaa") >= 4 {
@@ -861,13 +1077,14 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         },
         software_mode: g.state.cvars.get_bool("r_software_mode"),
         r_vis: g.state.cvars.get_bool("r_vis"),
-        r_decals: g.state.cvars.get_i32("r_decals").max(0) as usize,
+        r_decals: decal_limit,
         wave_height,
         debug_mode,
         time_sec,
         fog,
     };
 
+    let vm_light_rgb = g.state.sample_light_point(cam.position, &lightstyles);
     let WebRuntime {
         state, renderer, ..
     } = &mut *g;
@@ -891,9 +1108,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
                     frame: 0.0,
                     animtime: *animtime,
                     framerate: 1.0,
-                    now: time_sec,
+                    now: sess_now,
                     body: *body,
-                    light_rgb: Vec3::splat(0.95),
+                    light_rgb: vm_light_rgb,
                     flip_winding: *right_hand,
                     attached_model: None,
                     ..StudioInstance::default()
@@ -910,7 +1127,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             lights,
             elights: &elights,
         };
-        let _ = r.render_frame(
+        if let Some(stats) = r.render_frame(
             &cam,
             &settings,
             &dynamic,
@@ -918,7 +1135,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             &paint_jobs,
             full_output.pixels_per_point,
             None,
-        );
+        ) {
+            state.last_render_stats = stats;
+        }
     }
 }
 
@@ -935,8 +1154,8 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             pitch,
             entity,
             channel,
-            loop_start,
-            loop_end,
+            loop_start_sec,
+            loop_end_sec,
             delay_sec,
         } => {
             set_prop(&obj, "kind", JsValue::from_str("play_2d"));
@@ -946,11 +1165,11 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             set_prop(&obj, "entity", JsValue::from_f64(f64::from(entity)));
             set_prop(&obj, "channel", JsValue::from_f64(f64::from(channel)));
             set_prop(&obj, "delay_sec", JsValue::from_f64(f64::from(delay_sec)));
-            if let Some(s) = loop_start {
-                set_prop(&obj, "loop_start", JsValue::from_f64(f64::from(s)));
+            if let Some(s) = loop_start_sec {
+                set_prop(&obj, "loop_start_sec", JsValue::from_f64(s));
             }
-            if let Some(e) = loop_end {
-                set_prop(&obj, "loop_end", JsValue::from_f64(f64::from(e)));
+            if let Some(e) = loop_end_sec {
+                set_prop(&obj, "loop_end_sec", JsValue::from_f64(e));
             }
         }
         WebAudioEvent::Play3d {
@@ -964,8 +1183,9 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             occluded,
             entity,
             channel,
-            loop_start,
-            loop_end,
+            is_static,
+            loop_start_sec,
+            loop_end_sec,
             delay_sec,
         } => {
             set_prop(&obj, "kind", JsValue::from_str("play_3d"));
@@ -983,12 +1203,13 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             set_prop(&obj, "occluded", JsValue::from_bool(occluded));
             set_prop(&obj, "entity", JsValue::from_f64(f64::from(entity)));
             set_prop(&obj, "channel", JsValue::from_f64(f64::from(channel)));
+            set_prop(&obj, "is_static", JsValue::from_bool(is_static));
             set_prop(&obj, "delay_sec", JsValue::from_f64(f64::from(delay_sec)));
-            if let Some(s) = loop_start {
-                set_prop(&obj, "loop_start", JsValue::from_f64(f64::from(s)));
+            if let Some(s) = loop_start_sec {
+                set_prop(&obj, "loop_start_sec", JsValue::from_f64(s));
             }
-            if let Some(e) = loop_end {
-                set_prop(&obj, "loop_end", JsValue::from_f64(f64::from(e)));
+            if let Some(e) = loop_end_sec {
+                set_prop(&obj, "loop_end_sec", JsValue::from_f64(e));
             }
         }
         WebAudioEvent::UpdateChannel {
@@ -997,6 +1218,8 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             volume,
             pitch,
             pos,
+            pan,
+            occluded,
         } => {
             set_prop(&obj, "kind", JsValue::from_str("update_channel"));
             set_prop(&obj, "entity", JsValue::from_f64(f64::from(entity)));
@@ -1010,6 +1233,12 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             if let Some(p) = pos {
                 set_prop(&obj, "pos", vec3_arr(p).into());
             }
+            if let Some(p) = pan {
+                set_prop(&obj, "pan", JsValue::from_f64(f64::from(p)));
+            }
+            if let Some(occ) = occluded {
+                set_prop(&obj, "occluded", JsValue::from_bool(occ));
+            }
         }
         WebAudioEvent::StopChannel { entity, channel } => {
             set_prop(&obj, "kind", JsValue::from_str("stop_channel"));
@@ -1022,6 +1251,22 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
         WebAudioEvent::SetRoomType(rt) => {
             set_prop(&obj, "kind", JsValue::from_str("set_room_type"));
             set_prop(&obj, "room_type", JsValue::from_f64(f64::from(rt)));
+        }
+        WebAudioEvent::SetRoomIr {
+            room_type,
+            sample_rate,
+            left,
+            right,
+        } => {
+            set_prop(&obj, "kind", JsValue::from_str("set_room_ir"));
+            set_prop(&obj, "room_type", JsValue::from_f64(f64::from(room_type)));
+            set_prop(
+                &obj,
+                "sample_rate",
+                JsValue::from_f64(f64::from(sample_rate)),
+            );
+            set_prop(&obj, "left", Float32Array::from(left.as_slice()).into());
+            set_prop(&obj, "right", Float32Array::from(right.as_slice()).into());
         }
         WebAudioEvent::SetUnderwater(underwater) => {
             set_prop(&obj, "kind", JsValue::from_str("set_underwater"));

@@ -1,6 +1,7 @@
 //! Platform-agnostic browser runtime state for `cs-web`: staged layered VFS mounting,
 //! `ConfigStorage`, local (`LocalGame`) + remote (`ChannelTransport`) session management,
-//! gesture-gated audio event queueing, and headless `FrameView` generation.
+//! full VGUI2 screens & console autocomplete, layout-independent `CVarRegistry` keybinds,
+//! gesture-gated 1-to-1 WebAudio event queueing, and headless `FrameView` generation.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -10,33 +11,56 @@ use cs_assets::bsp::BspMap;
 use cs_assets::demo_pack::{DEMO_MAP_NAME, build_instant_demo_pack};
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::{ControlKind, VguiCoordMode};
-use cs_client::audio::mixer::{SND_FL_CHANGE_PITCH, SND_FL_CHANGE_VOL};
+use cs_assets::vgui_scripts::TitlesTable;
+use cs_client::audio::dsp::{NUM_ROOM_TYPES, RoomDsp};
+use cs_client::audio::mixer::{SND_FL_CHANGE_PITCH, SND_FL_CHANGE_VOL, SOUND_NOMINAL_CLIP_DIST};
 use cs_client::audio::{
     MusicCommand, MusicController, SentenceTable, SoundFadeState, VoiceManager,
     normalize_sound_path, parse_wav_loop_points, reload_sound_path,
 };
 use cs_client::camera::Camera;
 use cs_client::hudtext::{format_message_with_titles, format_saytext_with_titles};
-use cs_client::input::{MoveSpeeds, step_inventory_cycle_mode};
-use cs_client::render::scene::ModelRegistry;
-use cs_client::ui::hud::{
-    HudAnimState, HudChatEntry, HudExtrasContext, HudView, compute_hud_visibility,
-    draw_cs16_hud_with_extras, draw_voice_speakers,
+use cs_client::input::{
+    ConsoleRoute, KeyboardLookParams, MoveSpeeds, code_to_goldsrc, route_unknown,
+    step_inventory_cycle_mode,
 };
-use cs_client::ui::hud_extras::{WeaponBucketSound, WeaponBucketState};
-use cs_client::ui::mod_hud::draw_mod_hud;
-use cs_client::ui::scoreboard::{ScoreRow, show_scoreboard};
+use cs_client::render::bsp_renderer::BspRenderStats;
+use cs_client::render::scene::ModelRegistry;
+use cs_client::ui::chat::ChatInputUi;
+use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
+use cs_client::ui::hud::{
+    HudAnimState, HudChatEntry, HudExtrasContext, HudSprites, HudView, PickupHistoryEntry,
+    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
+};
+use cs_client::ui::hud_extras::{
+    OverviewMapTex, WeaponBucketSound, WeaponBucketState, draw_overview_map,
+};
+use cs_client::ui::main_menu::{MainMenuRenderCtx, MainMenuUi};
+use cs_client::ui::mod_hud::{draw_mod_approval_prompt, draw_mod_hud};
+use cs_client::ui::options::{OptionsRenderCtx, OptionsUi};
+use cs_client::ui::scoreboard::{ScoreRow, ScoreboardRenderCtx, show_scoreboard_vgui};
 use cs_client::ui::screens::buy_team_class::{
     BuyClassTeamMenuUi, BuyMenuRenderCtx, VguiMenuKind, find_button_by_hotkey,
 };
-use cs_client::ui::server_menu::{draw_styled_text_menu, menu_key_enabled, menu_styled_lines};
+use cs_client::ui::screens::{
+    CommandMenuUi, DemoPlayerUi, DialogRenderCtx, DisconnectErrorDialog, LoadingDialogUi,
+    MotdRenderCtx, MotdVguiUi, PlayerListDialogUi, ServerPasswordUi, SpecSidebarPlayer,
+    SpectatorMode, SpectatorRenderCtx, SpectatorVguiUi, collect_spec_sidebar_players,
+};
+use cs_client::ui::server_menu::{
+    draw_styled_text_menu_vgui, draw_text_menu_vgui, menu_key_enabled,
+    menu_styled_lines_with_titles,
+};
+use cs_client::ui::vgui_assets::ClientPalette;
+use cs_client::ui::vgui_theme::VguiPalette;
 use cs_client::ui::vgui2::VguiRuntime;
 use cs_client::ui::{
-    CrosshairInputs, CrosshairState, FrameTelemetry, draw_crosshair_vgui_dt, draw_net_graph,
-    hud::HudSprites, should_draw_dynamic_crosshair,
+    CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
+    draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
+    draw_showspeed, draw_top_left_console_overlays, should_draw_dynamic_crosshair,
 };
 use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
-use cs_clientcore::hud::{DeathNotice, HudState};
+use cs_clientcore::hud::{DeathNotice, HudState, RADIO_FLASH_DURATION_SECS, VguiMenuState};
 use cs_clientcore::sound::{PITCH_NORM, SoundStart};
 use cs_clientcore::{
     ConnState, Connection, ConnectionConfig, ResourceFiles, SoundCommand, ViewAngleUpdate,
@@ -51,15 +75,17 @@ use cs_mod_api::{HudDrawCmd, MOD_CAPABILITY_KEY};
 use cs_mod_host::{ClientModHost, ClientModTransfer};
 use cs_platform::{ConfigStorage, MemoryStorage};
 use cs_pm::collision::{Hull, WorldCollision};
+use cs_pm::ljstats::{JumpFrameInput, JumpStats, JumpTracker};
 use cs_proto48::crypto::{md5_digest, md5_hex};
 use cs_proto48::info::InfoString;
 use cs_transport::{ChannelHandle, ChannelTransport, PeerAddr};
 use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
-use crate::input_web::WebInputState;
+use crate::input_web::{WebEguiBridge, WebInputState, dom_code_digit};
 
 const MAX_STEP: f64 = 0.1;
+const WEB_ROOM_IR_SAMPLE_RATE: u32 = 22_050;
 
 /// Plain audio event forwarded to the browser's `WebAudioMixer`.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,8 +96,10 @@ pub enum WebAudioEvent {
         pitch: u8,
         entity: u16,
         channel: u8,
-        loop_start: Option<u32>,
-        loop_end: Option<u32>,
+        /// Loop start point in **seconds** (`frame as f64 / wav_sample_rate as f64`).
+        loop_start_sec: Option<f64>,
+        /// Loop end point in **seconds** (`frame as f64 / wav_sample_rate as f64`).
+        loop_end_sec: Option<f64>,
         delay_sec: f32,
     },
     Play3d {
@@ -85,8 +113,11 @@ pub enum WebAudioEvent {
         occluded: bool,
         entity: u16,
         channel: u8,
-        loop_start: Option<u32>,
-        loop_end: Option<u32>,
+        is_static: bool,
+        /// Loop start point in **seconds** (`frame as f64 / wav_sample_rate as f64`).
+        loop_start_sec: Option<f64>,
+        /// Loop end point in **seconds** (`frame as f64 / wav_sample_rate as f64`).
+        loop_end_sec: Option<f64>,
         delay_sec: f32,
     },
     UpdateChannel {
@@ -95,6 +126,8 @@ pub enum WebAudioEvent {
         volume: Option<f32>,
         pitch: Option<u8>,
         pos: Option<[f32; 3]>,
+        pan: Option<f32>,
+        occluded: Option<bool>,
     },
     StopChannel {
         entity: u16,
@@ -102,6 +135,14 @@ pub enum WebAudioEvent {
     },
     StopAll,
     SetRoomType(u16),
+    /// Wet-only stereo impulse response synthesized directly from `cs_client::audio::dsp::RoomDsp`
+    /// (`sx_presets[room_type]`) for WebAudio `ConvolverNode`.
+    SetRoomIr {
+        room_type: u16,
+        sample_rate: u32,
+        left: Vec<f32>,
+        right: Vec<f32>,
+    },
     SetUnderwater(bool),
     SetFade {
         gain: f32,
@@ -119,6 +160,70 @@ pub enum WebAudioEvent {
         samples: Vec<f32>,
         volume: f32,
     },
+}
+
+/// Synthesizes a wet-only stereo impulse response directly from the retail GoldSrc `RoomDsp`
+/// (`sx_presets[room_type]`). Returns empty vectors for `room_type == 0` (100% dry passthrough).
+pub fn synthesize_room_ir(room_type: u16, sample_rate: u32) -> (Vec<f32>, Vec<f32>) {
+    let idx = usize::from(room_type);
+    if idx == 0 || idx >= NUM_ROOM_TYPES {
+        return (Vec::new(), Vec::new());
+    }
+    let sr = sample_rate.clamp(11_025, 48_000);
+    let mut dsp = RoomDsp::new(sr);
+    dsp.set_room_type(room_type);
+    // Ramp `wet_ramp` close to 1.0 with zero input so all delay lines remain strictly silent.
+    for _ in 0..600 {
+        let _ = dsp.process_frame(0.0, 0.0);
+    }
+    let max_len = ((sr as usize) * 3) / 2; // up to 1.5 s tail
+    let mut left = Vec::with_capacity(max_len);
+    let mut right = Vec::with_capacity(max_len);
+    // Feed 0.5 amplitude impulse so dry + wet never clips on sample 0, then subtract dry and scale x2.
+    let (l0, r0) = dsp.process_frame(0.5, 0.5);
+    left.push(((l0 - 0.5) * 2.0).clamp(-1.0, 1.0));
+    right.push(((r0 - 0.5) * 2.0).clamp(-1.0, 1.0));
+    let mut last_nonzero = 0usize;
+    for i in 1..max_len {
+        let (l, r) = dsp.process_frame(0.0, 0.0);
+        let wl = (l * 2.0).clamp(-1.0, 1.0);
+        let wr = (r * 2.0).clamp(-1.0, 1.0);
+        if wl.abs() > 1e-4 || wr.abs() > 1e-4 {
+            last_nonzero = i;
+        }
+        left.push(wl);
+        right.push(wr);
+    }
+    let trimmed_len = (last_nonzero + 64).clamp(256, max_len);
+    left.truncate(trimmed_len);
+    right.truncate(trimmed_len);
+    (left, right)
+}
+
+#[derive(Debug, Clone)]
+struct TrackedWebChannel {
+    entity: u16,
+    channel: u8,
+    is_static: bool,
+    origin: Vec3,
+    base_volume: f32,
+    attenuation: f32,
+    pitch: u8,
+    last_gain: f32,
+    last_pan: f32,
+    last_occluded: bool,
+}
+
+/// GPU/UI texture & palette context passed into [`WebClientState::draw_ui`].
+pub struct WebUiRenderCtx<'a> {
+    pub hud_sprites: Option<&'a HudSprites>,
+    pub bg_texture: Option<&'a egui::TextureHandle>,
+    pub steam_icon: Option<&'a egui::TextureHandle>,
+    pub client_palette: ClientPalette,
+    pub vgui_palette: VguiPalette,
+    pub view: Option<&'a FrameView>,
+    pub gpu_adapter: &'a str,
+    pub gpu_backend: &'a str,
 }
 
 struct VfsResourceFiles(Vfs);
@@ -176,12 +281,16 @@ pub struct WebClientState {
     pub cvars: CVarRegistry,
     pub camera: Camera,
     pub input: WebInputState,
+    pub egui_bridge: WebEguiBridge,
     pub view: ViewBuilder,
     pub session: SessionMode,
     loaded_map: Option<String>,
+    loaded_bsp: Option<Arc<BspMap>>,
     collision: Option<Arc<WorldCollision>>,
     audio_unlocked: bool,
     queued_audio: Vec<WebAudioEvent>,
+    tracked_channels: BTreeMap<(u16, u8), TrackedWebChannel>,
+    next_static_anon_chan: u8,
     sentences: SentenceTable,
     sound_fade: SoundFadeState,
     music: MusicController,
@@ -196,10 +305,34 @@ pub struct WebClientState {
     crosshair_last_clip: i32,
     crosshair_last_shot_time: f64,
     last_dt: f32,
-    loc: Option<LocalizationTable>,
-    vgui_rt: VguiRuntime,
-    buy_team_class_ui: BuyClassTeamMenuUi,
-    hud_anim: HudAnimState,
+    fps_smooth: f32,
+    frame_ms_smooth: f32,
+    pub last_render_stats: BspRenderStats,
+    pub mouse_sens_scale: f32,
+    pub loc: Option<LocalizationTable>,
+    pub titles: TitlesTable,
+    pub available_maps: Vec<String>,
+    pub vgui_rt: VguiRuntime,
+    pub menu_ui: MainMenuUi,
+    pub console_ui: ConsoleUi,
+    pub options_ui: OptionsUi,
+    pub chat_ui: ChatInputUi,
+    pub buy_team_class_ui: BuyClassTeamMenuUi,
+    pub motd_ui: MotdVguiUi,
+    pub spectator_ui: SpectatorVguiUi,
+    pub command_menu_ui: CommandMenuUi,
+    pub loading_ui: LoadingDialogUi,
+    pub player_list_ui: PlayerListDialogUi,
+    pub demo_player_ui: DemoPlayerUi,
+    pub password_ui: ServerPasswordUi,
+    pub disconnect_err_ui: DisconnectErrorDialog,
+    overview_tex: Option<OverviewMapTex>,
+    overview_map_name: String,
+    scoreboard_toggled: bool,
+    motd_shown: bool,
+    was_modal_open: bool,
+    buy_scripts_synced: bool,
+    pub hud_anim: HudAnimState,
     time_sec: f32,
     pub mod_transfer: ClientModTransfer,
     pub mod_host: ClientModHost,
@@ -211,6 +344,17 @@ pub struct WebClientState {
     hud_chat: Vec<(HudChatEntry, f64)>,
     hud_notify: Vec<(String, f64)>,
     hud_center: Option<(String, f64)>,
+    hud_pickups: Vec<PickupHistoryEntry>,
+    last_hud_resets: u32,
+    hud_menu_since: Option<(f64, String)>,
+    console_notify_lines: Vec<(String, f64)>,
+    last_log_seen: usize,
+    voice_player_scales: [f32; 32],
+    lj_tracker: JumpTracker,
+    last_ljstats: Option<(f64, JumpStats)>,
+    pub pending_remote_connect: Option<String>,
+    pub hd_models_dirty: bool,
+    pub last_connect_addr: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +379,8 @@ impl WebClientState {
         if let Some(cfg) = storage.load("config.cfg") {
             let _ = cvars.execute_script(&cfg);
         }
+        cvars.clear_dirty();
+        let last_log_seen = cvars.log_lines().len();
         Self {
             staged_files: Vec::new(),
             vfs: None,
@@ -242,12 +388,16 @@ impl WebClientState {
             cvars,
             camera: Camera::default(),
             input: WebInputState::new(),
+            egui_bridge: WebEguiBridge::default(),
             view: ViewBuilder::new(),
             session: SessionMode::Idle,
             loaded_map: None,
+            loaded_bsp: None,
             collision: None,
             audio_unlocked: false,
             queued_audio: Vec::new(),
+            tracked_channels: BTreeMap::new(),
+            next_static_anon_chan: 128,
             sentences: SentenceTable::default(),
             sound_fade: SoundFadeState::default(),
             music: MusicController::new(),
@@ -262,9 +412,36 @@ impl WebClientState {
             crosshair_last_clip: 0,
             crosshair_last_shot_time: 0.0,
             last_dt: 0.016,
+            fps_smooth: 60.0,
+            frame_ms_smooth: 16.67,
+            last_render_stats: BspRenderStats {
+                draw_calls: 0,
+                triangles: 0,
+            },
+            mouse_sens_scale: 1.0,
             loc: None,
+            titles: TitlesTable::default(),
+            available_maps: Vec::new(),
             vgui_rt: VguiRuntime::new(),
+            menu_ui: MainMenuUi::default(),
+            console_ui: ConsoleUi::default(),
+            options_ui: OptionsUi::default(),
+            chat_ui: ChatInputUi::default(),
             buy_team_class_ui: BuyClassTeamMenuUi::default(),
+            motd_ui: MotdVguiUi::default(),
+            spectator_ui: SpectatorVguiUi::default(),
+            command_menu_ui: CommandMenuUi::default(),
+            loading_ui: LoadingDialogUi::default(),
+            player_list_ui: PlayerListDialogUi::default(),
+            demo_player_ui: DemoPlayerUi::default(),
+            password_ui: ServerPasswordUi::default(),
+            disconnect_err_ui: DisconnectErrorDialog::default(),
+            overview_tex: None,
+            overview_map_name: String::new(),
+            scoreboard_toggled: false,
+            motd_shown: false,
+            was_modal_open: true,
+            buy_scripts_synced: false,
             hud_anim: HudAnimState::default(),
             time_sec: 0.0,
             mod_transfer: ClientModTransfer::default(),
@@ -277,6 +454,17 @@ impl WebClientState {
             hud_chat: Vec::new(),
             hud_notify: Vec::new(),
             hud_center: None,
+            hud_pickups: Vec::new(),
+            last_hud_resets: 0,
+            hud_menu_since: None,
+            console_notify_lines: Vec::new(),
+            last_log_seen,
+            voice_player_scales: [1.0; 32],
+            lj_tracker: JumpTracker::default(),
+            last_ljstats: None,
+            pending_remote_connect: None,
+            hd_models_dirty: false,
+            last_connect_addr: None,
         }
     }
 
@@ -288,14 +476,16 @@ impl WebClientState {
         let entries = std::mem::take(&mut self.staged_files);
         if !entries.is_empty() {
             let vfs = Vfs::from_layered_memory(entries, VfsConfig::default());
-            self.load_sentences(&vfs);
+            self.load_vfs_resources(&vfs);
             self.vfs = Some(vfs);
+            self.exec_startup_config_chain();
         }
     }
 
     pub fn set_vfs(&mut self, vfs: Vfs) {
-        self.load_sentences(&vfs);
+        self.load_vfs_resources(&vfs);
         self.vfs = Some(vfs);
+        self.exec_startup_config_chain();
     }
 
     /// Generates and mounts the clean-room `dm_rusthouse` Instant Demo asset pack as a
@@ -307,11 +497,13 @@ impl WebClientState {
         match self.vfs.as_mut() {
             Some(vfs) => {
                 pack.mount_as_fallback(vfs);
+                self.available_maps = vfs.list_maps();
             }
             None => {
                 let vfs = pack.to_vfs();
-                self.load_sentences(&vfs);
+                self.load_vfs_resources(&vfs);
                 self.vfs = Some(vfs);
+                self.exec_startup_config_chain();
             }
         }
         summary
@@ -323,6 +515,8 @@ impl WebClientState {
     pub fn start_instant_demo(&mut self, bots: u32) -> Result<(usize, usize), String> {
         let summary = self.mount_instant_demo();
         self.start_local(DEMO_MAP_NAME, bots)?;
+        self.motd_shown = true;
+        self.motd_ui.open = false;
         if let SessionMode::Local { game, .. } = &mut self.session {
             let preserve_mod_menu = !self.pending_python_plugins.is_empty();
             game.connection_mut().execute_local("jointeam 2");
@@ -335,17 +529,86 @@ impl WebClientState {
             }
             hud.vgui_menu = None;
         }
+        self.buy_team_class_ui.close();
         Ok(summary)
     }
 
-    fn load_sentences(&mut self, vfs: &Vfs) {
+    fn load_vfs_resources(&mut self, vfs: &Vfs) {
         if let Ok(text) = vfs.read_string_lossy("sound/sentences.txt") {
             self.sentences = SentenceTable::parse(&text);
         }
         let lang = self.cvars.get_str("cl_language").to_string();
         self.loc = Some(LocalizationTable::load_language(vfs, &lang));
+        self.titles = TitlesTable::load(vfs);
+        self.available_maps = vfs.list_maps();
         self.vgui_rt.invalidate_cache();
         self.vgui_rt.load_scheme_fonts(vfs);
+        self.menu_ui.load_resources(vfs, &lang);
+        self.options_ui.load_resources(vfs);
+        self.spectator_ui.load_assets(vfs);
+        self.command_menu_ui.load_from_vfs(vfs);
+        self.overview_tex = None;
+        self.overview_map_name.clear();
+    }
+
+    /// Executes the GoldSrc startup config chain (`valve.rc` -> `config.cfg` -> `autoexec.cfg` ->
+    /// `userconfig.cfg`) from mounted VFS + `ConfigStorage` (`localStorage`), with depth & cycle
+    /// protection. User-saved `storage` `config.cfg` runs after VFS `config.cfg` so saved user
+    /// binds & CVars persist cleanly across reloads.
+    pub fn exec_startup_config_chain(&mut self) {
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut stack: Vec<(String, usize)> = vec![
+            ("userconfig.cfg".to_string(), 0),
+            ("autoexec.cfg".to_string(), 0),
+            ("config.cfg".to_string(), 0),
+            ("valve.rc".to_string(), 0),
+        ];
+        while let Some((file, depth)) = stack.pop() {
+            if depth > 16 {
+                continue;
+            }
+            let norm = file.trim().replace('\\', "/").to_ascii_lowercase();
+            if norm.is_empty() || !visited.insert(norm.clone()) {
+                continue;
+            }
+            let mut sources: Vec<String> = Vec::new();
+            if let Some(v) = &self.vfs
+                && let Ok(content) = v.read_string_lossy(&file)
+            {
+                sources.push(content);
+            }
+            if let Some(content) = self.storage.load(&norm) {
+                sources.push(content);
+            }
+            for content in sources {
+                let actions = self.cvars.execute_script(&content);
+                let mut nested: Vec<String> = actions
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        EngineAction::ExecFile(next) => Some(next),
+                        _ => None,
+                    })
+                    .collect();
+                nested.reverse();
+                for next in nested {
+                    stack.push((next, depth + 1));
+                }
+            }
+        }
+        self.cvars.clear_dirty();
+    }
+
+    /// Serializes ALL archived CVars + ALL `bind`s in retail CS 1.6 `config.cfg` format.
+    pub fn write_config_cfg(&self) -> String {
+        self.cvars.serialize_config()
+    }
+
+    /// Persists full `write_config_cfg()` to `ConfigStorage` (`localStorage` in browsers).
+    pub fn save_config(&mut self) {
+        let data = self.write_config_cfg();
+        if self.storage.save("config.cfg", &data).is_ok() {
+            self.cvars.clear_dirty();
+        }
     }
 
     pub fn list_maps(&self) -> Vec<String> {
@@ -362,6 +625,55 @@ impl WebClientState {
 
     pub fn unlock_audio(&mut self) {
         self.audio_unlocked = true;
+    }
+
+    pub fn is_in_game(&self) -> bool {
+        self.conn_state() == Some(ConnState::InGame)
+    }
+
+    /// Returns `true` when any VGUI2 menu, console, options, chat, buy/team/class, MOTD,
+    /// command menu, or modal dialog is open (pointer lock MUST be disengaged).
+    pub fn any_modal_open(&self) -> bool {
+        self.menu_ui.visible
+            || self.console_ui.open
+            || self.options_ui.open
+            || self.chat_ui.open
+            || self.motd_ui.open
+            || self.buy_team_class_ui.active_res.is_some()
+            || self.command_menu_ui.open
+            || self.player_list_ui.open
+            || self.demo_player_ui.open
+            || self.password_ui.open
+            || self.disconnect_err_ui.open
+            || !self.mod_transfer.pending_approvals().is_empty()
+    }
+
+    /// Returns `true` when the browser canvas should hold pointer lock for live FPS gameplay.
+    pub fn wants_mouse_capture(&self) -> bool {
+        self.is_in_game() && !self.any_modal_open()
+    }
+
+    /// Returns the number of tracked 3D ambient/looping channels kept alive for per-frame updates.
+    pub fn tracked_channel_count(&self) -> usize {
+        self.tracked_channels.len()
+    }
+
+    /// Returns `true` if `(entity, channel)` is currently tracked as an active WebAudio channel.
+    pub fn has_tracked_channel(&self, entity: u16, channel: u8) -> bool {
+        self.tracked_channels.contains_key(&(entity, channel))
+    }
+
+    /// Takes any remote server address requested from in-canvas UI (`ServerBrowser` / `connect`).
+    pub fn take_pending_remote_connect(&mut self) -> Option<String> {
+        self.pending_remote_connect.take()
+    }
+
+    /// Samples the loaded BSP world lightmap at `pos` (`R_LightPoint`) with live lightstyles.
+    pub fn sample_light_point(&self, pos: Vec3, lightstyles: &[f32; 64]) -> Vec3 {
+        self.loaded_bsp
+            .as_ref()
+            .map(|b| b.sample_light_point_styled(pos, lightstyles))
+            .unwrap_or(Vec3::splat(0.95))
     }
 
     pub fn start_local(&mut self, map: &str, bots: u32) -> Result<(), String> {
@@ -449,6 +761,7 @@ impl WebClientState {
             .map(|b| Arc::new(WorldCollision::from_bsp(b)));
         self.collision = coll.clone();
         self.loaded_map = None;
+        self.loaded_bsp = bsp.clone();
         self.view.reset_map();
         self.view.set_map_bounds(coll.as_deref());
         self.view.set_map_bsp(bsp);
@@ -456,11 +769,18 @@ impl WebClientState {
         let materials_txt = vfs
             .as_ref()
             .and_then(|v| v.read_bytes("sound/materials.txt").ok());
+        let spray_wad = vfs
+            .as_ref()
+            .and_then(|v| v.read_bytes("tempdecal.wad").ok())
+            .filter(|w| cs_assets::hpak::validate_spray_wad(w, 65536).is_ok());
         let conn = game.connection_mut();
         conn.frames_mut().set_remote_is_local(true);
         conn.set_world_collision(coll.clone());
         if let Some(txt) = materials_txt {
             conn.predictor_mut().set_materials(&txt);
+        }
+        if let Some(wad) = spray_wad {
+            let _ = conn.set_custom_spray(wad);
         }
         conn.set_fx_world(Box::new(MapFxWorld::new(coll, vfs, names)));
         self.p2p_host = p2p_host;
@@ -468,6 +788,7 @@ impl WebClientState {
             game: Box::new(game),
             pending: 0.0,
         };
+        self.after_session_start();
     }
 
     #[cfg(test)]
@@ -497,6 +818,11 @@ impl WebClientState {
         let mut conn = Connection::new(transport, PeerAddr::Web(0), cfg);
         if let Some(vfs) = &self.vfs {
             conn.set_files(Box::new(VfsResourceFiles(vfs.clone())));
+            if let Ok(wad) = vfs.read_bytes("tempdecal.wad")
+                && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
+            {
+                let _ = conn.set_custom_spray(wad);
+            }
         }
         let vgui_flag = if self.cvars.get_bool("_vgui_menus") {
             "1"
@@ -509,6 +835,7 @@ impl WebClientState {
         conn.set_fx_world(Box::new(MapFxWorld::new(None, self.vfs.clone(), names)));
         conn.connect();
         self.loaded_map = None;
+        self.loaded_bsp = None;
         self.collision = None;
         self.view.reset_map();
         self.session = SessionMode::Remote {
@@ -516,7 +843,126 @@ impl WebClientState {
             handle,
             now: 0.0,
         };
+        self.after_session_start();
         Ok(())
+    }
+
+    fn after_session_start(&mut self) {
+        self.hud_deaths.clear();
+        self.hud_chat.clear();
+        self.hud_notify.clear();
+        self.hud_center = None;
+        self.hud_pickups.clear();
+        self.last_hud_resets = 0;
+        self.hud_menu_since = None;
+        self.weapon_buckets = WeaponBucketState::default();
+        self.buy_team_class_ui.close();
+        self.motd_ui.open = false;
+        self.motd_shown = false;
+        self.command_menu_ui.set_open(false);
+        self.disconnect_err_ui.open = false;
+        self.overview_tex = None;
+        self.overview_map_name.clear();
+        self.scoreboard_toggled = false;
+        self.buy_scripts_synced = false;
+        self.crosshair_last_shot_time = 0.0;
+        self.menu_ui.visible = false;
+        self.console_ui.open = false;
+        self.options_ui.open = false;
+        self.chat_ui.open = false;
+        self.stop_music_immediate();
+        self.cvars.set_forward_unknown(true);
+        self.sync_client_cvars_to_session(true);
+        self.was_modal_open = self.any_modal_open();
+    }
+
+    fn stop_music_immediate(&mut self) {
+        let had_music = self.music.current_path().is_some();
+        self.music.stop_immediate();
+        let cmds = self.music.step(0.0);
+        if self.audio_unlocked {
+            let mut emitted_stop = false;
+            for cmd in cmds {
+                if matches!(cmd, MusicCommand::Stop) {
+                    self.queued_audio.push(WebAudioEvent::StopMusic);
+                    emitted_stop = true;
+                }
+            }
+            if had_music && !emitted_stop {
+                self.queued_audio.push(WebAudioEvent::StopMusic);
+            }
+        }
+    }
+
+    fn sync_client_cvars_to_session(&mut self, full: bool) {
+        if matches!(self.session, SessionMode::Idle) {
+            return;
+        }
+        let userinfo_pairs: Vec<(String, String)> = if full {
+            let vars: Vec<(String, String)> = self
+                .cvars
+                .userinfo_vars()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let _ = self.cvars.take_dirty_userinfo();
+            vars
+        } else {
+            self.cvars.take_dirty_userinfo()
+        };
+        let dirty_server = self.cvars.take_dirty_server();
+        let mirror_names = [
+            "cl_cmdrate",
+            "cl_timeout",
+            "cl_nopred",
+            "cl_lw",
+            "cl_nosmooth",
+            "cl_smoothtime",
+            "ex_interp",
+            "cl_allowdownload",
+            "cl_allowupload",
+            "cl_shadows",
+            "cl_minmodels",
+            "cl_min_ct",
+            "cl_min_t",
+            "fastsprites",
+            "max_smokepuffs",
+            "mp_decals",
+            "cl_corpsestay",
+            "max_shells",
+            "cl_observercrosshair",
+        ];
+        let mirror_vals: Vec<(&str, String)> = mirror_names
+            .iter()
+            .map(|&name| (name, self.cvars.get_str(name).to_string()))
+            .collect();
+
+        match &mut self.session {
+            SessionMode::Idle => {}
+            SessionMode::Local { game, .. } => {
+                for (k, v) in dirty_server {
+                    let _ = game.console(&format!("{k} {v}"));
+                }
+                let conn = game.connection_mut();
+                for (k, v) in &userinfo_pairs {
+                    conn.set_cvar(k, v);
+                }
+                for (name, desired) in &mirror_vals {
+                    if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
+                        conn.set_cvar(name, desired);
+                    }
+                }
+            }
+            SessionMode::Remote { conn, .. } => {
+                for (k, v) in &userinfo_pairs {
+                    conn.set_cvar(k, v);
+                }
+                for (name, desired) in &mirror_vals {
+                    if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
+                        conn.set_cvar(name, desired);
+                    }
+                }
+            }
+        }
     }
 
     pub fn disconnect(&mut self) {
@@ -531,6 +977,7 @@ impl WebClientState {
         self.session = SessionMode::Idle;
         self.p2p_host = false;
         self.loaded_map = None;
+        self.loaded_bsp = None;
         self.collision = None;
         self.view.reset_map();
         self.mod_transfer = ClientModTransfer::default();
@@ -540,6 +987,9 @@ impl WebClientState {
         self.hud_chat.clear();
         self.hud_notify.clear();
         self.hud_center = None;
+        self.hud_pickups.clear();
+        self.last_hud_resets = 0;
+        self.hud_menu_since = None;
         self.hud_anim = HudAnimState::default();
         self.weapon_buckets = WeaponBucketState::default();
         self.crosshair_state = CrosshairState::default();
@@ -548,7 +998,20 @@ impl WebClientState {
         self.crosshair_last_clip = 0;
         self.crosshair_last_shot_time = 0.0;
         self.buy_team_class_ui.close();
+        self.motd_ui.open = false;
+        self.motd_shown = false;
+        self.command_menu_ui.set_open(false);
+        self.overview_tex = None;
+        self.overview_map_name.clear();
+        self.scoreboard_toggled = false;
+        self.buy_scripts_synced = false;
+        self.menu_ui.visible = true;
+        self.cvars.set_forward_unknown(false);
+        self.input.clear_held();
+        self.tracked_channels.clear();
+        self.next_static_anon_chan = 128;
         self.queued_audio.push(WebAudioEvent::StopAll);
+        self.was_modal_open = self.any_modal_open();
     }
 
     /// Returns `movevars.wave_height` from the active session's `svc_newmovevars` (or `0.0`).
@@ -589,6 +1052,31 @@ impl WebClientState {
             ))
         } else {
             None
+        }
+    }
+
+    /// Crosshair inputs from prediction & HUD state (1-to-1 with `Session::local_crosshair_state`):
+    /// `(weapon_id, weapon_flags, on_ground, ducking, speed_2d, clip)`.
+    pub fn local_crosshair_state(&self) -> (u8, u32, bool, bool, f32, i32) {
+        match &self.session {
+            SessionMode::Idle => (0, 0, true, false, 0.0, -1),
+            SessionMode::Local { game, .. } => extract_crosshair_state(game.connection()),
+            SessionMode::Remote { conn, .. } => extract_crosshair_state(conn),
+        }
+    }
+
+    /// Horizontal XY player speed (`u/s`) for `cl_showpos` / `cl_showspeed`.
+    pub fn local_speed(&self) -> f32 {
+        match &self.session {
+            SessionMode::Idle => 0.0,
+            SessionMode::Local { game, .. } => {
+                let v = game.connection().predictor().prediction().simvel;
+                Vec3::new(v.x, v.y, 0.0).length()
+            }
+            SessionMode::Remote { conn, .. } => {
+                let v = conn.predictor().prediction().simvel;
+                Vec3::new(v.x, v.y, 0.0).length()
+            }
         }
     }
 
@@ -652,11 +1140,26 @@ impl WebClientState {
         !matches!(self.session, SessionMode::Idle)
     }
 
+    /// Returns current session time in seconds (`game.time() + pending` or remote `now`).
+    pub fn session_time(&self) -> f64 {
+        match &self.session {
+            SessionMode::Idle => 0.0,
+            SessionMode::Local { game, pending } => game.time() + *pending,
+            SessionMode::Remote { now, .. } => *now,
+        }
+    }
+
+    /// Returns the 0-based local player slot if connected.
+    pub fn local_slot(&self) -> Option<u8> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game.connection().player_slot(),
+            SessionMode::Remote { conn, .. } => conn.player_slot(),
+        }
+    }
+
     /// Compiles and hot-reloads a Python 3 plugin on the active local listen server, or validates
     /// and queues it so starting Instant Demo / Offline immediately runs it on tick 0.
-    ///
-    /// Returns `(PythonReloadReport, queued)` on success, or a syntax/runtime traceback string on
-    /// failure without affecting any active plugin or running match.
     pub fn reload_python_plugin_report(
         &mut self,
         name: &str,
@@ -766,6 +1269,262 @@ impl WebClientState {
         mod_logs_to_json(&entries)
     }
 
+    /// Handles a browser DOM `keydown` / `keyup` event with layout-independent `KeyboardEvent.code`
+    /// (`QWERTY` + Russian `ЙЦУКЕН`), routing to VGUI2 / `egui::RawInput` when modals are open
+    /// and to `CVarRegistry::handle_key_bind` during live gameplay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_key_event(
+        &mut self,
+        code: &str,
+        key: &str,
+        pressed: bool,
+        repeat: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    ) -> bool {
+        // Console toggle (`Backquote` — works identically for `` ` `` and Russian `Ё`).
+        if code == "Backquote" && pressed && !repeat {
+            self.console_ui.toggle();
+            if self.any_modal_open() {
+                self.input.clear_held();
+            }
+            return true;
+        }
+
+        // Escape: dismiss console completion popup first, otherwise cascade-close modals / toggle Main Menu.
+        if code == "Escape" && pressed && !repeat {
+            if self.console_ui.dismiss_popup() {
+                return true;
+            }
+            self.process_actions(vec![EngineAction::ToggleMenu]);
+            return true;
+        }
+
+        // Always allow releasing TAB scoreboard even if a modal opened while held.
+        if code == "Tab" {
+            if !pressed {
+                self.input.apply_action_input("showscores", false);
+            }
+            if !self.any_modal_open() && self.is_in_game() {
+                self.input.apply_action_input("showscores", pressed);
+                return true;
+            }
+        }
+
+        // Allow releasing held `+commandmenu` (`H`) even while `command_menu_ui.open == true`.
+        if !pressed
+            && self.command_menu_ui.open
+            && let Some(key_name) = code_to_goldsrc(code)
+            && self
+                .cvars
+                .bind_for_key(key_name)
+                .is_some_and(|b| b.to_ascii_lowercase().contains("+commandmenu"))
+        {
+            let actions = self.cvars.handle_key_bind(key_name, false);
+            self.process_actions(actions);
+            return true;
+        }
+
+        // Direct physical digit hotkeys (`0..9`, `F1`, `F2`) when VGUI2 Buy/Team/Class menu is topmost
+        // (supports both browser interaction & headless tests regardless of `QWERTY` vs `ЙЦУКЕН`).
+        let buy_topmost = self.buy_team_class_ui.is_open()
+            && !self.console_ui.open
+            && !self.chat_ui.open
+            && !self.options_ui.open
+            && !self.menu_ui.visible
+            && !self.motd_ui.open
+            && !self.player_list_ui.open
+            && !self.demo_player_ui.open
+            && !self.password_ui.open
+            && !self.disconnect_err_ui.open;
+        if buy_topmost && pressed && !repeat {
+            if let Some(digit) = dom_code_digit(code) {
+                self.handle_vgui_menu_digit(digit);
+                return true;
+            }
+            if code == "F1" || code == "F2" {
+                let cmd = if code == "F1" { "autobuy" } else { "rebuy" };
+                self.send_stringcmd(cmd);
+                self.buy_team_class_ui.close();
+                self.clear_vgui_menu();
+                return true;
+            }
+        }
+
+        // When any modal is open (or idle on Main Menu), route key + text into `egui::RawInput`.
+        if !self.wants_mouse_capture() {
+            self.egui_bridge
+                .push_key(code, key, pressed, repeat, ctrl, shift, alt, meta);
+            return false;
+        }
+
+        // Classic text `ShowMenu` (`_vgui_menus 0`, radio `Z/X/C`, AMXX/Python menus) takes digit keys.
+        if pressed
+            && !repeat
+            && let Some(digit) = dom_code_digit(code)
+        {
+            let text_keys = self
+                .with_hud(|h| {
+                    h.menu
+                        .as_ref()
+                        .filter(|m| !m.multipart && m.keys != 0 && !m.text.is_empty())
+                        .map(|m| m.keys)
+                })
+                .flatten();
+            if let Some(keys) = text_keys
+                && menu_key_enabled(keys, digit)
+            {
+                let n = if digit == 0 { 10 } else { digit };
+                self.send_stringcmd(&format!("menuselect {n}"));
+                self.clear_text_menu();
+                return true;
+            }
+            if !self.cvars.get_bool("_vgui_menus") {
+                let vgui_target = self
+                    .with_hud(|h| {
+                        h.vgui_menu
+                            .as_ref()
+                            .filter(|v| {
+                                !v.multipart && v.keys != 0 && menu_key_enabled(v.keys, digit)
+                            })
+                            .map(|v| v.menu_id)
+                    })
+                    .flatten();
+                if let Some(menu_id) = vgui_target {
+                    let n = if digit == 0 { 10 } else { digit };
+                    let cmd = vgui_menu_select_command(menu_id, n);
+                    self.send_stringcmd(&cmd);
+                    self.clear_vgui_menu();
+                    return true;
+                }
+            }
+        }
+
+        // Layout-independent physical keybind dispatch through `CVarRegistry::handle_key_bind`.
+        if let Some(key_name) = code_to_goldsrc(code) {
+            if repeat {
+                return true;
+            }
+            let actions = self.cvars.handle_key_bind(key_name, pressed);
+            if !actions.is_empty() {
+                self.process_actions(actions);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Handles pointer-lock mouse button press/release (`mouse1..mouse5`) via `CVarRegistry` binds,
+    /// including confirming an open `weapon_buckets` selector on `mouse1` without firing.
+    pub fn on_mouse_button_event(&mut self, button: u32, pressed: bool) {
+        if !self.wants_mouse_capture() {
+            if !pressed {
+                self.input.clear_held();
+            }
+            return;
+        }
+        let Some(key_name) = WebInputState::mouse_button_to_goldsrc(button) else {
+            return;
+        };
+        let actions = self.cvars.handle_key_bind(key_name, pressed);
+        if actions.is_empty() {
+            return;
+        }
+        if pressed
+            && key_name == "mouse1"
+            && self.weapon_buckets.active_slot.is_some()
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    EngineAction::ActionInput { name, pressed: true } if name == "attack"
+                )
+            })
+        {
+            let confirmed = match &self.session {
+                SessionMode::Idle => None,
+                SessionMode::Local { game, .. } => self
+                    .weapon_buckets
+                    .confirm_selection(&game.connection().fx().hud),
+                SessionMode::Remote { conn, .. } => {
+                    self.weapon_buckets.confirm_selection(&conn.fx().hud)
+                }
+            };
+            if let Some(wname) = confirmed {
+                self.play_ui_sound(WeaponBucketSound::Select.vfs_path());
+                self.send_stringcmd(&wname);
+                let filtered: Vec<EngineAction> = actions
+                    .into_iter()
+                    .filter(|a| {
+                        !matches!(
+                            a,
+                            EngineAction::ActionInput { name, pressed: true } if name == "attack"
+                        )
+                    })
+                    .collect();
+                if !filtered.is_empty() {
+                    self.process_actions(filtered);
+                }
+                return;
+            }
+        }
+        self.process_actions(actions);
+    }
+
+    /// Handles pointer-lock mouse look delta applying `sensitivity`, `m_yaw`, `m_pitch`, and zoom scale.
+    pub fn on_mouse_move_event(&mut self, dx: f32, dy: f32) {
+        if !self.wants_mouse_capture() {
+            return;
+        }
+        let sens = self.cvar_f32_clamped("sensitivity", 3.0, 0.1, 20.0) * self.mouse_sens_scale;
+        let m_yaw = finite_or(self.cvars.get_f32("m_yaw"), 0.022);
+        let m_pitch = finite_or(self.cvars.get_f32("m_pitch"), 0.022);
+        self.input
+            .on_mouse_move_scaled(&mut self.camera, dx, dy, sens, m_yaw, m_pitch);
+    }
+
+    /// Handles pointer-lock wheel scrolling through `mwheelup`/`mwheeldown` `CVarRegistry` binds.
+    pub fn on_mouse_wheel_event(&mut self, delta_y: f32, delta_mode: u32) {
+        if !self.wants_mouse_capture() {
+            return;
+        }
+        let up_delta = -delta_y;
+        let notches = match delta_mode {
+            1 => cs_client::input::accumulate_wheel_notches(
+                &mut self.input.wheel_line_accum,
+                up_delta,
+                true,
+            ),
+            _ => cs_client::input::accumulate_wheel_notches(
+                &mut self.input.wheel_pixel_accum,
+                up_delta,
+                false,
+            ),
+        };
+        let count = notches.unsigned_abs().min(16);
+        let key_name = if notches >= 0 {
+            "mwheelup"
+        } else {
+            "mwheeldown"
+        };
+        for _ in 0..count {
+            let press = self.cvars.handle_key_bind(key_name, true);
+            self.process_actions(press);
+            let release = self.cvars.handle_key_bind(key_name, false);
+            self.process_actions(release);
+        }
+    }
+
+    /// Called when the browser exits pointer lock unexpectedly (e.g. user hit `Escape` to unlock).
+    pub fn on_pointer_lock_lost(&mut self) {
+        self.input.clear_held();
+        self.egui_bridge.clear_modifiers();
+        if self.wants_mouse_capture() {
+            self.menu_ui.visible = true;
+        }
+    }
+
     /// Executes a console or chat/gameplay command (used by Playground quick-action triggers such
     /// as `say /vip`, `give_money 16000`, `respawn`, `bot_add`, `sv_restart 1`).
     pub fn exec_command(&mut self, cmd: &str) {
@@ -774,7 +1533,6 @@ impl WebClientState {
             return;
         }
         let lower = trimmed.to_ascii_lowercase();
-        // Do not split chat lines on `;` so chat payloads stay intact.
         if lower.starts_with("say ") || lower.starts_with("say_team ") {
             self.exec_single_command(trimmed);
             return;
@@ -798,7 +1556,17 @@ impl WebClientState {
             || lower.starts_with("weapon_")
             || matches!(
                 lower.as_str(),
-                "buy" | "drop" | "kill" | "nightvision" | "radio1" | "radio2" | "radio3"
+                "buy"
+                    | "buyequip"
+                    | "autobuy"
+                    | "rebuy"
+                    | "drop"
+                    | "kill"
+                    | "nightvision"
+                    | "chooseteam"
+                    | "radio1"
+                    | "radio2"
+                    | "radio3"
             );
         if is_client_only {
             match &mut self.session {
@@ -869,6 +1637,7 @@ impl WebClientState {
             let bsp_arc = Arc::new(bsp);
             let coll = Arc::new(WorldCollision::from_bsp(&bsp_arc));
             self.collision = Some(coll.clone());
+            self.loaded_bsp = Some(bsp_arc.clone());
             self.view.set_map_bounds(Some(coll.as_ref()));
             self.view.set_map_bsp(Some(bsp_arc));
             self.view
@@ -897,17 +1666,315 @@ impl WebClientState {
         }
     }
 
+    fn exec_cfg_file(&mut self, filename: &str) -> Vec<EngineAction> {
+        let norm = filename.trim().replace('\\', "/").to_ascii_lowercase();
+        if let Some(content) = self.storage.load(&norm) {
+            self.cvars
+                .info(format!("Executing {filename} (storage)..."));
+            return self.cvars.execute_script(&content);
+        }
+        if let Some(vfs) = &self.vfs
+            && let Ok(content) = vfs.read_string_lossy(filename)
+        {
+            self.cvars.info(format!("Executing {filename} (VFS)..."));
+            return self.cvars.execute_script(&content);
+        }
+        self.cvars.warn(format!("couldn't exec {filename}"));
+        Vec::new()
+    }
+
+    /// Processes all [`EngineAction`]s emitted by console commands, keybinds, or VGUI2 screens
+    /// (1-to-1 parity with Desktop `Cs16App::process_actions`).
+    pub fn process_actions(&mut self, actions: Vec<EngineAction>) {
+        let mut queue = actions;
+        let mut guard = 0usize;
+        while !queue.is_empty() && guard < 32 {
+            guard += 1;
+            let batch = std::mem::take(&mut queue);
+            for action in batch {
+                match action {
+                    EngineAction::LoadMap(name) => {
+                        let bots = self.cvars.get_i32("bot_quota").clamp(0, 15) as u32;
+                        if let Err(err) = self.start_local(&name, bots) {
+                            self.cvars.error(format!("map {name} failed: {err}"));
+                        }
+                    }
+                    EngineAction::Disconnect
+                    | EngineAction::ShutdownServer
+                    | EngineAction::Quit => {
+                        if self.cvars.is_dirty() {
+                            self.save_config();
+                        }
+                        self.disconnect();
+                        self.cvars.info("Disconnected to main menu.");
+                    }
+                    EngineAction::ExecFile(file) => queue.extend(self.exec_cfg_file(&file)),
+                    EngineAction::WriteConfig => self.save_config(),
+                    EngineAction::ToggleConsole => {
+                        self.console_ui.toggle();
+                        if self.any_modal_open() {
+                            self.input.clear_held();
+                        }
+                    }
+                    EngineAction::ToggleMenu => {
+                        let has_text_menu = self
+                            .with_hud(|h| {
+                                h.menu.as_ref().is_some_and(|m| {
+                                    !m.multipart && m.keys != 0 && !m.text.is_empty()
+                                })
+                            })
+                            .unwrap_or(false);
+                        if self.console_ui.open {
+                            self.console_ui.open = false;
+                        } else if self.motd_ui.open {
+                            self.motd_ui.open = false;
+                        } else if self.buy_team_class_ui.is_open() {
+                            self.buy_team_class_ui.close();
+                            self.clear_vgui_menu();
+                        } else if has_text_menu {
+                            self.clear_text_menu();
+                        } else if self.weapon_buckets.active_slot.is_some() {
+                            self.weapon_buckets.close();
+                        } else if self.command_menu_ui.open {
+                            self.command_menu_ui.set_open(false);
+                        } else if self.player_list_ui.open {
+                            self.player_list_ui.open = false;
+                        } else if self.demo_player_ui.open {
+                            self.demo_player_ui.open = false;
+                        } else if self.password_ui.open {
+                            self.password_ui.open = false;
+                        } else if self.disconnect_err_ui.open {
+                            self.disconnect_err_ui.open = false;
+                        } else if self.chat_ui.open {
+                            self.chat_ui.open = false;
+                        } else if self.options_ui.open {
+                            self.options_ui.cancel_and_close(&mut self.cvars);
+                        } else if self.menu_ui.new_game_open {
+                            self.menu_ui.new_game_open = false;
+                        } else if self.menu_ui.find_servers_open {
+                            self.menu_ui.find_servers_open = false;
+                        } else if self.is_session_active() {
+                            self.menu_ui.visible = !self.menu_ui.visible;
+                        }
+                        if self.any_modal_open() {
+                            self.input.clear_held();
+                        }
+                    }
+                    EngineAction::Connect(addr) => {
+                        self.last_connect_addr = Some(addr.clone());
+                        self.pending_remote_connect = Some(addr.clone());
+                        self.menu_ui.find_servers_open = false;
+                        self.cvars.info(format!("Connecting to {addr}..."));
+                    }
+                    EngineAction::ActionInput { name, pressed } => {
+                        if name == "commandmenu" {
+                            self.command_menu_ui.set_open(pressed);
+                            if pressed {
+                                self.input.clear_held();
+                            }
+                        }
+                        self.input.apply_action_input(name, pressed);
+                    }
+                    EngineAction::GetPos => {
+                        let p = self.camera.position;
+                        self.cvars.info(format!(
+                            "setpos {:.2} {:.2} {:.2}; // yaw {:.1} pitch {:.1}",
+                            p.x, p.y, p.z, self.camera.yaw_deg, self.camera.pitch_deg
+                        ));
+                    }
+                    EngineAction::Status => {
+                        let state = self.conn_state();
+                        let map = self.loaded_map.as_deref().unwrap_or("<none>");
+                        self.cvars.info(format!(
+                            "map: {map} | state: {state:?} | fps: {:.1}",
+                            self.fps_smooth
+                        ));
+                    }
+                    EngineAction::OpenBuyMenu => self.send_stringcmd("buy"),
+                    EngineAction::OpenBuyEquipMenu => self.send_stringcmd("buyequip"),
+                    EngineAction::BuyItem(item) => self.send_stringcmd(&item),
+                    EngineAction::ChooseTeam => self.send_stringcmd("chooseteam"),
+                    EngineAction::GiveWeapon(w) => self.send_stringcmd(&format!("give {w}")),
+                    EngineAction::ToggleGod => self.send_stringcmd("god"),
+                    EngineAction::ToggleNoclip => self.send_stringcmd("noclip"),
+                    EngineAction::Suicide => self.send_stringcmd("kill"),
+                    EngineAction::DropWeapon => self.send_stringcmd("drop"),
+                    EngineAction::LastInv => self.send_stringcmd("lastinv"),
+                    EngineAction::InvNext => self.dispatch_command("invnext"),
+                    EngineAction::InvPrev => self.dispatch_command("invprev"),
+                    EngineAction::ToggleNightVision => self.send_stringcmd("nightvision"),
+                    EngineAction::OpenRadio(group) => {
+                        self.send_stringcmd(&format!("radio{group}"));
+                    }
+                    EngineAction::Say { team_only, text } => {
+                        let cmd = if team_only { "say_team" } else { "say" };
+                        self.send_stringcmd(&format!("{cmd} \"{}\"", quote_chat(&text)));
+                    }
+                    EngineAction::OpenChat { team_only } => {
+                        if self.is_in_game() {
+                            self.chat_ui.open_chat(team_only);
+                            self.input.clear_held();
+                        }
+                    }
+                    EngineAction::SelectSlot(slot) => {
+                        self.dispatch_command(&format!("slot{slot}"));
+                    }
+                    EngineAction::Impulse(n) => self.input.pending_impulse = n,
+                    EngineAction::Forward(tokens) => {
+                        if let Some(cmd) = tokens.first().map(String::as_str)
+                            && (cmd == "mod_approve" || cmd == "mod_deny")
+                        {
+                            if let Some(id) = tokens.get(1) {
+                                let ok = if cmd == "mod_approve" {
+                                    self.mod_transfer.approve(id)
+                                } else {
+                                    self.mod_transfer.deny(id)
+                                };
+                                if !ok {
+                                    self.cvars.warn(format!("unknown pending mod `{id}`"));
+                                }
+                            }
+                            continue;
+                        }
+                        match route_unknown(&tokens) {
+                            ConsoleRoute::Server(line) => self.send_stringcmd(&line),
+                            ConsoleRoute::Local(line) => match &mut self.session {
+                                SessionMode::Local { game, .. } => {
+                                    game.connection_mut().execute_local(&line);
+                                }
+                                SessionMode::Remote { conn, .. } => conn.execute_local(&line),
+                                SessionMode::Idle => {}
+                            },
+                            ConsoleRoute::Denied => {
+                                self.cvars.warn("that command stays on this machine");
+                            }
+                        }
+                    }
+                    EngineAction::RestartRound => self.server_console("sv_restart 1"),
+                    EngineAction::BotAdd(team) => {
+                        let line = team.map_or("bot_add".to_string(), |t| format!("bot_add_{t}"));
+                        self.server_console(&line);
+                    }
+                    EngineAction::BotKick => self.server_console("bot_kick"),
+                    EngineAction::Mp3Command(args) => self.music.handle_mp3_command(&args),
+                    EngineAction::CdCommand(args) => self.music.handle_cd_command(&args),
+                    EngineAction::PlaySound { sample, volume } => {
+                        let norm = normalize_sound_path(&sample);
+                        let master = self.master_volume();
+                        self.push_2d_event(norm, volume * master, 100, 0, 0, 0.0);
+                    }
+                    EngineAction::SpeakSentence(spec) => {
+                        let suit = self.suit_volume();
+                        self.queue_vox_sentence(&spec, suit, None);
+                    }
+                    EngineAction::StopSound => {
+                        self.tracked_channels.clear();
+                        self.queued_audio.push(WebAudioEvent::StopAll);
+                    }
+                    EngineAction::AdjustCrosshair(color_idx) => {
+                        const PRESETS: [&str; 5] = [
+                            "50 250 50",
+                            "250 50 50",
+                            "50 50 250",
+                            "250 250 50",
+                            "50 250 250",
+                        ];
+                        let cur = self.cvars.get_str("cl_crosshair_color").to_string();
+                        let next = match color_idx {
+                            Some(i) => PRESETS[usize::from(i) % PRESETS.len()],
+                            None => {
+                                let idx = PRESETS
+                                    .iter()
+                                    .position(|p| *p == cur)
+                                    .map_or(0, |i| (i + 1) % PRESETS.len());
+                                PRESETS[idx]
+                            }
+                        };
+                        self.cvars.set("cl_crosshair_color", next);
+                    }
+                    EngineAction::ToggleScores => {
+                        self.scoreboard_toggled = !self.scoreboard_toggled;
+                    }
+                    EngineAction::OpenPlayerList => {
+                        self.player_list_ui.open = true;
+                        self.input.clear_held();
+                    }
+                    EngineAction::OpenDemoPlayer(path) => {
+                        if let Some(p) = path {
+                            self.demo_player_ui.load_demo(&p);
+                        }
+                        self.demo_player_ui.open = true;
+                        self.input.clear_held();
+                    }
+                    EngineAction::SpecMode(mode) => {
+                        let next = SpectatorMode::from_i32(mode);
+                        self.spectator_ui.mode = next;
+                        if self.is_in_game() {
+                            self.send_stringcmd(&format!("specmode {}", next as i32));
+                        }
+                    }
+                    EngineAction::SpecMenu(visible) => {
+                        self.spectator_ui.menu_visible = visible != 0;
+                    }
+                    EngineAction::ShowBriefing => {
+                        self.motd_ui.open = true;
+                        self.input.clear_held();
+                    }
+                    EngineAction::ForceCenterView => {
+                        self.camera.pitch_deg = 0.0;
+                    }
+                    EngineAction::RestartMap => {
+                        if let Some(m) = self.loaded_map.clone() {
+                            let bots = self.cvars.get_i32("bot_quota").clamp(0, 15) as u32;
+                            let _ = self.start_local(&m, bots);
+                        }
+                    }
+                    EngineAction::Retry | EngineAction::Reconnect => {
+                        if let Some(addr) = self.last_connect_addr.clone() {
+                            self.pending_remote_connect = Some(addr);
+                        } else if let Some(m) = self.loaded_map.clone() {
+                            let bots = self.cvars.get_i32("bot_quota").clamp(0, 15) as u32;
+                            let _ = self.start_local(&m, bots);
+                        }
+                    }
+                    EngineAction::VoiceScalePlayer { slot, scale } => {
+                        if usize::from(slot) < self.voice_player_scales.len() {
+                            self.voice_player_scales[usize::from(slot)] = scale.clamp(0.0, 2.0);
+                        }
+                    }
+                    EngineAction::ServerCmd(tokens) => {
+                        let line = tokens.join(" ");
+                        self.server_console(&line);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn server_console(&mut self, line: &str) {
+        if let SessionMode::Local { game, .. } = &mut self.session {
+            let _ = game.console(line);
+        }
+    }
+
     pub fn exec_console(&mut self, line: &str) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return;
         }
         if let Some(rest) = trimmed.strip_prefix('+') {
-            self.input.actions.insert(rest.to_string());
+            if rest == "commandmenu" {
+                self.command_menu_ui.set_open(true);
+            }
+            self.input.apply_action_input(rest, true);
             return;
         }
         if let Some(rest) = trimmed.strip_prefix('-') {
-            self.input.actions.remove(rest);
+            if rest == "commandmenu" {
+                self.command_menu_ui.set_open(false);
+            }
+            self.input.apply_action_input(rest, false);
             return;
         }
         if let Some(id) = trimmed
@@ -926,63 +1993,35 @@ impl WebClientState {
             self.mod_transfer.deny(id);
             return;
         }
+        self.cvars.set_forward_unknown(self.is_session_active());
         let actions = self.cvars.execute_script(trimmed);
-        for action in actions {
-            match action {
-                EngineAction::Mp3Command(args) => self.music.handle_mp3_command(&args),
-                EngineAction::CdCommand(args) => self.music.handle_cd_command(&args),
-                EngineAction::PlaySound { sample, volume } => {
-                    let norm = normalize_sound_path(&sample);
-                    let master = self.master_volume();
-                    self.push_2d_event(norm, volume * master, 100, 0, 0, 0.0);
-                }
-                EngineAction::SpeakSentence(spec) => {
-                    let suit = self.suit_volume();
-                    self.queue_vox_sentence(&spec, suit, None);
-                }
-                EngineAction::StopSound => self.queued_audio.push(WebAudioEvent::StopAll),
-                EngineAction::AdjustCrosshair(color_idx) => {
-                    const PRESETS: [&str; 5] = [
-                        "50 250 50",
-                        "250 50 50",
-                        "50 50 250",
-                        "250 250 50",
-                        "50 250 250",
-                    ];
-                    let cur = self.cvars.get_str("cl_crosshair_color").to_string();
-                    let next = match color_idx {
-                        Some(i) => PRESETS[usize::from(i) % PRESETS.len()],
-                        None => {
-                            let idx = PRESETS
-                                .iter()
-                                .position(|p| *p == cur)
-                                .map_or(0, |i| (i + 1) % PRESETS.len());
-                            PRESETS[idx]
-                        }
-                    };
-                    self.cvars.set("cl_crosshair_color", next);
-                }
-                EngineAction::InvNext => self.dispatch_command("invnext"),
-                EngineAction::InvPrev => self.dispatch_command("invprev"),
-                EngineAction::ToggleScores
-                | EngineAction::OpenPlayerList
-                | EngineAction::OpenDemoPlayer(_)
-                | EngineAction::SpecMode(_)
-                | EngineAction::SpecMenu(_) => {}
-                _ => {}
+        // Filter out `Forward` here because below we also forward to local server/connection console
+        // (avoiding duplicate forwarding on `jointeam` / `buy` / `mp_startmoney`).
+        let mut non_forward = Vec::new();
+        let mut had_forward = false;
+        for a in actions {
+            if matches!(a, EngineAction::Forward(_)) {
+                had_forward = true;
+            } else {
+                non_forward.push(a);
             }
         }
-        match &mut self.session {
-            SessionMode::Local { game, .. } => {
-                let _ = game.console(trimmed);
-                game.connection_mut().execute_local(trimmed);
+        self.process_actions(non_forward);
+        if had_forward {
+            match &mut self.session {
+                SessionMode::Local { game, .. } => {
+                    let _ = game.console(trimmed);
+                    game.connection_mut().execute_local(trimmed);
+                }
+                SessionMode::Remote { conn, .. } => {
+                    conn.execute_local(trimmed);
+                }
+                SessionMode::Idle => {}
             }
-            SessionMode::Remote { conn, .. } => {
-                conn.execute_local(trimmed);
-            }
-            SessionMode::Idle => {}
         }
-        self.save_config();
+        if self.cvars.is_dirty() {
+            self.save_config();
+        }
     }
 
     /// Accepts captured mono microphone PCM from the browser (Web Audio AudioWorklet / ScriptProcessor)
@@ -1019,21 +2058,44 @@ impl WebClientState {
         }
     }
 
-    pub fn save_config(&mut self) {
-        let mut lines = String::new();
-        for name in ["name", "sensitivity", "cl_righthand", "gamma", "brightness"] {
-            let val = self.cvars.get_str(name);
-            lines.push_str(&format!("{name} \"{val}\"\n"));
-        }
-        let _ = self.storage.save("config.cfg", &lines);
-    }
-
     /// Advances the active session by `dt_secs`, runs usercmds, queues audio events, and emits `FrameView`.
     pub fn step(&mut self, dt_secs: f64) -> StepOutput {
         let dt = dt_secs.clamp(0.0, MAX_STEP);
         self.last_dt = dt as f32;
         self.time_sec += dt as f32;
+        if dt > 1e-5 {
+            let inst_fps = (1.0 / dt) as f32;
+            let inst_ms = (dt * 1000.0) as f32;
+            self.fps_smooth = self.fps_smooth * 0.9 + inst_fps * 0.1;
+            self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + inst_ms * 0.1;
+        }
         self.weapon_buckets.step(dt as f32);
+
+        // Capture new console log lines for top-left `developer 1` / `contimes` notify overlay.
+        let log_len = self.cvars.log_lines().len();
+        if log_len > self.last_log_seen {
+            let now_t = f64::from(self.time_sec);
+            let new_entries: Vec<String> = self
+                .cvars
+                .log_lines()
+                .iter()
+                .skip(self.last_log_seen)
+                .map(|entry| entry.text.clone())
+                .collect();
+            for text in new_entries {
+                self.console_notify_lines.push((text, now_t));
+            }
+            if self.console_notify_lines.len() > 16 {
+                let excess = self.console_notify_lines.len() - 16;
+                self.console_notify_lines.drain(..excess);
+            }
+            self.last_log_seen = log_len;
+        } else if log_len < self.last_log_seen {
+            self.last_log_seen = log_len;
+        }
+
+        // Sync dirty userinfo / client CVars into active session.
+        self.sync_client_cvars_to_session(false);
 
         let interp = match &self.session {
             SessionMode::Idle => 0.1,
@@ -1066,20 +2128,33 @@ impl WebClientState {
             }
         }
 
-        let cmd =
-            self.input
-                .build_usercmd(&mut self.camera, dt, interp, &MoveSpeeds::default(), 180.0);
+        // Apply keyboard turn/look binds (`+left`, `+right`, `+lookup`, `+lookdown`, `+klook`).
+        let look_params = KeyboardLookParams {
+            dt: dt as f32,
+            yawspeed: finite_or(self.cvars.get_f32("cl_yawspeed"), 210.0),
+            pitchspeed: finite_or(self.cvars.get_f32("cl_pitchspeed"), 225.0),
+            anglespeedkey: finite_or(self.cvars.get_f32("cl_anglespeedkey"), 0.67),
+            pitch_up: finite_or(self.cvars.get_f32("cl_pitchup"), 89.0),
+            pitch_down: finite_or(self.cvars.get_f32("cl_pitchdown"), 89.0),
+        };
+        self.input
+            .apply_keyboard_angles(&mut self.camera, &look_params);
+
+        let speeds = MoveSpeeds {
+            forward: finite_or(self.cvars.get_f32("cl_forwardspeed"), 400.0),
+            back: finite_or(self.cvars.get_f32("cl_backspeed"), 400.0),
+            side: finite_or(self.cvars.get_f32("cl_sidespeed"), 400.0),
+            up: finite_or(self.cvars.get_f32("cl_upspeed"), 320.0),
+            walk_key: finite_or(self.cvars.get_f32("cl_movespeedkey"), 0.52),
+        };
+        let cmd = self
+            .input
+            .build_usercmd(&mut self.camera, dt, interp, &speeds, 180.0);
 
         match &mut self.session {
             SessionMode::Idle => {}
             SessionMode::Local { game, pending } => {
                 let conn = game.connection_mut();
-                for name in ["cl_nopred", "cl_lw"] {
-                    let desired = self.cvars.get_str(name);
-                    if conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
-                        conn.set_cvar(name, desired);
-                    }
-                }
                 if conn.state() == &ConnState::InGame {
                     conn.queue_cmd(cmd);
                 }
@@ -1090,17 +2165,30 @@ impl WebClientState {
                 }
             }
             SessionMode::Remote { conn, now, .. } => {
-                for name in ["cl_nopred", "cl_lw"] {
-                    let desired = self.cvars.get_str(name);
-                    if conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
-                        conn.set_cvar(name, desired);
-                    }
-                }
                 if conn.state() == &ConnState::InGame {
                     conn.queue_cmd(cmd);
                 }
                 *now += dt;
                 conn.pump(*now);
+            }
+        }
+
+        // Sync retail `autobuy.txt` / `rebuy.txt` once upon reaching `ConnState::InGame`.
+        if self.is_in_game() && !self.buy_scripts_synced {
+            self.buy_scripts_synced = true;
+            if let Some(vfs) = self.vfs.clone() {
+                if let Ok(text) = vfs.read_string_lossy("autobuy.txt") {
+                    let tokens = parse_buy_script_file(&text);
+                    if !tokens.is_empty() {
+                        self.send_stringcmd(&format!("cl_setautobuy {}", tokens.join(" ")));
+                    }
+                }
+                if let Ok(text) = vfs.read_string_lossy("rebuy.txt") {
+                    let tokens = parse_buy_script_file(&text);
+                    if !tokens.is_empty() {
+                        self.send_stringcmd(&format!("cl_setrebuy {}", tokens.join(" ")));
+                    }
+                }
             }
         }
 
@@ -1123,12 +2211,7 @@ impl WebClientState {
             _ => MapSyncAction::None,
         };
 
-        let sess_now = match &self.session {
-            SessionMode::Idle => 0.0,
-            SessionMode::Local { game, pending } => game.time() + *pending,
-            SessionMode::Remote { now, .. } => *now,
-        };
-
+        let sess_now = self.session_time();
         let default_fov = self.cvars.get_f32("default_fov").clamp(60.0, 120.0);
         let corpsestay = {
             let v = self.cvars.get_f32("cl_corpsestay");
@@ -1239,6 +2322,19 @@ impl WebClientState {
             }
         }
 
+        // Update zoom sensitivity multiplier from active FOV (`zoom_sensitivity_ratio`).
+        if let Some(fv) = &built_view {
+            let base_fov = finite_or(fv.fov, default_fov).clamp(10.0, 120.0);
+            let zoom_ratio = finite_or(self.cvars.get_f32("zoom_sensitivity_ratio"), 1.2).max(0.0);
+            self.mouse_sens_scale = if default_fov > 1.0 && (base_fov - default_fov).abs() > 1e-4 {
+                (base_fov / default_fov) * zoom_ratio
+            } else {
+                1.0
+            };
+        } else {
+            self.mouse_sens_scale = 1.0;
+        }
+
         for um in unknown_msgs {
             if !self.mod_transfer.ingest_usermsg(
                 &um.name,
@@ -1347,10 +2443,8 @@ impl WebClientState {
                 );
             }
             let master = self.master_volume();
-            for (_sender, code, _pitch) in &fv.radio_audio {
-                if self.audio_unlocked {
-                    self.queue_vox_sentence(code, master, None);
-                }
+            for (sender, code, pitch) in &fv.radio_audio {
+                self.play_send_audio_with_radar(code, master, *pitch, *sender, sess_now);
             }
             for (vol, kind) in &fv.reload_sounds {
                 if self.audio_unlocked {
@@ -1394,17 +2488,34 @@ impl WebClientState {
             }
         }
 
-        let voice_enable = self.cvars.get_bool("voice_enable");
+        // Update tracked 3D ambient/looping channels for live listener movement & stereo pan!
+        self.update_tracked_channels(listener, right, built_view.as_ref());
+
+        // Voice playback honoring `voice_enable`, `voice_modenable`, `cl_mute_enemy_team`, and per-slot scales.
+        let voice_enable =
+            self.cvars.get_bool("voice_enable") && self.cvars.get_bool("voice_modenable");
         let voice_scale = self.cvar_f32_clamped("voice_scale", 1.0, 0.0, 4.0);
+        let muted_mask = self.compute_enemy_voice_mute_mask();
         let decoded_voice = self.voice.drain_decoded(voice_enable);
         if self.audio_unlocked {
             for (speaker, sample_rate, samples) in decoded_voice {
-                if !samples.is_empty() {
+                let idx = usize::from(speaker);
+                if idx < 32 && (muted_mask & (1u32 << idx)) != 0 {
+                    continue;
+                }
+                let p_scale = self
+                    .voice_player_scales
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 2.0);
+                let gain = voice_scale * p_scale;
+                if gain > 0.0 && !samples.is_empty() {
                     self.queued_audio.push(WebAudioEvent::VoicePcm {
                         speaker,
                         sample_rate,
                         samples,
-                        volume: voice_scale,
+                        volume: gain,
                     });
                 }
             }
@@ -1413,6 +2524,13 @@ impl WebClientState {
         self.collect_hud_feeds(sess_now);
         self.sync_vgui_menu_state();
 
+        // On rising edge of modal opening, clear held keys so movement doesn't stick.
+        let modal_now = self.any_modal_open();
+        if modal_now && !self.was_modal_open {
+            self.input.clear_held();
+        }
+        self.was_modal_open = modal_now;
+
         StepOutput {
             view: built_view,
             new_registry,
@@ -1420,8 +2538,43 @@ impl WebClientState {
         }
     }
 
+    fn compute_enemy_voice_mute_mask(&self) -> u32 {
+        if !self.cvars.get_bool("cl_mute_enemy_team") {
+            return 0;
+        }
+        let Some(local_slot1) = self.local_slot().map(|s| s + 1) else {
+            return 0;
+        };
+        let mut mask = 0u32;
+        self.with_hud(|h| {
+            let local_team = h
+                .players
+                .get(&local_slot1)
+                .map(|p| p.team.as_str())
+                .filter(|t| *t == "CT" || *t == "TERRORIST");
+            if let Some(lt) = local_team {
+                for (&slot1, pinfo) in &h.players {
+                    if (1..=32).contains(&slot1)
+                        && (pinfo.team == "CT" || pinfo.team == "TERRORIST")
+                        && pinfo.team != lt
+                    {
+                        mask |= 1u32 << (slot1 - 1);
+                    }
+                }
+            }
+        });
+        mask
+    }
+
     fn collect_hud_feeds(&mut self, now: f64) {
         let loc = self.loc.as_ref();
+        let titles = Some(&self.titles);
+        let mute_enemy = self.cvars.get_bool("cl_mute_enemy_team");
+        let feed_life = f64::from(finite_or(self.cvars.get_f32("hud_deathnotice_time"), 6.0));
+        let chat_life = f64::from(finite_or(self.cvars.get_f32("hud_saytext_time"), 5.0));
+        let center_life = f64::from(self.cvar_f32_clamped("scr_centertime", 2.0, 0.5, 15.0));
+        let in_game = self.is_in_game();
+        let local_slot1 = self.local_slot().map(|s| s + 1);
         let names = match &self.session {
             SessionMode::Idle => return,
             SessionMode::Local { game, .. } => extract_names(game.connection().userinfos()),
@@ -1432,23 +2585,97 @@ impl WebClientState {
             SessionMode::Local { game, .. } => &mut game.connection_mut().fx_mut().hud,
             SessionMode::Remote { conn, .. } => &mut conn.fx_mut().hud,
         };
+        let local_team = local_slot1
+            .and_then(|s| hud.players.get(&s))
+            .map(|p| p.team.as_str())
+            .filter(|t| *t == "CT" || *t == "TERRORIST")
+            .map(str::to_string);
+
         for d in hud.deaths.drain(..) {
             self.hud_deaths.push((d, now));
         }
         for line in hud.chat.drain(..) {
             let team = hud.players.get(&line.sender).map(|p| p.team.clone());
-            let text = format_saytext_with_titles(&line.text, &line.params, loc, None);
+            if mute_enemy
+                && let (Some(lt), Some(st)) = (&local_team, &team)
+                && (st == "CT" || st == "TERRORIST")
+                && st != lt
+            {
+                continue;
+            }
+            let text = format_saytext_with_titles(&line.text, &line.params, loc, titles);
             if !text.is_empty() {
                 self.hud_chat.push((HudChatEntry { text, team }, now));
             }
         }
+        if hud.hud_resets != self.last_hud_resets {
+            self.last_hud_resets = hud.hud_resets;
+            self.hud_pickups.clear();
+        }
+        for wid in hud.weapon_pickups.drain(..) {
+            let empty = matches!(hud.clips.get(&wid), Some(&0))
+                && hud.weapons.get(&wid).is_some_and(|w| {
+                    w.ammo1_type != 255 && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
+                });
+            if let Some(existing) = self.hud_pickups.iter_mut().find(
+                |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
+            ) {
+                existing.kind = PickupKind::Weapon {
+                    weapon_id: wid,
+                    empty,
+                };
+                existing.end_time = now + 5.0;
+            } else {
+                self.hud_pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Weapon {
+                        weapon_id: wid,
+                        empty,
+                    },
+                    end_time: now + 5.0,
+                });
+            }
+        }
+        for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
+            if let Some(existing) = self
+                .hud_pickups
+                .iter_mut()
+                .find(|e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id))
+            {
+                existing.kind = PickupKind::Ammo { ammo_id, amount };
+                existing.end_time = now + 5.0;
+            } else {
+                self.hud_pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Ammo { ammo_id, amount },
+                    end_time: now + 5.0,
+                });
+            }
+        }
+        for classname in hud.item_pickups.drain(..) {
+            if let Some(existing) = self
+                .hud_pickups
+                .iter_mut()
+                .find(|e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname))
+            {
+                existing.end_time = now + 5.0;
+            } else {
+                self.hud_pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Item { classname },
+                    end_time: now + 5.0,
+                });
+            }
+        }
+        if self.hud_pickups.len() > 12 {
+            let excess = self.hud_pickups.len() - 12;
+            self.hud_pickups.drain(..excess);
+        }
+
         let mut got_dest4 = false;
         for line in hud.text.drain(..) {
             let is_chat = line.dest == 3 || line.dest == 5;
             let text = if is_chat {
-                format_saytext_with_titles(&line.message, &line.params, loc, None)
+                format_saytext_with_titles(&line.message, &line.params, loc, titles)
             } else {
-                format_message_with_titles(&line.message, &line.params, loc, None)
+                format_message_with_titles(&line.message, &line.params, loc, titles)
             };
             if text.is_empty() {
                 continue;
@@ -1459,14 +2686,21 @@ impl WebClientState {
                     got_dest4 = true;
                 }
                 3 | 5 => {
-                    let team = line.params.first().and_then(|sender_name| {
-                        names
-                            .iter()
-                            .find(|(_, n)| *n == sender_name)
-                            .and_then(|(slot0, _)| slot0.checked_add(1))
-                            .and_then(|slot1| hud.players.get(&slot1))
-                            .map(|p| p.team.clone())
-                    });
+                    let team = (line.dest == 5)
+                        .then(|| line.message.trim().parse::<u8>().ok())
+                        .flatten()
+                        .and_then(|slot1| hud.players.get(&slot1))
+                        .map(|p| p.team.clone())
+                        .or_else(|| {
+                            line.params.iter().find_map(|param| {
+                                names
+                                    .iter()
+                                    .find(|(_, n)| *n == param)
+                                    .and_then(|(slot0, _)| slot0.checked_add(1))
+                                    .and_then(|slot1| hud.players.get(&slot1))
+                                    .map(|p| p.team.clone())
+                            })
+                        });
                     self.hud_chat.push((HudChatEntry { text, team }, now));
                 }
                 1 => self.hud_notify.push((text, now)),
@@ -1476,7 +2710,7 @@ impl WebClientState {
         if let Some(text) = hud.center_print.take()
             && !got_dest4
         {
-            let text = format_message_with_titles(&text, &[], loc, None);
+            let text = format_message_with_titles(&text, &[], loc, titles);
             if !text.is_empty() {
                 self.hud_center = Some((text, now));
             }
@@ -1485,6 +2719,20 @@ impl WebClientState {
             .menu
             .as_ref()
             .is_some_and(|m| !m.multipart && (m.keys == 0 || m.text.is_empty()))
+        {
+            hud.menu = None;
+        }
+        match (&hud.menu, &self.hud_menu_since) {
+            (Some(m), _) if m.multipart => self.hud_menu_since = None,
+            (Some(m), Some((_, t))) if *t == m.text => {}
+            (Some(m), _) => self.hud_menu_since = Some((now, m.text.clone())),
+            (None, _) => self.hud_menu_since = None,
+        }
+        if let Some(m) = &hud.menu
+            && !m.multipart
+            && m.display_time > 0
+            && let Some((since, _)) = &self.hud_menu_since
+            && now - since > f64::from(m.display_time)
         {
             hud.menu = None;
         }
@@ -1501,18 +2749,32 @@ impl WebClientState {
             let excess = self.hud_notify.len() - 8;
             self.hud_notify.drain(..excess);
         }
-        let feed_life = f64::from(self.cvar_f32_clamped("hud_deathnotice_time", 6.0, 0.5, 30.0));
-        let chat_life = f64::from(self.cvar_f32_clamped("hud_saytext_time", 5.0, 0.5, 30.0));
-        let center_life = f64::from(self.cvar_f32_clamped("scr_centertime", 2.0, 0.5, 15.0));
-        self.hud_deaths.retain(|(_, t)| now - *t <= feed_life);
-        self.hud_chat.retain(|(_, t)| now - *t <= chat_life);
-        self.hud_notify.retain(|(_, t)| now - *t <= chat_life);
+        if feed_life <= 0.0 {
+            self.hud_deaths.clear();
+        } else {
+            self.hud_deaths.retain(|(_, t)| now - *t <= feed_life);
+        }
+        if chat_life <= 0.0 {
+            self.hud_chat.clear();
+            self.hud_notify.clear();
+        } else {
+            self.hud_chat.retain(|(_, t)| now - *t <= chat_life);
+            self.hud_notify.retain(|(_, t)| now - *t <= chat_life);
+        }
+        self.hud_pickups.retain(|e| now <= e.end_time);
         if self
             .hud_center
             .as_ref()
             .is_some_and(|(_, t)| now - *t > center_life)
         {
             self.hud_center = None;
+        }
+
+        // Open MOTD once when the complete MOTD arrives in-game.
+        let motd_ready = hud.motd_complete && !hud.motd.is_empty();
+        if !self.motd_shown && motd_ready && in_game {
+            self.motd_shown = true;
+            self.motd_ui.open = true;
         }
     }
 
@@ -1522,12 +2784,7 @@ impl WebClientState {
     }
 
     fn local_is_ct(&self) -> bool {
-        let slot = match &self.session {
-            SessionMode::Idle => return true,
-            SessionMode::Local { game, .. } => game.connection().player_slot(),
-            SessionMode::Remote { conn, .. } => conn.player_slot(),
-        };
-        let Some(s) = slot else {
+        let Some(s) = self.local_slot() else {
             return true;
         };
         self.with_hud(|h| h.players.get(&(s + 1)).is_some_and(|p| p.team == "CT"))
@@ -1552,6 +2809,10 @@ impl WebClientState {
             && let Some(kind) = VguiMenuKind::from_vgui_menu_id(vm.menu_id, &vm.name)
         {
             let is_ct = self.local_is_ct();
+            if kind.is_buy() && !self.buy_team_class_ui.is_open() {
+                self.hud_center = None;
+                self.hud_notify.retain(|(s, _)| !s.contains("BUY key"));
+            }
             self.buy_team_class_ui.open_kind(kind, is_ct);
         }
     }
@@ -1590,12 +2851,10 @@ impl WebClientState {
             return;
         }
         if let Some(digit) = parse_slot_cmd(cmd) {
-            // 1. VGUI2 Buy/Team/Class menu (`_vgui_menus 1`) owns `1..9` & `0` exclusively.
             if self.buy_team_class_ui.is_open() {
                 self.handle_vgui_menu_digit(digit);
                 return;
             }
-            // 2. Classic text `ShowMenu` (`_vgui_menus 0`, radio `Z`/`X`/`C`, AMXX menus).
             let menu_open = self
                 .with_hud(|h| {
                     h.menu
@@ -1682,14 +2941,25 @@ impl WebClientState {
             !is_team && !lower.contains("classmenu") && !lower.contains("mainbuymenu");
         let money = self.with_hud(|h| h.money).unwrap_or(0);
         let ch = char::from(b'0' + digit);
-        if let Some(btn) = find_button_by_hotkey(&buttons, ch, is_team)
-            && btn.enabled
-            && !(is_buy_submenu && btn.cost.is_some_and(|c| money < c as i32))
+        let is_ct = self.local_is_ct();
+        if let Some(btn) = find_button_by_hotkey(&buttons, ch, is_team) {
+            if btn.enabled
+                && !(is_buy_submenu && btn.cost.is_some_and(|c| money < c as i32))
+                && let Some(send) =
+                    self.buy_team_class_ui
+                        .handle_command(&btn.command, is_ct, self.vfs.as_ref())
+            {
+                self.send_stringcmd(&send);
+                self.clear_vgui_menu();
+            } else if !self.buy_team_class_ui.is_open() {
+                self.clear_vgui_menu();
+            }
+        } else if buttons.is_empty()
+            && let Some(cmd) = fallback_vgui_menu_command(&lower, digit, is_ct)
         {
-            let is_ct = self.local_is_ct();
-            if let Some(send) =
-                self.buy_team_class_ui
-                    .handle_command(&btn.command, is_ct, self.vfs.as_ref())
+            if let Some(send) = self
+                .buy_team_class_ui
+                .handle_command(cmd, is_ct, self.vfs.as_ref())
             {
                 self.send_stringcmd(&send);
                 self.clear_vgui_menu();
@@ -1766,13 +3036,18 @@ impl WebClientState {
         let fade_time = self.cvar_f32_clamped("mp3fadetime", 2.0, 0.0, 30.0);
         self.music.set_params(mp3_vol, bgm, fade_time);
 
-        if matches!(self.session, SessionMode::Idle) {
-            let menu_path = self.vfs.as_ref().and_then(|v| {
-                ["media/gamestartup.mp3", "media/Half-Life01.mp3"]
-                    .into_iter()
-                    .find(|p| v.exists(p))
-            });
-            self.music.sync_menu_music(true, menu_path);
+        let in_menu = matches!(self.session, SessionMode::Idle);
+        if in_menu {
+            if self.audio_unlocked {
+                let menu_path = self.vfs.as_ref().and_then(|v| {
+                    ["media/gamestartup.mp3", "media/Half-Life01.mp3"]
+                        .into_iter()
+                        .find(|p| v.exists(p))
+                });
+                self.music.sync_menu_music(true, menu_path);
+            }
+        } else {
+            self.music.sync_menu_music(false, None);
         }
 
         self.sound_fade.step(dt);
@@ -1799,11 +3074,27 @@ impl WebClientState {
         let rt = if room_off {
             0
         } else {
-            self.cvars.get_f32("room_type").max(0.0).round() as u16
+            let raw = self.cvars.get_f32("room_type").max(0.0).round() as u16;
+            if usize::from(raw) < NUM_ROOM_TYPES {
+                raw
+            } else {
+                0
+            }
         };
         if rt != self.last_room_type {
             self.last_room_type = rt;
             self.queued_audio.push(WebAudioEvent::SetRoomType(rt));
+            if rt > 0 {
+                let (left, right) = synthesize_room_ir(rt, WEB_ROOM_IR_SAMPLE_RATE);
+                if !left.is_empty() {
+                    self.queued_audio.push(WebAudioEvent::SetRoomIr {
+                        room_type: rt,
+                        sample_rate: WEB_ROOM_IR_SAMPLE_RATE,
+                        left,
+                        right,
+                    });
+                }
+            }
         }
 
         for mcmd in self.music.step(dt) {
@@ -1825,7 +3116,8 @@ impl WebClientState {
         }
     }
 
-    fn wav_loop_points(&self, path: &str) -> (Option<u32>, Option<u32>) {
+    /// Converts WAV `cue ` / `smpl` loop frames to **seconds** using the WAV's native `sample_rate`.
+    fn wav_loop_points_sec(&self, path: &str) -> (Option<f64>, Option<f64>) {
         let Some(vfs) = &self.vfs else {
             return (None, None);
         };
@@ -1833,8 +3125,9 @@ impl WebClientState {
         let Ok(bytes) = vfs.read_bytes(&norm) else {
             return (None, None);
         };
-        if let Some((start, end, _rate)) = parse_wav_loop_points(&bytes) {
-            (Some(start as u32), Some(end as u32))
+        if let Some((start, end, rate)) = parse_wav_loop_points(&bytes) {
+            let sr = f64::from(rate.max(1));
+            (Some(start as f64 / sr), Some(end as f64 / sr))
         } else {
             (None, None)
         }
@@ -1873,6 +3166,92 @@ impl WebClientState {
             < 0.99
     }
 
+    fn compute_3d_spatial(
+        &self,
+        pos: [f32; 3],
+        listener: [f32; 3],
+        right: [f32; 3],
+        base_volume: f32,
+        attenuation: f32,
+        master: f32,
+    ) -> (f32, f32, bool) {
+        let dx = pos[0] - listener[0];
+        let dy = pos[1] - listener[1];
+        let dz = pos[2] - listener[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        let scale = if attenuation > 0.0 && dist.is_finite() {
+            (1.0 - (dist * attenuation) / SOUND_NOMINAL_CLIP_DIST).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let pan = if dist > 1e-3 && dist.is_finite() {
+            let dot = (dx * right[0] + dy * right[1] + dz * right[2]) / dist;
+            (dot * 0.85).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let occluded = scale > 0.0 && self.is_occluded(listener, pos);
+        let occ_mul = if occluded { 0.65 } else { 1.0 };
+        let gain = (base_volume * master * scale * occ_mul).clamp(0.0, 1.5);
+        (gain, pan, occluded)
+    }
+
+    fn update_tracked_channels(
+        &mut self,
+        listener: [f32; 3],
+        right: [f32; 3],
+        view: Option<&FrameView>,
+    ) {
+        if !self.audio_unlocked || self.tracked_channels.is_empty() {
+            return;
+        }
+        let master = self.master_volume();
+        let keys: Vec<(u16, u8)> = self.tracked_channels.keys().copied().collect();
+        for key in keys {
+            let Some(ch) = self.tracked_channels.get(&key).cloned() else {
+                continue;
+            };
+            let mut origin = ch.origin;
+            if !ch.is_static
+                && ch.entity > 0
+                && let Some(fv) = view
+                && let Some(Some(ent_pos)) = fv.entity_positions.get(usize::from(ch.entity))
+            {
+                origin = *ent_pos;
+            }
+            let pos = origin.to_array();
+            let (gain, pan, occluded) = self.compute_3d_spatial(
+                pos,
+                listener,
+                right,
+                ch.base_volume,
+                ch.attenuation,
+                master,
+            );
+            let changed = (gain - ch.last_gain).abs() > 0.005
+                || (pan - ch.last_pan).abs() > 0.015
+                || occluded != ch.last_occluded
+                || (origin - ch.origin).length_squared() > 1.0;
+            if changed {
+                if let Some(entry) = self.tracked_channels.get_mut(&key) {
+                    entry.origin = origin;
+                    entry.last_gain = gain;
+                    entry.last_pan = pan;
+                    entry.last_occluded = occluded;
+                }
+                self.queued_audio.push(WebAudioEvent::UpdateChannel {
+                    entity: ch.entity,
+                    channel: ch.channel,
+                    volume: Some(gain),
+                    pitch: None,
+                    pos: Some(pos),
+                    pan: Some(pan),
+                    occluded: Some(occluded),
+                });
+            }
+        }
+    }
+
     fn push_2d_event(
         &mut self,
         path: String,
@@ -1886,20 +3265,69 @@ impl WebClientState {
             return;
         }
         let norm = normalize_sound_path(&path);
-        let (loop_start, loop_end) = self.wav_loop_points(&norm);
+        let (loop_start_sec, loop_end_sec) = self.wav_loop_points_sec(&norm);
         self.queued_audio.push(WebAudioEvent::Play2d {
             path: norm,
             volume,
             pitch,
             entity,
             channel,
-            loop_start,
-            loop_end,
+            loop_start_sec,
+            loop_end_sec,
             delay_sec,
         });
     }
 
+    /// Dispatches GoldSrc `SendAudio` (`%!MRAD_*` VOX sentences AND direct WAV paths) and arms
+    /// radar `radio_flashes[sender]` for `3.3s` when `sender > 0`.
+    pub fn play_send_audio_with_radar(
+        &mut self,
+        raw_spec: &str,
+        volume: f32,
+        pitch: u8,
+        sender: u8,
+        now: f64,
+    ) {
+        if sender > 0 {
+            self.hud_anim
+                .radio_flashes
+                .insert(sender, now + RADIO_FLASH_DURATION_SECS);
+        }
+        if !self.audio_unlocked {
+            return;
+        }
+        let spec = if raw_spec.trim().is_empty() {
+            "misc/talk.wav"
+        } else {
+            raw_spec.trim()
+        };
+        let pitch = pitch.max(2);
+        if let Some(rest) = spec.strip_prefix("%!") {
+            let tok: String = rest
+                .chars()
+                .take_while(|c| (' '..='z').contains(c))
+                .take(31)
+                .collect();
+            if tok.is_empty() {
+                return;
+            }
+            self.queue_vox_sentence_with_pitch(&tok, volume, None, pitch);
+        } else {
+            self.push_2d_event(normalize_sound_path(spec), volume, pitch, 0, 2, 0.0);
+        }
+    }
+
     fn queue_vox_sentence(&mut self, spec: &str, volume: f32, spatial: Option<VoxSpatial>) {
+        self.queue_vox_sentence_with_pitch(spec, volume, spatial, PITCH_NORM);
+    }
+
+    fn queue_vox_sentence_with_pitch(
+        &mut self,
+        spec: &str,
+        volume: f32,
+        spatial: Option<VoxSpatial>,
+        base_pitch: u8,
+    ) {
         if !self.audio_unlocked {
             return;
         }
@@ -1915,13 +3343,20 @@ impl WebClientState {
             let norm = normalize_sound_path(&w.path);
             let dur = self.wav_duration_sec(&norm);
             let vol = (volume * w.volume).clamp(0.0, 2.0);
+            let word_pitch = if base_pitch != PITCH_NORM {
+                ((f32::from(w.pitch) * f32::from(base_pitch) / f32::from(PITCH_NORM))
+                    .round()
+                    .clamp(20.0, 255.0)) as u8
+            } else {
+                w.pitch
+            };
             if let Some(sp) = spatial {
                 let occluded = self.is_occluded(sp.listener, sp.pos);
-                let (loop_start, loop_end) = self.wav_loop_points(&norm);
+                let (loop_start_sec, loop_end_sec) = self.wav_loop_points_sec(&norm);
                 self.queued_audio.push(WebAudioEvent::Play3d {
                     path: norm,
                     volume: vol,
-                    pitch: w.pitch,
+                    pitch: word_pitch,
                     attenuation: sp.attenuation,
                     pos: sp.pos,
                     listener: sp.listener,
@@ -1929,19 +3364,30 @@ impl WebClientState {
                     occluded,
                     entity: sp.entity,
                     channel: sp.channel,
-                    loop_start,
-                    loop_end,
+                    is_static: false,
+                    loop_start_sec,
+                    loop_end_sec,
                     delay_sec: cursor_sec,
                 });
             } else {
-                self.push_2d_event(norm, vol, w.pitch, 0, 2, cursor_sec);
+                self.push_2d_event(norm, vol, word_pitch, 0, 2, cursor_sec);
             }
-            let pitch_rate = f32::from(w.pitch.max(20)) / f32::from(PITCH_NORM);
+            let pitch_rate = f32::from(word_pitch.max(20)) / f32::from(PITCH_NORM);
             cursor_sec += (dur / pitch_rate).max(0.04);
         }
     }
 
-    fn push_sound_event(
+    fn stop_tracked_channel(&mut self, entity: u16, channel: u8) {
+        if channel == 0 && entity != 0 {
+            self.tracked_channels.retain(|&(e, _), _| e != entity);
+        } else {
+            self.tracked_channels.remove(&(entity, channel));
+        }
+        self.queued_audio
+            .push(WebAudioEvent::StopChannel { entity, channel });
+    }
+
+    pub fn push_sound_event(
         &mut self,
         sc: SoundCommand,
         listener: [f32; 3],
@@ -1975,22 +3421,33 @@ impl WebClientState {
         }
         let master = self.master_volume();
         let suit = self.suit_volume();
+        let is_static_cmd = matches!(&sc, SoundCommand::Ambient(_));
         match sc {
             SoundCommand::Start(start) | SoundCommand::Ambient(start) => {
+                let is_static = is_static_cmd;
                 if start.is_stop() {
-                    self.queued_audio.push(WebAudioEvent::StopChannel {
-                        entity: start.entity,
-                        channel: start.channel,
-                    });
+                    self.stop_tracked_channel(start.entity, start.channel);
                     return;
                 }
                 if start.flags & (SND_FL_CHANGE_VOL | SND_FL_CHANGE_PITCH) != 0 {
                     let volume = if start.flags & SND_FL_CHANGE_VOL != 0 {
+                        if let Some(ch) = self
+                            .tracked_channels
+                            .get_mut(&(start.entity, start.channel))
+                        {
+                            ch.base_volume = start.volume;
+                        }
                         Some(start.volume * master)
                     } else {
                         None
                     };
                     let pitch = if start.flags & SND_FL_CHANGE_PITCH != 0 {
+                        if let Some(ch) = self
+                            .tracked_channels
+                            .get_mut(&(start.entity, start.channel))
+                        {
+                            ch.pitch = start.pitch;
+                        }
                         Some(start.pitch)
                     } else {
                         None
@@ -2001,6 +3458,8 @@ impl WebClientState {
                         volume,
                         pitch,
                         pos: Some(start.origin.to_array()),
+                        pan: None,
+                        occluded: None,
                     });
                     return;
                 }
@@ -2026,22 +3485,55 @@ impl WebClientState {
                     return;
                 }
                 let path = normalize_sound_path(&raw);
-                let (loop_start, loop_end) = self.wav_loop_points(&path);
+                let (loop_start_sec, loop_end_sec) = self.wav_loop_points_sec(&path);
+                let is_looping = loop_start_sec.is_some() && loop_end_sec.is_some();
                 let vol = start.volume * master;
+                let (track_entity, track_channel) =
+                    if is_static && start.entity == 0 && start.channel == 0 {
+                        let ch = self.next_static_anon_chan;
+                        self.next_static_anon_chan = if ch == 255 { 128 } else { ch + 1 };
+                        (0u16, ch)
+                    } else {
+                        (start.entity, start.channel)
+                    };
                 if local_entity == Some(start.entity) || start.attenuation <= 0.0 {
                     self.queued_audio.push(WebAudioEvent::Play2d {
                         path,
                         volume: vol,
                         pitch: start.pitch,
-                        entity: start.entity,
-                        channel: start.channel,
-                        loop_start,
-                        loop_end,
+                        entity: track_entity,
+                        channel: track_channel,
+                        loop_start_sec,
+                        loop_end_sec,
                         delay_sec: 0.0,
                     });
                 } else {
                     let pos = start.origin.to_array();
-                    let occluded = self.is_occluded(listener, pos);
+                    let (gain, pan, occluded) = self.compute_3d_spatial(
+                        pos,
+                        listener,
+                        right,
+                        start.volume,
+                        start.attenuation,
+                        master,
+                    );
+                    if is_static || is_looping {
+                        self.tracked_channels.insert(
+                            (track_entity, track_channel),
+                            TrackedWebChannel {
+                                entity: track_entity,
+                                channel: track_channel,
+                                is_static,
+                                origin: start.origin,
+                                base_volume: start.volume,
+                                attenuation: start.attenuation,
+                                pitch: start.pitch,
+                                last_gain: gain,
+                                last_pan: pan,
+                                last_occluded: occluded,
+                            },
+                        );
+                    }
                     self.queued_audio.push(WebAudioEvent::Play3d {
                         path,
                         volume: vol,
@@ -2051,17 +3543,17 @@ impl WebClientState {
                         listener,
                         right,
                         occluded,
-                        entity: start.entity,
-                        channel: start.channel,
-                        loop_start,
-                        loop_end,
+                        entity: track_entity,
+                        channel: track_channel,
+                        is_static,
+                        loop_start_sec,
+                        loop_end_sec,
                         delay_sec: 0.0,
                     });
                 }
             }
             SoundCommand::Stop { entity, channel } => {
-                self.queued_audio
-                    .push(WebAudioEvent::StopChannel { entity, channel });
+                self.stop_tracked_channel(entity, channel);
             }
             SoundCommand::Fade { .. }
             | SoundCommand::RoomType(_)
@@ -2081,265 +3573,918 @@ impl WebClientState {
         precache.sounds.get(&start.index).map(|e| e.name.clone())
     }
 
-    /// Renders HUD, crosshair, net_graph, VGUI2 Buy/Team/Class menus, server text menus, and scoreboard into `ctx`.
-    pub fn draw_hud_ui(
-        &mut self,
-        ctx: &egui::Context,
-        hud_sprites: Option<&HudSprites>,
-        client_palette: cs_client::ui::vgui_assets::ClientPalette,
-        vgui_palette: cs_client::ui::vgui_theme::VguiPalette,
-        view: Option<&FrameView>,
-    ) {
-        let Some(fv) = view else {
-            return;
-        };
-        // Sniper scope overlay applies at <= 40 deg (AWP/Scout/auto-sniper), keeping AUG/SG552 (55 deg) unmasked.
-        let scoped = fv.fov.is_finite() && fv.fov > 0.0 && fv.fov <= 40.0;
-        let (
-            hud_health,
-            hud_hidden,
-            hud_timer_vis,
-            hud_nvg,
-            hud_money,
-            wid,
-            clip,
-            active_vgui_keys,
-        ) = self
-            .with_hud(|h| {
-                (
-                    i32::from(h.health),
-                    h.hidden,
-                    h.timer_visible,
-                    h.night_vision,
-                    h.money,
-                    h.current_weapon.map_or(0, |w| w.weapon_id),
-                    h.current_weapon.map_or(-1, |w| i32::from(w.clip)),
-                    h.vgui_menu.as_ref().map_or(0, |v| v.keys),
-                )
-            })
-            .unwrap_or((100, 0, false, false, 0, 0, -1, 0));
-        let hud_vis = compute_hud_visibility(fv.alive, hud_health, hud_hidden, hud_timer_vis);
-        let cur_sess_now = match &self.session {
-            SessionMode::Idle => 0.0,
-            SessionMode::Local { game, pending } => game.time() + *pending,
-            SessionMode::Remote { now, .. } => *now,
-        };
-        if hud_vis.crosshair && !scoped && should_draw_dynamic_crosshair(fv.fov, wid) {
-            if wid != self.crosshair_last_weapon {
-                self.crosshair_shots_fired = 0;
-                self.crosshair_last_weapon = wid;
-                self.crosshair_last_clip = clip;
-                self.crosshair_last_shot_time = cur_sess_now;
-            } else if clip >= 0 {
-                if clip < self.crosshair_last_clip {
-                    self.crosshair_shots_fired += self.crosshair_last_clip - clip;
-                    self.crosshair_last_shot_time = cur_sess_now;
-                    if self.crosshair_shots_fired > 600 {
-                        self.crosshair_shots_fired = 1;
-                    }
-                } else if clip > self.crosshair_last_clip {
-                    self.crosshair_shots_fired = 0;
-                }
-                self.crosshair_last_clip = clip;
-            }
-            let firing = self.input.actions.contains("attack");
-            if !firing
-                && self.crosshair_shots_fired > 0
-                && cur_sess_now - self.crosshair_last_shot_time > 0.22
-            {
-                self.crosshair_shots_fired = 0;
-            }
-            let (on_ground, ducking, speed_2d, wflags) = match &self.session {
-                SessionMode::Idle => (true, false, 0.0, 0),
-                SessionMode::Local { game, .. } => {
-                    game.connection()
-                        .client_data()
-                        .map_or((true, false, 0.0, 0), |d| {
-                            let spd =
-                                (d.velocity.x * d.velocity.x + d.velocity.y * d.velocity.y).sqrt();
-                            ((d.flags & 512) != 0, (d.flags & 16384) != 0, spd, 0)
-                        })
-                }
-                SessionMode::Remote { conn, .. } => {
-                    conn.client_data().map_or((true, false, 0.0, 0), |d| {
-                        let spd =
-                            (d.velocity.x * d.velocity.x + d.velocity.y * d.velocity.y).sqrt();
-                        ((d.flags & 512) != 0, (d.flags & 16384) != 0, spd, 0)
-                    })
-                }
-            };
-            let ch_inputs = CrosshairInputs {
-                weapon_id: wid,
-                weapon_flags: wflags,
-                on_ground,
-                ducking,
-                speed_2d,
-                shots_fired: self.crosshair_shots_fired,
-                night_vision: hud_nvg,
-                dynamic: self.cvars.get_bool("cl_dynamiccrosshair"),
-                hide_hud: hud_hidden,
-            };
-            draw_crosshair_vgui_dt(
-                ctx,
-                &self.cvars,
-                &mut self.crosshair_state,
-                &ch_inputs,
-                self.last_dt,
-            );
+    /// Renders ALL CS 1.6 HUD overlays & VGUI2 screens (Main Menu, Console with live autocomplete,
+    /// Options all 7 tabs, Buy/Team/Class, MOTD, Spectator + Overview, Scoreboard, CommandMenu,
+    /// Chat, PlayerList, DemoPlayer, New Game, ServerBrowser, Telemetry) into `ctx`.
+    pub fn draw_ui(&mut self, ctx: &egui::Context, r: &WebUiRenderCtx<'_>) {
+        let mut pending_actions: Vec<EngineAction> = Vec::new();
+        let mut should_resume = false;
+        let mut sent_chat: Option<(bool, String)> = None;
+        let mut motd_close = false;
+        let mut vgui_cmd_out: Option<String> = None;
+        let mut vgui_closed = false;
+        let mut cmdmenu_exec: Option<String> = None;
+        let mut cancel_loading = false;
+
+        let in_game = self.is_in_game();
+        let paused = self.any_modal_open();
+        let sess_now = self.session_time();
+        let map_name = self.loaded_map.clone().unwrap_or_default();
+        if !map_name.is_empty()
+            && self.overview_map_name != map_name
+            && let Some(vfs) = &self.vfs
+        {
+            self.overview_map_name = map_name.clone();
+            self.overview_tex = OverviewMapTex::load(ctx, vfs, &map_name);
         }
 
-        let (names, owned, sess_now) = match &self.session {
-            SessionMode::Idle => (BTreeMap::new(), HashSet::new(), 0.0),
-            SessionMode::Local { game, pending } => {
-                let names = extract_names(game.connection().userinfos());
-                let owned = owned_set(game.connection().client_data().map_or(0, |d| d.weapons));
-                (names, owned, game.time() + *pending)
-            }
-            SessionMode::Remote { conn, now, .. } => {
-                let names = extract_names(conn.userinfos());
-                let owned = owned_set(conn.client_data().map_or(0, |d| d.weapons));
-                (names, owned, *now)
-            }
+        let (names, owned, local_ping_ms) = match &self.session {
+            SessionMode::Idle => (BTreeMap::new(), HashSet::new(), 0u16),
+            SessionMode::Local { game, .. } => (
+                extract_names(game.connection().userinfos()),
+                owned_set(game.connection().client_data().map_or(0, |d| d.weapons)),
+                game.connection()
+                    .net_graph()
+                    .ping_ms()
+                    .round()
+                    .clamp(0.0, 999.0) as u16,
+            ),
+            SessionMode::Remote { conn, .. } => (
+                extract_names(conn.userinfos()),
+                owned_set(conn.client_data().map_or(0, |d| d.weapons)),
+                conn.net_graph().ping_ms().round().clamp(0.0, 999.0) as u16,
+            ),
         };
+        let local_slot = self.local_slot();
 
-        let deaths: Vec<DeathNotice> = self.hud_deaths.iter().map(|(d, _)| d.clone()).collect();
-        let death_times: Vec<f64> = self.hud_deaths.iter().map(|(_, t)| *t).collect();
-        let chat_entries: Vec<HudChatEntry> =
-            self.hud_chat.iter().map(|(c, _)| c.clone()).collect();
-        let chat_times: Vec<f64> = self.hud_chat.iter().map(|(_, t)| *t).collect();
-        let chat: Vec<String> = chat_entries.iter().map(|c| c.text.clone()).collect();
-        let notify: Vec<String> = self.hud_notify.iter().map(|(n, _)| n.clone()).collect();
-        let center = self.hud_center.as_ref().map(|(c, _)| c.clone());
+        if let Some(fv) = r.view {
+            let scoped = fv.fov.is_finite() && fv.fov > 0.0 && fv.fov <= 40.0;
+            let alive = fv.alive;
+            let observer_mode = fv.observer_mode;
+            let (
+                hud_health,
+                hud_hidden,
+                hud_timer_vis,
+                hud_nvg,
+                hud_money,
+                active_vgui_menu,
+                hostname,
+                round_secs_left,
+                spec_hp,
+                local_team_owned,
+                local_is_ct,
+                local_has_team,
+                styled_menu_now,
+                fallback_vgui_lines,
+                score_rows,
+                ct_score,
+                t_score,
+                sb_health,
+                sb_money,
+                motd_raw,
+            ) = self
+                .with_hud(|h| {
+                    let active_vgui = h
+                        .vgui_menu
+                        .as_ref()
+                        .filter(|v| !v.multipart && v.keys != 0)
+                        .cloned();
+                    let styled_menu = h
+                        .menu
+                        .as_ref()
+                        .filter(|m| !m.multipart && m.keys != 0 && !m.text.is_empty())
+                        .map(|m| {
+                            menu_styled_lines_with_titles(
+                                &m.text,
+                                self.loc.as_ref(),
+                                Some(&self.titles),
+                            )
+                        });
+                    let use_vgui = self.cvars.get_bool("_vgui_menus");
+                    let fallback_lines = if !use_vgui && styled_menu.is_none() {
+                        active_vgui.as_ref().map(vgui_menu_fallback_lines)
+                    } else {
+                        None
+                    };
+                    let l_team = local_slot
+                        .and_then(|s0| h.players.get(&(s0 + 1)))
+                        .map(|p| p.team.clone());
+                    let is_ct = l_team.as_deref() == Some("CT");
+                    let has_team = l_team
+                        .as_deref()
+                        .is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case("UNASSIGNED"));
+                    let (rows, ct_s, t_s) = build_score_rows(h, &names, local_slot, local_ping_ms);
+                    let mut hp = h.player_health.clone();
+                    let mut acct = h.player_money.clone();
+                    if let Some(s0) = local_slot {
+                        let pid1 = s0.saturating_add(1);
+                        hp.entry(pid1).or_insert_with(|| i32::from(h.health));
+                        acct.entry(pid1).or_insert(h.money);
+                    }
+                    let motd = self.motd_ui.open.then(|| h.motd.clone());
+                    (
+                        i32::from(h.health),
+                        h.hidden,
+                        h.timer_visible,
+                        h.night_vision,
+                        h.money,
+                        active_vgui,
+                        h.server_name.clone(),
+                        h.round_seconds_left(sess_now).max(0.0) as u32,
+                        h.spec_health,
+                        l_team,
+                        is_ct,
+                        has_team,
+                        styled_menu,
+                        fallback_lines,
+                        rows,
+                        ct_s,
+                        t_s,
+                        hp,
+                        acct,
+                        motd,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    (
+                        100,
+                        0,
+                        false,
+                        false,
+                        0,
+                        None,
+                        String::new(),
+                        0,
+                        None,
+                        None,
+                        true,
+                        false,
+                        None,
+                        None,
+                        Vec::new(),
+                        0,
+                        0,
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                        None,
+                    )
+                });
 
-        self.with_hud(|h| {
-            let hv = HudView {
-                hud: h,
-                now: sess_now,
-                time_sec: self.time_sec,
-                names: &names,
-                owned: &owned,
-                feed: &deaths,
-                chat: &chat,
-                notify: &notify,
-                center: center.as_deref(),
-                weapon_switch_timer: 0.0,
-                alive: fv.alive,
-                scoped,
-                eye: fv.eye,
-                yaw_deg: self.camera.yaw_deg,
-                underwater_tint: fv.underwater_tint,
-            };
-            let mut extras = HudExtrasContext {
-                loc: self.loc.as_ref(),
-                anim: Some(&self.hud_anim),
-                buckets: Some(&self.weapon_buckets),
-                chat_entries: Some(&chat_entries),
-                death_times: Some(&death_times),
-                chat_times: Some(&chat_times),
-                ..Default::default()
-            };
-            extras.apply_cvars(&self.cvars);
-            draw_cs16_hud_with_extras(ctx, hud_sprites, &hv, &extras);
+            let hud_vis = compute_hud_visibility(alive, hud_health, hud_hidden, hud_timer_vis);
+            let (wid, wflags, on_ground, ducking, ch_spd, clip) = self.local_crosshair_state();
+            let allow_crosshair = hud_vis.crosshair
+                || (!alive
+                    && observer_mode == 4
+                    && self.cvars.get_bool("cl_observercrosshair")
+                    && (hud_hidden & (1 << 6)) == 0);
+            if !paused && allow_crosshair && !scoped && should_draw_dynamic_crosshair(fv.fov, wid) {
+                if wid != self.crosshair_last_weapon {
+                    self.crosshair_shots_fired = 0;
+                    self.crosshair_last_weapon = wid;
+                    self.crosshair_last_clip = clip;
+                    self.crosshair_last_shot_time = sess_now;
+                } else if clip >= 0 {
+                    if clip < self.crosshair_last_clip {
+                        self.crosshair_shots_fired += self.crosshair_last_clip - clip;
+                        self.crosshair_last_shot_time = sess_now;
+                        if self.crosshair_shots_fired > 600 {
+                            self.crosshair_shots_fired = 1;
+                        }
+                    } else if clip > self.crosshair_last_clip {
+                        self.crosshair_shots_fired = 0;
+                    }
+                    self.crosshair_last_clip = clip;
+                }
+                let firing = self.input.actions.contains("attack");
+                if !firing
+                    && self.crosshair_shots_fired > 0
+                    && sess_now - self.crosshair_last_shot_time > 0.22
+                {
+                    self.crosshair_shots_fired = 0;
+                }
+                let ch_inputs = CrosshairInputs {
+                    weapon_id: wid,
+                    weapon_flags: wflags,
+                    on_ground,
+                    ducking,
+                    speed_2d: ch_spd,
+                    shots_fired: self.crosshair_shots_fired,
+                    night_vision: hud_nvg,
+                    dynamic: self.cvars.get_bool("cl_dynamiccrosshair"),
+                    hide_hud: hud_hidden,
+                };
+                draw_crosshair_vgui_dt(
+                    ctx,
+                    &self.cvars,
+                    &mut self.crosshair_state,
+                    &ch_inputs,
+                    self.last_dt,
+                );
+            }
+
+            let deaths: Vec<DeathNotice> = self.hud_deaths.iter().map(|(d, _)| d.clone()).collect();
+            let death_times: Vec<f64> = self.hud_deaths.iter().map(|(_, t)| *t).collect();
+            let chat_entries: Vec<HudChatEntry> =
+                self.hud_chat.iter().map(|(c, _)| c.clone()).collect();
+            let chat_times: Vec<f64> = self.hud_chat.iter().map(|(_, t)| *t).collect();
+            let chat: Vec<String> = chat_entries.iter().map(|c| c.text.clone()).collect();
+            let notify: Vec<String> = self.hud_notify.iter().map(|(n, _)| n.clone()).collect();
+            let center = self.hud_center.as_ref().map(|(c, _)| c.clone());
+            let pickups = self.hud_pickups.clone();
+
+            // Draw HUD + overview map using shared `VguiRuntime` (`VguiFontAtlas`).
+            let hud_snapshot = self.with_hud(Clone::clone);
+            if let Some(h) = &hud_snapshot {
+                let hv = HudView {
+                    hud: h,
+                    now: sess_now,
+                    time_sec: self.time_sec,
+                    names: &names,
+                    owned: &owned,
+                    feed: &deaths,
+                    chat: &chat,
+                    notify: &notify,
+                    center: center.as_deref(),
+                    weapon_switch_timer: 0.0,
+                    alive,
+                    scoped,
+                    eye: fv.eye,
+                    yaw_deg: self.camera.yaw_deg,
+                    underwater_tint: fv.underwater_tint,
+                };
+                let mut extras = HudExtrasContext {
+                    titles: Some(&self.titles),
+                    loc: self.loc.as_ref(),
+                    overview: self.overview_tex.as_ref(),
+                    buckets: Some(&self.weapon_buckets),
+                    anim: Some(&self.hud_anim),
+                    chat_entries: Some(&chat_entries),
+                    death_times: Some(&death_times),
+                    chat_times: Some(&chat_times),
+                    chat_input_open: self.chat_ui.open,
+                    pickup_history: &pickups,
+                    observer_mode,
+                    local_team: local_team_owned.as_deref(),
+                    ..Default::default()
+                };
+                extras.apply_cvars(&self.cvars);
+                draw_cs16_hud_with_runtime(
+                    ctx,
+                    r.hud_sprites,
+                    &hv,
+                    &extras,
+                    &mut self.vgui_rt,
+                    self.vfs.as_ref(),
+                );
+                if !alive
+                    && matches!(
+                        self.spectator_ui.mode,
+                        SpectatorMode::MapOverviewFree | SpectatorMode::MapOverviewChase
+                    )
+                    && let Some(ov) = &self.overview_tex
+                {
+                    let screen = ctx.content_rect();
+                    let ov_rect = screen.shrink2(egui::vec2(32.0, 72.0));
+                    let ov_painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Background,
+                        egui::Id::unique("cs16_spectator_overview"),
+                    ));
+                    draw_overview_map(
+                        &ov_painter,
+                        ov_rect,
+                        ov,
+                        h,
+                        fv.eye,
+                        self.camera.yaw_deg,
+                        self.cvars.get_bool("spec_drawcone"),
+                        self.cvars.get_bool("spec_drawnames"),
+                        &names,
+                    );
+                }
+            }
+
             let speakers = self.voice.active_speakers(sess_now);
             let local_talking = self.voice.is_local_transmitting(sess_now);
             draw_voice_speakers(ctx, &names, &speakers, local_talking);
             draw_mod_hud(ctx, &self.last_mod_hud);
 
-            if let Some(m) = h
-                .menu
-                .as_ref()
-                .filter(|m| !m.multipart && m.keys != 0 && !m.text.is_empty())
-            {
-                let lines = menu_styled_lines(&m.text, None);
+            if let Some(styled) = &styled_menu_now {
                 let scale = (ctx.content_rect().height() / 768.0).clamp(0.85, 1.45);
-                draw_styled_text_menu(ctx, &lines, scale);
+                draw_styled_text_menu_vgui(
+                    ctx,
+                    &mut self.vgui_rt,
+                    self.vfs.as_ref(),
+                    styled,
+                    scale,
+                );
+            } else if let Some(lines) = &fallback_vgui_lines {
+                let scale = (ctx.content_rect().height() / 768.0).clamp(0.85, 1.45);
+                draw_text_menu_vgui(ctx, &mut self.vgui_rt, self.vfs.as_ref(), lines, scale);
             }
 
-            if self.input.actions.contains("showscores") {
-                let rows: Vec<ScoreRow> = h
-                    .players
-                    .iter()
-                    .filter(|(slot, p)| {
-                        !p.team.is_empty()
-                            || slot
-                                .checked_sub(1)
-                                .is_some_and(|s0| names.contains_key(&s0))
-                    })
-                    .filter_map(|(slot, p)| {
-                        let slot0 = slot.checked_sub(1)?;
-                        Some(ScoreRow {
-                            slot: slot0,
-                            name: names
-                                .get(&slot0)
-                                .cloned()
-                                .unwrap_or_else(|| format!("player {slot}")),
-                            frags: p.frags,
-                            deaths: p.deaths,
-                            ping: 0,
-                            team: p.team.clone(),
-                            dead: p.attrib & 1 != 0,
-                            bomb: p.attrib & 2 != 0,
-                            vip: p.attrib & 4 != 0,
+            let modal_menu_open = self.motd_ui.open
+                || self.buy_team_class_ui.active_res.is_some()
+                || styled_menu_now.is_some()
+                || fallback_vgui_lines.is_some();
+            if observer_mode != 0 {
+                self.spectator_ui.mode = SpectatorMode::from_i32(observer_mode);
+            }
+            let show_spec_gui = !alive && observer_mode != 0;
+            let show_spec_bars = self.cvars.get_bool("spec_hud_bars") && show_spec_gui;
+            if in_game && !modal_menu_open && (show_spec_gui || show_spec_bars) {
+                let spec_players: Vec<(u8, String)> =
+                    names.iter().map(|(&k, v)| (k + 1, v.clone())).collect();
+                let sidebar_players: Vec<SpecSidebarPlayer> = if show_spec_bars {
+                    hud_snapshot
+                        .as_ref()
+                        .map(|h| {
+                            collect_spec_sidebar_players(
+                                h,
+                                &names,
+                                &fv.player_weapons,
+                                fv.observed_target,
+                            )
                         })
-                    })
-                    .collect();
-                let ct_score = h.team_scores.get("CT").copied().unwrap_or(0);
-                let t_score = h.team_scores.get("TERRORIST").copied().unwrap_or(0);
-                let map_name = self.loaded_map.as_deref().unwrap_or("");
-                show_scoreboard(
-                    ctx,
-                    &h.server_name,
-                    map_name,
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let spec_ctx = SpectatorRenderCtx {
+                    vfs: self.vfs.as_ref(),
+                    loc: self.loc.as_ref(),
                     ct_score,
                     t_score,
-                    &rows,
-                    None,
-                    client_palette,
-                );
+                    round_timer_secs: round_secs_left,
+                    players: &spec_players,
+                    spec_health: spec_hp,
+                    sidebar_players: &sidebar_players,
+                    hud_sprites: r.hud_sprites,
+                    suppress_letterbox: !show_spec_gui,
+                };
+                let spec_actions =
+                    self.spectator_ui
+                        .show(ctx, &mut self.vgui_rt, &mut self.cvars, &spec_ctx);
+                pending_actions.extend(spec_actions);
             }
-        });
 
-        if self.buy_team_class_ui.is_open() {
-            let is_ct = self.local_is_ct();
-            let map_name = self.loaded_map.clone().unwrap_or_default();
-            let buy_ctx = BuyMenuRenderCtx {
-                vfs: self.vfs.as_ref(),
-                loc: self.loc.as_ref(),
+            // Telemetry overlays (`cl_showfps`, `developer`, `cl_showpos`, `r_speeds`, `cl_showspeed`, `cl_showkeys`, `cl_ljstats`, `net_graph`).
+            draw_top_left_console_overlays(
+                ctx,
+                &self.cvars,
+                self.fps_smooth,
+                &self.console_notify_lines,
+                f64::from(self.time_sec),
+                self.console_ui.open,
+            );
+            let local_speed = self.local_speed();
+            let telemetry = FrameTelemetry {
+                fps: self.fps_smooth,
+                frame_ms: self.frame_ms_smooth,
                 map_name: &map_name,
-                is_ct,
-                allowed_keys: active_vgui_keys,
-                can_cancel: true,
-                money: hud_money,
-            };
-            let was_open = self.buy_team_class_ui.is_open();
-            let out_cmd = self
-                .buy_team_class_ui
-                .show(ctx, &mut self.vgui_rt, &buy_ctx);
-            if let Some(cmd) = out_cmd {
-                self.send_stringcmd(&cmd);
-                self.clear_vgui_menu();
-            } else if was_open && !self.buy_team_class_ui.is_open() {
-                self.clear_vgui_menu();
-            }
-        }
-
-        draw_net_graph(
-            ctx,
-            &self.cvars,
-            &FrameTelemetry {
-                fps: 0.0,
-                frame_ms: 0.0,
-                map_name: self.loaded_map.as_deref().unwrap_or(""),
                 pos: self.camera.position.to_array(),
                 yaw_deg: self.camera.yaw_deg,
                 pitch_deg: self.camera.pitch_deg,
-                speed: 0.0,
-                draw_calls: 0,
-                triangles: 0,
+                speed: local_speed,
+                draw_calls: self.last_render_stats.draw_calls,
+                triangles: self.last_render_stats.triangles,
+            };
+            draw_showpos(ctx, &self.cvars, &telemetry);
+            draw_r_speeds(ctx, &self.cvars, &telemetry);
+            if in_game {
+                draw_showspeed(ctx, &self.cvars, local_speed);
+                let keys_disp = KeyDisplayState {
+                    forward: self.input.actions.contains("forward"),
+                    back: self.input.actions.contains("back"),
+                    left: self.input.actions.contains("moveleft"),
+                    right: self.input.actions.contains("moveright"),
+                    jump: self.input.actions.contains("jump")
+                        || self.input.impulse_actions.contains("jump"),
+                    duck: self.input.actions.contains("duck")
+                        || self.input.impulse_actions.contains("duck"),
+                };
+                draw_showkeys(ctx, &self.cvars, &keys_disp);
+                self.step_ljstats_overlay(ctx, &keys_disp);
+            }
+            match &self.session {
+                SessionMode::Local { game, .. } => {
+                    draw_net_graph_with_telemetry(
+                        ctx,
+                        &self.cvars,
+                        &telemetry,
+                        Some(game.connection().net_graph()),
+                        r.vgui_palette,
+                    );
+                }
+                SessionMode::Remote { conn, .. } => {
+                    draw_net_graph_with_telemetry(
+                        ctx,
+                        &self.cvars,
+                        &telemetry,
+                        Some(conn.net_graph()),
+                        r.vgui_palette,
+                    );
+                }
+                SessionMode::Idle => {
+                    draw_net_graph_with_telemetry(
+                        ctx,
+                        &self.cvars,
+                        &telemetry,
+                        None,
+                        r.vgui_palette,
+                    );
+                }
+            }
+
+            let show_scores = self.input.actions.contains("showscores") || self.scoreboard_toggled;
+            if show_scores {
+                let sb_ctx = ScoreboardRenderCtx {
+                    vfs: self.vfs.as_ref(),
+                    loc: self.loc.as_ref(),
+                    hostname: &hostname,
+                    map_name: &map_name,
+                    ct_score,
+                    t_score,
+                    players: &score_rows,
+                    local_slot,
+                    short_headers: self.cvars.get_bool("scoreboard_shortheaders"),
+                    show_health: self.cvars.get_bool("scoreboard_showhealth"),
+                    show_money: self.cvars.get_bool("scoreboard_showmoney"),
+                    player_health: Some(&sb_health),
+                    player_money: Some(&sb_money),
+                    fallback_palette: r.client_palette,
+                };
+                show_scoreboard_vgui(ctx, &mut self.vgui_rt, &sb_ctx);
+            }
+
+            if self.chat_ui.open {
+                let mut con_ext = HudExtrasContext::default();
+                con_ext.apply_cvars(&self.cvars);
+                sent_chat =
+                    self.chat_ui
+                        .show(ctx, &mut self.vgui_rt, self.vfs.as_ref(), con_ext.con_color);
+            }
+
+            if let Some(raw_motd) = &motd_raw {
+                let motd_ctx = MotdRenderCtx {
+                    vfs: self.vfs.as_ref(),
+                    loc: self.loc.as_ref(),
+                    hostname: &hostname,
+                    raw_motd,
+                };
+                if self.motd_ui.show(ctx, &mut self.vgui_rt, &motd_ctx) {
+                    motd_close = true;
+                }
+            }
+
+            if !self.motd_ui.open && !motd_close && self.buy_team_class_ui.is_open() {
+                let can_cancel = if let Some(ref vm) = active_vgui_menu {
+                    (vm.keys & (1u16 << 9)) != 0
+                } else {
+                    let res = self
+                        .buy_team_class_ui
+                        .active_res
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if res.contains("teammenu") {
+                        local_has_team
+                    } else if res.contains("classmenu") {
+                        alive
+                    } else {
+                        true
+                    }
+                };
+                let buy_ctx = BuyMenuRenderCtx {
+                    vfs: self.vfs.as_ref(),
+                    loc: self.loc.as_ref(),
+                    map_name: &map_name,
+                    is_ct: local_is_ct,
+                    allowed_keys: active_vgui_menu.as_ref().map_or(0, |v| v.keys),
+                    can_cancel,
+                    money: hud_money,
+                };
+                let was_open = self.buy_team_class_ui.is_open();
+                vgui_cmd_out = self
+                    .buy_team_class_ui
+                    .show(ctx, &mut self.vgui_rt, &buy_ctx);
+                if was_open && !self.buy_team_class_ui.is_open() {
+                    vgui_closed = true;
+                }
+            }
+
+            cmdmenu_exec = self.command_menu_ui.show(
+                ctx,
+                &mut self.vgui_rt,
+                self.vfs.as_ref(),
+                self.loc.as_ref(),
+                &map_name,
+            );
+            if self.command_menu_ui.take_pending_briefing() {
+                self.motd_ui.open = true;
+            }
+        }
+
+        // Main Menu (`game_menu.tga` + `CS_logo.tga` + `New Game` with Bots tab + `ServerBrowser`).
+        let session_active = self.is_session_active();
+        let menu_cmds = self.menu_ui.show(
+            ctx,
+            &mut self.vgui_rt,
+            &mut self.cvars,
+            &MainMenuRenderCtx {
+                vfs: self.vfs.as_ref(),
+                loc: self.loc.as_ref(),
+                available_maps: &self.available_maps,
+                in_game: session_active,
+                bg_texture: r.bg_texture,
+                steam_icon: r.steam_icon,
+                palette: r.vgui_palette,
             },
-            vgui_palette,
         );
+        pending_actions.extend(menu_cmds.actions);
+        if menu_cmds.open_options {
+            self.options_ui.open = true;
+        }
+        if menu_cmds.open_player_list {
+            self.player_list_ui.open = true;
+        }
+        if menu_cmds.open_demo_player {
+            self.demo_player_ui.open = true;
+        }
+        if menu_cmds.resume_game {
+            should_resume = true;
+        }
+
+        // Options Dialog (all 7 tabs: Multiplayer, Audio, Video, Aim, Keyboard, Voice, Content).
+        self.options_ui.set_gpu_info(r.gpu_adapter, r.gpu_backend);
+        self.options_ui.show(
+            ctx,
+            &mut self.vgui_rt,
+            &mut self.cvars,
+            &OptionsRenderCtx {
+                vfs: self.vfs.as_ref(),
+                loc: self.loc.as_ref(),
+                palette: r.vgui_palette,
+                steam_icon: r.steam_icon,
+            },
+        );
+
+        // VGUI2 Dialogs: Loading, PlayerList, DemoPlayer, Password, DisconnectError, ModApproval.
+        let dlg_ctx = DialogRenderCtx {
+            vfs: self.vfs.as_ref(),
+            loc: self.loc.as_ref(),
+            palette: r.vgui_palette,
+            steam_icon: r.steam_icon,
+        };
+        if self.loading_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx) {
+            cancel_loading = true;
+        }
+        let vban_cmd =
+            self.player_list_ui
+                .show(ctx, &mut self.vgui_rt, &names, local_slot, &dlg_ctx);
+        let _demo_actions = self.demo_player_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx);
+        let pw_submit = self.password_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx);
+        self.disconnect_err_ui
+            .show(ctx, &mut self.vgui_rt, &dlg_ctx);
+
+        let pending_mod_approvals = self.mod_transfer.pending_approvals();
+        let mod_decisions = draw_mod_approval_prompt(ctx, &pending_mod_approvals);
+
+        // Developer Console (`~` / `Ё`) with live `m_pCompletionList` autocomplete dropdown & Tab cycling!
+        pending_actions.extend(self.console_ui.show(
+            ctx,
+            &mut self.vgui_rt,
+            &mut self.cvars,
+            &ConsoleRenderCtx {
+                vfs: self.vfs.as_ref(),
+                loc: self.loc.as_ref(),
+                available_maps: &self.available_maps,
+                palette: r.vgui_palette,
+                steam_icon: r.steam_icon,
+            },
+        ));
+
+        // Drain VGUI2 rollover/click UI sounds into WebAudio!
+        for ui_snd in self.vgui_rt.take_ui_sounds() {
+            self.play_ui_sound(ui_snd.vfs_path());
+        }
+
+        // Post-UI action application.
+        for (mod_id, allow) in mod_decisions {
+            if allow {
+                self.mod_transfer.approve(&mod_id);
+            } else {
+                self.mod_transfer.deny(&mod_id);
+            }
+        }
+        for cmd in self.mod_transfer.take_outgoing_commands() {
+            self.send_stringcmd(&cmd);
+        }
+        if let Some((team_only, text)) = sent_chat {
+            let cmd = if team_only { "say_team" } else { "say" };
+            self.send_stringcmd(&format!("{cmd} \"{}\"", quote_chat(&text)));
+        }
+        if motd_close {
+            self.motd_ui.open = false;
+        }
+        if let Some(cmd) = vgui_cmd_out {
+            self.send_stringcmd(&cmd);
+            self.clear_vgui_menu();
+        } else if vgui_closed {
+            self.clear_vgui_menu();
+        }
+        if let Some(cmd) = cmdmenu_exec {
+            pending_actions.extend(self.cvars.execute_script(&cmd));
+        }
+        if let Some(vban) = vban_cmd {
+            self.send_stringcmd(&vban);
+        }
+        if let Some((addr, pw)) = pw_submit {
+            self.cvars.set("password", &pw);
+            self.pending_remote_connect = Some(addr);
+        }
+        if cancel_loading {
+            self.disconnect();
+        }
+        if should_resume {
+            self.menu_ui.visible = false;
+            self.options_ui.open = false;
+            self.console_ui.open = false;
+            self.chat_ui.open = false;
+        }
+        if self.options_ui.hd_models_changed {
+            self.options_ui.hd_models_changed = false;
+            let enabled = self.cvars.get_bool("cl_hd_models");
+            if let Some(vfs) = &mut self.vfs {
+                vfs.set_hd_models(enabled);
+                self.available_maps = vfs.list_maps();
+                self.hd_models_dirty = true;
+            }
+        }
+        let _ = self.options_ui.video_apply_requested.take();
+        if self.options_ui.save_requested {
+            self.options_ui.save_requested = false;
+            self.save_config();
+        }
+        if !pending_actions.is_empty() {
+            self.process_actions(pending_actions);
+        }
+        if self.cvars.is_dirty() {
+            self.save_config();
+        }
     }
+
+    fn step_ljstats_overlay(&mut self, ctx: &egui::Context, keys_disp: &KeyDisplayState) {
+        if !self.cvars.get_bool("cl_ljstats") {
+            self.lj_tracker.invalidate();
+            return;
+        }
+        let sample = match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => extract_lj_sample(game.connection()),
+            SessionMode::Remote { conn, .. } => extract_lj_sample(conn),
+        };
+        if let Some((
+            origin,
+            velocity,
+            on_ground,
+            ducking,
+            waterlevel,
+            gravity,
+            airaccel,
+            maxspeed,
+        )) = sample
+        {
+            let min_cvar = self.cvars.get_f32("cl_ljstats_min");
+            let min_distance = if min_cvar > 0.0 { min_cvar } else { 215.0 };
+            let sidemove = match (keys_disp.left, keys_disp.right) {
+                (true, false) => -400.0,
+                (false, true) => 400.0,
+                _ => 0.0,
+            };
+            let forwardmove = match (keys_disp.forward, keys_disp.back) {
+                (true, false) => 400.0,
+                (false, true) => -400.0,
+                _ => 0.0,
+            };
+            if let Some(stats) = self.lj_tracker.observe(JumpFrameInput {
+                dt: self.last_dt,
+                origin,
+                velocity,
+                on_ground,
+                ducking,
+                waterlevel: i32::from(waterlevel),
+                on_ladder: false,
+                noclip: false,
+                jump_pressed: keys_disp.jump,
+                sidemove,
+                forwardmove,
+                gravity,
+                airaccelerate: airaccel,
+                maxspeed,
+                is_highjump_edge: false,
+                min_distance,
+            }) {
+                self.cvars.info(stats.format_summary());
+                self.last_ljstats = Some((f64::from(self.time_sec), stats));
+            }
+        }
+        let active_stats = self
+            .last_ljstats
+            .as_ref()
+            .filter(|(t, _)| f64::from(self.time_sec) - *t <= 5.0)
+            .map(|(_, s)| s);
+        draw_ljstats(ctx, &self.cvars, active_stats);
+    }
+
+    /// Backwards-compatible wrapper rendering HUD & VGUI2 UI into `ctx`.
+    pub fn draw_hud_ui(
+        &mut self,
+        ctx: &egui::Context,
+        hud_sprites: Option<&HudSprites>,
+        client_palette: ClientPalette,
+        vgui_palette: VguiPalette,
+        view: Option<&FrameView>,
+    ) {
+        let render_ctx = WebUiRenderCtx {
+            hud_sprites,
+            bg_texture: None,
+            steam_icon: None,
+            client_palette,
+            vgui_palette,
+            view,
+            gpu_adapter: "WebGPU/WebGL2",
+            gpu_backend: "Web",
+        };
+        self.draw_ui(ctx, &render_ctx);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn extract_crosshair_state<T: cs_transport::PacketTransport>(
+    c: &Connection<T>,
+) -> (u8, u32, bool, bool, f32, i32) {
+    let p = c.predictor().prediction();
+    let cur_hud = c.fx().hud.current_weapon;
+    let wid = if p.predicted && p.weapon.weapon_id > 0 {
+        p.weapon.weapon_id as u8
+    } else {
+        cur_hud.map_or(0, |w| w.weapon_id)
+    };
+    let wstate = p
+        .weapon
+        .weapons
+        .get(&wid)
+        .map_or(0, |w| w.m_i_weapon_state as u32);
+    let clip = p
+        .weapon
+        .weapons
+        .get(&wid)
+        .map(|w| w.m_i_clip)
+        .or_else(|| cur_hud.map(|w| i32::from(w.clip)))
+        .unwrap_or(-1);
+    let cd = c.client_data();
+    let on_ground = p.onground >= 0 || cd.is_some_and(|d| (d.flags & 0x200) != 0);
+    let ducking = (p.flags & 0x4000) != 0 || cd.is_some_and(|d| (d.flags & 0x4000) != 0);
+    let spd = if p.predicted {
+        Vec3::new(p.simvel.x, p.simvel.y, 0.0).length()
+    } else {
+        cd.map_or(0.0, |d| Vec3::new(d.velocity.x, d.velocity.y, 0.0).length())
+    };
+    (wid, wstate, on_ground, ducking, spd, clip)
+}
+
+#[allow(clippy::type_complexity)]
+fn extract_lj_sample<T: cs_transport::PacketTransport>(
+    c: &Connection<T>,
+) -> Option<(Vec3, Vec3, bool, bool, u8, f32, f32, f32)> {
+    let p = c.predictor().prediction();
+    if !p.predicted {
+        return None;
+    }
+    let cd = c.client_data();
+    let (gravity, airaccel) = c
+        .movevars()
+        .map_or((800.0, 10.0), |mv| (mv.gravity, mv.airaccelerate));
+    let maxspeed = cd.map_or(250.0, |d| if d.maxspeed > 1.0 { d.maxspeed } else { 250.0 });
+    let on_ground = p.onground >= 0 || cd.is_some_and(|d| (d.flags & 0x200) != 0);
+    let ducking = (p.flags & 0x4000) != 0 || cd.is_some_and(|d| (d.flags & 0x4000) != 0);
+    Some((
+        p.simorg,
+        p.simvel,
+        on_ground,
+        ducking,
+        p.waterlevel.clamp(0, 3) as u8,
+        gravity,
+        airaccel,
+        maxspeed,
+    ))
+}
+
+fn build_score_rows(
+    hud: &HudState,
+    names: &BTreeMap<u8, String>,
+    local_slot: Option<u8>,
+    local_ping_ms: u16,
+) -> (Vec<ScoreRow>, i16, i16) {
+    let rows = hud
+        .players
+        .iter()
+        .filter(|(slot, p)| {
+            matches!(
+                p.team.as_str(),
+                "CT" | "TERRORIST" | "SPECTATOR" | "UNASSIGNED"
+            ) || slot
+                .checked_sub(1)
+                .is_some_and(|s0| names.contains_key(&s0))
+        })
+        .filter_map(|(slot, p)| {
+            let slot0 = slot.checked_sub(1)?;
+            let ping = if local_slot == Some(slot0) {
+                local_ping_ms
+            } else {
+                0
+            };
+            Some(ScoreRow {
+                slot: slot0,
+                name: names
+                    .get(&slot0)
+                    .cloned()
+                    .unwrap_or_else(|| format!("player {slot}")),
+                frags: p.frags,
+                deaths: p.deaths,
+                ping,
+                team: p.team.clone(),
+                dead: p.attrib & 1 != 0,
+                bomb: p.attrib & 2 != 0,
+                vip: p.attrib & 4 != 0,
+            })
+        })
+        .collect();
+    (
+        rows,
+        hud.team_scores.get("CT").copied().unwrap_or(0),
+        hud.team_scores.get("TERRORIST").copied().unwrap_or(0),
+    )
+}
+
+fn vgui_menu_fallback_lines(menu: &VguiMenuState) -> Vec<String> {
+    match menu.menu_id {
+        2 => vec![
+            "Select Team".into(),
+            String::new(),
+            "1. Terrorist Force".into(),
+            "2. Counter-Terrorist Force".into(),
+            String::new(),
+            "5. Auto-Assign".into(),
+            "6. Spectator".into(),
+        ],
+        3 | 26 => vec![
+            "Select Class".into(),
+            String::new(),
+            "1 - 4. Choose Appearance".into(),
+            "5. Auto-Select".into(),
+        ],
+        4..=10 => vec![
+            "Buy Menu".into(),
+            String::new(),
+            "Press 1-8 to select, 0 to exit".into(),
+        ],
+        id => vec![
+            format!("Server Menu #{id}"),
+            String::new(),
+            "Press number key to select, 0 to exit".into(),
+        ],
+    }
+}
+
+fn vgui_menu_select_command(menu_id: u8, n: u8) -> String {
+    match menu_id {
+        2 => format!("jointeam {n}"),
+        3 | 26 => format!("joinclass {n}"),
+        _ => format!("menuselect {n}"),
+    }
+}
+
+/// Parse retail `cstrike/autobuy.txt` or `cstrike/rebuy.txt` into ordered tokens.
+pub fn parse_buy_script_file(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw_line in text.lines() {
+        let code = raw_line.split("//").next().unwrap_or("").trim();
+        for tok in code.split_whitespace() {
+            if !tok.is_empty() {
+                tokens.push(tok.to_string());
+            }
+        }
+    }
+    tokens
+}
+
+fn quote_chat(text: &str) -> String {
+    text.replace(['"', '\n', '\r'], " ")
+}
+
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
 }
 
 fn parse_slot_cmd(cmd: &str) -> Option<u8> {
@@ -2350,6 +4495,112 @@ fn parse_slot_cmd(cmd: &str) -> Option<u8> {
             .and_then(|s| s.parse::<u8>().ok())
             .filter(|n| (1..=9).contains(n)),
     }
+}
+
+/// Canonical CS 1.6 VGUI2 hotkey command fallback when Steam `resource/UI/*.res` files are not
+/// mounted (e.g., clean-room Instant Demo in the browser without Steam assets).
+fn fallback_vgui_menu_command(lower_res: &str, digit: u8, is_ct: bool) -> Option<&'static str> {
+    if lower_res.contains("mainbuymenu") {
+        return match digit {
+            1 => Some("pistols"),
+            2 => Some("shotguns"),
+            3 => Some("submachineguns"),
+            4 => Some("rifles"),
+            5 => Some("machineguns"),
+            6 => Some("primammo"),
+            7 => Some("secammo"),
+            8 => Some("equipment"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("buypistols") {
+        return match digit {
+            1 => Some("glock"),
+            2 => Some("usp"),
+            3 => Some("p228"),
+            4 => Some("deagle"),
+            5 => Some(if is_ct { "fiveseven" } else { "elites" }),
+            _ => None,
+        };
+    }
+    if lower_res.contains("buyshotguns") {
+        return match digit {
+            1 => Some("m3"),
+            2 => Some("xm1014"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("buysubmachineguns") {
+        return match digit {
+            1 => Some(if is_ct { "tmp" } else { "mac10" }),
+            2 => Some("mp5"),
+            3 => Some("ump45"),
+            4 => Some("p90"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("buyrifles") {
+        return if is_ct {
+            match digit {
+                1 => Some("famas"),
+                2 => Some("scout"),
+                3 => Some("m4a1"),
+                4 => Some("aug"),
+                5 => Some("sg550"),
+                6 => Some("awp"),
+                _ => None,
+            }
+        } else {
+            match digit {
+                1 => Some("galil"),
+                2 => Some("ak47"),
+                3 => Some("scout"),
+                4 => Some("sg552"),
+                5 => Some("awp"),
+                6 => Some("g3sg1"),
+                _ => None,
+            }
+        };
+    }
+    if lower_res.contains("buymachineguns") {
+        return match digit {
+            1 => Some("m249"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("buyequipment") {
+        return match digit {
+            1 => Some("vest"),
+            2 => Some("vesthelm"),
+            3 => Some("flash"),
+            4 => Some("hegren"),
+            5 => Some("sgren"),
+            6 => Some(if is_ct { "defuser" } else { "nvgs" }),
+            7 => is_ct.then_some("nvgs"),
+            8 => is_ct.then_some("shield"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("teammenu") {
+        return match digit {
+            1 => Some("jointeam 1"),
+            2 => Some("jointeam 2"),
+            5 => Some("jointeam 5"),
+            6 => Some("jointeam 6"),
+            _ => None,
+        };
+    }
+    if lower_res.contains("classmenu") {
+        return match digit {
+            1 => Some("joinclass 1"),
+            2 => Some("joinclass 2"),
+            3 => Some("joinclass 3"),
+            4 => Some("joinclass 4"),
+            5 => Some("joinclass 5"),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn normalize_map_name(world_model: &str) -> String {
@@ -2527,10 +4778,19 @@ mod tests {
         let _ = st.step(0.5);
 
         let evs = st.take_audio_events();
+        let expected_start_sec = 100.0 / 22_050.0;
+        let expected_end_sec = 2000.0 / 22_050.0;
         assert!(evs.iter().any(|e| matches!(
             e,
-            WebAudioEvent::Play3d { path, pitch: 120, loop_start: Some(100), loop_end: Some(2000), .. }
-                if path == "sound/ambience/hum.wav"
+            WebAudioEvent::Play3d {
+                path,
+                pitch: 120,
+                loop_start_sec: Some(ls),
+                loop_end_sec: Some(le),
+                ..
+            } if path == "sound/ambience/hum.wav"
+                && (*ls - expected_start_sec).abs() < 1e-6
+                && (*le - expected_end_sec).abs() < 1e-6
         )));
         assert!(evs.iter().any(|e| matches!(
             e,
@@ -2544,6 +4804,11 @@ mod tests {
             evs.iter()
                 .any(|e| matches!(e, WebAudioEvent::SetRoomType(14)))
         );
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            WebAudioEvent::SetRoomIr { room_type: 14, left, right, .. }
+                if !left.is_empty() && left.len() == right.len()
+        )));
         assert!(
             evs.iter()
                 .any(|e| matches!(e, WebAudioEvent::SetFade { gain } if *gain < 0.99))

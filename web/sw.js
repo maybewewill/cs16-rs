@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cs16-rs-shell-v5';
+const CACHE_NAME = 'cs16-rs-shell-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',

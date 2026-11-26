@@ -1,3 +1,5 @@
+// Fallback room parameters matching `cs_client::audio::dsp::ROOM_PRESETS` (`sx_presets`)
+// when no Rust-synthesized `set_room_ir` buffer has arrived yet.
 const ROOM_WET = [
   0.0, 0.06, 0.14, 0.18, 0.24, 0.16, 0.22, 0.28, 0.34, 0.12,
   0.22, 0.32, 0.42, 0.48, 0.25, 0.32, 0.40, 0.15, 0.26, 0.35,
@@ -16,6 +18,8 @@ export class WebAudioMixer {
     this.ctx = null;
     this.bufferCache = new Map();
     this.activeChannels = new Map();
+    this.channelGen = new Map();
+    this.stopAllGen = 0;
     this.voiceNextAt = new Map();
     this.unlocked = false;
 
@@ -26,6 +30,7 @@ export class WebAudioMixer {
     this.masterGain = null;
 
     this.musicEntry = null;
+    this.musicGen = 0;
     this.roomType = 0;
   }
 
@@ -50,6 +55,7 @@ export class WebAudioMixer {
     this.wetGain.gain.value = 0.0;
 
     this.convolver = this.ctx.createConvolver();
+    this.convolver.normalize = false;
     this.underwaterFilter = this.ctx.createBiquadFilter();
     this.underwaterFilter.type = 'lowpass';
     this.underwaterFilter.frequency.value = 22000;
@@ -81,6 +87,9 @@ export class WebAudioMixer {
           break;
         case 'set_room_type':
           this._setRoomType(ev.room_type | 0);
+          break;
+        case 'set_room_ir':
+          this._setRoomIr(ev);
           break;
         case 'set_underwater':
           if (this.underwaterFilter) {
@@ -124,8 +133,31 @@ export class WebAudioMixer {
     }
   }
 
+  _bumpChannelGen(key) {
+    const next = (this.channelGen.get(key) || 0) + 1;
+    this.channelGen.set(key, next);
+    return next;
+  }
+
   _stopChannel(entity, channel) {
+    if (channel === 0 && entity !== 0) {
+      const prefix = `${entity}:`;
+      for (const [k, entry] of [...this.activeChannels.entries()]) {
+        if (k.startsWith(prefix)) {
+          this._bumpChannelGen(k);
+          try { entry.src.stop(); } catch {}
+          this.activeChannels.delete(k);
+        }
+      }
+      for (const k of [...this.channelGen.keys()]) {
+        if (k.startsWith(prefix)) {
+          this._bumpChannelGen(k);
+        }
+      }
+      return;
+    }
     const key = `${entity}:${channel}`;
+    this._bumpChannelGen(key);
     const entry = this.activeChannels.get(key);
     if (entry) {
       try { entry.src.stop(); } catch {}
@@ -134,7 +166,9 @@ export class WebAudioMixer {
   }
 
   _stopAllSfx() {
-    for (const entry of this.activeChannels.values()) {
+    this.stopAllGen += 1;
+    for (const [k, entry] of this.activeChannels.entries()) {
+      this._bumpChannelGen(k);
       try { entry.src.stop(); } catch {}
     }
     this.activeChannels.clear();
@@ -150,14 +184,25 @@ export class WebAudioMixer {
     if (ev.pitch != null && entry.src) {
       entry.src.playbackRate.value = Math.min(Math.max(ev.pitch, 50), 255) / 100.0;
     }
+    if (ev.pan != null && entry.panner) {
+      entry.panner.pan.value = Math.min(Math.max(ev.pan, -1), 1);
+    }
+    if (ev.occluded != null && entry.lpf && this.ctx) {
+      entry.lpf.frequency.setTargetAtTime(ev.occluded ? 850 : 22000, this.ctx.currentTime, 0.02);
+    }
   }
 
   _setRoomType(roomType) {
     const idx = Math.max(0, Math.min(ROOM_WET.length - 1, roomType));
-    if (idx === this.roomType || !this.ctx || !this.convolver || !this.wetGain) return;
+    if (!this.ctx || !this.convolver || !this.wetGain) return;
     this.roomType = idx;
+    if (idx === 0) {
+      // Room type 0 is strictly 100% dry passthrough (matching GoldSrc `RoomDsp`).
+      this.wetGain.gain.value = 0.0;
+      return;
+    }
     const wet = ROOM_WET[idx] ?? 0;
-    if (idx === 0 || wet <= 0.001) {
+    if (wet <= 0.001) {
       this.wetGain.gain.value = 0.0;
       return;
     }
@@ -172,8 +217,27 @@ export class WebAudioMixer {
         data[i] = (Math.random() * 2 - 1) * env;
       }
     }
+    this.convolver.normalize = true;
     this.convolver.buffer = ir;
     this.wetGain.gain.value = wet;
+  }
+
+  _setRoomIr(ev) {
+    if (!this.ctx || !this.convolver || !this.wetGain) return;
+    const rt = ev.room_type | 0;
+    this.roomType = rt;
+    if (rt <= 0 || !ev.left || !ev.right || ev.left.length === 0) {
+      this.wetGain.gain.value = 0.0;
+      return;
+    }
+    const sr = Math.max(8000, Math.min(96000, ev.sample_rate || 22050));
+    const len = Math.min(ev.left.length, ev.right.length);
+    const ir = this.ctx.createBuffer(2, len, sr);
+    ir.getChannelData(0).set(ev.left.subarray ? ev.left.subarray(0, len) : ev.left.slice(0, len));
+    ir.getChannelData(1).set(ev.right.subarray ? ev.right.subarray(0, len) : ev.right.slice(0, len));
+    this.convolver.normalize = false;
+    this.convolver.buffer = ir;
+    this.wetGain.gain.value = 1.0;
   }
 
   _normalizeAudioPath(rawPath, defaultPrefix) {
@@ -205,8 +269,9 @@ export class WebAudioMixer {
 
   async _playMusic(ev) {
     this._stopMusic();
+    const gen = ++this.musicGen;
     const buffer = await this._loadBuffer(ev.path, 'media');
-    if (!buffer || !this.ctx) return;
+    if (!buffer || !this.ctx || gen !== this.musicGen) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = Boolean(ev.looping);
@@ -219,6 +284,7 @@ export class WebAudioMixer {
   }
 
   _stopMusic() {
+    this.musicGen += 1;
     if (this.musicEntry) {
       try { this.musicEntry.src.stop(); } catch {}
       this.musicEntry = null;
@@ -245,8 +311,23 @@ export class WebAudioMixer {
   }
 
   async _play(ev) {
+    const isTracked =
+      ev.entity != null && ev.channel != null && (ev.entity !== 0 || ev.channel !== 0);
+    const trackKey = isTracked ? `${ev.entity}:${ev.channel}` : null;
+    const myStopAllGen = this.stopAllGen;
+    const myChanGen = trackKey ? this._bumpChannelGen(trackKey) : 0;
+
     const buffer = await this._loadBuffer(ev.path, 'sound');
     if (!buffer || !this.ctx || !this.dryGain) return;
+    if (myStopAllGen !== this.stopAllGen) return;
+    if (trackKey && this.channelGen.get(trackKey) !== myChanGen) return;
+
+    const hasLoopSec =
+      ev.loop_start_sec != null && ev.loop_end_sec != null && ev.loop_end_sec > ev.loop_start_sec;
+    const hasLegacyLoop =
+      !hasLoopSec && ev.loop_start != null && ev.loop_end != null && ev.loop_end > ev.loop_start;
+    const isLooping = hasLoopSec || hasLegacyLoop;
+    const keepAlive = Boolean(ev.is_static || isLooping);
 
     let vol = ev.volume ?? 1.0;
     let pan = 0.0;
@@ -258,7 +339,7 @@ export class WebAudioMixer {
       const atten = ev.attenuation ?? 0.8;
       if (atten > 0) {
         const gain = Math.max(0, 1.0 - (dist * atten) / 1000.0);
-        if (gain <= 0.005) return;
+        if (!keepAlive && gain <= 0.005) return;
         vol *= gain;
       }
       if (ev.right && dist > 1e-3) {
@@ -269,14 +350,18 @@ export class WebAudioMixer {
         vol *= 0.65;
       }
     }
-    if (vol <= 0.002) return;
+    if (!keepAlive && vol <= 0.002) return;
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     const pitch = ev.pitch ?? 100;
     src.playbackRate.value = Math.min(Math.max(pitch, 50), 255) / 100.0;
 
-    if (ev.loop_start != null && ev.loop_end != null && ev.loop_end > ev.loop_start) {
+    if (hasLoopSec) {
+      src.loop = true;
+      src.loopStart = Math.max(0, Math.min(ev.loop_start_sec, buffer.duration));
+      src.loopEnd = Math.max(src.loopStart, Math.min(ev.loop_end_sec, buffer.duration));
+    } else if (hasLegacyLoop) {
       src.loop = true;
       src.loopStart = ev.loop_start / buffer.sampleRate;
       src.loopEnd = ev.loop_end / buffer.sampleRate;
@@ -286,36 +371,40 @@ export class WebAudioMixer {
     gain.gain.value = Math.min(Math.max(vol, 0), 1.5);
 
     let tail = src;
-    if (ev.occluded) {
-      const lpf = this.ctx.createBiquadFilter();
+    let lpf = null;
+    if (ev.kind === 'play_3d' || ev.occluded) {
+      lpf = this.ctx.createBiquadFilter();
       lpf.type = 'lowpass';
-      lpf.frequency.value = 850;
+      lpf.frequency.value = ev.occluded ? 850 : 22000;
       tail.connect(lpf);
       tail = lpf;
     }
-    if (Math.abs(pan) > 0.01 && typeof this.ctx.createStereoPanner === 'function') {
-      const panner = this.ctx.createStereoPanner();
+    let panner = null;
+    if (
+      (ev.kind === 'play_3d' || Math.abs(pan) > 0.01) &&
+      typeof this.ctx.createStereoPanner === 'function'
+    ) {
+      panner = this.ctx.createStereoPanner();
       panner.pan.value = pan;
       tail.connect(panner);
       tail = panner;
     }
     tail.connect(gain);
     gain.connect(this.dryGain);
-    if (this.convolver && this.roomType > 0) {
+    if (this.convolver) {
       gain.connect(this.convolver);
     }
 
-    if (ev.entity != null && ev.channel != null && ev.channel !== 0) {
-      const key = `${ev.entity}:${ev.channel}`;
-      const prev = this.activeChannels.get(key);
+    if (trackKey) {
+      const prev = this.activeChannels.get(trackKey);
       if (prev) {
         try { prev.src.stop(); } catch {}
       }
-      const entry = { src, gain };
-      this.activeChannels.set(key, entry);
+      const entry = { src, gain, panner, lpf };
+      this.activeChannels.set(trackKey, entry);
       src.onended = () => {
-        if (this.activeChannels.get(key) === entry) {
-          this.activeChannels.delete(key);
+        if (this.activeChannels.get(trackKey) === entry) {
+          this.activeChannels.delete(trackKey);
         }
       };
     }

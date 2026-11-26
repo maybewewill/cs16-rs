@@ -575,9 +575,25 @@ async function main() {
     });
   }
 
+  let wasSessionActive = false;
   function frame(nowMs) {
     input.pollGamepadAndTouch();
     cs16Web.stepAndRender?.(nowMs);
+    input.syncPointerLock(false);
+
+    const isSessionActive = Boolean(cs16Web.isSessionActive?.());
+    if (isSessionActive && !wasSessionActive) {
+      panelEl?.classList.add('collapsed');
+    }
+    wasSessionActive = isSessionActive;
+
+    const pendingConnect = cs16Web.takePendingConnect?.();
+    if (pendingConnect) {
+      connectToWsUrl(pendingConnect).catch((err) => {
+        setStatus(`Connect failed: ${err.message}`);
+      });
+    }
+
     if (p2pHost) {
       const p2pOut = cs16Web.drainP2pPackets?.();
       if (Array.isArray(p2pOut)) {
