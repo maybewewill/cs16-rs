@@ -4,7 +4,9 @@
 
 use cs_cvar::CVarRegistry;
 use cs_proto48::bitbuf::MsgWriter;
-use cs_proto48::delta::{DeltaMarks, GoldSrcClientData, GoldSrcEntityState, GoldSrcUserCmd, GoldSrcWeaponData};
+use cs_proto48::delta::{
+    DeltaMarks, GoldSrcClientData, GoldSrcEntityState, GoldSrcUserCmd, GoldSrcWeaponData,
+};
 use cs_proto48::info::InfoString;
 use cs_proto48::messages::{ENTITY_BEAM, ENTITY_NORMAL};
 use cs_proto48::usermsg::UserMsgRegistry;
@@ -149,7 +151,10 @@ impl Outbox {
     }
 
     /// `self` with the `event_t` schema reliable events are encoded with.
-    pub(crate) fn with_event_schema(mut self, schema: Option<cs_proto48::delta::DeltaSchema>) -> Self {
+    pub(crate) fn with_event_schema(
+        mut self,
+        schema: Option<cs_proto48::delta::DeltaSchema>,
+    ) -> Self {
         self.event_schema = schema;
         self
     }
@@ -219,6 +224,8 @@ pub(crate) struct ClientView {
     pub(crate) userinfo_dirty: bool,
     /// `client_t::fakeclient`: the slot holds a bot made by `EngineApi::create_fake_client`.
     pub(crate) fake: bool,
+    /// `client_t::pViewEntity`: custom view entity set by `EngineApi::set_view` (`None` = own edict).
+    pub(crate) view_entity: Option<EdictId>,
 }
 
 /// Engine services available to the game during one call. Everything the game does to the
@@ -350,7 +357,8 @@ impl EngineApi<'_> {
     pub fn create_fake_client(&mut self, name: &str) -> Option<u8> {
         let slot = self.clients.iter().position(|c| !c.in_use)?;
         let slot_u8 = u8::try_from(slot).ok()?;
-        let name = crate::connect::unique_name_among(self.clients, &crate::oob::sanitize_name(name), None);
+        let name =
+            crate::connect::unique_name_among(self.clients, &crate::oob::sanitize_name(name), None);
         let mut userinfo = InfoString::default();
         userinfo.set("name", name);
         userinfo.set("model", "gordon");
@@ -376,7 +384,27 @@ impl EngineApi<'_> {
     /// Whether `slot` holds a fake client (`client_t::fakeclient`); false for a real client, a
     /// free slot or a slot out of range.
     pub fn is_fake_client(&self, slot: u8) -> bool {
-        self.clients.get(usize::from(slot)).is_some_and(|c| c.in_use && c.fake)
+        self.clients
+            .get(usize::from(slot))
+            .is_some_and(|c| c.in_use && c.fake)
+    }
+
+    /// The custom view entity (`client_t::pViewEntity`) set for `slot` via [`EngineApi::set_view`],
+    /// or `None` when the client is viewing through its own edict or the view entity was freed.
+    pub fn view_entity(&self, slot: u8) -> Option<EdictId> {
+        let id = self.clients.get(usize::from(slot))?.view_entity?;
+        self.edicts.get(id).map(|_| id)
+    }
+
+    /// Applies standard map-lump entity keys (`origin`, `angles`, `targetname`, `target`,
+    /// `spawnflags`, render fields, `skin`, `body`, `model`) to a newly created edict.
+    pub fn apply_map_keys(&mut self, id: EdictId, keys: &[(String, String)]) {
+        if let Some(edict) = self.edicts.get_mut(id) {
+            crate::mapents::apply_keys(&mut edict.vars, keys);
+        }
+        if let Some((_, model)) = keys.iter().find(|(k, _)| k == "model") {
+            self.set_model(id, model);
+        }
     }
 
     /// `PF_RunPlayerMove_I` (ReHLDS `pr_cmds.cpp` 2035-2066, `SV_RunCmd` in `sv_user.cpp`, read
@@ -895,7 +923,10 @@ mod tests {
             (s.weaponmodel, s.gaitsequence, s.usehull, s.spectator),
             (0, 0, 0, false)
         );
-        assert_eq!((s.friction, s.gravity, s.basevelocity), (0.0, 0.0, Vec3::ZERO));
+        assert_eq!(
+            (s.friction, s.gravity, s.basevelocity),
+            (0.0, 0.0, Vec3::ZERO)
+        );
         // The owner is sent only when it is a client; edict 5 is one of 8, 12 is not.
         assert_eq!(s.owner, 5);
         let far = EntVars {
@@ -917,7 +948,10 @@ mod tests {
             flags: crate::world::consts::FL_CUSTOMENTITY,
             ..Default::default()
         };
-        assert_eq!(entity_state_from_vars(21, &custom, 8).entity_type, ENTITY_BEAM);
+        assert_eq!(
+            entity_state_from_vars(21, &custom, 8).entity_type,
+            ENTITY_BEAM
+        );
     }
 
     #[test]
@@ -946,12 +980,22 @@ mod tests {
             (v.origin, v.angles, 0.5, -1)
         );
         assert_eq!(
-            (player.rendermode, player.renderamt, player.renderfx, player.rendercolor),
+            (
+                player.rendermode,
+                player.renderamt,
+                player.renderfx,
+                player.rendercolor
+            ),
             (5, 200, 3, [10, 20, 30])
         );
         // What it leaves alone stays zero.
         assert_eq!(
-            (player.sequence, player.body, player.effects, player.weaponmodel),
+            (
+                player.sequence,
+                player.body,
+                player.effects,
+                player.weaponmodel
+            ),
             (0, 0, 0, 0)
         );
         let other = baseline_state_from_vars(21, &v, 8, 36);
@@ -1021,7 +1065,13 @@ mod tests {
         }
         fn server_activate(&mut self, _: &mut EngineApi<'_>) {}
         fn server_deactivate(&mut self, _: &mut EngineApi<'_>) {}
-        fn spawn_entity(&mut self, _: &mut EngineApi<'_>, _: EdictId, _: &str, _: &[(String, String)]) -> bool {
+        fn spawn_entity(
+            &mut self,
+            _: &mut EngineApi<'_>,
+            _: EdictId,
+            _: &str,
+            _: &[(String, String)],
+        ) -> bool {
             true
         }
         fn client_connect(&mut self, _: &mut EngineApi<'_>, _: u8) -> Result<(), String> {
@@ -1045,7 +1095,11 @@ mod tests {
         let mut f = Fixture::new(2);
         let viewer = f.edicts.client(0);
         let other = f.edicts.client(1);
-        let leaves = LinkSnapshot { leafnums: Vec::new(), headnode: -1, area: None };
+        let leaves = LinkSnapshot {
+            leafnums: Vec::new(),
+            headnode: -1,
+            area: None,
+        };
         let ctx = |ent_id: EdictId, in_pvs: bool| FullPackCtx {
             ent: ent_id.index,
             ent_id,

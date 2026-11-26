@@ -110,7 +110,9 @@ pub enum KnifeRoundState {
     #[default]
     Inactive,
     Active,
-    AwaitingChoice { winner: Team },
+    AwaitingChoice {
+        winner: Team,
+    },
 }
 
 /// The state of the rules (the data members of `CHalfLifeMultiplay`).
@@ -344,7 +346,12 @@ impl Rules {
 
     /// The tail of `CMapInfo::CheckMapInfo` (`mapinfo.cpp` 60-67): the bomb radius and the
     /// teams that may not buy, written into the rules.
-    pub(crate) fn set_map_parameters(&mut self, bomb_radius: f32, ct_cant_buy: bool, t_cant_buy: bool) {
+    pub(crate) fn set_map_parameters(
+        &mut self,
+        bomb_radius: f32,
+        ct_cant_buy: bool,
+        t_cant_buy: bool,
+    ) {
         self.bomb_radius = bomb_radius;
         self.ct_cant_buy = ct_cant_buy;
         self.t_cant_buy = t_cant_buy;
@@ -797,9 +804,14 @@ fn win_round(
 /// `Round_Cts`: the counter-terrorists win the round (and are paid for it when the next one
 /// starts).
 fn round_cts(g: &mut GameState, eng: &mut EngineApi<'_>, delay: f64) {
-    tracing::info!(needed_players = g.rules.needed_players, "round won by the counter-terrorists");
+    tracing::info!(
+        needed_players = g.rules.needed_players,
+        "round won by the counter-terrorists"
+    );
     broadcast(eng, "ctwin");
-    g.rules.economy.round_won(Team::Ct, g.rules.map_has_bomb_target);
+    g.rules
+        .economy
+        .round_won(Team::Ct, g.rules.map_has_bomb_target);
     if !g.rules.needed_players {
         g.num_ct_wins += 1;
         update_team_scores(g, eng);
@@ -815,9 +827,14 @@ fn round_cts(g: &mut GameState, eng: &mut EngineApi<'_>, delay: f64) {
 
 /// `Round_Ts`: the terrorists win the round.
 fn round_ts(g: &mut GameState, eng: &mut EngineApi<'_>, delay: f64) {
-    tracing::info!(needed_players = g.rules.needed_players, "round won by the terrorists");
+    tracing::info!(
+        needed_players = g.rules.needed_players,
+        "round won by the terrorists"
+    );
     broadcast(eng, "terwin");
-    g.rules.economy.round_won(Team::Terrorist, g.rules.map_has_bomb_target);
+    g.rules
+        .economy
+        .round_won(Team::Terrorist, g.rules.map_has_bomb_target);
     if !g.rules.needed_players {
         g.num_terrorist_wins += 1;
         update_team_scores(g, eng);
@@ -993,7 +1010,9 @@ fn bomb_round_end_check(g: &mut GameState, eng: &mut EngineApi<'_>) -> bool {
         return true;
     }
     if g.rules.bomb_defused && g.rules.map_has_bomb_target {
-        g.rules.economy.add_terrorist_account(money::REWARD_BOMB_PLANTED);
+        g.rules
+            .economy
+            .add_terrorist_account(money::REWARD_BOMB_PLANTED);
         win_round(
             g,
             eng,
@@ -1624,7 +1643,10 @@ pub(crate) fn restart_round(g: &mut GameState, eng: &mut EngineApi<'_>) {
         return;
     }
     let now = eng.time();
-    tracing::info!(complete_reset = g.rules.complete_reset, "restarting the round");
+    tracing::info!(
+        complete_reset = g.rules.complete_reset,
+        "restarting the round"
+    );
     g.rules.total_rounds_played += 1;
 
     // Hardlock the player accelaration to 5.0 (`RestartRound`, multiplay_gamerules.cpp
@@ -1637,9 +1659,18 @@ pub(crate) fn restart_round(g: &mut GameState, eng: &mut EngineApi<'_>) {
     g.rules.num_ct = teams::count_team_players(g, Team::Ct);
     g.rules.num_terrorist = teams::count_team_players(g, Team::Terrorist);
 
-    // Reset the dropped bomb on everyone's radar and show the round timer on bomb maps.
+    // Reset the dropped bomb on everyone's radar, clear ticking Scenario, and show the round timer on bomb maps.
     if g.rules.map_has_bomb_target {
         eng.send_usermsg(MsgDest::All, &CsUserMsg::BombPickup);
+        eng.send_usermsg(
+            MsgDest::All,
+            &CsUserMsg::Scenario {
+                active: false,
+                sprite: String::new(),
+                alpha: 0,
+                flash: None,
+            },
+        );
         eng.send_usermsg(MsgDest::All, &CsUserMsg::ShowTimer);
     }
     g.rules.bomb_dropped = false;
@@ -1859,7 +1890,12 @@ pub(crate) fn handle_knife_round_chat(
     let KnifeRoundState::AwaitingChoice { winner } = g.rules.knife_round else {
         return false;
     };
-    let Some(team) = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team) else {
+    let Some(team) = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|p| p.team)
+    else {
         return false;
     };
     if team != winner {
@@ -1903,8 +1939,17 @@ pub(crate) fn on_hostage_killed(g: &mut GameState, eng: &mut EngineApi<'_>) {
 }
 
 /// Hook called when the C4 is planted (`CGrenade::ShootSatchelCharge` / `CC4::PrimaryAttack`).
-pub(crate) fn on_bomb_planted(g: &mut GameState, _eng: &mut EngineApi<'_>) {
+pub(crate) fn on_bomb_planted(g: &mut GameState, eng: &mut EngineApi<'_>) {
     g.rules.bomb_dropped = false;
+    eng.send_usermsg(
+        MsgDest::All,
+        &CsUserMsg::Scenario {
+            active: true,
+            sprite: "bombticking".to_string(),
+            alpha: 255,
+            flash: Some((140, 0)),
+        },
+    );
 }
 
 /// Hook called when the planted C4 explodes (`CGrenade::Explode2`).
@@ -2137,7 +2182,12 @@ pub(crate) fn think(g: &mut GameState, eng: &mut EngineApi<'_>) {
 
 fn emit_hitbox_debug(g: &GameState, eng: &mut EngineApi<'_>) {
     let mut players_drawn = 0usize;
-    for (slot, slot_player) in g.players.iter().enumerate().take(crate::player::MAX_PLAYERS) {
+    for (slot, slot_player) in g
+        .players
+        .iter()
+        .enumerate()
+        .take(crate::player::MAX_PLAYERS)
+    {
         if players_drawn >= 4 {
             break;
         }
@@ -2308,12 +2358,7 @@ pub(crate) fn votemap_command(
 }
 
 /// The `vote <slot>` kick vote command (teammate vote against `mp_kickpercent`).
-pub(crate) fn vote_command(
-    g: &mut GameState,
-    eng: &mut EngineApi<'_>,
-    slot: u8,
-    argv: &[String],
-) {
+pub(crate) fn vote_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
     let Some(voter_team) = g
         .players
         .get(usize::from(slot))

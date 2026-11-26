@@ -1756,6 +1756,14 @@ pub(crate) fn client_command(
             }
             return;
         }
+        "cl_setautobuy" => {
+            parse_buy_script_tokens(&argv[1..], g, slot, true);
+            return;
+        }
+        "cl_setrebuy" => {
+            parse_buy_script_tokens(&argv[1..], g, slot, false);
+            return;
+        }
         _ => {}
     }
     // The rest is for the living.
@@ -1786,8 +1794,6 @@ pub(crate) fn client_command(
                 buy_ammo(g, eng, slot, PISTOL_SLOT, true);
             }
         }
-        "cl_setautobuy" => parse_buy_script_tokens(&argv[1..], g, slot, true),
-        "cl_setrebuy" => parse_buy_script_tokens(&argv[1..], g, slot, false),
         "autobuy" | "cl_autobuy" => handle_autobuy(g, eng, slot),
         "rebuy" | "cl_rebuy" => handle_rebuy(g, eng, slot),
         alias => alias_command(g, eng, slot, alias),
@@ -1842,6 +1848,7 @@ fn handle_autobuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         return;
     };
     let assassination = g.rules.map_has_vip_safety_zone();
+    let mut bought_secondary = false;
     for token in &list {
         let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
             return;
@@ -1856,11 +1863,26 @@ fn handle_autobuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             if (is_primary_weapon(id) || id == WeaponId::ShieldGun) && has_primary {
                 continue;
             }
-            if is_secondary_weapon(id)
-                && p.items[PISTOL_SLOT]
-                    .first()
-                    .is_some_and(|i| i.weapon.id == id)
-            {
+            if is_secondary_weapon(id) {
+                if bought_secondary
+                    || p.items[PISTOL_SLOT]
+                        .first()
+                        .is_some_and(|i| i.weapon.id == id)
+                {
+                    continue;
+                }
+                buy_weapon_by_id(g, eng, slot, id);
+                if g.players
+                    .get(usize::from(slot))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| {
+                        p.items[PISTOL_SLOT]
+                            .first()
+                            .is_some_and(|i| i.weapon.id == id)
+                    })
+                {
+                    bought_secondary = true;
+                }
                 continue;
             }
             buy_weapon_by_id(g, eng, slot, id);
@@ -1905,7 +1927,9 @@ fn handle_rebuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         let key = token.to_ascii_lowercase();
         match key.as_str() {
             "primaryweapon" => {
-                if let Some(id) = record.primary {
+                if record.shield && team == Team::Ct {
+                    buy_item(g, eng, slot, SLOT_ITEM_SHIELD);
+                } else if let Some(id) = record.primary {
                     buy_weapon_by_id(g, eng, slot, id);
                 }
             }

@@ -25,7 +25,9 @@ use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 
 use crate::GameState;
-use crate::bullets::{BLOOD_COLOR_RED, MultiDamage, add_multi_damage, random_float, spawn_blood, trace_bleed};
+use crate::bullets::{
+    BLOOD_COLOR_RED, MultiDamage, add_multi_damage, random_float, spawn_blood, trace_bleed,
+};
 use crate::entity::{FCAP_ACROSS_TRANSITION, FCAP_ONOFF_USE, GameEntity, UseType};
 use crate::hint::{dhf, first_time, hint, hint_message};
 use crate::hostage_localnav::{
@@ -40,7 +42,7 @@ use crate::player::{
     HITGROUP_SHIELD, HITGROUP_STOMACH, PITCH_NORM, Team, player_slot,
 };
 use crate::player_anim::{
-    ACT_DIEBACKWARD, ACT_DIEFORWARD, ACT_DIE_HEADSHOT, ACT_DIESIMPLE, ACT_IDLE, ACT_INVALID,
+    ACT_DIE_HEADSHOT, ACT_DIEBACKWARD, ACT_DIEFORWARD, ACT_DIESIMPLE, ACT_IDLE, ACT_INVALID,
     ACT_RUN, ACT_SMALL_FLINCH, ACT_WALK, STUDIO_LOOPING, get_sequence_flags, get_sequence_info,
     lookup_activity,
 };
@@ -73,7 +75,11 @@ fn set_bone_controller(eng: &mut EngineApi<'_>, id: EdictId, controller: usize, 
     let Some(model) = eng.studio_model(modelindex) else {
         return;
     };
-    let Some(bc) = model.controllers.iter().find(|c| c.index == controller as i32) else {
+    let Some(bc) = model
+        .controllers
+        .iter()
+        .find(|c| c.index == controller as i32)
+    else {
         return;
     };
     if bc.kind & STUDIO_ROTATION_CONTROLLERS != 0 {
@@ -209,7 +215,8 @@ impl Hostage {
         if let Some(v) = eng.ent_mut(id)
             && i32::from(v.sequence) != sequence
         {
-            if (prev_act != ACT_WALK && prev_act != ACT_RUN) || (act != ACT_WALK && act != ACT_RUN) {
+            if (prev_act != ACT_WALK && prev_act != ACT_RUN) || (act != ACT_WALK && act != ACT_RUN)
+            {
                 v.frame = 0.0;
             }
             v.sequence = sequence.max(0) as u16;
@@ -224,7 +231,7 @@ impl Hostage {
         };
         let model = eng.studio_model(modelindex);
         if let Some((rate, _speed)) = get_sequence_info(model.as_deref(), i32::from(sequence)) {
-            self.frame_rate = rate / 256.0;
+            self.frame_rate = rate;
         }
         self.sequence_loops =
             (get_sequence_flags(model.as_deref(), i32::from(sequence)) & STUDIO_LOOPING) != 0;
@@ -281,7 +288,10 @@ impl Hostage {
         let Some(leader_slot) = player_slot(g, eng, leader_id) else {
             return false;
         };
-        if g.players[leader_slot].as_ref().is_none_or(|p| p.team != Team::Ct) {
+        if g.players[leader_slot]
+            .as_ref()
+            .is_none_or(|p| p.team != Team::Ct)
+        {
             return false;
         }
 
@@ -483,9 +493,9 @@ impl Hostage {
         let dist = if step_2d <= move_2d { step_2d } else { move_2d };
         let mut big_dest = origin + fwd * dist;
 
-        let fwd_move = self
-            .local_nav
-            .path_traversable(eng, id, step_size, origin, &mut big_dest, false);
+        let fwd_move =
+            self.local_nav
+                .path_traversable(eng, id, step_size, origin, &mut big_dest, false);
         if fwd_move != PathTraversable::Empty {
             let mut speed = 250.0_f32;
             if on_ground {
@@ -564,9 +574,9 @@ impl Hostage {
         dest.z += leader_mins_z;
         self.local_nav.set_target_ent(Some(leader_id));
 
-        let path_node = self
-            .local_nav
-            .find_path(eng, id, &mut g.hostage_nav, my_origin, dest, 40.0, true);
+        let path_node =
+            self.local_nav
+                .find_path(eng, id, &mut g.hostage_nav, my_origin, dest, 40.0, true);
         if let Some(last) = path_node {
             self.has_path = true;
             self.target_node = None;
@@ -589,12 +599,7 @@ impl Hostage {
         eng.emit_sound(id, CHAN_VOICE, sample, 1.0, ATTN_NORM, PITCH_NORM);
     }
 
-    fn give_ct_touch_bonus(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        slot: u8,
-    ) {
+    fn give_ct_touch_bonus(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         if self.touched {
             return;
         }
@@ -639,7 +644,9 @@ impl GameEntity for Hostage {
     }
 
     fn hostage_follower(&self) -> Option<EdictId> {
-        (self.state == State::Follow).then_some(self.target_ent).flatten()
+        (self.state == State::Follow)
+            .then_some(self.target_ent)
+            .flatten()
     }
 
     fn blood_color(&self) -> i32 {
@@ -674,6 +681,18 @@ impl GameEntity for Hostage {
         let _ = eng.precache_model("sprites/smoke.spr");
         self.model = model.clone();
 
+        let key_skin = keys
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "skin")
+            .and_then(|(_, v)| v.trim().parse::<i16>().ok());
+        let key_body = keys
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "body")
+            .and_then(|(_, v)| v.trim().parse::<i32>().ok())
+            .map(|n| n.clamp(0, 255) as u8);
+
         if let Some(v) = eng.ent_mut(id) {
             v.classname = "hostage_entity".to_string();
             v.movetype = MOVETYPE_STEP;
@@ -681,6 +700,12 @@ impl GameEntity for Hostage {
             v.flags |= FL_MONSTER;
             if v.spawnflags & SF_MONSTER_HITMONSTERCLIP != 0 {
                 v.flags |= FL_MONSTERCLIP;
+            }
+            if let Some(skin) = key_skin {
+                v.skin = skin;
+            }
+            if let Some(body) = key_body {
+                v.body = body;
             }
             if v.skin < 0 {
                 v.skin = 0;
@@ -827,7 +852,9 @@ impl GameEntity for Hostage {
         dest.z = src.z;
 
         let tr = eng.trace_monster_hull(id, src, dest, MoveFilter::Normal, Some(id));
-        if tr.trace.start_solid || tr.trace.fraction == 1.0 || tr.trace.plane_normal.z > MAX_UNIT_Z_SLOPE
+        if tr.trace.start_solid
+            || tr.trace.fraction == 1.0
+            || tr.trace.plane_normal.z > MAX_UNIT_Z_SLOPE
         {
             return;
         }
@@ -1070,13 +1097,7 @@ impl GameEntity for Hostage {
 
         if let Some(slot) = attacker_slot {
             let slot_u8 = slot as u8;
-            add_account(
-                g,
-                eng,
-                slot_u8,
-                20 * (-25 - (actual_damage as i32)),
-                true,
-            );
+            add_account(g, eng, slot_u8, 20 * (-25 - (actual_damage as i32)), true);
             print_center(eng, slot_u8, "#Killed_Hostage");
             if first_time(g, slot_u8, dhf::HOSTAGE_KILLED) {
                 hint(g, eng, slot_u8, "#Hint_lost_money");
@@ -1158,7 +1179,11 @@ fn modified_damage(damage: f32, hitgroup: i32) -> f32 {
 /// player `CLIENT_COMMAND "disconnect"` instead of kicking it. Any non-zero penalty counts (a
 /// negative one removes the player on the first kill).
 fn apply_hostage_penalty(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let Some(team) = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team)
+    let Some(team) = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|p| p.team)
     else {
         return;
     };
@@ -1185,17 +1210,15 @@ fn apply_hostage_penalty(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             false,
         );
     } else if now >= penalty {
-        eng.stufftext(slot, "disconnect
-");
+        eng.stufftext(
+            slot,
+            "disconnect
+",
+        );
     }
 }
 
-fn send_hostage_position_msg(
-    g: &GameState,
-    eng: &mut EngineApi<'_>,
-    hostage_id: u8,
-    origin: Vec3,
-) {
+fn send_hostage_position_msg(g: &GameState, eng: &mut EngineApi<'_>, hostage_id: u8, origin: Vec3) {
     for (slot, slot_p) in g.players.iter().enumerate() {
         let Some(p) = slot_p.as_ref() else {
             continue;

@@ -7,9 +7,7 @@
 //! against a real client.
 
 use cs_proto48::bitbuf::MsgWriter;
-use cs_proto48::messages::{
-    write_svc_disconnect, write_svc_stufftext, write_svc_updateuserinfo,
-};
+use cs_proto48::messages::{write_svc_disconnect, write_svc_stufftext, write_svc_updateuserinfo};
 use cs_transport::PacketTransport;
 
 use crate::client::{Client, ClientState};
@@ -147,6 +145,7 @@ impl<G: GameDll> Server<G> {
         for (client, view) in self.clients.iter_mut().zip(&mut self.views) {
             client.put_in_server = false;
             view.active = false;
+            view.view_entity = None;
         }
         self.spawn_count += 1;
         self.resource_cache.clear();
@@ -354,7 +353,11 @@ impl<G: GameDll> Server<G> {
         // newer frame now sits in that slot, a wrong, small value; with the last one such a
         // client is still rewound, as far as `sv_maxunlag` allows.
         if client.frames.get(sequence_ack).is_some() {
-            let samples = if samples.is_finite() { samples as i32 } else { 1 };
+            let samples = if samples.is_finite() {
+                samples as i32
+            } else {
+                1
+            };
             client.latency = client.frames.client_time(sequence_ack, samples);
         }
     }
@@ -432,7 +435,11 @@ impl<G: GameDll> Server<G> {
         if w.is_empty() {
             return;
         }
-        for client in self.clients.iter_mut().filter(|c| c.state.is_in_game() && !c.fake) {
+        for client in self
+            .clients
+            .iter_mut()
+            .filter(|c| c.state.is_in_game() && !c.fake)
+        {
             client.chan.write_reliable(w.as_slice());
         }
         // Enforces the reliable backlog cap on what was written.

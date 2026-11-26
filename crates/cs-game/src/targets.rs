@@ -151,7 +151,13 @@ pub fn use_targets(
         let Some(temp) = eng.create_entity("DelayedUse") else {
             return;
         };
-        attach(eng, temp, Box::new(DelayedUse { kill_target: keys.kill_target }));
+        attach(
+            eng,
+            temp,
+            Box::new(DelayedUse {
+                kill_target: keys.kill_target,
+            }),
+        );
         // `gpGlobals->time + m_flDelay` is a float sum.
         let due = f64::from(eng.time() as f32 + keys.delay);
         // "If a player activates, then save it."
@@ -165,7 +171,16 @@ pub fn use_targets(
         }
         return;
     }
-    fire_now(g, eng, ent, keys.kill_target.as_deref(), &target, activator, use_type, value);
+    fire_now(
+        g,
+        eng,
+        ent,
+        keys.kill_target.as_deref(),
+        &target,
+        activator,
+        use_type,
+        value,
+    );
 }
 
 /// What `SUB_UseTargets` does once it has no delay to wait for: removes the `killtarget`s, then
@@ -186,6 +201,9 @@ fn fire_now(
         let mut found = None;
         while let Some(victim) = find_by_targetname(eng, found, name) {
             found = Some(victim);
+            if let Some(saved) = g.map_entity_keys.remove(&victim) {
+                g.killed_map_entities.push(saved);
+            }
             util_remove(eng, victim);
         }
     }
@@ -213,8 +231,18 @@ impl GameEntity for DelayedUse {
         let Some(v) = eng.ent(id) else {
             return;
         };
-        let (target, activator, use_type) = (v.target.clone(), v.owner, UseType::from_i32(v.button));
-        fire_now(g, eng, id, self.kill_target.as_deref(), &target, activator, use_type, 0.0);
+        let (target, activator, use_type) =
+            (v.target.clone(), v.owner, UseType::from_i32(v.button));
+        fire_now(
+            g,
+            eng,
+            id,
+            self.kill_target.as_deref(),
+            &target,
+            activator,
+            use_type,
+            0.0,
+        );
         eng.remove_entity(id);
     }
 }

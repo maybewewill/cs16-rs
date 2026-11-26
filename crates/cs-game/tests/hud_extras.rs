@@ -40,7 +40,10 @@ fn hints(b: &Bench) -> Vec<String> {
     payloads(b, "HudTextArgs")
         .iter()
         .map(|p| {
-            let end = p.iter().position(|&c| c == 0).expect("the text ends with a NUL");
+            let end = p
+                .iter()
+                .position(|&c| c == 0)
+                .expect("the text ends with a NUL");
             assert_eq!(p[end + 1..], [1, 0], "isHint 1, no arguments");
             String::from_utf8_lossy(&p[..end]).into_owned()
         })
@@ -233,7 +236,12 @@ fn hurting_a_teammate_hints_the_attacker_and_marks_the_victim() {
     // QUIRK (vanilla, not `REGAMEDLL_FIXES`): the victim's history is the one that is looked at
     // and set, so the same victim does not make the hint come again, and the attacker's own
     // history does not have the bit.
-    let (victim, attacker) = b.run(|game, _| (game.display_history(1).unwrap(), game.display_history(0).unwrap()));
+    let (victim, attacker) = b.run(|game, _| {
+        (
+            game.display_history(1).unwrap(),
+            game.display_history(0).unwrap(),
+        )
+    });
     assert_ne!(victim & (1 << 9), 0, "DHF_FRIEND_INJURED of the victim");
     assert_eq!(attacker & (1 << 9), 0, "not of the attacker");
 
@@ -282,7 +290,10 @@ fn a_body_on_the_ground_slows_down_at_every_command() {
                 v.velocity = Vec3::new(100.0, 0.0, 0.0);
                 v.flags |= FL_ONGROUND;
             }
-            let cmd = GoldSrcUserCmd { msec: 0, ..Default::default() };
+            let cmd = GoldSrcUserCmd {
+                msec: 0,
+                ..Default::default()
+            };
             game.run_usercmd(eng, 0, &cmd, 0);
             out.push(eng.ent(id).unwrap().velocity.length());
         }
@@ -290,7 +301,10 @@ fn a_body_on_the_ground_slows_down_at_every_command() {
     });
     // `flForward = velocity.Length() - 20`: exactly 80, each time.
     for s in speeds {
-        assert!((s - 80.0).abs() < 1e-3, "the velocity of the body decays by 20: {s}");
+        assert!(
+            (s - 80.0).abs() < 1e-3,
+            "the velocity of the body decays by 20: {s}"
+        );
     }
 }
 
@@ -301,7 +315,10 @@ fn the_dead_are_dead_dead_at_once_without_a_death_animation() {
     let mut b = bench();
     assert!(!b.run(|game, eng| game.damage_player(eng, 0, None, 500.0, dmg::BULLET)));
     b.step(3);
-    assert_eq!(b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().deadflag), DEAD_DEAD);
+    assert_eq!(
+        b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().deadflag),
+        DEAD_DEAD
+    );
 }
 
 // ---- impulse 201 ----
@@ -313,7 +330,8 @@ fn spray_paints_a_decal_where_the_player_looks_every_decalfrequency() {
     };
     let mut b = Bench::on(dust2(&vfs));
     // The decal table the engine reads from `decals.wad`: only the name matters here.
-    b.server.set_decals(vec!["{shot1".to_string(), "{lambda06".to_string()]);
+    b.server
+        .set_decals(vec!["{shot1".to_string(), "{lambda06".to_string()]);
     b.run(|game, eng| {
         eng.set_cvar("sv_gravity", "0");
         assert!(game.spawn_player(eng, 0, Team::Ct, 0));
@@ -334,14 +352,17 @@ fn spray_paints_a_decal_where_the_player_looks_every_decalfrequency() {
                 ..Default::default()
             };
             common::run_cmd(game, eng, 0, &cmd, 0);
-            (eng.find_by_classname(None, "spraycan").is_some(), eng.ent(id).unwrap().impulse)
+            (
+                eng.find_by_classname(None, "spraycan").is_some(),
+                eng.ent(id).unwrap().impulse,
+            )
         })
     };
     let decals = |b: &Bench| {
         b.probe
             .messages()
             .iter()
-            .filter(|m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == 116 || *te_type == 104))
+            .filter(|m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == cs_proto48::tempent::te::PLAYERDECAL))
             .count()
     };
     // The can is made at once with the sound; it paints and is gone a tenth of a second later.
@@ -350,7 +371,11 @@ fn spray_paints_a_decal_where_the_player_looks_every_decalfrequency() {
     assert_eq!(left_over, 0, "the impulse is consumed");
     b.step(20);
     assert!(!b.run(|_, eng| eng.find_by_classname(None, "spraycan").is_some()));
-    assert_eq!(decals(&b), 1, "one `TE_WORLDDECAL`/`TE_DECAL` of `DECAL_LAMBDA6`");
+    assert_eq!(
+        decals(&b),
+        1,
+        "one `TE_PLAYERDECAL` emitted for impulse 201 spray"
+    );
     // `decalfrequency` (30 s): a second spray at once does nothing, one after it does.
     let (can, _) = spray(&mut b);
     assert!(!can);
@@ -370,7 +395,11 @@ fn sighted(friend: bool, spectator: bool) -> Bench {
         game.place_player(eng, 2, Vec3::new(0.0, -6000.0, 100.0));
         game.place_player(eng, 3, Vec3::new(0.0, -7000.0, 100.0));
         game.place_player(eng, 0, Vec3::new(0.0, 0.0, 100.0));
-        game.place_player(eng, if friend { 1 } else { 2 }, Vec3::new(200.0, 0.0, 100.0));
+        game.place_player(
+            eng,
+            if friend { 1 } else { 2 },
+            Vec3::new(200.0, 0.0, 100.0),
+        );
         // What the joins showed is forgotten, but the round has started (`DHF_ROUND_STARTED`).
         for slot in 0..4 {
             game.set_display_history(slot, 1 << 1);
@@ -443,7 +472,10 @@ fn the_first_kills_of_a_teammate_and_of_an_enemy_are_hints() {
     b.step(800);
     assert_eq!(
         hints(&b),
-        ["#Hint_try_not_to_injure_teammates", "#Hint_careful_around_teammates"]
+        [
+            "#Hint_try_not_to_injure_teammates",
+            "#Hint_careful_around_teammates"
+        ]
     );
     // An enemy: `#Hint_win_round_by_killing_enemy`.
     b.step(500);
@@ -454,13 +486,22 @@ fn the_first_kills_of_a_teammate_and_of_an_enemy_are_hints() {
     }));
     // (The hints of what the probe sees meanwhile wait in the queue too.)
     b.step(1500);
-    assert!(hints(&b).contains(&"#Hint_win_round_by_killing_enemy".to_string()), "{:?}", hints(&b));
+    assert!(
+        hints(&b).contains(&"#Hint_win_round_by_killing_enemy".to_string()),
+        "{:?}",
+        hints(&b)
+    );
 }
 
 #[test]
 fn a_player_punished_for_a_team_kill_is_told_when_it_dies() {
     let mut b = four_players();
-    b.run(|game, _| game.state_mut().players[0].as_mut().unwrap().punished_for_tk = true);
+    b.run(|game, _| {
+        game.state_mut().players[0]
+            .as_mut()
+            .unwrap()
+            .punished_for_tk = true
+    });
     b.probe.clear_messages();
     assert!(!b.run(|game, eng| game.damage_player(eng, 0, None, 500.0, dmg::BULLET)));
     b.step(800);
@@ -480,5 +521,8 @@ fn a_dead_player_has_the_entity_think_of_player_death_think_too() {
     assert!(at > now, "the think is scheduled: {at}");
     b.step(100);
     let (later, t) = b.run(|_, eng| (eng.ent(eng.client_edict(0)).unwrap().nextthink, eng.time()));
-    assert!(later > 0.0 && later <= t + 0.2, "it keeps rescheduling: {later} at {t}");
+    assert!(
+        later > 0.0 && later <= t + 0.2,
+        "it keeps rescheduling: {later} at {t}"
+    );
 }

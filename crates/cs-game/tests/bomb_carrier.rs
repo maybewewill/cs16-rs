@@ -16,9 +16,9 @@ use common::{Bench, command, commands_of, entity, spawns};
 use cs_assets::bsp::Entity;
 use cs_engine::consts::{FL_ONGROUND, SOLID_TRIGGER};
 use cs_engine::{EdictId, EngineApi, GameDll, ServerConfig, ServerMap};
+use cs_game::CsGame;
 use cs_game::player::{Team, dmg};
 use cs_game::weapons::{WeaponId, ammo_index};
-use cs_game::CsGame;
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::usermsg::CsUserMsg;
@@ -284,7 +284,10 @@ fn dropping_the_bomb_sends_bomb_drop() {
         .into_iter()
         .filter(|m| matches!(m, CsUserMsg::BombDrop { planted: false, .. }))
         .count();
-    assert!(periodic_drops >= 2, "expected >= 2 BombThink ticks, got {periodic_drops}");
+    assert!(
+        periodic_drops >= 2,
+        "expected >= 2 BombThink ticks, got {periodic_drops}"
+    );
     assert_eq!(find_class(&mut b, "weaponbox").len(), 1);
 }
 
@@ -351,7 +354,7 @@ fn only_terrorists_pick_up_the_bomb() {
     b.run(|game, eng| {
         game.client_command(eng, 0, &["drop".to_string(), "weapon_c4".to_string()]);
     });
-    // Let the dropped box settle and run think so its bbox widens (while on ground).
+    // Let the dropped box settle, separate from thrower, and clear the 0.6s drop guard.
     let box_id = find_class(&mut b, "weaponbox")[0];
     b.run(move |_, eng| {
         let world = eng.world();
@@ -359,8 +362,10 @@ fn only_terrorists_pick_up_the_bomb() {
         v.flags |= FL_ONGROUND;
         v.groundentity = Some(world);
         v.velocity = Vec3::ZERO;
+        let away = v.origin + Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(box_id, away);
     });
-    b.step(15);
+    b.step(70);
 
     // CT touches the box: rejected!
     b.run(move |game, eng| {
@@ -378,7 +383,10 @@ fn only_terrorists_pick_up_the_bomb() {
         let box_pos = eng.ent(box_id).unwrap().origin;
         game.place_player(eng, 0, box_pos);
         game.touch(eng, box_id, eng.client_edict(0));
-        assert!(eng.ent(box_id).is_none(), "weaponbox must be removed on C4 pickup");
+        assert!(
+            eng.ent(box_id).is_none(),
+            "weaponbox must be removed on C4 pickup"
+        );
         let p = game.state().players[0].as_ref().unwrap();
         assert!(p.has_c4);
         assert!(!game.state().rules.bomb_dropped);
@@ -410,8 +418,16 @@ fn defuser_purchase_as_regamedll() {
         common::spawn_at("info_player_start", "100 0 0"),
         common::spawn_at("info_player_deathmatch", "-100 0 0"),
         entity(&[("classname", "func_bomb_target"), ("origin", "1000 0 0")]),
-        entity(&[("classname", "func_buyzone"), ("origin", "100 0 0"), ("team", "2")]),
-        entity(&[("classname", "func_buyzone"), ("origin", "-100 0 0"), ("team", "1")]),
+        entity(&[
+            ("classname", "func_buyzone"),
+            ("origin", "100 0 0"),
+            ("team", "2"),
+        ]),
+        entity(&[
+            ("classname", "func_buyzone"),
+            ("origin", "-100 0 0"),
+            ("team", "1"),
+        ]),
     ];
     let mut b = Bench::with_config(
         ServerMap::stub_with_entities("test", entities),
@@ -491,7 +507,11 @@ fn defuser_drops_at_death() {
         common::spawn_at("info_player_start", "300 0 0"),
         common::spawn_at("info_player_deathmatch", "-100 0 0"),
         entity(&[("classname", "func_bomb_target"), ("origin", "1000 0 0")]),
-        entity(&[("classname", "func_buyzone"), ("origin", "100 0 0"), ("team", "2")]),
+        entity(&[
+            ("classname", "func_buyzone"),
+            ("origin", "100 0 0"),
+            ("team", "2"),
+        ]),
     ];
     let mut b = Bench::with_config(
         ServerMap::stub_with_entities("test", entities),

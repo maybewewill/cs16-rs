@@ -586,24 +586,27 @@ impl Player {
             autobuy_list: vec![
                 "m4a1".into(),
                 "ak47".into(),
-                "vesthelm".into(),
-                "vest".into(),
-                "defuser".into(),
+                "famas".into(),
+                "galil".into(),
+                "p90".into(),
+                "mp5".into(),
                 "primammo".into(),
                 "secammo".into(),
+                "defuser".into(),
+                "vesthelm".into(),
+                "vest".into(),
             ],
             rebuy_order: vec![
                 "PrimaryWeapon".into(),
                 "PrimaryAmmo".into(),
-                "SecondaryWeapon".into(),
-                "SecondaryAmmo".into(),
-                "Armor".into(),
                 "Defuser".into(),
+                "Armor".into(),
                 "HEGrenade".into(),
                 "Flashbang".into(),
                 "SmokeGrenade".into(),
+                "SecondaryWeapon".into(),
+                "SecondaryAmmo".into(),
                 "NightVision".into(),
-                "TacticalShield".into(),
             ],
             rebuy_record: RebuyRecord::default(),
             resume_zoom: false,
@@ -1103,23 +1106,44 @@ pub(crate) fn model_name(team: Team, class: u8) -> &'static str {
     }
 }
 
+/// Full studio model path for a player's CS team/class (or VIP) so server
+/// `LookupSequence`/`LookupActivity` and `SV_HullForStudioModel` hitboxes use the 111-sequence
+/// CS 1.6 rig.
+pub(crate) fn player_model_path(team: Team, class: u8, is_vip: bool) -> &'static str {
+    if is_vip {
+        return "models/player/vip/vip.mdl";
+    }
+    match team {
+        Team::Ct => match class {
+            2 => "models/player/gsg9/gsg9.mdl",
+            3 => "models/player/sas/sas.mdl",
+            4 => "models/player/gign/gign.mdl",
+            _ => "models/player/urban/urban.mdl",
+        },
+        Team::Terrorist => match class {
+            2 => "models/player/leet/leet.mdl",
+            3 => "models/player/arctic/arctic.mdl",
+            4 => "models/player/guerilla/guerilla.mdl",
+            _ => "models/player/terror/terror.mdl",
+        },
+        Team::Unassigned | Team::Spectator => "models/player.mdl",
+    }
+}
+
 /// `SetClientUserInfoModel` and `SetNewPlayerModel` of `HandleMenu_ChooseAppearance`: the player
 /// of `slot` wears appearance `class` of `team` (the userinfo `model` key the clients render it
-/// by) on the team's default model file; a player on no team gets the plain `player.mdl`.
+/// by) and assigns the matching `models/player/<class>/<class>.mdl` onto the edict.
 pub(crate) fn apply_model(eng: &mut EngineApi<'_>, slot: u8, team: Team, class: u8) {
-    let file = match team {
-        Team::Terrorist => {
-            eng.set_client_key(slot, "model", model_name(team, class));
-            "models/player/terror/terror.mdl"
-        }
-        Team::Ct => {
-            eng.set_client_key(slot, "model", model_name(team, class));
-            "models/player/urban/urban.mdl"
-        }
-        Team::Unassigned | Team::Spectator => "models/player.mdl",
-    };
+    if matches!(team, Team::Terrorist | Team::Ct) {
+        eng.set_client_key(slot, "model", model_name(team, class));
+    }
+    let file = player_model_path(team, class, false);
     let id = eng.client_edict(slot);
-    eng.set_model(id, file);
+    if eng.model_index(file).is_some() {
+        eng.set_model(id, file);
+    } else {
+        eng.set_model(id, "models/player.mdl");
+    }
 }
 
 /// Spawns the player of `slot` on `team` with appearance `class`: `CBasePlayer::Spawn` of a
@@ -1248,12 +1272,24 @@ pub(crate) fn spawn(
     };
     let body = if is_vip { 0 } else { u8::from(p.has_defuser) };
 
-    if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
-        eng.set_model(id, "models/player.mdl");
-    }
     let custom_model = g.players[index]
         .as_ref()
         .and_then(|p| p.custom_model.clone());
+    let edict_model = if let Some(ref custom) = custom_model {
+        let custom_path = format!("models/player/{custom}/{custom}.mdl");
+        if eng.model_index(&custom_path).is_some() {
+            custom_path
+        } else {
+            player_model_path(team, class, is_vip).to_string()
+        }
+    } else {
+        player_model_path(team, class, is_vip).to_string()
+    };
+    if eng.model_index(&edict_model).is_some() {
+        eng.set_model(id, &edict_model);
+    } else if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
+        eng.set_model(id, "models/player.mdl");
+    }
     eng.set_client_key(
         slot,
         "model",
@@ -1813,6 +1849,34 @@ fn run_cmd_body(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cmd: &Gold
         // movement below is `PM_SpectatorMove` (`PM_Move` follows `PreThink` in `SV_RunCmd`).
     }
     if alive {
+        if let Some(view_ent) = eng.view_entity(slot)
+            && view_ent != id
+        {
+            const EXIT_CAM_BUTTONS: u16 = (cs_sim::pm::consts::IN_FORWARD
+                | cs_sim::pm::consts::IN_BACK
+                | cs_sim::pm::consts::IN_MOVELEFT
+                | cs_sim::pm::consts::IN_MOVERIGHT
+                | cs_sim::pm::consts::IN_JUMP
+                | cs_sim::pm::consts::IN_DUCK) as u16;
+            let moved = cmd_copy.forwardmove != 0.0
+                || cmd_copy.sidemove != 0.0
+                || cmd_copy.upmove != 0.0
+                || cmd_copy.buttons & EXIT_CAM_BUTTONS != 0;
+            if moved {
+                crate::entity::use_entity(
+                    g,
+                    eng,
+                    view_ent,
+                    Some(id),
+                    Some(id),
+                    crate::entity::UseType::Off,
+                    0.0,
+                );
+                if eng.view_entity(slot) == Some(view_ent) {
+                    eng.set_view(id, id);
+                }
+            }
+        }
         // `PreThink` (player.cpp:4984-4994): "if (pev->button & IN_JUMP) Jump();" and, trying to
         // duck, already ducked or ducking, `Duck()`. (`Duck` does something only for IN_DUCK.)
         if eng.ent(id).is_some_and(|v| v.button & IN_JUMP != 0) {
@@ -1882,7 +1946,7 @@ fn water_move(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     if movetype == MOVETYPE_NOCLIP || movetype == MOVETYPE_NONE || health < 0.0 {
         return;
     }
-    let (mut air_finished, mut pain_finished, mut pev_dmg, dmgtime) =
+    let (mut air_finished, mut pain_finished, mut pev_dmg, mut dmgtime) =
         (v.air_finished, v.pain_finished, v.dmg, v.dmgtime);
     if waterlevel != 3 {
         // Not underwater: play 'up for air' sound.
@@ -1980,9 +2044,20 @@ fn water_move(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         eng.emit_sound(id, CHAN_BODY, sample, 0.8, ATTN_NORM, PITCH_NORM);
     }
 
+    if flags & FL_INWATER == 0 {
+        dmgtime = 0.0;
+        if let Some(v) = eng.ent_mut(id) {
+            v.flags |= FL_INWATER;
+            v.dmgtime = 0.0;
+        }
+    }
+
     if watertype == CONTENT_LAVA {
         // Do damage.
         if dmgtime < time {
+            if let Some(v) = eng.ent_mut(id) {
+                v.dmgtime = time + 0.2;
+            }
             take_damage(
                 g,
                 eng,
@@ -1993,7 +2068,7 @@ fn water_move(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
                 dmg::BURN,
             );
         }
-    } else if watertype == CONTENT_SLIME {
+    } else if watertype == CONTENT_SLIME && dmgtime < time {
         if let Some(v) = eng.ent_mut(id) {
             v.dmgtime = time + 1.0;
         }
@@ -2006,12 +2081,6 @@ fn water_move(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             f32::from(waterlevel as u8) * 4.0,
             dmg::ACID,
         );
-    }
-    if flags & FL_INWATER == 0
-        && let Some(v) = eng.ent_mut(id)
-    {
-        v.flags |= FL_INWATER;
-        v.dmgtime = 0.0;
     }
 }
 
@@ -2848,7 +2917,11 @@ pub(crate) fn take_damage_with(
     }
 
     let mut ratio = ARMOR_RATIO;
-    if g.players[index].as_ref().is_some_and(|p| p.is_vip) {
+    let (is_vip, owns_shield) = g.players[index]
+        .as_ref()
+        .map_or((false, false), |p| (p.is_vip, p.owns_shield));
+    let shield_ratio = if owns_shield { 0.2 } else { 0.0 };
+    if is_vip {
         ratio *= 0.5;
     }
     let bonus = ARMOR_BONUS;
@@ -2861,7 +2934,6 @@ pub(crate) fn take_damage_with(
     } else if p.last_hit_group == HITGROUP_SHIELD && bits & dmg::BULLET != 0 {
         return false;
     }
-    // `HasShield()` (flShieldRatio 0.2) and `m_bIsVIP` (ratio * 0.5): neither exists yet.
 
     if bits & (dmg::EXPLOSION | dmg::BLAST) != 0 {
         if !p.alive {
@@ -2968,8 +3040,7 @@ pub(crate) fn take_damage_with(
             damage = (f64::from(damage) * 0.35) as f32;
         }
         if let Some(w) = attacker_weapon {
-            // `flRatio += flShieldRatio` (0 without a shield), then the weapon's multiplier.
-            ratio = weapon_armor_ratio(w, ratio);
+            ratio = weapon_armor_ratio(w, ratio + shield_ratio);
         }
         let hit_group = g.players[index]
             .as_ref()

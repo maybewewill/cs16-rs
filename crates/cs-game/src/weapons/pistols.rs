@@ -36,8 +36,8 @@
 //!   behaviours stateless.
 
 use cs_engine::consts::{FL_DUCKING, FL_ONGROUND};
-use cs_engine::{EngineApi, EdictId};
 use cs_engine::event_flags::FEV_NOTHOST;
+use cs_engine::{EdictId, EngineApi};
 use cs_sim::pm::math::angle_vectors;
 use glam::Vec3;
 
@@ -162,7 +162,10 @@ pub const ELITE_RELOAD_TIME: f32 = 4.5;
 /// is a float (an int minus a float), the `K` a double literal, and the product is cut to
 /// `float` by the parameter.
 fn spread_by_state(w: &WeaponCtx<'_, '_>, k: [f64; 4]) -> f32 {
-    let (flags, velocity) = w.eng.ent(w.edict()).map_or((0, Vec3::ZERO), |v| (v.flags, v.velocity));
+    let (flags, velocity) = w
+        .eng
+        .ent(w.edict())
+        .map_or((0, Vec3::ZERO), |v| (v.flags, v.velocity));
     spread_of(k, flags, velocity, w.weapon.accuracy)
 }
 
@@ -210,7 +213,11 @@ fn fire_on_empty(w: &mut WeaponCtx<'_, '_>) -> bool {
 /// `UTIL_MakeVectors(m_pPlayer->pev->v_angle + m_pPlayer->pev->punchangle)`: `v_forward`,
 /// `v_right`, `v_up`.
 fn make_vectors(w: &WeaponCtx<'_, '_>) -> (Vec3, Vec3, Vec3) {
-    angle_vectors(w.eng.ent(w.edict()).map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle))
+    angle_vectors(
+        w.eng
+            .ent(w.edict())
+            .map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle),
+    )
 }
 
 /// The vanilla recoil, `m_pPlayer->pev->punchangle.x -= amount`.
@@ -236,7 +243,16 @@ fn play_fire_event(
     bparam2: bool,
 ) {
     let event = w.eng.precache_event(event_name);
-    w.playback_event(FEV_NOTHOST, event, fparam1, fparam2, iparam1, iparam2, bparam1, bparam2);
+    w.playback_event(
+        FEV_NOTHOST,
+        event,
+        fparam1,
+        fparam2,
+        iparam1,
+        iparam2,
+        bparam1,
+        bparam2,
+    );
 }
 
 /// The weapons' `m_pPlayer->ammo_*` test of `Reload`: true when the legacy counter is 0 or
@@ -261,7 +277,11 @@ impl WeaponBehavior for Glock18 {
     /// `CGLOCK18::Precache` (`wpn_glock18.cpp`). `m_iShellId = m_iShell` is the brass of the
     /// client's event; the server does not use it.
     fn precache(&mut self, eng: &mut EngineApi<'_>) {
-        for model in ["models/v_glock18.mdl", "models/w_glock18.mdl", "models/shield/v_shield_glock18.mdl"] {
+        for model in [
+            "models/v_glock18.mdl",
+            "models/w_glock18.mdl",
+            "models/shield/v_shield_glock18.mdl",
+        ] {
             precache_model(eng, model);
         }
         for sound in [
@@ -303,8 +323,19 @@ impl WeaponBehavior for Glock18 {
                 self.use_decrement(),
             );
         }
-        let anim = if w.random_long(0, 1) != 0 { glock_anim::DRAW } else { glock_anim::DRAW2 };
-        w.default_deploy(&*self, "models/v_glock18.mdl", "models/p_glock18.mdl", anim, "onehanded", self.use_decrement())
+        let anim = if w.random_long(0, 1) != 0 {
+            glock_anim::DRAW
+        } else {
+            glock_anim::DRAW2
+        };
+        w.default_deploy(
+            &*self,
+            "models/v_glock18.mdl",
+            "models/p_glock18.mdl",
+            anim,
+            "onehanded",
+            self.use_decrement(),
+        )
     }
 
     /// `CGLOCK18::PrimaryAttack`: the burst mode and the semi-automatic mode have each their own
@@ -483,7 +514,11 @@ impl WeaponBehavior for Usp {
 
     /// `CUSP::Precache` (`wpn_usp.cpp`).
     fn precache(&mut self, eng: &mut EngineApi<'_>) {
-        for model in ["models/v_usp.mdl", "models/w_usp.mdl", "models/shield/v_shield_usp.mdl"] {
+        for model in [
+            "models/v_usp.mdl",
+            "models/w_usp.mdl",
+            "models/shield/v_shield_usp.mdl",
+        ] {
             precache_model(eng, model);
         }
         for sound in [
@@ -527,7 +562,14 @@ impl WeaponBehavior for Usp {
         } else {
             usp_anim::UNSIL_DRAW
         };
-        w.default_deploy(&*self, "models/v_usp.mdl", "models/p_usp.mdl", anim, "onehanded", self.use_decrement())
+        w.default_deploy(
+            &*self,
+            "models/v_usp.mdl",
+            "models/p_usp.mdl",
+            anim,
+            "onehanded",
+            self.use_decrement(),
+        )
     }
 
     /// `CUSP::PrimaryAttack`: the silenced gun is a little less accurate on the move.
@@ -595,7 +637,7 @@ impl WeaponBehavior for Usp {
                 w.send_weapon_anim(shield_anim::IDLE_UP, self.use_decrement());
             }
         } else if w.weapon.clip != 0 {
-            let anim = if !w.weapon.weapon_state & WPNSTATE_USP_SILENCED != 0 {
+            let anim = if (w.weapon.weapon_state & WPNSTATE_USP_SILENCED) == 0 {
                 usp_anim::UNSIL_IDLE
             } else {
                 usp_anim::IDLE
@@ -670,7 +712,16 @@ fn usp_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, mut cycle_time: f32) {
     );
     let p = punch(w);
     let clip_empty = w.weapon.clip == 0;
-    play_fire_event(w, "events/usp.sc", dir.x, dir.y, (p.x * 100.0) as i32, 0, clip_empty, silenced);
+    play_fire_event(
+        w,
+        "events/usp.sc",
+        dir.x,
+        dir.y,
+        (p.x * 100.0) as i32,
+        0,
+        clip_empty,
+        silenced,
+    );
 
     // `SetSuitUpdate("!HEV_AMO0")`: no suit.
     w.weapon.time_weapon_idle = 2.0;
@@ -693,7 +744,11 @@ impl WeaponBehavior for P228 {
 
     /// `CP228::Precache` (`wpn_p228.cpp`).
     fn precache(&mut self, eng: &mut EngineApi<'_>) {
-        for model in ["models/v_p228.mdl", "models/w_p228.mdl", "models/shield/v_shield_p228.mdl"] {
+        for model in [
+            "models/v_p228.mdl",
+            "models/w_p228.mdl",
+            "models/shield/v_shield_p228.mdl",
+        ] {
             precache_model(eng, model);
         }
         for sound in [
@@ -725,7 +780,14 @@ impl WeaponBehavior for P228 {
                 self.use_decrement(),
             )
         } else {
-            w.default_deploy(&*self, "models/v_p228.mdl", "models/p_p228.mdl", P228_DRAW, "onehanded", self.use_decrement())
+            w.default_deploy(
+                &*self,
+                "models/v_p228.mdl",
+                "models/p_p228.mdl",
+                P228_DRAW,
+                "onehanded",
+                self.use_decrement(),
+            )
         }
     }
 
@@ -746,7 +808,11 @@ impl WeaponBehavior for P228 {
         if legacy_ammo_empty(w, TAB_357SIG) {
             return;
         }
-        let anim = if w.has_shield() { shield_anim::RELOAD } else { P228_RELOAD };
+        let anim = if w.has_shield() {
+            shield_anim::RELOAD
+        } else {
+            P228_RELOAD
+        };
         let max_clip = w.max_clip();
         if w.default_reload(max_clip, anim, P228_RELOAD_TIME) {
             w.set_animation(PlayerAnim::Reload);
@@ -860,7 +926,11 @@ impl WeaponBehavior for Deagle {
 
     /// `CDEAGLE::Precache` (`wpn_deagle.cpp`).
     fn precache(&mut self, eng: &mut EngineApi<'_>) {
-        for model in ["models/v_deagle.mdl", "models/shield/v_shield_deagle.mdl", "models/w_deagle.mdl"] {
+        for model in [
+            "models/v_deagle.mdl",
+            "models/shield/v_shield_deagle.mdl",
+            "models/w_deagle.mdl",
+        ] {
             precache_model(eng, model);
         }
         for sound in [
@@ -892,7 +962,14 @@ impl WeaponBehavior for Deagle {
                 self.use_decrement(),
             )
         } else {
-            w.default_deploy(&*self, "models/v_deagle.mdl", "models/p_deagle.mdl", DEAGLE_DRAW, "onehanded", self.use_decrement())
+            w.default_deploy(
+                &*self,
+                "models/v_deagle.mdl",
+                "models/p_deagle.mdl",
+                DEAGLE_DRAW,
+                "onehanded",
+                self.use_decrement(),
+            )
         }
     }
 
@@ -1023,7 +1100,11 @@ impl WeaponBehavior for FiveSeven {
 
     /// `CFiveSeven::Precache` (`wpn_fiveseven.cpp`).
     fn precache(&mut self, eng: &mut EngineApi<'_>) {
-        for model in ["models/v_fiveseven.mdl", "models/w_fiveseven.mdl", "models/shield/v_shield_fiveseven.mdl"] {
+        for model in [
+            "models/v_fiveseven.mdl",
+            "models/w_fiveseven.mdl",
+            "models/shield/v_shield_fiveseven.mdl",
+        ] {
             precache_model(eng, model);
         }
         for sound in [
@@ -1055,7 +1136,14 @@ impl WeaponBehavior for FiveSeven {
                 self.use_decrement(),
             )
         } else {
-            w.default_deploy(&*self, "models/v_fiveseven.mdl", "models/p_fiveseven.mdl", FIVESEVEN_DRAW, "onehanded", self.use_decrement())
+            w.default_deploy(
+                &*self,
+                "models/v_fiveseven.mdl",
+                "models/p_fiveseven.mdl",
+                FIVESEVEN_DRAW,
+                "onehanded",
+                self.use_decrement(),
+            )
         }
     }
 
@@ -1216,7 +1304,14 @@ impl WeaponBehavior for Elite {
         if w.weapon.clip & 1 == 0 {
             w.weapon.weapon_state |= WPNSTATE_ELITE_LEFT;
         }
-        w.default_deploy(&*self, "models/v_elite.mdl", "models/p_elite.mdl", elite_anim::DRAW, "dualpistols", self.use_decrement())
+        w.default_deploy(
+            &*self,
+            "models/v_elite.mdl",
+            "models/p_elite.mdl",
+            elite_anim::DRAW,
+            "dualpistols",
+            self.use_decrement(),
+        )
     }
 
     /// `CELITE::PrimaryAttack`.
@@ -1242,7 +1337,11 @@ impl WeaponBehavior for Elite {
     fn weapon_idle(&mut self, w: &mut WeaponCtx<'_, '_>) {
         w.reset_empty_sound();
         if w.weapon.time_weapon_idle <= 0.0 && w.weapon.clip != 0 {
-            let anim = if w.weapon.clip == 1 { elite_anim::IDLE_LEFTEMPTY } else { elite_anim::IDLE };
+            let anim = if w.weapon.clip == 1 {
+                elite_anim::IDLE_LEFTEMPTY
+            } else {
+                elite_anim::IDLE
+            };
             w.weapon.time_weapon_idle = 60.0;
             w.send_weapon_anim(anim, self.use_decrement());
         }
@@ -1324,7 +1423,16 @@ fn elite_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, mut cycle_time: f32) {
         seed,
     );
     let clip = w.weapon.clip;
-    play_fire_event(w, event, time_diff, dir.x, (dir.y * 100.0) as i32, clip, false, false);
+    play_fire_event(
+        w,
+        event,
+        time_diff,
+        dir.x,
+        (dir.y * 100.0) as i32,
+        clip,
+        false,
+        false,
+    );
 
     // `SetSuitUpdate("!HEV_AMO0")`: no suit.
     w.weapon.time_weapon_idle = 2.0;
@@ -1358,11 +1466,27 @@ mod tests {
             // In the air, whatever else (ducking, running).
             assert_eq!(spread_of(k, FL_DUCKING, run, acc), want(k[0]), "{name} air");
             // On the ground and moving (also when ducking), ducking, standing.
-            assert_eq!(spread_of(k, FL_ONGROUND, run, acc), want(k[1]), "{name} moving");
-            assert_eq!(spread_of(k, FL_ONGROUND | FL_DUCKING, run, acc), want(k[1]), "{name} moving ducked");
-            assert_eq!(spread_of(k, FL_ONGROUND | FL_DUCKING, Vec3::ZERO, acc), want(k[2]), "{name} ducking");
+            assert_eq!(
+                spread_of(k, FL_ONGROUND, run, acc),
+                want(k[1]),
+                "{name} moving"
+            );
+            assert_eq!(
+                spread_of(k, FL_ONGROUND | FL_DUCKING, run, acc),
+                want(k[1]),
+                "{name} moving ducked"
+            );
+            assert_eq!(
+                spread_of(k, FL_ONGROUND | FL_DUCKING, Vec3::ZERO, acc),
+                want(k[2]),
+                "{name} ducking"
+            );
             // Only the 2D speed counts: a vertical speed is standing.
-            assert_eq!(spread_of(k, FL_ONGROUND, Vec3::new(0.0, 0.0, 300.0), acc), want(k[3]), "{name} standing");
+            assert_eq!(
+                spread_of(k, FL_ONGROUND, Vec3::new(0.0, 0.0, 300.0), acc),
+                want(k[3]),
+                "{name} standing"
+            );
         }
         // `1 - m_flAccuracy` is a float; the product is a double cut to float.
         assert_eq!(

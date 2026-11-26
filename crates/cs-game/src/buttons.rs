@@ -9,7 +9,8 @@ use crate::GameState;
 use crate::entity::{
     FCAP_ACROSS_TRANSITION, FCAP_CONTINUOUS_USE, FCAP_IMPULSE_USE, GameEntity, UseType,
 };
-use crate::player::player_slot;
+use crate::menus::atoi;
+use crate::player::{ATTN_NORM, CHAN_VOICE, PITCH_NORM, player_slot};
 use crate::targets::{is_master_triggered, use_targets};
 use crate::world::{atof, brush_model_number, set_movedir};
 
@@ -22,12 +23,49 @@ const SF_ROTBUTTON_REVERSE: u32 = 1 << 1;
 const SF_ROTBUTTON_X_AXIS: u32 = 1 << 6;
 const SF_ROTBUTTON_Y_AXIS: u32 = 1 << 7;
 
-const SF_MOMENTARY_DOOR: u32 = 1 << 0;
-const SF_MOMENTARY_NOT_SOLID: u32 = 1 << 4;
+const SF_MOMENTARY_NOT_SOLID: u32 = 1 << 0;
 const SF_MOMENTARY_AUTO_RETURN: u32 = 1 << 4;
 
 const SF_BTARGET_USE: u32 = 1 << 0;
 const SF_BTARGET_ON: u32 = 1 << 1;
+
+/// `ButtonSound(int sound)` (`buttons.cpp`, ReGameDLL_CS).
+fn button_sound(index: i32) -> Option<&'static str> {
+    match index {
+        0 => None,
+        1 => Some("buttons/button1.wav"),
+        2 => Some("buttons/button2.wav"),
+        3 => Some("buttons/button3.wav"),
+        4 => Some("buttons/button4.wav"),
+        5 => Some("buttons/button5.wav"),
+        6 => Some("buttons/button6.wav"),
+        7 => Some("buttons/button7.wav"),
+        8 => Some("buttons/button8.wav"),
+        9 => Some("buttons/button9.wav"),
+        10 => Some("buttons/button10.wav"),
+        11 => Some("buttons/button11.wav"),
+        14 => Some("buttons/lightswitch2.wav"),
+        21 => Some("buttons/lever1.wav"),
+        22 => Some("buttons/lever2.wav"),
+        23 => Some("buttons/lever3.wav"),
+        24 => Some("buttons/lever4.wav"),
+        25 => Some("buttons/lever5.wav"),
+        _ => Some("buttons/button9.wav"),
+    }
+}
+
+fn precache_button_sound(
+    eng: &mut EngineApi<'_>,
+    keys: &[(String, String)],
+    key: &str,
+) -> Option<&'static str> {
+    let idx = key_str(keys, key).map(atoi).unwrap_or(0);
+    let sample = button_sound(idx);
+    if let Some(s) = sample {
+        let _ = eng.precache_sound(s);
+    }
+    sample
+}
 
 fn key_str<'a>(keys: &'a [(String, String)], name: &str) -> Option<&'a str> {
     keys.iter()
@@ -65,6 +103,8 @@ pub(crate) struct FuncButton {
     spawn_health: f32,
     damageable: bool,
     master: String,
+    sound: Option<&'static str>,
+    locked_sound: Option<&'static str>,
     touch_only: bool,
     dont_move: bool,
     toggle: bool,
@@ -82,6 +122,8 @@ impl Default for FuncButton {
             spawn_health: 0.0,
             damageable: false,
             master: String::new(),
+            sound: None,
+            locked_sound: None,
             touch_only: false,
             dont_move: false,
             toggle: false,
@@ -92,14 +134,26 @@ impl Default for FuncButton {
 }
 
 impl FuncButton {
-    fn press(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, activator: Option<EdictId>) {
+    fn press(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        activator: Option<EdictId>,
+    ) {
         if !is_master_triggered(g, eng, &self.master, activator) {
+            if let Some(s) = self.locked_sound {
+                eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+            }
             return;
         }
         match self.state {
             ButtonState::GoingDown | ButtonState::GoingUp => return,
             ButtonState::Pressed if !self.toggle => return,
             ButtonState::Pressed => {
+                if let Some(s) = self.sound {
+                    eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+                }
                 // Toggle back to unpressed position.
                 self.return_to_ready(eng, id);
                 use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
@@ -108,6 +162,9 @@ impl FuncButton {
             ButtonState::Ready => {}
         }
 
+        if let Some(s) = self.sound {
+            eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+        }
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
         crate::kz::on_func_button_press(g, eng, id, activator);
         if self.dont_move || self.pos1 == self.pos2 {
@@ -194,6 +251,8 @@ impl GameEntity for FuncButton {
         let lip = key_str(keys, "lip").map(atof).unwrap_or(4.0);
         let health = key_str(keys, "health").map(atof).unwrap_or(0.0);
         self.master = key_str(keys, "master").unwrap_or("").to_string();
+        self.sound = precache_button_sound(eng, keys, "sounds");
+        self.locked_sound = precache_button_sound(eng, keys, "locked_sound");
         self.speed = if speed > 0.0 { speed } else { 40.0 };
         self.wait = wait;
         self.spawn_health = health;
@@ -331,6 +390,8 @@ pub(crate) struct FuncRotButton {
     spawn_health: f32,
     damageable: bool,
     master: String,
+    sound: Option<&'static str>,
+    locked_sound: Option<&'static str>,
     touch_only: bool,
     toggle: bool,
     state: ButtonState,
@@ -346,6 +407,8 @@ impl Default for FuncRotButton {
             spawn_health: 0.0,
             damageable: false,
             master: String::new(),
+            sound: None,
+            locked_sound: None,
             touch_only: false,
             toggle: false,
             state: ButtonState::Ready,
@@ -354,7 +417,13 @@ impl Default for FuncRotButton {
 }
 
 impl FuncRotButton {
-    fn move_angles(&mut self, eng: &mut EngineApi<'_>, id: EdictId, dest: Vec3, state: ButtonState) {
+    fn move_angles(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        dest: Vec3,
+        state: ButtonState,
+    ) {
         self.state = state;
         let speed = self.speed;
         if let Some(v) = eng.ent_mut(id) {
@@ -405,6 +474,8 @@ impl GameEntity for FuncRotButton {
         let distance = key_str(keys, "distance").map(atof).unwrap_or(90.0);
         let health = key_str(keys, "health").map(atof).unwrap_or(0.0);
         self.master = key_str(keys, "master").unwrap_or("").to_string();
+        self.sound = precache_button_sound(eng, keys, "sounds");
+        self.locked_sound = precache_button_sound(eng, keys, "locked_sound");
         self.speed = if speed > 0.0 { speed } else { 40.0 };
         self.wait = wait;
         self.spawn_health = health;
@@ -456,14 +527,23 @@ impl GameEntity for FuncRotButton {
         _value: f32,
     ) {
         if !is_master_triggered(g, eng, &self.master, activator) {
+            if let Some(s) = self.locked_sound {
+                eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+            }
             return;
         }
         match self.state {
             ButtonState::Ready => {
+                if let Some(s) = self.sound {
+                    eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+                }
                 use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
                 self.move_angles(eng, id, self.angle2, ButtonState::GoingDown);
             }
             ButtonState::Pressed if self.toggle => {
+                if let Some(s) = self.sound {
+                    eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
+                }
                 use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
                 self.move_angles(eng, id, self.angle1, ButtonState::GoingUp);
             }
@@ -582,7 +662,6 @@ impl GameEntity for MomentaryRotButton {
     }
 
     fn object_caps(&self) -> i32 {
-        let _ = SF_MOMENTARY_DOOR;
         FCAP_ACROSS_TRANSITION | FCAP_CONTINUOUS_USE
     }
 
@@ -605,7 +684,7 @@ impl GameEntity for MomentaryRotButton {
         };
         v.solid = solid;
         v.movetype = MOVETYPE_PUSH;
-        self.auto_return = v.spawnflags & SF_MOMENTARY_AUTO_RETURN == 0;
+        self.auto_return = v.spawnflags & SF_MOMENTARY_AUTO_RETURN != 0;
         let axis = if v.spawnflags & SF_ROTBUTTON_X_AXIS != 0 {
             Vec3::Z
         } else if v.spawnflags & SF_ROTBUTTON_Y_AXIS != 0 {

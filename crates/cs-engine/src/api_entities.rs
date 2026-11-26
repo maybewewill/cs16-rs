@@ -9,17 +9,17 @@ use glam::Vec3;
 use crate::collision::{CONTENTS_EMPTY, Hull, NO_COLLISION, TraceResult};
 use crate::edict::{EdictId, EntVars};
 use crate::game::EngineApi;
+use crate::mapents::MAX_VALUE_BYTES;
 use crate::pm::{
     self, CONTENTS_LADDER, MAX_MOVEENTS, MAX_PHYSENTS, PmPhysEnts, PmTraceResult,
     physent_from_edict, reach_box, world_physent,
 };
+use crate::precache::PrecacheError;
 use crate::trace_ents::{EntTrace, move_bounds};
 use crate::world::consts::{
     FL_CLIENT, FL_MONSTERCLIP, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_SLIDEBOX,
 };
 use crate::world::free_entity;
-use crate::mapents::MAX_VALUE_BYTES;
-use crate::precache::PrecacheError;
 
 impl EngineApi<'_> {
     /// Simulation time in seconds (HLDS `gpGlobals->time`). It starts at `SV_TIME_AT_MAP_START`
@@ -191,7 +191,11 @@ impl EngineApi<'_> {
                         c - lo
                     }
                 };
-                let (dx, dy, dz) = (gap(center.x, lo.x, hi.x), gap(center.y, lo.y, hi.y), gap(center.z, lo.z, hi.z));
+                let (dx, dy, dz) = (
+                    gap(center.x, lo.x, hi.x),
+                    gap(center.y, lo.y, hi.y),
+                    gap(center.z, lo.z, hi.z),
+                );
                 dx * dx + dy * dy + dz * dz <= radius_sq
             })
             .map(|(id, _)| id)
@@ -218,6 +222,11 @@ impl EngineApi<'_> {
     /// Index of model `name` (case-insensitive, `\` and `/` alike); `None` if not precached.
     pub fn model_index(&self, name: &str) -> Option<u16> {
         self.precache.model_index(name)
+    }
+
+    /// `MODEL_FRAMES`: number of frames in precached sprite `index` (1 if unknown or non-sprite).
+    pub fn model_frames(&self, index: u16) -> u32 {
+        self.precache.model_frames(index)
     }
 
     /// Index of sound `name` (case-insensitive, `\` and `/` alike); `None` if not precached.
@@ -947,7 +956,10 @@ mod tests {
         // The origin alone is 360 away: the old origin test missed it.
         assert!(eng.ent(grenade).unwrap().origin.length() > 350.0);
         // A box on the far side of the centre is the same distance away.
-        assert_eq!(eng.entities_in_sphere(Vec3::new(700.0, 0.0, 0.0), 310.0), [outside]);
+        assert_eq!(
+            eng.entities_in_sphere(Vec3::new(700.0, 0.0, 0.0), 310.0),
+            [outside]
+        );
     }
 
     #[test]

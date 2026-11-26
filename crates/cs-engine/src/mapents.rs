@@ -85,7 +85,7 @@ fn parse_byte(value: &str) -> Option<u8> {
 
 /// Writes the keys the engine understands into `vars`; a value that does not parse leaves its
 /// field at the default.
-fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
+pub(crate) fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
     let get = |name: &str| {
         keys.iter()
             .find(|(k, _)| k == name)
@@ -132,6 +132,12 @@ fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
     }
     if let Some(color) = get("rendercolor").and_then(parse_vec3) {
         vars.rendercolor = color.to_array().map(|c| c.clamp(0.0, 255.0) as u8);
+    }
+    if let Some(skin) = get("skin").and_then(parse_number) {
+        vars.skin = skin.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+    }
+    if let Some(body) = get("body").and_then(parse_byte) {
+        vars.body = body;
     }
 }
 

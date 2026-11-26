@@ -28,11 +28,11 @@ use cs_sim::pm::math::angle_vectors;
 use glam::Vec3;
 
 use crate::GameState;
+use crate::player::EF_NOINTERP;
 use crate::player::{
     ATTN_NORM, CHAN_VOICE, HITGROUP_CHEST, HITGROUP_GENERIC, HITGROUP_HEAD, HITGROUP_LEFTARM,
     HITGROUP_RIGHTARM, HITGROUP_SHIELD, HITGROUP_STOMACH, PITCH_NORM,
 };
-use crate::player::EF_NOINTERP;
 use crate::random_in;
 use crate::weapons::core::PlayerAnim;
 
@@ -215,9 +215,15 @@ pub(crate) fn lookup_activity(model: Option<&StudioPoseData>, activity: i32, rng
 /// sequence `sequence`. A sequence outside the model gives 0 and 0, a sequence of one frame
 /// 256 and 0; without a model the rates stay as they are (`None`). An `int` index below 0 reads
 /// before the table in C; here it is taken as outside it (assumption).
-pub(crate) fn get_sequence_info(model: Option<&StudioPoseData>, sequence: i32) -> Option<(f32, f32)> {
+pub(crate) fn get_sequence_info(
+    model: Option<&StudioPoseData>,
+    sequence: i32,
+) -> Option<(f32, f32)> {
     let model = model?;
-    let Some(seq) = usize::try_from(sequence).ok().and_then(|i| model.sequences.get(i)) else {
+    let Some(seq) = usize::try_from(sequence)
+        .ok()
+        .and_then(|i| model.sequences.get(i))
+    else {
         return Some((0.0, 0.0));
     };
     if seq.numframes <= 1 {
@@ -233,7 +239,11 @@ pub(crate) fn get_sequence_info(model: Option<&StudioPoseData>, sequence: i32) -
 /// `GetSequenceFlags` (`animation.cpp`, read 2026-11-22).
 pub(crate) fn get_sequence_flags(model: Option<&StudioPoseData>, sequence: i32) -> i32 {
     model
-        .and_then(|m| usize::try_from(sequence).ok().and_then(|i| m.sequences.get(i)))
+        .and_then(|m| {
+            usize::try_from(sequence)
+                .ok()
+                .and_then(|i| m.sequences.get(i))
+        })
         .map_or(0, |s| s.flags)
 }
 
@@ -502,6 +512,11 @@ impl Anim<'_> {
                 if !self.st.sequence_loops {
                     self.pev.effects |= EF_NOINTERP;
                 }
+                if self.pev.sequence == anim_desired {
+                    self.reset_sequence_info();
+                } else {
+                    self.st.sequence_finished = false;
+                }
                 self.st.activity = self.st.ideal_activity;
             }
             ACT_HOLDBOMB => {
@@ -607,9 +622,17 @@ impl Anim<'_> {
                 };
             } else if speed > 135.0 {
                 // `m_flLastFired + 4.0f < gpGlobals->time`: a float sum.
+                // Never overwrite an active unfinished reload or attack upper-body sequence;
+                // legs still take `ACT_RUN` via `gaitsequence` below.
+                let upper_busy = !self.st.sequence_finished
+                    && matches!(
+                        self.st.activity,
+                        ACT_RELOAD | ACT_RANGE_ATTACK1 | ACT_RANGE_ATTACK2
+                    );
                 if self.st.last_fired + 4.0 < time
                     && self.st.activity != ACT_FLINCH
                     && self.st.activity != ACT_LARGE_FLINCH
+                    && !upper_busy
                 {
                     anim_desired = self.get_anim_desired("run", AnimationType::Normal);
                     if anim_desired == -1 {
@@ -723,7 +746,12 @@ impl Anim<'_> {
 /// `CBasePlayer::SetAnimation(anim)` for the player of `slot`: picks the sequence of the model's
 /// animation set for what the player does and writes it, the frame and the gait into the
 /// entity. Nothing happens for a player with no model.
-pub(crate) fn set_animation(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, anim: PlayerAnim) {
+pub(crate) fn set_animation(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    anim: PlayerAnim,
+) {
     let id = eng.client_edict(slot);
     let Some(v) = eng.ent(id) else {
         return;
@@ -738,8 +766,12 @@ pub(crate) fn set_animation(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8
     let Some(p) = players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
         return;
     };
-    let (has_shield, last_hit_group, high_damage, blast_vector) =
-        (p.owns_shield, p.last_hit_group, p.high_damage, p.blast_vector);
+    let (has_shield, last_hit_group, high_damage, blast_vector) = (
+        p.owns_shield,
+        p.last_hit_group,
+        p.high_damage,
+        p.blast_vector,
+    );
     let ext = p.anim_extension.clone();
     let mut a = Anim {
         model: model.as_deref(),
@@ -858,6 +890,9 @@ pub(crate) fn on_spawn(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     st.killed_by_grenade = false;
     st.last_fired = -15.0;
     st.headshot_killed = false;
+    st.activity = ACT_IDLE;
+    st.ideal_activity = ACT_IDLE;
+    st.sequence_finished = true;
     let sequence = lookup_activity(model.as_deref(), ACT_IDLE, rng);
     if let Some(v) = eng.ent_mut(id) {
         v.sequence = sequence as u16;
@@ -870,7 +905,11 @@ pub(crate) fn on_spawn(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 pub(crate) fn studio_frame_advance(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let id = eng.client_edict(slot);
     let time = eng.time() as f32;
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     let Some(v) = eng.ent_mut(id) else {
@@ -986,12 +1025,7 @@ fn calculate_pitch_blend(st: &mut AnimState, angles_x: f32) -> u8 {
 
 /// `CBasePlayer::CalculateYawBlend`: `pev->blending[0]`, the player's view yaw against the way
 /// the legs face (`StudioEstimateGait`), as 0 to 255.
-fn calculate_yaw_blend(
-    st: &mut AnimState,
-    origin: Vec3,
-    angles_y: f32,
-    frametime: f32,
-) -> u8 {
+fn calculate_yaw_blend(st: &mut AnimState, origin: Vec3, angles_y: f32, frametime: f32) -> u8 {
     const MAX_YAW: f32 = 255.0;
     studio_estimate_gait(st, origin, angles_y, frametime);
     // `Q_fmod(real_t(pev->angles.y - m_flGaityaw), 360)`.
@@ -1029,10 +1063,19 @@ pub(crate) fn studio_process_gait(g: &mut GameState, eng: &mut EngineApi<'_>, sl
     let Some(v) = eng.ent(id) else {
         return;
     };
-    let (origin, angles, gait_sequence, framerate, modelindex) =
-        (v.origin, v.angles, v.gaitsequence, v.framerate, v.modelindex);
+    let (origin, angles, gait_sequence, framerate, modelindex) = (
+        v.origin,
+        v.angles,
+        v.gaitsequence,
+        v.framerate,
+        v.modelindex,
+    );
     let model = eng.studio_model(modelindex);
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     // `m_iGaitsequence = pev->gaitsequence` comes just before the call in `PostThink`.

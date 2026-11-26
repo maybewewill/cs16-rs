@@ -340,6 +340,52 @@ impl EngineApi<'_> {
         CONTENTS_EMPTY
     }
 
+    /// Whether `pos` lies inside a solid brush (`SOLID_BSP`) entity's point hull (other than
+    /// `pass`), returning the first such brush edict. Handles rotated brush models as well as
+    /// axis-aligned ones (such as `func_wall` crates, bridges, and doors).
+    pub(crate) fn point_in_solid_bsp(&self, pos: Vec3, pass: EdictId) -> Option<EdictId> {
+        if !in_world(pos) {
+            return None;
+        }
+        let collision = self.map.collision()?;
+        let mut candidates = Vec::new();
+        let pad = Vec3::splat(0.1);
+        self.world
+            .solids_in_box(self.edicts, pos - pad, pos + pad, &mut candidates);
+        for id in candidates {
+            if id == pass {
+                continue;
+            }
+            let Some(v) = self.edicts.get(id).map(|e| &e.vars) else {
+                continue;
+            };
+            if v.solid != SOLID_BSP {
+                continue;
+            }
+            let Some(model) = brush_model(v).filter(|&m| m < collision.model_count()) else {
+                continue;
+            };
+            if !(v.absmin.cmple(pos).all() && pos.cmple(v.absmax).all())
+                || !in_world(v.origin)
+                || !v.angles.is_finite()
+            {
+                continue;
+            }
+            let hit = if v.angles != Vec3::ZERO {
+                let rel = pos - v.origin;
+                let (forward, right, up) = angle_vectors(v.angles);
+                let local_pos = Vec3::new(rel.dot(forward), -rel.dot(right), rel.dot(up));
+                collision.model_point_contents(model, Vec3::ZERO, local_pos, Hull::Point)
+            } else {
+                collision.model_point_contents(model, v.origin, pos, Hull::Point)
+            };
+            if hit == CONTENTS_SOLID {
+                return Some(id);
+            }
+        }
+        None
+    }
+
     /// `SV_Move` with its work counted (see [`MoveStats`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn move_counted(

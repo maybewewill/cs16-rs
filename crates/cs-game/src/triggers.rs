@@ -24,6 +24,7 @@ const SF_TRIGGER_HURT_START_OFF: u32 = 1 << 1;
 const SF_TRIGGER_HURT_NO_CLIENTS: u32 = 1 << 3;
 const SF_TRIGGER_HURT_CLIENTONLYFIRE: u32 = 1 << 4;
 const SF_TRIGGER_HURT_CLIENTONLYTOUCH: u32 = 1 << 5;
+const DMG_RADIATION: u32 = 1 << 18;
 
 const SF_TRIGGER_PUSH_ONCE: u32 = 1 << 0;
 const SF_TRIGGER_PUSH_START_OFF: u32 = 1 << 1;
@@ -45,7 +46,10 @@ fn spawn_brush_trigger(eng: &mut EngineApi<'_>, id: EdictId) -> bool {
     let Some(v) = eng.ent_mut(id) else {
         return false;
     };
-    if brush_model_number(&v.model).is_none() && (v.maxs - v.mins).length_squared() == 0.0 && has_coll {
+    if brush_model_number(&v.model).is_none()
+        && (v.maxs - v.mins).length_squared() == 0.0
+        && has_coll
+    {
         return false;
     }
     v.solid = SOLID_TRIGGER;
@@ -57,7 +61,12 @@ fn spawn_brush_trigger(eng: &mut EngineApi<'_>, id: EdictId) -> bool {
     true
 }
 
-fn can_touch_trigger(g: &GameState, eng: &EngineApi<'_>, trigger_id: EdictId, other: EdictId) -> bool {
+fn can_touch_trigger(
+    g: &GameState,
+    eng: &EngineApi<'_>,
+    trigger_id: EdictId,
+    other: EdictId,
+) -> bool {
     let Some(tv) = eng.ent(trigger_id) else {
         return false;
     };
@@ -99,7 +108,9 @@ impl GameEntity for TriggerBase {
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if can_touch_trigger(g, eng, id, other) && is_master_triggered(g, eng, &self.master, Some(other)) {
+        if can_touch_trigger(g, eng, id, other)
+            && is_master_triggered(g, eng, &self.master, Some(other))
+        {
             use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
         }
     }
@@ -157,7 +168,13 @@ impl GameEntity for TriggerMultiple {
 }
 
 impl TriggerMultiple {
-    fn activate(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, activator: Option<EdictId>) {
+    fn activate(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        activator: Option<EdictId>,
+    ) {
         if let Some(other) = activator
             && !can_touch_trigger(g, eng, id, other)
         {
@@ -233,7 +250,13 @@ impl GameEntity for TriggerOnce {
 }
 
 impl TriggerOnce {
-    fn fire_once(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, activator: Option<EdictId>) {
+    fn fire_once(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        activator: Option<EdictId>,
+    ) {
         if self.fired || !is_master_triggered(g, eng, &self.master, activator) {
             return;
         }
@@ -275,13 +298,20 @@ impl GameEntity for TriggerHurt {
         if !spawn_brush_trigger(eng, id) {
             return false;
         }
-        let start_off = eng.ent(id).is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
+        let start_off = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
         self.active = !start_off;
         if start_off {
             if let Some(v) = eng.ent_mut(id) {
                 v.solid = SOLID_NOT;
             }
             eng.link_entity(id, false);
+        } else if self.bits & DMG_RADIATION != 0 {
+            let due = eng.time() + 0.25;
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = due;
+            }
         }
         true
     }
@@ -301,15 +331,60 @@ impl GameEntity for TriggerHurt {
             UseType::Off => false,
             _ => !self.active,
         };
+        let due = if self.active && self.bits & DMG_RADIATION != 0 {
+            eng.time() + 0.25
+        } else {
+            0.0
+        };
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active { SOLID_TRIGGER } else { SOLID_NOT };
+            v.solid = if self.active {
+                SOLID_TRIGGER
+            } else {
+                SOLID_NOT
+            };
+            v.nextthink = due;
         }
         eng.link_entity(id, false);
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.active || self.bits & DMG_RADIATION == 0 {
+            return;
+        }
+        let Some((absmin, absmax)) = eng.ent(id).map(|v| (v.absmin, v.absmax)) else {
+            return;
+        };
+        for slot in 0..g.players.len() {
+            if !g.players[slot].as_ref().is_some_and(|p| p.alive) {
+                continue;
+            }
+            let pid = eng.client_edict(slot as u8);
+            let Some(pos) = eng.ent(pid).map(|v| v.origin + (v.mins + v.maxs) * 0.5) else {
+                continue;
+            };
+            let closest = pos.clamp(absmin, absmax);
+            let dist = (pos - closest).length();
+            if dist < 1000.0
+                && let Some(p) = g.players[slot].as_mut()
+            {
+                p.geiger_range = p.geiger_range.min(dist);
+            }
+        }
+        let due = eng.time() + 0.25;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = due;
+        }
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
         if !self.active {
             return;
+        }
+        if self.bits & DMG_RADIATION != 0
+            && let Some(slot) = player_slot(g, eng, other)
+            && let Some(p) = g.players.get_mut(slot).and_then(Option::as_mut)
+        {
+            p.geiger_range = 0.0;
         }
         let now = eng.time();
         if now < self.next_hurt {
@@ -327,9 +402,25 @@ impl GameEntity for TriggerHurt {
         }
         let half_damage = self.damage * 0.5;
         if let Some(slot) = player_slot(g, eng, other) {
-            player::take_damage(g, eng, slot as u8, Some(id), Some(id), half_damage, self.bits);
+            player::take_damage(
+                g,
+                eng,
+                slot as u8,
+                Some(id),
+                Some(id),
+                half_damage,
+                self.bits,
+            );
         } else {
-            crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), half_damage, self.bits);
+            crate::entity::take_damage_of(
+                g,
+                eng,
+                other,
+                Some(id),
+                Some(id),
+                half_damage,
+                self.bits,
+            );
         }
         self.next_hurt = now + 0.5;
         if (sf & SF_TRIGGER_HURT_CLIENTONLYFIRE == 0 || is_player)
@@ -343,10 +434,22 @@ impl GameEntity for TriggerHurt {
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         self.next_hurt = 0.0;
         self.fired_target = false;
-        let start_off = eng.ent(id).is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
+        let start_off = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
         self.active = !start_off;
+        let due = if self.active && self.bits & DMG_RADIATION != 0 {
+            eng.time() + 0.25
+        } else {
+            0.0
+        };
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active { SOLID_TRIGGER } else { SOLID_NOT };
+            v.solid = if self.active {
+                SOLID_TRIGGER
+            } else {
+                SOLID_NOT
+            };
+            v.nextthink = due;
         }
         eng.link_entity(id, false);
     }
@@ -403,7 +506,11 @@ impl GameEntity for TriggerPush {
             _ => !self.active,
         };
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active { SOLID_TRIGGER } else { SOLID_NOT };
+            v.solid = if self.active {
+                SOLID_TRIGGER
+            } else {
+                SOLID_NOT
+            };
         }
         eng.link_entity(id, false);
     }
@@ -440,10 +547,16 @@ impl GameEntity for TriggerPush {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let start_off = eng.ent(id).is_some_and(|v| v.spawnflags & SF_TRIGGER_PUSH_START_OFF != 0);
+        let start_off = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_TRIGGER_PUSH_START_OFF != 0);
         self.active = !start_off;
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active { SOLID_TRIGGER } else { SOLID_NOT };
+            v.solid = if self.active {
+                SOLID_TRIGGER
+            } else {
+                SOLID_NOT
+            };
         }
         eng.link_entity(id, false);
     }
@@ -466,7 +579,9 @@ impl GameEntity for TriggerTeleport {
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if !can_touch_trigger(g, eng, id, other) || !is_master_triggered(g, eng, &self.master, Some(other)) {
+        if !can_touch_trigger(g, eng, id, other)
+            || !is_master_triggered(g, eng, &self.master, Some(other))
+        {
             return;
         }
         let target = eng.ent(id).map(|v| v.target.clone()).unwrap_or_default();
@@ -510,7 +625,9 @@ impl GameEntity for TriggerGravity {
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if !can_touch_trigger(g, eng, id, other) || !is_master_triggered(g, eng, &self.master, Some(other)) {
+        if !can_touch_trigger(g, eng, id, other)
+            || !is_master_triggered(g, eng, &self.master, Some(other))
+        {
             return;
         }
         if let Some(ov) = eng.ent_mut(other) {
@@ -558,7 +675,10 @@ impl GameEntity for TriggerRelay {
         if self.fired {
             return;
         }
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_RELAY_FIREONCE != 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_RELAY_FIREONCE != 0)
+        {
             self.fired = true;
         }
         use_targets(g, eng, id, activator, self.trigger_type, 0.0);
@@ -718,21 +838,29 @@ impl GameEntity for TriggerAuto {
         if self.fired {
             return;
         }
-        if !self.globalstate.is_empty() && g.global_states.get(&self.globalstate).copied().unwrap_or(0) != 1 {
+        if !self.globalstate.is_empty()
+            && g.global_states.get(&self.globalstate).copied().unwrap_or(0) != 1
+        {
             let due = eng.time() + 0.1;
             if let Some(v) = eng.ent_mut(id) {
                 v.nextthink = due;
             }
             return;
         }
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_AUTO_FIREONCE != 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_AUTO_FIREONCE != 0)
+        {
             self.fired = true;
         }
         use_targets(g, eng, id, None, self.trigger_type, 0.0);
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_AUTO_FIREONCE == 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_AUTO_FIREONCE == 0)
+        {
             self.fired = false;
             let due = eng.time() + 0.1;
             if let Some(v) = eng.ent_mut(id) {
@@ -752,10 +880,20 @@ pub(crate) struct TriggerCdAudio {
 
 impl TriggerCdAudio {
     pub(crate) fn new(class: &'static str) -> Self {
-        Self { class, track: -1, played: false }
+        Self {
+            class,
+            track: -1,
+            played: false,
+        }
     }
 
-    fn play(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, activator: Option<EdictId>) {
+    fn play(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        activator: Option<EdictId>,
+    ) {
         if self.played {
             return;
         }
@@ -846,7 +984,12 @@ impl GameEntity for InfoNull {
     fn classname(&self) -> &'static str {
         "info_null"
     }
-    fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, _keys: &[(String, String)]) -> bool {
+    fn spawn(
+        &mut self,
+        _eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        _keys: &[(String, String)],
+    ) -> bool {
         false
     }
 }

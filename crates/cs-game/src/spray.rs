@@ -12,12 +12,13 @@
 //! the can paints the stock `DECAL_LAMBDA6` and is gone; the animated custom logo branch
 //! (`UTIL_PlayerDecalTrace`) is not ported.
 
-use cs_engine::{EdictId, EngineApi, MoveFilter};
+use cs_engine::{EdictId, EngineApi, MoveFilter, MsgDest};
+use cs_proto48::tempent;
 use cs_sim::pm::math::angle_vectors;
 use glam::Vec3;
 
 use crate::GameState;
-use crate::bullets::{decal_number, decal_trace};
+use crate::bullets::is_bsp_model;
 use crate::entity::{GameEntity, attach};
 use crate::player::{ATTN_NORM, CHAN_VOICE, PITCH_NORM};
 
@@ -48,13 +49,22 @@ pub(crate) fn paint_decal(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) 
     let (origin, view_ofs, v_angle) = (v.origin, v.view_ofs, v.v_angle);
     let (forward, _, _) = angle_vectors(v_angle);
     let eyes = origin + view_ofs;
-    let tr = eng.trace_line(eyes, eyes + forward * SPRAY_RANGE, MoveFilter::NoMonsters, Some(id));
+    let tr = eng.trace_line(
+        eyes,
+        eyes + forward * SPRAY_RANGE,
+        MoveFilter::NoMonsters,
+        Some(id),
+    );
     if tr.trace.fraction == 1.0 {
         return;
     }
     // "line hit something, so paint a decal": `gpGlobals->time + CVAR_GET_FLOAT("decalfrequency")`.
     let frequency = eng.cvar_f32("decalfrequency");
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.next_decal_time = now + frequency;
     }
     spawn_can(eng, id, origin, v_angle);
@@ -76,7 +86,14 @@ fn spawn_can(eng: &mut EngineApi<'_>, owner: EdictId, owner_origin: Vec3, v_angl
         v.nextthink = f64::from(now + 0.1);
     }
     attach(eng, can, Box::new(SprayCan));
-    eng.emit_sound(can, CHAN_VOICE, "player/sprayer.wav", 1.0, ATTN_NORM, PITCH_NORM);
+    eng.emit_sound(
+        can,
+        CHAN_VOICE,
+        "player/sprayer.wav",
+        1.0,
+        ATTN_NORM,
+        PITCH_NORM,
+    );
 }
 
 impl GameEntity for SprayCan {
@@ -84,17 +101,34 @@ impl GameEntity for SprayCan {
         "spraycan"
     }
 
-    /// `CSprayCan::Think` with no custom logo: a line of 128 units from the can along its
-    /// angles (`ignore_monsters`, the owner passed), `UTIL_DecalTrace(&tr, DECAL_LAMBDA6)`, and
-    /// the can is removed.
+    /// `CSprayCan::Think`: trace 128 units from the can along its angles (`ignore_monsters`,
+    /// passing the owner), emit `TE_PLAYERDECAL` so custom `tempdecal.wad` sprays and per-player
+    /// logos render for every client (falling back to `{lambda06`), and remove the can.
     fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         let Some(v) = eng.ent(id) else {
             return;
         };
         let (origin, angles, owner) = (v.origin, v.angles, v.owner);
         let (forward, _, _) = angle_vectors(angles);
-        let tr = eng.trace_line(origin, origin + forward * SPRAY_RANGE, MoveFilter::NoMonsters, owner);
-        decal_trace(eng, &tr, decal_number::LAMBDA6);
+        let tr = eng.trace_line(
+            origin,
+            origin + forward * SPRAY_RANGE,
+            MoveFilter::NoMonsters,
+            owner,
+        );
+        if tr.trace.fraction < 1.0 {
+            let valid_surface = match tr.ent {
+                Some(hit) => is_bsp_model(eng, hit),
+                None => true,
+            };
+            if valid_surface {
+                let entity = tr.ent.map_or(0, |hit| hit.index);
+                let player_slot = owner.map_or(1, |o| o.index.min(u16::from(u8::MAX)) as u8);
+                let decal_index = eng.decal_index("{lambda06").clamp(0, i32::from(u8::MAX)) as u8;
+                let te = tempent::player_decal(player_slot, tr.trace.end_pos, entity, decal_index);
+                eng.send_temp_entity(MsgDest::Broadcast, &te);
+            }
+        }
         eng.remove_entity(id);
     }
 }

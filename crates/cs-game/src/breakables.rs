@@ -31,15 +31,87 @@ const SF_ROTATING_START_ON: u32 = 1 << 0;
 const SF_ROTATING_BACKWARDS: u32 = 1 << 1;
 const SF_ROTATING_Z_AXIS: u32 = 1 << 2;
 const SF_ROTATING_X_AXIS: u32 = 1 << 3;
+const SF_ROTATING_HURT: u32 = 1 << 4;
 const SF_ROTATING_NOTSOLID: u32 = 1 << 6;
 
 const SF_PENDULUM_START_ON: u32 = 1 << 0;
 const SF_PENDULUM_PASSABLE: u32 = 1 << 3;
 const SF_PENDULUM_AUTO_RETURN: u32 = 1 << 4;
+const SF_PENDULUM_X_AXIS: u32 = 1 << 6;
+const SF_PENDULUM_Z_AXIS: u32 = 1 << 7;
 
 const SF_GUNTARGET_START_ON: u32 = 1 << 0;
 
+const MAT_GLASS: i32 = 0;
+const MAT_WOOD: i32 = 1;
+const MAT_METAL: i32 = 2;
+const MAT_FLESH: i32 = 3;
+const MAT_CINDER_BLOCK: i32 = 4;
+const MAT_CEILING_TILE: i32 = 5;
+const MAT_COMPUTER: i32 = 6;
 const MAT_UNBREAKABLE_GLASS: i32 = 7;
+const MAT_ROCKS: i32 = 8;
+
+/// `BREAK_*` flags for `TE_BREAKMODEL` (`common/const.h`).
+const BREAK_GLASS: u8 = 0x01;
+const BREAK_METAL: u8 = 0x02;
+const BREAK_FLESH: u8 = 0x04;
+const BREAK_WOOD: u8 = 0x08;
+pub(crate) const BREAK_TRANS: u8 = 0x20;
+const BREAK_CONCRETE: u8 = 0x40;
+
+pub(crate) fn material_break_flags(material: i32) -> u8 {
+    match material {
+        MAT_GLASS | MAT_UNBREAKABLE_GLASS => BREAK_GLASS,
+        MAT_WOOD => BREAK_WOOD,
+        MAT_METAL | MAT_COMPUTER => BREAK_METAL,
+        MAT_FLESH => BREAK_FLESH,
+        MAT_CINDER_BLOCK | MAT_ROCKS => BREAK_CONCRETE,
+        _ => 0,
+    }
+}
+
+pub(crate) fn material_hit_sounds(material: i32) -> &'static [&'static str] {
+    match material {
+        MAT_GLASS | MAT_COMPUTER | MAT_UNBREAKABLE_GLASS => &[
+            "debris/glass1.wav",
+            "debris/glass2.wav",
+            "debris/glass3.wav",
+        ],
+        MAT_WOOD => &["debris/wood1.wav", "debris/wood2.wav", "debris/wood3.wav"],
+        MAT_METAL => &[
+            "debris/metal1.wav",
+            "debris/metal2.wav",
+            "debris/metal3.wav",
+        ],
+        MAT_FLESH => &[
+            "debris/flesh1.wav",
+            "debris/flesh2.wav",
+            "debris/flesh3.wav",
+            "debris/flesh5.wav",
+            "debris/flesh6.wav",
+            "debris/flesh7.wav",
+        ],
+        MAT_CINDER_BLOCK | MAT_ROCKS => &[
+            "debris/concrete1.wav",
+            "debris/concrete2.wav",
+            "debris/concrete3.wav",
+        ],
+        _ => &[],
+    }
+}
+
+pub(crate) fn material_bust_sounds(material: i32) -> &'static [&'static str] {
+    match material {
+        MAT_GLASS | MAT_UNBREAKABLE_GLASS => &["debris/bustglass1.wav", "debris/bustglass2.wav"],
+        MAT_WOOD => &["debris/bustcrate1.wav", "debris/bustcrate2.wav"],
+        MAT_METAL | MAT_COMPUTER => &["debris/bustmetal1.wav", "debris/bustmetal2.wav"],
+        MAT_FLESH => &["debris/bustflesh1.wav", "debris/bustflesh2.wav"],
+        MAT_CINDER_BLOCK | MAT_ROCKS => &["debris/bustconcrete1.wav", "debris/bustconcrete2.wav"],
+        MAT_CEILING_TILE => &["debris/bustceiling.wav"],
+        _ => &[],
+    }
+}
 
 fn key_str<'a>(keys: &'a [(String, String)], name: &str) -> Option<&'a str> {
     keys.iter()
@@ -62,6 +134,7 @@ fn brush_solid_or_bbox(eng: &EngineApi<'_>, id: EdictId, not_solid: bool) -> Opt
 /// Breakable map brush (`func_breakable`, `CBreakable`). Hidden on break and restored on
 /// round restart so subsequent rounds rebuild broken glass/vents/crates cleanly.
 pub(crate) struct FuncBreakable {
+    material: i32,
     spawn_health: f32,
     spawn_solid: u8,
     spawn_takedamage: bool,
@@ -73,6 +146,7 @@ pub(crate) struct FuncBreakable {
 impl Default for FuncBreakable {
     fn default() -> Self {
         Self {
+            material: MAT_GLASS,
             spawn_health: 1.0,
             spawn_solid: SOLID_BSP,
             spawn_takedamage: true,
@@ -95,13 +169,43 @@ impl FuncBreakable {
             return;
         }
         self.broken = true;
-        let (center, size) = eng
-            .ent(id)
-            .map_or((Vec3::ZERO, Vec3::ZERO), |v| ((v.absmin + v.absmax) * 0.5, v.size));
+        let (center, size, rendermode) = eng.ent(id).map_or((Vec3::ZERO, Vec3::ZERO, 0), |v| {
+            ((v.absmin + v.absmax) * 0.5, v.size, v.rendermode)
+        });
+        let pitch = g.random_range(95, 110) as u8;
+        let busts = material_bust_sounds(self.material);
+        if !busts.is_empty() {
+            let pick = g.random_range(0, (busts.len() - 1) as i32) as usize;
+            eng.emit_sound(
+                id,
+                player::CHAN_VOICE,
+                busts[pick],
+                0.8,
+                player::ATTN_NORM,
+                pitch,
+            );
+        }
+        if self.material == MAT_COMPUTER {
+            let spark = if g.random_range(0, 1) == 0 {
+                "buttons/spark5.wav"
+            } else {
+                "buttons/spark6.wav"
+            };
+            eng.emit_sound(
+                id,
+                player::CHAN_ITEM,
+                spark,
+                0.8,
+                player::ATTN_NORM,
+                player::PITCH_NORM,
+            );
+        }
         let gib_idx = eng.model_index(&self.gib_model).unwrap_or(0);
         let allow_gibs = !self.gib_model.to_ascii_lowercase().contains("flesh")
             || crate::bullets::show_gibs(eng, true);
         if allow_gibs {
+            let break_flags =
+                material_break_flags(self.material) | if rendermode != 0 { BREAK_TRANS } else { 0 };
             let te = tempent::break_model(
                 center,
                 size,
@@ -110,7 +214,7 @@ impl FuncBreakable {
                 gib_idx,
                 10,
                 25,
-                0,
+                break_flags,
             );
             eng.send_temp_entity(MsgDest::Pvs(center), &te);
         }
@@ -158,6 +262,7 @@ impl GameEntity for FuncBreakable {
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         let (material, gib_model) = breakable_precache(eng, keys);
+        self.material = material;
         self.gib_model = gib_model.unwrap_or_default();
         self.explode_magnitude = key_str(keys, "explodemagnitude").map(atof).unwrap_or(0.0);
 
@@ -211,7 +316,9 @@ impl GameEntity for FuncBreakable {
         };
         let touch_break = flags & SF_BREAK_TOUCH != 0;
         let pressure_break = flags & SF_BREAK_PRESSURE != 0
-            && eng.ent(other).is_some_and(|o| o.absmin.z >= self_max_z - 2.0);
+            && eng
+                .ent(other)
+                .is_some_and(|o| o.absmin.z >= self_max_z - 2.0);
         if touch_break || pressure_break {
             self.break_now(g, eng, id, Some(other));
         }
@@ -237,6 +344,19 @@ impl GameEntity for FuncBreakable {
         if v.health <= 0.0 {
             self.break_now(g, eng, id, attacker);
             return false;
+        }
+        let hits = material_hit_sounds(self.material);
+        if !hits.is_empty() {
+            let pick = g.random_range(0, (hits.len() - 1) as i32) as usize;
+            let pitch = g.random_range(95, 110) as u8;
+            eng.emit_sound(
+                id,
+                player::CHAN_VOICE,
+                hits[pick],
+                0.8,
+                player::ATTN_NORM,
+                pitch,
+            );
         }
         true
     }
@@ -384,23 +504,65 @@ impl GameEntity for FuncFriction {
 /// Continuously rotating brush (`func_rotating`, `CFuncRotating`).
 pub(crate) struct FuncRotating {
     speed: f32,
+    current_speed: f32,
+    fan_friction: f32,
     damage: f32,
     axis: Vec3,
     start_on: bool,
     active: bool,
+    hurt_on_touch: bool,
     spawn_angles: Vec3,
+    rotor_sound: Option<String>,
+    volume: f32,
+    next_touch_hurt: f64,
 }
 
 impl Default for FuncRotating {
     fn default() -> Self {
         Self {
             speed: 100.0,
+            current_speed: 0.0,
+            fan_friction: 0.0,
             damage: 0.0,
             axis: Vec3::Y,
             start_on: false,
             active: false,
+            hurt_on_touch: false,
             spawn_angles: Vec3::ZERO,
+            rotor_sound: None,
+            volume: 1.0,
+            next_touch_hurt: 0.0,
         }
+    }
+}
+
+impl FuncRotating {
+    fn emit_rotor_sound(&self, eng: &mut EngineApi<'_>, id: EdictId, stop: bool) {
+        let Some(sample) = self.rotor_sound.as_deref() else {
+            return;
+        };
+        let Some(origin) = eng.ent(id).map(|v| v.origin) else {
+            return;
+        };
+        if stop {
+            eng.emit_ambient_sound(
+                id,
+                origin,
+                sample,
+                0.0,
+                0.0,
+                cs_proto48::messages::SND_FL_STOP as i32,
+                i32::from(player::PITCH_NORM),
+            );
+            return;
+        }
+        let frac = if self.speed.abs() > 0.01 {
+            (self.current_speed.abs() / self.speed.abs()).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let pitch = (50.0 + frac * 50.0).clamp(50.0, 100.0) as u8;
+        eng.emit_sound(id, 6, sample, self.volume, player::ATTN_NORM, pitch);
     }
 }
 
@@ -418,6 +580,23 @@ impl GameEntity for FuncRotating {
         };
         self.speed = key_str(keys, "speed").map(atof).unwrap_or(100.0);
         self.damage = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
+        self.fan_friction =
+            (key_str(keys, "fanfriction").map(atof).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        self.volume = (key_str(keys, "volume").map(atof).unwrap_or(10.0) / 10.0).clamp(0.0, 1.0);
+        self.rotor_sound = key_str(keys, "message")
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| match atoi(key_str(keys, "sounds").unwrap_or("0")) {
+                1 => Some("fans/fan1.wav".to_string()),
+                2 => Some("fans/fan2.wav".to_string()),
+                3 => Some("fans/fan3.wav".to_string()),
+                4 => Some("fans/fan4.wav".to_string()),
+                5 => Some("fans/fan5.wav".to_string()),
+                _ => None,
+            });
+        if let Some(sample) = &self.rotor_sound {
+            let _ = eng.precache_sound(sample);
+        }
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
@@ -435,15 +614,28 @@ impl GameEntity for FuncRotating {
         } * sign;
         self.spawn_angles = v.angles;
         self.start_on = v.spawnflags & SF_ROTATING_START_ON != 0;
+        self.hurt_on_touch = v.spawnflags & SF_ROTATING_HURT != 0;
         self.active = self.start_on;
+        self.next_touch_hurt = 0.0;
         v.solid = solid;
         v.movetype = MOVETYPE_PUSH;
-        v.avelocity = if self.active {
-            self.axis * self.speed
+        if self.active {
+            if self.fan_friction > 0.0 {
+                self.current_speed = self.speed * 0.1;
+                v.avelocity = self.axis * self.current_speed;
+                v.nextthink = v.ltime + 0.1;
+            } else {
+                self.current_speed = self.speed;
+                v.avelocity = self.axis * self.speed;
+            }
         } else {
-            Vec3::ZERO
-        };
+            self.current_speed = 0.0;
+            v.avelocity = Vec3::ZERO;
+        }
         eng.link_entity(id, false);
+        if self.active {
+            self.emit_rotor_sound(eng, id, false);
+        }
         true
     }
 
@@ -462,13 +654,64 @@ impl GameEntity for FuncRotating {
             UseType::Off => false,
             UseType::Toggle | UseType::Set => !self.active,
         };
-        let avel = if self.active {
-            self.axis * self.speed
+        if self.fan_friction > 0.0 {
+            if self.active && self.current_speed == 0.0 {
+                self.current_speed = self.speed * 0.1;
+                self.emit_rotor_sound(eng, id, false);
+            }
+            let avel = self.axis * self.current_speed;
+            if let Some(v) = eng.ent_mut(id) {
+                v.avelocity = avel;
+                v.nextthink = v.ltime + 0.1;
+            }
         } else {
-            Vec3::ZERO
-        };
+            self.current_speed = if self.active { self.speed } else { 0.0 };
+            let avel = self.axis * self.current_speed;
+            if let Some(v) = eng.ent_mut(id) {
+                v.avelocity = avel;
+                v.nextthink = 0.0;
+            }
+            self.emit_rotor_sound(eng, id, !self.active);
+        }
+    }
+
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let target = if self.active { self.speed } else { 0.0 };
+        let step = (self.speed.abs() * (1.0 - self.fan_friction).max(0.05) * 0.2).max(5.0);
+        if self.current_speed < target {
+            self.current_speed = (self.current_speed + step).min(target);
+        } else if self.current_speed > target {
+            self.current_speed = (self.current_speed - step).max(target);
+        }
+        let avel = self.axis * self.current_speed;
+        let done = (self.current_speed - target).abs() < 0.5;
+        if done {
+            self.current_speed = target;
+        }
         if let Some(v) = eng.ent_mut(id) {
             v.avelocity = avel;
+            v.nextthink = if done { 0.0 } else { v.ltime + 0.1 };
+        }
+        if done && !self.active {
+            self.emit_rotor_sound(eng, id, true);
+        } else if self.current_speed.abs() > 0.0 {
+            self.emit_rotor_sound(eng, id, false);
+        }
+    }
+
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        if !self.hurt_on_touch || self.current_speed.abs() < 1.0 {
+            return;
+        }
+        let now = eng.time();
+        if now < self.next_touch_hurt {
+            return;
+        }
+        if let Some(slot) = player_slot(g, eng, other) {
+            let scale = (self.current_speed.abs() / self.speed.abs().max(1.0)).clamp(0.1, 1.0);
+            let dmg_amt = self.damage.max(2.0) * scale;
+            player::take_damage(g, eng, slot as u8, Some(id), Some(id), dmg_amt, dmg::CRUSH);
+            self.next_touch_hurt = now + 0.25;
         }
     }
 
@@ -476,22 +719,30 @@ impl GameEntity for FuncRotating {
         if self.damage > 0.0
             && let Some(slot) = player_slot(g, eng, other)
         {
-            player::take_damage(g, eng, slot as u8, Some(id), Some(id), self.damage, dmg::CRUSH);
+            player::take_damage(
+                g,
+                eng,
+                slot as u8,
+                Some(id),
+                Some(id),
+                self.damage,
+                dmg::CRUSH,
+            );
         }
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         self.active = self.start_on;
-        let avel = if self.active {
-            self.axis * self.speed
-        } else {
-            Vec3::ZERO
-        };
+        self.next_touch_hurt = 0.0;
+        self.current_speed = if self.active { self.speed } else { 0.0 };
+        let avel = self.axis * self.current_speed;
         let angles = self.spawn_angles;
         if let Some(v) = eng.ent_mut(id) {
             v.angles = angles;
             v.avelocity = avel;
+            v.nextthink = 0.0;
         }
+        self.emit_rotor_sound(eng, id, !self.active);
     }
 }
 
@@ -501,6 +752,8 @@ pub(crate) struct FuncPendulum {
     axis: Vec3,
     distance: f32,
     speed: f32,
+    damp: f32,
+    damp_scale: f32,
     damage: f32,
     phase: f32,
     start_on: bool,
@@ -515,6 +768,8 @@ impl Default for FuncPendulum {
             axis: Vec3::X,
             distance: 30.0,
             speed: 100.0,
+            damp: 0.0,
+            damp_scale: 1.0,
             damage: 0.0,
             phase: 0.0,
             start_on: false,
@@ -539,9 +794,18 @@ impl GameEntity for FuncPendulum {
         self.distance = key_str(keys, "distance").map(atof).unwrap_or(30.0);
         let speed = key_str(keys, "speed").map(atof).unwrap_or(100.0);
         self.speed = if speed > 0.0 { speed } else { 100.0 };
+        self.damp = (key_str(keys, "damp").map(atof).unwrap_or(0.0) * 0.001).clamp(0.0, 0.99);
+        self.damp_scale = 1.0;
         self.damage = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
         let Some(v) = eng.ent_mut(id) else {
             return false;
+        };
+        self.axis = if v.spawnflags & SF_PENDULUM_X_AXIS != 0 {
+            Vec3::Z
+        } else if v.spawnflags & SF_PENDULUM_Z_AXIS != 0 {
+            Vec3::Y
+        } else {
+            Vec3::X
         };
         v.solid = solid;
         v.movetype = MOVETYPE_PUSH;
@@ -572,6 +836,9 @@ impl GameEntity for FuncPendulum {
             UseType::Off => false,
             UseType::Toggle | UseType::Set => !self.active,
         };
+        if self.active {
+            self.damp_scale = 1.0;
+        }
         if let Some(v) = eng.ent_mut(id) {
             if self.active {
                 v.nextthink = v.ltime + 0.05;
@@ -589,12 +856,27 @@ impl GameEntity for FuncPendulum {
         if !self.active {
             return;
         }
-        let dt = eng.frametime().max(0.05);
-        self.phase += dt * (self.speed / self.distance.abs().max(1.0));
-        let angle = self.start_angles + self.axis * (self.distance * (self.phase * TAU * 0.25).sin());
+        let step_dt = 0.05_f32;
+        if self.damp > 0.0 {
+            self.damp_scale *= (1.0 - self.damp).clamp(0.0, 1.0);
+            if self.damp_scale < 0.02 {
+                self.active = false;
+                if let Some(v) = eng.ent_mut(id) {
+                    v.avelocity = Vec3::ZERO;
+                    if self.auto_return {
+                        v.angles = self.start_angles;
+                    }
+                    v.nextthink = 0.0;
+                }
+                return;
+            }
+        }
+        self.phase += step_dt * (self.speed / self.distance.abs().max(1.0));
+        let target = self.start_angles
+            + self.axis * (self.distance * self.damp_scale * (self.phase * TAU * 0.25).sin());
         if let Some(v) = eng.ent_mut(id) {
-            v.angles = angle;
-            v.nextthink = v.ltime + 0.05;
+            v.avelocity = (target - v.angles) / step_dt;
+            v.nextthink = v.ltime + f64::from(step_dt);
         }
     }
 
@@ -602,13 +884,22 @@ impl GameEntity for FuncPendulum {
         if self.damage > 0.0
             && let Some(slot) = player_slot(g, eng, other)
         {
-            player::take_damage(g, eng, slot as u8, Some(id), Some(id), self.damage, dmg::CRUSH);
+            player::take_damage(
+                g,
+                eng,
+                slot as u8,
+                Some(id),
+                Some(id),
+                self.damage,
+                dmg::CRUSH,
+            );
         }
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         self.active = self.start_on;
         self.phase = 0.0;
+        self.damp_scale = 1.0;
         let reset = self.start_angles;
         if let Some(v) = eng.ent_mut(id) {
             v.angles = reset;
@@ -679,7 +970,15 @@ impl GameEntity for FuncGrenCatch {
         self.caught = true;
         if !self.trigger_on_grenade.is_empty() {
             let target = self.trigger_on_grenade.clone();
-            crate::targets::fire_targets(g, eng, &target, Some(other), Some(id), UseType::Toggle, 0.0);
+            crate::targets::fire_targets(
+                g,
+                eng,
+                &target,
+                Some(other),
+                Some(id),
+                UseType::Toggle,
+                0.0,
+            );
         } else {
             use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
         }
@@ -717,7 +1016,8 @@ impl GameEntity for FuncWeaponCheck {
                 self.items.push(val.trim().to_string());
             }
         }
-        self.required_count = atoi(key_str(keys, "trigger_items_count").unwrap_or("0")).max(0) as usize;
+        self.required_count =
+            atoi(key_str(keys, "trigger_items_count").unwrap_or("0")).max(0) as usize;
         self.any_items = atoi(key_str(keys, "any_items").unwrap_or("0")) != 0;
         self.alt_target = key_str(keys, "netname").unwrap_or("").to_string();
 
@@ -969,7 +1269,15 @@ impl GameEntity for FuncGunTarget {
             self.disabled = true;
             if !self.message_target.is_empty() {
                 let target = self.message_target.clone();
-                crate::targets::fire_targets(g, eng, &target, attacker, Some(id), UseType::Toggle, 0.0);
+                crate::targets::fire_targets(
+                    g,
+                    eng,
+                    &target,
+                    attacker,
+                    Some(id),
+                    UseType::Toggle,
+                    0.0,
+                );
             }
             return false;
         }

@@ -494,6 +494,32 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "func_train" => Box::new(crate::movers::FuncTrain::default()),
         "func_tracktrain" => Box::new(crate::movers::FuncTrackTrain::default()),
         "func_traincontrols" => Box::new(crate::movers::FuncTrainControls::default()),
+        "func_trackchange" => Box::new(crate::movers::FuncTrackChange::new(
+            "func_trackchange",
+            false,
+        )),
+        "func_trackautochange" => Box::new(crate::movers::FuncTrackChange::new(
+            "func_trackautochange",
+            true,
+        )),
+        "func_tank" => Box::new(crate::movers::FuncTank::new(
+            "func_tank",
+            crate::movers::TankKind::Bullet,
+        )),
+        "func_tanklaser" => Box::new(crate::movers::FuncTank::new(
+            "func_tanklaser",
+            crate::movers::TankKind::Laser,
+        )),
+        "func_tankmortar" => Box::new(crate::movers::FuncTank::new(
+            "func_tankmortar",
+            crate::movers::TankKind::Mortar,
+        )),
+        "func_tankrocket" => Box::new(crate::movers::FuncTank::new(
+            "func_tankrocket",
+            crate::movers::TankKind::Rocket,
+        )),
+        "func_tankcontrols" => Box::new(crate::movers::FuncTankControls::default()),
+        "func_mortar_field" => Box::new(crate::env::FuncMortarField::default()),
         "func_vehicle" => Box::new(crate::movers::FuncVehicle::default()),
         "func_vehiclecontrols" => Box::new(crate::movers::FuncVehicleControls::default()),
         "func_pushable" => Box::new(crate::movers::FuncPushable::default()),
@@ -574,6 +600,7 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "env_debris" => Box::new(crate::env::EnvShooter::new("env_debris")),
         "env_blood" => Box::new(crate::env::EnvBlood::default()),
         "env_bubbles" => Box::new(crate::env::EnvBubbles::default()),
+        "env_beverage" => Box::new(crate::env::EnvBeverage::default()),
         "env_funnel" => Box::new(crate::env::EnvFunnel),
         "env_fog" => Box::new(crate::env::EnvFog::default()),
         "env_rain" => Box::new(crate::env::EnvWeather::new("env_rain")),

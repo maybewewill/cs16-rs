@@ -744,6 +744,16 @@ fn init_hud(g: &GameState, eng: &mut EngineApi<'_>, slot: u8) {
                 planted: false,
             },
         );
+    } else if crate::rules::is_bomb_planted(g, eng) {
+        eng.send_usermsg(
+            MsgDest::One(slot),
+            &CsUserMsg::Scenario {
+                active: true,
+                sprite: "bombticking".to_string(),
+                alpha: 255,
+                flash: Some((140, 0)),
+            },
+        );
     }
 }
 

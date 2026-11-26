@@ -25,9 +25,9 @@ use crate::client::{Client, ClientState};
 use crate::edict::{EdictId, EntVars};
 use crate::game::{FullPackCtx, GameDll, entity_state_from_vars};
 use crate::lifecycle::PINGS_INTERVAL_SECS;
-use crate::world::LinkSnapshot;
 use crate::server::{Server, ServerConfig};
 use crate::unlag::userinfo_lw;
+use crate::world::LinkSnapshot;
 use crate::world::consts::EF_NODRAW;
 
 /// `IN_SCORE` (`in_buttons.h` / ReHLDS `SV_ShouldUpdatePing`, `sv_main.cpp`, read 2026-11-25):
@@ -294,11 +294,9 @@ fn encode_client_frame_job(
                 Some(known) => known,
                 None => {
                     let wire_type = wire_entity_type(state.entity_type);
-                    let Some(schema) = deltas.get(entity_schema_name(
-                        state.number,
-                        wire_type,
-                        max_clients,
-                    )) else {
+                    let Some(schema) =
+                        deltas.get(entity_schema_name(state.number, wire_type, max_clients))
+                    else {
                         continue;
                     };
                     EncodedEntity {
@@ -308,10 +306,7 @@ fn encode_client_frame_job(
                     }
                 }
             };
-            stored.insert(
-                state.number,
-                (known.wire_type, Arc::clone(&known.record)),
-            );
+            stored.insert(state.number, (known.wire_type, Arc::clone(&known.record)));
             encoded.insert(state.number, known);
         }
         client.last_encoded = encoded;
@@ -567,14 +562,22 @@ pub(crate) fn advance_clear_time(clear_time: f64, now: f64, bytes: usize, rate: 
 impl<G: GameDll> Server<G> {
     /// Live rate/updaterate config resolved from `self.cvars`.
     pub(crate) fn live_rate_config(&self) -> ServerConfig {
-        effective_rate_config(&self.cvars, self.base_min_rate, self.base_max_rate, &self.cfg)
+        effective_rate_config(
+            &self.cvars,
+            self.base_min_rate,
+            self.base_max_rate,
+            &self.cfg,
+        )
     }
 
     /// Live update interval in seconds for `slot`, clamping `cl_updaterate` against live
     /// `sv_minupdaterate` / `sv_maxupdaterate` from `self.cvars`.
     pub(crate) fn client_update_interval(&self, slot: u8) -> f64 {
         let cfg = self.live_rate_config();
-        update_interval(self.views[usize::from(slot)].userinfo.get("cl_updaterate"), &cfg)
+        update_interval(
+            self.views[usize::from(slot)].userinfo.get("cl_updaterate"),
+            &cfg,
+        )
     }
 
     /// Live rate cap in bytes/sec for `slot`, clamping `rate` against live `sv_minrate` /
@@ -1060,13 +1063,21 @@ impl<G: GameDll> Server<G> {
     fn visible_entities(&mut self, slot: u8) -> Vec<GoldSrcEntityState> {
         let index = usize::from(slot);
         let viewer = self.edicts.client(slot);
+        let view_ent = self
+            .views
+            .get(index)
+            .and_then(|v| v.view_entity)
+            .filter(|&id| self.edicts.get(id).is_some())
+            .unwrap_or(viewer);
         let own_eye = self
             .edicts
-            .get(viewer)
+            .get(view_ent)
+            .or_else(|| self.edicts.get(viewer))
             .map(|e| e.vars.origin + e.vars.view_ofs)
             .unwrap_or_default();
         // `SetupVisibility`: the game may move the viewpoint (a spectator sees through the
-        // player it follows). The sign-on states are copied once, for this call and the ones below.
+        // player it follows, or a camera via `set_view`). The sign-on states are copied once,
+        // for this call and the ones below.
         self.sync_views();
         let eye = self
             .call_game_synced(|game, eng| game.setup_visibility(eng, slot))
@@ -1079,7 +1090,7 @@ impl<G: GameDll> Server<G> {
         {
             let pvs = self.map.viewer_pvs_row(eye);
             for &(id, nodraw) in &self.world.frame_scratch.live_edicts {
-                if nodraw && id != viewer {
+                if nodraw && id != viewer && id != view_ent {
                     continue;
                 }
                 let Some(edict) = self.edicts.get(id) else {
@@ -1100,7 +1111,7 @@ impl<G: GameDll> Server<G> {
                 area: None,
             },
         );
-        self.world.fill_link_snapshot(viewer, &mut viewer_leaves);
+        self.world.fill_link_snapshot(view_ent, &mut viewer_leaves);
 
         let hostflags = u8::from(self.client_has_lw(slot));
         let max_clients = u16::from(self.cfg.max_clients);
@@ -1120,7 +1131,9 @@ impl<G: GameDll> Server<G> {
             // The state is copied only for an entity the game is asked about: the game may edit
             // it, so it cannot be built after the answer (the first two checks and the cap
             // stop the rest from being copied at all).
-            let Some(edict) = self.edicts.get(ent_id) else { continue };
+            let Some(edict) = self.edicts.get(ent_id) else {
+                continue;
+            };
             let mut state = entity_state_from_vars(ent, &edict.vars, max_clients_u8);
             let ctx = FullPackCtx {
                 ent,
@@ -1435,14 +1448,22 @@ mod tests {
                 ent.vars.origin = glam::Vec3::new(f32::from(slot) * 96.0, 48.0, 0.0);
                 ent.vars.angles = glam::Vec3::new(0.0, f32::from(slot) * 30.0, 0.0);
                 ent.vars.health = 100.0;
-                ent.vars.fixangle = if slot == 3 { 1 } else if slot == 5 { 2 } else { 0 };
+                ent.vars.fixangle = if slot == 3 {
+                    1
+                } else if slot == 5 {
+                    2
+                } else {
+                    0
+                };
                 ent.vars.avelocity.y = 12.5;
             }
         }
         // Slot 8: signing on.
         server.clients[8].state = ClientState::Signon(crate::client::SignonStage::AwaitSpawn);
         server.clients[8].addr = Some(cs_transport::PeerAddr::Loopback(9));
-        server.clients[8].chan.write_reliable(&[0x09, b's', b'i', b'g', b'n']);
+        server.clients[8]
+            .chan
+            .write_reliable(&[0x09, b's', b'i', b'g', b'n']);
         // Slot 9: fake client (bot, skipped).
         server.clients[9] = Client::fake_client(99, 0.0);
 

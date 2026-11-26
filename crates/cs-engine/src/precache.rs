@@ -64,6 +64,8 @@ pub struct PrecacheTables {
     /// ([`studio_cache`](Self::studio_cache)): the game precaches the same player and weapon
     /// models on every map, and parsing them again costs a file read and a parse each.
     studio_by_name: HashMap<String, Arc<StudioPoseData>>,
+    /// Frame counts read from `.spr` headers (`IDSP` `numframes`), by model index.
+    sprite_frames: HashMap<u16, u32>,
 }
 
 /// Most parsed studio models [`PrecacheTables`] keeps by name: the size of the model table,
@@ -98,6 +100,7 @@ impl PrecacheTables {
             loader: None,
             studio: HashMap::new(),
             studio_by_name: HashMap::new(),
+            sprite_frames: HashMap::new(),
         }
     }
 
@@ -205,13 +208,36 @@ impl PrecacheTables {
         self.studio.get(&index)
     }
 
-    /// `Mod_LoadStudioModel` for the pose data the traces use: reads and parses the file once
-    /// per index. A file that cannot be read or parsed is reported and traced as a box.
+    /// Number of frames in precached sprite model `index` (`MODEL_FRAMES`), or `1` when not a
+    /// parsed sprite.
+    pub fn model_frames(&self, index: u16) -> u32 {
+        self.sprite_frames.get(&index).copied().unwrap_or(1)
+    }
+
+    /// `Mod_LoadStudioModel` for the pose data the traces use, plus `.spr` header frame count
+    /// (`IDSP` `numframes`): reads and parses each file once per index. A file that cannot be
+    /// read or parsed is reported and traced as a box.
     fn load_studio(&mut self, index: u16, name: &str) {
-        let is_mdl = name
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mdl"));
-        if index == 0 || !is_mdl || self.studio.contains_key(&index) {
+        if index == 0 {
+            return;
+        }
+        let ext = name.rsplit_once('.').map(|(_, ext)| ext);
+        if ext.is_some_and(|e| e.eq_ignore_ascii_case("spr")) {
+            if self.sprite_frames.contains_key(&index) {
+                return;
+            }
+            if let Some(loader) = &self.loader
+                && let Some(bytes) = loader(name)
+                && bytes.len() >= 32
+                && &bytes[0..4] == b"IDSP"
+            {
+                let frames = i32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
+                self.sprite_frames.insert(index, frames.max(1) as u32);
+            }
+            return;
+        }
+        let is_mdl = ext.is_some_and(|e| e.eq_ignore_ascii_case("mdl"));
+        if !is_mdl || self.studio.contains_key(&index) {
             return;
         }
         let Some(loader) = &self.loader else {
@@ -314,7 +340,15 @@ impl PrecacheTables {
             .iter()
             .enumerate()
             .skip(1)
-            .map(|(i, name)| entry(res_type::GENERIC, name, i, size_of(name), RES_FATALIFMISSING))
+            .map(|(i, name)| {
+                entry(
+                    res_type::GENERIC,
+                    name,
+                    i,
+                    size_of(name),
+                    RES_FATALIFMISSING,
+                )
+            })
             .collect();
         let mut sentence_listed = false;
         for (i, name) in self.sounds.names.iter().enumerate().skip(1) {
@@ -324,11 +358,21 @@ impl PrecacheTables {
                     list.push(entry(res_type::SOUND, "!", i, 0, RES_FATALIFMISSING));
                 }
             } else {
-                list.push(entry(res_type::SOUND, name, i, size_of(&format!("sound/{name}")), 0));
+                list.push(entry(
+                    res_type::SOUND,
+                    name,
+                    i,
+                    size_of(&format!("sound/{name}")),
+                    0,
+                ));
             }
         }
         for (i, name) in self.models.names.iter().enumerate().skip(1) {
-            let size = if name.starts_with('*') { 0 } else { size_of(name) };
+            let size = if name.starts_with('*') {
+                0
+            } else {
+                size_of(name)
+            };
             let flags = self.model_flags.get(i).copied().unwrap_or(0);
             list.push(entry(res_type::MODEL, name, i, size, flags));
         }
@@ -338,9 +382,22 @@ impl PrecacheTables {
                 .enumerate()
                 .map(|(i, name)| entry(res_type::DECAL, name, i, 0, 0)),
         );
-        list.extend(self.events.names.iter().enumerate().skip(1).map(|(i, name)| {
-            entry(res_type::EVENTSCRIPT, name, i, size_of(name), RES_FATALIFMISSING)
-        }));
+        list.extend(
+            self.events
+                .names
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(i, name)| {
+                    entry(
+                        res_type::EVENTSCRIPT,
+                        name,
+                        i,
+                        size_of(name),
+                        RES_FATALIFMISSING,
+                    )
+                }),
+        );
         list
     }
 }

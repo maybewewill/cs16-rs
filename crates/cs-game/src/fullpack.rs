@@ -82,13 +82,18 @@ impl ClientPvs {
 /// `AddToFullPack` (client.cpp), the filters: whether `ctx.ent` is sent to `ctx.viewer`. The
 /// state itself is the engine's copy of the edict, which already holds what the rest of the
 /// function sets.
-pub fn add_to_full_pack(history: &mut PvsHistory, eng: &EngineApi<'_>, ctx: &FullPackCtx<'_>) -> bool {
+pub fn add_to_full_pack(
+    history: &mut PvsHistory,
+    eng: &EngineApi<'_>,
+    ctx: &FullPackCtx<'_>,
+) -> bool {
     let (Some(ent), Some(_host)) = (eng.ent(ctx.ent_id), eng.ent(ctx.viewer_id)) else {
         return false;
     };
     let is_host = ctx.ent_id == ctx.viewer_id;
+    let is_view_ent = eng.view_entity(ctx.viewer) == Some(ctx.ent_id);
 
-    if !is_host && ent.effects & EF_NODRAW != 0 {
+    if !is_host && !is_view_ent && ent.effects & EF_NODRAW != 0 {
         return false;
     }
     if ent.modelindex == 0 {
@@ -105,7 +110,7 @@ pub fn add_to_full_pack(history: &mut PvsHistory, eng: &EngineApi<'_>, ctx: &Ful
         ctx.viewer_leaves.headnode,
         &ctx.viewer_leaves.leafnums,
     );
-    if !is_host && !pvs.recently_in_pvs(usize::from(ctx.ent), now) {
+    if !is_host && !is_view_ent && !pvs.recently_in_pvs(usize::from(ctx.ent), now) {
         if !ctx.in_pvs {
             pvs.mark(usize::from(ctx.ent), now, false);
             return false;

@@ -216,10 +216,7 @@ impl<G: GameDll> Server<G> {
     pub(crate) fn physics_step(&mut self, id: EdictId) {
         self.water_move(id);
         self.check_velocity(id);
-        let Some(was_on_ground) = self
-            .edicts
-            .get(id)
-            .map(|e| e.vars.flags & FL_ONGROUND != 0)
+        let Some(was_on_ground) = self.edicts.get(id).map(|e| e.vars.flags & FL_ONGROUND != 0)
         else {
             return;
         };
@@ -272,14 +269,17 @@ impl<G: GameDll> Server<G> {
             self.link_touching(id);
         } else if self.world.force_retouch != 0.0 {
             // The "hentacle impact code": what the entity stands in touches it.
-            let (origin, mins, maxs, monster_clip) = (
-                v.origin,
-                v.mins,
-                v.maxs,
-                v.flags & FL_MONSTERCLIP != 0,
+            let (origin, mins, maxs, monster_clip) =
+                (v.origin, v.mins, v.maxs, v.flags & FL_MONSTERCLIP != 0);
+            let hit = self.move_trace(
+                origin,
+                mins,
+                maxs,
+                origin,
+                MoveFilter::Normal,
+                id,
+                monster_clip,
             );
-            let hit =
-                self.move_trace(origin, mins, maxs, origin, MoveFilter::Normal, id, monster_clip);
             if (hit.trace.fraction < 1.0 || hit.trace.start_solid)
                 && let Some(other) = hit.ent
             {
@@ -465,7 +465,8 @@ impl<G: GameDll> Server<G> {
     }
 
     /// The ground test at the end of `SV_Physics_Toss` and `SV_Physics_Step`: `FL_ONGROUND` is
-    /// set when the point 1 unit under any bottom corner of the box is in solid world.
+    /// set when the point 1 unit under any bottom corner of the box is in solid world or a
+    /// `SOLID_BSP` brush hull (such as `func_wall` crates or bridges).
     pub(crate) fn mark_ground_by_corners(&mut self, id: EdictId) {
         let Some(v) = self.edicts.get(id).map(|e| &e.vars) else {
             return;
@@ -473,9 +474,18 @@ impl<G: GameDll> Server<G> {
         let (mins, maxs) = (v.origin + v.mins, v.origin + v.maxs);
         let z = mins.z - 1.0;
         let solid = self.with_engine(|eng| {
-            [(mins.x, mins.y), (mins.x, maxs.y), (maxs.x, mins.y), (maxs.x, maxs.y)]
-                .into_iter()
-                .any(|(x, y)| eng.point_contents_ents(Vec3::new(x, y, z)) == CONTENTS_SOLID)
+            [
+                (mins.x, mins.y),
+                (mins.x, maxs.y),
+                (maxs.x, mins.y),
+                (maxs.x, maxs.y),
+            ]
+            .into_iter()
+            .any(|(x, y)| {
+                let pt = Vec3::new(x, y, z);
+                eng.point_contents_ents(pt) == CONTENTS_SOLID
+                    || eng.point_in_solid_bsp(pt, id).is_some()
+            })
         });
         if solid && let Some(v) = self.vars_mut(id) {
             v.flags |= FL_ONGROUND;

@@ -354,7 +354,10 @@ fn precache_sound(eng: &mut EngineApi<'_>, name: &str) {
 /// the map, `maps/<mapname>.txt`, or else `maps/default.txt`, is loaded and, when it holds
 /// anything, precached as a generic file (the client reads it for the briefing window).
 /// `briefings` are the briefing files that exist.
-pub(crate) fn precache_briefing(eng: &mut EngineApi<'_>, briefings: &std::collections::BTreeSet<String>) {
+pub(crate) fn precache_briefing(
+    eng: &mut EngineApi<'_>,
+    briefings: &std::collections::BTreeSet<String>,
+) {
     let map_file = format!("maps/{}.txt", eng.map_name());
     // The names are lower case, the way `Vfs` keys its files; the file system is not case
     // sensitive for the original.
@@ -560,7 +563,13 @@ impl TriggerCamera {
 
     fn release_viewer(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
         if let Some(player_id) = self.viewer.take() {
-            eng.set_view(player_id, player_id);
+            let viewing_us = player_id
+                .index
+                .checked_sub(1)
+                .is_some_and(|slot| eng.view_entity(slot as u8) == Some(id));
+            if viewing_us {
+                eng.set_view(player_id, player_id);
+            }
         }
         if let Some(v) = eng.ent_mut(id) {
             v.velocity = Vec3::ZERO;
@@ -578,13 +587,16 @@ impl GameEntity for TriggerCamera {
         true
     }
 
-    /// `CTriggerCamera::KeyValue` (the four keys it handles; the rest are `CBaseDelay`'s and the
-    /// engine's), then `CTriggerCamera::Spawn`.
+    /// `CTriggerCamera::KeyValue` (`wait`, `moveto`, `speed`, `acceleration`, `deceleration`),
+    /// then `CTriggerCamera::Spawn`. Like HLDS `CTriggerCamera::Spawn`, no model is set until
+    /// `Use` activates the camera so `SV_CreateBaseline` matches retail HLDS bit-for-bit.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        let mut parsed_speed = None;
         for (key, value) in keys {
             match key.as_str() {
                 "wait" => self.wait = atof(value),
                 "moveto" => self.moveto.clone_from(value),
+                "speed" => parsed_speed = Some(atof(value)),
                 "acceleration" => self.acceleration = atof(value),
                 "deceleration" => self.deceleration = atof(value),
                 _ => {}
@@ -601,7 +613,9 @@ impl GameEntity for TriggerCamera {
         v.solid = SOLID_NOT;
         v.renderamt = 0;
         v.rendermode = RENDER_TRANS_TEXTURE;
-        self.initial_speed = v.speed;
+        v.effects |= cs_engine::consts::EF_NODRAW;
+        self.initial_speed = parsed_speed.unwrap_or(v.speed);
+        v.speed = self.initial_speed;
         if self.acceleration == 0.0 {
             self.acceleration = 500.0;
         }
@@ -621,13 +635,33 @@ impl GameEntity for TriggerCamera {
         use_type: crate::entity::UseType,
         _value: f32,
     ) {
-        if use_type == crate::entity::UseType::Off || (self.viewer.is_some() && use_type == crate::entity::UseType::Toggle) {
+        if use_type == crate::entity::UseType::Off
+            || (self.viewer.is_some()
+                && activator.is_none_or(|a| self.viewer == Some(a))
+                && use_type == crate::entity::UseType::Toggle)
+        {
             self.release_viewer(eng, id);
             return;
         }
         let Some(act) = activator.filter(|&a| player_slot(g, eng, a).is_some()) else {
             return;
         };
+        if self.viewer.is_some() && self.viewer != Some(act) {
+            self.release_viewer(eng, id);
+        }
+        // `CTriggerCamera::Use` (`triggers.cpp`): assign `models/player.mdl` + `EF_NODRAW` when
+        // active so `SVC_SETVIEW` and server PVS treat the camera edict as a valid view entity.
+        if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
+            eng.set_model(id, "models/player.mdl");
+            if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
+                let _ = eng.precache_model("models/player.mdl");
+                eng.set_model(id, "models/player.mdl");
+            }
+        }
+        if let Some(v) = eng.ent_mut(id) {
+            v.effects |= cs_engine::consts::EF_NODRAW;
+        }
+        eng.link_entity(id, false);
         let hold = if self.wait > 0.0 { self.wait } else { 10.0 };
         self.viewer = Some(act);
         self.return_time = eng.time() + f64::from(hold);
@@ -653,13 +687,20 @@ impl GameEntity for TriggerCamera {
         }
     }
 
-    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         let now = eng.time();
-        if self.viewer.is_some() && now >= self.return_time {
-            self.release_viewer(eng, id);
+        let Some(viewer_id) = self.viewer else {
             return;
-        }
-        if self.viewer.is_none() {
+        };
+        let viewer_alive = player_slot(g, eng, viewer_id).is_some_and(|slot| {
+            g.players
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| p.alive)
+                && eng.view_entity(slot as u8) == Some(id)
+        });
+        if now >= self.return_time || !viewer_alive {
+            self.release_viewer(eng, id);
             return;
         }
         let cam_org = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
@@ -674,7 +715,8 @@ impl GameEntity for TriggerCamera {
             && (c_org - cam_org).length() < 16.0
         {
             self.active_corner = next;
-            if let Some(next_id) = crate::targets::find_by_targetname(eng, None, &self.active_corner)
+            if let Some(next_id) =
+                crate::targets::find_by_targetname(eng, None, &self.active_corner)
                 && let Some(next_org) = eng.ent(next_id).map(|v| v.origin)
             {
                 let delta = next_org - c_org;
@@ -771,11 +813,26 @@ pub(crate) fn brush_model_number(model: &str) -> Option<usize> {
 pub(crate) struct StaticBrush {
     class: &'static str,
     kind: BrushKind,
+    spawn_rendermode: u8,
+    spawn_renderamt: u8,
+    spawn_renderfx: u8,
+    spawn_rendercolor: [u8; 3],
+    spawn_frame: f32,
+    spawn_solid: u8,
 }
 
 impl StaticBrush {
     pub(crate) fn new(class: &'static str, kind: BrushKind) -> Self {
-        Self { class, kind }
+        Self {
+            class,
+            kind,
+            spawn_rendermode: 0,
+            spawn_renderamt: 0,
+            spawn_renderfx: 0,
+            spawn_rendercolor: [0; 3],
+            spawn_frame: 0.0,
+            spawn_solid: SOLID_BSP,
+        }
     }
 }
 
@@ -813,19 +870,53 @@ impl GameEntity for StaticBrush {
                 // `CFuncIllusionary::KeyValue`: `skin` is the contents of the brush (the maps
                 // give -1, `CONTENTS_EMPTY`), which the entity state carries.
                 if let Some((_, value)) = keys.iter().rev().find(|(k, _)| k == "skin") {
-                    v.skin =
-                        crate::menus::atoi(value).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
-                            as i16;
+                    v.skin = crate::menus::atoi(value)
+                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                        as i16;
                 }
                 v.angles = Vec3::ZERO;
                 v.movetype = MOVETYPE_NONE;
                 v.solid = SOLID_NOT;
             }
         }
+        self.spawn_rendermode = v.rendermode;
+        self.spawn_renderamt = v.renderamt;
+        self.spawn_renderfx = v.renderfx;
+        self.spawn_rendercolor = v.rendercolor;
+        self.spawn_frame = v.frame;
+        self.spawn_solid = v.solid;
         // The engine linked the entity when it set the model, which was before it became
         // solid: link it again for the traces to see it.
         eng.link_entity(id, false);
         true
+    }
+
+    fn use_(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        _activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: crate::entity::UseType,
+        _value: f32,
+    ) {
+        if let Some(v) = eng.ent_mut(id) {
+            v.frame = if v.frame == 0.0 { 1.0 } else { 0.0 };
+        }
+    }
+
+    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(v) = eng.ent_mut(id) {
+            v.rendermode = self.spawn_rendermode;
+            v.renderamt = self.spawn_renderamt;
+            v.renderfx = self.spawn_renderfx;
+            v.rendercolor = self.spawn_rendercolor;
+            v.frame = self.spawn_frame;
+            v.solid = self.spawn_solid;
+            v.effects &= !EF_NODRAW;
+        }
+        eng.link_entity(id, false);
     }
 }
 
@@ -858,7 +949,11 @@ pub(crate) fn breakable_precache(
         match key.as_str() {
             "material" => {
                 let m = crate::menus::atoi(value);
-                material = if (0..MAT_LAST).contains(&m) { m } else { MAT_WOOD };
+                material = if (0..MAT_LAST).contains(&m) {
+                    m
+                } else {
+                    MAT_WOOD
+                };
             }
             "gibmodel" => gib_model = Some(value),
             _ => {}
@@ -916,13 +1011,21 @@ pub(crate) fn breakable_precache(
             "debris/flesh6.wav",
             "debris/flesh7.wav",
         ],
-        MAT_GLASS | MAT_COMPUTER | MAT_UNBREAKABLE_GLASS => {
-            &["debris/glass1.wav", "debris/glass2.wav", "debris/glass3.wav"]
-        }
-        MAT_METAL => &["debris/metal1.wav", "debris/metal2.wav", "debris/metal3.wav"],
-        MAT_CINDER_BLOCK | MAT_ROCKS => {
-            &["debris/concrete1.wav", "debris/concrete2.wav", "debris/concrete3.wav"]
-        }
+        MAT_GLASS | MAT_COMPUTER | MAT_UNBREAKABLE_GLASS => &[
+            "debris/glass1.wav",
+            "debris/glass2.wav",
+            "debris/glass3.wav",
+        ],
+        MAT_METAL => &[
+            "debris/metal1.wav",
+            "debris/metal2.wav",
+            "debris/metal3.wav",
+        ],
+        MAT_CINDER_BLOCK | MAT_ROCKS => &[
+            "debris/concrete1.wav",
+            "debris/concrete2.wav",
+            "debris/concrete3.wav",
+        ],
         _ => &[],
     };
     for sound in hurt {
@@ -968,7 +1071,10 @@ fn kill_spawn_occupants(
 ) {
     let victims = players_near(eng, player, spot, MAX_PLAYER_USE_RADIUS);
     if !victims.is_empty() {
-        tracing::debug!(?victims, "every spawn point is taken: the occupants of the first one die");
+        tracing::debug!(
+            ?victims,
+            "every spawn point is taken: the occupants of the first one die"
+        );
     }
     for victim in victims {
         if let Some(slot) = player_slot(g, eng, victim) {

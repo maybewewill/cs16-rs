@@ -45,11 +45,17 @@ fn carried(b: &Bench) -> Vec<WeaponId> {
 }
 
 fn money(b: &Bench) -> i32 {
-    b.server.game().game.state().players[0].as_ref().unwrap().money
+    b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money
 }
 
 fn set_money(b: &mut Bench, amount: i32) {
-    b.server.game_mut().game.state_mut().players[0].as_mut().unwrap().money = amount;
+    b.server.game_mut().game.state_mut().players[0]
+        .as_mut()
+        .unwrap()
+        .money = amount;
 }
 
 fn active(b: &Bench) -> Option<WeaponId> {
@@ -57,11 +63,20 @@ fn active(b: &Bench) -> Option<WeaponId> {
 }
 
 fn reserve(b: &Bench, ammo: &str) -> i32 {
-    b.server.game().game.player_ammo(0, ammo_index(ammo) as usize).unwrap()
+    b.server
+        .game()
+        .game
+        .player_ammo(0, ammo_index(ammo) as usize)
+        .unwrap()
 }
 
 fn clip(b: &mut Bench, id: WeaponId) -> i32 {
-    b.server.game_mut().game.weapon_mut(0, id).expect("carried").clip
+    b.server
+        .game_mut()
+        .game
+        .weapon_mut(0, id)
+        .expect("carried")
+        .clip
 }
 
 /// The `weaponbox` edicts of the map.
@@ -108,7 +123,13 @@ fn default_items_by_team() {
     // The USP weighs more than the knife, so it was taken out when it was picked up.
     assert_eq!(active(&b), Some(WeaponId::Usp));
     let mask = b.server.game().game.weapons_mask(0).unwrap();
-    assert_eq!(mask, ((1 << 31) | WeaponId::Usp.bit() | WeaponId::Knife.bit(), false));
+    assert_eq!(
+        mask,
+        (
+            (1 << 31) | WeaponId::Usp.bit() | WeaponId::Knife.bit(),
+            false
+        )
+    );
 
     // The HUD was told in the order of `Spawn`: the HUD starts over in `RemoveAllItems`
     // (`UpdateClientData`), which then sends the empty `CurWeapon`; the two weapons come with
@@ -120,11 +141,18 @@ fn default_items_by_team() {
         .into_iter()
         .filter_map(|m| match m {
             CsUserMsg::ResetHud => Some("ResetHUD".to_string()),
-            CsUserMsg::CurWeapon { is_active, weapon_id, clip_ammo } => {
-                Some(format!("CurWeapon {} {weapon_id} {clip_ammo}", u8::from(is_active)))
-            }
+            CsUserMsg::CurWeapon {
+                is_active,
+                weapon_id,
+                clip_ammo,
+            } => Some(format!(
+                "CurWeapon {} {weapon_id} {clip_ammo}",
+                u8::from(is_active)
+            )),
             CsUserMsg::WeapPickup(id) => Some(format!("WeapPickup {id}")),
-            CsUserMsg::AmmoPickup { ammo_id, amount } => Some(format!("AmmoPickup {ammo_id} {amount}")),
+            CsUserMsg::AmmoPickup { ammo_id, amount } => {
+                Some(format!("AmmoPickup {ammo_id} {amount}"))
+            }
             CsUserMsg::AmmoX { ammo_id, amount } => Some(format!("AmmoX {ammo_id} {amount}")),
             _ => None,
         })
@@ -224,11 +252,17 @@ fn weapon_list_at_join_as_regamedll() {
 fn every_weapon_event_resolves_after_activation() {
     let mut b = bench_with(Vec::new());
     let indices = b.run(|_, eng| {
-        WEAPON_EVENTS.iter().map(|name| eng.precache_event(name)).collect::<Vec<u16>>()
+        WEAPON_EVENTS
+            .iter()
+            .map(|name| eng.precache_event(name))
+            .collect::<Vec<u16>>()
     });
     assert!(indices.iter().all(|&i| i != 0), "{indices:?}");
     // In the order of `WeaponsPrecache`, one index each, counting from 1.
-    assert_eq!(indices, (1..=WEAPON_EVENTS.len() as u16).collect::<Vec<_>>());
+    assert_eq!(
+        indices,
+        (1..=WEAPON_EVENTS.len() as u16).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -239,7 +273,10 @@ fn buy_drop_pickup_as_regamedll() {
     // has its clip and no reserve (`AK47_DEFAULT_GIVE`, and `AddPrimaryAmmo` fills the clip first).
     assert_eq!(say(&mut b, "ak47"), Vec::<String>::new());
     assert_eq!(money(&b), 13500);
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
     assert_eq!(active(&b), Some(WeaponId::Ak47));
     assert_eq!(clip(&mut b, WeaponId::Ak47), 30);
     assert_eq!(reserve(&b, "762Nato"), 0);
@@ -273,14 +310,31 @@ fn buy_drop_pickup_as_regamedll() {
         game.touch(eng, weapon_box, me);
     });
     assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife]);
-    // On the ground it is: the AK47 comes back with the clip it was dropped with, and the
-    // box is gone.
+    // Immediately after drop (< 0.6s), the thrower's drop guard blocks accidental self-pickup.
+    b.run(move |game, eng| {
+        let v = eng.ent_mut(weapon_box).unwrap();
+        v.flags |= FL_ONGROUND;
+        v.velocity = glam::Vec3::ZERO;
+        let me = eng.client_edict(0);
+        game.touch(eng, weapon_box, me);
+    });
+    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife]);
+    // After stepping away and letting the 0.6s drop guard expire, the thrower can pick it back up
+    // with the clip it was dropped with, and the box is gone.
+    b.run(move |_, eng| {
+        let away = eng.ent(weapon_box).unwrap().origin + glam::Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(weapon_box, away);
+    });
+    b.step(70);
     b.run(move |game, eng| {
         eng.ent_mut(weapon_box).unwrap().flags |= FL_ONGROUND;
         let me = eng.client_edict(0);
         game.touch(eng, weapon_box, me);
     });
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
     assert_eq!(clip(&mut b, WeaponId::Ak47), 30);
     assert!(boxes(&mut b).is_empty());
     assert_eq!(active(&b), Some(WeaponId::Ak47));
@@ -294,21 +348,30 @@ fn buying_a_primary_drops_the_old_one() {
     say(&mut b, "sg552");
     assert_eq!(money(&b), 16000 - 2500 - 3500);
     // The new weapon is in, the old one lies in a box.
-    assert_eq!(carried(&b), [WeaponId::Sg552, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Sg552, WeaponId::Glock18, WeaponId::Knife]
+    );
     let found = boxes(&mut b);
     assert_eq!(found.len(), 1);
     let model = b.run(move |_, eng| eng.ent(found[0]).unwrap().model.clone());
     assert_eq!(model, "models/w_ak47.mdl");
     // A pistol replaces the pistol the same way.
     say(&mut b, "deagle");
-    assert_eq!(carried(&b), [WeaponId::Sg552, WeaponId::Deagle, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Sg552, WeaponId::Deagle, WeaponId::Knife]
+    );
     assert_eq!(boxes(&mut b).len(), 2);
     // A weapon of the other team, one it cannot afford.
     assert_eq!(say(&mut b, "m4a1"), ["#Alias_Not_Avail"]);
     set_money(&mut b, 100);
     assert_eq!(say(&mut b, "awp"), ["#Not_Enough_Money"]);
     assert_eq!(money(&b), 100);
-    assert_eq!(carried(&b), [WeaponId::Sg552, WeaponId::Deagle, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Sg552, WeaponId::Deagle, WeaponId::Knife]
+    );
 }
 
 #[test]
@@ -322,10 +385,16 @@ fn ammo_buy_and_caps() {
     assert_eq!((reserve(&b, "762Nato"), money(&b)), (30, 16000 - 2500 - 80));
     // `primammo`: as many as fit, up to the 90 the AK47 carries.
     say(&mut b, "primammo");
-    assert_eq!((reserve(&b, "762Nato"), money(&b)), (90, 16000 - 2500 - 3 * 80));
+    assert_eq!(
+        (reserve(&b, "762Nato"), money(&b)),
+        (90, 16000 - 2500 - 3 * 80)
+    );
     // Full: nothing more is bought or taken.
     say(&mut b, "buyammo1");
-    assert_eq!((reserve(&b, "762Nato"), money(&b)), (90, 16000 - 2500 - 3 * 80));
+    assert_eq!(
+        (reserve(&b, "762Nato"), money(&b)),
+        (90, 16000 - 2500 - 3 * 80)
+    );
     // The pistol's ammo is its own slot: the Glock's 9 mm (20 for 30 rounds, up to 120).
     assert_eq!(reserve(&b, "9mm"), 40);
     say(&mut b, "secammo");
@@ -349,7 +418,9 @@ fn ammo_buy_and_caps() {
     say(&mut b, "hegren");
     assert_eq!(say(&mut b, "hegren"), ["#Cannot_Carry_Anymore"]);
     assert_eq!(money(&b), 300);
-    assert!(carried(&b).contains(&WeaponId::HeGrenade) && carried(&b).contains(&WeaponId::Flashbang));
+    assert!(
+        carried(&b).contains(&WeaponId::HeGrenade) && carried(&b).contains(&WeaponId::Flashbang)
+    );
 }
 
 #[test]
@@ -379,8 +450,18 @@ fn death_packs_a_weaponbox() {
 #[test]
 fn armoury_gives_items() {
     let mut b = bench_with(vec![
-        entity(&[("classname", "armoury_entity"), ("origin", "400 0 0"), ("item", "4"), ("count", "2")]),
-        entity(&[("classname", "armoury_entity"), ("origin", "500 0 0"), ("item", "16"), ("count", "1")]),
+        entity(&[
+            ("classname", "armoury_entity"),
+            ("origin", "400 0 0"),
+            ("item", "4"),
+            ("count", "2"),
+        ]),
+        entity(&[
+            ("classname", "armoury_entity"),
+            ("origin", "500 0 0"),
+            ("item", "16"),
+            ("count", "1"),
+        ]),
     ]);
     join(&mut b, 0, 1, 1);
     b.step(10);
@@ -402,15 +483,27 @@ fn armoury_gives_items() {
     };
     // An AK47 rack, two guns: the first player takes one, with 60 rounds (and the clip).
     touch(&mut b, racks[0]);
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
-    assert_eq!((clip(&mut b, WeaponId::Ak47), reserve(&b, "762Nato")), (30, 60));
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
+    assert_eq!(
+        (clip(&mut b, WeaponId::Ak47), reserve(&b, "762Nato")),
+        (30, 60)
+    );
     // A player with a primary weapon gets no second gun, and the rack keeps its count.
     touch(&mut b, racks[0]);
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
     assert_eq!(reserve(&b, "762Nato"), 60);
     // The vest rack: 100 armor, and then the rack is empty and hidden (`EF_NODRAW`).
     touch(&mut b, racks[1]);
-    let armor = b.server.game().game.state().players[0].as_ref().unwrap().armor;
+    let armor = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .armor;
     assert_eq!(armor, 100.0);
     let rack = racks[1];
     let hidden = b.run(move |_, eng| eng.ent(rack).unwrap().effects & 128 != 0);
@@ -419,7 +512,10 @@ fn armoury_gives_items() {
     command(&mut b, 0, "drop");
     assert_eq!(boxes(&mut b).len(), 1);
     b.run(|game, eng| game.restart_round_now(eng));
-    assert!(boxes(&mut b).is_empty(), "round_restart_clears_weapons_on_the_ground");
+    assert!(
+        boxes(&mut b).is_empty(),
+        "round_restart_clears_weapons_on_the_ground"
+    );
     let rack = racks[1];
     let hidden = b.run(move |_, eng| eng.ent(rack).unwrap().effects & 128 != 0);
     assert!(!hidden);
@@ -521,7 +617,14 @@ fn hostile_weapon_commands_are_ignored() {
         game.damage_player(eng, 0, None, 500.0, dmg::GENERIC);
     });
     b.step(30);
-    for line in ["weapon_knife", "lastinv", "drop", "use weapon_usp", "ak47", "buyammo1"] {
+    for line in [
+        "weapon_knife",
+        "lastinv",
+        "drop",
+        "use weapon_usp",
+        "ak47",
+        "buyammo1",
+    ] {
         command(&mut b, 0, line);
     }
     assert!(carried(&b).is_empty());
@@ -591,7 +694,10 @@ fn a_dead_players_ammo_is_in_the_box_and_comes_back_with_it() {
     b.step(5);
     assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife]);
     touch(&mut b, found[0]);
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
     assert_eq!(clip(&mut b, WeaponId::Ak47), 30);
     assert_eq!(reserve(&b, "762Nato"), 30);
     assert!(boxes(&mut b).is_empty());
@@ -600,7 +706,10 @@ fn a_dead_players_ammo_is_in_the_box_and_comes_back_with_it() {
 #[test]
 fn a_second_weapon_of_a_class_gives_its_ammo_to_the_first() {
     // A rifle lying in the world (a map's `weapon_ak47`) touched by a player who has one.
-    let mut b = bench_with(vec![entity(&[("classname", "weapon_ak47"), ("origin", "900 0 0")])]);
+    let mut b = bench_with(vec![entity(&[
+        ("classname", "weapon_ak47"),
+        ("origin", "900 0 0"),
+    ])]);
     join(&mut b, 0, 1, 1);
     b.step(5);
     set_money(&mut b, 16000);
@@ -613,14 +722,20 @@ fn a_second_weapon_of_a_class_gives_its_ammo_to_the_first() {
     touch(&mut b, rifle);
     // `AddDuplicate`: the default ammo of 30 goes to the rifle the player has; the world's is
     // spent.
-    assert_eq!(carried(&b), [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife]
+    );
     assert_eq!(reserve(&b, "762Nato"), 30);
     assert!(of_class(&mut b, "weapon_ak47").is_empty());
 }
 
 #[test]
 fn a_map_knife_cannot_be_picked_up() {
-    let mut b = bench_with(vec![entity(&[("classname", "weapon_knife"), ("origin", "900 0 0")])]);
+    let mut b = bench_with(vec![entity(&[
+        ("classname", "weapon_knife"),
+        ("origin", "900 0 0"),
+    ])]);
     join(&mut b, 0, 2, 1);
     b.step(5);
     let world = of_class(&mut b, "weapon_knife");
@@ -640,7 +755,11 @@ fn a_map_knife_cannot_be_picked_up() {
     land(&mut b, 30);
     touch(&mut b, knife);
     assert_eq!(carried(&b), [WeaponId::Usp, WeaponId::Knife]);
-    assert_eq!(of_class(&mut b, "weapon_knife").len(), 1, "a touch does not use it up");
+    assert_eq!(
+        of_class(&mut b, "weapon_knife").len(),
+        1,
+        "a touch does not use it up"
+    );
     land(&mut b, 130);
     assert!(of_class(&mut b, "weapon_knife").is_empty());
 }
@@ -664,8 +783,18 @@ fn armoury_racks_restart_by_the_share_of_the_terrorists() {
     // own count; the next ones give `int((2 / 4) * terrorists * 0.85)` (the division is of ints:
     // 0), and at least 1.
     let mut b = bench_with(vec![
-        entity(&[("classname", "armoury_entity"), ("origin", "400 0 0"), ("item", "4"), ("count", "2")]),
-        entity(&[("classname", "armoury_entity"), ("origin", "500 0 0"), ("item", "6"), ("count", "2")]),
+        entity(&[
+            ("classname", "armoury_entity"),
+            ("origin", "400 0 0"),
+            ("item", "4"),
+            ("count", "2"),
+        ]),
+        entity(&[
+            ("classname", "armoury_entity"),
+            ("origin", "500 0 0"),
+            ("item", "6"),
+            ("count", "2"),
+        ]),
     ]);
     join(&mut b, 0, 1, 1);
     b.step(5);

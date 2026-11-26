@@ -38,9 +38,9 @@ use crate::player::{
 use crate::weapons::core::{give_ammo, select_item, with_weapon};
 use crate::weapons::weapon::item_slot;
 use crate::weapons::{
-    ITEM_FLAG_EXHAUSTIBLE, ITEM_FLAG_EXHAUST_SECONDARYAMMO, ITEM_FLAG_NOFIREUNDERWATER, MAX_AMMO_SLOTS,
-    MAX_ITEM_TYPES, MAX_WEAPONS, WEAPON_NOCLIP, WeaponEvents, WeaponId, WeaponSlotItem, ammo_index,
-    item_info, item_infos, max_ammo_carry, new_weapon,
+    ITEM_FLAG_EXHAUST_SECONDARYAMMO, ITEM_FLAG_EXHAUSTIBLE, ITEM_FLAG_NOFIREUNDERWATER,
+    MAX_AMMO_SLOTS, MAX_ITEM_TYPES, MAX_WEAPONS, WEAPON_NOCLIP, WeaponEvents, WeaponId,
+    WeaponSlotItem, ammo_index, item_info, item_infos, max_ammo_carry, new_weapon,
 };
 
 /// The inventory slots (`InventorySlotType`).
@@ -69,7 +69,9 @@ const BOX_THINK_INTERVAL: f64 = 0.1;
 /// none) and the flags are `iFlags` without the two custom bits (`PLAY_GAMEDLL`).
 pub(crate) fn write_sigon_messages(eng: &mut EngineApi<'_>) {
     for number in 0..MAX_WEAPONS {
-        let Some(info) = item_infos().iter().find(|i| i.id as i32 == number as i32 && number != 0)
+        let Some(info) = item_infos()
+            .iter()
+            .find(|i| i.id as i32 == number as i32 && number != 0)
         else {
             continue;
         };
@@ -271,7 +273,10 @@ pub(crate) fn weapons_precache(eng: &mut EngineApi<'_>) {
     for id in crate::weapons::WEAPONS_PRECACHE_ORDER {
         // The grenades' `w_` models are not their weapons' to precache: the original has
         // them in `ClientPrecache`, after the player models ([`crate::world`]).
-        if matches!(id, WeaponId::Flashbang | WeaponId::HeGrenade | WeaponId::SmokeGrenade) {
+        if matches!(
+            id,
+            WeaponId::Flashbang | WeaponId::HeGrenade | WeaponId::SmokeGrenade
+        ) {
             continue;
         }
         if let Some(model) = cs_model_name(id) {
@@ -313,7 +318,9 @@ fn player_ref(g: &GameState, slot: u8) -> Option<&Player> {
 }
 
 fn player_mut(g: &mut GameState, slot: u8) -> Option<&mut Player> {
-    g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+    g.players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
 }
 
 /// The ids of the player's weapons, slot by slot, each slot's head first (the order the C
@@ -325,7 +332,9 @@ fn item_ids(p: &Player) -> Vec<WeaponId> {
 /// `CBasePlayer::HasPlayerItem`: the player carries a weapon of the class of `id`.
 pub fn has_player_item(p: &Player, id: WeaponId) -> bool {
     let slot = item_slot(id);
-    p.items.get(slot).is_some_and(|list| list.iter().any(|i| i.weapon.id == id))
+    p.items
+        .get(slot)
+        .is_some_and(|list| list.iter().any(|i| i.weapon.id == id))
 }
 
 /// `CBasePlayer::GetItemByName`: the weapon whose classname is `name` (`FClassnameIs`, exact).
@@ -341,7 +350,8 @@ fn weapon_id_of_class(name: &str) -> Option<WeaponId> {
 
 /// Whether the player is alive (`pev->deadflag == DEAD_NO`).
 fn is_alive(eng: &EngineApi<'_>, slot: u8) -> bool {
-    eng.ent(eng.client_edict(slot)).is_some_and(|v| v.deadflag == DEAD_NO)
+    eng.ent(eng.client_edict(slot))
+        .is_some_and(|v| v.deadflag == DEAD_NO)
 }
 
 /// `CBasePlayer::HasWeapons`.
@@ -434,7 +444,12 @@ fn can_have_player_item(eng: &EngineApi<'_>, p: &Player, slot: u8, id: WeaponId)
 /// no active item, or when the player's `_cl_autowepswitch` is not 0, its active item can be
 /// put away and the new one is heavier. (`m_iAutoWepSwitch` is read from the userinfo as
 /// `SetPrefsFromUserinfo` does: 1 when the key is missing.)
-fn should_switch_weapon(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id: WeaponId) -> bool {
+fn should_switch_weapon(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    id: WeaponId,
+) -> bool {
     if !with_weapon(g, eng, slot, id, |b, w| b.can_deploy(w)).unwrap_or(false) {
         // That weapon can't deploy anyway.
         return false;
@@ -460,7 +475,12 @@ fn should_switch_weapon(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id
 
 /// `CBasePlayer::SwitchWeapon` (`player.cpp` 8807): the weapon `id` is deployed in place of the
 /// active one (which is put away and becomes the last item). False when `id` cannot be deployed.
-pub(crate) fn switch_weapon(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id: WeaponId) -> bool {
+pub(crate) fn switch_weapon(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    id: WeaponId,
+) -> bool {
     if !with_weapon(g, eng, slot, id, |b, w| b.can_deploy(w)).unwrap_or(false) {
         return false;
     }
@@ -542,8 +562,10 @@ fn extract_ammo_into_existing(
         item.weapon.default_ammo = 0;
     }
     if let Some(ammo2) = info.ammo2 {
-        res = with_weapon(g, eng, slot, target, |_, w| w.add_secondary_ammo(0, ammo2, info.max_ammo2))
-            .unwrap_or(false);
+        res = with_weapon(g, eng, slot, target, |_, w| {
+            w.add_secondary_ammo(0, ammo2, info.max_ammo2)
+        })
+        .unwrap_or(false);
     }
     res
 }
@@ -583,7 +605,12 @@ fn add_to_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: &mu
 /// player already has. A weapon from the world (default ammo) gives its default ammo, a dropped
 /// one (none) only what is in its clip (`ExtractClipAmmo`). The C result is an `int`: any
 /// nonzero answer, `-1` included, counts as taken.
-fn add_duplicate(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: &mut WeaponSlotItem) -> bool {
+fn add_duplicate(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    item: &mut WeaponSlotItem,
+) -> bool {
     let id = item.weapon.id;
     if item.weapon.default_ammo != 0 {
         return extract_ammo_into_existing(g, eng, slot, item, id);
@@ -592,7 +619,11 @@ fn add_duplicate(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: &mu
     let Some(info) = item_info(id) else {
         return false;
     };
-    let ammo = if item.weapon.clip == WEAPON_NOCLIP { 0 } else { item.weapon.clip };
+    let ammo = if item.weapon.clip == WEAPON_NOCLIP {
+        0
+    } else {
+        item.weapon.clip
+    };
     let given = give_ammo(g, eng, slot, ammo, info.ammo1, info.max_ammo1);
     given != 0
 }
@@ -653,10 +684,15 @@ pub(crate) fn try_add_player_item(
     if slot_index == PRIMARY_WEAPON_SLOT {
         p.has_primary = true;
     }
+    let owns_shield = p.owns_shield;
     p.items[slot_index].insert(0, item);
-    // `if (HasShield()) pev->gamestate = HITGROUP_SHIELD_ENABLED` has no shield to see.
+    if owns_shield && let Some(v) = eng.ent_mut(eng.client_edict(slot)) {
+        v.gamestate = crate::player::HITGROUP_SHIELD_ENABLED;
+    }
     // Should we switch to this item?
-    if should_switch_weapon(g, eng, slot, id) && !player_ref(g, slot).is_some_and(|p| p.shield_drawn) {
+    if should_switch_weapon(g, eng, slot, id)
+        && !player_ref(g, slot).is_some_and(|p| p.shield_drawn)
+    {
         switch_weapon(g, eng, slot, id);
     }
     AddResult::Added
@@ -692,7 +728,12 @@ pub(crate) fn remove_player_item(
 /// VIP rule): when the rules let the player have it, it is added. A weapon the player cannot
 /// take stays in the world in the original (`FallInit`); here it is dropped. False for a class
 /// that is no weapon.
-pub(crate) fn give_named_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, classname: &str) -> bool {
+pub(crate) fn give_named_item(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    classname: &str,
+) -> bool {
     let Some(id) = weapon_id_of_class(classname) else {
         return false;
     };
@@ -705,7 +746,12 @@ pub(crate) fn give_named_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: 
 /// `CBasePlayerItem::DefaultTouch` (`weapons.cpp` 610) for a weapon that is not in the world:
 /// the player takes `item` when `CanHavePlayerItem` allows, with the pickup sound. True when
 /// the weapon was added.
-fn default_touch(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: WeaponSlotItem) -> bool {
+fn default_touch(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    item: WeaponSlotItem,
+) -> bool {
     let id = item.weapon.id;
     let mut have_ctx = cs_mod_api::CanHavePlayerItemCtx {
         slot,
@@ -725,7 +771,14 @@ fn default_touch(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: Wea
     }
     if add_player_item(g, eng, slot, item) {
         let ent = eng.client_edict(slot);
-        eng.emit_sound(ent, CHAN_ITEM, "items/gunpickup2.wav", 1.0, ATTN_NORM, PITCH_NORM);
+        eng.emit_sound(
+            ent,
+            CHAN_ITEM,
+            "items/gunpickup2.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
         let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
             sink.on_can_have_player_item(g, eng, cs_mod_api::HookPhase::Post, &mut have_ctx)
         });
@@ -738,7 +791,12 @@ fn default_touch(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: Wea
 /// put away, every weapon and all the ammo go, `pev->weapons` keeps only the suit unless
 /// `remove_suit`, the client is brought up to date (`UpdateClientData`) and told there is no
 /// weapon: `CurWeapon 0 0 0`.
-pub(crate) fn remove_all_items(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, remove_suit: bool) {
+pub(crate) fn remove_all_items(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    remove_suit: bool,
+) {
     if player_ref(g, slot).is_some_and(|p| p.has_defuser) {
         crate::player::remove_defuser(g, eng, slot);
     }
@@ -752,11 +810,6 @@ pub(crate) fn remove_all_items(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
         crate::buy::set_bomb_icon(g, eng, slot, false);
         crate::player::set_progress_bar_time(g, eng, slot, 0);
     }
-    // `RemoveShield()`: no shield exists.
-    if let Some(p) = player_mut(g, slot) {
-        p.owns_shield = false;
-        p.shield_drawn = false;
-    }
     let active = player_ref(g, slot).and_then(|p| p.active_item);
     if let Some(active) = active {
         // `ResetAutoaim(); m_pActiveItem->Holster();`
@@ -765,6 +818,7 @@ pub(crate) fn remove_all_items(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
             p.active_item = None;
         }
     }
+    remove_shield(g, eng, slot);
     let ent = eng.client_edict(slot);
     let Some(p) = player_mut(g, slot) else {
         return;
@@ -804,7 +858,14 @@ pub(crate) fn give_default_items(g: &mut GameState, eng: &mut EngineApi<'_>, slo
         crate::player::Team::Ct => {
             give_named_item(g, eng, slot, "weapon_knife");
             give_named_item(g, eng, slot, "weapon_usp");
-            give_ammo(g, eng, slot, if is_vip { 12 } else { 24 }, Some("45acp"), -1);
+            give_ammo(
+                g,
+                eng,
+                slot,
+                if is_vip { 12 } else { 24 },
+                Some("45acp"),
+                -1,
+            );
         }
         crate::player::Team::Terrorist => {
             give_named_item(g, eng, slot, "weapon_knife");
@@ -819,7 +880,12 @@ pub(crate) fn give_default_items(g: &mut GameState, eng: &mut EngineApi<'_>, slo
 /// player that was not killed since it last spawned (unless the VIP) keeps what it carries; the
 /// others get the default items. (The `game_player_equip` entities that would replace the defaults
 /// are not ported.) `lost_items` is `!m_bNotKilled`.
-pub(crate) fn on_spawn_equip(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, lost_items: bool) {
+pub(crate) fn on_spawn_equip(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    lost_items: bool,
+) {
     let is_vip = player_ref(g, slot).is_some_and(|p| p.is_vip);
     if !lost_items && !is_vip {
         return;
@@ -834,7 +900,10 @@ fn equip_from_map_entities(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8)
     let mut equip_ents = Vec::new();
     let mut cursor = eng.find_by_classname(None, "game_player_equip");
     while let Some(id) = cursor {
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_PLAYEREQUIP_USEONLY == 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_PLAYEREQUIP_USEONLY == 0)
+        {
             equip_ents.push(id);
         }
         cursor = eng.find_by_classname(Some(id), "game_player_equip");
@@ -844,7 +913,15 @@ fn equip_from_map_entities(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8)
     }
     remove_all_items(g, eng, slot, false);
     for id in equip_ents {
-        crate::entity::use_entity(g, eng, id, Some(eng.client_edict(slot)), Some(id), crate::entity::UseType::Set, 1.0);
+        crate::entity::use_entity(
+            g,
+            eng,
+            id,
+            Some(eng.client_edict(slot)),
+            Some(id),
+            crate::entity::UseType::Set,
+            1.0,
+        );
     }
     true
 }
@@ -913,7 +990,12 @@ fn select_last_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 /// `use <name>` and `weapon_<name>` select a weapon, `lastinv` the last one. Only a living
 /// player's commands reach this; a name of any length is compared as it is, so nothing here can
 /// fail on a client's text. True when the command was one of these.
-pub(crate) fn client_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) -> bool {
+pub(crate) fn client_command(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    argv: &[String],
+) -> bool {
     let Some(command) = argv.first().map(String::as_str) else {
         return false;
     };
@@ -969,7 +1051,10 @@ pub(crate) fn drop_player_item(
         return None;
     }
     if name == Some("weapon_shield") {
-        return p.owns_shield.then(|| drop_shield(g, eng, slot, true)).flatten();
+        return p
+            .owns_shield
+            .then(|| drop_shield(g, eng, slot, true))
+            .flatten();
     }
     if name.is_none() && p.owns_shield {
         let active_droppable = p
@@ -978,7 +1063,10 @@ pub(crate) fn drop_player_item(
                 // `drop` while holding pistol drops pistol; holding non-droppable item (e.g. knife) drops shield.
                 (!matches!(
                     id,
-                    WeaponId::Knife | WeaponId::HeGrenade | WeaponId::Flashbang | WeaponId::SmokeGrenade
+                    WeaponId::Knife
+                        | WeaponId::HeGrenade
+                        | WeaponId::Flashbang
+                        | WeaponId::SmokeGrenade
                 ))
                 .then_some(id)
             })
@@ -1000,11 +1088,11 @@ pub(crate) fn drop_player_item(
         p.weapons &= !id.bit();
     }
     get_next_best_weapon(g, eng, slot, id);
-    // `UTIL_MakeVectors(pev->angles)`.
+    // `UTIL_MakeVectors(pev->angles)` negates `angles.x` relative to `v_angle`.
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
     if item_slot(id) == PRIMARY_WEAPON_SLOT
         && let Some(p) = player_mut(g, slot)
     {
@@ -1025,8 +1113,8 @@ pub(crate) fn drop_player_item(
             let dropper_name = crate::teams::player_name(eng, slot);
             for other_slot in 0..MAX_PLAYERS {
                 let s = other_slot as u8;
-                let living_t = player_ref(g, s).is_some_and(|p| p.team == Team::Terrorist)
-                    && is_alive(eng, s);
+                let living_t =
+                    player_ref(g, s).is_some_and(|p| p.team == Team::Terrorist) && is_alive(eng, s);
                 if living_t {
                     client_print(eng, s, HUD_PRINTCENTER, "#Game_bomb_drop", &[&dropper_name]);
                     eng.send_usermsg(
@@ -1084,7 +1172,14 @@ pub(crate) fn give_shield(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, 
     if let Some(v) = eng.ent_mut(ent) {
         v.gamestate = crate::player::HITGROUP_SHIELD_ENABLED;
     }
-    eng.emit_sound(ent, CHAN_ITEM, "items/gunpickup2.wav", 1.0, ATTN_NORM, PITCH_NORM);
+    eng.emit_sound(
+        ent,
+        CHAN_ITEM,
+        "items/gunpickup2.wav",
+        1.0,
+        ATTN_NORM,
+        PITCH_NORM,
+    );
     if deploy && let Some(active_id) = active {
         with_weapon(g, eng, slot, active_id, |b, w| {
             b.deploy(w);
@@ -1136,11 +1231,9 @@ pub(crate) fn drop_shield(
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
     remove_shield(g, eng, slot);
-    if !deploy
-        && let Some(p) = player_mut(g, slot)
-    {
+    if !deploy && let Some(p) = player_mut(g, slot) {
         p.rebuy_record.shield = false;
     }
 
@@ -1183,7 +1276,8 @@ pub(crate) fn drop_secondary(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u
 }
 
 fn drop_slot_head(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, slot_index: usize) {
-    let Some(id) = player_ref(g, slot).and_then(|p| p.items[slot_index].first().map(|i| i.weapon.id))
+    let Some(id) =
+        player_ref(g, slot).and_then(|p| p.items[slot_index].first().map(|i| i.weapon.id))
     else {
         return;
     };
@@ -1228,6 +1322,13 @@ pub(crate) fn create_weapon_box(
     eng.set_size(ent, Vec3::ZERO, Vec3::ZERO);
     eng.set_model(ent, "models/w_weaponbox.mdl");
     let mut weapon_box = WeaponBox::new(now + f64::from(life_time));
+    if let Some(slot) = owner
+        && is_alive(eng, slot)
+        && let Some(owner_ent) = owner_edict
+    {
+        weapon_box.drop_guard_owner = Some((owner_ent, now + 0.6));
+        weapon_box.drop_guard_separated = false;
+    }
     if id == WeaponId::C4 {
         weapon_box.is_bomb = true;
         weapon_box.next_bomb_think = now + 1.0;
@@ -1267,9 +1368,16 @@ pub(crate) fn create_weapon_box(
             && let Some(name) = ammo1
             && let Some(p) = player_mut(g, slot)
         {
-            let have = usize::try_from(ammo_type).ok().and_then(|i| p.ammo.get(i).copied()).unwrap_or(0);
+            let have = usize::try_from(ammo_type)
+                .ok()
+                .and_then(|i| p.ammo.get(i).copied())
+                .unwrap_or(0);
             weapon_box.pack_ammo(name, have);
-            if exhaustible && let Some(a) = usize::try_from(ammo_type).ok().and_then(|i| p.ammo.get_mut(i)) {
+            if exhaustible
+                && let Some(a) = usize::try_from(ammo_type)
+                    .ok()
+                    .and_then(|i| p.ammo.get_mut(i))
+            {
                 *a = 0;
             }
         }
@@ -1281,7 +1389,13 @@ pub(crate) fn create_weapon_box(
 
 /// `PackPlayerItem` (`player.cpp` 1453): a box with the weapon `id` at the player's feet,
 /// moving with three quarters of the player's velocity.
-fn pack_player_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id: WeaponId, pack_ammo: bool) {
+fn pack_player_item(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    id: WeaponId,
+    pack_ammo: bool,
+) {
     let Some(model) = cs_model_name(id) else {
         return;
     };
@@ -1290,7 +1404,18 @@ fn pack_player_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id: We
         return;
     };
     let (origin, angles, velocity) = (v.origin, v.angles, v.velocity * 0.75);
-    create_weapon_box(g, eng, Some(slot), id, model, origin, angles, velocity, ITEM_KILL_DELAY, pack_ammo);
+    create_weapon_box(
+        g,
+        eng,
+        Some(slot),
+        id,
+        model,
+        origin,
+        angles,
+        velocity,
+        ITEM_KILL_DELAY,
+        pack_ammo,
+    );
 }
 
 /// `CBasePlayer::PackDeadPlayerItems` (`player.cpp` 1529, vanilla): `DeadPlayerWeapons` is
@@ -1352,6 +1477,26 @@ pub(crate) fn clean_up_map(g: &mut GameState, eng: &mut EngineApi<'_>) {
             }
         }
     }
+    let killed = std::mem::take(&mut g.killed_map_entities);
+    for (classname, keys) in killed {
+        let Some(mut entity) = crate::entity::create_entity(&classname) else {
+            continue;
+        };
+        let Some(id) = eng.create_entity(&classname) else {
+            continue;
+        };
+        eng.apply_map_keys(id, &keys);
+        if !entity.spawn(eng, id, &keys) {
+            eng.remove_entity(id);
+            continue;
+        }
+        if entity.is_delay() {
+            crate::targets::note_keys(g, id, &keys);
+        }
+        crate::entity::attach(eng, id, entity);
+        eng.link_entity(id, false);
+        g.map_entity_keys.insert(id, (classname, keys));
+    }
     // `PLAYBACK_EVENT(flags, ent, idx)` is `PLAYBACK_EVENT_FULL` with a zero delay, origin,
     // angles and parameters, and no invoker. `m_usResetDecals` is `PRECACHE_EVENT(1,
     // "events/decal_reset.sc")` of `ClientPrecache`; asking again gives its index.
@@ -1395,6 +1540,10 @@ pub(crate) struct WeaponBox {
     bomb_weapon_origin: Vec3,
     /// The touch box has been grown (see [`WeaponBox::think`]).
     widened: bool,
+    /// Thrower edict and earliest time the thrower may re-touch this dropped box.
+    drop_guard_owner: Option<(EdictId, f64)>,
+    /// True once the thrower's hull has separated from the box's touch hull at least once.
+    drop_guard_separated: bool,
 }
 
 impl WeaponBox {
@@ -1408,6 +1557,8 @@ impl WeaponBox {
             next_bomb_think: 0.0,
             bomb_weapon_origin: Vec3::ZERO,
             widened: false,
+            drop_guard_owner: None,
+            drop_guard_separated: true,
         }
     }
 
@@ -1425,7 +1576,10 @@ impl WeaponBox {
     fn give_ammo(&mut self, count: i32, name: &str, max: i32) -> i32 {
         let mut i = 1;
         while i < MAX_AMMO_SLOTS && self.ammo_names[i].is_some() {
-            if self.ammo_names[i].as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+            if self.ammo_names[i]
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            {
                 let add = count.min(max - self.ammo[i]);
                 if count == 0 || add > 0 {
                     self.ammo[i] += add;
@@ -1465,14 +1619,45 @@ impl GameEntity for WeaponBox {
         let on_ground = eng.ent(id).is_some_and(|v| v.flags & FL_ONGROUND != 0);
         if on_ground && !self.widened {
             self.widened = true;
-            eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+            eng.set_size(
+                id,
+                Vec3::new(-16.0, -16.0, 0.0),
+                Vec3::new(16.0, 16.0, 16.0),
+            );
         }
+        if let Some((guard_owner, until)) = self.drop_guard_owner {
+            if !self.drop_guard_separated {
+                let separated = match (eng.ent(id), eng.ent(guard_owner)) {
+                    (Some(bv), Some(ov)) if ov.deadflag == crate::player::DEAD_NO => {
+                        let b_min = bv.origin + Vec3::new(-16.0, -16.0, 0.0);
+                        let b_max = bv.origin + Vec3::new(16.0, 16.0, 16.0);
+                        let o_min = ov.origin + ov.mins;
+                        let o_max = ov.origin + ov.maxs;
+                        b_min.x > o_max.x
+                            || b_max.x < o_min.x
+                            || b_min.y > o_max.y
+                            || b_max.y < o_min.y
+                            || b_min.z > o_max.z
+                            || b_max.z < o_min.z
+                    }
+                    _ => true,
+                };
+                if separated {
+                    self.drop_guard_separated = true;
+                }
+            }
+            if self.drop_guard_separated && now >= until {
+                self.drop_guard_owner = None;
+            }
+        }
+        let guard_poll = self.drop_guard_owner.is_some();
         if self.is_bomb {
             if now >= self.next_bomb_think {
                 if let Some(origin) = eng.ent(id).map(|v| v.origin) {
                     for s in 0..MAX_PLAYERS {
                         let slot = s as u8;
-                        let living_t = player_ref(g, slot).is_some_and(|p| p.team == Team::Terrorist)
+                        let living_t = player_ref(g, slot)
+                            .is_some_and(|p| p.team == Team::Terrorist)
                             && is_alive(eng, slot);
                         if living_t {
                             eng.send_usermsg(
@@ -1487,7 +1672,9 @@ impl GameEntity for WeaponBox {
                 }
                 self.next_bomb_think = now + 1.0;
             }
-            let next = if self.widened {
+            let next = if guard_poll {
+                (now + 0.05).min(self.next_bomb_think)
+            } else if self.widened {
                 self.next_bomb_think
             } else {
                 (now + BOX_THINK_INTERVAL).min(self.next_bomb_think)
@@ -1501,8 +1688,15 @@ impl GameEntity for WeaponBox {
             eng.remove_entity(id);
             return;
         }
-        // Looks every tenth of a second until it has landed, then sleeps until its end.
-        let next = if self.widened { self.kill_time } else { (now + BOX_THINK_INTERVAL).min(self.kill_time) };
+        // Looks every tenth of a second until it has landed (or 50ms while guarding drop owner),
+        // then sleeps until its end.
+        let next = if guard_poll {
+            (now + 0.05).min(self.kill_time)
+        } else if self.widened {
+            self.kill_time
+        } else {
+            (now + BOX_THINK_INTERVAL).min(self.kill_time)
+        };
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = next;
         }
@@ -1513,6 +1707,14 @@ impl GameEntity for WeaponBox {
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
         if eng.ent(id).is_none_or(|v| v.flags & FL_ONGROUND == 0) {
             return;
+        }
+        if let Some((guard_owner, until)) = self.drop_guard_owner
+            && other == guard_owner
+        {
+            if eng.time() < until || !self.drop_guard_separated {
+                return;
+            }
+            self.drop_guard_owner = None;
         }
         // Only players may touch a weaponbox, no dead guys.
         let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) else {
@@ -1532,9 +1734,9 @@ impl GameEntity for WeaponBox {
                 let item_id = self.items[i][at].weapon.id;
                 if item_id == WeaponId::C4 {
                     // Vanilla (`!REGAMEDLL_FIXES`): only living terrorists pick up the bomb.
-                    let is_living_t =
-                        player_ref(g, slot).is_some_and(|p| p.team == Team::Terrorist)
-                            && is_alive(eng, slot);
+                    let is_living_t = player_ref(g, slot)
+                        .is_some_and(|p| p.team == Team::Terrorist)
+                        && is_alive(eng, slot);
                     if !is_living_t {
                         return;
                     }
@@ -1621,13 +1823,27 @@ impl GameEntity for WeaponBox {
                     continue;
                 };
                 if self.ammo[n] > 0 {
-                    give_ammo(g, eng, slot, self.ammo[n], Some(&name), max_ammo_carry(&name));
+                    give_ammo(
+                        g,
+                        eng,
+                        slot,
+                        self.ammo[n],
+                        Some(&name),
+                        max_ammo_carry(&name),
+                    );
                 }
                 self.ammo[n] = 0;
             }
         }
         if given {
-            eng.emit_sound(other, CHAN_ITEM, "items/gunpickup2.wav", 1.0, ATTN_NORM, PITCH_NORM);
+            eng.emit_sound(
+                other,
+                CHAN_ITEM,
+                "items/gunpickup2.wav",
+                1.0,
+                ATTN_NORM,
+                PITCH_NORM,
+            );
         }
         if remove {
             eng.remove_entity(id);
@@ -1719,7 +1935,9 @@ impl GameEntity for Armoury {
                 _ => {}
             }
         }
-        let model = usize::try_from(self.item).ok().and_then(|i| ARMOURY_MODELS.get(i).copied());
+        let model = usize::try_from(self.item)
+            .ok()
+            .and_then(|i| ARMOURY_MODELS.get(i).copied());
         if let Some(model) = model {
             precache_model(eng, model);
         }
@@ -1727,7 +1945,11 @@ impl GameEntity for Armoury {
             v.movetype = MOVETYPE_TOSS;
             v.solid = SOLID_TRIGGER;
         }
-        eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 16.0),
+        );
         let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
         eng.set_origin(id, origin);
         if let Some(model) = model {
@@ -1761,14 +1983,18 @@ impl GameEntity for Armoury {
                 return;
             };
             let held = |ammo: &str| {
-                usize::try_from(ammo_index(ammo)).ok().and_then(|i| p.ammo.get(i).copied()).unwrap_or(0)
+                usize::try_from(ammo_index(ammo))
+                    .ok()
+                    .and_then(|i| p.ammo.get(i).copied())
+                    .unwrap_or(0)
             };
             let (grenade, class): (Option<(&str, WeaponId)>, &str) = match self.item {
                 ARMOURY_FLASHBANG => (Some(("Flashbang", WeaponId::Flashbang)), "weapon_flashbang"),
                 ARMOURY_HEGRENADE => (Some(("HEGrenade", WeaponId::HeGrenade)), "weapon_hegrenade"),
-                ARMOURY_SMOKEGRENADE => {
-                    (Some(("SmokeGrenade", WeaponId::SmokeGrenade)), "weapon_smokegrenade")
-                }
+                ARMOURY_SMOKEGRENADE => (
+                    Some(("SmokeGrenade", WeaponId::SmokeGrenade)),
+                    "weapon_smokegrenade",
+                ),
                 ARMOURY_KEVLAR => (None, "item_kevlar"),
                 ARMOURY_ASSAULT => (None, "item_assaultsuit"),
                 _ => return,
@@ -1879,7 +2105,11 @@ impl GameEntity for ItemThighPack {
         eng.set_model(id, "models/w_thighpack.mdl");
         let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
         eng.set_origin(id, origin);
-        eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 16.0),
+        );
         // `CItem::Spawn` (`items.cpp` 102-106, read 2026-11-23): `if (!DROP_TO_FLOOR(ENT(pev)))
         // UTIL_Remove(this)`. Only a 0 (no floor within 256 units) removes the kit; -1 (it starts
         // stuck) does not. Deviation: the stub map (no geometry, only the tests') has no floor to
@@ -1899,7 +2129,14 @@ impl GameEntity for ItemThighPack {
         }
         crate::player::give_defuser(g, eng, slot);
         client_print(eng, slot, HUD_PRINTCENTER, "#Got_defuser", &[]);
-        eng.emit_sound(other, CHAN_VOICE, "items/kevlar.wav", 1.0, ATTN_NORM, PITCH_NORM);
+        eng.emit_sound(
+            other,
+            CHAN_VOICE,
+            "items/kevlar.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
         crate::targets::use_targets(g, eng, id, Some(other), crate::entity::UseType::Toggle, 0.0);
         eng.remove_entity(id);
     }
@@ -1924,7 +2161,12 @@ impl WorldWeapon {
     pub(crate) fn of_class(class: &str) -> Option<Self> {
         let info = item_infos().iter().find(|i| i.name == class)?;
         new_weapon(info.id)?;
-        Some(Self { class: info.name, id: info.id, item: None, touchable: true })
+        Some(Self {
+            class: info.name,
+            id: info.id,
+            item: None,
+            touchable: true,
+        })
     }
 }
 
@@ -1994,7 +2236,11 @@ impl GameEntity for WorldWeapon {
             self.id,
             WeaponId::Knife | WeaponId::HeGrenade | WeaponId::Flashbang | WeaponId::SmokeGrenade
         );
-        eng.set_size(id, Vec3::new(-24.0, -24.0, 0.0), Vec3::new(24.0, 24.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-24.0, -24.0, 0.0),
+            Vec3::new(24.0, 24.0, 16.0),
+        );
     }
 
     /// `DefaultTouch`: a living player takes the weapon when the rules let it; the entity goes.
@@ -2024,14 +2270,22 @@ impl GameEntity for WorldWeapon {
             self.item = Some(item);
             return;
         }
-        let allowed = player_ref(g, slot).is_some_and(|p| can_have_player_item(eng, p, slot, weapon));
+        let allowed =
+            player_ref(g, slot).is_some_and(|p| can_have_player_item(eng, p, slot, weapon));
         if !allowed {
             self.item = Some(item);
             return;
         }
         match try_add_player_item(g, eng, slot, item) {
             AddResult::Added => {
-                eng.emit_sound(other, CHAN_ITEM, "items/gunpickup2.wav", 1.0, ATTN_NORM, PITCH_NORM);
+                eng.emit_sound(
+                    other,
+                    CHAN_ITEM,
+                    "items/gunpickup2.wav",
+                    1.0,
+                    ATTN_NORM,
+                    PITCH_NORM,
+                );
             }
             // The player took the ammo of the weapon: `Kill()`.
             AddResult::Taken => {}
@@ -2065,7 +2319,11 @@ impl GameEntity for WorldShield {
             v.solid = SOLID_TRIGGER;
         }
         eng.set_model(id, "models/w_shield.mdl");
-        eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 16.0),
+        );
         let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
         eng.set_origin(id, origin);
         true
@@ -2090,10 +2348,7 @@ impl GameEntity for WorldShield {
             return;
         }
         let can_take = player_ref(g, slot).is_some_and(|p| {
-            !p.is_vip
-                && !p.has_primary
-                && !p.owns_shield
-                && !has_player_item(p, WeaponId::Elite)
+            !p.is_vip && !p.has_primary && !p.owns_shield && !has_player_item(p, WeaponId::Elite)
         });
         if !can_take {
             return;
@@ -2121,7 +2376,13 @@ impl GameEntity for GamePlayerEquip {
         for (k, v) in keys {
             if matches!(
                 k.as_str(),
-                "classname" | "origin" | "angles" | "targetname" | "target" | "spawnflags" | "model"
+                "classname"
+                    | "origin"
+                    | "angles"
+                    | "targetname"
+                    | "target"
+                    | "spawnflags"
+                    | "model"
             ) {
                 continue;
             }
@@ -2154,8 +2415,15 @@ impl GameEntity for GamePlayerEquip {
             for _ in 0..*count {
                 match class.as_str() {
                     "weapon_shield" => give_shield(g, eng, slot, true),
-                    "item_kevlar" => crate::buy::give_armor_item(g, eng, slot, crate::buy::ArmorItem::Kevlar),
-                    "item_assaultsuit" => crate::buy::give_armor_item(g, eng, slot, crate::buy::ArmorItem::AssaultSuit),
+                    "item_kevlar" => {
+                        crate::buy::give_armor_item(g, eng, slot, crate::buy::ArmorItem::Kevlar)
+                    }
+                    "item_assaultsuit" => crate::buy::give_armor_item(
+                        g,
+                        eng,
+                        slot,
+                        crate::buy::ArmorItem::AssaultSuit,
+                    ),
                     "item_thighpack" => crate::player::give_defuser(g, eng, slot),
                     other => {
                         give_named_item(g, eng, slot, other);

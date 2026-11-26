@@ -123,6 +123,11 @@ pub struct GameState {
     /// (`CBaseDelay::m_flDelay`, `m_iszKillTarget`), by edict: what [`targets::use_targets`]
     /// reads for the entity that is being used up, which is out of its edict at the time.
     pub(crate) delay_keys: std::collections::HashMap<EdictId, targets::DelayKeys>,
+    /// Original classname and keyvalues of live map-spawned entities, so entities removed by
+    /// `killtarget` (e.g. `cs_assault` `spy_dev_mons` buttons) can be restored on `SV_RestartRound`.
+    pub(crate) map_entity_keys: std::collections::HashMap<EdictId, (String, Vec<(String, String)>)>,
+    /// Map entities removed via `killtarget` this round, respawned in [`inventory::clean_up_map`].
+    pub(crate) killed_map_entities: Vec<(String, Vec<(String, String)>)>,
     /// Global `CLocalNav` state (`node_value` CPU budget, FIFO queue, registered hostages).
     pub(crate) hostage_nav: hostage_localnav::LocalNavManager,
     /// `g_iHostageNumber`: 1-based counter incremented as each hostage spawns on the map.
@@ -183,6 +188,8 @@ impl GameState {
             rng: 0x2545_f491,
             pm_shared: pm_init(None),
             delay_keys: std::collections::HashMap::new(),
+            map_entity_keys: std::collections::HashMap::new(),
+            killed_map_entities: Vec::new(),
             hostage_nav: hostage_localnav::LocalNavManager::default(),
             next_hostage_number: 0,
             bots: bots::BotManager::default(),
@@ -219,6 +226,8 @@ impl GameState {
         self.num_ct_wins = 0;
         self.rules = rules::Rules::default();
         self.delay_keys.clear();
+        self.map_entity_keys.clear();
+        self.killed_map_entities.clear();
         self.map_info = None;
         self.hostage_nav.reset();
         self.next_hostage_number = 0;
@@ -1077,6 +1086,11 @@ impl GameDll for CsGame {
         }
         if entity.is_delay() {
             targets::note_keys(&mut self.state, id, keys);
+        }
+        if classname != "worldspawn" {
+            self.state
+                .map_entity_keys
+                .insert(id, (classname.to_string(), keys.to_vec()));
         }
         attach(eng, id, entity);
         if classname == "hostage_entity" || classname == "monster_scientist" {

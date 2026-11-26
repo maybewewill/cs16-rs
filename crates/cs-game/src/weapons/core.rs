@@ -67,7 +67,15 @@ const TE_BOUNCE_SHOTSHELL: u8 = 2;
 /// `TabulateAmmo` copies from `m_rgAmmo`; the client data carries them. The order of the array
 /// [`Player::tabulated_ammo`] is this one.
 pub const TABULATED_AMMO: [&str; 10] = [
-    "buckshot", "9mm", "556Nato", "556NatoBox", "762Nato", "45acp", "50AE", "338Magnum", "57mm",
+    "buckshot",
+    "9mm",
+    "556Nato",
+    "556NatoBox",
+    "762Nato",
+    "45acp",
+    "50AE",
+    "338Magnum",
+    "57mm",
     "357SIG",
 ];
 /// The index of `ammo_buckshot` in [`Player::tabulated_ammo`].
@@ -114,7 +122,9 @@ pub(super) fn precache_sound(eng: &mut EngineApi<'_>, name: &str) {
 
 /// `m_pPlayer->GetGunPosition()`: the eye.
 pub(super) fn gun_position(w: &WeaponCtx<'_, '_>) -> Vec3 {
-    w.eng.ent(w.edict()).map_or(Vec3::ZERO, |v| v.origin + v.view_ofs)
+    w.eng
+        .ent(w.edict())
+        .map_or(Vec3::ZERO, |v| v.origin + v.view_ofs)
 }
 
 /// `m_pPlayer->pev->effects |= EF_MUZZLEFLASH`.
@@ -148,7 +158,11 @@ pub(super) fn set_player_shield_anim(w: &mut WeaponCtx<'_, '_>) {
     if !w.has_shield() {
         return;
     }
-    let ext = if w.weapon.weapon_state & WPNSTATE_SHIELD_DRAWN != 0 { "shield" } else { "shieldgun" };
+    let ext = if w.weapon.weapon_state & WPNSTATE_SHIELD_DRAWN != 0 {
+        "shield"
+    } else {
+        "shieldgun"
+    };
     w.player_mut().anim_extension = ext.to_string();
 }
 
@@ -218,7 +232,11 @@ pub enum PlayerAnim {
 /// predicts (`is_predicted`) may attack when its timer is spent (`<= 0`), one it does not when
 /// the timer is not after `curtime`. Both are the same for `curtime` 0.
 pub fn can_attack(attack_time: f32, curtime: f32, is_predicted: bool) -> bool {
-    if !is_predicted { attack_time <= curtime } else { attack_time <= 0.0 }
+    if !is_predicted {
+        attack_time <= curtime
+    } else {
+        attack_time <= 0.0
+    }
 }
 
 /// The table of `CBasePlayerWeapon::HasSecondaryAttack` (vanilla: no `UMP45`), without the
@@ -227,8 +245,19 @@ pub fn has_secondary_attack_by_id(id: WeaponId) -> bool {
     use WeaponId::*;
     !matches!(
         id,
-        Ak47 | Xm1014 | Mac10 | Elite | FiveSeven | Mp5n | M249 | M3 | Tmp | Deagle | P228 | P90
-            | C4 | Galil
+        Ak47 | Xm1014
+            | Mac10
+            | Elite
+            | FiveSeven
+            | Mp5n
+            | M249
+            | M3
+            | Tmp
+            | Deagle
+            | P228
+            | P90
+            | C4
+            | Galil
     )
 }
 
@@ -260,7 +289,14 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         weapon: &'a mut Weapon,
         use_decrement: bool,
     ) -> Self {
-        Self { g, eng, slot, weapon, remove_self: false, use_decrement }
+        Self {
+            g,
+            eng,
+            slot,
+            weapon,
+            remove_self: false,
+            use_decrement,
+        }
     }
 
     /// The player that holds the weapon (`m_pPlayer`). The player outlives every call a
@@ -326,7 +362,10 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
 
     /// `m_pPlayer->m_rgAmmo[index]`, 0 for an index out of the table.
     pub fn ammo(&self, index: i32) -> i32 {
-        usize::try_from(index).ok().and_then(|i| self.player().ammo.get(i).copied()).unwrap_or(0)
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.player().ammo.get(i).copied())
+            .unwrap_or(0)
     }
 
     /// Adds `delta` to `m_pPlayer->m_rgAmmo[index]` (an index out of the table is ignored).
@@ -624,7 +663,8 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
                 "weapons/dryfire_rifle.wav"
             };
             let id = self.edict();
-            self.eng.emit_sound(id, CHAN_WEAPON, sample, 0.8, ATTN_NORM, PITCH_NORM);
+            self.eng
+                .emit_sound(id, CHAN_WEAPON, sample, 0.8, ATTN_NORM, PITCH_NORM);
         }
         false
     }
@@ -646,25 +686,51 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
     /// ammo `name`, the clip first when the weapon has one and it is empty. True when the
     /// player got ammo of the type (an ammo index above 0). Assumption: the "got ammo" sound
     /// plays from the player (the weapon has no entity of its own while carried).
-    pub fn add_primary_ammo(&mut self, count: i32, name: &str, max_clip: i32, max_carry: i32) -> bool {
+    pub fn add_primary_ammo(
+        &mut self,
+        count: i32,
+        name: &str,
+        max_clip: i32,
+        max_carry: i32,
+    ) -> bool {
         let id_ammo = if max_clip < 1 {
             self.weapon.clip = WEAPON_NOCLIP;
             give_ammo(self.g, self.eng, self.slot, count, Some(name), max_carry)
         } else if self.weapon.clip == 0 {
             let i = (self.weapon.clip + count).min(max_clip);
             self.weapon.clip += i;
-            give_ammo(self.g, self.eng, self.slot, count - i, Some(name), max_carry)
+            give_ammo(
+                self.g,
+                self.eng,
+                self.slot,
+                count - i,
+                Some(name),
+                max_carry,
+            )
         } else {
             give_ammo(self.g, self.eng, self.slot, count, Some(name), max_carry)
         };
         if id_ammo > 0 {
             self.weapon.primary_ammo_type = id_ammo;
             let id = self.weapon.id;
-            if self.player().items.iter().flatten().any(|i| i.weapon.id == id) {
+            if self
+                .player()
+                .items
+                .iter()
+                .flatten()
+                .any(|i| i.weapon.id == id)
+            {
                 // Play the "got ammo" sound only if we gave some ammo to a player that already
                 // had this gun.
                 let ent = self.edict();
-                self.eng.emit_sound(ent, CHAN_ITEM, "items/9mmclip1.wav", 1.0, ATTN_NORM, PITCH_NORM);
+                self.eng.emit_sound(
+                    ent,
+                    CHAN_ITEM,
+                    "items/9mmclip1.wav",
+                    1.0,
+                    ATTN_NORM,
+                    PITCH_NORM,
+                );
             }
         }
         id_ammo > 0
@@ -676,7 +742,14 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         if id_ammo > 0 {
             self.weapon.secondary_ammo_type = id_ammo;
             let ent = self.edict();
-            self.eng.emit_sound(ent, CHAN_ITEM, "items/9mmclip1.wav", 1.0, ATTN_NORM, PITCH_NORM);
+            self.eng.emit_sound(
+                ent,
+                CHAN_ITEM,
+                "items/9mmclip1.wav",
+                1.0,
+                ATTN_NORM,
+                PITCH_NORM,
+            );
         }
         id_ammo > 0
     }
@@ -724,7 +797,10 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         let (kick_up, kick_lateral) = if self.weapon.shots_fired == 1 {
             (up_base, lateral_base)
         } else {
-            (shots * up_modifier + up_base, shots * lateral_modifier + lateral_base)
+            (
+                shots * up_modifier + up_base,
+                shots * lateral_modifier + lateral_base,
+            )
         };
         let forward = self.weapon.direction == 1;
         let id = self.edict();
@@ -778,34 +854,68 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         let (forward, ..) = angle_vectors(v.v_angle + v.punchangle);
         let src = v.origin + v.view_ofs;
         let flag = FEV_NOTHOST;
-        let base_damage = if glock18 { GLOCK18_DAMAGE } else { FAMAS_DAMAGE };
+        let base_damage = if glock18 {
+            GLOCK18_DAMAGE
+        } else {
+            FAMAS_DAMAGE
+        };
         let seed = self.player().random_seed;
         let dir;
         if glock18 {
             dir = self.fire_bullets3(
-                src, forward, 0.05, 8192.0, 1, BulletType::Player9mm, base_damage as i32, 0.9,
-                Some(id), true, seed,
+                src,
+                forward,
+                0.05,
+                8192.0,
+                1,
+                BulletType::Player9mm,
+                base_damage as i32,
+                0.9,
+                Some(id),
+                true,
+                seed,
             );
             self.player_mut().tabulated_ammo[TAB_9MM] -= 1;
             let punch = self.eng.ent(id).map_or(Vec3::ZERO, |v| v.punchangle);
             let event = self.weapon.events.glock18;
             let clip_empty = self.weapon.clip == 0;
             self.playback_event(
-                flag, event, dir.x, dir.y, (punch.x * 10000.0) as i32, (punch.y * 10000.0) as i32,
-                clip_empty, false,
+                flag,
+                event,
+                dir.x,
+                dir.y,
+                (punch.x * 100.0) as i32,
+                (punch.y * 100.0) as i32,
+                clip_empty,
+                false,
             );
         } else {
             let spread = self.weapon.burst_spread;
             dir = self.fire_bullets3(
-                src, forward, spread, 8192.0, 2, BulletType::Player556mm, base_damage as i32, 0.96,
-                Some(id), false, seed,
+                src,
+                forward,
+                spread,
+                8192.0,
+                2,
+                BulletType::Player556mm,
+                base_damage as i32,
+                0.96,
+                Some(id),
+                false,
+                seed,
             );
             self.player_mut().tabulated_ammo[TAB_556NATO] -= 1;
             let punch = self.eng.ent(id).map_or(Vec3::ZERO, |v| v.punchangle);
             let event = self.weapon.events.famas;
             self.playback_event(
-                flag, event, dir.x, dir.y, (punch.x * 10_000_000.0) as i32,
-                (punch.y * 10_000_000.0) as i32, false, false,
+                flag,
+                event,
+                dir.x,
+                dir.y,
+                (punch.x * 10_000_000.0) as i32,
+                (punch.y * 10_000_000.0) as i32,
+                false,
+                false,
             );
         }
         if let Some(v) = self.eng.ent_mut(id) {
@@ -813,7 +923,11 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         }
         self.set_animation(PlayerAnim::Attack1);
         shots_fired += 1;
-        let shoot_time = if shots_fired != 3 { self.now() + next_time } else { 0.0 };
+        let shoot_time = if shots_fired != 3 {
+            self.now() + next_time
+        } else {
+            0.0
+        };
         self.store_burst(glock18, shots_fired, shoot_time);
     }
 
@@ -845,8 +959,18 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
     ) {
         let id = self.edict();
         self.eng.playback_event(
-            flags, Some(id), event, 0.0, Vec3::ZERO, Vec3::ZERO, fparam1, fparam2, iparam1, iparam2,
-            bparam1, bparam2,
+            flags,
+            Some(id),
+            event,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            fparam1,
+            fparam2,
+            iparam1,
+            iparam2,
+            bparam1,
+            bparam2,
         );
     }
 
@@ -886,7 +1010,14 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
             shared_rand,
         };
         crate::bullets::fire_bullets3(
-            self.g, self.eng, shooter, attacker, Some(self.weapon.id), v_right, v_up, &shot,
+            self.g,
+            self.eng,
+            shooter,
+            attacker,
+            Some(self.weapon.id),
+            v_right,
+            v_up,
+            &shot,
         )
     }
 
@@ -909,15 +1040,30 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         let shooter = self.edict();
         let (_, v_right, v_up) = self.view_vectors(shooter);
         crate::bullets::fire_bullets(
-            self.g, self.eng, shooter, attacker, Some(self.weapon.id), v_right, v_up, shots, src,
-            dir, spread, distance, bullet, damage,
+            self.g,
+            self.eng,
+            shooter,
+            attacker,
+            Some(self.weapon.id),
+            v_right,
+            v_up,
+            shots,
+            src,
+            dir,
+            spread,
+            distance,
+            bullet,
+            damage,
         );
     }
 
     /// `UTIL_MakeVectors(pev->v_angle + pev->punchangle)` of the player: `gpGlobals->v_forward`,
     /// `v_right`, `v_up` as the gun leaves them before it fires.
     fn view_vectors(&self, player: EdictId) -> (Vec3, Vec3, Vec3) {
-        let angles = self.eng.ent(player).map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle);
+        let angles = self
+            .eng
+            .ent(player)
+            .map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle);
         angle_vectors(angles)
     }
 
@@ -946,8 +1092,14 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         let Some(v) = self.eng.ent(id) else {
             return;
         };
-        let (v_angle, punch, velocity, origin, view_ofs, yaw) =
-            (v.v_angle, v.punchangle, v.velocity, v.origin, v.view_ofs, v.angles.y);
+        let (v_angle, punch, velocity, origin, view_ofs, yaw) = (
+            v.v_angle,
+            v.punchangle,
+            v.velocity,
+            v.origin,
+            v.view_ofs,
+            v.angles.y,
+        );
         let (forward, right, up) = angle_vectors(v_angle + punch);
         let up_part = up * self.random_float(100.0, 150.0);
         let right_part = right * self.random_float(50.0, 70.0);
@@ -1003,7 +1155,10 @@ pub(crate) fn give_ammo(
     max: i32,
 ) -> i32 {
     let id = eng.client_edict(slot);
-    if eng.ent(id).is_some_and(|v| v.flags & cs_engine::consts::FL_SPECTATOR != 0) {
+    if eng
+        .ent(id)
+        .is_some_and(|v| v.flags & cs_engine::consts::FL_SPECTATOR != 0)
+    {
         return -1;
     }
     let Some(name) = name.filter(|n| !n.is_empty()) else {
@@ -1011,11 +1166,18 @@ pub(crate) fn give_ammo(
     };
     let max = if max == -1 { max_ammo_carry(name) } else { max };
     let index = ammo_index(name);
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return -1;
     };
     // `CHalfLifeMultiplay::CanHaveAmmo`: the ammo is known and the player has less than max.
-    let Some(have) = usize::try_from(index).ok().and_then(|i| p.ammo.get(i).copied()) else {
+    let Some(have) = usize::try_from(index)
+        .ok()
+        .and_then(|i| p.ammo.get(i).copied())
+    else {
         return -1;
     };
     if have >= max {
@@ -1026,8 +1188,17 @@ pub(crate) fn give_ammo(
         return index;
     }
     p.ammo[index as usize] += add;
-    messages::send_raw(eng, MsgDest::One(slot), "AmmoPickup", &[index as u8, add as u8]);
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    messages::send_raw(
+        eng,
+        MsgDest::One(slot),
+        "AmmoPickup",
+        &[index as u8, add as u8],
+    );
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         tabulate_ammo(p);
     }
     index
@@ -1037,7 +1208,9 @@ impl Player {
     /// The `(slot list, position)` of the item with weapon id `id` in `items`.
     pub(crate) fn find_item(&self, id: WeaponId) -> Option<(usize, usize)> {
         self.items.iter().enumerate().find_map(|(s, list)| {
-            list.iter().position(|i| i.weapon.id == id).map(|pos| (s, pos))
+            list.iter()
+                .position(|i| i.weapon.id == id)
+                .map(|pos| (s, pos))
         })
     }
 
@@ -1081,8 +1254,14 @@ pub(crate) fn with_weapon<R>(
         let out = f(item.behavior.as_mut(), &mut ctx);
         (out, ctx.remove_self)
     };
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
-        let at = p.items[s].iter().position(|x| x.vacant && x.weapon.id == id);
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
+        let at = p.items[s]
+            .iter()
+            .position(|x| x.vacant && x.weapon.id == id);
         match (at, remove) {
             (Some(at), false) => p.items[s][at] = item,
             (Some(at), true) => {
@@ -1129,7 +1308,11 @@ pub(crate) fn player_item_pre_frame(g: &mut GameState, eng: &mut EngineApi<'_>, 
 pub(crate) fn player_item_post_frame(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let id = eng.client_edict(slot);
     let button = eng.ent(id).map_or(0, |v| v.button);
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if p.active_item.is_some() && p.owns_shield && p.is_reloading() && button & IN_ATTACK2 != 0 {
@@ -1139,7 +1322,10 @@ pub(crate) fn player_item_post_frame(g: &mut GameState, eng: &mut EngineApi<'_>,
         return;
     }
     crate::player::impulse_commands(g, eng, slot);
-    let Some(active) = g.players[usize::from(slot)].as_ref().and_then(|p| p.active_item) else {
+    let Some(active) = g.players[usize::from(slot)]
+        .as_ref()
+        .and_then(|p| p.active_item)
+    else {
         return;
     };
     with_weapon(g, eng, slot, active, |b, w| {
@@ -1154,7 +1340,11 @@ pub(crate) fn player_item_post_frame(g: &mut GameState, eng: &mut EngineApi<'_>,
 /// alone), then the player's `m_flNextAttack` (to at least -0.001).
 pub(crate) fn decay_timers(g: &mut GameState, eng: &EngineApi<'_>, slot: u8) {
     let frametime = eng.frametime();
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     for item in p.items.iter_mut().flatten() {
@@ -1257,10 +1447,9 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
     apply_infinite_ammo(w);
 
     let use_decrement = b.use_decrement();
-    if usable & IN_ATTACK2 != 0
-        && can_attack(w.weapon.next_secondary_attack, 0.0, use_decrement)
-    {
-        if w.info().is_some_and(|i| i.ammo2.is_some()) && w.ammo(w.weapon.secondary_ammo_type) == 0 {
+    if usable & IN_ATTACK2 != 0 && can_attack(w.weapon.next_secondary_attack, 0.0, use_decrement) {
+        if w.info().is_some_and(|i| i.ammo2.is_some()) && w.ammo(w.weapon.secondary_ammo_type) == 0
+        {
             w.weapon.fire_on_empty = true;
         }
         b.secondary_attack(w);
@@ -1296,17 +1485,14 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
                 }) != cs_mod_api::HookAction::Supercede
                 {
                     let prev_punch = w.eng.ent(id).map_or(Vec3::ZERO, |v| v.punchangle);
-                    let custom = w
-                        .g
-                        .custom_weapons
-                        .active_for(w.slot, w.weapon.id)
-                        .cloned();
+                    let custom = w.g.custom_weapons.active_for(w.slot, w.weapon.id).cloned();
                     b.primary_attack(w);
                     if let Some(spec) = custom {
                         if let Some(ref snd) = spec.fire_sound
                             && !snd.is_empty()
                         {
-                            w.eng.emit_sound(id, CHAN_WEAPON, snd, 1.0, ATTN_NORM, PITCH_NORM);
+                            w.eng
+                                .emit_sound(id, CHAN_WEAPON, snd, 1.0, ATTN_NORM, PITCH_NORM);
                         }
                         if (spec.recoil_mult - 1.0).abs() > f32::EPSILON
                             && spec.recoil_mult.is_finite()
@@ -1424,8 +1610,17 @@ fn apply_infinite_ammo(w: &mut WeaponCtx<'_, '_>) {
 /// `CanDeploy` test): false when the player has no such weapon or it is the active one.
 /// Holsters the active item, makes this one active (with the shield down), deploys it and
 /// resets the player's speed. (The inventory's `SwitchWeapon` and `GiveNamedItem` call it.)
-pub(crate) fn select_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, id: WeaponId) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+pub(crate) fn select_item(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    id: WeaponId,
+) -> bool {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     if p.find_item(id).is_none() || p.active_item == Some(id) {
@@ -1436,7 +1631,11 @@ pub(crate) fn select_item(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, 
     if let Some(previous) = previous {
         with_weapon(g, eng, slot, previous, |b, w| b.holster(w));
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.last_item = previous;
@@ -1475,7 +1674,11 @@ pub(crate) fn give_weapon(
         glock18: eng.precache_event("events/glock18.sc"),
         famas: eng.precache_event("events/famas.sc"),
     };
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     let mut item = WeaponSlotItem::new(behavior);
@@ -1502,7 +1705,11 @@ pub(crate) fn give_weapon(
 /// `CBasePlayer::SendAmmoUpdate` (`player.cpp` 7490): `AmmoX` for every ammo whose count the
 /// client was not told.
 pub(crate) fn send_ammo_update(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     let mut updates = Vec::new();
@@ -1524,7 +1731,11 @@ pub(crate) fn send_ammo_update(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
 /// this weapon), the clip or the state changed, or the FOV did. QUIRK: the byte of the
 /// clip is `WRITE_BYTE(m_iClip)`, so a weapon with no clip (-1) sends 255.
 pub(crate) fn update_items_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     let fov_changed = p.fov != p.client_fov;
@@ -1578,7 +1789,12 @@ impl crate::CsGame {
         call: TestCall,
         seed: u32,
     ) -> bool {
-        if let Some(p) = self.state.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.random_seed = seed;
         }
         with_weapon(&mut self.state, eng, slot, id, |b, w| match call {

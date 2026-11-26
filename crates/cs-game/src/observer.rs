@@ -129,7 +129,8 @@ impl Default for ObserverState {
 
 /// The mode of the observer of `slot` (`GetObserverMode`, `pev->iuser1`).
 pub(crate) fn mode_of(eng: &EngineApi<'_>, slot: u8) -> i32 {
-    eng.ent(eng.client_edict(slot)).map_or(OBS_NONE, |v| v.iuser1)
+    eng.ent(eng.client_edict(slot))
+        .map_or(OBS_NONE, |v| v.iuser1)
 }
 
 /// `GetForceCamera`: what a dead player may watch. `mp_fadetoblack 1` allows only the first
@@ -189,7 +190,11 @@ fn current_target(g: &GameState, slot: u8) -> Option<u8> {
 }
 
 fn set_target(g: &mut GameState, slot: u8, target: Option<u8>) {
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.obs.target = target;
     }
 }
@@ -269,7 +274,15 @@ fn update_client_effects(g: &GameState, eng: &mut EngineApi<'_>, slot: u8, old_m
             }
             // `UTIL_ScreenFade(pObserver, Vector(255, 255, 255), fadeTime, holdTime, alpha)`:
             // the float alpha is cut to an int, and to a byte on the wire.
-            screen_fade_color(eng, slot, [255, 255, 255], fade_time, hold_time, alpha as i32 as u8, FFADE_IN);
+            screen_fade_color(
+                eng,
+                slot,
+                [255, 255, 255],
+                fade_time,
+                hold_time,
+                alpha as i32 as u8,
+                FFADE_IN,
+            );
         }
     }
     if blindness_ok && clear_blindness {
@@ -291,7 +304,11 @@ pub(crate) fn find_next_player(
     name: Option<&str>,
 ) {
     let now = eng.time();
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if p.obs.next_follow_time != 0.0 && p.obs.next_follow_time > now {
@@ -375,7 +392,11 @@ pub(crate) fn set_mode(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, mod
         return;
     }
     let force = force_camera(eng);
-    let Some(own_team) = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team)
+    let Some(own_team) = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|p| p.team)
     else {
         return;
     };
@@ -439,12 +460,21 @@ pub(crate) fn set_mode(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, mod
         eng.set_origin(id, origin);
     }
     // `gmsgCrosshair`: the crosshair shows only while roaming.
-    send_raw(eng, MsgDest::One(slot), "Crosshair", &[u8::from(mode == OBS_ROAMING)]);
+    send_raw(
+        eng,
+        MsgDest::One(slot),
+        "Crosshair",
+        &[u8::from(mode == OBS_ROAMING)],
+    );
     update_client_effects(g, eng, slot, old_mode);
     // Print the spectator mode on the client's screen.
     let shown = eng.ent(id).map_or(mode, |v| v.iuser1);
     print_center(eng, slot, &format!("#Spec_Mode{shown}"));
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.obs.last_mode = mode;
         p.obs.was_following = false;
     }
@@ -488,7 +518,12 @@ fn handle_buttons(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         find_next_player(g, eng, slot, true, None);
         used = true;
     }
-    if used && let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if used
+        && let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+    {
         p.obs.next_input = now + INPUT_INTERVAL;
     }
 }
@@ -508,7 +543,9 @@ fn check_target(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     if was_following {
         find_next_player(g, eng, slot, false, None);
         if current_target(g, slot).is_some() {
-            let last = g.players[usize::from(slot)].as_ref().map_or(OBS_ROAMING, |p| p.obs.last_mode);
+            let last = g.players[usize::from(slot)]
+                .as_ref()
+                .map_or(OBS_ROAMING, |p| p.obs.last_mode);
             set_mode(g, eng, slot, last);
         }
         return;
@@ -521,7 +558,11 @@ fn check_target(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         // Don't overwrite the user's last mode.
         let last = mode_of(eng, slot);
         set_mode(g, eng, slot, OBS_ROAMING);
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        if let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.obs.last_mode = last;
             p.obs.was_following |= following;
         }
@@ -539,8 +580,12 @@ fn check_target(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         find_next_player(g, eng, slot, false, None);
         return;
     };
-    let dead_time = g.players[usize::from(t)].as_ref().map_or(0.0, |p| p.dead_time);
-    let Some((deadflag, effects)) = eng.ent(eng.client_edict(t)).map(|v| (v.deadflag, v.effects))
+    let dead_time = g.players[usize::from(t)]
+        .as_ref()
+        .map_or(0.0, |p| p.dead_time);
+    let Some((deadflag, effects)) = eng
+        .ent(eng.client_edict(t))
+        .map(|v| (v.deadflag, v.effects))
     else {
         find_next_player(g, eng, slot, false, None);
         return;
@@ -569,7 +614,11 @@ fn check_properties(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         None
     };
     let target_fov = target.and_then(|t| g.players[usize::from(t)].as_ref().map(|p| p.fov));
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     match target_fov {
@@ -597,7 +646,11 @@ fn think(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 /// is zero then). Vanilla lets the player switch modes from the corpse on
 /// (`m_canSwitchObserverModes`, set after `SpawnClientSideCorpse`).
 pub(crate) fn start_death_cam(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.obs.can_switch = true;
     }
     let id = eng.client_edict(slot);
@@ -629,11 +682,19 @@ pub(crate) fn start_observer(
     // Clear any clientside entities attached to this player.
     eng.send(
         MsgDest::Pas(current_origin),
-        &[svc::TEMP_ENTITY, TE_KILLPLAYERATTACHMENTS, index_of(slot) as u8],
+        &[
+            svc::TEMP_ENTITY,
+            TE_KILLPLAYERATTACHMENTS,
+            index_of(slot) as u8,
+        ],
     );
     // Holster the weapon immediately, to let it clean up (`m_pActiveItem->Holster()`,
     // player.cpp:4163, read 2026-11-22).
-    let active = g.players.get(usize::from(slot)).and_then(Option::as_ref).and_then(|p| p.active_item);
+    let active = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .and_then(|p| p.active_item);
     if let Some(active) = active {
         crate::weapons::core::with_weapon(g, eng, slot, active, |b, w| b.holster(w));
     }
@@ -650,7 +711,11 @@ pub(crate) fn start_observer(
     );
     // Reset the field of view.
     eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::SetFov(0));
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     p.fov = 0;
@@ -695,7 +760,11 @@ pub(crate) fn killed(
     slot: u8,
     attacker: Option<EdictId>,
 ) {
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.obs.can_switch = false;
     }
     if eng.cvar_f32("mp_fadetoblack") == 0.0 {
@@ -720,7 +789,11 @@ pub(crate) fn killed(
 /// those of the observers that watch it in first person.
 pub(crate) fn killed_night_vision(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::NvgToggle(false));
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.night_vision_on = false;
     }
     let victim_index = index_of(slot);
@@ -777,13 +850,15 @@ pub(crate) fn run_cmd(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 /// `SetupVisibility`: the point a player sees the world from. An observer that follows somebody
 /// uses the followed player, anybody else (and an observer that roams) the player itself: its
 /// origin plus its view offset, 18 units lower when it ducks.
-pub(crate) fn setup_visibility(
-    g: &GameState,
-    eng: &mut EngineApi<'_>,
-    slot: u8,
-) -> Option<Vec3> {
+pub(crate) fn setup_visibility(g: &GameState, eng: &mut EngineApi<'_>, slot: u8) -> Option<Vec3> {
     let p = g.players.get(usize::from(slot))?.as_ref()?;
     let own_id = eng.client_edict(slot);
+    if let Some(view_ent) = eng.view_entity(slot)
+        && view_ent != own_id
+        && let Some(cam) = eng.ent(view_ent)
+    {
+        return Some(cam.origin + cam.view_ofs);
+    }
     let own = eng.ent(own_id)?;
     let mut view = own;
     let mut follow = None;
@@ -825,7 +900,12 @@ pub(crate) fn notify_spec_health(g: &GameState, eng: &mut EngineApi<'_>, victim:
         .map_or(0.0, |v| v.health.max(0.0));
     for (i, p) in g.players.iter().enumerate() {
         if p.as_ref().is_some_and(|p| p.obs.target == Some(victim)) {
-            send_raw(eng, MsgDest::One(i as u8), "SpecHealth", &[health as i32 as u8]);
+            send_raw(
+                eng,
+                MsgDest::One(i as u8),
+                "SpecHealth",
+                &[health as i32 as u8],
+            );
         }
     }
 }
@@ -853,7 +933,11 @@ pub(crate) fn command(
             let mode = atoi(arg);
             if observing {
                 set_mode(g, eng, slot, mode);
-            } else if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            } else if let Some(p) = g
+                .players
+                .get_mut(usize::from(slot))
+                .and_then(Option::as_mut)
+            {
                 p.obs.last_mode = mode;
             }
             if mode == OBS_CHASE_FREE {
@@ -862,7 +946,11 @@ pub(crate) fn command(
         }
         "spec_set_ad" => {
             let on = atof(arg) > 0.0;
-            if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            if let Some(p) = g
+                .players
+                .get_mut(usize::from(slot))
+                .and_then(Option::as_mut)
+            {
                 p.obs.auto_director = on;
             }
         }

@@ -74,7 +74,12 @@ pub(crate) fn add_to_vip_queue(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
         return false;
     }
 
-    if let Some(pos) = g.rules.vip_queue.iter().position(|&entry| entry == Some(slot)) {
+    if let Some(pos) = g
+        .rules
+        .vip_queue
+        .iter()
+        .position(|&entry| entry == Some(slot))
+    {
         client_print(
             eng,
             slot,
@@ -126,11 +131,11 @@ pub(crate) fn reset_current_vip(g: &mut GameState, eng: &mut EngineApi<'_>) {
         p.not_killed = false;
         p.class = class;
     }
-    eng.set_client_key(
-        slot,
-        "model",
-        crate::player::model_name(Team::Ct, class),
-    );
+    eng.set_client_key(slot, "model", crate::player::model_name(Team::Ct, class));
+    let model_path = crate::player::player_model_path(Team::Ct, class, false);
+    if eng.model_index(model_path).is_some() {
+        eng.set_model(eng.client_edict(slot), model_path);
+    }
 }
 
 /// `CBasePlayer::MakeVIP` (`player.cpp` 3794-3811): makes `slot` the Counter-Terrorist VIP.
@@ -149,6 +154,10 @@ pub(crate) fn make_vip(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         v.body = 0;
     }
     eng.set_client_key(slot, "model", "vip");
+    let vip_model = crate::player::player_model_path(Team::Ct, 0, true);
+    if eng.model_index(vip_model).is_some() {
+        eng.set_model(id, vip_model);
+    }
     tracing::info!(slot, "Became_VIP");
     g.rules.vip_slot = Some(slot);
     g.rules.consecutive_vip = 1;

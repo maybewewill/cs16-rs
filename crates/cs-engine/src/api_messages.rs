@@ -5,9 +5,9 @@
 
 use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::messages::{
-    SND_FL_ATTENUATION, SND_FL_PITCH, SND_FL_SENTENCE, SND_FL_SPAWNING, SND_FL_STOP,
-    SND_FL_VOLUME, SoundMsg, svc, write_svc_centerprint, write_svc_lightstyle, write_svc_print,
-    write_svc_sound, write_svc_stufftext, write_svc_temp_entity, write_svc_usermsg,
+    SND_FL_ATTENUATION, SND_FL_PITCH, SND_FL_SENTENCE, SND_FL_SPAWNING, SND_FL_STOP, SND_FL_VOLUME,
+    SoundMsg, svc, write_svc_centerprint, write_svc_lightstyle, write_svc_print, write_svc_sound,
+    write_svc_stufftext, write_svc_temp_entity, write_svc_usermsg,
 };
 use cs_proto48::netchan::MAX_MSGLEN;
 use cs_proto48::tempent::TempEntity;
@@ -133,7 +133,11 @@ impl EngineApi<'_> {
                 if self.outbox.discard_direct == Some(slot) {
                     return;
                 }
-                if self.clients.get(slot).is_some_and(|c| c.state != ClientState::Free) {
+                if self
+                    .clients
+                    .get(slot)
+                    .is_some_and(|c| c.state != ClientState::Free)
+                {
                     self.outbox.push_reliable(slot, bytes);
                 }
             }
@@ -142,7 +146,11 @@ impl EngineApi<'_> {
                 if self.outbox.discard_direct == Some(slot) {
                     return;
                 }
-                if self.clients.get(slot).is_some_and(|c| c.state == ClientState::Active) {
+                if self
+                    .clients
+                    .get(slot)
+                    .is_some_and(|c| c.state == ClientState::Active)
+                {
                     self.outbox.push_unreliable(slot, bytes);
                 }
             }
@@ -203,7 +211,11 @@ impl EngineApi<'_> {
         if !point.is_finite() {
             return;
         }
-        let row = if self.clients.len() > 1 { self.map.pvs_row(point) } else { None };
+        let row = if self.clients.len() > 1 {
+            self.map.pvs_row(point)
+        } else {
+            None
+        };
         for slot in 0..self.clients.len() {
             if self.clients[slot].state != ClientState::Active {
                 continue;
@@ -213,7 +225,8 @@ impl EngineApi<'_> {
                 .get(self.edicts.client(slot as u8))
                 .map(|e| e.vars.origin);
             let hears = origin.is_some_and(|origin| {
-                row.as_ref().is_none_or(|row| self.map.pvs_row_contains(row, origin))
+                row.as_ref()
+                    .is_none_or(|row| self.map.pvs_row_contains(row, origin))
             });
             if hears {
                 self.outbox.push_unreliable(slot, bytes);
@@ -319,10 +332,15 @@ impl EngineApi<'_> {
     /// original also keeps the entity for `SetupVisibility`, which the game here answers from its
     /// own state). Nothing for an edict that is not a client slot.
     pub fn set_view(&mut self, client: EdictId, view: EdictId) {
-        let Some(slot) = client.index.checked_sub(1).filter(|s| usize::from(*s) < self.clients.len())
+        let Some(slot) = client
+            .index
+            .checked_sub(1)
+            .filter(|s| usize::from(*s) < self.clients.len())
         else {
             return;
         };
+        self.clients[usize::from(slot)].view_entity =
+            if view == client { None } else { Some(view) };
         let mut w = MsgWriter::new();
         cs_proto48::messages::write_svc_setview(&mut w, view.index);
         self.send(MsgDest::One(slot as u8), w.as_slice());
@@ -434,7 +452,16 @@ impl EngineApi<'_> {
         let flags = (flags as u32) & SND_FIELD_MASK;
         let except = (player.index >= 1 && usize::from(player.index) <= self.clients.len())
             .then(|| usize::from(player.index) - 1);
-        self.start_sound(player, channel, sample, volume, attenuation, pitch, flags, except)
+        self.start_sound(
+            player,
+            channel,
+            sample,
+            volume,
+            attenuation,
+            pitch,
+            flags,
+            except,
+        )
     }
 
     /// `PF_sound_I` (ReHLDS `rehlds/engine/pr_cmds.cpp`, read 2026-11-22), the game's
@@ -473,7 +500,16 @@ impl EngineApi<'_> {
         };
         let pitch = pitch.clamp(0, 255) as u8;
         let flags = (flags as u32) & SND_FIELD_MASK;
-        self.start_sound(ent, channel, sample, volume, attenuation, pitch, flags, None)
+        self.start_sound(
+            ent,
+            channel,
+            sample,
+            volume,
+            attenuation,
+            pitch,
+            flags,
+            None,
+        )
     }
 
     /// `PF_ambientsound_I` (ReHLDS `rehlds/engine/pr_cmds.cpp`, read 2026-11-22): a sound that
@@ -520,7 +556,9 @@ impl EngineApi<'_> {
             flags |= SND_FL_SENTENCE;
             // `Q_atoi`: the leading digits, 0 for none.
             let digits: String = number.chars().take_while(char::is_ascii_digit).collect();
-            let n = digits.parse::<i64>().unwrap_or(if digits.is_empty() { 0 } else { i64::MAX });
+            let n = digits
+                .parse::<i64>()
+                .unwrap_or(if digits.is_empty() { 0 } else { i64::MAX });
             if n >= SENTENCE_MAX {
                 return false;
             }
@@ -545,7 +583,7 @@ impl EngineApi<'_> {
         let dest = if flags & SND_FL_SPAWNING != 0 {
             MsgDest::Init
         } else {
-            MsgDest::Broadcast
+            MsgDest::All
         };
         self.send(dest, w.as_slice());
         true
@@ -597,9 +635,7 @@ impl EngineApi<'_> {
         extra_flags: u32,
         except: Option<usize>,
     ) -> bool {
-        if channel > MAX_SOUND_CHANNEL
-            || !sound_entity_fits(ent.index)
-            || !attenuation.is_finite()
+        if channel > MAX_SOUND_CHANNEL || !sound_entity_fits(ent.index) || !attenuation.is_finite()
         {
             return false;
         }
@@ -769,23 +805,41 @@ mod tests {
         let want = [
             vec![
                 svc::SPAWNSTATICSOUND,
-                0x08, 0x00, 0xEC, 0xFF, 0x20, 0x03, // origin
-                0x01, 0x00, // sound index
-                127, 52, // volume, attenuation
-                0x01, 0x00, // entity
-                90, 0x10, // pitch, flags
+                0x08,
+                0x00,
+                0xEC,
+                0xFF,
+                0x20,
+                0x03, // origin
+                0x01,
+                0x00, // sound index
+                127,
+                52, // volume, attenuation
+                0x01,
+                0x00, // entity
+                90,
+                0x10, // pitch, flags
             ],
             vec![
                 svc::SPAWNSTATICSOUND,
-                0, 0, 0, 0, 0, 0, //
-                12, 0, //
-                255, 64, //
-                0x01, 0x00, //
-                100, 0x10,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0, //
+                12,
+                0, //
+                255,
+                64, //
+                0x01,
+                0x00, //
+                100,
+                0x10,
             ],
         ]
         .concat();
-        assert_eq!(outbox.unreliable[0].as_slice(), &want[..]);
+        assert_eq!(outbox.reliable_all.as_slice(), &want[..]);
     }
 
     #[test]
