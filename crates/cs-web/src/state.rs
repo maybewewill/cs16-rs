@@ -224,6 +224,8 @@ pub struct WebUiRenderCtx<'a> {
     pub view: Option<&'a FrameView>,
     pub gpu_adapter: &'a str,
     pub gpu_backend: &'a str,
+    pub rtx_supported: bool,
+    pub rtx_unavailable_reason: Option<&'a str>,
 }
 
 struct VfsResourceFiles(Vfs);
@@ -4116,6 +4118,8 @@ impl WebClientState {
 
         // Options Dialog (all 7 tabs: Multiplayer, Audio, Video, Aim, Keyboard, Voice, Content).
         self.options_ui.set_gpu_info(r.gpu_adapter, r.gpu_backend);
+        self.options_ui
+            .set_rtx_capability(r.rtx_supported, r.rtx_unavailable_reason);
         self.options_ui.show(
             ctx,
             &mut self.vgui_rt,
@@ -4314,6 +4318,8 @@ impl WebClientState {
             view,
             gpu_adapter: "WebGPU/WebGL2",
             gpu_backend: "Web",
+            rtx_supported: false,
+            rtx_unavailable_reason: None,
         };
         self.draw_ui(ctx, &render_ctx);
     }

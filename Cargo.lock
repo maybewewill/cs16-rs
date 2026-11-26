@@ -664,6 +664,7 @@ dependencies = [
  "cpal",
  "crc32fast",
  "cs-assets",
+ "cs-bot",
  "cs-clientcore",
  "cs-cvar",
  "cs-engine",

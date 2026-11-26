@@ -257,6 +257,7 @@ pub struct Cs16App {
     exit_after_screenshot: bool,
     recorded_frames: u32,
     headless_fixed_dt: Option<f32>,
+    headless_camera_override: Option<Camera>,
     config_path: PathBuf,
     recording_demo: Option<String>,
     pending_rcon: Option<PendingRcon>,
@@ -479,6 +480,7 @@ impl Cs16App {
             exit_after_screenshot,
             recorded_frames: 0,
             headless_fixed_dt: None,
+            headless_camera_override: None,
             config_path,
             recording_demo: None,
             pending_rcon: None,
@@ -2681,9 +2683,15 @@ impl Cs16App {
                     }
                 } else if matches!(
                     m.as_str(),
-                    "ak47" | "m4a1:silenced" | "awp:scope" | "aug:zoom" | "blood:bot" | "preview"
+                    "ak47"
+                        | "drop:ak47"
+                        | "m4a1:silenced"
+                        | "awp:scope"
+                        | "aug:zoom"
+                        | "blood:bot"
+                        | "preview"
                 ) {
-                    let is_t = matches!(m.as_str(), "ak47" | "preview");
+                    let is_t = matches!(m.as_str(), "ak47" | "drop:ak47" | "preview");
                     if self.in_game_frames == 1 {
                         let _ = self.session.server_console("mp_startmoney 16000");
                         let _ = self.session.server_console("mp_freezetime 0");
@@ -2707,7 +2715,7 @@ impl Cs16App {
                             h.menu = None;
                         });
                         match m.as_str() {
-                            "ak47" => self.session.send_stringcmd("ak47"),
+                            "ak47" | "drop:ak47" => self.session.send_stringcmd("ak47"),
                             "m4a1:silenced" | "blood:bot" => self.session.send_stringcmd("m4a1"),
                             "awp:scope" => self.session.send_stringcmd("awp"),
                             "aug:zoom" => self.session.send_stringcmd("aug"),
@@ -2880,6 +2888,70 @@ impl Cs16App {
                         }
                     } else if m == "ak47" && self.in_game_frames == 65 {
                         self.startup_ui_applied = true;
+                    } else if m == "drop:ak47" {
+                        if self.in_game_frames == 24 {
+                            let mut chosen_yaw = self.camera.yaw_deg;
+                            let mut best_dist = 0.0f32;
+                            let coll_opt = self.session.collision().cloned();
+                            let _ = self.session.with_local_game_mut(|local| {
+                                let local_pos = {
+                                    let srv = local.server();
+                                    let local_id = srv.edicts().client(0);
+                                    srv.edicts()
+                                        .get(local_id)
+                                        .map(|e| e.vars.origin)
+                                        .unwrap_or(Vec3::ZERO)
+                                };
+                                if let Some(coll) = coll_opt.as_deref() {
+                                    for deg in (0..360).step_by(15) {
+                                        let r = (deg as f32).to_radians();
+                                        let d = Vec3::new(r.cos(), r.sin(), 0.0);
+                                        let tr = coll.trace_world(
+                                            local_pos + Vec3::new(0.0, 0.0, 18.0),
+                                            local_pos + d * 220.0 + Vec3::new(0.0, 0.0, 18.0),
+                                            cs_pm::collision::Hull::Standing,
+                                        );
+                                        let dist = tr.fraction * 220.0;
+                                        if dist > best_dist {
+                                            best_dist = dist;
+                                            chosen_yaw = deg as f32;
+                                        }
+                                    }
+                                }
+                            });
+                            self.camera.yaw_deg = chosen_yaw;
+                            self.camera.pitch_deg = 22.0;
+                        } else if self.in_game_frames == 28 {
+                            self.session.send_stringcmd("drop");
+                        } else if (55..=90).contains(&self.in_game_frames) {
+                            let mut aim_wb: Option<(f32, f32)> = None;
+                            let _ = self.session.with_local_game_mut(|local| {
+                                let srv = local.server();
+                                let local_id = srv.edicts().client(0);
+                                let eye = srv
+                                    .edicts()
+                                    .get(local_id)
+                                    .map(|e| e.vars.origin + Vec3::new(0.0, 0.0, 17.0))
+                                    .unwrap_or(Vec3::ZERO);
+                                for (_, ent) in srv.edicts().iter_live() {
+                                    if ent.vars.classname == "weaponbox" {
+                                        let delta = (ent.vars.origin + Vec3::new(0.0, 0.0, 4.0)) - eye;
+                                        let horiz = (delta.x * delta.x + delta.y * delta.y).sqrt().max(1.0);
+                                        let yaw = delta.y.atan2(delta.x).to_degrees();
+                                        let pitch = (-delta.z).atan2(horiz).to_degrees().clamp(-60.0, 75.0);
+                                        aim_wb = Some((yaw, pitch));
+                                        break;
+                                    }
+                                }
+                            });
+                            if let Some((yaw, pitch)) = aim_wb {
+                                self.camera.yaw_deg = yaw;
+                                self.camera.pitch_deg = pitch;
+                            }
+                            if self.in_game_frames == 90 {
+                                self.startup_ui_applied = true;
+                            }
+                        }
                     } else if m == "m4a1:silenced" {
                         if self.in_game_frames == 75 {
                             self.input_state.apply_action_input("attack2", true);
@@ -3031,6 +3103,38 @@ impl Cs16App {
                         });
                         self.spectator_ui.menu_visible = m == "spectator:menu";
                         self.startup_ui_applied = true;
+                        self.sync_cursor_capture();
+                    }
+                } else if m == "aztec:water" {
+                    if self.in_game_frames == 2 {
+                        self.session.send_stringcmd("jointeam 2");
+                    } else if self.in_game_frames == 6 {
+                        self.session.send_stringcmd("joinclass 1");
+                    } else if self.in_game_frames >= 12 {
+                        self.motd_ui.open = false;
+                        self.feeds.motd_open = false;
+                        self.buy_team_class_ui.close();
+                        self.session.with_hud_mut(|h| {
+                            h.vgui_menu = None;
+                            h.menu = None;
+                        });
+                        if self.headless_camera_override.is_none()
+                            && let Some(wcam) = self
+                                .runtime
+                                .as_ref()
+                                .and_then(|rt| rt.renderer.first_water_camera_view())
+                        {
+                            self.headless_camera_override = Some(wcam);
+                        }
+                        if let Some(wcam) = self.headless_camera_override.clone() {
+                            self.camera = wcam.clone();
+                            let _ = self.session.with_local_game_mut(|local| {
+                                local.server_mut().set_client_origin(0, wcam.position);
+                            });
+                        }
+                        if self.in_game_frames >= 28 {
+                            self.startup_ui_applied = true;
+                        }
                         self.sync_cursor_capture();
                     }
                 } else if m == "none" && self.in_game_frames == 8 {
@@ -4209,6 +4313,10 @@ impl Cs16App {
             time_sec,
             fog,
         };
+        if let Some(ov) = &self.headless_camera_override {
+            render_cam = ov.clone();
+            viewmodel_inst = None;
+        }
         let vm_ref =
             viewmodel_inst.map(
                 |(path, xf, seq, body, started, right_hand)| StudioInstance {
@@ -4569,7 +4677,7 @@ impl Cs16App {
                     self.cvars.set("bot_quota", "0");
                     self.cvars.set("mp_startmoney", "16000");
                 }
-                "ak47" | "m4a1:silenced" | "awp:scope" | "aug:zoom" => {
+                "ak47" | "drop:ak47" | "aztec:water" | "m4a1:silenced" | "awp:scope" | "aug:zoom" => {
                     self.cvars.set("bot_quota", "0");
                     self.cvars.set("mp_startmoney", "16000");
                     self.cvars.set("mp_freezetime", "0");
@@ -4618,6 +4726,9 @@ impl Cs16App {
                         self.menu_ui.server_browser.open = true;
                     }
                     "console" => self.console_ui.open(),
+                    "console:autocomplete" => {
+                        self.console_ui.seed_autocomplete_preview("cl_b", Some(0));
+                    }
                     "playerlist" => self.player_list_ui.open = true,
                     "demo" => self.demo_player_ui.open = true,
                     _ => {

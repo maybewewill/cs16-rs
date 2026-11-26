@@ -97,6 +97,8 @@ fn run_egui_frame(
         view,
         gpu_adapter: "TestAdapter",
         gpu_backend: "WebGPU",
+        rtx_supported: true,
+        rtx_unavailable_reason: None,
     };
     let mut full_output = ctx.run_ui(raw, |ui| {
         st.draw_ui(ui.ctx(), &ui_ctx);

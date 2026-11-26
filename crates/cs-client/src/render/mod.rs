@@ -951,6 +951,47 @@ impl Renderer {
         self.map_wave_height
     }
 
+    /// Compute a scenic camera overlooking the largest water surface in the currently loaded BSP
+    /// (used by `--ui aztec:water` headless visual-parity captures).
+    pub fn first_water_camera_view(&self) -> Option<Camera> {
+        let map = self.loaded_map.as_ref()?;
+        let mut best_center = None;
+        let mut best_area = 0.0f32;
+        for batch in &map.batches {
+            let first = batch.first_index as usize;
+            let end = first
+                .saturating_add(batch.index_count as usize)
+                .min(map.render_indices.len());
+            let mut idx = first;
+            while idx + 2 < end {
+                let v0 = map.render_vertices[map.render_indices[idx] as usize];
+                let v1 = map.render_vertices[map.render_indices[idx + 1] as usize];
+                let v2 = map.render_vertices[map.render_indices[idx + 2] as usize];
+                idx += 3;
+                if (v0.flags & cs_assets::bsp::SURF_FLAG_WATER) == 0 {
+                    continue;
+                }
+                let p0 = Vec3::from_array(v0.position);
+                let p1 = Vec3::from_array(v1.position);
+                let p2 = Vec3::from_array(v2.position);
+                let area = (p1 - p0).cross(p2 - p0).length() * 0.5;
+                if area > best_area {
+                    best_area = area;
+                    best_center = Some((p0 + p1 + p2) / 3.0);
+                }
+            }
+        }
+        let wc = best_center?;
+        let cam_pos = wc + Vec3::new(-140.0, -90.0, 95.0);
+        let dir = (wc - cam_pos).normalize();
+        Some(Camera {
+            position: cam_pos,
+            yaw_deg: dir.y.atan2(dir.x).to_degrees(),
+            pitch_deg: (-dir.z).asin().to_degrees().clamp(-60.0, 60.0),
+            roll_deg: 0.0,
+        })
+    }
+
     /// Set sun lighting vector (`sv_skyvec`) and optional sun color (`sv_skycolor_r/g/b`, normalized 0..1)
     /// used by [`MdlRenderer`] when shading studio models.
     pub fn set_sky_lighting(&mut self, sky_vec: Vec3, sky_color: Option<[f32; 3]>) {

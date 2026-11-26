@@ -80,6 +80,20 @@ impl ConsoleUi {
         self.scroll_to_bottom = true;
     }
 
+    /// Open the console with a pre-filled prefix and live `m_pCompletionList` highlight
+    /// (used by `--ui console:autocomplete` headless visual-parity captures).
+    pub fn seed_autocomplete_preview(&mut self, prefix: &str, selected: Option<usize>) {
+        self.open = true;
+        self.input = prefix.to_string();
+        self.last_input = prefix.to_string();
+        self.tab_prefix = Some(prefix.to_string());
+        self.popup_selected = selected;
+        self.popup_dismissed_for.clear();
+        self.request_focus = true;
+        self.scroll_to_bottom = true;
+        self.move_cursor_to_end = true;
+    }
+
     /// Dismiss the live autocomplete popup without closing the console (`Esc` first-press behavior).
     /// Returns `true` if a popup was open and consumed the `Esc` key.
     pub fn dismiss_popup(&mut self) -> bool {

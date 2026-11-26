@@ -898,6 +898,11 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         .renderer
         .as_ref()
         .map_or_else(|| "Web".to_string(), |r| r.backend_name.clone());
+    let rtx_supported = g.renderer.as_ref().is_some_and(Renderer::rtx_supported);
+    let rtx_unavailable_reason = g
+        .renderer
+        .as_ref()
+        .and_then(|r| r.rtx_unavailable_reason().map(str::to_string));
 
     // Build `egui::RawInput` from DOM pointer/wheel/key/text bridge locked to `pixels_per_point = 1.0`.
     g.egui_ctx.set_zoom_factor(1.0);
@@ -921,6 +926,8 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         view: view_ref,
         gpu_adapter: &gpu_adapter,
         gpu_backend: &gpu_backend,
+        rtx_supported,
+        rtx_unavailable_reason: rtx_unavailable_reason.as_deref(),
     };
     let full_output = gi.egui_ctx.run_ui(raw_input, |ui| {
         gi.state.draw_ui(ui.ctx(), &ui_ctx);
@@ -1097,6 +1104,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
                 r.decals.sync_custom_spray_wads(sprays);
             }
         });
+        r.sync_modern_graphics(&state.cvars);
         r.set_entity_scene(scene);
         let vm_ref = viewmodel_inst
             .as_ref()
