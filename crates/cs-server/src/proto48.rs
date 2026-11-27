@@ -2058,6 +2058,13 @@ fn serve<G: GameDll + 'static>(
         // frame long instead of about 0, and later frames get their real elapsed time.
         server.frame(&mut net, now + frame_secs);
         runtime.step_from_server(&mut server, now);
+        if server.is_shutting_down() {
+            // A UDP `rcon quit`/`exit` (or any other path into `shutdown`) already sent every
+            // farewell and the master `b
+`; leave the loop so the process ends.
+            info!("server shut down; exiting");
+            return Ok(());
+        }
         if process_pending_http(&http_rx, &mut server, &mut runtime, now, &mut load_map) {
             info!("shutting down via admin RCON");
             server.shutdown(&mut net, "Server shutting down");
