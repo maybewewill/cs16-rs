@@ -522,6 +522,14 @@ fn gap_084_mortar_field_makes_monster_mortar_shells_that_explode_later() {
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((times[0] - 2.5).abs() < 0.05, "first shell after 2.5 s: {times:?}");
+        // One danger sound (`bits_SOUND_DANGER`, volume 400) at the first shell's landing
+        // point, for 0.3 s: not one per shell.
+        let sounds = game.test_world_sounds();
+        assert_eq!(sounds.len(), 1, "{sounds:?}");
+        let (origin, kind, expiry, volume) = sounds[0];
+        assert_eq!((kind, volume), (1 << 5, 400));
+        assert!((expiry - (now + 0.3)).abs() < 0.05);
+        assert_eq!((origin.x, origin.y), (at.x, at.y));
         assert!(times[1] - times[0] >= 0.19 && times[1] - times[0] <= 0.51, "{times:?}");
         assert!(times[2] - times[1] >= 0.19 && times[2] - times[1] <= 0.51, "{times:?}");
     });

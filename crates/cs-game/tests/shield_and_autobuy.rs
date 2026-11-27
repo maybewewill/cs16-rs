@@ -608,3 +608,115 @@ fn gap_056_rebuy_buys_the_primary_weapon_only_while_the_primary_slot_is_empty() 
     assert!(has(&mut b, WeaponId::M4a1) && !has(&mut b, WeaponId::Famas));
     assert_eq!(money_of(&mut b), before);
 }
+
+fn ammo_of(b: &mut Bench, ty: usize) -> i32 {
+    b.run(move |game, _| game.test_ammo(0, ty))
+}
+
+#[test]
+fn gap_056_rebuy_buys_ammo_only_when_the_stored_count_exceeds_the_held_one() {
+    // Retail `Rebuy` (mp.dll 0x1009d440): `primaryAmmo` issues `primammo` only when
+    // `m_rebuyStruct.m_primaryAmmo > m_rgAmmo[primary ammo type]`.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "PrimaryAmmo"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "m4a1");
+    // Fill the reserve so the record stores a full one, then spend some.
+    command(&mut b, 0, "primammo");
+    let ty = cs_game::weapons::AmmoType::Nato556 as usize;
+    let full = ammo_of(&mut b, ty);
+    assert!(full > 0);
+    // Held equals stored: nothing to buy, the money stays.
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before, "held == stored buys nothing");
+    // Spend 60 rounds: the stored count exceeds the held one, `primammo` runs (it buys clips
+    // while it can) and the reserve is back to what it was.
+    b.run(move |game, _| game.test_set_ammo(0, ty, full - 60));
+    command(&mut b, 0, "rebuy");
+    assert_eq!(ammo_of(&mut b, ty), full);
+    // Holding more than the record stores buys nothing.
+    b.run(move |game, _| game.test_set_ammo(0, ty, full + 1));
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before);
+}
+
+#[test]
+fn gap_056_rebuy_tops_grenades_up_to_the_stored_count() {
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "Flashbang"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "flash");
+    command(&mut b, 0, "flash");
+    let fb = cs_game::weapons::AmmoType::Flashbang as usize;
+    assert_eq!(ammo_of(&mut b, fb), 2);
+    // Both held: nothing is bought.
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before);
+    // One thrown: exactly the difference (one) is bought.
+    b.run(move |game, _| game.test_set_ammo(0, fb, 1));
+    command(&mut b, 0, "rebuy");
+    assert_eq!(ammo_of(&mut b, fb), 2);
+    assert_eq!(money_of(&mut b), before - 200);
+}
+
+#[test]
+fn gap_056_rebuy_buys_a_defuser_only_when_the_player_has_none() {
+    let mut map = zone_map();
+    map.push(entity(&[("classname", "func_bomb_target"), ("origin", "0 0 0")]));
+    let mut b = setup_bench(map, 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "Defuser"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "defuser");
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before, "already holds a kit: not bought twice");
+    b.run(|game, _| game.test_set_defuser(0, false));
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before - 200);
+    assert!(b.run(|game, _| game.state().players[0].as_ref().unwrap().has_defuser));
+}
+
+#[test]
+fn gap_056_rebuy_armor_compares_the_kevlar_type_with_the_stored_one() {
+    use cs_game::player::ArmorType;
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "Armor"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "vesthelm");
+    let before = money_of(&mut b);
+    // Holding the stored type, or more, buys nothing.
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before);
+    // A plain vest where a vest and helmet is stored: the helmet kit is bought.
+    b.run(|game, _| game.test_set_kevlar(0, ArmorType::Vest, 100.0));
+    command(&mut b, 0, "rebuy");
+    assert!(money_of(&mut b) < before);
+    assert_eq!(
+        b.run(|game, _| game.state().players[0].as_ref().unwrap().kevlar),
+        ArmorType::VestHelm
+    );
+}
+
+#[test]
+fn gap_056_rebuy_has_no_shield_word_but_primaryweapon_rebuys_the_recorded_shield() {
+    // Retail `Rebuy` knows no `shield` / `TacticalShield` word: it does nothing for it. The shield
+    // comes back through `PrimaryWeapon`, since `BuildRebuyStruct` records a shield owner's
+    // primary as `WEAPON_SHIELDGUN` (99).
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "shield", "TacticalShield"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "shield");
+    assert!(b.run(|game, _| game.state().players[0].as_ref().unwrap().owns_shield));
+    b.run(|game, _| game.state_mut().players[0].as_mut().unwrap().owns_shield = false);
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert_eq!(money_of(&mut b), before);
+    assert!(!b.run(|game, _| game.state().players[0].as_ref().unwrap().owns_shield));
+    command_argv(&mut b, 0, &["cl_setrebuy", "PrimaryWeapon"]);
+    command(&mut b, 0, "rebuy");
+    assert!(b.run(|game, _| game.state().players[0].as_ref().unwrap().owns_shield));
+    assert_eq!(money_of(&mut b), before - SHIELDGUN_PRICE);
+}

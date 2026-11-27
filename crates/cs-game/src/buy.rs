@@ -1180,6 +1180,14 @@ pub(crate) fn buy_weapon_by_id(
     true
 }
 
+/// `m_rgAmmo[ammo_type]` of the player (0 for no such type).
+fn held_ammo(p: &crate::player::Player, ammo_type: i32) -> i32 {
+    usize::try_from(ammo_type)
+        .ok()
+        .and_then(|i| p.ammo.get(i))
+        .map_or(0, |a| *a)
+}
+
 /// Snapshots the player's currently carried loadout into `m_rebuyStruct` (`rebuy_record`) so
 /// future `rebuy` / `cl_rebuy` commands restore it.
 pub(crate) fn snapshot_rebuy(g: &mut GameState, slot: u8) {
@@ -1191,8 +1199,17 @@ pub(crate) fn snapshot_rebuy(g: &mut GameState, slot: u8) {
         return;
     };
     p.rebuy_record = crate::player::RebuyRecord {
-        primary: p.items[PRIMARY_WEAPON_SLOT].first().map(|i| i.weapon.id),
+        primary: p.items[PRIMARY_WEAPON_SLOT]
+            .first()
+            .map(|i| i.weapon.id)
+            .or(p.owns_shield.then_some(WeaponId::ShieldGun)),
+        primary_ammo: p.items[PRIMARY_WEAPON_SLOT]
+            .first()
+            .map_or(0, |i| held_ammo(p, i.weapon.primary_ammo_type)),
         secondary: p.items[PISTOL_SLOT].first().map(|i| i.weapon.id),
+        secondary_ammo: p.items[PISTOL_SLOT]
+            .first()
+            .map_or(0, |i| held_ammo(p, i.weapon.primary_ammo_type)),
         armor: if p.armor > 0.0 {
             p.kevlar
         } else {
@@ -1200,23 +1217,13 @@ pub(crate) fn snapshot_rebuy(g: &mut GameState, slot: u8) {
         },
         defuser: p.has_defuser,
         nvg: p.has_night_vision,
-        he_grenade: p
-            .ammo
-            .get(AmmoType::HeGrenade as usize)
-            .copied()
-            .unwrap_or(0)
-            > 0,
+        he_grenade: held_ammo(p, AmmoType::HeGrenade as i32),
         flashbangs: p
             .ammo
             .get(AmmoType::Flashbang as usize)
             .copied()
             .unwrap_or(0),
-        smoke_grenade: p
-            .ammo
-            .get(AmmoType::SmokeGrenade as usize)
-            .copied()
-            .unwrap_or(0)
-            > 0,
+        smoke_grenade: held_ammo(p, AmmoType::SmokeGrenade as i32),
         shield: p.owns_shield,
     };
 }
@@ -1271,6 +1278,7 @@ fn buy_gun_ammo(
             item_sound(eng, slot, "items/9mmclip1.wav");
         }
         money::add_account(g, eng, slot, -info.clip_cost, true);
+        snapshot_rebuy(g, slot);
         return true;
     }
     if blink_money {
@@ -1966,82 +1974,112 @@ fn autobuy_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, alias: 
     }
 }
 
-/// `Rebuy` (`client.cpp`): restores equipment recorded in `p.rebuy_record` in `p.rebuy_order`.
+/// `Rebuy` (`client.cpp`, mp.dll 0x1009d440): walks the player's `rebuy` script and, for each
+/// word, issues the buy command the recorded loadout asks for when what the player holds falls
+/// short of it. Each command goes through `ClientCommand` ([`alias_command`]), so a refused buy
+/// is told as it is for the player's own `buy` aliases. Words the original does not know
+/// (including `shield`) do nothing.
 fn handle_rebuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     if !can_player_buy(g, eng, slot, true) {
         return;
     }
-    let Some((order, record, team)) = g
+    let Some((order, record)) = g
         .players
         .get(usize::from(slot))
         .and_then(Option::as_ref)
-        .map(|p| (p.rebuy_order.clone(), p.rebuy_record.clone(), p.team))
+        .map(|p| (p.rebuy_order.clone(), p.rebuy_record.clone()))
     else {
         return;
     };
     for token in &order {
-        let key = token.to_ascii_lowercase();
-        match key.as_str() {
+        // What the player holds, read again at each word: the buys before it changed it.
+        let Some(p) = g
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            return;
+        };
+        match token.to_ascii_lowercase().as_str() {
             "primaryweapon" => {
-                // Retail `Rebuy` (mp.dll 0x1009d440) buys the primary weapon only while the
-                // primary slot is empty.
-                let holds_primary = g
-                    .players
-                    .get(usize::from(slot))
-                    .and_then(Option::as_ref)
-                    .is_some_and(|p| !p.items[PRIMARY_WEAPON_SLOT].is_empty());
-                if holds_primary {
-                    continue;
-                }
-                if record.shield && team == Team::Ct {
-                    buy_item(g, eng, slot, SLOT_ITEM_SHIELD);
-                } else if let Some(id) = record.primary {
-                    buy_weapon_by_id(g, eng, slot, id);
+                // Only while the primary slot is empty.
+                if p.items[PRIMARY_WEAPON_SLOT].is_empty()
+                    && let Some(alias) = record.primary.and_then(crate::weapons::weapon_id_to_alias)
+                {
+                    alias_command(g, eng, slot, alias);
                 }
             }
-            "primaryammo" => buy_ammo_all(g, eng, slot, PRIMARY_WEAPON_SLOT),
+            "primaryammo" => {
+                if let Some(item) = p.items[PRIMARY_WEAPON_SLOT].first()
+                    && record.primary_ammo > held_ammo(&p, item.weapon.primary_ammo_type)
+                {
+                    alias_command(g, eng, slot, "primammo");
+                }
+            }
             "secondaryweapon" => {
-                if let Some(id) = record.secondary {
-                    buy_weapon_by_id(g, eng, slot, id);
+                // No test of what the pistol slot holds.
+                if let Some(alias) = record.secondary.and_then(crate::weapons::weapon_id_to_alias) {
+                    alias_command(g, eng, slot, alias);
                 }
             }
-            "secondaryammo" => buy_ammo_all(g, eng, slot, PISTOL_SLOT),
-            "armor" => match record.armor {
-                ArmorType::VestHelm => buy_item(g, eng, slot, SLOT_ITEM_VESTHELM),
-                ArmorType::Vest => buy_item(g, eng, slot, SLOT_ITEM_VEST),
-                ArmorType::None => {}
-            },
+            "secondaryammo" => {
+                if let Some(item) = p.items[PISTOL_SLOT].first()
+                    && record.secondary_ammo > held_ammo(&p, item.weapon.primary_ammo_type)
+                {
+                    alias_command(g, eng, slot, "secammo");
+                }
+            }
+            "hegrenade" => {
+                let need = record.he_grenade - held_ammo(&p, AmmoType::HeGrenade as i32);
+                for _ in 0..need.max(0) {
+                    alias_command(g, eng, slot, "hegren");
+                }
+            }
+            "flashbang" => {
+                let need = record.flashbangs - held_ammo(&p, AmmoType::Flashbang as i32);
+                for _ in 0..need.max(0) {
+                    alias_command(g, eng, slot, "flash");
+                }
+            }
+            "smokegrenade" => {
+                let need = record.smoke_grenade - held_ammo(&p, AmmoType::SmokeGrenade as i32);
+                for _ in 0..need.max(0) {
+                    alias_command(g, eng, slot, "sgren");
+                }
+            }
             "defuser" => {
-                if record.defuser && team == Team::Ct {
-                    buy_item(g, eng, slot, SLOT_ITEM_DEFUSEKIT);
+                if record.defuser && !p.has_defuser {
+                    alias_command(g, eng, slot, "defuser");
                 }
             }
-            "hegrenade" | "hegren" => {
-                if record.he_grenade {
-                    buy_item(g, eng, slot, SLOT_ITEM_HEGREN);
+            "nightvision" => {
+                if record.nvg && !p.has_night_vision {
+                    alias_command(g, eng, slot, "nvgs");
                 }
             }
-            "flashbang" | "flash" => {
-                for _ in 0..record.flashbangs.clamp(0, 2) {
-                    buy_item(g, eng, slot, SLOT_ITEM_FLASHGREN);
+            "armor" => {
+                // `m_iKevlar < m_rebuyStruct.m_armor`: 1 buys a vest, anything above a vest and
+                // helmet.
+                let rank = |a: ArmorType| match a {
+                    ArmorType::None => 0,
+                    ArmorType::Vest => 1,
+                    ArmorType::VestHelm => 2,
+                };
+                if rank(record.armor) != 0 && rank(p.kevlar) < rank(record.armor) {
+                    let alias = if rank(record.armor) == 1 {
+                        "vest"
+                    } else {
+                        "vesthelm"
+                    };
+                    alias_command(g, eng, slot, alias);
                 }
-            }
-            "smokegrenade" | "sgren" => {
-                if record.smoke_grenade {
-                    buy_item(g, eng, slot, SLOT_ITEM_SMOKEGREN);
-                }
-            }
-            "nightvision" | "nvgs" | "nvg" => {
-                if record.nvg {
-                    buy_item(g, eng, slot, SLOT_ITEM_NVG);
-                }
-            }
-            "tacticalshield" | "shield" if record.shield && team == Team::Ct => {
-                buy_item(g, eng, slot, SLOT_ITEM_SHIELD);
             }
             _ => {}
         }
     }
+    // The buys above recorded the loadout again; `m_bIsInRebuy` keeps the original's record as
+    // it was.
     if let Some(p) = g
         .players
         .get_mut(usize::from(slot))

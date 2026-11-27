@@ -6,15 +6,15 @@
 use std::f32::consts::TAU;
 
 use cs_engine::consts::{
-    FL_WORLDBRUSH, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_TRIGGER,
+    FL_CLIENT, FL_ONGROUND, FL_WORLDBRUSH, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi, MsgDest};
-use cs_proto48::tempent::{self, explflag};
+use cs_proto48::tempent;
 use glam::Vec3;
 
 use crate::GameState;
 use crate::entity::{GameEntity, UseType};
-use crate::grenade::radius_damage;
+
 use crate::menus::atoi;
 use crate::player::{self, EF_NODRAW, dmg, player_slot};
 use crate::targets::{find_by_targetname, use_targets};
@@ -62,7 +62,7 @@ const BREAK_CONCRETE: u8 = 0x40;
 
 pub(crate) fn material_break_flags(material: i32) -> u8 {
     match material {
-        MAT_GLASS | MAT_UNBREAKABLE_GLASS => BREAK_GLASS,
+        MAT_GLASS => BREAK_GLASS,
         MAT_WOOD => BREAK_WOOD,
         MAT_METAL | MAT_COMPUTER => BREAK_METAL,
         MAT_FLESH => BREAK_FLESH,
@@ -103,7 +103,7 @@ pub(crate) fn material_hit_sounds(material: i32) -> &'static [&'static str] {
 
 pub(crate) fn material_bust_sounds(material: i32) -> &'static [&'static str] {
     match material {
-        MAT_GLASS | MAT_UNBREAKABLE_GLASS => &["debris/bustglass1.wav", "debris/bustglass2.wav"],
+        MAT_GLASS => &["debris/bustglass1.wav", "debris/bustglass2.wav"],
         MAT_WOOD => &["debris/bustcrate1.wav", "debris/bustcrate2.wav"],
         MAT_METAL | MAT_COMPUTER => &["debris/bustmetal1.wav", "debris/bustmetal2.wav"],
         MAT_FLESH => &["debris/bustflesh1.wav", "debris/bustflesh2.wav"],
@@ -131,6 +131,70 @@ fn brush_solid_or_bbox(eng: &EngineApi<'_>, id: EdictId, not_solid: bool) -> Opt
     }
 }
 
+/// `pSpawnObjects` (`func_break.cpp`): what the `spawnobject` key (1..=31) names. The classes
+/// retail mp.dll does not export (the Half-Life weapons) create nothing, as `Create` does when
+/// the engine knows no such class.
+const SPAWN_OBJECTS: [&str; 31] = [
+    "item_battery",
+    "item_healthkit",
+    "weapon_9mmhandgun",
+    "ammo_9mmclip",
+    "weapon_9mmAR",
+    "ammo_9mmAR",
+    "ammo_ARgrenades",
+    "weapon_shotgun",
+    "ammo_buckshot",
+    "weapon_crossbow",
+    "ammo_crossbow",
+    "weapon_357",
+    "ammo_357",
+    "weapon_rpg",
+    "ammo_rpgclip",
+    "ammo_gaussclip",
+    "weapon_handgrenade",
+    "weapon_tripmine",
+    "weapon_satchel",
+    "weapon_snark",
+    "weapon_hornetgun",
+    "weapon_usp",
+    "weapon_glock18",
+    "weapon_awp",
+    "weapon_mp5n",
+    "weapon_m249",
+    "weapon_m3",
+    "weapon_m4a1",
+    "weapon_tmp",
+    "weapon_g3sg1",
+    "weapon_flashbang",
+];
+
+const SF_BREAK_CROWBAR: u32 = 1 << 8;
+
+/// `CBaseEntity::Create(classname, origin, angles, owner)`: makes and spawns the entity of a
+/// class the game knows; `None` for one it does not (and for one that refuses to spawn).
+pub(crate) fn create_object(
+    eng: &mut EngineApi<'_>,
+    classname: &str,
+    origin: Vec3,
+    angles: Vec3,
+    owner: Option<EdictId>,
+) -> Option<EdictId> {
+    let mut entity = crate::entity::create_entity(classname)?;
+    let id = eng.create_entity(classname)?;
+    if let Some(v) = eng.ent_mut(id) {
+        v.origin = origin;
+        v.angles = angles;
+        v.owner = owner;
+    }
+    if entity.spawn(eng, id, &[]) {
+        crate::entity::attach(eng, id, entity);
+        Some(id)
+    } else {
+        eng.remove_entity(id);
+        None
+    }
+}
+
 /// Breakable map brush (`func_breakable`, `CBreakable`). Hidden on break and restored on
 /// round restart so subsequent rounds rebuild broken glass/vents/crates cleanly.
 pub(crate) struct FuncBreakable {
@@ -139,7 +203,22 @@ pub(crate) struct FuncBreakable {
     spawn_solid: u8,
     spawn_takedamage: bool,
     gib_model: String,
+    /// `pev->impulse` (`explodemagnitude`).
     explode_magnitude: f32,
+    /// `m_Explosion == expDirected`.
+    explosion_directed: bool,
+    /// `m_iszSpawnObject`: the class made when it breaks.
+    spawn_object: Option<&'static str>,
+    /// `m_angle`: the yaw the map gave (the entity's own yaw is zeroed).
+    angle_yaw: f32,
+    /// `m_flDelay`.
+    delay: f32,
+    /// `g_vecAttackDir` as of the last hit.
+    attack_dir: Vec3,
+    /// `BreakTouch` is the entity's touch (`SetTouch(NULL)` clears it).
+    touch_armed: bool,
+    /// A pressure plate was stepped on: `Die` runs at the next think.
+    die_pending: bool,
     broken: bool,
 }
 
@@ -152,98 +231,144 @@ impl Default for FuncBreakable {
             spawn_takedamage: true,
             gib_model: String::new(),
             explode_magnitude: 0.0,
+            explosion_directed: false,
+            spawn_object: None,
+            angle_yaw: 0.0,
+            delay: 0.0,
+            attack_dir: Vec3::ZERO,
+            touch_armed: true,
+            die_pending: false,
             broken: false,
         }
     }
 }
 
 impl FuncBreakable {
-    fn break_now(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        attacker: Option<EdictId>,
-    ) {
+    /// `IsBreakable`.
+    fn is_breakable(&self) -> bool {
+        self.material != MAT_UNBREAKABLE_GLASS
+    }
+
+    /// `pev->takedamage = DAMAGE_NO; pev->deadflag = DEAD_DEAD; pev->effects = EF_NODRAW;`
+    /// followed by `Die`, as `Use`, `BreakTouch` (grenades) and `TakeDamage` all do.
+    fn kill(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, dir: Vec3) {
         if self.broken {
             return;
         }
         self.broken = true;
-        let (center, size, rendermode) = eng.ent(id).map_or((Vec3::ZERO, Vec3::ZERO, 0), |v| {
-            ((v.absmin + v.absmax) * 0.5, v.size, v.rendermode)
-        });
-        let pitch = g.random_range(95, 110) as u8;
+        self.attack_dir = dir;
+        if let Some(v) = eng.ent_mut(id) {
+            v.deadflag = 2;
+            v.effects = EF_NODRAW;
+        }
+        self.die(g, eng, id);
+    }
+
+    /// `UTIL_MakeVectors(pev->angles)` with the yaw restored to `m_angle`; the forward vector
+    /// becomes `g_vecAttackDir`.
+    fn forward_dir(&self, eng: &EngineApi<'_>, id: EdictId) -> Vec3 {
+        let pitch = eng.ent(id).map_or(0.0, |v| v.angles.x);
+        let roll = eng.ent(id).map_or(0.0, |v| v.angles.z);
+        cs_sim::pm::math::angle_vectors(Vec3::new(pitch, self.angle_yaw, roll)).0
+    }
+
+    /// `CBreakable::DamageSound`.
+    fn damage_sound(&self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let pitch = if g.random_range(0, 2) != 0 {
+            100
+        } else {
+            (g.random_range(0, 34) + 95) as u8
+        };
+        let vol = crate::bullets::random_float(g, 0.75, 1.0);
+        let mat = self.material;
+        // A computer is metal half the time (the generator is drawn only for it).
+        let metal = mat == MAT_METAL || (mat == MAT_COMPUTER && g.random_range(0, 1) != 0);
+        let sounds: &[&str] = if metal {
+            &["debris/metal1.wav", "debris/metal3.wav"]
+        } else {
+            material_hit_sounds(mat)
+        };
+        if sounds.is_empty() {
+            return;
+        }
+        let pick = g.random_range(0, (sounds.len() - 1) as i32) as usize;
+        eng.emit_sound(
+            id,
+            player::CHAN_VOICE,
+            sounds[pick],
+            vol,
+            player::ATTN_NORM,
+            pitch,
+        );
+    }
+
+    /// `CBreakable::Die`.
+    fn die(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let r = g.random_range(0, 29);
+        let pitch = if (3..=7).contains(&r) { 100 } else { (r + 95) as u8 };
+        let health = eng.ent(id).map_or(0.0, |v| v.health);
+        let vol = (crate::bullets::random_float(g, 0.85, 1.0) + health.abs() / 100.0).min(1.0);
         let busts = material_bust_sounds(self.material);
         if !busts.is_empty() {
-            let pick = g.random_range(0, (busts.len() - 1) as i32) as usize;
-            eng.emit_sound(
-                id,
-                player::CHAN_VOICE,
-                busts[pick],
-                0.8,
-                player::ATTN_NORM,
-                pitch,
-            );
-        }
-        if self.material == MAT_COMPUTER {
-            let spark = if g.random_range(0, 1) == 0 {
-                "buttons/spark5.wav"
+            let pick = if busts.len() > 1 {
+                g.random_range(0, 1) as usize
             } else {
-                "buttons/spark6.wav"
+                0
             };
-            eng.emit_sound(
-                id,
-                player::CHAN_ITEM,
-                spark,
-                0.8,
-                player::ATTN_NORM,
-                player::PITCH_NORM,
-            );
+            eng.emit_sound(id, player::CHAN_VOICE, busts[pick], vol, player::ATTN_NORM, pitch);
         }
+        let break_flags = material_break_flags(self.material);
+        let velocity = if self.explosion_directed {
+            self.attack_dir * 200.0
+        } else {
+            Vec3::ZERO
+        };
+        let Some((center, size, absmin, absmax, angles, spot)) = eng.ent(id).map(|v| {
+            (
+                (v.absmin + v.absmax) * 0.5,
+                v.size,
+                v.absmin,
+                v.absmax,
+                v.angles,
+                // `vecSpot = pev->origin + (pev->mins + pev->maxs) * 0.5`.
+                v.origin + (v.mins + v.maxs) * 0.5,
+            )
+        }) else {
+            return;
+        };
         let gib_idx = eng.model_index(&self.gib_model).unwrap_or(0);
-        let allow_gibs = !self.gib_model.to_ascii_lowercase().contains("flesh")
-            || crate::bullets::show_gibs(eng, true);
-        if allow_gibs {
-            let break_flags =
-                material_break_flags(self.material) | if rendermode != 0 { BREAK_TRANS } else { 0 };
-            let te = tempent::break_model(
-                center,
-                size,
-                Vec3::new(0.0, 0.0, 80.0),
-                10,
-                gib_idx,
-                10,
-                25,
-                break_flags,
-            );
-            eng.send_temp_entity(MsgDest::Pvs(center), &te);
+        let te = tempent::break_model(spot, size, velocity, 10, gib_idx, 0, 25, break_flags);
+        eng.send_temp_entity(MsgDest::Pvs(spot), &te);
+
+        // Whatever stood on it falls (`UTIL_EntitiesInBox(..., FL_ONGROUND)`).
+        let mut top = absmax;
+        top.z += 8.0;
+        for other in eng.entities_in_box(absmin, top) {
+            if other == id {
+                continue;
+            }
+            if let Some(v) = eng.ent_mut(other)
+                && v.flags & FL_ONGROUND != 0
+            {
+                v.flags &= !FL_ONGROUND;
+                v.groundentity = None;
+            }
         }
 
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_NOT;
-            v.effects |= EF_NODRAW;
-            v.health = 0.0;
         }
         eng.link_entity(id, false);
 
-        if self.explode_magnitude > 0.0 {
-            let fire = eng.model_index("sprites/zerogxplode.spr").unwrap_or(0);
-            let exp = tempent::explosion(center, fire, 25, 30, explflag::NONE);
-            eng.send_temp_entity(MsgDest::Pvs(center), &exp);
-            radius_damage(
-                g,
-                eng,
-                center,
-                Some(id),
-                None,
-                attacker,
-                self.explode_magnitude,
-                self.explode_magnitude * 2.5,
-                dmg::BLAST,
-            );
-        }
+        use_targets(g, eng, id, None, UseType::Toggle, 0.0);
 
-        use_targets(g, eng, id, attacker, UseType::Toggle, 0.0);
+        if let Some(class) = self.spawn_object {
+            // `VecBModelOrigin(pev)`: the middle of the brush's box.
+            create_object(eng, class, center, angles, Some(id));
+        }
+        if self.explode_magnitude > 0.0 {
+            crate::env::explosion_create(eng, center, angles, id, self.explode_magnitude);
+        }
     }
 }
 
@@ -264,7 +389,24 @@ impl GameEntity for FuncBreakable {
         let (material, gib_model) = breakable_precache(eng, keys);
         self.material = material;
         self.gib_model = gib_model.unwrap_or_default();
-        self.explode_magnitude = key_str(keys, "explodemagnitude").map(atof).unwrap_or(0.0);
+        // `KeyValue`: `explodemagnitude` is `atoi`, `explosion` is `directed` or anything else
+        // (random), `spawnobject` indexes `pSpawnObjects` (1..=31).
+        self.explode_magnitude = key_str(keys, "explodemagnitude")
+            .map(|v| atoi(v) as f32)
+            .unwrap_or(0.0);
+        self.explosion_directed =
+            key_str(keys, "explosion").is_some_and(|v| v.eq_ignore_ascii_case("directed"));
+        self.spawn_object = key_str(keys, "spawnobject")
+            .map(atoi)
+            .filter(|n| (1..=31).contains(n))
+            .map(|n| SPAWN_OBJECTS[(n - 1) as usize]);
+        self.delay = key_str(keys, "delay").map(atof).unwrap_or(0.0);
+        if let Some(class) = self.spawn_object {
+            // `UTIL_PrecacheOther`: make it once so its models and sounds are loaded.
+            if let Some(tmp) = create_object(eng, class, Vec3::ZERO, Vec3::ZERO, None) {
+                eng.remove_entity(tmp);
+            }
+        }
 
         let Some(solid) = brush_solid_or_bbox(eng, id, false) else {
             return false;
@@ -289,6 +431,15 @@ impl GameEntity for FuncBreakable {
         v.movetype = MOVETYPE_PUSH;
         v.velocity = Vec3::ZERO;
         v.effects &= !EF_NODRAW;
+        // `m_angle = pev->angles.y; pev->angles.y = 0`.
+        self.angle_yaw = v.angles.y;
+        v.angles.y = 0.0;
+        // Unbreakable see-through glass is a world brush so it blocks every traceline.
+        if material == MAT_UNBREAKABLE_GLASS && v.rendermode != 0 {
+            v.flags |= FL_WORLDBRUSH;
+        }
+        self.touch_armed = !trigger_only;
+        self.die_pending = false;
         self.broken = false;
         eng.link_entity(id, false);
         true
@@ -299,76 +450,160 @@ impl GameEntity for FuncBreakable {
         g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        activator: Option<EdictId>,
+        _activator: Option<EdictId>,
         _caller: Option<EdictId>,
         _use_type: UseType,
         _value: f32,
     ) {
-        self.break_now(g, eng, id, activator);
-    }
-
-    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if self.broken || !self.spawn_takedamage || player_slot(g, eng, other).is_none() {
+        if !self.is_breakable() {
             return;
         }
-        let Some((flags, self_max_z)) = eng.ent(id).map(|v| (v.spawnflags, v.absmax.z)) else {
+        let dir = self.forward_dir(eng, id);
+        self.kill(g, eng, id, dir);
+    }
+
+    /// `CBreakable::BreakTouch`.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        if self.broken || !self.touch_armed {
+            return;
+        }
+        let is_player = player_slot(g, eng, other).is_some();
+        if !(is_player && self.is_breakable()) {
+            // A see-through breakable is shattered by a grenade that touches it.
+            let grenade = eng.ent(other).is_some_and(|o| o.classname == "grenade");
+            let translucent = eng.ent(id).is_some_and(|v| v.rendermode != 0);
+            if !(translucent && grenade) {
+                return;
+            }
+            let dir = self.forward_dir(eng, id);
+            self.kill(g, eng, id, dir);
+        }
+        let Some((flags, self_max_z, health)) =
+            eng.ent(id).map(|v| (v.spawnflags, v.absmax.z, v.health))
+        else {
             return;
         };
-        let touch_break = flags & SF_BREAK_TOUCH != 0;
-        let pressure_break = flags & SF_BREAK_PRESSURE != 0
-            && eng
-                .ent(other)
-                .is_some_and(|o| o.absmin.z >= self_max_z - 2.0);
-        if touch_break || pressure_break {
-            self.break_now(g, eng, id, Some(other));
+        let Some((speed, other_min_z)) = eng.ent(other).map(|o| (o.velocity.length(), o.absmin.z))
+        else {
+            return;
+        };
+        if flags & SF_BREAK_TOUCH != 0 {
+            // Can be broken when run into.
+            let damage = speed * 0.01;
+            if damage >= health {
+                self.touch_armed = false;
+                self.take_damage(g, eng, id, Some(other), Some(other), damage, dmg::CRUSH);
+                // A little damage to whoever broke glass or a computer.
+                crate::entity::take_damage_of(
+                    g,
+                    eng,
+                    other,
+                    Some(id),
+                    Some(id),
+                    damage * 0.25,
+                    dmg::SLASH,
+                );
+            }
+        }
+        if flags & SF_BREAK_PRESSURE != 0 && other_min_z >= self_max_z - 2.0 {
+            // Can be broken when stood upon: it creaks, then goes at the next think.
+            self.damage_sound(g, eng, id);
+            self.touch_armed = false;
+            self.die_pending = true;
+            if self.delay == 0.0 {
+                self.delay = 0.1;
+            }
+            let delay = f64::from(self.delay);
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = v.ltime + delay;
+            }
         }
     }
 
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.die_pending {
+            self.die_pending = false;
+            let dir = self.attack_dir;
+            self.kill(g, eng, id, dir);
+        }
+    }
+
+    /// `CBreakable::TakeDamage`.
     fn take_damage(
         &mut self,
         g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        _inflictor: Option<EdictId>,
+        inflictor: Option<EdictId>,
         attacker: Option<EdictId>,
         damage: f32,
-        _bits: u32,
+        bits: u32,
     ) -> bool {
         if !self.takes_damage() {
             return false;
         }
+        // `vecTemp`: from the middle of the brush to the inflictor.
+        let center = eng.ent(id).map_or(Vec3::ZERO, |v| v.absmin + v.size * 0.5);
+        let source = inflictor.or(attacker);
+        let source_origin = source.and_then(|s| eng.ent(s)).map_or(center, |v| v.origin);
+        let vec_temp = source_origin - center;
+        let mut damage = damage;
+        // A crowbar-breakable goes to a club blow from a player at once.
+        if attacker == inflictor
+            && attacker
+                .and_then(|a| eng.ent(a))
+                .is_some_and(|a| a.flags & FL_CLIENT != 0)
+            && eng
+                .ent(id)
+                .is_some_and(|v| v.spawnflags & SF_BREAK_CROWBAR != 0)
+            && bits & dmg::CLUB != 0
+        {
+            damage = eng.ent(id).map_or(damage, |v| v.health);
+        }
+        if !self.is_breakable() {
+            return false;
+        }
+        if bits & dmg::CLUB != 0 {
+            damage *= 2.0;
+        }
+        if bits & dmg::POISON != 0 {
+            damage *= 0.1;
+        }
+        let len = vec_temp.length();
+        let dir = if len == 0.0 {
+            Vec3::Z
+        } else {
+            vec_temp * (1.0 / len)
+        };
+        self.attack_dir = dir;
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.health -= damage;
         if v.health <= 0.0 {
-            self.break_now(g, eng, id, attacker);
+            self.kill(g, eng, id, dir);
             return false;
         }
-        let hits = material_hit_sounds(self.material);
-        if !hits.is_empty() {
-            let pick = g.random_range(0, (hits.len() - 1) as i32) as usize;
-            let pitch = g.random_range(95, 110) as u8;
-            eng.emit_sound(
-                id,
-                player::CHAN_VOICE,
-                hits[pick],
-                0.8,
-                player::ATTN_NORM,
-                pitch,
-            );
-        }
+        self.damage_sound(g, eng, id);
         true
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         self.broken = false;
+        self.die_pending = false;
         let (health, solid) = (self.spawn_health, self.spawn_solid);
         if let Some(v) = eng.ent_mut(id) {
             v.health = health;
             v.solid = solid;
+            v.deadflag = 0;
             v.effects &= !EF_NODRAW;
+            v.angles.y = 0.0;
+            v.nextthink = 0.0;
         }
+        let trigger_only = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_BREAK_TRIGGER_ONLY != 0);
+        self.touch_armed = !trigger_only;
         eng.link_entity(id, false);
     }
 }
@@ -582,7 +817,14 @@ impl GameEntity for FuncRotating {
         self.damage = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
         self.fan_friction =
             (key_str(keys, "fanfriction").map(atof).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
-        self.volume = (key_str(keys, "volume").map(atof).unwrap_or(10.0) / 10.0).clamp(0.0, 1.0);
+        // `CFuncRotating::KeyValue` compares `Volume` case-sensitively.
+        self.volume = (keys
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "Volume")
+            .map_or(10.0, |(_, v)| atof(v))
+            / 10.0)
+            .clamp(0.0, 1.0);
         self.rotor_sound = key_str(keys, "message")
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -612,6 +854,25 @@ impl GameEntity for FuncRotating {
         } else {
             Vec3::Y
         } * sign;
+        // `spawnorigin` (after the last `origin` key) moves the brush when it is not `0 0 0`.
+        let last_origin = keys.iter().rposition(|(k, _)| k == "origin");
+        if let Some((at, (_, value))) = keys
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (k, _))| k == "spawnorigin")
+            && last_origin.is_none_or(|o| at > o)
+        {
+            let mut it = value.split_whitespace().map(atof);
+            let o = Vec3::new(
+                it.next().unwrap_or(0.0),
+                it.next().unwrap_or(0.0),
+                it.next().unwrap_or(0.0),
+            );
+            if o != Vec3::ZERO {
+                v.origin = o;
+            }
+        }
         self.spawn_angles = v.angles;
         self.start_on = v.spawnflags & SF_ROTATING_START_ON != 0;
         self.hurt_on_touch = v.spawnflags & SF_ROTATING_HURT != 0;
