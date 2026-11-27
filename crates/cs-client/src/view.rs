@@ -19,14 +19,14 @@ use cs_clientcore::entities::ef;
 use cs_clientcore::events::{BulletType, EventFx, FiredEvent, ViewAnim};
 use cs_clientcore::hud::{CorpseRecord, CustomDecalInfo, evaluate_lightstyles};
 use cs_clientcore::tempents::{
-    DynamicLight, FxTrace, FxWorld, ModelRef, RenderEffect, RenderMode, TempEnt, ftent,
+    DynamicLight, FxRandom, FxTrace, FxWorld, ModelRef, RenderEffect, RenderMode, TempEnt, ftent,
     goldsrc_palette_rgb,
 };
 use cs_clientcore::{
     ClientEffects, Connection, DemoPlayer, EmitInputs, EntityKind, ModelKind as CoreModelKind,
-    PrecacheTables, Prediction, SoundStart, VisibleEntity, bullet_impact_spec,
+    PrecacheTables, Prediction, SoundStart, VisibleEntity,
 };
-use cs_pm::collision::{CONTENTS_SOLID, Hull, WorldCollision};
+use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, Hull, WorldCollision};
 use cs_pm::pm::consts::{
     CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_GRATE, CHAR_TEX_METAL,
     CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
@@ -88,6 +88,17 @@ const WEATHER_SPLASH_SPRITE: &str = "sprites/wsplash3.spr";
 const WEATHER_SPLASH_LIFE_SECS: f64 = 0.25;
 /// Cap on simultaneously active weather splash sprites.
 const MAX_WEATHER_SPLASHES: usize = 32;
+const WALL_PUFF_SPRITES: [&str; 4] = [
+    "sprites/wall_puff1.spr",
+    "sprites/wall_puff2.spr",
+    "sprites/wall_puff3.spr",
+    "sprites/wall_puff4.spr",
+];
+/// Frames in each `wall_puff*.spr`, and the rate the smoke plays them at.
+const WALL_PUFF_FRAMES: f64 = 30.0;
+const WALL_PUFF_FPS: f64 = 35.0;
+const WALL_PUFF_STEP: f64 = 1.0 / 60.0;
+const MAX_WALL_PUFFS: usize = 64;
 /// Smooth alpha fade-out window (seconds) after `cl_corpsestay` expires.
 const CORPSE_FADE_SECS: f64 = 2.0;
 
@@ -447,6 +458,61 @@ struct ActiveCorpse {
     player_id: u8,
     spawn_time: f64,
     anim_offset_sec: f32,
+}
+
+/// A brush entity bullets can hit this frame.
+#[derive(Debug, Clone, Copy)]
+struct BulletBrushTarget {
+    entity: u16,
+    model: u16,
+    /// `rendermode == kRenderNormal`: an opaque brush takes `{shot1..5`, any other `{bproof1`.
+    plain: bool,
+    /// `physent_t::classnumber` (`entity_state_t::playerclass`, 1 marks a decalable breakable).
+    /// The retail `cstrike/delta.lst` does not put `playerclass` on the wire, so the client
+    /// always sees 0 and the `{break%i` decal is unreachable with real servers.
+    classnumber: u8,
+    collider: BrushCollider,
+}
+
+/// What a bullet trace hit: the world, or the brush entity `brush` indexes in the frame's targets.
+#[derive(Debug, Clone, Copy)]
+struct BulletTrace {
+    fraction: f32,
+    pos: Vec3,
+    normal: Vec3,
+    start_solid: bool,
+    all_solid: bool,
+    entity: u16,
+    model: u16,
+    plain: bool,
+    classnumber: u8,
+    brush: Option<usize>,
+}
+
+/// The smoke colour and size `EV_HLDM_FireBullets` keeps between the pellets of one call.
+#[derive(Debug, Clone, Copy)]
+struct ImpactStyle {
+    rgb: [u8; 3],
+    scale: f32,
+}
+
+/// A `wall_puff` smoke sprite (`EV_HLDM_CreateSmoke` type 2).
+#[derive(Debug, Clone, Copy)]
+struct ActiveWallPuff {
+    sprite: &'static str,
+    origin: Vec3,
+    vel: Vec3,
+    born: f64,
+    die: f64,
+    scale: f32,
+    rgb: [u8; 3],
+}
+
+/// The wind the wall puffs share (`client.dll` statics): the build-up of each axis and its sign.
+#[derive(Debug, Clone, Copy, Default)]
+struct WallPuffWind {
+    acc: [f32; 2],
+    dir: [u8; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -810,6 +876,11 @@ pub struct ViewBuilder {
     last_hud_corpse_len: usize,
     muzzle_flashes: Vec<ActiveMuzzleFlash>,
     weather_splashes: Vec<ActiveWeatherSplash>,
+    wall_puffs: Vec<ActiveWallPuff>,
+    puff_wind: WallPuffWind,
+    puff_rng: FxRandom,
+    puff_clock: f64,
+    puff_step_acc: f64,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
     spotlights_scratch: Vec<SpotLight>,
     shadow_origins_scratch: Vec<Vec3>,
@@ -821,6 +892,9 @@ pub struct ViewBuilder {
     pmodel_short_cache: HashMap<ModelHandle, Option<String>>,
     /// `cl_gaitestimation`, refreshed each frame from the console variables.
     gait_estimation: bool,
+    /// `cl_entity_t.mouth.mouthopen` per entity number (audio-thread lip sync), see
+    /// [`ViewBuilder::set_entity_mouths`].
+    entity_mouths: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1045,6 +1119,15 @@ impl SpecXrayPolicy {
     }
 }
 
+/// The hit callback of the wall-puff smoke (`client.dll` `sub_10002DC0`): with `d` the unit
+/// velocity and `n` the plane normal, the new velocity is `(d x n) x n` times
+/// `min(speed, 2000) * 1.5`, the surface-tangent part of the old direction reversed.
+fn wall_puff_hit_velocity(vel: Vec3, normal: Vec3) -> Vec3 {
+    let speed = vel.length();
+    let dir = if speed == 0.0 { Vec3::ZERO } else { vel / speed };
+    dir.cross(normal).cross(normal) * (speed.min(2000.0) * 1.5)
+}
+
 fn normalize_player_team(team: &str, team_id: i16) -> Option<&'static str> {
     if team.eq_ignore_ascii_case("CT") {
         Some("CT")
@@ -1212,6 +1295,11 @@ impl ViewBuilder {
             last_hud_corpse_len: 0,
             muzzle_flashes: Vec::new(),
             weather_splashes: Vec::new(),
+            wall_puffs: Vec::new(),
+            puff_wind: WallPuffWind::default(),
+            puff_rng: FxRandom::new(0x57A1_1B0F),
+            puff_clock: 0.0,
+            puff_step_acc: 0.0,
             spotlights_scratch: Vec::new(),
             shadow_origins_scratch: Vec::new(),
             player_model_handles: [None; 32],
@@ -1221,6 +1309,7 @@ impl ViewBuilder {
             vm_key_scratch: String::new(),
             pmodel_short_cache: HashMap::new(),
             gait_estimation: true,
+            entity_mouths: Vec::new(),
         }
     }
 
@@ -1291,6 +1380,7 @@ impl ViewBuilder {
         self.last_hud_corpse_len = 0;
         self.muzzle_flashes.clear();
         self.weather_splashes.clear();
+        self.wall_puffs.clear();
         self.models_key = 0;
         self.pmodel_short_cache.clear();
     }
@@ -1387,6 +1477,9 @@ impl ViewBuilder {
             let _ = register_client_model_slot(&mut self.client_models, sprite);
         }
         let _ = register_client_model_slot(&mut self.client_models, WEATHER_SPLASH_SPRITE);
+        for sprite in WALL_PUFF_SPRITES {
+            let _ = register_client_model_slot(&mut self.client_models, sprite);
+        }
         for raw in userinfos.values() {
             if let Some(m) = info_value(raw, "model")
                 && !m.is_empty()
@@ -1791,6 +1884,20 @@ impl ViewBuilder {
             is_demo,
         );
         (out, reg)
+    }
+
+    /// Stores the audio thread's per-entity `mouthopen` (`CHAN_VOICE` sounds and network voice),
+    /// indexed by entity number, for the studio mouth bone controller.
+    pub fn set_entity_mouths(&mut self, mouths: Vec<u8>) {
+        self.entity_mouths = mouths;
+    }
+
+    /// `mouthopen` of entity `number`, `0` (closed) when nothing is speaking through it.
+    fn entity_mouth(&self, number: u16) -> u8 {
+        self.entity_mouths
+            .get(usize::from(number))
+            .copied()
+            .unwrap_or(0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2290,6 +2397,7 @@ impl ViewBuilder {
         }
         self.beam_sys.step(now, &pos_lookup);
         self.emit_weather_splashes(out, now, entity_time);
+        self.emit_wall_puffs(out, now, entity_time);
         self.beams.retain(|b| b.die > now);
         self.glows.retain(|g| g.die > now);
         let overflow = self.beams.len().saturating_sub(MAX_ACTIVE_FX);
@@ -2483,7 +2591,7 @@ impl ViewBuilder {
         show_client_impacts: bool,
         sounds: &mut Vec<SoundStart>,
     ) {
-        let Some(ref coll) = self.collision else {
+        let Some(coll) = self.collision.clone() else {
             return;
         };
         if !fired
@@ -2492,152 +2600,397 @@ impl ViewBuilder {
         {
             return;
         }
-        let brush_targets: Vec<(u16, u16, BrushCollider)> = scene_entities
+        let targets: Vec<BulletBrushTarget> = scene_entities
             .iter()
             .filter(|e| (e.effects & EF_NODRAW) == 0 && e.solid == SOLID_BSP)
             .filter_map(|e| {
                 let entry = self.models.get(e.model)?;
                 match entry.kind {
-                    ModelKind::Brush(submodel) => Some((
-                        e.index,
-                        e.model.0,
-                        BrushCollider {
+                    ModelKind::Brush(submodel) => Some(BulletBrushTarget {
+                        entity: e.index,
+                        model: e.model.0,
+                        plain: e.rendermode == EntRenderMode::Normal,
+                        classnumber: 0,
+                        collider: BrushCollider {
                             submodel,
                             origin: e.origin,
                             angles: e.angles,
                         },
-                    )),
+                    }),
                     _ => None,
                 }
             })
             .collect();
-        let base_seed = (now * 1000.0) as u32;
-        for (ev_idx, ev) in fired.iter().enumerate() {
+        for ev in fired {
             let EventFx::Weapon(w) = &ev.fx else {
                 continue;
             };
             let Some(ref fire) = w.bullets else {
                 continue;
             };
-            let shots = fire.shots.min(12);
-            for shot in 0..shots {
-                let seed = base_seed
-                    .wrapping_add((ev_idx as u32).wrapping_mul(131))
-                    .wrapping_add(shot.wrapping_mul(17));
-                // Single-bullet events already carry exact (dx, dy) displacement in `fire.spread`;
-                // shotguns pass a cone radius (`Spread::Fixed`) scaled per pellet.
-                let (sx, sy) = if shots == 1 {
-                    (fire.spread[0], fire.spread[1])
-                } else {
-                    let rx = (((seed & 0xFF) as f32) / 255.0 - 0.5) * 2.0 * fire.spread[0];
-                    let ry = ((((seed >> 8) & 0xFF) as f32) / 255.0 - 0.5) * 2.0 * fire.spread[1];
-                    (rx, ry)
+            self.fire_bullets_retail(&coll, &targets, fire, now, show_client_impacts, sounds);
+        }
+    }
+
+    /// Traces the world and the brush entities of the frame from `start` to `end`.
+    fn trace_bullet(
+        coll: &WorldCollision,
+        targets: &[BulletBrushTarget],
+        start: Vec3,
+        end: Vec3,
+    ) -> BulletTrace {
+        let world = coll.trace_world(start, end, Hull::Point);
+        let mut best = BulletTrace {
+            fraction: if world.all_solid { 0.0 } else { world.fraction },
+            pos: world.end_pos,
+            normal: world.plane_normal,
+            start_solid: world.start_solid,
+            all_solid: world.all_solid,
+            entity: 0,
+            model: 0,
+            plain: true,
+            classnumber: 0,
+            brush: None,
+        };
+        for (i, t) in targets.iter().enumerate() {
+            let tr = trace_brush_collider(coll, &t.collider, start, end);
+            let fraction = if tr.all_solid { 0.0 } else { tr.fraction };
+            if fraction < best.fraction {
+                best = BulletTrace {
+                    fraction,
+                    pos: tr.end_pos,
+                    normal: tr.plane_normal,
+                    start_solid: tr.start_solid,
+                    all_solid: tr.all_solid,
+                    entity: t.entity,
+                    model: t.model,
+                    plain: t.plain,
+                    classnumber: t.classnumber,
+                    brush: Some(i),
                 };
-                let dir = (fire.forward + fire.right * sx + fire.up * sy).normalize_or_zero();
-                let dist = fire.distance.clamp(64.0, 8192.0);
-                let end = fire.origin + dir * dist;
-                let world_tr = coll.trace_world(fire.origin, end, Hull::Point);
+            }
+        }
+        best
+    }
 
-                let mut best_fraction = world_tr.fraction;
-                let mut best_pos = world_tr.end_pos;
-                let mut best_normal = world_tr.plane_normal;
-                let mut hit_entity: u16 = 0;
-                let mut hit_model: u16 = 0;
-                let mut hit_brush: Option<&BrushCollider> = None;
-
-                for (ent_idx, model_idx, collider) in &brush_targets {
-                    let tr = trace_brush_collider(coll, collider, fire.origin, end);
-                    if !tr.start_solid && !tr.all_solid && tr.fraction < best_fraction {
-                        best_fraction = tr.fraction;
-                        best_pos = tr.end_pos;
-                        best_normal = tr.plane_normal;
-                        hit_entity = *ent_idx;
-                        hit_model = *model_idx;
-                        hit_brush = Some(collider);
+    /// `EV_HLDM_FireBullets` of `client.dll`, world and brush entities only (players are the
+    /// server's): every pellet is traced; each hit plays the texture sound and the
+    /// `EV_HLDM_DecalGunshot` effects, then the bullet is carried `power` units into the wall
+    /// (the power falls with the material) and, when the wall is thin enough to leave it, the
+    /// exit surface gets its decal, sparks and smoke too. `penetration` counts the surfaces the
+    /// bullet may still go through; a shot further than the ammunition's distance stops at the
+    /// first one.
+    fn fire_bullets_retail(
+        &mut self,
+        coll: &WorldCollision,
+        targets: &[BulletBrushTarget],
+        fire: &cs_clientcore::events::BulletFire,
+        now: f64,
+        show_client_impacts: bool,
+        sounds: &mut Vec<SoundStart>,
+    ) {
+        if fire.penetration == 0 || !fire.origin.is_finite() || !fire.distance.is_finite() {
+            return;
+        }
+        let mut rng = FxRandom::new(u64::from(fire.random_seed) ^ 0x5DEE_CE66_D000_0000);
+        let (table_power, pen_distance) = fire.bullet.client_penetration();
+        // These live across the pellets of one call, as the locals of the original do.
+        let mut power = table_power;
+        let mut style = ImpactStyle {
+            rgb: [40, 40, 40],
+            scale: 0.4,
+        };
+        for _ in 0..fire.shots.min(32) {
+            let dir = if matches!(fire.bullet, BulletType::Buckshot) {
+                // A circular gaussian: the sum of two draws per axis, rejected outside the unit disc.
+                let (x, y) = loop {
+                    let x = rng.float(-0.5, 0.5) + rng.float(-0.5, 0.5);
+                    let y = rng.float(-0.5, 0.5) + rng.float(-0.5, 0.5);
+                    if x * x + y * y <= 1.0 {
+                        break (x, y);
+                    }
+                };
+                fire.forward + fire.right * (x * fire.spread[0]) + fire.up * (y * fire.spread[1])
+            } else {
+                fire.forward + fire.right * fire.spread[0] + fire.up * fire.spread[1]
+            };
+            let mut distance = fire.distance;
+            let mut src = fire.origin;
+            let mut end = src + dir * distance;
+            let mut penetration = fire.penetration;
+            let mut sparks = false;
+            for _pass in 0..16 {
+                let tr = Self::trace_bullet(coll, targets, src, end);
+                let travelled = tr.fraction * distance;
+                if travelled <= 0.0 || tr.fraction >= 1.0 {
+                    break;
+                }
+                penetration = if travelled <= pen_distance {
+                    penetration - 1
+                } else {
+                    0
+                };
+                // `sub_100029F0` (`EV_HLDM_CheckTexture`): a hit on an entity has texture type 0
+                // (flesh for a player), only the world is looked up. Buckshot (type 4) never
+                // calls it at all: no texture sound, and the previous (initially zero) type.
+                let buckshot = matches!(fire.bullet, BulletType::Buckshot);
+                let tex = if buckshot || tr.brush.is_some() {
+                    0
+                } else {
+                    self.surface_char_at(tr.pos, tr.normal, None)
+                };
+                if !buckshot {
+                    sounds.push(crate::audio::retail_texture_sound(tex, tr.pos, &mut rng));
+                }
+                let factor = match tex {
+                    b'C' => {
+                        style.rgb = [65, 65, 65];
+                        sparks = true;
+                        0.25
+                    }
+                    b'G' | b'V' => {
+                        sparks = true;
+                        0.5
+                    }
+                    b'M' => {
+                        sparks = true;
+                        0.15
+                    }
+                    b'P' => {
+                        sparks = true;
+                        0.4
+                    }
+                    b'T' => {
+                        sparks = true;
+                        0.65
+                    }
+                    b'W' => {
+                        style.rgb = [75, 42, 15];
+                        style.scale = 0.5;
+                        sparks = false;
+                        1.0
+                    }
+                    _ => 1.0,
+                };
+                power = (f64::from(power) * factor) as i32;
+                self.decal_gunshot(&tr, tex, style, sparks, now, show_client_impacts, &mut rng, sounds);
+                if penetration <= 0 {
+                    break;
+                }
+                distance = (distance - travelled) * 0.5;
+                src = tr.pos + dir * power as f32;
+                end = src + dir * distance;
+                // Walk the wall one unit at a time for the point where it ends: a unit that
+                // starts inside it and finishes in the open is the exit surface.
+                for i in 1..power.max(1) {
+                    let probe_start = tr.pos + dir * i as f32;
+                    let probe_end = probe_start + dir;
+                    let probe = Self::trace_bullet(coll, targets, probe_start, probe_end);
+                    if probe.start_solid
+                        && !probe.all_solid
+                        && coll.point_contents(probe_end, Hull::Point) == CONTENTS_EMPTY
+                    {
+                        let exit = Self::trace_bullet(coll, targets, probe_end, probe_start);
+                        self.decal_gunshot(
+                            &exit,
+                            tex,
+                            style,
+                            sparks,
+                            now,
+                            show_client_impacts,
+                            &mut rng,
+                            sounds,
+                        );
+                        break;
                     }
                 }
-                if best_fraction >= 1.0 || best_fraction <= 0.001 {
-                    continue;
-                }
-                let tex_type = self.surface_char_at(best_pos, best_normal, hit_brush);
-                sounds.extend(crate::audio::build_impact_sounds(best_pos, tex_type, seed));
-                if show_client_impacts {
-                    let half = Vec3::splat(2.0);
-                    self.particles.spawn_effect(
-                        now,
-                        &cs_clientcore::tempents::ParticleEffect::Box {
-                            min: best_pos - half,
-                            max: best_pos + half,
-                            life: 4.0,
-                            color: [60, 140, 255],
-                        },
-                    );
-                }
-                let spec = bullet_impact_spec(tex_type, fire.bullet, 0, seed);
-                if spec.emit_sparks {
-                    self.particles.spawn_effect(
-                        now,
-                        &cs_clientcore::tempents::ParticleEffect::Sparks { position: best_pos },
-                    );
-                }
-                if self.pending_decals.len() < 128 {
-                    self.pending_decals.push(DecalSpawn {
-                        origin: best_pos,
-                        decal_name: spec.decal_name.to_string(),
-                        half_size: 4.0,
-                        permanent: false,
-                        player_spray: None,
-                        entity_index: hit_entity,
-                        model_index: hit_model,
-                    });
-                }
-                // Heavy caliber penetration (`fire.penetration > 1`): if the bullet hits a thin
-                // world wall (`<= 32u`) and exits into air, trace the wallbang impact and emit `{bigshot1..5`.
-                if hit_brush.is_none()
-                    && fire.penetration > 1
-                    && matches!(
-                        fire.bullet,
-                        BulletType::Mm762
-                            | BulletType::Mm556
-                            | BulletType::Ae50
-                            | BulletType::Mag338
-                    )
-                    && best_fraction < 0.99
+            }
+        }
+    }
+
+    /// `EV_HLDM_DecalGunshot` (`client.dll`) on a brush surface: bullet-impact particles, the
+    /// ricochet whine, the decal (`{bproof1` on a translucent brush, else `{shot1..5`), the
+    /// metal-spark streak splash and the wall-puff smoke.
+    #[allow(clippy::too_many_arguments)]
+    fn decal_gunshot(
+        &mut self,
+        hit: &BulletTrace,
+        tex: u8,
+        style: ImpactStyle,
+        sparks: bool,
+        now: f64,
+        show_client_impacts: bool,
+        rng: &mut FxRandom,
+        sounds: &mut Vec<SoundStart>,
+    ) {
+        // `sub_10001DA0`: a breakable (`classnumber == 1`) takes `{break1..3`, a translucent
+        // brush `{bproof1`, anything else `{shot1..5`.
+        let decal_name = if hit.classnumber == 1 {
+            format!("{{break{}", rng.long(0, 2) + 1)
+        } else if hit.plain {
+            format!("{{shot{}", rng.long(0, 4) + 1)
+        } else {
+            "{bproof1".to_string()
+        };
+        self.particles.spawn_effect(
+            now,
+            &cs_clientcore::tempents::ParticleEffect::BulletImpact { position: hit.pos },
+        );
+        if let Some(s) = crate::audio::retail_ricochet_sound(tex, hit.pos, rng) {
+            sounds.push(s);
+        }
+        if show_client_impacts {
+            let half = Vec3::splat(2.0);
+            self.particles.spawn_effect(
+                now,
+                &cs_clientcore::tempents::ParticleEffect::Box {
+                    min: hit.pos - half,
+                    max: hit.pos + half,
+                    life: 4.0,
+                    color: [60, 140, 255],
+                },
+            );
+        }
+        if self.pending_decals.len() < 128 {
+            self.pending_decals.push(DecalSpawn {
+                origin: hit.pos,
+                decal_name,
+                half_size: 4.0,
+                permanent: false,
+                player_spray: None,
+                entity_index: hit.entity,
+                model_index: hit.model,
+            });
+        }
+        if sparks {
+            let direction = Vec3::new(
+                rng.float(4.0, 10.0) * hit.normal.x,
+                rng.float(4.0, 10.0) * hit.normal.y,
+                rng.float(4.0, 10.0) * hit.normal.z,
+            );
+            let speed = rng.float(4.0, 10.0);
+            let count = rng.long(15, 30);
+            self.particles.spawn_effect(
+                now,
+                &cs_clientcore::tempents::ParticleEffect::StreakSplash {
+                    start: hit.pos,
+                    direction,
+                    color: 4,
+                    count: count as u16,
+                    speed: speed as u16,
+                    random_velocity: 75,
+                },
+            );
+        }
+        self.spawn_wall_puff(hit.pos + hit.normal * 5.0, hit.normal, 25, style, now, rng);
+    }
+
+    /// `EV_HLDM_CreateSmoke` with smoke type 2: one of `wall_puff1..4.spr` drifting off the
+    /// surface, additive at render amount 150, played at 35 fps.
+    fn spawn_wall_puff(
+        &mut self,
+        origin: Vec3,
+        dir: Vec3,
+        speed: i32,
+        style: ImpactStyle,
+        now: f64,
+        rng: &mut FxRandom,
+    ) {
+        let sprite = WALL_PUFF_SPRITES[rng.long(0, 3) as usize];
+        let scale = rng.float(0.0, style.scale * 0.5) + style.scale;
+        let speed = speed + rng.long(0, 5);
+        if self.wall_puffs.len() >= MAX_WALL_PUFFS {
+            self.wall_puffs.remove(0);
+        }
+        self.wall_puffs.push(ActiveWallPuff {
+            sprite,
+            origin,
+            vel: dir * speed as f32,
+            born: now,
+            die: now + WALL_PUFF_FRAMES / WALL_PUFF_FPS,
+            scale,
+            rgb: style.rgb,
+        });
+    }
+
+    /// Moves the wall puffs one `1/60 s` step at a time the way the smoke's update callback
+    /// (`wind` variant) does: after frame 7 the drift slows (`0.97` per step) and rises, after
+    /// frame 6 the shared wind (a random-walk per axis, direction flips on a `1/11` draw once
+    /// it has built up past 3) pushes it sideways.
+    fn step_wall_puffs(&mut self, now: f64) {
+        let dt = (now - self.puff_clock).clamp(0.0, 0.25);
+        self.puff_clock = now;
+        self.puff_step_acc += dt;
+        while self.puff_step_acc >= WALL_PUFF_STEP {
+            self.puff_step_acc -= WALL_PUFF_STEP;
+            let step = WALL_PUFF_STEP as f32;
+            let coll = self.collision.clone();
+            for p in &mut self.wall_puffs {
+                let to = p.origin + p.vel * step;
+                // `FTENT_COLLIDEWORLD`: a puff that runs into the world stops there and its
+                // hit callback (`sub_10002DC0`) throws it back along the surface.
+                match coll
+                    .as_ref()
+                    .map(|c| c.trace_world(p.origin, to, Hull::Point))
                 {
-                    let enter_probe = best_pos + dir * 2.0;
-                    let exit_probe = best_pos + dir * 32.0;
-                    if coll.point_contents(enter_probe, Hull::Point) == CONTENTS_SOLID
-                        && coll.point_contents(exit_probe, Hull::Point) != CONTENTS_SOLID
-                    {
-                        let pen_tr = coll.trace_world(exit_probe, end, Hull::Point);
-                        if pen_tr.fraction < 1.0 && pen_tr.fraction > 0.001 && !pen_tr.start_solid {
-                            let pen_tex =
-                                self.surface_char_at(pen_tr.end_pos, pen_tr.plane_normal, None);
-                            let pen_spec =
-                                bullet_impact_spec(pen_tex, fire.bullet, 1, seed.wrapping_add(1));
-                            if pen_spec.emit_sparks {
-                                self.particles.spawn_effect(
-                                    now,
-                                    &cs_clientcore::tempents::ParticleEffect::Sparks {
-                                        position: pen_tr.end_pos,
-                                    },
-                                );
-                            }
-                            if self.pending_decals.len() < 128 {
-                                self.pending_decals.push(DecalSpawn {
-                                    origin: pen_tr.end_pos,
-                                    decal_name: pen_spec.decal_name.to_string(),
-                                    half_size: 4.0,
-                                    permanent: false,
-                                    player_spray: None,
-                                    entity_index: 0,
-                                    model_index: 0,
-                                });
-                            }
+                    Some(tr) if tr.fraction < 1.0 && !tr.start_solid => {
+                        p.origin = tr.end_pos;
+                        p.vel = wall_puff_hit_velocity(p.vel, tr.plane_normal);
+                    }
+                    _ => p.origin = to,
+                }
+                let frame = ((now - p.born).max(0.0) * WALL_PUFF_FPS) as f32;
+                if frame > 7.0 {
+                    p.vel.x *= 0.97;
+                    p.vel.y *= 0.97;
+                    p.vel.z = (p.vel.z * 0.97 + 0.7).min(70.0);
+                }
+                if frame > 6.0 {
+                    let wind = &mut self.puff_wind;
+                    for axis in 0..2 {
+                        wind.acc[axis] = (wind.acc[axis] + 0.075).min(5.0);
+                        let push = wind.acc[axis];
+                        let v = if axis == 0 { &mut p.vel.x } else { &mut p.vel.y };
+                        match wind.dir[axis] {
+                            1 => *v += push,
+                            0 => *v -= push,
+                            _ => {}
+                        }
+                    }
+                    // The y axis flips first, then x (the order of the original).
+                    for axis in [1usize, 0] {
+                        if self.puff_rng.long(0, 10) == 0 && self.puff_wind.acc[axis] > 3.0 {
+                            self.puff_wind.acc[axis] = 0.0;
+                            self.puff_wind.dir[axis] = 1 - self.puff_wind.dir[axis];
                         }
                     }
                 }
             }
+        }
+        self.wall_puffs.retain(|p| p.die > now);
+    }
+
+    fn emit_wall_puffs(&mut self, out: &mut FrameView, now: f64, entity_time: f32) {
+        self.step_wall_puffs(now);
+        if self.wall_puffs.is_empty() {
+            return;
+        }
+        for i in 0..self.wall_puffs.len() {
+            let p = self.wall_puffs[i];
+            let Some(handle) = self.client_handle(p.sprite) else {
+                continue;
+            };
+            let mut r = RenderEntity::new(6300u16.wrapping_add(i as u16), handle, p.origin);
+            r.frame = (((now - p.born).max(0.0) * WALL_PUFF_FPS) as f32)
+                .min(WALL_PUFF_FRAMES as f32 - 1.0);
+            r.animtime = entity_time;
+            r.framerate = WALL_PUFF_FPS as f32;
+            r.scale = p.scale;
+            r.rendermode = EntRenderMode::TransAdd;
+            r.renderamt = 150;
+            r.rendercolor = p.rgb;
+            out.scene.entities.push(r);
+            out.stats.sprites += 1;
         }
     }
 
@@ -3278,6 +3631,7 @@ impl ViewBuilder {
         r.scale = s.scale;
         r.solid = s.solid as i32;
         r.controllers = s.controller;
+        r.mouth = self.entity_mouth(e.number);
         r.blending = s.blending;
         r.scroll_speed = conveyor_scroll_speed(e.rendercolor);
 
@@ -4045,6 +4399,7 @@ mod tests {
                     distance: 512.0,
                     bullet: BulletType::Mm762,
                     penetration: 2,
+                    random_seed: 1,
                 }),
             }),
         }];
@@ -4063,6 +4418,369 @@ mod tests {
             (p1 - p2).length() < 1e-5,
             "single shot impact must be deterministic"
         );
+    }
+
+    /// A BSP with one wall slab spanning `x in [near, far]` (solid) in an otherwise empty world.
+    fn slab_bsp(near: f32, far: f32) -> cs_assets::bsp::BspMap {
+        slabs_bsp(&[(near, far)])
+    }
+
+    /// Like [`slab_bsp`] with several slabs, `[(near, far)]` in increasing `x`.
+    fn slabs_bsp(slabs: &[(f32, f32)]) -> cs_assets::bsp::BspMap {
+        use cs_assets::bsp::{BspMap, BspModel, Leaf, LightmapAtlas, Node, Plane};
+        use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID};
+        let big = 16384i16;
+        let leaf = |contents| Leaf {
+            contents,
+            vis_offset: -1,
+            mins: [-big; 3],
+            maxs: [big; 3],
+            first_mark_surface: 0,
+            num_mark_surfaces: 0,
+            ambient_levels: [0; 4],
+        };
+        BspMap {
+            name: "slab".into(),
+            skyname: String::new(),
+            entities: Vec::new(),
+            spawns: Vec::new(),
+            hostage_spawns: Vec::new(),
+            brush_entities: Vec::new(),
+            planes: slabs
+                .iter()
+                .flat_map(|&(near, far)| [near, far])
+                .map(|dist| Plane {
+                    normal: Vec3::X,
+                    dist,
+                    plane_type: 0,
+                })
+                .collect(),
+            vertices_raw: Vec::new(),
+            visibility: Vec::new(),
+            // Node `2k` is the near face of slab `k` (behind it: empty), node `2k + 1` its far
+            // face (behind it: solid, in front: the next slab or empty).
+            nodes: (0..slabs.len() * 2)
+                .map(|i| {
+                    let children = if i % 2 == 0 {
+                        [i as i16 + 1, -2]
+                    } else if i + 1 < slabs.len() * 2 {
+                        [i as i16 + 1, -1]
+                    } else {
+                        [-2, -1]
+                    };
+                    Node {
+                        plane: i as u32,
+                        children,
+                        mins: [-big; 3],
+                        maxs: [big; 3],
+                        first_face: 0,
+                        num_faces: 0,
+                    }
+                })
+                .collect(),
+            texinfos: Vec::new(),
+            faces: Vec::new(),
+            lighting: Vec::new(),
+            clipnodes: Vec::new(),
+            leafs: vec![leaf(CONTENTS_SOLID), leaf(CONTENTS_EMPTY)],
+            mark_surfaces: Vec::new(),
+            edges: Vec::new(),
+            surf_edges: Vec::new(),
+            models: vec![BspModel {
+                mins: Vec3::splat(-16384.0),
+                maxs: Vec3::splat(16384.0),
+                origin: Vec3::ZERO,
+                head_nodes: [0, -1, -1, -1],
+                vis_leafs: 2,
+                first_face: 0,
+                num_faces: 0,
+            }],
+            textures: Vec::new(),
+            lightmap_atlas: LightmapAtlas {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                packed_faces: 0,
+            },
+            render_vertices: Vec::new(),
+            render_indices: Vec::new(),
+            batches: Vec::new(),
+        }
+    }
+
+    fn bullet_event(
+        bullet: BulletType,
+        shots: u32,
+        spread: [f32; 2],
+        distance: f32,
+        penetration: i32,
+        random_seed: u32,
+    ) -> cs_clientcore::FiredEvent {
+        use cs_clientcore::events::{BulletFire, WeaponFireFx};
+        use cs_clientcore::{EventFx, FiredEvent};
+        FiredEvent {
+            index: 1,
+            name: Some("events/ak47.sc".into()),
+            flags: 0,
+            args: cs_proto48::event::EventArgs::default(),
+            velocity: Vec3::ZERO,
+            fx: EventFx::Weapon(WeaponFireFx {
+                weapon: "ak47",
+                entity: 1,
+                local: true,
+                view_anim: None,
+                muzzle_flash: false,
+                shell: None,
+                sound: None,
+                bullets: Some(BulletFire {
+                    entity: 1,
+                    origin: Vec3::ZERO,
+                    forward: Vec3::X,
+                    right: Vec3::Y,
+                    up: Vec3::Z,
+                    shots,
+                    spread,
+                    distance,
+                    bullet,
+                    penetration,
+                    random_seed,
+                }),
+            }),
+        }
+    }
+
+    fn slab_builder(near: f32, far: f32) -> ViewBuilder {
+        let mut builder = ViewBuilder::new();
+        builder.set_world_context(
+            Some(Arc::new(WorldCollision::from_bsp(&slab_bsp(near, far)))),
+            None,
+        );
+        builder
+    }
+
+    #[test]
+    fn gap_117_wallbang_through_a_thin_wall_marks_the_exit_surface_too() {
+        // 8 units of concrete: the AK-47's 78 power * 0.25 carries the bullet 19 units, so it
+        // leaves the wall and the exit face gets its own decal, sparks and smoke.
+        let mut builder = slab_builder(128.0, 136.0);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 2, 7)];
+        let sounds = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
+        let xs: Vec<f32> = builder.pending_decals.iter().map(|d| d.origin.x).collect();
+        assert_eq!(xs.len(), 2, "entry and exit decals: {xs:?}");
+        // Traces stop 1/32 unit short of the surface.
+        assert!((xs[0] - 128.0).abs() < 0.1, "entry {xs:?}");
+        assert!((xs[1] - 136.0).abs() <= 1.1, "exit {xs:?}");
+        for d in &builder.pending_decals {
+            assert!(d.decal_name.starts_with("{shot"), "{}", d.decal_name);
+            assert!(!d.permanent);
+        }
+        assert_eq!(builder.wall_puffs.len(), 2, "one smoke puff per impact");
+        let entry_puff = builder.wall_puffs[0];
+        assert!(WALL_PUFF_SPRITES.contains(&entry_puff.sprite));
+        assert!(
+            (entry_puff.origin.x - 123.0).abs() < 0.1,
+            "puff starts 5 units off the surface: {}",
+            entry_puff.origin.x
+        );
+        assert!(
+            entry_puff.vel.x < -24.0 && entry_puff.vel.x > -31.0,
+            "{:?}",
+            entry_puff.vel
+        );
+        assert_eq!(entry_puff.rgb, [65, 65, 65], "concrete smoke colour");
+        // One texture sound at the entry (`EV_HLDM_CheckTexture`); the exit has none.
+        let tex = sounds
+            .iter()
+            .filter(|s| format!("{s:?}").contains("player/pl_step"))
+            .count();
+        assert_eq!(tex, 1, "{sounds:?}");
+    }
+
+    #[test]
+    fn gap_117_thick_wall_and_zero_penetration_stop_at_the_first_surface() {
+        let mut builder = slab_builder(128.0, 228.0);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 2, 7)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert_eq!(builder.pending_decals.len(), 1, "19 units cannot cross 100");
+        assert_eq!(builder.wall_puffs.len(), 1);
+
+        let mut builder = slab_builder(128.0, 136.0);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 0, 7)];
+        let sounds = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert!(builder.pending_decals.is_empty() && sounds.is_empty());
+    }
+
+    #[test]
+    fn gap_117_bullet_stuck_in_a_thick_wall_carries_on_to_the_next_wall() {
+        // `client.dll` only stops a pass whose trace has fraction 0 (all solid). After 19 units
+        // the bullet sits inside the 100-unit slab; the next trace leaves it and meets the
+        // second wall, which gets its decal (penetration 2 allows the second pass).
+        let mut builder = ViewBuilder::new();
+        let bsp = slabs_bsp(&[(128.0, 228.0), (600.0, 608.0)]);
+        builder.set_world_context(Some(Arc::new(WorldCollision::from_bsp(&bsp))), None);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 2, 7)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
+        let xs: Vec<f32> = builder.pending_decals.iter().map(|d| d.origin.x).collect();
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        assert!((xs[0] - 128.0).abs() < 0.1, "{xs:?}");
+        assert!((xs[1] - 600.0).abs() < 0.1, "second wall front face: {xs:?}");
+    }
+
+    #[test]
+    fn gap_117_shot_beyond_the_ammunition_distance_does_not_penetrate() {
+        // 9mm goes through walls only within 800 units of the gun.
+        let mut near = slab_builder(500.0, 508.0);
+        let fired = [bullet_event(BulletType::Nine, 1, [0.0, 0.0], 4096.0, 2, 3)];
+        let _ = near.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert_eq!(near.pending_decals.len(), 2, "wall at 500: entry + exit");
+        let mut far = slab_builder(1200.0, 1208.0);
+        let _ = far.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert_eq!(
+            far.pending_decals.len(),
+            1,
+            "wall at 1200 is past 800: entry only"
+        );
+    }
+
+    #[test]
+    fn gap_117_shotgun_pellets_follow_the_event_seed_and_not_the_clock() {
+        let hits = |seed: u32, now: f64| {
+            let mut b = slab_builder(256.0, 4096.0);
+            let fired = [bullet_event(
+                BulletType::Buckshot,
+                8,
+                [0.2, 0.2],
+                2048.0,
+                1,
+                seed,
+            )];
+            let _ = b.collect_bullet_impacts(&fired, &[], now, false);
+            b.pending_decals
+                .iter()
+                .map(|d| (d.origin.y, d.origin.z))
+                .collect::<Vec<_>>()
+        };
+        let a = hits(42, 1.0);
+        assert_eq!(a.len(), 8);
+        // `EV_HLDM_FireBullets` never looks up a texture for buckshot: no texture sound.
+        let mut b = slab_builder(256.0, 4096.0);
+        let fired = [bullet_event(BulletType::Buckshot, 8, [0.2, 0.2], 2048.0, 1, 42)];
+        let sounds = b.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert!(
+            !sounds.iter().any(|s| format!("{s:?}").contains("player/pl_step")),
+            "{sounds:?}"
+        );
+        assert_eq!(a, hits(42, 123.456), "the wall clock must not move the pellets");
+        assert_ne!(a, hits(43, 1.0), "another event seed gives another pattern");
+        // The sum of two draws per axis is within +-1 and the pair inside the unit disc.
+        let bound = 256.0 * 0.2 * 1.0001;
+        assert!(a.iter().all(|&(y, z)| y.abs() <= bound && z.abs() <= bound));
+        assert!(a.iter().any(|&(y, z)| y != 0.0 || z != 0.0));
+    }
+
+    #[test]
+    fn gap_117_wall_puffs_reach_the_scene_as_additive_sprites() {
+        let mut builder = slab_builder(128.0, 228.0);
+        for sprite in WALL_PUFF_SPRITES {
+            let _ = register_client_model_slot(&mut builder.client_models, sprite);
+        }
+        builder.ensure_registry(&PrecacheTables::default());
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 1, 5)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 10.0, false);
+        let mut out = FrameView::default();
+        builder.emit_wall_puffs(&mut out, 10.1, 10.1);
+        assert_eq!(out.scene.entities.len(), 1);
+        let r = &out.scene.entities[0];
+        assert_eq!(r.rendermode, EntRenderMode::TransAdd);
+        assert_eq!(r.renderamt, 150);
+        assert_eq!(r.rendercolor, [65, 65, 65]);
+        assert!((r.frame - 3.5).abs() < 1e-3, "0.1 s at 35 fps: {}", r.frame);
+        assert!(r.scale >= 0.4 && r.scale <= 0.6, "{}", r.scale);
+        assert_eq!(out.stats.sprites, 1);
+        // Gone once the 30 frames have played.
+        let mut out = FrameView::default();
+        builder.emit_wall_puffs(&mut out, 11.0, 11.0);
+        assert!(out.scene.entities.is_empty());
+    }
+
+    #[test]
+    fn gap_117_wall_puff_hit_callback_reverses_the_tangent_and_scales_by_one_and_a_half() {
+        // Sliding along +x+z into a floor (n = +z): the tangent (+x, 30 of speed 50) comes back as -x at 1.5x.
+        let v = wall_puff_hit_velocity(Vec3::new(30.0, 0.0, -40.0), Vec3::Z);
+        assert!((v - Vec3::new(-45.0, 0.0, 0.0)).length() < 1e-3, "{v:?}");
+        // Straight into the wall: no tangent, no motion left.
+        let v = wall_puff_hit_velocity(Vec3::new(0.0, 0.0, -40.0), Vec3::Z);
+        assert!(v.length() < 1e-3, "{v:?}");
+        // Speed is capped at 2000 before the 1.5.
+        let v = wall_puff_hit_velocity(Vec3::new(9000.0, 0.0, -1.0), Vec3::Z);
+        assert!((v.length() - 3000.0).abs() < 1.0, "{v:?}");
+        assert_eq!(wall_puff_hit_velocity(Vec3::ZERO, Vec3::Z), Vec3::ZERO);
+    }
+
+    #[test]
+    fn gap_117_puff_running_into_the_world_is_thrown_back_by_the_callback() {
+        let mut builder = slab_builder(100.0, 4096.0);
+        builder.wall_puffs.push(ActiveWallPuff {
+            sprite: WALL_PUFF_SPRITES[0],
+            origin: Vec3::new(99.0, 0.0, 0.0),
+            vel: Vec3::new(120.0, 60.0, 0.0),
+            born: 5.0,
+            die: 6.0,
+            scale: 0.4,
+            rgb: [40; 3],
+        });
+        builder.puff_clock = 5.0;
+        builder.step_wall_puffs(5.0 + WALL_PUFF_STEP * 1.01);
+        let p = builder.wall_puffs[0];
+        assert!(p.origin.x < 100.0 + 1e-3, "stopped at the wall: {:?}", p.origin);
+        // Tangent (+y) reversed and scaled: (d x n) x n with n = -x.
+        assert!(p.vel.y < -80.0 && p.vel.x.abs() < 1e-2, "{:?}", p.vel);
+    }
+
+    #[test]
+    fn gap_117_breakable_brush_takes_a_break_decal_before_bproof() {
+        let mut builder = slab_builder(128.0, 4096.0);
+        let mut rng = FxRandom::new(3);
+        let mut sounds = Vec::new();
+        let hit = |plain, classnumber| BulletTrace {
+            fraction: 0.5,
+            pos: Vec3::new(128.0, 0.0, 0.0),
+            normal: Vec3::NEG_X,
+            start_solid: false,
+            all_solid: false,
+            entity: 4,
+            model: 1,
+            plain,
+            classnumber,
+            brush: None,
+        };
+        let style = ImpactStyle { rgb: [40; 3], scale: 0.4 };
+        for h in [hit(false, 1), hit(true, 0), hit(false, 0)] {
+            builder.decal_gunshot(&h, 0, style, false, 1.0, false, &mut rng, &mut sounds);
+        }
+        let names: Vec<_> = builder.pending_decals.iter().map(|d| d.decal_name.clone()).collect();
+        assert!(["{break1", "{break2", "{break3"].contains(&names[0].as_str()), "{names:?}");
+        assert!(names[1].starts_with("{shot"), "{names:?}");
+        assert_eq!(names[2], "{bproof1");
+    }
+
+    #[test]
+    fn gap_117_wall_puffs_drift_play_35fps_and_die_after_thirty_frames() {
+        let mut builder = slab_builder(128.0, 228.0);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 1, 5)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 10.0, false);
+        let p0 = builder.wall_puffs[0];
+        assert!((p0.die - p0.born - 30.0 / 35.0).abs() < 1e-9);
+        builder.step_wall_puffs(10.0);
+        builder.step_wall_puffs(10.4);
+        let p1 = builder.wall_puffs[0];
+        assert!(
+            p1.origin.x < p0.origin.x - 8.0,
+            "drifts off the wall: {:?}",
+            p1.origin
+        );
+        builder.step_wall_puffs(10.9);
+        assert!(builder.wall_puffs.is_empty(), "30 frames at 35 fps is over");
     }
 
     #[test]
@@ -5341,6 +6059,150 @@ mod tests {
             "pitch -15 packed maps to blend_pitch 255"
         );
         assert_eq!(r.controllers, [127, 127, 127, 127]);
+    }
+
+    #[test]
+    fn gap_148_render_entity_carries_the_audio_driven_mouth_of_its_entity() {
+        use cs_clientcore::PrecacheEntry;
+        use cs_clientcore::interp::VisibleEntity;
+        use cs_proto48::delta::GoldSrcEntityState;
+
+        let mut builder = ViewBuilder::new();
+        let mut precache = PrecacheTables::default();
+        precache.models.insert(
+            2,
+            PrecacheEntry {
+                name: "models/player/leet/leet.mdl".into(),
+                download_size: 0,
+                flags: 0,
+            },
+        );
+        builder.ensure_registry(&precache);
+        let mk = |number: u16| VisibleEntity {
+            number,
+            kind: EntityKind::Player,
+            model: CoreModelKind::Studio,
+            modelindex: 2,
+            origin: Vec3::ZERO,
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: true,
+            latched: Default::default(),
+            state: GoldSrcEntityState::default(),
+        };
+        let mut mouths = vec![0u8; 64];
+        mouths[5] = 77;
+        builder.set_entity_mouths(mouths);
+        let mut prev = Vec::new();
+        let speaking = builder.render_entity(&mk(5), 0.016, 1.0, &mut prev).expect("p5");
+        let silent = builder.render_entity(&mk(6), 0.016, 1.0, &mut prev).expect("p6");
+        let beyond = builder.render_entity(&mk(500), 0.016, 1.0, &mut prev).expect("p500");
+        assert_eq!(speaking.mouth, 77);
+        assert_eq!(silent.mouth, 0);
+        assert_eq!(beyond.mouth, 0, "entities past the table are closed, not a panic");
+    }
+
+    /// GAP-154 (`INVALID`): retail has no client `V_CalcDamage`. `v_dmg_pitch/roll/time` and
+    /// `v_kick*` do not exist in `hw.dll` / `client.dll`; the damage kick is the server's
+    /// `punchangle`, which reaches the camera verbatim through client data. Taking damage (lower
+    /// health) must therefore change nothing on the client by itself.
+    #[test]
+    fn gap_154_damage_view_kick_is_only_the_server_punchangle() {
+        use cs_clientcore::interp::EmitResult;
+        use cs_proto48::delta::GoldSrcClientData;
+
+        let cvars = ClientCvars::new();
+        for name in [
+            "v_dmg_pitch",
+            "v_dmg_roll",
+            "v_dmg_time",
+            "v_kickpitch",
+            "v_kickroll",
+            "v_kicktime",
+        ] {
+            assert!(cvars.find(name).is_none(), "retail has no `{name}` cvar");
+        }
+
+        let frame_with = |health: f32, punch: Vec3| {
+            let mut builder = ViewBuilder::new();
+            let precache = PrecacheTables::default();
+            let mut fx = ClientEffects::default();
+            let cd = GoldSrcClientData {
+                health,
+                fov: 90.0,
+                view_ofs: Vec3::new(0.0, 0.0, 17.0),
+                punchangle: punch,
+                ..Default::default()
+            };
+            builder
+                .build_parts(
+                    &precache,
+                    &mut fx,
+                    &BTreeMap::new(),
+                    Some(cd),
+                    Some(0),
+                    None,
+                    EmitResult::default(),
+                    Vec::new(),
+                    Vec3::new(10.0, 20.0, 0.0),
+                    &inputs(1.0),
+                )
+                .0
+        };
+        let kick = Vec3::new(-4.0, 0.0, 3.5);
+        let healthy = frame_with(100.0, Vec3::ZERO);
+        let hurt_no_punch = frame_with(20.0, Vec3::ZERO);
+        let hurt_punched = frame_with(20.0, kick);
+        // Health alone adds no client-side kick (no `V_CalcDamage`)...
+        assert_eq!(healthy.punch, hurt_no_punch.punch);
+        assert_eq!(healthy.roll_deg, hurt_no_punch.roll_deg);
+        assert_eq!(healthy.scene.view.forward, hurt_no_punch.scene.view.forward);
+        // ...while the server `punchangle` is applied as sent.
+        assert_eq!(hurt_punched.punch, kick);
+        assert_ne!(hurt_punched.scene.view.forward, hurt_no_punch.scene.view.forward);
+    }
+
+    /// Retail ground truth for GAP-154: the strings are absent from the retail binaries (with a
+    /// positive control that does exist in each). Found through the crate's Steam discovery
+    /// (`Vfs::discover`: `CS16_GAMEDIR`, then Steam libraries); the DLLs are only read. Skips
+    /// without a retail install; `CS16_REQUIRE_RETAIL=1` makes that a failure.
+    #[test]
+    fn gap_154_retail_binaries_have_no_v_dmg_or_v_kick_strings() {
+        let require = std::env::var_os("CS16_REQUIRE_RETAIL").is_some_and(|v| v == "1");
+        let Ok(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(!require, "CS16_REQUIRE_RETAIL=1 but no retail install was found");
+            eprintln!("SKIPPED gap_154 retail binary check: no Half-Life install found");
+            return;
+        };
+        let hl = vfs.root().to_path_buf();
+        let mut checked = 0;
+        for (rel, control) in [
+            ("hw.dll", &b"cl_updaterate"[..]),
+            ("swds.dll", &b"sv_maxspeed"[..]),
+            ("cstrike/cl_dlls/client.dll", &b"v_ipitch_level"[..]),
+            ("cstrike/dlls/mp.dll", &b"mp_freezetime"[..]),
+        ] {
+            let path = hl.join(rel);
+            let Ok(bytes) = std::fs::read(&path) else {
+                assert!(!require, "CS16_REQUIRE_RETAIL=1 but {path:?} is missing");
+                continue;
+            };
+            checked += 1;
+            let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+            assert!(has(control), "positive control {control:?} missing in {path:?}");
+            for needle in [&b"v_dmg_pitch"[..], b"v_dmg_roll", b"v_dmg_time", b"v_kick"] {
+                assert!(!has(needle), "{path:?} unexpectedly contains {needle:?}");
+            }
+        }
+        if checked == 0 {
+            eprintln!("SKIPPED gap_154 retail binary check: no DLLs under {hl:?}");
+        }
     }
 
     #[test]
