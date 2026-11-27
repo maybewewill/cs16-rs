@@ -13,7 +13,7 @@ use cs_client::camera::Camera;
 use cs_client::render::particles::{ParticleSystem, clip_outdoor_weather_column};
 use cs_client::render::scene::{EntRenderMode, RENDERFX_DEAD_PLAYER};
 use cs_client::render::skybox::goldsrc_sky_face_quads;
-use cs_client::view::{ViewBuilder, ViewInputs};
+use cs_client::view::{ViewBuilder, ViewInputs, resolve_corpse_model_path};
 use cs_client::view_effects::{
     BobParams, BobState, StairSmoothState, ViewIdleAngles, calc_viewmodel_angles,
 };
@@ -35,22 +35,15 @@ use glam::Vec3;
 const WEAPON_SUIT_BIT: u32 = 1 << 31;
 
 fn open_retail_vfs() -> Option<Vfs> {
-    let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
-    if root.join("cstrike").is_dir()
-        && let Ok(vfs) = Vfs::discover(Some(root), VfsConfig::default())
-    {
+    if let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) {
         return Some(vfs);
     }
     if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
         panic!(
-            "CS16_REQUIRE_RETAIL=1 set but retail assets absent at {}",
-            root.display()
+            "CS16_REQUIRE_RETAIL=1 set but Half-Life/cstrike retail assets could not be discovered"
         );
     }
-    eprintln!(
-        "skipping retail check: Half-Life/cstrike absent at {}",
-        root.display()
-    );
+    eprintln!("skipping retail check: Half-Life/cstrike retail assets not discovered");
     None
 }
 
@@ -415,6 +408,21 @@ fn gap_217_cl_lw_retriggers_consecutive_identical_seqs_and_ignores_server_echo()
 
 #[test]
 fn gap_218_cl_corpse_spawns_posed_studio_entity_and_fades_after_corpsestay() {
+    // 1. Direct class-model path resolution assertions (`urban` -> `models/player/urban/urban.mdl`).
+    assert_eq!(
+        resolve_corpse_model_path("urban").as_deref(),
+        Some("models/player/urban/urban.mdl")
+    );
+    assert_eq!(
+        resolve_corpse_model_path("leet").as_deref(),
+        Some("models/player/leet/leet.mdl")
+    );
+    assert_eq!(
+        resolve_corpse_model_path("models/player/gign/gign.mdl").as_deref(),
+        Some("models/player/gign/gign.mdl")
+    );
+    assert_eq!(resolve_corpse_model_path(""), None);
+
     let pack = build_instant_demo_pack();
     let vfs = pack.to_vfs();
     let mut builder = ViewBuilder::new();
@@ -422,8 +430,10 @@ fn gap_218_cl_corpse_spawns_posed_studio_entity_and_fades_after_corpsestay() {
     let precache = PrecacheTables::default();
     let mut fx = ClientEffects::default();
 
-    // Encode and decode a real `ClCorpse` UserMsg (origin scaled by 128 on wire).
-    let wire_msg = CsUserMsg::ClCorpse {
+    // 2. Encode and decode two real `ClCorpse` UserMsgs:
+    //    - `urban` with `time_diff = -150` (-1.5s anim offset -> already 1.5s into death sequence)
+    //    - `leet` with `time_diff = 0` (0.0s anim offset -> starts at frame 0)
+    let wire_urban = CsUserMsg::ClCorpse {
         model: "urban".to_string(),
         origin: [100 * 128, -50 * 128, 24 * 128],
         angles: Vec3::new(0.0, 90.0, 0.0),
@@ -433,9 +443,9 @@ fn gap_218_cl_corpse_spawns_posed_studio_entity_and_fades_after_corpsestay() {
         team: 2,
         player_id: 3,
     };
-    let (name, bytes) = encode_cs_usermsg(&wire_msg);
+    let (name, bytes) = encode_cs_usermsg(&wire_urban);
     assert_eq!(name, "ClCorpse");
-    let decoded = decode_cs_usermsg("ClCorpse", &bytes).expect("decode ClCorpse");
+    let decoded = decode_cs_usermsg("ClCorpse", &bytes).expect("decode ClCorpse urban");
     fx.hud.handle(
         &SvcMessage::UserMsg {
             id: 122,
@@ -444,6 +454,31 @@ fn gap_218_cl_corpse_spawns_posed_studio_entity_and_fades_after_corpsestay() {
         },
         10.0,
     );
+
+    let wire_leet = CsUserMsg::ClCorpse {
+        model: "leet".to_string(),
+        origin: [200 * 128, 30 * 128, 24 * 128],
+        angles: Vec3::new(0.0, 180.0, 0.0),
+        time_diff: 0,
+        sequence: 11,
+        body: 1,
+        team: 1,
+        player_id: 4,
+    };
+    let (_, bytes_leet) = encode_cs_usermsg(&wire_leet);
+    let decoded_leet = decode_cs_usermsg("ClCorpse", &bytes_leet).expect("decode ClCorpse leet");
+    fx.hud.handle(
+        &SvcMessage::UserMsg {
+            id: 122,
+            name: "ClCorpse".into(),
+            decoded: decoded_leet,
+        },
+        10.0,
+    );
+
+    // Verify `time_diff` decoded into `CorpseRecord.delay` (centiseconds -> seconds).
+    assert!((fx.hud.corpses[0].delay - (-1.5)).abs() < 1e-4);
+    assert!((fx.hud.corpses[1].delay - 0.0).abs() < 1e-4);
 
     let mut inp = view_inputs(10.0);
     inp.corpsestay = 5.0;
@@ -463,8 +498,39 @@ fn gap_218_cl_corpse_spawns_posed_studio_entity_and_fades_after_corpsestay() {
         .scene
         .entities
         .iter()
-        .find(|e| e.renderfx == RENDERFX_DEAD_PLAYER)
-        .expect("ClCorpse must spawn a posed StudioModel entity");
+        .find(|e| e.renderfx == RENDERFX_DEAD_PLAYER && e.sequence == 10)
+        .expect("ClCorpse urban must spawn a posed StudioModel entity");
+    let corpse_leet = fv0
+        .scene
+        .entities
+        .iter()
+        .find(|e| e.renderfx == RENDERFX_DEAD_PLAYER && e.sequence == 11)
+        .expect("ClCorpse leet must spawn a posed StudioModel entity");
+
+    // Assert exact resolved player class model paths on the spawned RenderEntities.
+    assert_eq!(
+        builder.models().get(corpse0.model).map(|m| m.name.as_str()),
+        Some("models/player/urban/urban.mdl"),
+        "urban ClCorpse must resolve to models/player/urban/urban.mdl"
+    );
+    assert_eq!(
+        builder
+            .models()
+            .get(corpse_leet.model)
+            .map(|m| m.name.as_str()),
+        Some("models/player/leet/leet.mdl"),
+        "leet ClCorpse must resolve to models/player/leet/leet.mdl"
+    );
+
+    // Assert `time_diff = -150` advances death animation by 1.5s relative to `time_diff = 0`
+    // (`elapsed = (age - delay).max(0)`, `animtime = entity_time - elapsed`).
+    assert!(
+        ((corpse_leet.animtime - corpse0.animtime) - 1.5).abs() < 1e-3,
+        "time_diff=-150 must shift animtime back by 1.5s vs time_diff=0 (urban={}, leet={})",
+        corpse0.animtime,
+        corpse_leet.animtime
+    );
+
     assert!((corpse0.origin - Vec3::new(100.0, -50.0, 24.0)).length() < 0.25);
     assert_eq!(corpse0.angles, Vec3::new(0.0, 90.0, 0.0));
     assert_eq!(corpse0.sequence, 10);
@@ -954,8 +1020,9 @@ fn gap_227_outdoor_weather_clips_indoor_roofs_and_emits_wsplash3_on_ground_and_w
             "mode {mode} must spawn 0 indoor particles when camera is deep under roof"
         );
 
+        // 4a. Outdoor WATER pool (`x = 500, y = 500` keeps +-384 inside x > 0, y > 0 water).
         ps.clear();
-        let mut splashes = Vec::new();
+        let mut water_splashes = Vec::new();
         for step in 0..25 {
             let now = f64::from(step) * 0.05;
             ps.step_weather_world(
@@ -963,73 +1030,128 @@ fn gap_227_outdoor_weather_clips_indoor_roofs_and_emits_wsplash3_on_ground_and_w
                 0.05,
                 mode,
                 2,
-                Vec3::new(500.0, 200.0, 48.0),
+                Vec3::new(500.0, 500.0, 48.0),
                 Some(&coll),
             );
             ps.step(now + 0.05, 0.05);
-            splashes.extend(ps.drain_weather_splashes());
+            water_splashes.extend(ps.drain_weather_splashes());
         }
-        assert!(ps.weather_particle_count() > 0, "mode {mode} outdoor drops");
+        assert!(
+            ps.weather_particle_count() > 0,
+            "mode {mode} outdoor water drops"
+        );
         if mode != 2 {
             assert!(
-                !splashes.is_empty(),
-                "mode {mode} rain must emit ground/water splash events"
+                !water_splashes.is_empty(),
+                "mode {mode} rain over water must emit splash events"
+            );
+            assert!(
+                water_splashes.iter().all(|s| s.on_water),
+                "mode {mode} rain over water pool must set on_water=true, got {water_splashes:?}"
+            );
+        }
+
+        // 4b. Outdoor DRY ground (`x = 500, y = -500` keeps +-384 inside x > 0, y < 0 dry ground).
+        ps.clear();
+        let mut ground_splashes = Vec::new();
+        for step in 0..25 {
+            let now = f64::from(step) * 0.05;
+            ps.step_weather_world(
+                now,
+                0.05,
+                mode,
+                2,
+                Vec3::new(500.0, -500.0, 48.0),
+                Some(&coll),
+            );
+            ps.step(now + 0.05, 0.05);
+            ground_splashes.extend(ps.drain_weather_splashes());
+        }
+        assert!(
+            ps.weather_particle_count() > 0,
+            "mode {mode} outdoor dry drops"
+        );
+        if mode != 2 {
+            assert!(
+                !ground_splashes.is_empty(),
+                "mode {mode} rain over dry ground must emit splash events"
+            );
+            assert!(
+                ground_splashes.iter().all(|s| !s.on_water),
+                "mode {mode} rain over dry ground must set on_water=false, got {ground_splashes:?}"
             );
         }
     }
 
-    // 5. `ViewBuilder::build_parts` wires `fx.hud.weather = 1` -> `sprites/wsplash3.spr` entities!
-    let mut builder = ViewBuilder::new();
-    builder.set_world_context(Some(Arc::clone(&coll)), None);
-    let precache = PrecacheTables::default();
-    let mut fx = ClientEffects::default();
-    fx.hud.weather = 1;
-    let cd = GoldSrcClientData {
-        health: 100.0,
-        weapons: WEAPON_SUIT_BIT,
-        origin: Vec3::new(500.0, 200.0, 48.0),
-        view_ofs: Vec3::new(0.0, 0.0, 17.0),
-        ..Default::default()
-    };
-    let mut saw_wsplash3 = false;
-    for step in 0..30 {
-        let mut inp = view_inputs(f64::from(step) * 0.04);
-        inp.frametime = 0.04;
-        inp.cl_weather = true;
-        inp.cl_weather_density = 2;
-        let (fv, _) = builder.build_parts(
-            &precache,
-            &mut fx,
-            &BTreeMap::new(),
-            Some(cd.clone()),
-            Some(0),
-            None,
-            EmitResult::default(),
-            Vec::new(),
-            Vec3::ZERO,
-            &inp,
-        );
-        if fv.scene.entities.iter().any(|e| {
-            builder
-                .models()
-                .get(e.model)
-                .is_some_and(|m| m.name == "sprites/wsplash3.spr")
-        }) {
-            saw_wsplash3 = true;
-            break;
+    // 5. `ViewBuilder::build_parts` wires `fx.hud.weather = 1` -> `sprites/wsplash3.spr` entities
+    //    with distinct scales for water (`0.22`) vs dry ground (`0.12`).
+    for (label, cam_pos, expected_scale) in [
+        ("water", Vec3::new(500.0, 500.0, 48.0), 0.22f32),
+        ("dry ground", Vec3::new(500.0, -500.0, 48.0), 0.12f32),
+    ] {
+        let mut builder = ViewBuilder::new();
+        builder.set_world_context(Some(Arc::clone(&coll)), None);
+        let precache = PrecacheTables::default();
+        let mut fx = ClientEffects::default();
+        fx.hud.weather = 1;
+        let cd = GoldSrcClientData {
+            health: 100.0,
+            weapons: WEAPON_SUIT_BIT,
+            origin: cam_pos,
+            view_ofs: Vec3::new(0.0, 0.0, 17.0),
+            ..Default::default()
+        };
+        let mut seen_scales = Vec::new();
+        for step in 0..30 {
+            let mut inp = view_inputs(f64::from(step) * 0.04);
+            inp.frametime = 0.04;
+            inp.cl_weather = true;
+            inp.cl_weather_density = 2;
+            let (fv, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                Some(cd.clone()),
+                Some(0),
+                None,
+                EmitResult::default(),
+                Vec::new(),
+                Vec3::ZERO,
+                &inp,
+            );
+            for e in &fv.scene.entities {
+                if builder
+                    .models()
+                    .get(e.model)
+                    .is_some_and(|m| m.name == "sprites/wsplash3.spr")
+                {
+                    seen_scales.push(e.scale);
+                }
+            }
+            if !seen_scales.is_empty() {
+                break;
+            }
         }
+        assert!(
+            !seen_scales.is_empty(),
+            "ViewBuilder must emit sprites/wsplash3.spr entities on {label}"
+        );
+        assert!(
+            seen_scales
+                .iter()
+                .all(|&sc| (sc - expected_scale).abs() < 1e-3),
+            "{label} wsplash3 scale must be {expected_scale}, got {seen_scales:?}"
+        );
     }
-    assert!(
-        saw_wsplash3,
-        "ViewBuilder must emit sprites/wsplash3.spr entities from outdoor rain splashes"
-    );
 
     // 6. Retail `de_aztec` / `cs_office` verification if installed.
     if let Some(retail) = open_retail_vfs() {
+        let mut loaded_maps = 0usize;
         for map_name in ["cs_office", "de_aztec"] {
             let Ok(map) = BspMap::load(&retail, map_name) else {
                 continue;
             };
+            loaded_maps += 1;
             let rcoll = WorldCollision::from_bsp(&map);
             let mut indoor = None;
             let mut outdoor = None;
@@ -1057,23 +1179,28 @@ fn gap_227_outdoor_weather_clips_indoor_roofs_and_emits_wsplash3_on_ground_and_w
                     indoor.get_or_insert(org);
                 }
             }
-            if let Some(ind) = indoor {
-                assert!(
-                    clip_outdoor_weather_column(&rcoll, ind.x, ind.y, ind.z, ind.z + 160.0)
-                        .is_none(),
-                    "{map_name} indoor entity {ind:?} must reject weather"
-                );
+            let ind = indoor.unwrap_or_else(|| {
+                panic!("{map_name} must contain at least one indoor entity under non-sky ceiling")
+            });
+            assert!(
+                clip_outdoor_weather_column(&rcoll, ind.x, ind.y, ind.z, ind.z + 160.0).is_none(),
+                "{map_name} indoor entity {ind:?} must reject weather"
+            );
+            let out = outdoor.unwrap_or_else(|| {
+                panic!("{map_name} must contain at least one outdoor entity under CONTENTS_SKY")
+            });
+            let mut ps = ParticleSystem::new();
+            for step in 0..10 {
+                ps.step_weather_world(f64::from(step) * 0.05, 0.05, 1, 2, out, Some(&rcoll));
             }
-            if let Some(out) = outdoor {
-                let mut ps = ParticleSystem::new();
-                for step in 0..10 {
-                    ps.step_weather_world(f64::from(step) * 0.05, 0.05, 1, 2, out, Some(&rcoll));
-                }
-                assert!(
-                    ps.weather_particle_count() > 0,
-                    "{map_name} outdoor entity {out:?} must spawn rain"
-                );
-            }
+            assert!(
+                ps.weather_particle_count() > 0,
+                "{map_name} outdoor entity {out:?} must spawn rain"
+            );
         }
+        assert!(
+            loaded_maps > 0,
+            "retail VFS discovered but neither cs_office nor de_aztec loaded"
+        );
     }
 }

@@ -717,15 +717,23 @@ impl Cs16App {
         self.session.in_game()
     }
 
+    /// Prints a multi-line engine message as one console warning per line.
+    fn warn_lines(&mut self, text: &str) {
+        for line in text.lines() {
+            self.cvars.warn(line);
+        }
+    }
+
     fn issue_rcon_command(&mut self, args: &[String]) {
         use std::net::ToSocketAddrs;
-        if args.is_empty() {
-            self.cvars.warn("Usage: rcon <command>");
-            return;
-        }
+        // hw.dll `CL_Rcon_f` order and texts: password first, then an empty `Cmd_Args`.
         let password = self.cvars.get_str("rcon_password").to_string();
         if password.is_empty() {
-            self.cvars.warn("rcon_password is empty");
+            self.warn_lines("You must set 'rcon_password' before\nissuing an rcon command.\n");
+            return;
+        }
+        if args.iter().all(|a| a.trim().is_empty()) {
+            self.warn_lines("Rcon:  Empty rcon string\n");
             return;
         }
         let raw_addr = self.cvars.get_str("rcon_address").trim().to_string();
@@ -744,15 +752,16 @@ impl Cs16App {
             {
                 Some(sa) => sa,
                 None => {
-                    self.cvars.warn(format!("rcon: cannot resolve {with_port}"));
+                    self.warn_lines(&format!("Unable to resolve rcon address {with_port}\n"));
                     return;
                 }
             }
         } else if let Some(sa) = self.session.remote_udp_addr() {
             sa
         } else {
-            self.cvars
-                .warn("rcon: connect to a remote server or set rcon_address");
+            self.warn_lines(
+                "You must either be connected,\nor set the 'rcon_address' cvar\nto issue rcon commands\n",
+            );
             return;
         };
         let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
@@ -1624,13 +1633,12 @@ impl Cs16App {
                     }
                     EngineAction::SelectSlot(slot) => self.select_slot(slot),
                     EngineAction::Impulse(n) => self.pending_impulse = n,
+                    EngineAction::RconCommand(cmd) => {
+                        // Sent as an out-of-band rcon packet with `rcon_password`; the password
+                        // is never echoed to the console nor sent as a stringcmd.
+                        self.issue_rcon_command(&[cmd]);
+                    }
                     EngineAction::Forward(tokens) => {
-                        if let Some(cmd) = tokens.first().map(String::as_str)
-                            && cmd.eq_ignore_ascii_case("rcon")
-                        {
-                            self.issue_rcon_command(&tokens[1..]);
-                            continue;
-                        }
                         if let Some(cmd) = tokens.first().map(String::as_str)
                             && (cmd == "mod_approve" || cmd == "mod_deny")
                         {
@@ -1784,7 +1792,7 @@ impl Cs16App {
                     EngineAction::TimeDemo(name) => {
                         self.start_demo_file(&name, true);
                     }
-                    EngineAction::RconCommand(_) | EngineAction::SetMaster(_) => {}
+                    EngineAction::SetMaster(_) => {}
                     EngineAction::ForceCenterView => {
                         self.camera.pitch_deg = 0.0;
                     }
@@ -2520,6 +2528,17 @@ impl Cs16App {
         self.fps_smooth = self.fps_smooth * 0.9 + inst_fps * 0.1;
         self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + (raw_dt * 1000.0) * 0.1;
         self.poll_rcon();
+        // `FCVAR_SPONLY` locks apply while the running game has more than one client slot.
+        // Cheats are on for a server this process hosts when its own `sv_cheats` is set; for a
+        // remote server the local cvar says nothing, so they stay off.
+        let multiplayer = self.session.max_clients() > 1;
+        let local_cheats =
+            self.session.remote_udp_addr().is_none() && self.cvars.get_bool("sv_cheats");
+        self.cvars.set_exec_context(cs_cvar::CvarSetContext {
+            multiplayer,
+            cheats_enabled: local_cheats,
+            trusted: false,
+        });
 
         let wait_actions = self.cvars.tick_wait_queue();
         if !wait_actions.is_empty() && self.process_actions(wait_actions, event_loop) {
@@ -6410,8 +6429,88 @@ mod tests {
         assert_eq!(physical_key_to_goldsrc(KeyCode::F2), Some("f2"));
         assert_eq!(physical_key_to_goldsrc(KeyCode::ArrowUp), Some("uparrow"));
     }
+
+    #[test]
+    fn gap_029_console_rcon_sends_the_command_with_the_password_to_the_server() {
+        use std::net::UdpSocket;
+        use std::time::{Duration, Instant};
+
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let mut app = Cs16App::new(LaunchConfig::default());
+        app.cvars.set("rcon_password", "hunter2");
+        app.cvars.set("rcon_address", server_addr.to_string());
+
+        // The console turns `rcon status` into RconCommand, which the shell dispatches.
+        let actions = app.cvars.execute_script("rcon hostname \"My Server\"");
+        let [cs_cvar::EngineAction::RconCommand(cmd)] = actions.as_slice() else {
+            panic!("expected one RconCommand, got {actions:?}");
+        };
+        app.issue_rcon_command(std::slice::from_ref(cmd));
+
+        // 1) `challenge rcon` goes out; answer it like a server.
+        let mut buf = [0u8; 2048];
+        let (n, from) = server.recv_from(&mut buf).expect("challenge request");
+        assert!(buf[..n].ends_with(b"challenge rcon
+ ") || buf[..n].windows(14).any(|w| w == b"challenge rcon"));
+        server
+            .send_to(&cs_proto48::handshake::encode_s2c_challenge_rcon(777), from)
+            .unwrap();
+        // 2) the client answers with `rcon <challenge> "<password>" <command>`.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = None;
+        while Instant::now() < deadline {
+            app.poll_rcon();
+            if let Ok((n, _)) = server.recv_from(&mut buf) {
+                got = Some(String::from_utf8_lossy(&buf[..n]).to_string());
+                break;
+            }
+        }
+        let got = got.expect("authenticated rcon packet");
+        // `Cmd_Args` verbatim: the quotes around "My Server" are still there.
+        assert!(
+            got.contains("rcon 777 \"hunter2\" hostname \"My Server\""),
+            "{got:?}"
+        );
+        // The password never reaches the console log.
+        assert!(
+            !app.cvars.log_lines().iter().any(|l| l.text.contains("hunter2")),
+            "password echoed locally"
+        );
+    }
+
+    #[test]
+    fn gap_029_rcon_without_password_or_target_prints_the_retail_messages() {
+        let mut app = Cs16App::new(LaunchConfig::default());
+        app.issue_rcon_command(&["status".to_string()]);
+        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        assert!(
+            lines.iter().any(|l| l == "issuing an rcon command."),
+            "{lines:?}"
+        );
+        app.cvars.set("rcon_password", "pw");
+        app.issue_rcon_command(&["status".to_string()]);
+        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        assert!(
+            lines.iter().any(|l| l == "to issue rcon commands"),
+            "{lines:?}"
+        );
+        app.issue_rcon_command(&[]);
+        assert!(
+            app.cvars
+                .log_lines()
+                .iter()
+                .any(|l| l.text == "Rcon:  Empty rcon string")
+        );
+    }
 }
 
 #[cfg(test)]
 #[path = "gap_regress_c6_app.rs"]
 mod gap_regress_c6_app;
+
+#[cfg(test)]
+#[path = "gap_regress_d4_app.rs"]
+mod gap_regress_d4_app;

@@ -4282,3 +4282,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "gap_regress_d4_hud.rs"]
+mod gap_regress_d4_hud;

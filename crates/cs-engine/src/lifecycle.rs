@@ -217,6 +217,8 @@ impl<G: GameDll> Server<G> {
             // The view says whether the slot is still the bot's (it may have been freed again).
             if self.views[index].fake && self.views[index].in_use {
                 self.clients[index] = Client::fake_client(self.next_userid, self.real_time);
+                self.clients[index].auth_id = crate::bans::BOT_AUTH_ID.to_string();
+                self.views[index].userid = self.next_userid;
                 self.next_userid += 1;
             }
         }

@@ -450,6 +450,8 @@ fn get_into_game(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             team_name: team_name(team).to_string(),
         },
     );
+    // The player has no place any more: `gmsgLocation` with an empty string, to everyone.
+    messages::location(eng, MsgDest::All, slot + 1, "");
     if let Some(p) = g.players[usize::from(slot)].as_ref() {
         messages::score_info(eng, u16::from(slot) + 1, p);
     }

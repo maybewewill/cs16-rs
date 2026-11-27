@@ -112,13 +112,39 @@ pub(crate) struct Client {
     pub(crate) expected_spray_md5: Option<[u8; 16]>,
     /// GoldSrc auth ID / SteamID derived at connect time (`banid` / HL logs).
     pub(crate) auth_id: String,
+    /// Packets accepted and packets the sequence numbers show were lost, halved together
+    /// whenever they reach [`LOSS_WINDOW`] so the percentage follows recent traffic.
+    pub(crate) loss_received: u32,
+    pub(crate) loss_dropped: u32,
     /// FIFO queue of pending `svc_sendcvarvalue` / `svc_sendcvarvalue2` queries.
     pub(crate) pending_cvar_queries: VecDeque<(Option<i32>, String)>,
     /// Received `(request_id, cvar_name, value)` replies from `clc_cvarvalue` / `2`.
     pub(crate) cvar_responses: Vec<(Option<i32>, String, String)>,
 }
 
+/// Packets after which the loss counters are halved.
+const LOSS_WINDOW: u32 = 200;
+
 impl Client {
+    /// Counts one accepted packet and the `dropped` packets skipped before it.
+    pub(crate) fn note_packet_loss(&mut self, dropped: u32) {
+        self.loss_received = self.loss_received.saturating_add(1);
+        self.loss_dropped = self.loss_dropped.saturating_add(dropped.min(LOSS_WINDOW));
+        if self.loss_received + self.loss_dropped >= LOSS_WINDOW {
+            self.loss_received /= 2;
+            self.loss_dropped /= 2;
+        }
+    }
+
+    /// Percentage (0..=100) of recent packets that were lost.
+    pub(crate) fn loss_percent(&self) -> u8 {
+        let total = self.loss_received + self.loss_dropped;
+        if total == 0 {
+            return 0;
+        }
+        ((self.loss_dropped * 100 + total / 2) / total).min(100) as u8
+    }
+
     pub(crate) fn free() -> Self {
         Self {
             state: ClientState::Free,
@@ -153,6 +179,8 @@ impl Client {
             consistency_verified: false,
             expected_spray_md5: None,
             auth_id: String::new(),
+            loss_received: 0,
+            loss_dropped: 0,
             pending_cvar_queries: VecDeque::new(),
             cvar_responses: Vec::new(),
         }
@@ -268,6 +296,27 @@ mod tests {
         // Bytes too long on their own are dropped too.
         assert!(c.queue_unreliable(&[4; MAX_DATAGRAM + 1]));
         assert!(c.unreliable.is_empty());
+    }
+
+    #[test]
+    fn gap_291_loss_percent_follows_dropped_packets_over_a_window() {
+        let mut c = Client::free();
+        assert_eq!(c.loss_percent(), 0);
+        for _ in 0..50 {
+            c.note_packet_loss(0);
+        }
+        assert_eq!(c.loss_percent(), 0, "no drops, no loss");
+        // Every other packet missing: 1 dropped per accepted packet is 50 %.
+        let mut c = Client::free();
+        for _ in 0..60 {
+            c.note_packet_loss(1);
+        }
+        assert!((45..=55).contains(&c.loss_percent()), "{}", c.loss_percent());
+        // Old loss ages out of the window.
+        for _ in 0..1000 {
+            c.note_packet_loss(0);
+        }
+        assert!(c.loss_percent() <= 2, "{}", c.loss_percent());
     }
 
     #[test]

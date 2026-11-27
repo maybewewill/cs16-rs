@@ -72,11 +72,15 @@ impl BanList {
             return Err("Usage: addip <minutes> <ipaddress>".into());
         }
         let ipv4_net = parse_ip_pattern(pat);
-        if ipv4_net.is_none()
-            && !pat.starts_with("loopback:")
-            && !pat.starts_with("web:")
-        {
-            return Err(format!("Invalid IP address: {pat}"));
+        // Only an IPv4 address / CIDR, or an in-process / browser peer label (`loopback:3`),
+        // is a pattern: the text is written to `listip.cfg` and printed back, so it must not
+        // carry whitespace, quotes or `;`.
+        let peer_label = ["loopback:", "web:", "wt:"].iter().any(|p| {
+            pat.strip_prefix(p)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if ipv4_net.is_none() && !peer_label {
+            return Err(format!("Invalid IP address: {}", pat.escape_default()));
         }
         let expires_at = if minutes > 0.0 && minutes.is_finite() {
             Some(now + minutes * 60.0)
@@ -153,6 +157,9 @@ impl BanList {
         if id.is_empty() {
             return Err("Usage: banid <minutes> <#userid | uniqueid> [kick]".into());
         }
+        if !is_valid_auth_id(id) {
+            return Err("Invalid uniqueid".into());
+        }
         let expires_at = if minutes > 0.0 && minutes.is_finite() {
             Some(now + minutes * 60.0)
         } else {
@@ -220,19 +227,89 @@ impl BanList {
     }
 }
 
-/// Derives a stable GoldSrc-style SteamID/uniqueid string from the client's connect info.
-pub fn derive_auth_id(protinfo_raw: &str, userinfo_sid: Option<&str>, from: &PeerAddr) -> String {
-    if let Some(sid) = userinfo_sid.filter(|s| !s.is_empty()) {
-        return sid.to_string();
+/// The uniqueid `HLDS` prints for the in-process (listen server host) peer
+/// (hw.dll `SV_GetIDString`, 0x1020aef0).
+pub const LOOPBACK_AUTH_ID: &str = "VALVE_ID_LOOPBACK";
+/// The uniqueid of a bot made by `create_fake_client`.
+pub const BOT_AUTH_ID: &str = "BOT";
+
+/// The uniqueid of a peer on the LAN server (`sv_lan 1`): retail hands every client the same
+/// string, so only the IP ban list can tell them apart (hw.dll `SV_GetIDString`, 0x1020afe0).
+pub const LAN_AUTH_ID: &str = "VALVE_ID_LAN";
+
+/// Derives the uniqueid of a connecting peer in the formats retail prints
+/// (`SV_GetIDString`, hw.dll 0x1020afe0 / 0x1020aef0), from what the SERVER observes of it.
+///
+/// * in-process (loopback) peer: `VALVE_ID_LOOPBACK`. Only the in-process transport counts: a
+///   UDP client on `127.0.0.1` is an ordinary IP client in retail too.
+/// * `sv_lan 1`: `VALVE_ID_LAN` for every client.
+/// * an HLTV proxy gets the id of its address like everyone else (retail prints `HLTV` for it
+///   in `status`, see the console), so a banned address or id can never reconnect as a proxy.
+/// * otherwise `VALVE_%u:%u:%u` (universe 0, low bit, id >> 1) with the 32-bit account number
+///   taken from the MD5 of the peer's base IP address (no port). The id is stable across
+///   reconnects, so `banid` holds, and no client-sent byte takes part: not the `*sid` /
+///   `steamid` userinfo, not the `STEAM_` text of the protinfo and not the SteamID inside
+///   the auth ticket (there is no Steam backend to validate any of them, so each is as
+///   forgeable as the next and would let a player claim an admin's identity). Clients behind
+///   one NAT address share one id, as WON-era retail servers did.
+/// * browser / WebTransport peers (no observable IP): the same format, from the connection's
+///   unique `userid`, never from the reusable peer number.
+pub fn derive_auth_id(from: &PeerAddr, userid: i32, sv_lan: bool) -> String {
+    let account = |text: String| {
+        let digest = cs_proto48::crypto::md5_hex(text.as_bytes());
+        // 8 hex digits = 32 bits; zero would read as "pending" in retail, so never 0.
+        let n = u32::from_str_radix(&digest[..8], 16).unwrap_or(1).max(1);
+        format!("VALVE_0:{}:{}", n & 1, n >> 1)
+    };
+    if matches!(from, PeerAddr::Loopback(_)) {
+        return LOOPBACK_AUTH_ID.to_string();
     }
-    if let Some(idx) = protinfo_raw.find("STEAM_") {
-        let rest = &protinfo_raw[idx..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-            .unwrap_or(rest.len());
-        return rest[..end].to_string();
+    if sv_lan {
+        return LAN_AUTH_ID.to_string();
     }
-    format!("VALVE_{}", cs_proto48::crypto::md5_hex(from.to_string().as_bytes())[..12].to_ascii_uppercase())
+    match from {
+        PeerAddr::Udp(sa) => account(sa.ip().to_string()),
+        PeerAddr::Web(_) => account(format!("web-session:{userid}")),
+        PeerAddr::WebTransport(_) => account(format!("wt-session:{userid}")),
+        PeerAddr::Loopback(_) => unreachable!("handled above"),
+    }
+}
+
+/// The address without its port (`NET_CompareBaseAdr`): what challenges, failure counters and
+/// ban lists are keyed by, so changing the source port does not give a fresh allowance.
+pub fn base_peer(addr: &PeerAddr) -> PeerAddr {
+    match addr {
+        PeerAddr::Udp(sa) => {
+            let mut base = *sa;
+            base.set_port(0);
+            PeerAddr::Udp(base)
+        }
+        other => *other,
+    }
+}
+
+/// Whether `id` is a plausible uniqueid: a short token of `A-Z a-z 0-9 _ : - .`. Anything else
+/// (spaces, quotes, `;`, newlines) could split a console line or a `banned.cfg` line.
+pub fn is_valid_auth_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+}
+
+/// Whether a peer must be turned away by `SV_FilterPacket` (hw.dll 0x1020a310): with
+/// `sv_filterban` non-zero a peer on the ip list is blocked; with `sv_filterban 0` the list is
+/// an allow list and a peer NOT on it is blocked. In-process and browser peers have no IP and
+/// are never filtered.
+impl BanList {
+    pub fn filter_packet(&mut self, addr: &PeerAddr, filterban: bool, now: f64) -> bool {
+        if !matches!(addr, PeerAddr::Udp(_)) {
+            return false;
+        }
+        let listed = self.is_ip_banned(addr, now);
+        if filterban { listed } else { !listed }
+    }
 }
 
 #[cfg(test)]

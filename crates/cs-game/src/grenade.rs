@@ -1243,6 +1243,18 @@ impl GameEntity for Grenade {
         (self.is_c4 && !self.just_blew).then_some(self.c4_blow)
     }
 
+    fn c4_defuser(&self) -> Option<u8> {
+        if self.is_c4 && !self.just_blew && self.start_defuse {
+            self.bomb_defuser
+        } else {
+            None
+        }
+    }
+
+    fn c4_defuse_end(&self) -> Option<f32> {
+        (self.c4_defuser().is_some()).then_some(self.defuse_countdown)
+    }
+
     fn smoke_cloud_center(&self) -> Option<Vec3> {
         (self.detonated && self.smoke_detonate != Vec3::ZERO).then_some(self.smoke_detonate)
     }

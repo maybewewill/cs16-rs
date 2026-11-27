@@ -211,11 +211,11 @@ impl<G: GameDll> Server<G> {
         {
             return cs_proto48::handshake::encode_s2c_badpassword();
         }
-        let auth_id = crate::bans::derive_auth_id(
-            &request.protinfo.to_wire_string(),
-            request.userinfo.get("*sid"),
-            &from,
-        );
+        // The id comes from the address the server observed, never from anything the client
+        // sent (see `derive_auth_id`). It is derived and ban-checked for EVERY connect, an HLTV
+        // proxy (`*hltv`) included: no userinfo key can pick a different id or skip a ban
+        // (the IP and `sv_filterban` checks above and in `handle_datagram` apply as well).
+        let auth_id = crate::bans::derive_auth_id(&from, self.next_userid, self.cvars.get_bool("sv_lan"));
         if self.bans.is_id_banned(&auth_id, self.real_time) {
             return encode_s2c_reject("STEAM UserID is banned.\n");
         }
@@ -262,11 +262,20 @@ impl<G: GameDll> Server<G> {
         };
         let index = usize::from(slot);
         let mut userinfo = request.userinfo;
+        // Identity keys are written by the server alone: whatever the client put in the connect
+        // string is dropped and `*sid` is set from the derived id.
+        for key in ["*sid", "steamid", "ip"] {
+            userinfo.remove(key);
+        }
+        userinfo.set("*sid", auth_id.clone());
         userinfo.set("name", self.unique_name(&request.name, None));
         // Nobody is told yet: `sendinfo` is set by `SV_WriteSpawn` (`stage_spawn`), not at connect.
         self.views[index] = ClientView {
             userinfo,
             in_use: true,
+            auth_id: auth_id.clone(),
+            addr: Some(from),
+            userid: self.next_userid,
             ..ClientView::default()
         };
         self.clients[index] = Client::connected(from, self.next_userid, self.real_time);

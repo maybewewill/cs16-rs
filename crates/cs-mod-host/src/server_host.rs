@@ -4707,14 +4707,10 @@ fn capture_snapshot(
                 active,
                 supports_mods: eng.client_supports_mods(slot),
                 name,
-                steamid: eng
-                    .client_key(slot, "*sid")
-                    .or_else(|| eng.client_key(slot, "steamid"))
-                    .unwrap_or("")
-                    .to_string(),
-                ip: eng.client_key(slot, "ip").unwrap_or("").to_string(),
-                ping: 0,
-                loss: 0,
+                steamid: eng.client_auth_id(slot).to_string(),
+                ip: eng.client_ip_port(slot),
+                ping: i32::from(eng.client_ping(slot)),
+                loss: i32::from(eng.client_loss(slot)),
                 aim_origin: cs_hooks::get_aim_origin(eng, slot).unwrap_or([0.0; 3]),
                 admin_flags: svc.admins.player_flags(slot).bits(),
                 lang: svc.lang.player_lang(Some(slot)).to_string(),

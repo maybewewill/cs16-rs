@@ -38,8 +38,10 @@ pub fn load_admins_from_dir(registry: &mut AdminRegistry, base_dir: &Path) -> us
     loaded
 }
 
-/// Evaluates `slot`'s `userinfo` (`*sid`/`steamid`, `ip`, `name`, `_pw`) against `registry`
-/// and caches the resulting [`AdminFlags`] bitmask for the slot.
+/// Evaluates `slot`'s identity against `registry` and caches the resulting [`AdminFlags`]
+/// bitmask for the slot. The uniqueid and the IP are the ones the SERVER derived at connect
+/// (`EngineApi::client_auth_id` / `client_ip`); only `name` and `_pw`, which an admin entry
+/// matches together with its password, come from the client's userinfo.
 ///
 /// Returns `Err(reason)` if a matching admin entry requires kicking on an invalid `_pw`.
 pub fn sync_player_admin(
@@ -47,12 +49,9 @@ pub fn sync_player_admin(
     eng: &EngineApi<'_>,
     slot: u8,
 ) -> Result<AdminFlags, String> {
-    let steamid = eng
-        .client_key(slot, "*sid")
-        .or_else(|| eng.client_key(slot, "steamid"))
-        .unwrap_or("");
-    let ip = eng.client_key(slot, "ip").unwrap_or("");
+    let steamid = eng.client_auth_id(slot);
+    let ip = eng.client_ip(slot);
     let name = eng.client_key(slot, "name").unwrap_or("");
     let password = eng.client_key(slot, "_pw").unwrap_or("");
-    registry.update_slot(slot, steamid, ip, name, password)
+    registry.update_slot(slot, steamid, &ip, name, password)
 }

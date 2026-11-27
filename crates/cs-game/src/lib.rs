@@ -85,6 +85,9 @@ pub struct RoundDamageEntry {
 
 /// What the game keeps outside its entities: handed to every entity call.
 pub struct GameState {
+    /// `UTIL_IsGame("czero")`: the game directory is Condition Zero's. Retail Counter-Strike
+    /// (`cstrike`, the default) is not, and then `UpdateLocation` sends nothing.
+    pub is_czero: bool,
     /// The spawn point the last counter-terrorist spawned at (`g_pLastCTSpawn`).
     pub last_ct_spawn: Option<EdictId>,
     /// The spawn point the last terrorist spawned at (`g_pLastTerroristSpawn`).
@@ -146,8 +149,9 @@ pub struct GameState {
     /// `bodyque` corpse ring edicts and next slot index.
     pub(crate) bodyque: Vec<EdictId>,
     pub(crate) bodyque_head: usize,
-    /// Active world sounds tracked for `soundent`.
-    pub(crate) world_sounds: Vec<(Vec3, i32, f64)>,
+    /// Active world sounds tracked for `soundent`: origin, `bits_SOUND_*` type, expiry time and
+    /// volume (`CSound`).
+    pub(crate) world_sounds: Vec<(Vec3, i32, f64, i32)>,
     /// Active `votemap` selections per player slot (1-based index into `map_cycle.items`).
     pub(crate) map_votes: [Option<usize>; MAX_PLAYERS],
     /// Active `vote` kick selections per player slot (target slot index).
@@ -174,6 +178,7 @@ pub struct GameState {
 impl GameState {
     fn new() -> Self {
         Self {
+            is_czero: false,
             last_ct_spawn: None,
             last_t_spawn: None,
             players: std::array::from_fn(|_| None),
@@ -869,6 +874,59 @@ impl CsGame {
             .and_then(Option::as_mut)
         {
             p.has_defuser = has;
+        }
+    }
+
+    /// The live world sounds (`CSoundEnt`): origin, type, expiry time and volume. For tests only
+    /// (cargo feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_world_sounds(&self) -> Vec<(Vec3, i32, f64, i32)> {
+        self.state.world_sounds.clone()
+    }
+
+    /// Sets `m_rgAmmo[index]` of the player of `slot`. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_ammo(&mut self, slot: u8, index: usize, count: i32) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+            && let Some(a) = p.ammo.get_mut(index)
+        {
+            *a = count;
+        }
+    }
+
+    /// `m_rgAmmo[index]` of the player of `slot` (0 for none). For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_ammo(&self, slot: u8, index: usize) -> i32 {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|p| p.ammo.get(index).copied())
+            .unwrap_or(0)
+    }
+
+    /// Sets `m_iKevlar` and the armor value of the player of `slot`. For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_kevlar(&mut self, slot: u8, kevlar: player::ArmorType, armor: f32) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            p.kevlar = kevlar;
+            p.armor = armor;
         }
     }
 

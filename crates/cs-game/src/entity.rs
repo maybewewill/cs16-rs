@@ -182,6 +182,17 @@ pub trait GameEntity: Send + 'static {
         None
     }
 
+    /// Player slot currently defusing this planted C4 (`CGrenade::m_pBombDefuser` while
+    /// `m_bStartDefuse`), if any.
+    fn c4_defuser(&self) -> Option<u8> {
+        None
+    }
+
+    /// Server time at which the running defuse completes (`m_flDefuseCountDown`), if one runs.
+    fn c4_defuse_end(&self) -> Option<f32> {
+        None
+    }
+
     /// Center of an active smoke grenade cloud, if applicable.
     fn smoke_cloud_center(&self) -> Option<glam::Vec3> {
         None

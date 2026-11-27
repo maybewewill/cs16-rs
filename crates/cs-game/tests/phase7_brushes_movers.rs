@@ -378,7 +378,15 @@ fn func_friction_rotating_and_pendulum_motion() {
     b.step(15);
     b.run(move |_, eng| {
         assert!(eng.ent(rot_id).unwrap().avelocity.y.abs() > 100.0, "func_rotating should spin");
-        assert!(eng.ent(pend_id).unwrap().angles.x.abs() > 0.0, "func_pendulum should swing");
+    });
+
+    // `CPendulum`: START_ON is a `SUB_CallUseToggle` think at `time + 0.1`, then it swings about
+    // Y (the default axis of `AxisDir`).
+    b.step(285);
+    b.run(move |_, eng| {
+        let v = eng.ent(pend_id).unwrap();
+        assert!(v.angles.y.abs() > 0.0, "func_pendulum should swing about Y");
+        assert_eq!(v.angles.x, 0.0);
     });
 }
 

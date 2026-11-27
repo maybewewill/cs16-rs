@@ -89,6 +89,11 @@ pub mod dmg {
     pub const GENERIC: u32 = 0;
     pub const CRUSH: u32 = 1 << 0;
     pub const BULLET: u32 = 1 << 1;
+    pub const SLASH: u32 = 1 << 2;
+    /// `DMG_CLUB`.
+    pub const CLUB: u32 = 1 << 7;
+    /// `DMG_POISON`.
+    pub const POISON: u32 = 1 << 17;
     pub const FALL: u32 = 1 << 5;
     pub const BLAST: u32 = 1 << 6;
     pub const DROWN: u32 = 1 << 14;
@@ -202,13 +207,19 @@ pub struct LastGrenadeThrow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RebuyRecord {
     pub(crate) primary: Option<WeaponId>,
+    /// `m_primaryAmmo`: the primary weapon's reserve ammo when recorded.
+    pub(crate) primary_ammo: i32,
     pub(crate) secondary: Option<WeaponId>,
+    /// `m_secondaryAmmo`.
+    pub(crate) secondary_ammo: i32,
     pub(crate) armor: ArmorType,
     pub(crate) defuser: bool,
     pub(crate) nvg: bool,
-    pub(crate) he_grenade: bool,
+    /// `m_heGrenade`: how many were carried.
+    pub(crate) he_grenade: i32,
     pub(crate) flashbangs: i32,
-    pub(crate) smoke_grenade: bool,
+    /// `m_smokeGrenade`: how many were carried.
+    pub(crate) smoke_grenade: i32,
     pub(crate) shield: bool,
 }
 /// The speed of a player with no active item (`CBasePlayer::ResetMaxSpeed`, ReGameDLL
@@ -1077,6 +1088,8 @@ pub(crate) fn disconnect(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         return;
     }
     let id = eng.client_edict(slot);
+    // `ClientDisconnect` empties the leaver's place for everyone (`gmsgLocation`, `""`).
+    messages::location(eng, MsgDest::All, slot + 1, "");
     let announce = !g.rules.game_over();
     if announce {
         let name = teams::player_name(eng, slot);
@@ -1371,6 +1384,8 @@ pub(crate) fn spawn(
     // `PlayerSpawn` -> `OnSpawnEquip`: a player that lost its items gets the default ones; the
     // `RemoveAllItems` in it sends the HUD update and the empty `CurWeapon`.
     crate::inventory::on_spawn_equip(g, eng, slot, lost_items);
+    // `UpdateLocation(true)` (Condition Zero only).
+    crate::chat::update_location(g, eng, slot, true);
     if eng.cvar_f32("mp_warmup_mode") != 0.0 {
         if let Some(p) = g.players[index].as_mut() {
             p.money = 16_000;
@@ -2360,6 +2375,8 @@ fn post_think(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let id = eng.client_edict(slot);
     // `PostThink` does the weapon stuff before the fall check (`ItemPostFrame`).
     weapon_core::player_item_post_frame(g, eng, slot);
+    // `UpdateLocation(false)` (Condition Zero only).
+    crate::chat::update_location(g, eng, slot, false);
     let Some(v) = eng.ent(id) else {
         return;
     };

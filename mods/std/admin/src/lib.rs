@@ -54,6 +54,16 @@ pub fn init_mod(host: &mut impl HostBridge) -> i32 {
     0
 }
 
+/// Whether `id` is a plain uniqueid token (`STEAM_0:1:42`, `VALVE_1A2B3C4D5E6F`): 1..=64 of
+/// `A-Z a-z 0-9 _ : - .`. It is the only form allowed into a `banid` console line.
+fn is_safe_auth_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+}
+
 fn broadcast_tr(host: &mut impl HostBridge, key: &str, args: &[(&str, &str)]) {
     let max = host.player_max_clients();
     for slot in 0..max {
@@ -251,7 +261,9 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                 let tname = target.name(host);
                 let aname = admin.name(host);
                 let sid = target.steamid(host);
-                if !sid.is_empty() {
+                // The id is spliced into a console line, so only a plain uniqueid token may go
+                // in (`;`, quotes, spaces or newlines would end the command and start another).
+                if is_safe_auth_id(&sid) {
                     host.server_exec(&format!("banid 0 {sid} kick"));
                 } else {
                     target.kick(host, reason_ref);
@@ -504,6 +516,30 @@ pub fn dispatch_menu(
         _ => {}
     }
     HookAction::Handled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_auth_id;
+
+    #[test]
+    fn gap_291_banid_only_accepts_plain_uniqueid_tokens() {
+        assert!(is_safe_auth_id("STEAM_0:1:4242"));
+        assert!(is_safe_auth_id("VALVE_ID_LOOPBACK"));
+        assert!(is_safe_auth_id("VALVE_0A1B2C3D4E5F"));
+        for bad in [
+            "",
+            "STEAM_0:1:4242 kick;rcon_password pwn",
+            "x;quit",
+            "a
+b",
+            "a\"b",
+            "a b",
+            &"A".repeat(65),
+        ] {
+            assert!(!is_safe_auth_id(bad), "{bad:?}");
+        }
+    }
 }
 
 cs_mod_sdk::cs16_wasm_exports! {

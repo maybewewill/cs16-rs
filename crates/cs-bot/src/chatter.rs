@@ -38,6 +38,9 @@ pub struct ChatterRule {
 pub struct BotChatterDb {
     rules: HashMap<BotChatterEvent, ChatterRule>,
     places: HashMap<String, Vec<String>>,
+    /// Every `Place` the database names, by lowercase name, with the spelling it gave
+    /// (`BotPhraseManager::m_placeList`, whose `BotPhrase::GetName` the chat shows).
+    place_names: HashMap<String, String>,
 }
 
 impl Default for BotChatterDb {
@@ -138,6 +141,7 @@ impl BotChatterDb {
         Self {
             rules,
             places: HashMap::new(),
+            place_names: HashMap::new(),
         }
     }
 
@@ -214,6 +218,9 @@ impl BotChatterDb {
                 current =
                     map_chatter_name(name).map_or(Some(Block::Other), |e| Some(Block::Chatter(e)));
             } else if kind.eq_ignore_ascii_case("Place") && !name.is_empty() {
+                db.place_names
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| name.to_string());
                 current = Some(Block::Place(name.to_string()));
             } else if !kind.contains('=') {
                 current = Some(Block::Other);
@@ -225,6 +232,14 @@ impl BotChatterDb {
     /// Returns the scheduling rule for `event`.
     pub fn rule(&self, event: BotChatterEvent) -> &ChatterRule {
         &self.rules[&event]
+    }
+
+    /// The name the database gives the place `nav_place` (case-insensitive), if it names it: a
+    /// place with no phrase entry has no name in chat (`BotPhraseManager::m_placeList`).
+    pub fn place_phrase_name(&self, nav_place: &str) -> Option<&str> {
+        self.place_names
+            .get(&nav_place.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     /// Returns parsed place-callout audio paths for `place_name`, if defined in `BotChatter.db`.
