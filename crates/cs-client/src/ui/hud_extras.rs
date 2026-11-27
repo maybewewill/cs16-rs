@@ -388,30 +388,48 @@ impl WeaponBucketState {
     }
 }
 
-/// Evaluate AMX `TE_TEXTMESSAGE` / `HudText` effect (`0` fade, `1` flicker, `2` typewriter).
+/// Retail `CHudTextMessage` scan-out (effect `2`): character `i` (0-based) appears once
+/// `(i + 1) * fadein` seconds have elapsed (client.dll scans one character per `fadein`, the
+/// `0.01s` default), so the whole line is written after `fadein * len`.
+fn typewriter_write_secs(len: usize, fadein: f32) -> f32 {
+    fadein.max(0.0) * len as f32
+}
+
+/// Amount (`0..=1`) of `color2` mixed into scan-out character `index`: a freshly written
+/// character is pure `color2` and settles to `color1` over `fxtime` seconds.
+pub fn typewriter_char_blend(index: usize, fadein: f32, fxtime: f32, elapsed: f32) -> f32 {
+    let delta = elapsed - (index as f32 + 1.0) * fadein.max(0.0);
+    if delta < 0.0 || fxtime <= 0.0 || delta > fxtime {
+        0.0
+    } else {
+        1.0 - delta / fxtime
+    }
+}
+
+/// Evaluate AMX `TE_TEXTMESSAGE` / `HudText` effect (`0` fade, `1` flicker, `2` scan-out).
 pub fn evaluate_dhud_text_fx(
     text: &str,
     effect: u8,
     fadein: f32,
     hold: f32,
     fadeout: f32,
-    fxtime: f32,
+    _fxtime: f32,
     elapsed: f32,
 ) -> Option<(String, f32, bool)> {
     if elapsed < 0.0 {
         return None;
     }
     if effect == 2 {
-        let char_rate = fxtime.max(0.01);
-        let total_write = char_rate * (text.chars().count().max(1) as f32);
+        let count = text.chars().count();
+        let total_write = typewriter_write_secs(count, fadein);
         let total = total_write + hold + fadeout;
         if elapsed >= total {
             return None;
         }
         let shown = if elapsed < total_write {
-            ((elapsed / char_rate).floor() as usize + 1).min(text.chars().count())
+            ((elapsed / fadein.max(f32::MIN_POSITIVE)).floor() as usize).min(count)
         } else {
-            text.chars().count()
+            count
         };
         let alpha = if elapsed > total_write + hold && fadeout > 0.0 {
             1.0 - ((elapsed - total_write - hold) / fadeout).clamp(0.0, 1.0)
@@ -539,6 +557,32 @@ pub fn format_hud_text_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_264_scanout_uses_fadein_per_char_not_fxtime() {
+        // fadein 0.01s per char, fxtime 0.25s trail: 5 chars are all out after 0.05s, not 1.25s.
+        let (t, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 0.035).unwrap();
+        assert_eq!(t, "Hel");
+        assert!(typing);
+        let (t, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 0.06).unwrap();
+        assert_eq!(t, "Hello");
+        assert!(!typing);
+        // Held, then faded out, then expired at fadein*len + hold + fadeout.
+        let (_, a, _) = evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 1.55).unwrap();
+        assert!((a - 0.5).abs() < 0.01);
+        assert!(evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 2.06).is_none());
+    }
+
+    #[test]
+    fn gap_264_scanout_trail_blends_color2_to_color1_over_fxtime() {
+        // Char 0 appears at t=0.01: pure color2, halfway through fxtime half, then color1.
+        assert!((typewriter_char_blend(0, 0.01, 0.25, 0.01) - 1.0).abs() < 1e-5);
+        assert!((typewriter_char_blend(0, 0.01, 0.25, 0.135) - 0.5).abs() < 1e-4);
+        assert_eq!(typewriter_char_blend(0, 0.01, 0.25, 0.30), 0.0);
+        // Not yet written -> no blend; later chars start later.
+        assert_eq!(typewriter_char_blend(3, 0.01, 0.25, 0.02), 0.0);
+        assert!((typewriter_char_blend(3, 0.01, 0.25, 0.04) - 1.0).abs() < 1e-5);
+    }
 
     #[test]
     fn gap_122_overview_markers_use_the_screen_aspect_not_the_rect_aspect() {

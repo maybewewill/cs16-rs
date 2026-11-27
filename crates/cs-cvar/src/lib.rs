@@ -1753,10 +1753,17 @@ impl CVarRegistry {
                     .unwrap_or(1);
                 actions.push(EngineAction::SpecMenu(vis));
             }
+            "_setaddons_folder" => {
+                let on = args
+                    .first()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .is_some_and(|v| v != 0);
+                self.set("_cl_addons_folder", if on { "1" } else { "0" });
+            }
             "toggleconsole" => actions.push(EngineAction::ToggleConsole),
             "cancelselect" => actions.push(EngineAction::ToggleMenu),
             "heartbeat" | "reload" | "soundfade" | "key_rotate" | "viewframe" | "viewmodel"
-            | "viewnext" | "viewprev" | "stuffcmds" | "_set_vid_level" | "_setaddons_folder"
+            | "viewnext" | "viewprev" | "stuffcmds" | "_set_vid_level"
             | "_setgamedir" | "_sethdmodels" | "_setrenderer" | "_setvideomode" => {
                 // Handled/accepted legacy and compatibility commands (no unknown-command warning).
             }
@@ -2538,5 +2545,15 @@ mod tests {
                 scale: 0.75
             }]
         );
+    }
+
+    #[test]
+    fn gap_169_setaddons_folder_sets_the_addons_cvar() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert_eq!(reg.get_str("_cl_addons_folder"), "0");
+        reg.execute_script("_setaddons_folder 1");
+        assert_eq!(reg.get_str("_cl_addons_folder"), "1");
+        reg.execute_script("_setaddons_folder 0");
+        assert_eq!(reg.get_str("_cl_addons_folder"), "0");
     }
 }

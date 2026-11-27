@@ -82,6 +82,10 @@ pub struct VguiLayoutNode {
     pub default_button: bool,
     pub tab_position: i32,
     pub cost: Option<u32>,
+    /// `as_restrict` (client.dll `0x10026bd0`): button disabled on `as_*` maps.
+    pub as_restrict: bool,
+    /// `de_useonly` (client.dll `0x10026bd0`): button disabled on every non-`de_*` map.
+    pub de_useonly: bool,
 }
 
 /// Install Valve's `resource/marlett.ttf` (if available in VFS) into `egui` as `"marlett"` font family.
@@ -645,6 +649,8 @@ impl VguiRuntime {
                 default_button: c.default_button,
                 tab_position: c.tab_position,
                 cost: c.cost,
+                as_restrict: c.as_restrict,
+                de_useonly: c.de_useonly,
             });
         };
         let walk_children = |children: &[VguiControlSpec],
@@ -681,6 +687,8 @@ impl VguiRuntime {
                         default_button: c.default_button,
                         tab_position: c.tab_position,
                         cost: c.cost,
+                        as_restrict: c.as_restrict,
+                        de_useonly: c.de_useonly,
                     });
                     walk(
                         &c.children,

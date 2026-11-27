@@ -213,6 +213,10 @@ pub struct VguiControlSpec {
     pub right_text: String,
     pub associate: String,
     pub cost: Option<u32>,
+    /// Buy-menu `as_restrict` attribute (non-zero disables the button on `as_*` maps).
+    pub as_restrict: bool,
+    /// Buy-menu `de_useonly` attribute (non-zero disables the button off `de_*` maps).
+    pub de_useonly: bool,
     pub line_spacing: Option<f32>,
     pub is_toggle: bool,
     pub is_radio: bool,
@@ -551,6 +555,8 @@ fn parse_one_control(key: String, tokens: &[String], cursor: &mut usize) -> Vgui
         right_text: get("righttext").to_string(),
         associate: get("associate").to_string(),
         cost: get("cost").parse().ok(),
+        as_restrict: get("as_restrict").parse::<i32>().is_ok_and(|v| v != 0),
+        de_useonly: get("de_useonly").parse::<i32>().is_ok_and(|v| v != 0),
         line_spacing: get("linespacing").parse().ok(),
         is_toggle: control_name.eq_ignore_ascii_case("togglebutton"),
         is_radio: control_name.eq_ignore_ascii_case("radiobutton"),
