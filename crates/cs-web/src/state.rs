@@ -753,19 +753,14 @@ impl WebClientState {
         let materials_txt = vfs
             .as_ref()
             .and_then(|v| v.read_bytes("sound/materials.txt").ok());
-        let spray_wad = vfs
-            .as_ref()
-            .and_then(|v| v.read_bytes("tempdecal.wad").ok())
-            .filter(|w| cs_assets::hpak::validate_spray_wad(w, 65536).is_ok());
         let conn = game.connection_mut();
         conn.frames_mut().set_remote_is_local(true);
         conn.set_world_collision(coll.clone());
         if let Some(txt) = materials_txt {
             conn.predictor_mut().set_materials(&txt);
         }
-        if let Some(wad) = spray_wad {
-            let _ = conn.set_custom_spray(wad);
-        }
+        // The custom spray and the mod capability were set before the connect
+        // (`LocalGame::finish_start`).
         conn.set_fx_world(Box::new(MapFxWorld::new(coll, vfs, names)));
         self.p2p_host = p2p_host;
         self.session = SessionMode::Local {

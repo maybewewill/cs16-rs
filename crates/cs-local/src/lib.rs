@@ -694,6 +694,15 @@ impl LocalGame {
         if opts.text_menus {
             conn.set_userinfo("_vgui_menus", "0");
         }
+        // As the remote paths do, before the connect so the server's first userinfo has them:
+        // the mod capability (`_cs16rs_mods`) and the player's custom spray (`tempdecal.wad`).
+        conn.set_userinfo(cs_engine::game::MOD_CAPABILITY_KEY, "1");
+        if let Some(vfs) = &vfs
+            && let Ok(wad) = vfs.read_bytes("tempdecal.wad")
+            && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
+        {
+            let _ = conn.set_custom_spray(wad);
+        }
         conn.connect();
         let mut local = Self {
             server,
