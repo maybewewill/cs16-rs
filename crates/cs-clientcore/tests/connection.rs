@@ -943,3 +943,20 @@ fn autowepswitch_and_userinfo_live_sync_and_fullupdate() {
         "expected fullupdate stringcmd, got {cmds2:?}"
     );
 }
+
+#[test]
+fn gap_175_vgui_menus_change_is_resent_live_as_setinfo() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    up_to_resource_request(&mut server, &mut conn, &mut now);
+
+    conn.set_cvar("_vgui_menus", "0");
+    assert_eq!(conn.userinfo().get("_vgui_menus"), Some("0"));
+    let reply = exchange(&mut server, &mut conn, &mut now, &msg(|_| {}));
+    let cmds = string_cmds(&reply);
+    assert!(
+        cmds.iter()
+            .any(|c| c.contains("setinfo \"_vgui_menus\" \"0\"")),
+        "expected _vgui_menus setinfo, got {cmds:?}"
+    );
+}

@@ -37,7 +37,7 @@ use cs_client::ui::screens::{
     VguiMenuKind, dialogs::DemoTransportState, dialogs::PlayerListDialogUi,
 };
 use cs_client::ui::server_menu::{
-    MenuSpanColor, draw_styled_text_menu, menu_key_enabled, menu_styled_lines,
+    MenuSpanColor, menu_key_enabled, menu_styled_lines, retail_menu_layout,
 };
 use cs_client::ui::vgui_assets::ClientPalette;
 use cs_client::ui::vgui_theme::VguiPalette;
@@ -1314,10 +1314,8 @@ fn ui_hud_text_menus_showmenu_parses_amx_colors_and_right_align() {
     assert!(menu_key_enabled(0b11, 1));
     assert!(!menu_key_enabled(0b11, 3));
 
-    let out = run_egui_frame(|ctx| {
-        draw_styled_text_menu(ctx, &lines, 1.0);
-    });
-    assert!(out > 0);
+    let runs = retail_menu_layout(&lines, 1024, 768, 14, |t| t.len() as f32 * 6.0);
+    assert!(runs.iter().any(|r| r.right && r.text == "$2500"));
 }
 
 #[test]
