@@ -513,4 +513,23 @@ mod tests {
         assert!((vm_pitch - (10.0 - 0.6 - idle.pitch * 0.5)).abs() < 1e-5);
         assert!((vm_roll - (1.0 - (idle.roll + 2.0))).abs() < 1e-5);
     }
+
+    /// GAP-145: retail never mirrors the idle/bob angles for `cl_righthand` (client.dll's only
+    /// readers of the cvar are the weapon-event shell offsets and `StudioDrawModel` /
+    /// `StudioSetupBones`, which flip the model's local Y). So for the same view angles the two
+    /// hands share the rotation and position and differ only by that local-Y mirror.
+    #[test]
+    fn gap_145_hands_share_idle_bob_rotation_and_differ_only_by_the_local_y_mirror() {
+        use crate::render::mdl_renderer::viewmodel_transform_with_angles;
+        let idle = calc_view_idle(3.7, 2.0);
+        let (yaw, pitch, roll) = calc_viewmodel_angles(40.0, -12.0, 3.0, 4.5, idle);
+        let eye = Vec3::new(10.0, -20.0, 64.0);
+        let left = viewmodel_transform_with_angles(eye, yaw, pitch, roll, Vec3::ZERO, false);
+        let right = viewmodel_transform_with_angles(eye, yaw, pitch, roll, Vec3::ZERO, true);
+        let close = |a: glam::Vec4, b: glam::Vec4| (a - b).abs().max_element() < 1e-5;
+        assert!(close(left.x_axis, right.x_axis));
+        assert!(close(left.z_axis, right.z_axis));
+        assert!(close(left.w_axis, right.w_axis), "same origin");
+        assert!(close(left.y_axis, -right.y_axis), "Y is the mirrored axis");
+    }
 }
