@@ -724,8 +724,8 @@ impl AmxxHostState {
         let name = eng.client_key(slot, "name").unwrap_or("").to_string();
         let authid = if eng.is_fake_client(slot) {
             format!("BOT_{slot}")
-        } else if let Some(sid) = eng.client_key(slot, "*sid").filter(|s| !s.is_empty()) {
-            sid.to_string()
+        } else if !eng.client_auth_id(slot).is_empty() {
+            eng.client_auth_id(slot).to_string()
         } else if !name.is_empty() {
             name.clone()
         } else {
@@ -2872,12 +2872,14 @@ impl AmxxNativeDispatch<'_, '_> {
         let out_addr = vm.param(params_addr, 2)?;
         let max_len = vm.param(params_addr, 3)?.max(0) as usize;
         let authid = if let Some(slot) = self.valid_slot(id) {
+            // The id the server derived at connect; never a client-writable userinfo key.
+            let id = self.eng.client_auth_id(slot);
             if self.eng.is_fake_client(slot) {
                 "BOT".to_string()
-            } else if let Some(sid) = self.eng.client_key(slot, "*sid") {
-                sid.to_string()
+            } else if id.is_empty() {
+                "STEAM_ID_PENDING".to_string()
             } else {
-                "STEAM_ID_LAN".to_string()
+                id.to_string()
             }
         } else {
             String::new()
@@ -2896,17 +2898,19 @@ impl AmxxNativeDispatch<'_, '_> {
         } else {
             false
         };
-        let mut ip = if let Some(slot) = self.valid_slot(id) {
-            self.eng
-                .client_key(slot, "ip")
-                .unwrap_or("127.0.0.1:27005")
-                .to_string()
+        // The transport address the server sees, never the client-writable `ip` userinfo.
+        let ip = if let Some(slot) = self.valid_slot(id) {
+            if self.eng.is_fake_client(slot) {
+                // A bot has no transport address; AMXX reports the local one.
+                if without_port { "127.0.0.1" } else { "127.0.0.1:27005" }.to_string()
+            } else if without_port {
+                self.eng.client_ip(slot)
+            } else {
+                self.eng.client_ip_port(slot)
+            }
         } else {
             String::new()
         };
-        if without_port && let Some((host, _)) = ip.split_once(':') {
-            ip = host.to_string();
-        }
         let written = vm.set_amx_string(out_addr, &ip, max_len)?;
         Ok(written as i32)
     }
