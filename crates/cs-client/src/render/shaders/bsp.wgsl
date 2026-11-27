@@ -149,6 +149,44 @@ fn bayer4x4(p: vec2<f32>) -> f32 {
     return m[idx] / 16.0;
 }
 
+// ---- GAP-139: flashlight (`impulse 100`) cones, read from `lights` ----------------------------
+// spot_pos_rad.xyz = origin, .w = beam length; spot_dir_cos.xyz = unit direction,
+// .w = cos(half angle);
+// spot_col.rgb = colour; counts.y = number of live cones. Point dlights (gunshots, flashlight
+// wall bounce keyed 3000 + entity number) are applied to the lightmap on the CPU
+// (R_AddDynamicLights) and are deliberately not added a second time here.
+fn spot_light_rgb(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let n_spots = min(lights.counts.y, 4u);
+    for (var i = 0u; i < n_spots; i = i + 1u) {
+        let pr = lights.spot_pos_rad[i];
+        let dc = lights.spot_dir_cos[i];
+        let to_light = pr.xyz - world_pos;
+        let dist = length(to_light);
+        // `.w` is the beam length (trace distance to the first solid), so the surface it ends on
+        // sits at `dist == pr.w`: light out to just past it, nothing behind where the beam stopped.
+        if dist > pr.w + 32.0 || dist < 0.001 {
+            continue;
+        }
+        let l = to_light / dist;
+        let cos_a = dot(-l, dc.xyz);
+        if cos_a <= dc.w {
+            continue;
+        }
+        let cone = smoothstep(dc.w, mix(dc.w, 1.0, 0.35), cos_a);
+        let falloff = clamp(1.0 - dist / 1280.0, 0.0, 1.0);
+        let facing = max(dot(normal, l), 0.0);
+        sum = sum + lights.spot_col[i].rgb * (cone * falloff * falloff * facing);
+    }
+    return sum;
+}
+
+// Colour-less fragment stage of the sky-face depth mask (GAP-136); the colour write mask is empty.
+@fragment
+fn fs_depth_only(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var uv = in.uv;
@@ -192,6 +230,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = albedo.rgb * lm * overbright_scale;
     }
 
+    if ent_mode != 1 && ent_mode != 2 && (debug_mode < 0.5 || debug_mode > 1.5) {
+        lit = lit + albedo.rgb * spot_light_rgb(in.world_pos, normalize(in.world_normal));
+    }
+
     var final_rgb = clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0));
 
     if u.gamma_params.w > 0.5 {
@@ -214,7 +256,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(final_rgb * ent.color.a, 1.0);
     }
     if ent_mode == 4 {
-        return vec4<f32>(final_rgb, albedo.a * in.alpha * ent.color.a);
+        // The baked vertex alpha only stands in for the entity blend when the entity draws as
+        // `kRenderNormal`; here `ent.color.a` is the networked renderamt, so applying both
+        // would square it.
+        return vec4<f32>(final_rgb, albedo.a * ent.color.a);
     }
     return vec4<f32>(final_rgb, albedo.a * in.alpha);
 }

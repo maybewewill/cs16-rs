@@ -759,6 +759,13 @@ impl DecalSpatialIndex {
         let mut overflow_faces = Vec::new();
 
         for brush in &draw_models {
+            // A renderamt-0 brush entity (kept as geometry so env_render can reveal it) must not
+            // collect decals while it is invisible.
+            if matches!(brush.render_mode, RenderMode::Transparent | RenderMode::Additive)
+                && brush.alpha <= 0.002
+            {
+                continue;
+            }
             let model = &map.models[brush.model_index];
             let offset = brush.origin + model.origin;
             let first = model.first_face.max(0) as usize;
@@ -1728,6 +1735,67 @@ impl BspMap {
         (verts, indices, spans)
     }
 
+    /// Triangulated `sky`-textured faces (CONTENTS_SKY brush faces) of world model `0`: the faces
+    /// [`Self::build_world_face_meshes`] leaves out. The renderer draws them depth-only before
+    /// the world so PVS geometry that lies behind a sky roof is occluded and never bleeds
+    /// through the skybox (GAP-136). Vertices only carry position and face normal.
+    pub fn build_sky_face_mesh(&self) -> (Vec<BspVertex>, Vec<u32>) {
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let Some(world) = self.models.first() else {
+            return (verts, indices);
+        };
+        let first = world.first_face.max(0) as usize;
+        let end = first
+            .saturating_add(world.num_faces.max(0) as usize)
+            .min(self.faces.len());
+        for face in &self.faces[first.min(end)..end] {
+            let Some(texinfo) = self.texinfos.get(face.texinfo as usize) else {
+                continue;
+            };
+            let Some(tex) = usize::try_from(texinfo.miptex)
+                .ok()
+                .and_then(|i| self.textures.get(i))
+            else {
+                continue;
+            };
+            if !is_sky_texture(&tex.name) {
+                continue;
+            }
+            let Some((poly_verts, ..)) = face_extents_and_st(
+                face,
+                texinfo,
+                &self.vertices_raw,
+                &self.edges,
+                &self.surf_edges,
+            ) else {
+                continue;
+            };
+            let normal = self.planes.get(face.plane as usize).map_or(Vec3::Z, |p| {
+                if face.plane_side != 0 {
+                    -p.normal
+                } else {
+                    p.normal
+                }
+            });
+            let base = verts.len() as u32;
+            for p in &poly_verts {
+                verts.push(BspVertex {
+                    position: (*p + world.origin).to_array(),
+                    normal: normal.to_array(),
+                    uv: [0.0, 0.0],
+                    lm_uv: [0.0, 0.0],
+                    alpha: 1.0,
+                    flags: SURF_FLAG_NO_LIGHTMAP,
+                });
+            }
+            for i in 1..(poly_verts.len() as u32 - 1) {
+                indices.extend_from_slice(&[base, base + i, base + i + 1]);
+            }
+        }
+        (verts, indices)
+    }
+
     /// GoldSrc `R_LightPoint(point)` with vertical node raycast and 4-style lightstyle summation.
     pub fn sample_light_point_styled(&self, point: Vec3, style_values: &[f32; 64]) -> Vec3 {
         let Some(world) = self.models.first() else {
@@ -2191,36 +2259,6 @@ struct BrushDrawInfo {
     alpha: f32,
 }
 
-/// Brush entity classes the server moves, toggles or breaks at run time: each gets its own
-/// submodel batches drawn at the entity's networked origin/angles instead of being baked into the
-/// static world mesh at its spawn position.
-fn is_dynamic_brush_class(cls: &str) -> bool {
-    matches!(
-        cls,
-        "func_breakable"
-            | "func_door"
-            | "func_door_rotating"
-            | "momentary_door"
-            | "func_water"
-            | "func_pushable"
-            | "func_train"
-            | "func_tracktrain"
-            | "func_trackchange"
-            | "func_trackautochange"
-            | "func_plat"
-            | "func_platrot"
-            | "func_button"
-            | "func_rot_button"
-            | "momentary_rot_button"
-            | "func_rotating"
-            | "func_conveyor"
-            | "func_wall_toggle"
-            | "func_pendulum"
-            | "func_guntarget"
-            | "func_vehicle"
-    )
-}
-
 fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<BrushDrawInfo> {
     let mut draw_models = Vec::new();
     if !models.is_empty() {
@@ -2264,11 +2302,8 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
 
         let raw_mode = ent.get_i32("rendermode").unwrap_or(0);
         let raw_amt = ent.get_f32("renderamt").unwrap_or(255.0).clamp(0.0, 255.0);
-        // Invisible brush entity (e.g. func_wall with rendermode 2 & renderamt 0)
-        if matches!(raw_mode, 1 | 2 | 5) && raw_amt <= 0.5 {
-            continue;
-        }
-
+        // GAP-135: `renderamt == 0` submodels are kept. The networked renderamt (env_render,
+        // fades) decides per frame whether they are visible; the geometry must exist to reveal.
         let (render_mode, alpha) = match raw_mode {
             2 | 1 => (RenderMode::Transparent, raw_amt / 255.0),
             4 => (RenderMode::AlphaTest, 1.0),
@@ -2276,11 +2311,13 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
             _ => (RenderMode::Normal, 1.0),
         };
 
-        let dynamic_model = is_dynamic_brush_class(cls);
+        // GAP-135: every `*N` brush entity owns its submodel batches (`dynamic_tag = N`) and is
+        // drawn through the networked entity transform; none is merged into model 0, whose
+        // mesh `r_vis` replaces with the PVS-culled world faces.
         let origin = ent.get_vec3("origin").unwrap_or(Vec3::ZERO);
         draw_models.push(BrushDrawInfo {
             model_index,
-            dynamic_tag: if dynamic_model { model_index } else { 0 },
+            dynamic_tag: model_index,
             origin,
             render_mode,
             alpha,
@@ -2524,15 +2561,11 @@ fn build_render_geometry(
             let atlas_f = LIGHTMAP_ATLAS_SIZE as f32;
 
             for (&p, &(s, t)) in poly_verts.iter().zip(st_coords.iter()) {
-                // Static brushes are baked at their spawn position (`origin` key). Dynamic ones are
-                // drawn through the entity transform, which already carries the networked
-                // `origin`; adding the key here as well would apply it twice. (`dmodel_t.origin`
-                // is zero in compiled GoldSrc maps and origin-brush geometry is pre-centered.)
-                let world_pos = if brush.dynamic_tag != 0 {
-                    p + model.origin
-                } else {
-                    p + brush.origin + model.origin
-                };
+                // Brush submodels are drawn through the entity transform, which already carries
+                // the networked `origin`; adding the `origin` key here as well would apply it
+                // twice. (`dmodel_t.origin` is zero in compiled GoldSrc maps and origin-brush
+                // geometry is pre-centered.)
+                let world_pos = p + model.origin;
                 let lm_uv = if let Some((ax, ay)) = packed_slot {
                     let lu = (ax as f32 + (s / 16.0 - ext_min_s) + 0.5) / atlas_f;
                     let lv = (ay as f32 + (t / 16.0 - ext_min_t) + 0.5) / atlas_f;
@@ -3164,38 +3197,22 @@ mod tests {
             ("func_wall", "500 0 0"),
             ("func_friction", "300 0 0"),
         ]);
-        // Dynamic models 1..=3 get their own batches, un-offset (the entity transform adds origin).
-        for dyn_model in 1..=3usize {
+        // GAP-135: every brush entity (func_wall included) gets its own batches, un-offset (the
+        // entity transform adds the origin); func_friction is a volume and is never drawn.
+        for model in 1..=4usize {
             assert!(
-                batches.iter().any(|b| b.model_index == dyn_model),
-                "model {dyn_model} must be a separate dynamic batch"
+                batches.iter().any(|b| b.model_index == model),
+                "model {model} must be a separate dynamic batch"
             );
         }
         assert!(
-            !batches
-                .iter()
-                .any(|b| b.model_index == 4 || b.model_index == 5),
-            "static func_wall is baked into model 0 and func_friction is never drawn"
+            !batches.iter().any(|b| b.model_index == 5),
+            "func_friction is never drawn"
         );
         let xs: Vec<f32> = verts.iter().map(|v| v.position[0]).collect();
-        // 3 dynamic faces at raw coordinates (max x 16), the world face, and func_wall at +500.
-        assert!(
-            xs.iter().all(|x| *x <= 16.0 || (500.0..=516.0).contains(x)),
-            "{xs:?}"
-        );
-        assert!(
-            xs.iter().any(|x| (500.0..=516.0).contains(x)),
-            "func_wall keeps its origin"
-        );
-        assert!(
-            !xs.iter().any(|x| (300.0..=316.0).contains(x)),
-            "func_friction is skipped"
-        );
-        assert_eq!(
-            xs.len(),
-            3 * 5,
-            "world + 3 dynamic + func_wall, no func_friction"
-        );
+        // World face + four brush entity faces, all at raw coordinates (max x 16).
+        assert!(xs.iter().all(|x| *x <= 16.0), "origin key baked in: {xs:?}");
+        assert_eq!(xs.len(), 3 * 5, "world + 4 brush entities, no func_friction");
     }
 
     #[test]
@@ -3384,5 +3401,223 @@ mod tests {
             avg_ms < 0.05,
             "de_dust2 query_faces_in_sphere average {avg_ms:.4} ms exceeded 0.05 ms budget"
         );
+    }
+
+    // ---- GAP-135 / GAP-136 synthetic fixture -------------------------------------------------
+
+    fn flat_texture(name: &str) -> DecodedTexture {
+        DecodedTexture {
+            name: name.to_string(),
+            width: 16,
+            height: 16,
+            rgba: vec![255; 16 * 16 * 4],
+            alpha_test: false,
+        }
+    }
+
+    /// World model 0 = a wall quad and a `sky` roof quad; models 1..3 are one quad each. Quad `k`
+    /// is the 64-unit square at x in `[k*200, k*200+64]` so every quad is identifiable by x.
+    fn brush_fixture(entities: &str) -> BspMap {
+        let mut vertices_raw = Vec::new();
+        let mut edges = Vec::new();
+        let mut surf_edges = Vec::new();
+        let mut faces = Vec::new();
+        for k in 0..5u16 {
+            let x = f32::from(k) * 200.0;
+            let base = vertices_raw.len();
+            vertices_raw.extend([
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(x + 64.0, 0.0, 0.0),
+                Vec3::new(x + 64.0, 64.0, 0.0),
+                Vec3::new(x, 64.0, 0.0),
+            ]);
+            let first_edge = surf_edges.len() as i32;
+            for i in 0..4usize {
+                surf_edges.push(edges.len() as i32);
+                edges.push([(base + i) as u16, (base + (i + 1) % 4) as u16]);
+            }
+            faces.push(Face {
+                plane: 0,
+                plane_side: 0,
+                first_edge,
+                num_edges: 4,
+                // quad 1 is the sky roof, every other quad is a plain wall
+                texinfo: u16::from(k == 1),
+                styles: [255; 4],
+                lightmap_offset: -1,
+            });
+        }
+        let model = |first_face: i32, num_faces: i32| BspModel {
+            mins: Vec3::ZERO,
+            maxs: Vec3::splat(64.0),
+            origin: Vec3::ZERO,
+            head_nodes: [0; 4],
+            vis_leafs: 0,
+            first_face,
+            num_faces,
+        };
+        let texinfo = |miptex| TexInfo {
+            s_vec: Vec3::X,
+            s_shift: 0.0,
+            t_vec: Vec3::Y,
+            t_shift: 0.0,
+            miptex,
+            flags: 0,
+        };
+        BspMap {
+            name: "fixture".into(),
+            skyname: "desert".into(),
+            entities: parse_entities(entities),
+            spawns: Vec::new(),
+            hostage_spawns: Vec::new(),
+            brush_entities: Vec::new(),
+            planes: vec![Plane {
+                normal: Vec3::Z,
+                dist: 0.0,
+                plane_type: 2,
+            }],
+            vertices_raw,
+            visibility: Vec::new(),
+            nodes: Vec::new(),
+            texinfos: vec![texinfo(0), texinfo(1)],
+            faces,
+            lighting: Vec::new(),
+            clipnodes: Vec::new(),
+            leafs: Vec::new(),
+            mark_surfaces: Vec::new(),
+            edges,
+            surf_edges,
+            models: vec![model(0, 2), model(2, 1), model(3, 1), model(4, 1)],
+            textures: vec![flat_texture("wall"), flat_texture("sky")],
+            lightmap_atlas: LightmapAtlas {
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+                packed_faces: 0,
+            },
+            render_vertices: Vec::new(),
+            render_indices: Vec::new(),
+            batches: Vec::new(),
+        }
+    }
+
+    const BRUSH_ENTS: &str = r#"
+{ "classname" "worldspawn" }
+{ "classname" "func_wall" "model" "*1" "origin" "100 0 0" }
+{ "classname" "func_wall" "model" "*2" "rendermode" "2" "renderamt" "0" }
+{ "classname" "func_illusionary" "model" "*3" "rendermode" "5" "renderamt" "128" }
+"#;
+
+    fn batch_x_range(batch: &RenderBatch, verts: &[BspVertex], indices: &[u32]) -> (f32, f32) {
+        let ix =
+            &indices[batch.first_index as usize..(batch.first_index + batch.index_count) as usize];
+        let xs: Vec<f32> = ix.iter().map(|&i| verts[i as usize].position[0]).collect();
+        (
+            xs.iter().copied().fold(f32::INFINITY, f32::min),
+            xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        )
+    }
+
+    #[test]
+    fn gap_135_every_brush_entity_owns_its_batches_and_origin_is_not_baked() {
+        let map = brush_fixture(BRUSH_ENTS);
+        let (_, verts, indices, batches) = build_render_geometry(
+            &map.entities,
+            &map.planes,
+            &map.vertices_raw,
+            &map.texinfos,
+            &map.faces,
+            &map.lighting,
+            &map.edges,
+            &map.surf_edges,
+            &map.models,
+            &map.textures,
+        );
+        let mut by_model: std::collections::BTreeMap<usize, Vec<&RenderBatch>> =
+            Default::default();
+        for b in &batches {
+            by_model.entry(b.model_index).or_default().push(b);
+        }
+        assert_eq!(
+            by_model.keys().copied().collect::<Vec<_>>(),
+            vec![0, 1, 2, 3],
+            "func_wall, the renderamt-0 func_wall and func_illusionary each need their own \
+             model batches (model 0 must stay world only)"
+        );
+        // Model 0 holds only the wall quad at x in [0, 64]: nothing of the brush entities was
+        // baked into it (the sky face is not a world batch either).
+        for b in &by_model[&0] {
+            let (lo, hi) = batch_x_range(b, &verts, &indices);
+            assert!(
+                lo >= 0.0 && hi <= 64.0,
+                "world batch leaked brush geometry: {lo}..{hi}"
+            );
+        }
+        // Model 1's key `origin 100 0 0` is applied by the entity matrix only: the vertices stay
+        // at the compiled position (quad 2 spans x 400..464) instead of being shifted by 100.
+        let (lo, hi) = batch_x_range(by_model[&1][0], &verts, &indices);
+        assert_eq!((lo, hi), (400.0, 464.0), "origin key must not be baked in");
+        // renderamt 0 submodels stay so env_render can reveal them later (quad 3 at x 600).
+        let (lo, _) = batch_x_range(by_model[&2][0], &verts, &indices);
+        assert_eq!(lo, 600.0);
+        assert_eq!(by_model[&2][0].render_mode, RenderMode::Transparent);
+        // Additive func_illusionary keeps its mode.
+        assert_eq!(by_model[&3][0].render_mode, RenderMode::Additive);
+    }
+
+    #[test]
+    fn gap_135_invisible_brush_entities_collect_no_decals_but_visible_ones_do() {
+        let map = brush_fixture(BRUSH_ENTS);
+        let index = DecalSpatialIndex::build(&map);
+        // Quad k spans x in [k*200, k*200+64] at z = 0; probe 2 units above its centre.
+        let probe = |k: f32| {
+            index
+                .query_sphere(Vec3::new(k * 200.0 + 32.0, 32.0, 2.0), 8.0)
+                .len()
+        };
+        assert!(probe(0.0) > 0, "world wall takes decals");
+        // func_wall's `origin "100 0 0"` is part of where the decal faces stand.
+        assert!(
+            !index
+                .query_sphere(Vec3::new(532.0, 32.0, 2.0), 8.0)
+                .is_empty(),
+            "func_wall (model 1, quad 2 + origin) takes decals"
+        );
+        assert_eq!(probe(3.0), 0, "renderamt 0 func_wall (model 2, quad 3) is invisible");
+        assert!(probe(4.0) > 0, "additive func_illusionary (model 3, quad 4) is visible");
+    }
+
+    #[test]
+    fn gap_135_world_face_meshes_cover_model_zero_only() {
+        let map = brush_fixture(BRUSH_ENTS);
+        let (verts, _idx, spans) = map.build_world_face_meshes();
+        assert!(spans[0].is_some(), "world wall face is in the PVS mesh");
+        assert!(
+            spans[2..].iter().all(Option::is_none),
+            "brush entity faces must never be part of the PVS world mesh"
+        );
+        assert!(verts.iter().all(|v| v.position[0] <= 64.0));
+    }
+
+    #[test]
+    fn gap_136_sky_faces_form_their_own_depth_mesh_and_leave_the_world_mesh() {
+        let map = brush_fixture(BRUSH_ENTS);
+        let (sky_verts, sky_idx) = map.build_sky_face_mesh();
+        assert_eq!(sky_verts.len(), 4, "one quad of sky");
+        assert_eq!(sky_idx.len(), 6);
+        assert!(
+            sky_verts
+                .iter()
+                .all(|v| (200.0..=264.0).contains(&v.position[0])),
+            "sky roof quad is quad 1 (x 200..264)"
+        );
+        assert!(sky_idx.iter().all(|&i| (i as usize) < sky_verts.len()));
+        // The sky face is absent from the colour meshes, present only in the mask.
+        let (_, _, spans) = map.build_world_face_meshes();
+        assert!(spans[1].is_none());
+        // A map without sky has an empty mask.
+        let mut no_sky = brush_fixture(BRUSH_ENTS);
+        no_sky.faces[1].texinfo = 0;
+        assert!(no_sky.build_sky_face_mesh().0.is_empty());
     }
 }

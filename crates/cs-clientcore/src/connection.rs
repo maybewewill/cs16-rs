@@ -1375,13 +1375,21 @@ impl<T: PacketTransport> Connection<T> {
                 self.state = ConnState::Disconnected(reason.trim_end_matches('\n').to_string());
             }
             SvcMessage::ServerInfo(info) => {
+                // A server that changes level without the `reconnect` stufftext sends a fresh
+                // `svc_serverinfo` while we are in game: start a new sign-on (drop the old
+                // map's state, answer with `sendres`) instead of wedging in `InGame`.
+                let restart = self.state == ConnState::InGame;
+                if restart {
+                    self.forget_map();
+                    self.state = ConnState::Signon;
+                }
                 self.signon_progress = Some(now);
                 self.view_entity = None;
                 if let Some(rec) = self.recorder.as_mut() {
                     rec.set_map_info(&info.map_path, &info.game_dir, info.map_crc);
                 }
                 self.server_info = Some(*info);
-                if signon {
+                if signon || restart {
                     self.send_stringcmd("sendres");
                 }
             }
@@ -2088,6 +2096,59 @@ mod fx_tests {
         assert!(conn.movevars.is_none());
         assert!(conn.fx.tempents.active().is_empty());
         assert_eq!(conn.fx.hud.health, 77);
+    }
+
+    fn serverinfo_for(map: &str) -> ServerInfoMsg {
+        ServerInfoMsg {
+            protocol: 48,
+            spawn_count: 2,
+            map_crc: 0xABCD,
+            client_dll_md5: [0; 16],
+            max_clients: 32,
+            player_slot: 0,
+            is_deathmatch: true,
+            game_dir: "cstrike".into(),
+            hostname: "t".into(),
+            map_path: map.into(),
+            map_cycle: String::new(),
+            vac_secure: false,
+        }
+    }
+
+    #[test]
+    fn gap_108_serverinfo_while_ingame_restarts_signon_and_sends_sendres() {
+        let mut conn = connection();
+        conn.chan = Some(NetChan::new(FRAGMENT_C2S_SIZE));
+        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))), 0.0);
+        conn.state = ConnState::InGame;
+        conn.view_entity = Some(9);
+        conn.frame_times.push_back(1.0);
+        conn.signon_num = 3;
+        let before = conn.chan.as_ref().unwrap().pending_reliable_bytes();
+
+        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/b.bsp"))), 5.0);
+
+        assert_eq!(conn.state, ConnState::Signon, "must re-enter sign-on");
+        assert_eq!(conn.view_entity, None);
+        assert!(conn.frame_times.is_empty(), "old map frames forgotten");
+        assert_eq!(conn.signon_num, 0);
+        assert_eq!(conn.server_info().unwrap().map_path, "maps/b.bsp");
+        let after = conn.chan.as_ref().unwrap().pending_reliable_bytes();
+        assert!(after > before, "`sendres` must be queued for the new map");
+    }
+
+    #[test]
+    fn gap_108_setview_switches_and_resets_camera_entity() {
+        let mut conn = connection();
+        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))), 0.0);
+        conn.handle_svc(SvcMessage::SetView(77), 0.1);
+        assert_eq!(conn.view_entity(), Some(77));
+        // Local player is slot 0 -> entity 1: resets to the own view.
+        conn.handle_svc(SvcMessage::SetView(1), 0.2);
+        assert_eq!(conn.view_entity(), None);
+        conn.handle_svc(SvcMessage::SetView(5), 0.3);
+        conn.handle_svc(SvcMessage::SetView(0), 0.4);
+        assert_eq!(conn.view_entity(), None);
     }
 
     #[test]
