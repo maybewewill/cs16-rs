@@ -813,6 +813,9 @@ pub struct ViewBuilder {
     pmodel_short_cache: HashMap<ModelHandle, Option<String>>,
     /// `cl_gaitestimation`, refreshed each frame from the console variables.
     gait_estimation: bool,
+    /// `cl_entity_t.mouth.mouthopen` per entity number (audio-thread lip sync), see
+    /// [`ViewBuilder::set_entity_mouths`].
+    entity_mouths: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1206,6 +1209,7 @@ impl ViewBuilder {
             vm_key_scratch: String::new(),
             pmodel_short_cache: HashMap::new(),
             gait_estimation: true,
+            entity_mouths: Vec::new(),
         }
     }
 
@@ -1776,6 +1780,20 @@ impl ViewBuilder {
             is_demo,
         );
         (out, reg)
+    }
+
+    /// Stores the audio thread's per-entity `mouthopen` (`CHAN_VOICE` sounds and network voice),
+    /// indexed by entity number, for the studio mouth bone controller.
+    pub fn set_entity_mouths(&mut self, mouths: Vec<u8>) {
+        self.entity_mouths = mouths;
+    }
+
+    /// `mouthopen` of entity `number`, `0` (closed) when nothing is speaking through it.
+    fn entity_mouth(&self, number: u16) -> u8 {
+        self.entity_mouths
+            .get(usize::from(number))
+            .copied()
+            .unwrap_or(0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3253,6 +3271,7 @@ impl ViewBuilder {
         r.scale = s.scale;
         r.solid = s.solid as i32;
         r.controllers = s.controller;
+        r.mouth = self.entity_mouth(e.number);
         r.blending = s.blending;
         r.scroll_speed = conveyor_scroll_speed(e.rendercolor);
 
@@ -5316,6 +5335,53 @@ mod tests {
             "pitch -15 packed maps to blend_pitch 255"
         );
         assert_eq!(r.controllers, [127, 127, 127, 127]);
+    }
+
+    #[test]
+    fn gap_148_render_entity_carries_the_audio_driven_mouth_of_its_entity() {
+        use cs_clientcore::PrecacheEntry;
+        use cs_clientcore::interp::VisibleEntity;
+        use cs_proto48::delta::GoldSrcEntityState;
+
+        let mut builder = ViewBuilder::new();
+        let mut precache = PrecacheTables::default();
+        precache.models.insert(
+            2,
+            PrecacheEntry {
+                name: "models/player/leet/leet.mdl".into(),
+                download_size: 0,
+                flags: 0,
+            },
+        );
+        builder.ensure_registry(&precache);
+        let mk = |number: u16| VisibleEntity {
+            number,
+            kind: EntityKind::Player,
+            model: CoreModelKind::Studio,
+            modelindex: 2,
+            origin: Vec3::ZERO,
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: true,
+            latched: Default::default(),
+            state: GoldSrcEntityState::default(),
+        };
+        let mut mouths = vec![0u8; 64];
+        mouths[5] = 77;
+        builder.set_entity_mouths(mouths);
+        let mut prev = Vec::new();
+        let speaking = builder.render_entity(&mk(5), 0.016, 1.0, &mut prev).expect("p5");
+        let silent = builder.render_entity(&mk(6), 0.016, 1.0, &mut prev).expect("p6");
+        let beyond = builder.render_entity(&mk(500), 0.016, 1.0, &mut prev).expect("p500");
+        assert_eq!(speaking.mouth, 77);
+        assert_eq!(silent.mouth, 0);
+        assert_eq!(beyond.mouth, 0, "entities past the table are closed, not a panic");
     }
 
     #[test]

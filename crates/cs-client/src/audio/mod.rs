@@ -5,6 +5,7 @@
 pub mod dsp;
 pub mod impacts;
 pub mod mixer;
+pub mod mouth;
 pub mod music;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;

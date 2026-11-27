@@ -30,6 +30,8 @@ pub const STUDIO_LX: i32 = 0x0040;
 pub const STUDIO_LY: i32 = 0x0080;
 pub const STUDIO_LZ: i32 = 0x0100;
 pub const STUDIO_RLOOP: i32 = 0x8000;
+/// `STUDIO_TYPES`: mask of the controller type bits (excludes `STUDIO_RLOOP`).
+pub const STUDIO_TYPES: i32 = 0x7FFF;
 
 /// Extra `mstudioseqdesc_t` motion & bounding-box metadata (offsets `+68..+120`) parsed from
 /// GoldSrc StudioModel v10 headers without altering [`MdlSequence`]'s public struct layout.
@@ -995,8 +997,10 @@ impl StudioModel {
     pub fn compute_controller_adj(&self, controller: &[u8; 4], mouth: u8) -> [f32; 8] {
         let mut adj = [0.0f32; 8];
         for (slot, ctrl) in self.controllers.iter().take(8).enumerate() {
-            let mut value = if ctrl.index == 4 {
-                ctrl.start + (f32::from(mouth) / 64.0) * (ctrl.end - ctrl.start)
+            let value = if ctrl.index > 3 {
+                // Controller 4 and up is the mouth: `mouthopen / 64`, clamped to 1.
+                let t = (f32::from(mouth) / 64.0).min(1.0);
+                (1.0 - t) * ctrl.start + t * ctrl.end
             } else if let Some(&raw) = usize::try_from(ctrl.index)
                 .ok()
                 .and_then(|idx| controller.get(idx))
@@ -1005,15 +1009,20 @@ impl StudioModel {
                     f32::from(raw) * (360.0 / 256.0) + ctrl.start
                 } else {
                     let t = (f32::from(raw) / 255.0).clamp(0.0, 1.0);
-                    ctrl.start + t * (ctrl.end - ctrl.start)
+                    (1.0 - t) * ctrl.start + t * ctrl.end
                 }
             } else {
                 continue;
             };
-            if (ctrl.kind & (STUDIO_XR | STUDIO_YR | STUDIO_ZR)) != 0 {
-                value = value.to_radians();
+            // `switch (type & STUDIO_TYPES)`: only the six exact X/Y/Z and XR/YR/ZR types write
+            // `adj[j]`; the rotational ones convert degrees to radians here.
+            match ctrl.kind & STUDIO_TYPES {
+                STUDIO_XR | STUDIO_YR | STUDIO_ZR => {
+                    adj[slot] = value * (std::f32::consts::PI / 180.0);
+                }
+                STUDIO_X | STUDIO_Y | STUDIO_Z => adj[slot] = value,
+                _ => {}
             }
-            adj[slot] = value;
         }
         adj
     }
@@ -2649,5 +2658,148 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gap_148_controller_tests {
+    use super::*;
+
+    fn bone(name: &str, bonecontroller: [i32; 6], rot_scale: f32) -> MdlBone {
+        MdlBone {
+            name: name.into(),
+            parent: -1,
+            bonecontroller,
+            default_pos: Vec3::ZERO,
+            default_rot: Vec3::ZERO,
+            pos_scale: Vec3::ONE,
+            rot_scale: Vec3::splat(rot_scale),
+        }
+    }
+
+    fn ctrl(kind: i32, start: f32, end: f32, index: i32) -> MdlBoneController {
+        MdlBoneController {
+            bone: 0,
+            kind,
+            start,
+            end,
+            rest: 0,
+            index,
+        }
+    }
+
+    /// A model of static (animation-less) bones: the controllers are the only thing that moves them.
+    fn model(bones: Vec<MdlBone>, controllers: Vec<MdlBoneController>) -> StudioModel {
+        let seq = MdlSequence {
+            label: "idle".into(),
+            fps: 30.0,
+            flags: 1,
+            num_frames: 1,
+            num_blends: 1,
+            blend_type: [0, 0],
+            blend_start: [0.0, 0.0],
+            blend_end: [0.0, 0.0],
+            seqgroup: 0,
+            anim_index: 0,
+            events: Vec::new(),
+            bone_anims: Vec::new(),
+            blends: Vec::new(),
+        };
+        StudioModel {
+            name: "gap148.mdl".into(),
+            bones,
+            controllers,
+            attachments: Vec::new(),
+            hitboxes: Vec::new(),
+            sequences: vec![seq],
+            seq_groups: Vec::new(),
+            textures: Vec::new(),
+            skin_families: Vec::new(),
+            bodyparts: Vec::new(),
+        }
+    }
+
+    fn yaw_deg(m: &Mat4) -> f32 {
+        let x = m.x_axis.truncate();
+        x.y.atan2(x.x).to_degrees()
+    }
+
+    fn eval(mdl: &StudioModel, controller: [u8; 4], mouth: u8) -> Vec<Mat4> {
+        mdl.evaluate_bones_full(&BoneEvalParams {
+            sequence: 0,
+            controller,
+            mouth,
+            ..BoneEvalParams::default()
+        })
+    }
+
+    #[test]
+    fn gap_148_controller_adj_is_indexed_by_slot_converted_to_radians_and_skips_rot_scale() {
+        // Slot 0 reads controller byte 2, slot 1 reads byte 0 (index != slot on purpose).
+        let mdl = model(
+            vec![
+                // rot_scale 0.001 (a real player.mdl value) must not scale the controller.
+                bone("a", [-1, -1, -1, -1, -1, 1], 0.001),
+                bone("b", [-1, -1, -1, -1, -1, 0], 0.001),
+            ],
+            vec![
+                ctrl(STUDIO_ZR, -45.0, 45.0, 2),
+                ctrl(STUDIO_ZR, 0.0, 90.0, 0),
+            ],
+        );
+        let adj = mdl.compute_controller_adj(&[255, 0, 255, 0], 0);
+        assert!((adj[0] - 45.0f32.to_radians()).abs() < 1e-5, "slot 0: {adj:?}");
+        assert!((adj[1] - 90.0f32.to_radians()).abs() < 1e-5, "slot 1: {adj:?}");
+        let m = eval(&mdl, [255, 0, 255, 0], 0);
+        assert!((yaw_deg(&m[0]) - 90.0).abs() < 1e-3, "bone a follows slot 1: {}", yaw_deg(&m[0]));
+        assert!((yaw_deg(&m[1]) - 45.0).abs() < 1e-3, "bone b follows slot 0: {}", yaw_deg(&m[1]));
+    }
+
+    #[test]
+    fn gap_148_neutral_controllers_sit_at_the_middle_of_the_range() {
+        let mdl = model(
+            vec![bone("a", [-1, -1, -1, -1, -1, 0], 1.0)],
+            vec![ctrl(STUDIO_ZR, -40.0, 40.0, 0)],
+        );
+        // 127/255 is within half a step of the centre: ~ -0.157 deg, never a full deflection.
+        let m = eval(&mdl, [127; 4], 0);
+        assert!(yaw_deg(&m[0]).abs() < 0.2, "neutral yaw {}", yaw_deg(&m[0]));
+    }
+
+    #[test]
+    fn gap_148_rloop_controller_wraps_degrees_over_256_steps() {
+        let mdl = model(
+            vec![bone("a", [-1, -1, -1, -1, -1, 0], 1.0)],
+            vec![ctrl(STUDIO_ZR | STUDIO_RLOOP, 10.0, 0.0, 0)],
+        );
+        // byte 64 of 256 = quarter turn, plus `start`; `end` is ignored for a looping controller.
+        let adj = mdl.compute_controller_adj(&[64, 0, 0, 0], 0);
+        assert!((adj[0] - 100.0f32.to_radians()).abs() < 1e-5, "{adj:?}");
+        let m = eval(&mdl, [64, 0, 0, 0], 0);
+        assert!((yaw_deg(&m[0]) - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gap_148_mouth_controller_is_mouthopen_over_64_clamped() {
+        // Controller index 4 (>3) is the mouth; a translation type is not converted to radians.
+        let mdl = model(
+            vec![bone("jaw", [-1, -1, 0, -1, -1, -1], 1.0)],
+            vec![ctrl(STUDIO_Z, 0.0, 8.0, 4)],
+        );
+        let z = |mouth| eval(&mdl, [127; 4], mouth)[0].w_axis.z;
+        assert!(z(0).abs() < 1e-5);
+        assert!((z(32) - 4.0).abs() < 1e-4, "half open");
+        assert!((z(64) - 8.0).abs() < 1e-4, "fully open at 64");
+        assert!((z(200) - 8.0).abs() < 1e-4, "clamped at 1.0 above 64");
+    }
+
+    #[test]
+    fn gap_148_non_xyz_controller_types_leave_adj_zero() {
+        // `switch (type & STUDIO_TYPES)` only handles X/Y/Z/XR/YR/ZR.
+        let mdl = model(
+            vec![bone("a", [0, -1, -1, -1, -1, -1], 1.0)],
+            vec![ctrl(STUDIO_LX, 0.0, 10.0, 0)],
+        );
+        assert_eq!(mdl.compute_controller_adj(&[255; 4], 0)[0], 0.0);
     }
 }

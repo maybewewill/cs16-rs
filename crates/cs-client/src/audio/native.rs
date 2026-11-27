@@ -25,6 +25,7 @@ use crate::audio::mixer::{
     GoldSrcMixer, ListenerState, MIX_SAMPLE_RATE, PredecodedVoxWord, SND_FL_CHANGE_PITCH,
     SND_FL_CHANGE_VOL, normalize_sound_path, trim_wav_percent,
 };
+use crate::audio::mouth::MouthTable;
 use crate::audio::music::{MusicCommand, MusicController};
 use crate::audio::sentences::{SentenceTable, VoxWord};
 use crate::audio::voice::VoiceManager;
@@ -433,6 +434,7 @@ pub struct AudioEngine {
     recording: bool,
     sentences_loaded: bool,
     dropped_commands: u64,
+    mouths: Arc<MouthTable>,
 }
 
 impl Default for AudioEngine {
@@ -444,7 +446,9 @@ impl Default for AudioEngine {
 impl AudioEngine {
     pub fn new() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<AudioCommand>(AUDIO_CMD_QUEUE_CAPACITY);
-        let source = SharedMixerSource::new(GoldSrcMixer::new(), cmd_rx);
+        let mixer = GoldSrcMixer::new();
+        let mouths = mixer.mouth_table();
+        let source = SharedMixerSource::new(mixer, cmd_rx);
         let (sink, mixer_player) =
             match DeviceSinkBuilder::from_default_device().and_then(|b| b.open_stream()) {
                 Ok(mut s) => {
@@ -475,6 +479,7 @@ impl AudioEngine {
             recording: false,
             sentences_loaded: false,
             dropped_commands: 0,
+            mouths,
         }
     }
 
@@ -482,8 +487,10 @@ impl AudioEngine {
     /// for headless verification and unit/integration testing.
     pub fn new_offline() -> (Self, OfflineAudioMixer) {
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<AudioCommand>(AUDIO_CMD_QUEUE_CAPACITY);
+        let mixer = GoldSrcMixer::new();
+        let mouths = mixer.mouth_table();
         let offline = OfflineAudioMixer {
-            source: SharedMixerSource::new(GoldSrcMixer::new(), cmd_rx),
+            source: SharedMixerSource::new(mixer, cmd_rx),
         };
         let engine = Self {
             sink: None,
@@ -500,6 +507,7 @@ impl AudioEngine {
             recording: false,
             sentences_loaded: false,
             dropped_commands: 0,
+            mouths,
         };
         (engine, offline)
     }
@@ -1103,6 +1111,12 @@ impl AudioEngine {
             }
         }
         self.voice.take_outgoing()
+    }
+
+    /// `cl_entity_t.mouth.mouthopen` of every entity, driven by `CHAN_VOICE` sounds and network
+    /// voice amplitude on the audio thread (index = entity number).
+    pub fn entity_mouths(&self) -> Vec<u8> {
+        self.mouths.snapshot()
     }
 
     pub fn active_speakers(&self, now: f64) -> Vec<u8> {

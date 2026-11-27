@@ -3285,6 +3285,9 @@ impl Cs16App {
             self.session.send_voice_data(&outgoing_voice);
         }
         let voice_speakers = self.audio.active_speakers(sess_now_voice);
+        self.session
+            .view
+            .set_entity_mouths(self.audio.entity_mouths());
         let voice_local_talking = self.audio.is_local_transmitting(sess_now_voice);
         let paused = self.any_modal_open();
         let names = self.session.player_names();

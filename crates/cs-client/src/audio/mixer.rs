@@ -15,6 +15,7 @@ use cs_vfs::Vfs;
 use glam::Vec3;
 
 use crate::audio::dsp::RoomDsp;
+use crate::audio::mouth::{MOUTH_SAMPLE_STRIDE, MouthTable, MouthTracker};
 use crate::audio::sentences::{SentenceTable, VoxWord};
 use crate::audio::wav::{DecodedWav, decode_wav};
 
@@ -168,6 +169,8 @@ struct ChannelSlot {
     vox_queue: VecDeque<VoxItem>,
     pause_remaining: usize,
     age: u64,
+    /// `CHAN_VOICE` lip-sync amplitude window (`SND_MoveMouth`).
+    mouth: MouthTracker,
 }
 
 impl Default for ChannelSlot {
@@ -192,6 +195,7 @@ impl Default for ChannelSlot {
             vox_queue: VecDeque::new(),
             pause_remaining: 0,
             age: 0,
+            mouth: MouthTracker::default(),
         }
     }
 }
@@ -202,6 +206,7 @@ struct VoiceStream {
     queue: VecDeque<f32>,
     phase: f64,
     gain: f32,
+    mouth: MouthTracker,
 }
 
 pub struct GoldSrcMixer {
@@ -222,6 +227,8 @@ pub struct GoldSrcMixer {
     timescale: f32,
     next_age: u64,
     fade_sample_acc: usize,
+    mouths: Arc<MouthTable>,
+    mouth_published: Vec<u16>,
 }
 
 impl Default for GoldSrcMixer {
@@ -250,7 +257,15 @@ impl GoldSrcMixer {
             timescale: 1.0,
             next_age: 1,
             fade_sample_acc: 0,
+            mouths: MouthTable::shared(),
+            mouth_published: Vec::new(),
         }
+    }
+
+    /// Shared `entity -> mouthopen` table the audio thread publishes `CHAN_VOICE` / network
+    /// voice amplitude into (`cl_entity_t.mouth.mouthopen`).
+    pub fn mouth_table(&self) -> Arc<MouthTable> {
+        Arc::clone(&self.mouths)
     }
 
     pub fn snd_occlusion(&self) -> bool {
@@ -789,6 +804,7 @@ impl GoldSrcMixer {
             vox_queue: VecDeque::new(),
             pause_remaining: 0,
             age,
+            mouth: MouthTracker::default(),
         };
     }
 
@@ -893,6 +909,7 @@ impl GoldSrcMixer {
             vox_queue: queue,
             pause_remaining: first.pause_samples,
             age,
+            mouth: MouthTracker::default(),
         };
     }
 
@@ -1007,7 +1024,15 @@ impl GoldSrcMixer {
                 if !ch.active {
                     continue;
                 }
+                let src_rate = ch.wav.as_ref().map(|w| w.sample_rate);
                 let (sl, sr) = sample_channel(ch, self.timescale, lerping, hisound);
+                if ch.channel == chan::VOICE
+                    && !ch.is_static
+                    && let Some(rate) = src_rate
+                {
+                    ch.mouth
+                        .feed((sl + sr) * 0.5, mouth_stride_frames(rate));
+                }
                 sum_l += sl * ch.left_gain;
                 sum_r += sr * ch.right_gain;
             }
@@ -1023,6 +1048,7 @@ impl GoldSrcMixer {
                 let frac = (vs.phase - idx0 as f64) as f32;
                 let s0 = vs.queue.front().copied().unwrap_or(0.0);
                 let s1 = vs.queue.get(1).copied().unwrap_or(s0);
+                vs.mouth.feed(s0, mouth_stride_frames(vs.sample_rate));
                 let val = (s0 + (s1 - s0) * frac) * vs.gain;
                 voice_l += val;
                 voice_r += val;
@@ -1040,7 +1066,49 @@ impl GoldSrcMixer {
             out_stereo_interleaved[frame_idx * 2] = out_l;
             out_stereo_interleaved[frame_idx * 2 + 1] = out_r;
         }
+        self.publish_mouths();
     }
+
+    /// Publishes each speaking entity's `mouthopen`; entities whose voice sound ended close.
+    fn publish_mouths(&mut self) {
+        let mut now: Vec<(u16, u8)> = Vec::new();
+        for ch in &mut self.dynamic {
+            if ch.active && ch.channel == chan::VOICE && ch.entity != 0 {
+                now.push((ch.entity, ch.mouth.mouthopen()));
+            } else {
+                ch.mouth.reset();
+            }
+        }
+        for (slot, vs) in self.voice_streams.iter_mut().enumerate() {
+            if vs.queue.is_empty() {
+                vs.mouth.reset();
+            } else {
+                // Network voice from player slot `n` speaks through entity `n + 1`.
+                now.push((slot as u16 + 1, vs.mouth.mouthopen()));
+            }
+        }
+        for &ent in &self.mouth_published {
+            if !now.iter().any(|&(e, _)| e == ent) {
+                self.mouths.set(ent, 0);
+            }
+        }
+        self.mouth_published.clear();
+        // Several voice sounds on one entity: the widest mouth wins.
+        let mut best: HashMap<u16, u8> = HashMap::new();
+        for (ent, open) in now {
+            let e = best.entry(ent).or_insert(0);
+            *e = (*e).max(open);
+        }
+        for (ent, open) in best {
+            self.mouths.set(ent, open);
+            self.mouth_published.push(ent);
+        }
+    }
+}
+
+/// [`MOUTH_SAMPLE_STRIDE`] source frames expressed in mixer output frames.
+fn mouth_stride_frames(source_rate: u32) -> f64 {
+    MOUTH_SAMPLE_STRIDE * f64::from(MIX_SAMPLE_RATE) / f64::from(source_rate.max(1))
 }
 
 fn soft_clip(x: f32) -> f32 {
@@ -1604,5 +1672,67 @@ mod tests {
             None,
         );
         assert_eq!(mixer.active_channel_counts(), (6, 2));
+    }
+
+    #[test]
+    fn gap_148_chan_voice_sound_drives_entity_mouth_and_closes_when_it_ends() {
+        let mut mixer = GoldSrcMixer::new();
+        let table = mixer.mouth_table();
+        let wav = crate::audio::wav::decode_wav(&sine_wav(22_050, 300.0, 4_410, 0.5)).expect("wav");
+        mixer.start_2d_decoded(7, chan::VOICE, wav.clone(), 1.0, 100);
+        // The same wave on a non-voice channel of another entity must not move a mouth.
+        mixer.start_2d_decoded(9, chan::WEAPON, wav, 1.0, 100);
+        let mut out = vec![0.0f32; 2 * 4096];
+        mixer.mix_frames(&mut out);
+        let open = table.get(7);
+        assert!(
+            (16..=64).contains(&open),
+            "a 0.5-scale tone averages ~ 0.64 * 63 = 40 mouthopen, got {open}"
+        );
+        assert_eq!(table.get(9), 0, "only CHAN_VOICE lip-syncs");
+        assert_eq!(table.get(8), 0);
+        // 0.2 s of sound is long gone after another 0.5 s of mixing: the mouth closes.
+        for _ in 0..6 {
+            mixer.mix_frames(&mut out);
+        }
+        assert_eq!(table.get(7), 0, "mouth closes when the sound ends");
+    }
+
+    #[test]
+    fn gap_148_louder_voice_opens_the_mouth_wider() {
+        let open_for = |amp: f32| {
+            let mut mixer = GoldSrcMixer::new();
+            let table = mixer.mouth_table();
+            let wav =
+                crate::audio::wav::decode_wav(&sine_wav(22_050, 300.0, 22_050, amp)).expect("wav");
+            mixer.start_2d_decoded(3, chan::VOICE, wav, 1.0, 100);
+            let mut out = vec![0.0f32; 2 * 4096];
+            mixer.mix_frames(&mut out);
+            table.get(3)
+        };
+        let quiet = open_for(0.1);
+        let loud = open_for(0.9);
+        assert!(quiet < loud, "quiet {quiet} loud {loud}");
+        assert!(loud >= 40, "loud speech opens the mouth well past half: {loud}");
+    }
+
+    #[test]
+    fn gap_148_network_voice_stream_opens_the_speakers_entity_mouth() {
+        let mut mixer = GoldSrcMixer::new();
+        let table = mixer.mouth_table();
+        // Player slot 2 speaks: entity 3.
+        let pcm: Vec<f32> = (0..16_000)
+            .map(|i| 0.6 * (i as f32 * 0.2).sin())
+            .collect();
+        mixer.push_voice_pcm(2, 16_000, &pcm, 1.0);
+        let mut out = vec![0.0f32; 2 * 4096];
+        mixer.mix_frames(&mut out);
+        assert!(table.get(3) > 20, "speaking slot 2 -> entity 3: {}", table.get(3));
+        assert_eq!(table.get(2), 0);
+        // Run the buffer dry (1 s of voice at 16 kHz ~ 44100 output frames).
+        for _ in 0..12 {
+            mixer.mix_frames(&mut out);
+        }
+        assert_eq!(table.get(3), 0, "silent after the stream ends");
     }
 }
