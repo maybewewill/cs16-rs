@@ -321,6 +321,11 @@ pub trait AmxxCsHooks {
     fn set_user_health(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _hp: f32) -> bool {
         false
     }
+    /// `set_pev(pev_health)` of a player (fakemeta): the field is written and the game's copy
+    /// follows, a value of 0 or less does not kill. `false`: not handled.
+    fn set_pev_health(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _hp: f32) -> bool {
+        false
+    }
     /// `set_user_maxspeed` / `set_pev(pev_maxspeed)` of a player (a value `<= 0` restores the
     /// game's speed). `false`: not handled.
     fn set_user_maxspeed(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _speed: f32) -> bool {
@@ -3186,7 +3191,7 @@ impl AmxxNativeDispatch<'_, '_> {
         {
             let val = f32::from_bits(arg3 as u32);
             let handled = if field == pev_const::PEV_HEALTH {
-                self.hooks.set_user_health(slot, self.eng, val)
+                self.hooks.set_pev_health(slot, self.eng, val)
             } else {
                 self.hooks.set_user_maxspeed(slot, self.eng, val)
             };

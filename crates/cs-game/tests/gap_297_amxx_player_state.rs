@@ -91,3 +91,30 @@ fn gap_297_team_change_strips_bomb_defuser_and_vip() {
         assert!(!p.is_vip);
     });
 }
+
+#[test]
+fn gap_297_set_pev_health_zero_leaves_the_player_alive_until_the_next_damage() {
+    let mut b = team_bench(1);
+    b.run(|game, eng| {
+        // Fakemeta writes the field only: no kill, the game's copy and the edict agree.
+        assert!(AmxxCsHooks::set_pev_health(game, 0, eng, 0.0));
+        let me = eng.client_edict(0);
+        assert_eq!(eng.ent(me).unwrap().health, 0.0);
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(p.alive);
+        assert_eq!(p.health, 0.0);
+        // The next damage finishes the player.
+        game.damage_player(eng, 0, None, 1.0, dmg::GENERIC);
+        assert!(!game.state().players[0].as_ref().unwrap().alive);
+    });
+}
+
+#[test]
+fn gap_297_set_user_health_zero_is_a_client_kill() {
+    let mut b = team_bench(1);
+    b.run(|game, eng| {
+        assert!(AmxxCsHooks::set_user_health(game, 0, eng, 0.0));
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(!p.alive, "ClientKill killed the player");
+    });
+}

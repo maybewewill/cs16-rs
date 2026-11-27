@@ -3211,24 +3211,34 @@ pub(crate) fn kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool
 /// player is dead (the engine's `SV_Kill_f` says "Can't suicide -- allready dead!") and for a
 /// second after the last suicide.
 pub(crate) fn client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let now = eng.time();
-    let Some(p) = g
-        .players
-        .get_mut(usize::from(slot))
-        .and_then(Option::as_mut)
-    else {
+    let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
         return;
     };
     if p.health <= 0.0 {
         eng.client_print(slot, "Can't suicide -- allready dead!\n");
         return;
     }
+    game_client_kill(g, eng, slot);
+}
+
+/// The game's own `ClientKill` (what a module's `MDLL_ClientKill` calls, without the engine's
+/// `kill` command checks): refused for a second after the last suicide, otherwise the player
+/// kills itself. `false` when nothing happened.
+pub(crate) fn game_client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool {
+    let now = eng.time();
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
+        return false;
+    };
     // Prevent suiciding too often.
     if p.next_suicide_time > now {
-        return;
+        return false;
     }
     p.next_suicide_time = now + SUICIDE_DELAY;
-    kill(g, eng, slot);
+    kill(g, eng, slot)
 }
 
 /// `CBasePlayer::Disappear` (ReGameDLL `player.cpp` 3902-3972, read 2026-11-23, vanilla): the

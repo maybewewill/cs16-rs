@@ -113,8 +113,22 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
     }
 
     fn set_user_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
-        // AMXX `set_user_health` / `set_pev(pev_health)`: a living player with 0 HP or less dies.
+        // AMXX `set_user_health` (fun): 0 HP or less is a `ClientKill` of the player (it never
+        // writes the health); the call itself succeeds for any connected player.
+        if hp <= 0.0 {
+            let _ = crate::player::game_client_kill(self.0, eng, slot);
+            return self
+                .0
+                .players
+                .get(usize::from(slot))
+                .is_some_and(Option::is_some);
+        }
         mod_hooks::set_player_health(self.0, eng, slot, hp)
+    }
+
+    fn set_pev_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        // `set_pev(pev_health)` (fakemeta) only writes the field, whatever the value.
+        mod_hooks::set_player_health_field(self.0, eng, slot, hp)
     }
 
     fn set_user_maxspeed(&mut self, slot: u8, eng: &mut EngineApi<'_>, speed: f32) -> bool {
@@ -339,6 +353,10 @@ impl AmxxCsHooks for CsGame {
 
     fn set_user_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
         GameStateAmxxHooks(&mut self.state).set_user_health(slot, eng, hp)
+    }
+
+    fn set_pev_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        GameStateAmxxHooks(&mut self.state).set_pev_health(slot, eng, hp)
     }
 
     fn set_user_maxspeed(&mut self, slot: u8, eng: &mut EngineApi<'_>, speed: f32) -> bool {

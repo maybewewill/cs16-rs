@@ -818,6 +818,31 @@ pub fn set_player_health(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, h
     true
 }
 
+/// `set_pev(id, pev_health, hp)` of a player (fakemeta): only writes the entity variable, like
+/// the stock module. The game's own copy and the HUD follow it, the value is not clamped and a
+/// living player with 0 HP or less stays alive until the next damage kills it.
+pub fn set_player_health_field(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    hp: f32,
+) -> bool {
+    if !hp.is_finite() {
+        return false;
+    }
+    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        return false;
+    };
+    p.health = hp;
+    let id = eng.client_edict(slot);
+    if let Some(v) = eng.ent_mut(id) {
+        v.health = hp;
+    }
+    messages::health(eng, slot, hp.clamp(0.0, 255.0) as u8);
+    messages::broadcast_health_info(g, eng, slot, hp as i32);
+    true
+}
+
 pub fn set_player_max_health(g: &mut GameState, slot: u8, max_hp: f32) -> bool {
     if !max_hp.is_finite() || max_hp <= 0.0 {
         return false;
