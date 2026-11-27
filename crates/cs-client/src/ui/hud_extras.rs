@@ -461,8 +461,9 @@ pub fn draw_overview_map(
         Color32::WHITE,
     );
 
+    let aspect = rect.width() / rect.height().max(1.0);
     let to_screen = |xy: [f32; 2]| -> Pos2 {
-        let uv = ov.spec.world_to_overview_uv(xy);
+        let uv = ov.spec.world_to_overview_uv_aspect(xy, aspect);
         Pos2::new(
             rect.left() + uv[0].clamp(0.02, 0.98) * rect.width(),
             rect.top() + uv[1].clamp(0.02, 0.98) * rect.height(),

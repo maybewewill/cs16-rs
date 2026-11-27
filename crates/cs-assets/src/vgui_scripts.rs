@@ -19,7 +19,14 @@ pub struct OverviewSpec {
     pub rotated: bool,
     pub image: String,
     pub height: f32,
+    /// `inset` line of the `global` block (`left top width height`, in 640-wide
+    /// design units); `None` keeps the retail default picture-in-picture rect.
+    pub inset: Option<[f32; 4]>,
 }
+
+/// Retail `CHudSpectator` default for the 4:3 design aspect used when the real
+/// screen aspect is unknown.
+const OVERVIEW_DESIGN_ASPECT: f32 = 4.0 / 3.0;
 
 impl OverviewSpec {
     pub fn load(vfs: &Vfs, map_name: &str) -> Option<Self> {
@@ -37,10 +44,19 @@ impl OverviewSpec {
             rotated: false,
             image: String::new(),
             height: 0.0,
+            inset: None,
         };
         let mut i = 0usize;
         while i < tokens.len() {
             match tokens[i].to_ascii_uppercase().as_str() {
+                "INSET" if i + 4 < tokens.len() => {
+                    let mut v = [0.0f32; 4];
+                    for (k, slot) in v.iter_mut().enumerate() {
+                        *slot = tokens[i + 1 + k].parse().unwrap_or(0.0);
+                    }
+                    spec.inset = Some(v);
+                    i += 5;
+                }
                 "ZOOM" if i + 1 < tokens.len() => {
                     spec.zoom = tokens[i + 1].parse().unwrap_or(1.0);
                     i += 2;
@@ -71,20 +87,58 @@ impl OverviewSpec {
         spec
     }
 
-    /// Project world `[x, y]` coordinates into normalized `[0..1, 0..1]` overview image UV space.
-    /// Uses standard GoldSrc `CHudSpectator::UpdateMap`: `4096 / zoom` world width, `1024x768` 4:3 frame.
+    /// Project world `[x, y]` coordinates into normalized `[0..1, 0..1]` overview image UV space
+    /// for a 4:3 screen (the retail design aspect).
     pub fn world_to_overview_uv(&self, world_xy: [f32; 2]) -> [f32; 2] {
+        self.world_to_overview_uv_aspect(world_xy, OVERVIEW_DESIGN_ASPECT)
+    }
+
+    /// Inverse of the tile layout drawn by retail `CHudSpectator::DrawOverviewLayer`
+    /// (client.dll 0x10056240) for a screen of width/height `aspect`.
+    ///
+    /// Unrotated (`ROTATED 0`): image `u` runs along world `-y` starting at
+    /// `origin.y + 4096/zoom` over `8192 * (4/3) / (aspect * zoom)` units (8192/zoom at 4:3), image
+    /// `v` runs along world `-x` starting at `origin.x + 4096/(aspect*zoom)` over `6144/zoom`.
+    /// Rotated (`ROTATED 1`): `u` runs along world `+x` starting at `origin.x - 4096/zoom` over
+    /// `8192/zoom`, `v` along world `-y` starting at `origin.y + 4096/(aspect*zoom)` over
+    /// `8192/(aspect*zoom)`.
+    pub fn world_to_overview_uv_aspect(&self, world_xy: [f32; 2], aspect: f32) -> [f32; 2] {
         let zoom = self.zoom.max(0.05);
-        let x_scale = (4.0 / 3.0) * 1024.0 / zoom; // world span X (~5.46 * 256 / zoom)
-        let y_scale = 1024.0 / zoom;
+        let aspect = if aspect.is_finite() && aspect > 0.1 { aspect } else { OVERVIEW_DESIGN_ASPECT };
         let dx = world_xy[0] - self.origin[0];
         let dy = world_xy[1] - self.origin[1];
         if self.rotated {
-            [0.5 + dx / (y_scale * (4.0 / 3.0) * 3.0), 0.5 - dy / (x_scale * 2.25)]
+            let x_span = 8192.0 / zoom;
+            let y_span = 8192.0 / (aspect * zoom);
+            [
+                (dx + 4096.0 / zoom) / x_span,
+                (4096.0 / (aspect * zoom) - dy) / y_span,
+            ]
         } else {
-            let half_w = 4096.0 / zoom;
-            let half_h = half_w * 0.75;
-            [0.5 + dx / (half_w * 2.0), 0.5 - dy / (half_h * 2.0)]
+            // 8 x 6 tiles: the tile row count (6) times the x step 8192/zoom/8 gives the
+            // fixed 6144/zoom; the 8 tile columns times the y step give 8*8192/(6*aspect*zoom).
+            let x_span = 6144.0 / zoom;
+            let y_span = (8.0 * 8192.0 / 6.0) / (aspect * zoom);
+            [
+                (4096.0 / zoom - dy) / y_span,
+                (4096.0 / (aspect * zoom) - dx) / x_span,
+            ]
+        }
+    }
+
+    /// Picture-in-picture rect `[left, top, width, height]` in pixels for a screen `screen_w`
+    /// pixels wide (retail scales the `inset` numbers, or the 4,4,240,180 defaults, by
+    /// `screen_w / 640 + 0.5`).
+    pub fn inset_rect(&self, screen_w: f32) -> [f32; 4] {
+        let k = screen_w / 640.0 + 0.5;
+        match self.inset {
+            Some(v) => [
+                (v[0] * k).trunc(),
+                (v[1] * k).trunc(),
+                (v[2] * k).trunc(),
+                (v[3] * k).trunc(),
+            ],
+            None => [4.0, 4.0, (k * 240.0).trunc(), (k * 180.0).trunc()],
         }
     }
 }
@@ -553,6 +607,78 @@ fn tokenize_scr(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_122_unrotated_overview_runs_image_u_along_world_minus_y_and_v_along_minus_x() {
+        // de_dust2: ZOOM 1.50 ORIGIN -223 1097 ROTATED 0 (retail overviews/de_dust2.txt).
+        let ov = OverviewSpec::parse("global { ZOOM 1.50 ORIGIN -223 1097 -192 ROTATED 0 }");
+        let at = |x: f32, y: f32| ov.world_to_overview_uv([x, y]);
+        let c = at(-223.0, 1097.0);
+        assert!((c[0] - 0.5).abs() < 1e-5 && (c[1] - 0.5).abs() < 1e-5);
+        // +y (north) moves LEFT in the image: u spans 8192/zoom world units.
+        let north = at(-223.0, 1097.0 + 8192.0 / 1.5 * 0.25);
+        assert!((north[0] - 0.25).abs() < 1e-4 && (north[1] - 0.5).abs() < 1e-5);
+        // +x moves UP in the image: v spans 6144/zoom world units.
+        let east = at(-223.0 + 6144.0 / 1.5 * 0.25, 1097.0);
+        assert!((east[0] - 0.5).abs() < 1e-5 && (east[1] - 0.25).abs() < 1e-4);
+        // image corners: top-left is (+y, +x) extreme.
+        let tl = at(-223.0 + 3072.0 / 1.5, 1097.0 + 4096.0 / 1.5);
+        assert!(tl[0].abs() < 1e-4 && tl[1].abs() < 1e-4);
+        let br = at(-223.0 - 3072.0 / 1.5, 1097.0 - 4096.0 / 1.5);
+        assert!((br[0] - 1.0).abs() < 1e-4 && (br[1] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_122_rotated_overview_runs_u_along_plus_x_and_v_along_minus_y() {
+        // de_inferno: ZOOM 1.49 ORIGIN 490 1280 ROTATED 1.
+        let ov = OverviewSpec::parse("global { ZOOM 1.49 ORIGIN 490 1280 -64 ROTATED 1 }");
+        let z = 1.49f32;
+        let at = |x: f32, y: f32| ov.world_to_overview_uv([x, y]);
+        let c = at(490.0, 1280.0);
+        assert!((c[0] - 0.5).abs() < 1e-5 && (c[1] - 0.5).abs() < 1e-5);
+        let tl = at(490.0 - 4096.0 / z, 1280.0 + 3072.0 / z);
+        assert!(tl[0].abs() < 1e-4 && tl[1].abs() < 1e-4);
+        let br = at(490.0 + 4096.0 / z, 1280.0 - 3072.0 / z);
+        assert!((br[0] - 1.0).abs() < 1e-4 && (br[1] - 1.0).abs() < 1e-4);
+        // x grows rightwards, y grows upwards (v shrinks).
+        let right = at(490.0 + 1000.0, 1280.0);
+        assert!(right[0] > 0.5 && (right[1] - 0.5).abs() < 1e-5);
+        let up = at(490.0, 1280.0 + 1000.0);
+        assert!(up[1] < 0.5 && (up[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gap_122_overview_uv_uses_screen_aspect_like_retail_draw_overview_layer() {
+        let rot = OverviewSpec::parse("global { ZOOM 1 ORIGIN 0 0 0 ROTATED 1 }");
+        // Rotated: v span is 8192 / (aspect * zoom), still centred on the origin.
+        let wide = rot.world_to_overview_uv_aspect([0.0, 0.0], 16.0 / 9.0);
+        assert!((wide[0] - 0.5).abs() < 1e-5 && (wide[1] - 0.5).abs() < 1e-5);
+        let v = rot.world_to_overview_uv_aspect([0.0, -1000.0], 2.0)[1];
+        assert!((v - (0.5 + 1000.0 / (8192.0 / 2.0))).abs() < 1e-5);
+        // Unrotated is only centred at 4:3 (retail offsets are 4096/(aspect*zoom), 4096/zoom).
+        let unrot = OverviewSpec::parse("global { ZOOM 1 ORIGIN 0 0 0 ROTATED 0 }");
+        let c43 = unrot.world_to_overview_uv_aspect([0.0, 0.0], 4.0 / 3.0);
+        assert!((c43[0] - 0.5).abs() < 1e-5 && (c43[1] - 0.5).abs() < 1e-5);
+        let c169 = unrot.world_to_overview_uv_aspect([0.0, 0.0], 16.0 / 9.0);
+        assert!((c169[1] - (4096.0 / (16.0 / 9.0)) / 6144.0).abs() < 1e-5);
+        assert!((c169[1] - 0.5).abs() > 0.01);
+        // NaN/garbage aspect falls back to the design aspect.
+        let bad = unrot.world_to_overview_uv_aspect([10.0, 20.0], f32::NAN);
+        assert_eq!(bad, unrot.world_to_overview_uv([10.0, 20.0]));
+    }
+
+    #[test]
+    fn gap_122_overview_inset_line_parses_and_scales_like_client_dll() {
+        let none = OverviewSpec::parse("global { ZOOM 1 ORIGIN 0 0 0 ROTATED 0 }");
+        assert_eq!(none.inset, None);
+        // 640 wide: k = 1.5 -> default 4,4, 360x270.
+        assert_eq!(none.inset_rect(640.0), [4.0, 4.0, 360.0, 270.0]);
+        let ov = OverviewSpec::parse("global { ZOOM 2 INSET 10 20 200 100 ORIGIN 1 2 3 ROTATED 1 }");
+        assert_eq!(ov.inset, Some([10.0, 20.0, 200.0, 100.0]));
+        assert_eq!(ov.origin, [1.0, 2.0, 3.0]);
+        assert!(ov.rotated);
+        assert_eq!(ov.inset_rect(1280.0), [25.0, 50.0, 500.0, 250.0]);
+    }
 
     #[test]
     fn parses_overview_scr_cmdmenu_and_titles() {
