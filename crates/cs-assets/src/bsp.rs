@@ -2157,6 +2157,36 @@ struct BrushDrawInfo {
     alpha: f32,
 }
 
+/// Brush entity classes the server moves, toggles or breaks at run time: each gets its own
+/// submodel batches drawn at the entity's networked origin/angles instead of being baked into the
+/// static world mesh at its spawn position.
+fn is_dynamic_brush_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "func_breakable"
+            | "func_door"
+            | "func_door_rotating"
+            | "momentary_door"
+            | "func_water"
+            | "func_pushable"
+            | "func_train"
+            | "func_tracktrain"
+            | "func_trackchange"
+            | "func_trackautochange"
+            | "func_plat"
+            | "func_platrot"
+            | "func_button"
+            | "func_rot_button"
+            | "momentary_rot_button"
+            | "func_rotating"
+            | "func_conveyor"
+            | "func_wall_toggle"
+            | "func_pendulum"
+            | "func_guntarget"
+            | "func_vehicle"
+    )
+}
+
 fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<BrushDrawInfo> {
     let mut draw_models = Vec::new();
     if !models.is_empty() {
@@ -2192,6 +2222,7 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
             || cls == "func_escapezone"
             || cls == "func_vip_safetyzone"
             || cls == "func_ladder"
+            || cls == "func_friction"
             || cls == "env_sound"
         {
             continue;
@@ -2211,7 +2242,7 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
             _ => (RenderMode::Normal, 1.0),
         };
 
-        let dynamic_model = matches!(cls, "func_breakable" | "func_door" | "func_door_rotating");
+        let dynamic_model = is_dynamic_brush_class(cls);
         let origin = ent.get_vec3("origin").unwrap_or(Vec3::ZERO);
         draw_models.push(BrushDrawInfo {
             model_index,
@@ -2459,7 +2490,15 @@ fn build_render_geometry(
             let atlas_f = LIGHTMAP_ATLAS_SIZE as f32;
 
             for (&p, &(s, t)) in poly_verts.iter().zip(st_coords.iter()) {
-                let world_pos = p + brush.origin + model.origin;
+                // Static brushes are baked at their spawn position (`origin` key). Dynamic ones are
+                // drawn through the entity transform, which already carries the networked
+                // `origin`; adding the key here as well would apply it twice. (`dmodel_t.origin`
+                // is zero in compiled GoldSrc maps and origin-brush geometry is pre-centered.)
+                let world_pos = if brush.dynamic_tag != 0 {
+                    p + model.origin
+                } else {
+                    p + brush.origin + model.origin
+                };
                 let lm_uv = if let Some((ax, ay)) = packed_slot {
                     let lu = (ax as f32 + (s / 16.0 - ext_min_s) + 0.5) / atlas_f;
                     let lv = (ay as f32 + (t / 16.0 - ext_min_t) + 0.5) / atlas_f;
@@ -2982,6 +3021,128 @@ mod tests {
         assert_eq!(table.resolve(0, 0.15, 1.0), 3);
         // Plain texture unchanged
         assert_eq!(table.resolve(4, 0.5, 1.0), 4);
+    }
+
+    fn gap_127_fixture(classes: &[(&str, &str)]) -> (Vec<BspVertex>, Vec<RenderBatch>, usize) {
+        let mut entities = vec![Entity {
+            properties: HashMap::from([("classname".to_string(), "worldspawn".to_string())]),
+        }];
+        let mut models = Vec::new();
+        let mut faces = Vec::new();
+        // Model 0 (world) plus one single-face submodel per entity.
+        for i in 0..=classes.len() {
+            models.push(BspModel {
+                mins: Vec3::ZERO,
+                maxs: Vec3::ZERO,
+                origin: Vec3::ZERO,
+                head_nodes: [0; 4],
+                vis_leafs: 0,
+                first_face: i as i32,
+                num_faces: 1,
+            });
+            faces.push(Face {
+                plane: 0,
+                plane_side: 0,
+                first_edge: 0,
+                num_edges: 3,
+                texinfo: 0,
+                styles: [255; 4],
+                lightmap_offset: -1,
+            });
+        }
+        for (i, (cls, origin)) in classes.iter().enumerate() {
+            entities.push(Entity {
+                properties: HashMap::from([
+                    ("classname".to_string(), cls.to_string()),
+                    ("model".to_string(), format!("*{}", i + 1)),
+                    ("origin".to_string(), origin.to_string()),
+                ]),
+            });
+        }
+        let planes = vec![Plane {
+            normal: Vec3::Z,
+            dist: 0.0,
+            plane_type: 2,
+        }];
+        let verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 16.0, 0.0),
+            Vec3::new(16.0, 0.0, 0.0),
+        ];
+        let texinfos = vec![TexInfo {
+            s_vec: Vec3::X,
+            s_shift: 0.0,
+            t_vec: Vec3::Y,
+            t_shift: 0.0,
+            miptex: 0,
+            flags: 0,
+        }];
+        let edges = vec![[0u16, 0], [0, 1], [1, 2], [2, 0]];
+        let surf_edges = vec![1, 2, 3];
+        let textures = vec![DecodedTexture {
+            name: "wall".to_string(),
+            width: 16,
+            height: 16,
+            rgba: vec![255; 16 * 16 * 4],
+            alpha_test: false,
+        }];
+        let n_models = models.len();
+        let (_, v, _, b) = build_render_geometry(
+            &entities,
+            &planes,
+            &verts,
+            &texinfos,
+            &faces,
+            &[],
+            &edges,
+            &surf_edges,
+            &models,
+            &textures,
+        );
+        (v, b, n_models)
+    }
+
+    #[test]
+    fn gap_127_dynamic_brush_classes_are_not_baked_at_spawn_origin() {
+        let (verts, batches, _) = gap_127_fixture(&[
+            ("func_door_rotating", "700 0 0"),
+            ("func_pushable", "900 0 0"),
+            ("func_train", "1100 0 0"),
+            ("func_wall", "500 0 0"),
+            ("func_friction", "300 0 0"),
+        ]);
+        // Dynamic models 1..=3 get their own batches, un-offset (the entity transform adds origin).
+        for dyn_model in 1..=3usize {
+            assert!(
+                batches.iter().any(|b| b.model_index == dyn_model),
+                "model {dyn_model} must be a separate dynamic batch"
+            );
+        }
+        assert!(
+            !batches
+                .iter()
+                .any(|b| b.model_index == 4 || b.model_index == 5),
+            "static func_wall is baked into model 0 and func_friction is never drawn"
+        );
+        let xs: Vec<f32> = verts.iter().map(|v| v.position[0]).collect();
+        // 3 dynamic faces at raw coordinates (max x 16), the world face, and func_wall at +500.
+        assert!(
+            xs.iter().all(|x| *x <= 16.0 || (500.0..=516.0).contains(x)),
+            "{xs:?}"
+        );
+        assert!(
+            xs.iter().any(|x| (500.0..=516.0).contains(x)),
+            "func_wall keeps its origin"
+        );
+        assert!(
+            !xs.iter().any(|x| (300.0..=316.0).contains(x)),
+            "func_friction is skipped"
+        );
+        assert_eq!(
+            xs.len(),
+            3 * 5,
+            "world + 3 dynamic + func_wall, no func_friction"
+        );
     }
 
     #[test]
