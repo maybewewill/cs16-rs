@@ -333,8 +333,10 @@ mod tests {
     #[test]
     fn gap_162_fallback_text_is_atlas_hinted_not_egui_galley() {
         let ctx = egui::Context::default();
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0)));
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))),
+            ..Default::default()
+        };
         let mut sized = Vec2::ZERO;
         let mut out = ctx.run_ui(raw, |ui| {
             let painter = ui.painter().clone();

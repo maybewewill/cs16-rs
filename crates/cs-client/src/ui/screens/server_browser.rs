@@ -3275,7 +3275,7 @@ mod tests {
         assert_eq!(gi.evaluate_auto_retry().as_deref(), Some("3.3.3.3:27015"));
 
         let mut dead = GameInfoDialogState::new(full);
-        dead.refresh_with(|| GameInfoFetch::default());
+        dead.refresh_with(GameInfoFetch::default);
         assert!(wait_until(|| dead.poll_fetch()));
         assert_eq!(dead.status_message, "Server is not responding.");
     }

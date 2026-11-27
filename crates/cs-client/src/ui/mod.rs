@@ -341,7 +341,7 @@ pub fn draw_showspeed(ctx: &egui::Context, cvars: &CVarRegistry, speed_xy: f32) 
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::CENTER_BOTTOM,
         &label,
-        font.clone(),
+        font,
         Color32::from_black_alpha(230),
     );
     painter.hinted_text(
@@ -400,14 +400,14 @@ pub fn draw_showkeys(ctx: &egui::Context, cvars: &CVarRegistry, keys: &KeyDispla
             center + egui::vec2(1.0, 1.0),
             egui::Align2::CENTER_CENTER,
             lbl,
-            font.clone(),
+            font,
             Color32::from_black_alpha(220),
         );
         painter.hinted_text(
             center,
             egui::Align2::CENTER_CENTER,
             lbl,
-            font.clone(),
+            font,
             if on { text_active } else { text_idle },
         );
         x += w + gap;
@@ -463,7 +463,7 @@ pub fn draw_ljstats(
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::CENTER_CENTER,
         &label,
-        font.clone(),
+        font,
         Color32::from_black_alpha(230),
     );
     painter.hinted_text(
@@ -518,10 +518,10 @@ pub fn draw_showpos(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemetr
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::RIGHT_TOP,
             line,
-            font.clone(),
+            font,
             shadow,
         );
-        painter.hinted_text(pos, egui::Align2::RIGHT_TOP, line, font.clone(), white);
+        painter.hinted_text(pos, egui::Align2::RIGHT_TOP, line, font, white);
     }
 }
 
@@ -548,7 +548,7 @@ pub fn draw_r_speeds(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemet
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::RIGHT_TOP,
         &line,
-        font.clone(),
+        font,
         shadow,
     );
     painter.hinted_text(pos, egui::Align2::RIGHT_TOP, &line, font, white);
@@ -637,10 +637,10 @@ pub fn draw_net_graph_with_telemetry(
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::LEFT_TOP,
             line,
-            font.clone(),
+            font,
             shadow,
         );
-        painter.hinted_text(pos, egui::Align2::LEFT_TOP, line, font.clone(), text_color);
+        painter.hinted_text(pos, egui::Align2::LEFT_TOP, line, font, text_color);
     }
 
     if mode >= 3 {
@@ -903,21 +903,21 @@ pub fn draw_net_graph_with_telemetry(
         upd_pos + egui::vec2(1.0, 1.0),
         egui::Align2::LEFT_TOP,
         &upd_label,
-        font.clone(),
+        font,
         shadow,
     );
     painter.hinted_text(
         upd_pos,
         egui::Align2::LEFT_TOP,
         &upd_label,
-        font.clone(),
+        font,
         text_color,
     );
     painter.hinted_text(
         cmd_pos + egui::vec2(1.0, 1.0),
         egui::Align2::LEFT_TOP,
         &cmd_label,
-        font.clone(),
+        font,
         shadow,
     );
     painter.hinted_text(
@@ -970,10 +970,10 @@ pub fn draw_top_left_console_overlays(
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::LEFT_TOP,
             &label,
-            font.clone(),
+            font,
             Color32::BLACK,
         );
-        painter.hinted_text(pos, egui::Align2::LEFT_TOP, &label, font.clone(), col);
+        painter.hinted_text(pos, egui::Align2::LEFT_TOP, &label, font, col);
         y += 18.0;
     }
     if show_notify {
@@ -1003,14 +1003,14 @@ pub fn draw_top_left_console_overlays(
                 pos + egui::vec2(1.0, 1.0),
                 egui::Align2::LEFT_TOP,
                 clean,
-                font.clone(),
+                font,
                 Color32::BLACK,
             );
             painter.hinted_text(
                 pos,
                 egui::Align2::LEFT_TOP,
                 clean,
-                font.clone(),
+                font,
                 con_col,
             );
             y += 15.0;

@@ -691,28 +691,28 @@ pub fn show_scoreboard(
         Pos2::new(rect.left() + (6.5 * s_h).round(), top_y),
         egui::Align2::LEFT_TOP,
         hostname,
-        font_row.clone(),
+        font_row,
         cp.title_text,
     );
     painter.hinted_text(
         Pos2::new(x_score, top_y),
         egui::Align2::RIGHT_TOP,
         "Score",
-        font_row.clone(),
+        font_row,
         cp.base_text,
     );
     painter.hinted_text(
         Pos2::new(x_deaths, top_y),
         egui::Align2::RIGHT_TOP,
         "Deaths",
-        font_row.clone(),
+        font_row,
         cp.base_text,
     );
     painter.hinted_text(
         Pos2::new(x_ping, top_y),
         egui::Align2::RIGHT_TOP,
         "Latency",
-        font_row.clone(),
+        font_row,
         cp.base_text,
     );
 
@@ -750,14 +750,14 @@ pub fn show_scoreboard(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
             format!("{title}    -   {} {noun}", team_players.len()),
-            font_row.clone(),
+            font_row,
             col,
         );
         painter.hinted_text(
             Pos2::new(x_score, y),
             egui::Align2::RIGHT_TOP,
             team_rounds.to_string(),
-            font_row.clone(),
+            font_row,
             cp.base_text,
         );
         let team_line_y = y + (9.7 * s_h).round();
@@ -791,7 +791,7 @@ pub fn show_scoreboard(
                 Pos2::new(x_name, y),
                 egui::Align2::LEFT_TOP,
                 &p.name,
-                font_row.clone(),
+                font_row,
                 row_col,
             );
             let status = if p.dead {
@@ -810,7 +810,7 @@ pub fn show_scoreboard(
                     Pos2::new(x_status, y),
                     egui::Align2::LEFT_TOP,
                     status,
-                    font_row.clone(),
+                    font_row,
                     row_col,
                 );
             }
@@ -818,21 +818,21 @@ pub fn show_scoreboard(
                 Pos2::new(x_score, y),
                 egui::Align2::RIGHT_TOP,
                 p.frags.to_string(),
-                font_row.clone(),
+                font_row,
                 row_col,
             );
             painter.hinted_text(
                 Pos2::new(x_deaths, y),
                 egui::Align2::RIGHT_TOP,
                 p.deaths.to_string(),
-                font_row.clone(),
+                font_row,
                 row_col,
             );
             painter.hinted_text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
                 p.ping_label(),
-                font_row.clone(),
+                font_row,
                 row_col,
             );
             y += row_h;
@@ -855,7 +855,7 @@ pub fn show_scoreboard(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
             format!("Spectators    -   {} {noun}", specs.len()),
-            font_row.clone(),
+            font_row,
             cp.base_text,
         );
         let spec_line_y = y + (9.7 * s_h).round();
@@ -883,14 +883,14 @@ pub fn show_scoreboard(
                 Pos2::new(x_name, y),
                 egui::Align2::LEFT_TOP,
                 &p.name,
-                font_row.clone(),
+                font_row,
                 spec_col,
             );
             painter.hinted_text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
                 p.ping_label(),
-                font_row.clone(),
+                font_row,
                 spec_col,
             );
             y += row_h;

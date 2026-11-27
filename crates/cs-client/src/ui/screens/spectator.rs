@@ -945,7 +945,7 @@ fn draw_spec_hud_bars(
                 Pos2::new(name_x, rect.top() + 3.0),
                 egui::Align2::LEFT_TOP,
                 top_txt,
-                font_sm.clone(),
+                font_sm,
                 text_col,
             );
             let kd_txt = format!("{} / {}", p.frags, p.deaths);
@@ -953,7 +953,7 @@ fn draw_spec_hud_bars(
                 Pos2::new(rect.right() - if is_ct { 5.0 } else { 6.0 }, rect.top() + 3.0),
                 egui::Align2::RIGHT_TOP,
                 kd_txt,
-                font_xs.clone(),
+                font_xs,
                 Color32::from_rgb(204, 204, 204),
             );
 
@@ -968,7 +968,7 @@ fn draw_spec_hud_bars(
                 Pos2::new(name_x, row2_y),
                 egui::Align2::LEFT_TOP,
                 hp_txt,
-                font_xs.clone(),
+                font_xs,
                 if p.alive { accent } else { Color32::from_rgb(128, 128, 128) },
             );
 
@@ -978,7 +978,7 @@ fn draw_spec_hud_bars(
                     Pos2::new(badge_x, row2_y),
                     egui::Align2::LEFT_TOP,
                     format!("${money}"),
-                    font_xs.clone(),
+                    font_xs,
                     hud_amber,
                 );
                 badge_x += (44.0 * sy).round();
@@ -1003,7 +1003,7 @@ fn draw_spec_hud_bars(
                     Pos2::new(badge_x, row2_y),
                     egui::Align2::LEFT_TOP,
                     bstr,
-                    font_xs.clone(),
+                    font_xs,
                     con_amber,
                 );
             }
@@ -1022,7 +1022,7 @@ fn draw_spec_hud_bars(
                         Pos2::new(rect.right() - 5.0, row2_y),
                         egui::Align2::RIGHT_TOP,
                         wpn.to_ascii_uppercase(),
-                        font_xs.clone(),
+                        font_xs,
                         text_col,
                     );
                 }
