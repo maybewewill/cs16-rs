@@ -927,6 +927,9 @@ impl<G: GameDll> Server<G> {
         self.adopt_fake_clients();
         for (view, client) in self.views.iter_mut().zip(&self.clients) {
             view.state = client.state;
+            // Identity and link quality, so the game and the mods read them from one place.
+            view.ping = if client.fake { 0 } else { client.pings.ping_ms() };
+            view.loss = client.loss_percent();
         }
     }
 
@@ -1159,6 +1162,18 @@ impl<G: GameDll> Server<G> {
     }
 
     fn handle_datagram(&mut self, net: &mut dyn PacketTransport, from: PeerAddr, data: &[u8]) {
+        // `SV_ReadPackets` runs `SV_FilterPacket` on EVERY datagram (hw.dll 0x1020cd90): a
+        // filtered address gets the ban text and nothing else is processed, so a banned IP can
+        // neither query, send rcon, nor keep talking on an existing connection.
+        let filterban = self.cvars.get_bool("sv_filterban");
+        if self.bans.filter_packet(&from, filterban, self.real_time) {
+            if self.oob_budget.try_take() {
+                let reply = cs_proto48::handshake::encode_a2a_print("You have been banned from this server.\n");
+                self.net_stats.send(net, from, &reply);
+            }
+            self.net_stats.oob_denied += 1;
+            return;
+        }
         if data.starts_with(&[0xFF; 4]) {
             self.handle_connectionless(net, from, data);
         } else if let Some(slot) = self.slot_of(&from) {
@@ -1169,7 +1184,10 @@ impl<G: GameDll> Server<G> {
     fn handle_netchan(&mut self, slot: u8, data: &[u8]) {
         let index = usize::from(slot);
         let incoming = match self.clients[index].chan.process_packet(data) {
-            Ok(Some(incoming)) => incoming,
+            Ok(Some(incoming)) => {
+                self.clients[index].note_packet_loss(incoming.dropped);
+                incoming
+            }
             // A duplicate or out-of-order datagram.
             Ok(None) => {
                 self.net_stats.datagrams_rejected += 1;
@@ -1232,6 +1250,8 @@ impl<G: GameDll> Server<G> {
                     ClcMessage::StringCmd(line) => {
                         self.handle_stringcmd(slot, &line, &mut stage_done);
                     }
+                    // An HLTV proxy never plays: `SV_ParseMove` returns at once for it.
+                    ClcMessage::Move { .. } if self.is_proxy(slot) => {}
                     ClcMessage::Move {
                         num_backup, cmds, ..
                     } => {
@@ -1370,6 +1390,14 @@ impl<G: GameDll> Server<G> {
         }
     }
 
+    /// Whether `slot` connected as an HLTV proxy (`*hltv` in the connect userinfo; a `*` key
+    /// cannot be set by the client afterwards).
+    pub(crate) fn is_proxy(&self, slot: u8) -> bool {
+        self.views
+            .get(usize::from(slot))
+            .is_some_and(|v| v.userinfo.get("*hltv").is_some())
+    }
+
     /// Runs one string command. A sign-on stage command is honoured only in the stage that
     /// expects it and only while `stage_done` is clear; honouring one sets `stage_done`. Any
     /// other command needs a token from the client's string command bucket, and a `setinfo` one
@@ -1444,6 +1472,9 @@ impl<G: GameDll> Server<G> {
                     }
                 }
             }
+            // An HLTV proxy cannot reach the game's commands (`jointeam`, `joinclass`, `buy`,
+            // `say`, ...): it is an observer that only takes part in the protocol.
+            _ if self.is_proxy(slot) => {}
             _ => self.with_game(|game, eng| game.client_command(eng, slot, &argv)),
         }
         *stage_done |= is_stage_cmd;
@@ -1577,6 +1608,12 @@ impl<G: GameDll> Server<G> {
             // `sv_player->v.colormap = NUM_FOR_EDICT(sv_player)` (ReHLDS `sv_main.cpp`,
             // `SV_WriteSpawn`, read 2026-11-22): the entity state carries it to every client.
             edict.vars.colormap = player.index;
+        }
+        // `SV_Spawn_f` marks a proxy's edict `FL_PROXY` before the game's `ClientPutInServer`.
+        if self.is_proxy(slot)
+            && let Some(edict) = self.edicts.get_mut(player)
+        {
+            edict.vars.flags |= crate::world::consts::FL_PROXY;
         }
         self.outbox.discard_direct = Some(index);
         self.with_game(|game, eng| game.client_put_in_server(eng, slot));

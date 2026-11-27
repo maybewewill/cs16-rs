@@ -180,7 +180,9 @@ impl RconState {
     }
 
     pub fn is_ip_banned(&mut self, addr: &PeerAddr, now: f64) -> bool {
-        let Some(state) = self.failures.get_mut(addr) else {
+        // Failures are counted per IP address, not per source port.
+        let addr = crate::bans::base_peer(addr);
+        let Some(state) = self.failures.get_mut(&addr) else {
             return false;
         };
         match state.banned_until {
@@ -262,6 +264,10 @@ impl RconState {
         policy: RconPolicy,
     ) -> RconDecision {
         let policy = policy.clamped();
+        // Challenges and failure counters belong to the IP address (`NET_CompareBaseAdr`): a
+        // client that changes its source port gets neither a fresh failure allowance nor a way
+        // around a ban, and its challenge stays valid across the port change.
+        let from = crate::bans::base_peer(&from);
         match dgram {
             RconDatagram::ChallengeRequest => {
                 if self.is_ip_banned(&from, now) {

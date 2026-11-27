@@ -42,23 +42,28 @@ pub fn load_lang_dir(catalog: &mut LangCatalog, dir: &Path) -> usize {
 
 /// Derives a stable per-player persistence key (`SteamID` preferred, falling back to `IP` or `name`).
 pub fn player_lang_identity(eng: &EngineApi<'_>, slot: u8) -> Option<String> {
-    for key in ["*sid", "steamid", "ip", "name"] {
-        if let Some(v) = eng.client_key(slot, key) {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                let sanitized: String = trimmed
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                if !sanitized.is_empty() {
-                    return Some(sanitized);
-                }
+    // The server-derived uniqueid first, then the observed IP, then the (client chosen) name.
+    let ip = eng.client_ip(slot);
+    let candidates = [
+        eng.client_auth_id(slot),
+        ip.as_str(),
+        eng.client_key(slot, "name").unwrap_or(""),
+    ];
+    for v in candidates {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            let sanitized: String = trimmed
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if !sanitized.is_empty() {
+                return Some(sanitized);
             }
         }
     }

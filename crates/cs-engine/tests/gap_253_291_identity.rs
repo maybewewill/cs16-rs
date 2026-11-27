@@ -1,0 +1,342 @@
+//! GAP-253 / GAP-291: the server decides who a client is. A connect string or a `setinfo`
+//! cannot choose the uniqueid, the IP or the Steam id a mod or an admin check sees; bans filter
+//! every datagram of an address; RCON state belongs to the IP, not the source port.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use common::Harness;
+use cs_engine::ConsoleOutcome;
+use cs_proto48::handshake::{
+    OobPacket, default_cs16_protinfo, default_cs16_userinfo, encode_challenge_rcon,
+    encode_connect_48, encode_getchallenge, encode_rcon, lan_steam_auth_ticket, parse_oob_packet,
+};
+use cs_transport::{PacketTransport, PeerAddr, TransportError};
+
+fn udp(ip: [u8; 4], port: u16) -> PeerAddr {
+    PeerAddr::Udp(SocketAddr::from((ip, port)))
+}
+
+/// Inbound datagrams are scripted; everything the server sends is recorded.
+#[derive(Default)]
+struct Scripted {
+    inbound: VecDeque<(PeerAddr, Vec<u8>)>,
+    sent: Vec<(PeerAddr, Vec<u8>)>,
+}
+
+impl PacketTransport for Scripted {
+    fn recv(&mut self) -> Option<(PeerAddr, Vec<u8>)> {
+        self.inbound.pop_front()
+    }
+    fn send(&mut self, to: PeerAddr, data: &[u8]) -> Result<(), TransportError> {
+        self.sent.push((to, data.to_vec()));
+        Ok(())
+    }
+}
+
+impl Scripted {
+    fn run(&mut self, h: &mut Harness, from: PeerAddr, data: &[u8]) -> Vec<(PeerAddr, Vec<u8>)> {
+        self.sent.clear();
+        self.inbound.push_back((from, data.to_vec()));
+        h.now += 0.01;
+        h.server.frame(self, h.now);
+        std::mem::take(&mut self.sent)
+    }
+}
+
+fn print_text(pkt: &[u8]) -> Option<String> {
+    match parse_oob_packet(pkt) {
+        Ok(OobPacket::A2aPrint(t)) => Some(t),
+        _ => None,
+    }
+}
+
+#[test]
+fn gap_253_auth_id_ignores_client_supplied_identity_and_is_port_independent() {
+    use cs_engine::bans::derive_auth_id;
+    let id = |p: PeerAddr, userid, lan, _hltv: bool| derive_auth_id(&p, userid, lan);
+    let a = id(udp([203, 0, 113, 7], 27005), 1, false, false);
+    let b = id(udp([203, 0, 113, 7], 40111), 9, false, false);
+    let c = id(udp([203, 0, 113, 8], 27005), 1, false, false);
+    assert_eq!(a, b, "same IP, other port and userid: same id");
+    assert_ne!(a, c, "another IP: another id");
+    // Retail `VALVE_%u:%u:%u`: universe 0, low bit, account >> 1.
+    let parts: Vec<&str> = a.strip_prefix("VALVE_").expect("prefix").split(':').collect();
+    assert_eq!(parts.len(), 3, "{a}");
+    assert_eq!(parts[0], "0");
+    assert!(matches!(parts[1], "0" | "1"));
+    assert!(parts[2].parse::<u32>().is_ok_and(|n| n < 1 << 31), "{a}");
+    // In-process peer, LAN mode, HLTV: the fixed retail strings.
+    assert_eq!(id(PeerAddr::Loopback(3), 5, false, false), "VALVE_ID_LOOPBACK");
+    assert_eq!(id(PeerAddr::Loopback(3), 5, true, false), "VALVE_ID_LOOPBACK");
+    assert_eq!(id(udp([203, 0, 113, 7], 1), 1, true, false), "VALVE_ID_LAN");
+    // No client-chosen flag (such as an HLTV proxy connect) changes the derived id.
+    assert_eq!(
+        id(udp([203, 0, 113, 7], 1), 1, false, true),
+        id(udp([203, 0, 113, 7], 1), 1, false, false)
+    );
+    // A UDP client on 127.0.0.1 is an ordinary IP client (retail: NA_IP, not NA_LOOPBACK).
+    assert!(id(udp([127, 0, 0, 1], 27005), 1, false, false).starts_with("VALVE_0:"));
+    // Browser peers: the reusable peer number never decides the id, the unique userid does.
+    assert_ne!(
+        id(PeerAddr::Web(4), 10, false, false),
+        id(PeerAddr::Web(4), 11, false, false)
+    );
+    assert_eq!(
+        id(PeerAddr::Web(4), 10, false, false),
+        id(PeerAddr::Web(99), 10, false, false)
+    );
+}
+
+#[test]
+fn gap_253_connect_string_identity_keys_are_replaced_by_the_server_value() {
+    let mut h = Harness::new(4);
+    let mut c = h.hub.connect();
+    let srv = PeerAddr::Loopback(0);
+    c.send(srv, &encode_getchallenge(true)).unwrap();
+    let mut challenge = None;
+    for _ in 0..10 {
+        h.step(&mut [], 1);
+        if let Some((_, pkt)) = c.recv()
+            && let Ok(OobPacket::S2cChallenge { challenge: ch, .. }) = parse_oob_packet(&pkt)
+        {
+            challenge = Some(ch);
+            break;
+        }
+    }
+    let challenge = challenge.expect("challenge");
+    let mut userinfo = default_cs16_userinfo("Spoofer");
+    userinfo.set("*sid", "STEAM_0:0:1337");
+    userinfo.set("steamid", "STEAM_0:0:1337");
+    userinfo.set("ip", "10.9.8.7:27005");
+    c.send(
+        srv,
+        &encode_connect_48(
+            challenge,
+            &default_cs16_protinfo("0123456789abcdef0123456789abcdef"),
+            &userinfo,
+            &lan_steam_auth_ticket(76561197960265728 + 1337),
+        ),
+    )
+    .unwrap();
+    h.step(&mut [], 5);
+
+    let seen = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&seen);
+    h.server.game_mut().act(move |eng| {
+        let slot = (0..eng.max_clients())
+            .find(|s| eng.client_key(*s, "name") == Some("Spoofer"))
+            .expect("slot");
+        *out.lock().unwrap() = Some((
+            eng.client_auth_id(slot).to_string(),
+            eng.client_key(slot, "*sid").map(str::to_string),
+            eng.client_key(slot, "steamid").map(str::to_string),
+            eng.client_key(slot, "ip").map(str::to_string),
+            eng.client_userid(slot),
+            eng.client_ip(slot),
+        ));
+    });
+    h.step(&mut [], 2);
+    let (auth, sid, steamid, ip, userid, base_ip) = seen.lock().unwrap().take().expect("ran");
+    assert_eq!(auth, "VALVE_ID_LOOPBACK");
+    assert_eq!(sid.as_deref(), Some("VALVE_ID_LOOPBACK"), "`*sid` is server-written");
+    assert_eq!(steamid, None, "client `steamid` dropped");
+    assert_eq!(ip, None, "client `ip` dropped");
+    assert!(userid > 0, "userid is part of the view");
+    assert_eq!(base_ip, "127.0.0.1");
+}
+
+#[test]
+fn gap_253_a_banned_uniqueid_is_refused_whatever_sid_the_client_claims() {
+    let mut h = Harness::new(4);
+    // Ban the id the loopback peer gets; a client claiming another `*sid` is still refused.
+    assert!(matches!(
+        h.server.console_command("banid 0 VALVE_ID_LOOPBACK"),
+        ConsoleOutcome::Output(_)
+    ));
+    let mut c = h.hub.connect();
+    let srv = PeerAddr::Loopback(0);
+    c.send(srv, &encode_getchallenge(true)).unwrap();
+    let mut challenge = None;
+    for _ in 0..10 {
+        h.step(&mut [], 1);
+        if let Some((_, pkt)) = c.recv()
+            && let Ok(OobPacket::S2cChallenge { challenge: ch, .. }) = parse_oob_packet(&pkt)
+        {
+            challenge = Some(ch);
+            break;
+        }
+    }
+    let mut userinfo = default_cs16_userinfo("Evader");
+    userinfo.set("*sid", "STEAM_0:0:424242");
+    c.send(
+        srv,
+        &encode_connect_48(
+            challenge.unwrap(),
+            &default_cs16_protinfo("0123456789abcdef0123456789abcdef"),
+            &userinfo,
+            &lan_steam_auth_ticket(424242),
+        ),
+    )
+    .unwrap();
+    let mut rejected = false;
+    for _ in 0..10 {
+        h.step(&mut [], 1);
+        if let Some((_, pkt)) = c.recv()
+            && matches!(parse_oob_packet(&pkt), Ok(OobPacket::S2cReject(_)))
+        {
+            rejected = true;
+            break;
+        }
+    }
+    assert!(rejected, "claiming a different `*sid` does not evade an id ban");
+}
+
+#[test]
+fn gap_291_setinfo_cannot_set_steamid_or_ip() {
+    let mut h = Harness::new(4);
+    let mut p = h.add_probe("Setter");
+    h.step(&mut [&mut p], 80);
+    p.send_stringcmd("setinfo steamid STEAM_0:0:1");
+    p.send_stringcmd("setinfo IP 1.2.3.4");
+    p.send_stringcmd("setinfo *sid STEAM_0:0:1");
+    p.send_stringcmd("setinfo model gign");
+    h.step(&mut [&mut p], 20);
+    let seen = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&seen);
+    h.server.game_mut().act(move |eng| {
+        let slot = (0..eng.max_clients())
+            .find(|s| eng.client_key(*s, "name") == Some("Setter"))
+            .expect("slot");
+        *out.lock().unwrap() = Some((
+            eng.client_key(slot, "steamid").is_none(),
+            eng.client_key(slot, "ip").is_none(),
+            eng.client_key(slot, "*sid") == Some(eng.client_auth_id(slot)),
+            eng.client_key(slot, "model").map(str::to_string),
+        ));
+    });
+    h.step(&mut [&mut p], 2);
+    let (no_steamid, no_ip, sid_is_server_value, model) = seen.lock().unwrap().take().unwrap();
+    assert!(no_steamid && no_ip && sid_is_server_value);
+    assert_eq!(model.as_deref(), Some("gign"), "ordinary keys still work");
+}
+
+#[test]
+fn gap_291_banid_and_addip_reject_injection_text() {
+    let mut h = Harness::new(4);
+    for line in [
+        "banid 0 \"STEAM_0:0:1 kick;rcon_password pwn\"",
+        "banid 0 \"a b\"",
+        "banid 0 \"x;quit\"",
+    ] {
+        let ConsoleOutcome::Output(text) = h.server.console_command(line) else {
+            panic!("expected output");
+        };
+        assert!(text.contains("Invalid uniqueid"), "{line}: {text:?}");
+    }
+    let ConsoleOutcome::Output(listing) = h.server.console_command("listid") else {
+        panic!();
+    };
+    assert!(listing.contains("empty"), "nothing was stored: {listing:?}");
+    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 \"1.2.3.4\\nquit\"") else {
+        panic!();
+    };
+    assert!(text.contains("Invalid IP address"), "{text:?}");
+    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 loopback:3;quit") else {
+        panic!();
+    };
+    assert!(text.contains("Invalid IP address"), "{text:?}");
+    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 10.0.0.0/8") else {
+        panic!();
+    };
+    assert!(text.contains("banned"), "{text:?}");
+}
+
+#[test]
+fn gap_291_sv_filterban_drops_every_datagram_of_a_listed_ip() {
+    let mut h = Harness::new(4);
+    let mut net = Scripted::default();
+    h.server.console_command("addip 0 10.1.1.1");
+    let banned = udp([10, 1, 1, 1], 5000);
+    let other = udp([10, 1, 1, 2], 5000);
+
+    // A getchallenge, an rcon challenge request and a status query from the listed IP all
+    // get the ban text only.
+    for pkt in [
+        encode_getchallenge(true),
+        encode_challenge_rcon(),
+        vec![0xFF, 0xFF, 0xFF, 0xFF, b'i'],
+    ] {
+        let replies = net.run(&mut h, banned, &pkt);
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(
+            print_text(&replies[0].1).as_deref(),
+            Some("You have been banned from this server.\n")
+        );
+    }
+    // Another port of the same IP is just as filtered; another IP is served.
+    let replies = net.run(&mut h, udp([10, 1, 1, 1], 6000), &encode_getchallenge(true));
+    assert!(print_text(&replies[0].1).is_some_and(|t| t.contains("banned")));
+    let replies = net.run(&mut h, other, &encode_getchallenge(true));
+    assert!(matches!(
+        parse_oob_packet(&replies[0].1),
+        Ok(OobPacket::S2cChallenge { .. })
+    ));
+
+    // sv_filterban 0 turns the list into an allow list (hw.dll `SV_FilterPacket`).
+    h.server.console_command("sv_filterban 0");
+    let replies = net.run(&mut h, banned, &encode_getchallenge(true));
+    assert!(matches!(
+        parse_oob_packet(&replies[0].1),
+        Ok(OobPacket::S2cChallenge { .. })
+    ));
+    let replies = net.run(&mut h, other, &encode_getchallenge(true));
+    assert!(print_text(&replies[0].1).is_some_and(|t| t.contains("banned")));
+}
+
+#[test]
+fn gap_291_rcon_challenge_and_failures_are_keyed_by_ip_not_port() {
+    let mut h = Harness::new(4);
+    let mut net = Scripted::default();
+    h.server.console_command("rcon_password topsecret");
+    h.server.console_command("sv_rcon_maxfailures 3");
+    h.server.console_command("sv_rcon_minfailures 3");
+    h.server.console_command("sv_rcon_banpenalty 0");
+
+    // A challenge fetched from one source port is valid from another port of the same IP.
+    let replies = net.run(&mut h, udp([198, 51, 100, 5], 1111), &encode_challenge_rcon());
+    let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
+        panic!("{replies:?}");
+    };
+    let replies = net.run(
+        &mut h,
+        udp([198, 51, 100, 5], 2222),
+        &encode_rcon(ch, "topsecret", "status"),
+    );
+    assert!(
+        print_text(&replies[0].1).is_some_and(|t| t.contains("hostname:")),
+        "{replies:?}"
+    );
+
+    // Wrong passwords from rotating ports still add up to a ban of the IP.
+    let attacker = [198, 51, 100, 9];
+    let replies = net.run(&mut h, udp(attacker, 3000), &encode_challenge_rcon());
+    let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
+        panic!();
+    };
+    let mut last = String::new();
+    for port in [3001u16, 3002, 3003] {
+        let replies = net.run(&mut h, udp(attacker, port), &encode_rcon(ch, "guess", "status"));
+        last = print_text(&replies[0].1).unwrap_or_default();
+    }
+    assert!(last.contains("banned"), "third failure bans the IP: {last:?}");
+    // The correct password no longer helps from any port of that IP.
+    let replies = net.run(&mut h, udp(attacker, 3999), &encode_rcon(ch, "topsecret", "status"));
+    assert!(
+        print_text(&replies[0].1).is_some_and(|t| t.contains("banned")),
+        "{replies:?}"
+    );
+}

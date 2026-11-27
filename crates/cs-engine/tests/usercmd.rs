@@ -330,7 +330,8 @@ fn setinfo_updates_userinfo_and_notifies_game() {
     assert!(game.commands.is_empty(), "{:?}", game.commands);
     let info = InfoString::parse(probe.userinfos().get(&0).expect("own userinfo"));
     assert_eq!(info.get("model"), Some("gign"));
-    assert_eq!(info.get("*sid"), None);
+    // The client's `setinfo *sid 1` was ignored; `*sid` is the id the server derived at connect.
+    assert_eq!(info.get("*sid"), Some("VALVE_ID_LOOPBACK"));
     assert_eq!(info.get("big"), None);
 }
 

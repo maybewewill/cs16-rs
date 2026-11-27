@@ -20,6 +20,8 @@ pub enum WadError {
         width: u32,
         height: u32,
     },
+    #[error("invalid WAD3 palette size {0} (must be 1..=256)")]
+    InvalidPalette(usize),
 }
 
 /// Decoded RGBA8 texture with metadata derived from GoldSrc naming conventions.
@@ -170,11 +172,14 @@ pub fn decode_decal_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     let mip3_h = (height as usize / 8).max(1);
     let mip3_size = mip3_w * mip3_h;
     let pal_header_off = off3.saturating_add(mip3_size);
-    if pal_header_off + 2 > slice.len() {
+    if pal_header_off.saturating_add(2) > slice.len() {
         return Err(WadError::Truncated("decal palette size"));
     }
     let palette_colors =
         u16::from_le_bytes([slice[pal_header_off], slice[pal_header_off + 1]]) as usize;
+    if palette_colors == 0 || palette_colors > 256 {
+        return Err(WadError::InvalidPalette(palette_colors));
+    }
     let pal_off = pal_header_off + 2;
     let pal_bytes = palette_colors * 3;
     if pal_off.saturating_add(pal_bytes) > slice.len() {
@@ -257,10 +262,13 @@ pub fn decode_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     let mip3_h = (height as usize / 8).max(1);
     let mip3_size = mip3_w * mip3_h;
     let pal_header_off = off3.saturating_add(mip3_size);
-    if pal_header_off + 2 > slice.len() {
+    if pal_header_off.saturating_add(2) > slice.len() {
         return Err(WadError::Truncated("palette size"));
     }
     let palette_colors = u16::from_le_bytes([slice[pal_header_off], slice[pal_header_off + 1]]) as usize;
+    if palette_colors == 0 || palette_colors > 256 {
+        return Err(WadError::InvalidPalette(palette_colors));
+    }
     let pal_off = pal_header_off + 2;
     let pal_bytes = palette_colors * 3;
     if pal_off.saturating_add(pal_bytes) > slice.len() {

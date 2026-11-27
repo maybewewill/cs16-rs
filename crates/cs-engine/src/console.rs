@@ -340,6 +340,9 @@ impl<G: GameDll> Server<G> {
             let name = clean(self.views[index].userinfo.get("name").unwrap_or(""));
             let uid = if client.fake {
                 "BOT".to_string()
+            } else if self.views[index].userinfo.get("*hltv").is_some() {
+                // `SV_GetIDString` type 3.
+                "HLTV".to_string()
             } else {
                 clean(&client.auth_id)
             };
