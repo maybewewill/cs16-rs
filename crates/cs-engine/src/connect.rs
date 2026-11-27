@@ -203,11 +203,13 @@ impl<G: GameDll> Server<G> {
             return encode_s2c_reject("You have been banned from this server.\n");
         }
         let sv_pw = self.cvars.get_str("sv_password").trim().to_string();
+        // Retail `SV_CheckPassword` exempts loopback and answers `8BADPASSWORD`.
         if !sv_pw.is_empty()
             && !sv_pw.eq_ignore_ascii_case("none")
+            && !from.is_loopback()
             && request.userinfo.get("password").unwrap_or("") != sv_pw
         {
-            return encode_s2c_reject("Invalid server password.\n");
+            return cs_proto48::handshake::encode_s2c_badpassword();
         }
         let auth_id = crate::bans::derive_auth_id(
             &request.protinfo.to_wire_string(),

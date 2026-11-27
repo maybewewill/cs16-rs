@@ -174,6 +174,7 @@ impl<G: GameDll> Server<G> {
             "setmaster" => return self.console_setmaster(&argv[1..]),
             "say" => return self.console_say(&argv[1..]),
             "changelevel" | "changelevel2" | "map" => return console_changelevel(&argv[1..]),
+            "exec" => return self.console_exec(&argv[1..]),
             "quit" | "exit" => return ConsoleOutcome::Quit,
             _ => {}
         }

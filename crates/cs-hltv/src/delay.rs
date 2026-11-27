@@ -152,8 +152,13 @@ impl SignonSnapshot {
                     baselines,
                     instance_baselines,
                 } => {
-                    self.baselines = baselines.clone();
-                    self.instance_baselines = instance_baselines.clone();
+                    // Multi-packet `svc_spawnbaseline`: later packets add to earlier ones.
+                    for (entnum, entry) in baselines {
+                        self.baselines.insert(*entnum, entry.clone());
+                    }
+                    if !instance_baselines.is_empty() {
+                        self.instance_baselines = instance_baselines.clone();
+                    }
                 }
                 SvcMessage::LightStyle { index, pattern } => {
                     self.light_styles.insert(*index, pattern.clone());
@@ -365,22 +370,13 @@ impl SignonSnapshot {
             }
         }
         w.write_bits(0xFFFF, 16);
-        let num_inst = self.instance_baselines.len().min(63);
-        if let Some(ent_schema) = self.deltas.get("entity_state_t") {
-            let valid: Vec<&DeltaRecord> = self
-                .instance_baselines
-                .iter()
-                .take(num_inst)
-                .filter(|r| r.values.len() == ent_schema.fields.len())
-                .collect();
-            w.write_bits(valid.len() as u32, 6);
-            let zero = ent_schema.zero_record();
-            for rec in valid {
-                write_delta(w, ent_schema, &zero, rec, true, st);
-            }
-        } else {
-            w.write_bits(0, 6);
-        }
+        // No instanced baselines are forwarded: the entity re-encoder
+        // (`write_svc_packetentities_*`) never writes the per-entity instanced-baseline bit, and
+        // the parser only expects that bit when instance baselines exist. Entities that used an
+        // upstream instanced baseline are already resolved to full records, which the re-encoder
+        // delta-encodes against the per-entity baselines, so dropping them keeps the stream
+        // self-consistent.
+        w.write_bits(0, 6);
         w.end_bit_writing();
     }
 }
@@ -847,5 +843,109 @@ mod tests {
         write_svc_print(&mut p, "instant");
         buf.push_frame(10.0, false, p.as_slice());
         assert_eq!(buf.drain_due(10.0).len(), 1);
+    }
+
+    fn snapshot_from(stream: &[u8]) -> (SignonSnapshot, SvcParseContext) {
+        let mut ctx = SvcParseContext::new();
+        let msgs = parse_svc_stream(stream, &mut ctx).unwrap();
+        let mut snap = SignonSnapshot::default();
+        snap.apply_messages(&msgs);
+        (snap, ctx)
+    }
+
+    #[test]
+    fn gap_041_multi_packet_baselines_merge_and_instanced_bit_stays_consistent() {
+        let reg = DeltaRegistry::cs16_default();
+        let (mut snap, _) = snapshot_from(&build_signon_bytes("de_dust2", 7));
+        // Upstream sends a second baseline packet (map entity) carrying an instanced baseline.
+        let prop = GoldSrcEntityState {
+            number: 40,
+            entity_type: ENTITY_NORMAL,
+            modelindex: 9,
+            ..Default::default()
+        };
+        let inst = GoldSrcEntityState {
+            number: 0,
+            entity_type: ENTITY_NORMAL,
+            modelindex: 5,
+            ..Default::default()
+        };
+        let ent_schema = reg.get("entity_state_t").unwrap();
+        let mut p2 = MsgWriter::new();
+        cs_proto48::messages::write_svc_spawnbaseline(&mut p2, &reg, 16, &[(40, prop)], 1.0);
+        let mut ctx2 = SvcParseContext::new();
+        ctx2.max_clients = 16;
+        let mut msgs = parse_svc_stream(p2.as_slice(), &mut ctx2).unwrap();
+        if let SvcMessage::SpawnBaseline {
+            instance_baselines, ..
+        } = &mut msgs[0]
+        {
+            instance_baselines.push(inst.to_delta(ent_schema));
+        }
+        snap.apply_messages(&msgs);
+        assert_eq!(
+            snap.baselines.keys().copied().collect::<Vec<_>>(),
+            vec![1, 40],
+            "second svc_spawnbaseline must extend, not overwrite"
+        );
+
+        // Entities that used the instanced baseline upstream.
+        snap.latest_entities = vec![GoldSrcEntityState {
+            number: 41,
+            entity_type: ENTITY_NORMAL,
+            modelindex: 5,
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            ..Default::default()
+        }];
+
+        // A downstream client replays the sign-on then the entity packet.
+        let mut cctx = SvcParseContext::new();
+        for pkt in snap.encode_signon_packets(None, None, false) {
+            parse_svc_stream(&pkt, &mut cctx)
+                .unwrap_or_else(|e| panic!("signon packet must parse cleanly: {e:?}"));
+        }
+        assert_eq!(cctx.baselines.keys().copied().collect::<Vec<_>>(), vec![1, 40]);
+        assert!(
+            cctx.instance_baselines.is_empty(),
+            "forwarded instance baselines would make the client expect an instanced bit"
+        );
+        let ents = snap.encode_entities_full().unwrap();
+        let out = parse_svc_stream(&ents, &mut cctx).unwrap();
+        let pe = out
+            .iter()
+            .find_map(|m| match m {
+                SvcMessage::PacketEntities(pe) => Some(pe),
+                _ => None,
+            })
+            .expect("packetentities");
+        let (_, rec) = pe.entities.get(&41).expect("entity 41 survives re-encode");
+        let st = GoldSrcEntityState::from_delta(41, ENTITY_NORMAL, rec, ent_schema);
+        assert_eq!(st.modelindex, 5);
+        assert!((st.origin.z - 3.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn gap_042_new_stage_keeps_upstream_proxy_slot() {
+        let mut info = sample_server_info("de_dust2", 3);
+        info.player_slot = 15; // dedicated proxy slot on the upstream server
+        let mut w = MsgWriter::new();
+        write_svc_serverinfo(&mut w, &info);
+        let (snap, _) = snapshot_from(w.as_slice());
+        let bytes = snap.encode_new_stage(None, None).unwrap();
+        let mut ctx = SvcParseContext::new();
+        let msgs = parse_svc_stream(&bytes, &mut ctx).unwrap();
+        let si = msgs
+            .iter()
+            .find_map(|m| match m {
+                SvcMessage::ServerInfo(i) => Some(i),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(si.player_slot, 15, "must not collide with live player slot 0");
+        let view = msgs.iter().find_map(|m| match m {
+            SvcMessage::SetView(e) => Some(*e),
+            _ => None,
+        });
+        assert_eq!(view, Some(16));
     }
 }

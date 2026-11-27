@@ -71,6 +71,9 @@ pub const DOWNLOAD_TIMEOUT: f64 = 300.0;
 const HANDSHAKE_RESEND: f64 = 1.0;
 /// Previously sent commands repeated in every `clc_move` as backups.
 const MAX_BACKUP_CMDS: usize = 2;
+
+/// Reason shown when the server rejects the `sv_password` (retail client prints this line).
+pub const BAD_PASSWORD_REJECT_REASON: &str = "Invalid server password.";
 /// Queued commands sent as new commands in one packet; the rest wait for the next packet, so
 /// the `clc_move` body stays far below its one-byte length limit.
 const MAX_NEW_CMDS: usize = 16;
@@ -139,12 +142,17 @@ pub enum ConnState {
     Signon,
     InGame,
     Rejected(String),
+    /// The server answered `L<address>`: connect to `address` instead.
+    Redirect(String),
     Disconnected(String),
 }
 
 impl ConnState {
     pub fn is_terminal(&self) -> bool {
-        matches!(self, ConnState::Rejected(_) | ConnState::Disconnected(_))
+        matches!(
+            self,
+            ConnState::Rejected(_) | ConnState::Redirect(_) | ConnState::Disconnected(_)
+        )
     }
 }
 
@@ -411,7 +419,10 @@ impl<T: PacketTransport> Connection<T> {
                     self.next_send_at = now + self.command_interval();
                 }
             }
-            ConnState::Idle | ConnState::Rejected(_) | ConnState::Disconnected(_) => {}
+            ConnState::Idle
+            | ConnState::Rejected(_)
+            | ConnState::Redirect(_)
+            | ConnState::Disconnected(_) => {}
         }
         // Replay the commands the server has not answered.
         self.run_prediction(now);
@@ -1223,6 +1234,22 @@ impl<T: PacketTransport> Connection<T> {
                 ) =>
             {
                 self.state = ConnState::Rejected(reason.trim_end_matches('\n').to_string());
+            }
+            // `S2C_CONNREJECT` (retail `swds.dll`): the only reply is `BADPASSWORD`, which the
+            // client prints as "Invalid server password." and opens its password prompt for.
+            Ok(OobPacket::S2cConnReject(_)) if self.state == ConnState::AwaitConnection => {
+                self.state = ConnState::Rejected(BAD_PASSWORD_REJECT_REASON.to_string());
+            }
+            // `S2C_REDIRECT`: refused when the target could smuggle a second console command.
+            Ok(OobPacket::S2cRedirect(address)) if self.state == ConnState::AwaitConnection => {
+                self.state = if address.contains('\n') || address.contains(';') {
+                    ConnState::Rejected(
+                        "Invalid command separator in redirect server name, disconnecting."
+                            .to_string(),
+                    )
+                } else {
+                    ConnState::Redirect(address)
+                };
             }
             // Late duplicates of handshake answers, prints and the like.
             Ok(_) => {}
@@ -2189,5 +2216,35 @@ mod fx_tests {
         assert_eq!(conn.net_graph().in_packets_per_sec(), 2.0);
         assert!(conn.net_graph().loss_percent() > 0.0);
         assert!(conn.net_graph().choke_percent() > 0.0);
+    }
+
+    #[test]
+    fn gap_229_connreject_and_redirect_replies_drive_the_connection_state() {
+        use cs_proto48::handshake::{encode_s2c_badpassword, encode_s2c_redirect};
+        let mut conn = connection();
+        conn.state = ConnState::AwaitConnection;
+        conn.handle_connectionless(&encode_s2c_badpassword());
+        assert_eq!(
+            conn.state,
+            ConnState::Rejected(BAD_PASSWORD_REJECT_REASON.to_string())
+        );
+
+        let mut conn = connection();
+        conn.state = ConnState::AwaitConnection;
+        conn.handle_connectionless(&encode_s2c_redirect("203.0.113.9:27016"));
+        assert_eq!(conn.state, ConnState::Redirect("203.0.113.9:27016".into()));
+        assert!(conn.state.is_terminal());
+
+        // A target that could smuggle a second console command is refused.
+        let mut conn = connection();
+        conn.state = ConnState::AwaitConnection;
+        conn.handle_connectionless(&encode_s2c_redirect("1.2.3.4;quit"));
+        assert!(matches!(conn.state, ConnState::Rejected(_)));
+
+        // Only while connecting: a stray reject in game changes nothing.
+        let mut conn = connection();
+        conn.state = ConnState::InGame;
+        conn.handle_connectionless(&encode_s2c_badpassword());
+        assert_eq!(conn.state, ConnState::InGame);
     }
 }

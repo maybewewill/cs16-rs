@@ -914,6 +914,25 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 self.upstream_client.state =
                     UpstreamState::Rejected(reason.trim_end_matches('\n').to_string());
             }
+            // Retail answers a wrong `sv_password` with `8BADPASSWORD` (not `9`), and may point
+            // the client elsewhere with `L<address>`; the proxy follows neither, it reports both.
+            Ok(OobPacket::S2cConnReject(text))
+                if self.upstream_client.state == UpstreamState::AwaitConnection =>
+            {
+                let reason = if text.trim_end_matches('\n') == cs_proto48::handshake::BAD_PASSWORD_TEXT
+                {
+                    "Invalid server password.".to_string()
+                } else {
+                    text.trim_end_matches('\n').to_string()
+                };
+                self.upstream_client.state = UpstreamState::Rejected(reason);
+            }
+            Ok(OobPacket::S2cRedirect(address))
+                if self.upstream_client.state == UpstreamState::AwaitConnection =>
+            {
+                self.upstream_client.state =
+                    UpstreamState::Rejected(format!("Server redirected to {address}"));
+            }
             _ => {}
         }
     }
@@ -1336,7 +1355,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 spec.delta_seq = None;
                 let snap = self.delay.snapshot_at(now);
                 if let Some(bytes) =
-                    snap.encode_new_stage(Some(spec.slot), Some(&self.config.hostname))
+                    snap.encode_new_stage(None, Some(&self.config.hostname))
                 {
                     spec.chan.write_reliable(&bytes);
                     spec.stage = SpectatorStage::AwaitSendRes;
@@ -1423,7 +1442,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
             if spec.pending_new
                 && spec.stage == SpectatorStage::AwaitNew
                 && let Some(bytes) =
-                    snap.encode_new_stage(Some(spec.slot), Some(&self.config.hostname))
+                    snap.encode_new_stage(None, Some(&self.config.hostname))
             {
                 spec.chan.write_reliable(&bytes);
                 spec.stage = SpectatorStage::AwaitSendRes;
@@ -2333,5 +2352,33 @@ mod tests {
             OobPacket::S2cConnection { .. }
         ));
         assert_eq!(proxy.spectator_count(), 1);
+    }
+
+    #[test]
+    fn gap_229_hltv_proxy_rejects_on_badpassword() {
+        use cs_proto48::handshake::{encode_s2c_badpassword, encode_s2c_redirect};
+        let mut proxy = HltvProxy::new(
+            HltvConfig::default(),
+            LoopbackHub::new().connect(),
+            LoopbackHub::new(),
+        );
+        proxy.upstream_client.state = UpstreamState::AwaitConnection;
+        proxy.handle_upstream_oob(&encode_s2c_badpassword());
+        assert_eq!(
+            proxy.upstream_client.state,
+            UpstreamState::Rejected("Invalid server password.".to_string())
+        );
+
+        proxy.upstream_client.state = UpstreamState::AwaitConnection;
+        proxy.handle_upstream_oob(&encode_s2c_redirect("10.1.2.3:27015"));
+        assert!(matches!(
+            &proxy.upstream_client.state,
+            UpstreamState::Rejected(r) if r.contains("10.1.2.3:27015")
+        ));
+
+        // Only while connecting.
+        proxy.upstream_client.state = UpstreamState::InGame;
+        proxy.handle_upstream_oob(&encode_s2c_badpassword());
+        assert_eq!(proxy.upstream_client.state, UpstreamState::InGame);
     }
 }

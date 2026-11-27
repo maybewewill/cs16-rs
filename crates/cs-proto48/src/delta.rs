@@ -3713,4 +3713,62 @@ mod tests {
         assert!((decoded.origin.x - 128.5).abs() < 0.2);
         assert_eq!(decoded.modelindex, 77);
     }
+
+    /// Fills every field of `schema` with a distinct non-zero value of the field's own kind.
+    fn gap_025_distinct_record(schema: &DeltaSchema) -> DeltaRecord {
+        let mut rec = schema.zero_record();
+        for (i, v) in rec.values.iter_mut().enumerate() {
+            // One-bit fields (booleans such as `spectator`) can only hold 1.
+            let n = if schema.fields[i].significant_bits == 1 { 1 } else { (i as i32) + 1 };
+            *v = match v {
+                DeltaValue::Float(_) => DeltaValue::Float(n as f32 * 0.5),
+                DeltaValue::Int(_) => DeltaValue::Int(n),
+                DeltaValue::Uint(_) => DeltaValue::Uint(n as u32),
+                DeltaValue::Str(_) => DeltaValue::Str(format!("s{n}")),
+            };
+        }
+        rec
+    }
+
+    /// GAP-025 is INVALID against retail: the installed `cstrike/delta.lst` (and the built-in
+    /// copy) comments out `team`/`playerclass` and never lists `iuser1-3`/`fuser*`/`vuser*` on
+    /// entities, so the typed structs lose no field the retail schemas put on the wire. Proven
+    /// by pushing a distinct value through every field of every typed schema.
+    #[test]
+    fn gap_025_typed_structs_carry_every_retail_delta_field() {
+        let mut registries = vec![("built-in", DeltaRegistry::cs16_default())];
+        let steam = r"D:\SteamLibrary\steamapps\common\Half-Life\cstrike\delta.lst";
+        match std::fs::read_to_string(steam) {
+            Ok(raw) => registries.push(("retail", DeltaRegistry::from_delta_lst(&raw).unwrap())),
+            Err(_) => assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but {steam} is missing"
+            ),
+        }
+        for (label, reg) in &registries {
+            for name in ["entity_state_t", "entity_state_player_t", "custom_entity_state_t"] {
+                let schema = reg.get(name).unwrap();
+                let rec = gap_025_distinct_record(schema);
+                let st = GoldSrcEntityState::from_delta(5, 0, &rec, schema);
+                assert_eq!(st.to_delta(schema), rec, "{label} {name} drops a field");
+            }
+            let schema = reg.get("clientdata_t").unwrap();
+            let rec = gap_025_distinct_record(schema);
+            let cd = GoldSrcClientData::from_delta(&rec, schema);
+            assert_eq!(cd.to_delta(schema), rec, "{label} clientdata_t drops a field");
+            let schema = reg.get("usercmd_t").unwrap();
+            let rec = gap_025_distinct_record(schema);
+            let uc = GoldSrcUserCmd::from_delta(&rec, schema);
+            assert_eq!(uc.to_delta(schema), rec, "{label} usercmd_t drops a field");
+            let schema = reg.get("weapon_data_t").unwrap();
+            let rec = gap_025_distinct_record(schema);
+            let wd = GoldSrcWeaponData::from_delta(&rec, schema);
+            assert_eq!(wd.to_delta(schema), rec, "{label} weapon_data_t drops a field");
+            // The fields the audit named are not on the retail entity wire at all.
+            let ent = reg.get("entity_state_t").unwrap();
+            for absent in ["team", "playerclass", "iuser1", "iuser2", "iuser3", "fuser1"] {
+                assert!(ent.field_index(absent).is_none(), "{label}: {absent} is on the wire");
+            }
+        }
+    }
 }

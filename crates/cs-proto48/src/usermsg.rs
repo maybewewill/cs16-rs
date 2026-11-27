@@ -68,6 +68,9 @@ impl UserMsgRegistry {
 
     /// Standard Counter-Strike 1.6 `UserMsg` table matching `ReGameDLL_CS/dlls/client.cpp:148-231`.
     pub fn cs16_default() -> Self {
+        // Retail Build 10210 `mp.dll`: `LinkUserMessages` (83 `REG_USER_MSG` in this order)
+        // followed by the voice manager's `VoiceMask` and `ReqState`, then the lazily registered
+        // `Logo` (85 in all: IDA of the shipped mp.dll finds 85 `REG_USER_MSG` sites, not 86).
         const DEFS: &[(&str, i8)] = &[
             ("CurWeapon", 3),
             ("Geiger", 1),
@@ -118,6 +121,10 @@ impl UserMsgRegistry {
             ("Radar", 7),
             ("Spectator", 2),
             ("VGUIMenu", -1),
+            ("TutorText", -1),
+            ("TutorLine", -1),
+            ("TutorState", -1),
+            ("TutorClose", -1),
             ("AllowSpec", 1),
             ("BombDrop", 7),
             ("BombPickup", 0),
@@ -129,6 +136,8 @@ impl UserMsgRegistry {
             ("ForceCam", 3),
             ("ADStop", 0),
             ("ReceiveW", 1),
+            ("CZCareer", -1),
+            ("CZCareerHUD", -1),
             ("ShadowIdx", 4),
             ("TaskTime", 4),
             ("Scenario", -1),
@@ -138,15 +147,16 @@ impl UserMsgRegistry {
             ("BarTime2", 4),
             ("ItemStatus", 1),
             ("Location", -1),
+            ("BotProgress", -1),
             ("Brass", -1),
             ("Fog", 7),
             ("ShowTimer", 0),
             ("HudTextArgs", -1),
-            ("BotProgress", -1),
-            ("VoiceMask", 8),
-            ("ReqState", 0),
             ("Account", 5),
             ("HealthInfo", 5),
+            ("VoiceMask", 8),
+            ("ReqState", 0),
+            ("Logo", 1),
         ];
         let mut reg = Self::new();
         for (idx, &(name, size)) in DEFS.iter().enumerate() {
@@ -1667,5 +1677,30 @@ mod tests {
                 "missing {required} in UserMsgRegistry::cs16_default()"
             );
         }
+    }
+
+    #[test]
+    fn gap_017_default_registry_has_every_retail_usermsg_and_can_send_the_dropped_ones() {
+        let reg = UserMsgRegistry::cs16_default();
+        assert_eq!(reg.iter().count(), 85);
+        for name in [
+            "TutorText", "TutorLine", "TutorState", "TutorClose", "CZCareer", "CZCareerHUD",
+            "Logo",
+        ] {
+            assert!(reg.id_for_name(name).is_some(), "{name} missing");
+        }
+        // Ids follow retail registration order.
+        assert_eq!(reg.id_for_name("CurWeapon"), Some(USERMSG_BASE_ID));
+        assert_eq!(
+            reg.id_for_name("TutorText").unwrap(),
+            reg.id_for_name("VGUIMenu").unwrap() + 1
+        );
+        // The messages the old 73-entry table silently dropped now serialize.
+        let mut w = crate::bitbuf::MsgWriter::new();
+        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "TutorText", b"hello"));
+        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "CZCareerHUD", b"x"));
+        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"1"));
+        assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"12"));
+        assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "NoSuchMsg", b""));
     }
 }

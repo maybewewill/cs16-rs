@@ -7,6 +7,7 @@ use std::fmt;
 mod channel;
 mod loopback;
 mod multi;
+pub mod split;
 #[cfg(not(target_arch = "wasm32"))]
 mod udp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +45,18 @@ pub enum PeerAddr {
     Web(u32),
     /// HTTP/3 WebTransport datagram peer (`0` for the remote server from a client).
     WebTransport(u32),
+}
+
+impl PeerAddr {
+    /// `true` for the in-process loopback transport and UDP peers on a loopback address
+    /// (retail `NET_IsLocalAddress`/`SV_CheckPassword` exemption).
+    pub fn is_loopback(&self) -> bool {
+        match self {
+            PeerAddr::Loopback(_) => true,
+            PeerAddr::Udp(addr) => addr.ip().is_loopback(),
+            PeerAddr::Web(_) | PeerAddr::WebTransport(_) => false,
+        }
+    }
 }
 
 impl fmt::Display for PeerAddr {

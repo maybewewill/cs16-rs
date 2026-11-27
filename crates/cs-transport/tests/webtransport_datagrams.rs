@@ -333,3 +333,36 @@ fn rejects_oversized_empty_and_rate_limited_datagrams_without_stalling() {
         poll_recv(&mut flood_client, Duration::from_secs(2)).expect("session stays open");
     assert_eq!(ok_reply, b"post-limit-ok");
 }
+
+#[test]
+fn gap_280_packets_above_the_quic_datagram_limit_cross_in_both_directions_as_split_pieces() {
+    let mut srv = WtServerTransport::bind(WtServerConfig {
+        bind_addr: "127.0.0.1:0".into(),
+        ..WtServerConfig::default()
+    })
+    .expect("bind ephemeral WebTransport server");
+    let url = format!("https://127.0.0.1:{}/wt", srv.local_addr().port());
+    let mut client = WtClientTransport::connect_with_cert_hash(&url, srv.cert_sha256())
+        .expect("matching SHA-256 digest connects");
+
+    // Client -> server: far above any QUIC datagram size; the server hands the engine one packet.
+    let big: Vec<u8> = (0..3000u32).map(|i| (i * 13 + 5) as u8).collect();
+    client.send(PeerAddr::WebTransport(0), &big).expect("send");
+    let (peer, data) = poll_recv(&mut srv, Duration::from_secs(3)).expect("server gets the packet");
+    assert!(matches!(peer, PeerAddr::WebTransport(1)));
+    assert_eq!(data, big);
+
+    // Server -> client: arrives as `-2` pieces, each within one QUIC datagram, that reassemble.
+    srv.send(peer, &big).expect("server send");
+    let mut rx = cs_transport::split::SplitReassembler::default();
+    let mut whole = None;
+    let mut pieces = 0;
+    while whole.is_none() {
+        let (_, piece) = poll_recv(&mut client, Duration::from_secs(3)).expect("piece arrives");
+        assert!(piece.starts_with(&cs_transport::split::SPLIT_MAGIC));
+        pieces += 1;
+        whole = rx.push(&piece);
+    }
+    assert!(pieces >= 2);
+    assert_eq!(whole.unwrap(), big);
+}

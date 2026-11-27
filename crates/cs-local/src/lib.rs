@@ -15,7 +15,8 @@ use cs_assets::bsp::BspMap;
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
 use cs_cvar::CVarRegistry;
 use cs_engine::{
-    ConsoleOutcome, GameDll, Server, ServerConfig, ServerMap, decal_names_from_wads, wad_lump_names,
+    ConsoleOutcome, GameDll, Server, ServerConfig, ServerFileProvider, ServerMap, decal_names_from_wads,
+    wad_lump_names,
 };
 use cs_game::CsGame;
 use cs_mod_host::{ModdedGame, ServerModHost};
@@ -371,7 +372,27 @@ pub fn load_decal_names(vfs: &Vfs) -> Vec<String> {
 /// on `map` with `game`, the Protocol 48 deltas, the vanilla cvars, the decal list of the game
 /// directory and the game files as the studio model loader (the players' hitboxes).
 pub fn new_server<G: GameDll>(cfg: ServerConfig, map: ServerMap, game: G, vfs: &Vfs) -> Server<G> {
-    new_server_with(cfg, map, game, Some(vfs), &[])
+    new_server_with(cfg, map, game, Some(vfs), &[], false)
+}
+
+/// The game directory as the engine's `dlfile` / consistency file source (`SV_Customization`
+/// aside, every file a client may fetch or be hashed against comes through the [`Vfs`]).
+struct VfsFileProvider(Vfs);
+
+impl ServerFileProvider for VfsFileProvider {
+    fn read_file(&self, rel_path: &str) -> Option<Vec<u8>> {
+        // The engine's `is_safe_server_download` gate runs before `dlfile`; a traversal that
+        // slipped through (consistency hashing takes mod-supplied names) is refused here too.
+        if rel_path.is_empty()
+            || rel_path.starts_with('/')
+            || rel_path.contains('\\')
+            || rel_path.contains(':')
+            || rel_path.split('/').any(|part| part == "..")
+        {
+            return None;
+        }
+        self.0.read_bytes(rel_path).ok()
+    }
 }
 
 fn new_server_with<G: GameDll>(
@@ -380,6 +401,7 @@ fn new_server_with<G: GameDll>(
     game: G,
     vfs: Option<&Vfs>,
     initial_cvars: &[(String, String)],
+    listen: bool,
 ) -> Server<G> {
     let mut cvars = vanilla_cvars();
     for (k, v) in initial_cvars {
@@ -392,6 +414,20 @@ fn new_server_with<G: GameDll>(
         server.set_decals(load_decal_names(vfs));
         let model_vfs = vfs.clone();
         server.set_model_loader(Arc::new(move |name| model_vfs.read_bytes(name).ok()));
+        server.set_file_provider(Box::new(VfsFileProvider(vfs.clone())));
+        server.set_listen_server(listen);
+        // Retail runs `servercfgfile` once at dedicated start-up, then the map's configs
+        // (`mapchangecfgfile`, `maps/<map>_load.cfg`; a listen server's `lservercfgfile` with
+        // them) for the map it spawns. Anything the caller set explicitly is applied last.
+        if !listen {
+            let _ = server.exec_startup_config(false);
+        }
+        let _ = server.exec_map_load_configs();
+        for (k, v) in initial_cvars {
+            if !v.is_empty() {
+                server.set_cvar(k, v);
+            }
+        }
     }
     server
 }
@@ -595,6 +631,7 @@ impl LocalGame {
             game,
             vfs.as_ref(),
             &opts.initial_cvars,
+            true,
         )));
         Self::finish_start(server, vfs, opts)
     }
@@ -626,6 +663,7 @@ impl LocalGame {
             modded,
             vfs.as_ref(),
             &opts.initial_cvars,
+            true,
         )));
         Self::finish_start(server, vfs, opts)
     }
@@ -1326,5 +1364,50 @@ mod tests {
             any_damage_or_kill,
             "expected ZBots to engage in combat (damage/frags) on dm_rusthouse"
         );
+    }
+
+    #[test]
+    fn gap_035_servers_serve_dlfile_assets_from_the_vfs() {
+        let vfs = Vfs::from_memory([
+            ("models/test.mdl".to_string(), b"IDST-data".to_vec()),
+            ("server.cfg".to_string(), b"rcon_password x".to_vec()),
+        ]);
+        let server = new_server(
+            ServerConfig::default(),
+            ServerMap::stub("de_dust2"),
+            CsGame::new(),
+            &vfs,
+        );
+        let provider = server.file_provider().expect("a file provider is installed");
+        assert_eq!(provider.read_file("models/test.mdl").unwrap(), b"IDST-data");
+        assert_eq!(provider.read_file("Models/Test.MDL").unwrap(), b"IDST-data");
+        assert!(provider.read_file("models/missing.mdl").is_none());
+        assert!(provider.read_file("../models/test.mdl").is_none());
+        assert!(provider.md5("models/test.mdl").is_some());
+    }
+
+    #[test]
+    fn gap_036_listen_server_runs_listenserver_cfg_and_keeps_explicit_cvars() {
+        let vfs = Vfs::from_memory([
+            (
+                "listenserver.cfg".to_string(),
+                b"sv_gravity 333\nmp_freezetime 6\n".to_vec(),
+            ),
+            ("maps/de_dust2_load.cfg".to_string(), b"mp_buytime 3\n".to_vec()),
+        ]);
+        let opts = LocalOptions {
+            max_clients: 4,
+            bots: 0,
+            text_menus: true,
+            initial_cvars: vec![("mp_freezetime".to_string(), "2".to_string())],
+            ..LocalOptions::default()
+        };
+        let local = LocalGame::start_with_map(ServerMap::stub("de_dust2"), Some(vfs), &opts)
+            .expect("listen server starts");
+        let server = local.server();
+        assert_eq!(server.cvar_str("sv_gravity"), "333");
+        assert_eq!(server.cvar_str("mp_buytime"), "3");
+        // An option the caller set explicitly wins over the config.
+        assert_eq!(server.cvar_str("mp_freezetime"), "2");
     }
 }

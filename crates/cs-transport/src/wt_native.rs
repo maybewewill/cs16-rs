@@ -22,12 +22,32 @@ use wtransport::tls::rustls::RootCertStore;
 use wtransport::tls::{Sha256Digest, build_native_cert_store};
 use wtransport::{ClientConfig, Connection, Endpoint, Identity, ServerConfig, VarInt};
 
+use crate::split::{SplitReassembler, split_datagram};
 use crate::ws_proto::base64_encode;
 use crate::{MAX_UDP_PACKET, PacketTransport, PeerAddr, TransportError, check_len};
 
 const MAX_INBOUND_QUEUE: usize = 1024;
 const PEER_OUTBOUND_QUEUE: usize = 256;
 const QUIC_DATAGRAM_BUFFER_BYTES: usize = 256 * 1024;
+
+/// Pieces to send `payload` over a path that carries datagrams of at most `max_datagram` bytes
+/// (`None`: the connection cannot say, e.g. it is closing; the packet goes out as is and the send
+/// reports the error). `None` result: the packet cannot be carried even split.
+fn split_for_path(
+    payload: &[u8],
+    split_seq: &mut i32,
+    max_datagram: Option<usize>,
+) -> Option<Vec<Vec<u8>>> {
+    let Some(max) = max_datagram else {
+        return Some(vec![payload.to_vec()]);
+    };
+    if payload.len() <= max {
+        return Some(vec![payload.to_vec()]);
+    }
+    let pieces = split_datagram(payload, *split_seq, max)?;
+    *split_seq = split_seq.wrapping_add(1);
+    Some(pieces)
+}
 
 /// Ephemeral self-signed ECDSA P-256 certificate lifetime in days.
 ///
@@ -593,6 +613,8 @@ async fn pump_wt_server_peer(
     }
 
     let mut limiter = PeerRateLimiter::new(max_datagrams_per_sec, max_datagram_burst);
+    let mut splits = SplitReassembler::default();
+    let mut split_seq: i32 = 0;
 
     loop {
         if !running.load(Ordering::Relaxed) {
@@ -609,16 +631,29 @@ async fn pump_wt_server_peer(
                 let Some(payload) = maybe_out else {
                     break;
                 };
-                match connection.send_datagram(&payload) {
-                    Ok(()) => {}
-                    Err(SendDatagramError::TooLarge) => {
-                        // Datagram exceeded current QUIC path MTU; drop this unreliable
-                        // frame without terminating the peer session.
-                        stats.dropped_send_mtu.fetch_add(1, Ordering::Relaxed);
+                // A packet above the QUIC path MTU (browsers: ~1150 bytes) leaves as `-2`
+                // split pieces instead of being dropped, which would stall every retransmission
+                // of a large reliable fragment forever.
+                let pieces = split_for_path(&payload, &mut split_seq, connection.max_datagram_size());
+                let Some(pieces) = pieces else {
+                    stats.dropped_send_mtu.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                let mut failed = false;
+                for piece in &pieces {
+                    match connection.send_datagram(piece) {
+                        Ok(()) => {}
+                        Err(SendDatagramError::TooLarge) => {
+                            stats.dropped_send_mtu.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
                     }
-                    Err(_) => {
-                        break;
-                    }
+                }
+                if failed {
+                    break;
                 }
             }
             recv_res = connection.receive_datagram() => {
@@ -637,11 +672,15 @@ async fn pump_wt_server_peer(
                             stats.dropped_rate_limited.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
+                        // `-2` pieces of a large client packet are put back together here.
+                        let Some(packet) = splits.push(&bytes) else {
+                            continue;
+                        };
                         if let Ok(mut q) = inbound.lock() {
                             if q.len() >= MAX_INBOUND_QUEUE {
                                 q.pop_front();
                             }
-                            q.push_back((peer, bytes.to_vec()));
+                            q.push_back((peer, packet));
                         }
                     }
                     Err(_) => break,
@@ -859,6 +898,7 @@ async fn run_client_loop(
         return;
     }
 
+    let mut split_seq: i32 = 0;
     loop {
         if !running.load(Ordering::Relaxed) {
             break;
@@ -874,11 +914,23 @@ async fn run_client_loop(
                 let Some(payload) = maybe_out else {
                     break;
                 };
-                match connection.send_datagram(&payload) {
-                    Ok(()) | Err(SendDatagramError::TooLarge) => {}
-                    Err(_) => {
-                        break;
+                let Some(pieces) =
+                    split_for_path(&payload, &mut split_seq, connection.max_datagram_size())
+                else {
+                    continue;
+                };
+                let mut failed = false;
+                for piece in &pieces {
+                    match connection.send_datagram(piece) {
+                        Ok(()) | Err(SendDatagramError::TooLarge) => {}
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
                     }
+                }
+                if failed {
+                    break;
                 }
             }
             recv_res = connection.receive_datagram() => {
@@ -904,4 +956,32 @@ async fn run_client_loop(
     closed.store(true, Ordering::Relaxed);
     connection.close(VarInt::from_u32(0), b"bye");
     endpoint.close(VarInt::from_u32(0), b"shutdown");
+}
+
+#[cfg(test)]
+mod split_path_tests {
+    use super::*;
+
+    #[test]
+    fn gap_280_split_for_path_follows_the_connection_mtu() {
+        let mut seq = 5;
+        let packet = vec![9u8; 1400];
+        // Fits: untouched, id not consumed.
+        let whole = split_for_path(&packet, &mut seq, Some(1500)).unwrap();
+        assert_eq!(whole, vec![packet.clone()]);
+        assert_eq!(seq, 5);
+        // Browser-sized path: split, id consumed, every piece fits and reassembles.
+        let pieces = split_for_path(&packet, &mut seq, Some(1150)).unwrap();
+        assert_eq!(seq, 6);
+        assert!(pieces.len() > 1 && pieces.iter().all(|p| p.len() <= 1150));
+        let mut rx = SplitReassembler::default();
+        let mut out = None;
+        for p in &pieces {
+            out = rx.push(p);
+        }
+        assert_eq!(out, Some(packet.clone()));
+        // Unknown path size: sent as is; hopeless path: refused.
+        assert_eq!(split_for_path(&packet, &mut seq, None).unwrap(), vec![packet.clone()]);
+        assert!(split_for_path(&packet, &mut seq, Some(8)).is_none());
+    }
 }

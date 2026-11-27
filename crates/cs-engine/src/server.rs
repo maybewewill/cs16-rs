@@ -144,6 +144,10 @@ pub struct Server<G: GameDll> {
     /// they run leaves the rest of the queue to that loop.
     pub(crate) in_fake_moves: bool,
     pub(crate) file_provider: Option<Box<dyn crate::downloads::ServerFileProvider>>,
+    /// Nesting depth of `exec`, so a config that executes itself stops.
+    pub(crate) exec_depth: u8,
+    /// A listen server re-runs `lservercfgfile` on every map change.
+    pub(crate) listen_server: bool,
     pub(crate) consistency_rules: BTreeMap<String, crate::downloads::ConsistencyRule>,
     pub(crate) customizations: crate::downloads::CustomizationStore,
     pub(crate) resource_cache: Vec<cs_proto48::messages::ResourceEntry>,
@@ -296,6 +300,8 @@ impl<G: GameDll> Server<G> {
             next_sendinfo_at: vec![0.0; slots],
             in_fake_moves: false,
             file_provider: None,
+            exec_depth: 0,
+            listen_server: false,
             consistency_rules: BTreeMap::new(),
             customizations: crate::downloads::CustomizationStore::default(),
             resource_cache: Vec::new(),
@@ -1195,13 +1201,25 @@ impl<G: GameDll> Server<G> {
         for payload in payloads {
             // The parser does not tell a bad `clc_move` checksum from other errors, so every
             // unparsable payload counts as a bad move.
-            let Ok(messages) = parse_clc_stream(&payload, &schema, incoming.sequence) else {
+            let messages = match parse_clc_stream(&payload, &schema, incoming.sequence) {
+                Ok(messages) => messages,
+                Err(ProtoError::InvalidPayload(reason))
+                    if reason == cs_proto48::messages::CMD_MAXBACKUP_HIT =>
+                {
+                    // Retail `SV_ParseMove` drops the client at once rather than counting.
+                    self.net_stats.payloads_rejected += 1;
+                    self.release_slot(slot, Some(cs_proto48::messages::CMD_MAXBACKUP_HIT));
+                    self.drain_outbox();
+                    return;
+                }
+                Err(_) => {
                 self.net_stats.payloads_rejected += 1;
                 self.count_bad_move(slot);
                 if self.clients[index].is_free() {
                     return;
                 }
                 continue;
+                }
             };
             // At most one sign-on stage command is honoured per payload.
             let mut stage_done = false;
@@ -1969,5 +1987,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gap_229_wrong_password_gets_badpassword_connreject_but_loopback_is_exempt() {
+        use cs_proto48::crypto::md5_hex;
+        use cs_proto48::handshake::{
+            BAD_PASSWORD_TEXT, OobPacket, default_cs16_protinfo, default_cs16_userinfo,
+            encode_connect_48, lan_steam_auth_ticket, parse_oob_packet,
+        };
+        use std::net::SocketAddr;
+
+        let mut server = Server::new(
+            ServerConfig::default(),
+            ServerMap::stub("test"),
+            WorstCaseGame {
+                entities: 0,
+                all_fields: false,
+            },
+            DeltaRegistry::cs16_default(),
+            CVarRegistry::new_with_defaults(),
+        );
+        let mut hub = cs_transport::LoopbackHub::new();
+        server.frame(&mut hub, 0.02);
+        server.console_command("sv_password secret");
+
+        let prot = default_cs16_protinfo(&md5_hex(b"key"));
+        let try_connect = |server: &mut Server<WorstCaseGame>, from: PeerAddr, name: &str| {
+            let ch = server.challenges.issue(&from, server.real_time);
+            let req = encode_connect_48(
+                ch,
+                &prot,
+                &default_cs16_userinfo(name),
+                &lan_steam_auth_ticket(7),
+            );
+            parse_oob_packet(&server.handle_oob_connect_for_test(from, &req)).unwrap()
+        };
+
+        // A remote (non-loopback) peer without the password gets `8BADPASSWORD`, not `9`.
+        let remote = PeerAddr::WebTransport(3);
+        match try_connect(&mut server, remote, "Remote") {
+            OobPacket::S2cConnReject(text) => assert_eq!(text, BAD_PASSWORD_TEXT),
+            other => panic!("expected S2C_CONNREJECT, got {other:?}"),
+        }
+        // Loopback (UDP 127.0.0.1 and the in-process transport) is exempt.
+        let local_udp = PeerAddr::Udp(SocketAddr::from(([127, 0, 0, 1], 27005)));
+        assert!(matches!(
+            try_connect(&mut server, local_udp, "LocalUdp"),
+            OobPacket::S2cConnection { .. }
+        ));
+        assert!(matches!(
+            try_connect(&mut server, PeerAddr::Loopback(5), "LocalMem"),
+            OobPacket::S2cConnection { .. }
+        ));
     }
 }

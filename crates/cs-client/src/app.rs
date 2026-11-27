@@ -2424,10 +2424,20 @@ impl Cs16App {
                     ConnState::Disconnected(why) => Some(("Disconnected", why.clone())),
                     _ => None,
                 };
+                let redirect = match &state {
+                    ConnState::Redirect(addr) => Some(addr.clone()),
+                    _ => None,
+                };
                 self.end_session();
-                if let Some((title, why)) = reason {
+                if let Some(addr) = redirect {
+                    // Retail `S2C_REDIRECT`: "Redirecting connection to %s." then `connect`.
+                    self.cvars
+                        .info(format!("Redirecting connection to {addr}."));
+                    self.connect_remote(&addr);
+                } else if let Some((title, why)) = reason {
                     self.cvars.error(format!("Disconnected: {why}"));
-                    if why.to_ascii_lowercase().contains("bad password")
+                    if why == cs_clientcore::connection::BAD_PASSWORD_REJECT_REASON
+                        || why.to_ascii_lowercase().contains("bad password")
                         || why.to_ascii_lowercase().contains("invalid password")
                     {
                         self.password_ui.open = true;
