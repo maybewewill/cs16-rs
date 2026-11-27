@@ -187,6 +187,8 @@ pub struct ViewInputs {
     pub sv_showhitboxes: bool,
     /// Spectator / demo X-Ray (`spec_xray`), strictly gated in `ViewBuilder`.
     pub spec_xray: bool,
+    /// `spec_pip`: spectator picture-in-picture inset mode (0 off .. 4 map chase).
+    pub spec_pip: i32,
     /// Server `cl.time` (`conn.frames().clock.time as f32`) for remote entity `studio_frame`
     /// and sequence crossfade timing (`None` falls back to `conn.frames().clock.time` or `now as f32`).
     pub cl_time: Option<f32>,
@@ -222,6 +224,7 @@ impl Default for ViewInputs {
             sv_showimpacts: 0,
             sv_showhitboxes: false,
             spec_xray: false,
+            spec_pip: 0,
             cl_time: None,
             view_entity: None,
             predicted_view_anims: Vec::new(),
@@ -299,6 +302,9 @@ pub struct FrameView {
     pub observer_mode: i32,
     /// Observed target entity index (`cd.iuser2`), 0 when roaming or alive.
     pub observed_target: u8,
+    /// Camera of the spectator picture-in-picture 3D inset (main overview modes 5/6 with
+    /// `spec_pip` 1 or 2 and a remote observed target), `None` otherwise.
+    pub inset_pose: Option<crate::spectator_inset::InsetPose>,
     /// Whether this frame was built from `DemoPlayer` (`.dem` playback).
     pub is_demo: bool,
     /// Active weapon short names per 1-based player entity index (`p_*.mdl` -> e.g. `"ak47"`).
@@ -354,6 +360,7 @@ impl Default for FrameView {
             alive: false,
             observer_mode: 0,
             observed_target: 0,
+            inset_pose: None,
             is_demo: false,
             player_weapons: BTreeMap::new(),
             view_angles_override: None,
@@ -399,6 +406,7 @@ impl FrameView {
         self.radio_audio.clear();
         self.reload_sounds.clear();
         self.view_angles_override = None;
+        self.inset_pose = None;
         self.prev_seq_blendings.clear();
         self.stats = ViewStats::default();
     }
@@ -1158,6 +1166,13 @@ pub(crate) fn is_client_alive(cd: &cs_proto48::delta::GoldSrcClientData) -> bool
 }
 
 impl ViewBuilder {
+    /// World trace used to pull spectator chase cameras in front of walls: `Some(end)` on a hit.
+    fn chase_trace(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let coll = self.collision.as_ref()?;
+        let tr = coll.trace_world(from, to, Hull::Point);
+        (tr.fraction < 1.0 && !tr.start_solid && !tr.all_solid).then_some(tr.end_pos)
+    }
+
     pub fn new() -> Self {
         Self {
             models: ModelRegistry::default(),
@@ -1901,54 +1916,31 @@ impl ViewBuilder {
             out.view_angles_override = Some(cam_angles);
             cam_angles
         } else if obs_in_eye && let Some(target_e) = obs_target_ent {
-            let target_view_ofs = cd.map_or(Vec3::new(0.0, 0.0, 17.0), |c| {
-                if c.view_ofs.z > 0.0 && c.view_ofs.is_finite() {
-                    c.view_ofs
-                } else {
-                    Vec3::new(0.0, 0.0, 17.0)
-                }
-            });
+            let target_view_ofs = cd.map_or(Vec3::new(0.0, 0.0, 17.0), |c| c.view_ofs);
+            let (target_eye, target_ang) = crate::spectator_inset::in_eye_pose(
+                target_e.origin,
+                target_e.angles,
+                target_view_ofs,
+                punch,
+                view_angles,
+            );
             if target_e.origin.is_finite() {
-                eye = target_e.origin + target_view_ofs;
+                eye = target_eye;
             }
-            let target_ang = if target_e.angles.is_finite() {
-                Vec3::new(
-                    (-target_e.angles.x * 3.0).clamp(-89.0, 89.0),
-                    target_e.angles.y.rem_euclid(360.0),
-                    0.0,
-                ) + punch
-            } else {
-                view_angles + punch
-            };
             out.view_angles_override = Some(target_ang);
             target_ang
         } else if obs_chase && let Some(target_e) = obs_target_ent {
-            let target_eye = target_e.origin + Vec3::new(0.0, 0.0, 17.0);
-            let chase_ang = if observer_mode == 1 && target_e.angles.is_finite() {
-                let locked = Vec3::new(
-                    (-target_e.angles.x * 3.0).clamp(-89.0, 89.0),
-                    target_e.angles.y.rem_euclid(360.0),
-                    0.0,
-                );
-                out.view_angles_override = Some(locked);
-                locked
-            } else {
-                view_angles
-            };
-            let (fwd, _, _) = crate::render::scene::angle_vectors(chase_ang);
-            let desired = target_eye - fwd * 100.0 + Vec3::new(0.0, 0.0, 16.0);
-            eye = if let Some(ref coll) = self.collision {
-                let tr = coll.trace_world(target_eye, desired, Hull::Point);
-                if tr.fraction < 1.0 && !tr.start_solid && !tr.all_solid {
-                    let ray = desired - target_eye;
-                    let backoff = ray.normalize_or_zero() * 4.0;
-                    tr.end_pos - backoff
-                } else {
-                    desired
-                }
-            } else {
-                desired
-            };
+            let (chase_eye, chase_ang) = crate::spectator_inset::chase_pose(
+                target_e.origin,
+                target_e.angles,
+                observer_mode == 1,
+                view_angles,
+                |from, to| self.chase_trace(from, to),
+            );
+            if observer_mode == 1 && target_e.angles.is_finite() {
+                out.view_angles_override = Some(chase_ang);
+            }
+            eye = chase_eye;
             chase_ang
         } else {
             let on_ground_pred =
@@ -1960,6 +1952,39 @@ impl ViewBuilder {
             eye += Vec3::splat(0.03125);
             view_angles + punch
         };
+
+        // Spectator inset (`V_CalcSpectatorRefdef` second pass): a 3D scene inset exists only over
+        // the overview main modes; the map insets over 3D modes are drawn by the HUD.
+        out.inset_pose = None;
+        if !alive && matches!(observer_mode, 5 | 6) && observed_target > 0 {
+            let pip = crate::spectator_inset::check_settings(crate::spectator_inset::CheckInput {
+                main_mode: observer_mode,
+                pip: inputs.spec_pip,
+                intermission: false,
+                team: 0,
+            })
+            .pip;
+            if let Some(plan) = crate::spectator_inset::plan_inset(
+                observer_mode,
+                pip,
+                u16::from(observed_target),
+                local_number.unwrap_or(0),
+            ) && let Some(target_e) = obs_target_ent
+            {
+                let view_ofs = cd.map_or(Vec3::new(0.0, 0.0, 17.0), |c| c.view_ofs);
+                out.inset_pose = crate::spectator_inset::inset_pose(
+                    plan,
+                    crate::spectator_inset::TargetPose {
+                        origin: target_e.origin,
+                        angles: target_e.angles,
+                        view_ofs,
+                    },
+                    view_angles,
+                    punch,
+                    |from, to| self.chase_trace(from, to),
+                );
+            }
+        }
 
         let fallback_fov = if inputs.default_fov.is_finite() {
             inputs.default_fov.clamp(10.0, 120.0)
@@ -5882,6 +5907,76 @@ mod tests {
             fv_cam.scene.entities.iter().all(|e| e.index != 42),
             "camera entity itself must not render inside the lens"
         );
+    }
+
+    #[test]
+    fn gap_177_scene_inset_pose_exists_only_over_overview_main_modes_with_a_remote_target() {
+        use cs_clientcore::interp::{EmitResult, VisibleEntity};
+        use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
+
+        let target = VisibleEntity {
+            number: 3,
+            kind: EntityKind::Normal,
+            model: CoreModelKind::Studio,
+            modelindex: 2,
+            origin: Vec3::new(500.0, 100.0, 0.0),
+            angles: Vec3::new(10.0, 90.0, 0.0),
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: false,
+            latched: Default::default(),
+            state: GoldSrcEntityState::default(),
+        };
+        let frame = |main_mode: i32, observed: i32, pip: i32| {
+            let cd = GoldSrcClientData {
+                health: 100.0,
+                weapons: WEAPON_SUIT_BIT,
+                view_ofs: Vec3::new(0.0, 0.0, 17.0),
+                fov: 90.0,
+                iuser1: main_mode,
+                iuser2: observed,
+                ..Default::default()
+            };
+            let mut inp = inputs(1.0);
+            inp.spec_pip = pip;
+            let mut builder = ViewBuilder::new();
+            let (fv, _) = builder.build_parts(
+                &PrecacheTables::default(),
+                &mut ClientEffects::default(),
+                &BTreeMap::new(),
+                Some(cd),
+                Some(0),
+                None,
+                EmitResult {
+                    entities: vec![target.clone()],
+                    ..Default::default()
+                },
+                Vec::new(),
+                Vec3::ZERO,
+                &inp,
+            );
+            fv.inset_pose
+        };
+        // Overview main + in-eye inset: the camera sits at the observed player's eye.
+        let eye = frame(5, 3, 2).expect("in-eye inset camera");
+        assert_eq!(eye.eye, Vec3::new(500.0, 100.0, 17.0));
+        assert_eq!(eye.angles.y, 90.0);
+        // Overview main + chase inset: 100 units behind the player's eye along the spectator view.
+        let chase = frame(6, 3, 1).expect("chase inset camera");
+        assert!((chase.eye - Vec3::new(400.0, 100.0, 33.0)).length() < 1e-3, "{:?}", chase.eye);
+        // No inset requested, the local player as target, a 3D main view or roaming: no scene.
+        assert!(frame(5, 3, 0).is_none());
+        // A map inset value over an overview main view is clamped to the chase inset (CheckSettings).
+        assert_eq!(frame(5, 3, 3), Some(chase));
+        assert_eq!(frame(5, 3, 4), Some(chase));
+        assert!(frame(5, 1, 2).is_none(), "observing yourself has no inset");
+        assert!(frame(2, 3, 2).is_none(), "a 3D main view only carries a map inset");
+        assert!(frame(5, 0, 2).is_none(), "roaming has no target");
     }
 }
 

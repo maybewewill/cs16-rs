@@ -198,8 +198,10 @@ pub enum EngineAction {
     OpenPlayerList,
     /// `viewdemo` / `playdemo` [path]: opens VGUI2 DemoPlayerDialog.
     OpenDemoPlayer(Option<String>),
-    /// `spec_mode <mode>`: set spectator camera mode.
-    SpecMode(i32),
+    /// `spec_mode <Main Mode> [<Inset Mode>]`: raw arguments, parsed like `client.dll` (`0x10058380`).
+    SpecMode(Vec<String>),
+    /// `spec_toggleinset`: step the spectator picture-in-picture inset (`0x100586c0`).
+    SpecToggleInset,
     /// `spec_menu <0|1>`: open or close spectator bottom controls.
     SpecMenu(i32),
     /// `record <name>`: start recording a GoldSrc `.dem` demo file.
@@ -500,6 +502,7 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("rcon", "Send an RCON command to a remote server"),
     ("setmaster", "Configure master server endpoints"),
     ("spec_mode", "Switch spectator camera mode"),
+    ("spec_toggleinset", "Step the spectator picture-in-picture inset"),
     ("spec_menu", "Show or hide spectator menu bar"),
     ("toggleconsole", "Open or close the developer console"),
     ("cancelselect", "Toggle pause menu"),
@@ -1740,12 +1743,9 @@ impl CVarRegistry {
                 actions.push(EngineAction::SetMaster(args.to_vec()));
             }
             "spec_mode" => {
-                let mode = args
-                    .first()
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .unwrap_or(-1);
-                actions.push(EngineAction::SpecMode(mode));
+                actions.push(EngineAction::SpecMode(args.to_vec()));
             }
+            "spec_toggleinset" => actions.push(EngineAction::SpecToggleInset),
             "spec_menu" => {
                 let vis = args
                     .first()
@@ -2107,6 +2107,27 @@ mod tests {
         }
         // `~` is the same physical key as backquote and normalizes onto it.
         assert_eq!(reg.bind_for_key("~"), Some("toggleconsole"));
+    }
+
+    #[test]
+    fn gap_177_spec_mode_and_toggleinset_forward_their_raw_arguments() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        // The client parses the arguments (retail `0x10058380`), the registry forwards them as typed.
+        let a = reg.execute_console_line("spec_mode 5 2");
+        assert!(matches!(
+            a.as_slice(),
+            [EngineAction::SpecMode(args)] if args == &["5".to_string(), "2".to_string()]
+        ));
+        let a = reg.execute_console_line("spec_mode");
+        assert!(matches!(a.as_slice(), [EngineAction::SpecMode(args)] if args.is_empty()));
+        let a = reg.execute_console_line("spec_toggleinset");
+        assert!(matches!(a.as_slice(), [EngineAction::SpecToggleInset]));
+        // The retail console exposes both commands for completion.
+        assert!(
+            reg.completion_entries("spec_toggle", &[])
+                .iter()
+                .any(|e| e.fill == "spec_toggleinset" && !e.is_cvar)
+        );
     }
 
     #[test]

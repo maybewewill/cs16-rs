@@ -303,6 +303,27 @@ fn lights_to_bsp_dlights(lights: &GpuLightsUniform) -> ([BspDlight; MAX_BSP_DLIG
     (buf, nd)
 }
 
+/// A second world render into a picture-in-picture target (the retail spectator inset,
+/// `V_CalcSpectatorRefdef` second pass): the 3D scene seen from `camera` at `width` x `height`.
+#[derive(Debug, Clone)]
+pub struct InsetRequest {
+    pub camera: Camera,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Offscreen colour/depth(/MSAA) targets of the inset pass. The colour texture is registered with
+/// egui so the HUD paints the finished inset (frame included) like any other image.
+struct InsetTargets {
+    color: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    msaa_view: Option<wgpu::TextureView>,
+    size: (u32, u32),
+    samples: u32,
+    egui_id: egui::TextureId,
+}
+
 /// What the shell hands the renderer next to the entity scene.
 pub struct SceneDynamicData<'a> {
     pub vfs: Option<&'a Vfs>,
@@ -315,6 +336,9 @@ pub struct SceneDynamicData<'a> {
     pub lightstyles: &'a [f32; 64],
     pub lights: GpuLightsUniform,
     pub elights: &'a [DynamicLight],
+    /// Spectator inset: rendered into the inset target (see [`Renderer::ensure_inset_target`])
+    /// before the main frame.
+    pub inset: Option<InsetRequest>,
 }
 
 const DEFAULT_LIGHTSTYLES_EVAL: [f32; 64] = [1.0; 64];
@@ -331,6 +355,7 @@ impl<'a> Default for SceneDynamicData<'a> {
             lightstyles: &DEFAULT_LIGHTSTYLES_EVAL,
             lights: GpuLightsUniform::default(),
             elights: &[],
+            inset: None,
         }
     }
 }
@@ -390,6 +415,10 @@ pub struct Renderer {
     scratch_solid_brushes: Vec<PreparedBrushEntity>,
     scratch_trans_brushes: Vec<PreparedBrushEntity>,
     last_frame_stats: RenderFrameStats,
+    inset: Option<InsetTargets>,
+    last_frame_stats_inset: RenderFrameStats,
+    last_inset_stats: Option<RenderFrameStats>,
+    inset_frames: u64,
 }
 
 /// Selects WebGL2 downlevel limits on GL backends so browser WebGL2 fallback stays within caps.
@@ -648,7 +677,87 @@ impl Renderer {
             scratch_solid_brushes: Vec::new(),
             scratch_trans_brushes: Vec::new(),
             last_frame_stats: RenderFrameStats::default(),
+            inset: None,
+            last_frame_stats_inset: RenderFrameStats::default(),
+            last_inset_stats: None,
+            inset_frames: 0,
         })
+    }
+
+    /// Counters of the inset pass of the most recent [`Renderer::render_frame`] (`None` when that
+    /// frame had no inset).
+    pub fn last_inset_stats(&self) -> Option<RenderFrameStats> {
+        self.last_inset_stats
+    }
+
+    /// Number of inset passes rendered since the renderer was created.
+    pub fn inset_frames_rendered(&self) -> u64 {
+        self.inset_frames
+    }
+
+    /// Makes sure the inset target is `width` x `height` pixels and returns the egui texture the HUD
+    /// paints it with. Call before building the UI of a frame whose scene carries an
+    /// [`InsetRequest`] of the same size; the id stays valid until the size changes.
+    pub fn ensure_inset_target(&mut self, width: u32, height: u32) -> Option<egui::TextureId> {
+        let size = (width.max(1), height.max(1));
+        let samples = self.msaa_samples;
+        if let Some(t) = &mut self.inset
+            && t.size == size
+        {
+            if t.samples != samples {
+                t.depth_view = create_depth_view(&self.device, size.0, size.1, samples);
+                t.msaa_view = (samples > 1).then(|| {
+                    create_msaa_color_view(&self.device, self.config.format, size.0, size.1, samples)
+                });
+                t.samples = samples;
+            }
+            return Some(t.egui_id);
+        }
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cs16_spectator_inset_color"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let egui_id = match self.inset.take() {
+            Some(old) => {
+                self.egui_renderer.update_egui_texture_from_wgpu_texture(
+                    &self.device,
+                    &color_view,
+                    wgpu::FilterMode::Linear,
+                    old.egui_id,
+                );
+                old.egui_id
+            }
+            None => self.egui_renderer.register_native_texture(
+                &self.device,
+                &color_view,
+                wgpu::FilterMode::Linear,
+            ),
+        };
+        self.inset = Some(InsetTargets {
+            color,
+            color_view,
+            depth_view: create_depth_view(&self.device, size.0, size.1, samples),
+            msaa_view: (samples > 1).then(|| {
+                create_msaa_color_view(&self.device, self.config.format, size.0, size.1, samples)
+            }),
+            size,
+            samples,
+            egui_id,
+        });
+        Some(egui_id)
     }
 
     /// Returns the draw-call and CPU->GPU upload counters captured during the most recent
@@ -870,8 +979,21 @@ impl Renderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn readback_offscreen_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
         let tex = self.offscreen_tex.as_ref()?;
-        let w = self.config.width.max(1);
-        let h = self.config.height.max(1);
+        self.readback_texture_rgba(tex, self.config.width.max(1), self.config.height.max(1))
+    }
+
+    /// RGBA readback of the spectator inset target (`None` before the first inset pass).
+    pub fn readback_inset_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let t = self.inset.as_ref()?;
+        self.readback_texture_rgba(&t.color, t.size.0, t.size.1)
+    }
+
+    fn readback_texture_rgba(
+        &self,
+        tex: &wgpu::Texture,
+        w: u32,
+        h: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         let unpadded_bpr = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bpr = unpadded_bpr.div_ceil(align) * align;
@@ -1114,10 +1236,69 @@ impl Renderer {
         camera: &Camera,
         settings: &RenderSettings<'_>,
         scene: &SceneDynamicData<'_>,
+        egui_textures: egui::TexturesDelta,
+        egui_jobs: &[egui::ClippedPrimitive],
+        pixels_per_point: f32,
+        screenshot_path: Option<&Path>,
+    ) -> Option<BspRenderStats> {
+        self.last_inset_stats = None;
+        if let Some(req) = &scene.inset
+            && self.ensure_inset_target(req.width, req.height).is_some()
+        {
+            // The inset is a complete world render of its own (own encoder and submit) so that
+            // the per-frame GPU uniforms written for its camera cannot leak into the main view.
+            let inset_scene = SceneDynamicData {
+                vfs: scene.vfs,
+                viewmodel: None,
+                beams: scene.beams,
+                points: scene.points,
+                decals: &[],
+                custom_decals: scene.custom_decals,
+                lightstyles: scene.lightstyles,
+                lights: scene.lights,
+                elights: scene.elights,
+                inset: None,
+            };
+            if self
+                .render_frame_impl(
+                    &req.camera,
+                    settings,
+                    &inset_scene,
+                    egui::TexturesDelta::default(),
+                    &[],
+                    pixels_per_point,
+                    None,
+                    true,
+                )
+                .is_some()
+            {
+                self.inset_frames += 1;
+                self.last_inset_stats = Some(self.last_frame_stats_inset);
+            }
+        }
+        self.render_frame_impl(
+            camera,
+            settings,
+            scene,
+            egui_textures,
+            egui_jobs,
+            pixels_per_point,
+            screenshot_path,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_frame_impl(
+        &mut self,
+        camera: &Camera,
+        settings: &RenderSettings<'_>,
+        scene: &SceneDynamicData<'_>,
         mut egui_textures: egui::TexturesDelta,
         egui_jobs: &[egui::ClippedPrimitive],
         pixels_per_point: f32,
         screenshot_path: Option<&Path>,
+        inset_pass: bool,
     ) -> Option<BspRenderStats> {
         for (id, deltas) in egui_textures.set.drain() {
             for delta in &deltas {
@@ -1127,7 +1308,9 @@ impl Renderer {
         }
         let textures_to_free: Vec<_> = egui_textures.free.drain().collect();
 
-        let output = if let Some(surface) = &self.surface {
+        let output = if inset_pass {
+            None
+        } else if let Some(surface) = &self.surface {
             match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => Some(tex),
@@ -1164,7 +1347,9 @@ impl Renderer {
             None
         };
 
-        let view = if let Some(ref tex) = capture_tex {
+        let view = if inset_pass {
+            self.inset.as_ref()?.color_view.clone()
+        } else if let Some(ref tex) = capture_tex {
             tex.create_view(&wgpu::TextureViewDescriptor::default())
         } else if let Some(ref out) = output {
             out.texture
@@ -1188,18 +1373,24 @@ impl Renderer {
             size_in_pixels: [self.config.width, self.config.height],
             pixels_per_point,
         };
-        let extra_cmds = self.egui_renderer.update_buffers(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            egui_jobs,
-            &screen_desc,
-        );
+        let extra_cmds = if inset_pass {
+            Vec::new()
+        } else {
+            self.egui_renderer.update_buffers(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                egui_jobs,
+                &screen_desc,
+            )
+        };
 
-        let use_fsr = self.fsr_config.enabled;
+        let use_fsr = !inset_pass && self.fsr_config.enabled;
         let want_rtx =
             self.rtx_config.is_enabled() && self.rtx.is_supported() && self.bsp.has_map();
-        let use_rtx = if want_rtx {
+        let use_rtx = if inset_pass {
+            false
+        } else if want_rtx {
             self.ensure_rtx_bvh_built(scene.vfs)
         } else {
             self.rtx.release_screen_targets();
@@ -1208,10 +1399,21 @@ impl Renderer {
 
         // When `r_rtx` is active, resolve 3D world to single-sampled color+depth for BVH depth reads;
         // when `r_rtx == 0`, honor `gl_msaa` identically to vanilla GoldSrc.
-        let effective_msaa = if use_rtx { 1 } else { settings.msaa_samples };
+        // The inset must not flip the sample count the main pass (maybe `r_rtx`, single sampled) uses.
+        let effective_msaa = if use_rtx || (inset_pass && want_rtx) {
+            1
+        } else {
+            settings.msaa_samples
+        };
         self.ensure_msaa_targets(effective_msaa);
+        if inset_pass {
+            let (iw, ih) = self.inset.as_ref().map_or((1, 1), |t| t.size);
+            self.ensure_inset_target(iw, ih);
+        }
 
-        let (render_w, render_h) = if use_fsr {
+        let (render_w, render_h) = if inset_pass {
+            self.inset.as_ref().map_or((1, 1), |t| t.size)
+        } else if use_fsr {
             self.fsr.ensure_targets(
                 &self.device,
                 self.config.width,
@@ -1223,15 +1425,20 @@ impl Renderer {
             self.fsr.release_targets();
             (self.config.width.max(1), self.config.height.max(1))
         };
-        self.last_render_dimensions = (render_w, render_h);
+        if !inset_pass {
+            self.last_render_dimensions = (render_w, render_h);
+        }
 
         if use_rtx {
             self.rtx
                 .ensure_screen_targets(&self.device, render_w, render_h);
         }
 
-        let (vx, vy, vw, vh) =
-            compute_viewport(render_w as f32, render_h as f32, settings.aspect_mode);
+        let (vx, vy, vw, vh) = if inset_pass {
+            (0.0, 0.0, render_w as f32, render_h as f32)
+        } else {
+            compute_viewport(render_w as f32, render_h as f32, settings.aspect_mode)
+        };
 
         // Reset per-frame upload counters before preparing this frame.
         let _ = self.bsp.take_upload_bytes();
@@ -1247,9 +1454,15 @@ impl Renderer {
         let mut prepared_scene_studio = None;
         let mut prepared_sprites = None;
 
-        let mut draw_lists: Option<DrawLists> = self.entity_scene.as_ref().map(|frame| {
-            build_draw_lists_tracked(frame, &self.models, Some(&mut self.fx_fade_tracker))
-        });
+        let fade_tracker = if inset_pass {
+            None
+        } else {
+            Some(&mut self.fx_fade_tracker)
+        };
+        let mut draw_lists: Option<DrawLists> = self
+            .entity_scene
+            .as_ref()
+            .map(|frame| build_draw_lists_tracked(frame, &self.models, fade_tracker));
         self.bsp.set_skip_submodels(draw_lists.is_some());
 
         let filter_mode = settings.texture_mode;
@@ -1616,8 +1829,14 @@ impl Renderer {
         let world_sky_view_proj = world_proj * camera.sky_view_matrix();
 
         {
-            let (world_color_view, world_resolve, world_depth_view) = if use_rtx
-                && let Some((rtx_col, rtx_dep)) = self.rtx.scene_input_views()
+            let (world_color_view, world_resolve, world_depth_view) = if inset_pass
+                && let Some(t) = &self.inset
+            {
+                match &t.msaa_view {
+                    Some(msaa) => (msaa, Some(&view), &t.depth_view),
+                    None => (&view, None, &t.depth_view),
+                }
+            } else if use_rtx && let Some((rtx_col, rtx_dep)) = self.rtx.scene_input_views()
             {
                 (rtx_col, None, rtx_dep)
             } else if use_fsr && let Some((fsr_col, fsr_msaa, fsr_dep)) = self.fsr.scene_views() {
@@ -1845,10 +2064,14 @@ impl Renderer {
             + self.sprites.take_upload_bytes()
             + self.fx.take_upload_bytes()
             + sky_upload_bytes;
-        self.last_frame_stats = frame_stats;
+        if inset_pass {
+            self.last_frame_stats_inset = frame_stats;
+        } else {
+            self.last_frame_stats = frame_stats;
+        }
 
         // 4. VGUI2 / HUD / Console pass (egui)
-        {
+        if !inset_pass {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cs16_egui_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -610,6 +610,104 @@ impl Cs16App {
         self.start_local_map(DEMO_MAP_NAME);
     }
 
+    /// Main observer mode the spectator commands act on (`g_iUser1`).
+    fn spec_main_mode(&self) -> i32 {
+        if self.frame_view.observer_mode != 0 {
+            self.frame_view.observer_mode
+        } else {
+            self.spectator_ui.mode as i32
+        }
+    }
+
+    /// `g_iTeamNumber`: 1 = T, 2 = CT, 0 otherwise.
+    fn local_team_number(&self) -> i32 {
+        let Some(slot1) = self.session.local_slot().map(|s| s.saturating_add(1)) else {
+            return 0;
+        };
+        self.session
+            .with_hud(|h| {
+                h.players.get(&slot1).map_or(0, |p| match p.team.as_str() {
+                    "TERRORIST" => 1,
+                    "CT" => 2,
+                    _ => 0,
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    fn spec_state(&self) -> cs_client::spectator_inset::SpecState {
+        cs_client::spectator_inset::SpecState {
+            main_mode: self.spec_main_mode(),
+            pip: self.cvars.get_i32("spec_pip"),
+            // `gHUD.m_iIntermission` is not tracked by the client core.
+            intermission: false,
+        }
+    }
+
+    /// `spec_mode <Main Mode> [<Inset Mode>]` (`client.dll` `0x10058380` -> `SetModes`).
+    fn spec_mode_command(&mut self, args: &[String]) {
+        use cs_client::spectator_inset::{SPEC_MODE_USAGE, SpecModeRequest, parse_spec_mode};
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match parse_spec_mode(&refs, self.cvars.get_i32("spec_pip")) {
+            SpecModeRequest::Usage => self.cvars.info(SPEC_MODE_USAGE),
+            SpecModeRequest::Ignored => {}
+            SpecModeRequest::Set { main, inset } => self.spec_set_modes(main, inset),
+        }
+    }
+
+    /// `spec_toggleinset` (`0x100586c0`).
+    fn spec_toggle_inset(&mut self) {
+        let st = self.spec_state();
+        let next = cs_client::spectator_inset::toggle_inset(st.main_mode, st.pip);
+        self.spec_set_modes(-1, next);
+    }
+
+    /// `CHudSpectator::SetModes` (`0x10057ef0`): stores `spec_pip`, validates the main mode and asks
+    /// the server for it with `specmode N` when it changes.
+    fn spec_set_modes(&mut self, main: i32, inset: i32) {
+        let out = cs_client::spectator_inset::set_modes(self.spec_state(), main, inset);
+        self.cvars.set("spec_pip", out.pip.to_string());
+        if out.invalid {
+            self.cvars
+                .info(cs_client::spectator_inset::INVALID_MODE_MSG);
+        } else if let Some(mode) = out.new_main {
+            self.spectator_ui.mode = SpectatorMode::from_i32(mode);
+            if self.is_in_game() {
+                self.session.send_stringcmd(&format!("specmode {mode}"));
+            }
+        }
+    }
+
+    /// Per-frame `CHudSpectator::CheckSettings`: keeps `spec_pip` legal for the main view and shows
+    /// `#Spec_No_PIP` when a team player in in-eye mode asks for the inset.
+    fn spec_check_inset(&mut self, now: f64) {
+        let main_mode = self.frame_view.observer_mode;
+        if self.frame_view.alive || main_mode == 0 {
+            return;
+        }
+        let pip = self.cvars.get_i32("spec_pip");
+        let out = cs_client::spectator_inset::check_settings(
+            cs_client::spectator_inset::CheckInput {
+                main_mode,
+                pip,
+                intermission: false,
+                team: self.local_team_number(),
+            },
+        );
+        if out.pip != pip {
+            self.cvars.set("spec_pip", out.pip.to_string());
+        }
+        if out.no_pip_message {
+            let text = format_message_with_titles(
+                "#Spec_No_PIP",
+                &[],
+                self.loc.as_ref(),
+                Some(&self.titles),
+            );
+            self.feeds.center = Some((text, now));
+        }
+    }
+
     fn is_in_game(&self) -> bool {
         self.session.in_game()
     }
@@ -1594,14 +1692,8 @@ impl Cs16App {
                         self.demo_player_ui.open = true;
                         self.sync_cursor_capture();
                     }
-                    EngineAction::SpecMode(mode) => {
-                        let next = SpectatorMode::from_i32(mode);
-                        self.spectator_ui.mode = next;
-                        if self.is_in_game() {
-                            self.session
-                                .send_stringcmd(&format!("specmode {}", next as i32));
-                        }
-                    }
+                    EngineAction::SpecMode(args) => self.spec_mode_command(&args),
+                    EngineAction::SpecToggleInset => self.spec_toggle_inset(),
                     EngineAction::SpecMenu(visible) => {
                         self.spectator_ui.menu_visible = visible != 0;
                     }
@@ -3210,6 +3302,7 @@ impl Cs16App {
                 sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
                 sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
                 spec_xray: self.cvars.get_bool("spec_xray"),
+                spec_pip: self.cvars.get_i32("spec_pip"),
                 cl_time: None,
                 view_entity: self.session.view_entity(),
                 predicted_view_anims: self.session.drain_view_anims(),
@@ -3231,6 +3324,7 @@ impl Cs16App {
                 has_view = true;
             }
             self.collect_hud_feeds(inputs.now);
+            self.spec_check_inset(inputs.now);
             let hud_now = self.session.now();
             let eye = if has_view {
                 self.frame_view.eye
@@ -3533,6 +3627,7 @@ impl Cs16App {
             })
             .unwrap_or((0, 0, false, false, 0));
         let hud_vis = compute_hud_visibility(alive, hud_health, hud_hidden, hud_timer_vis);
+        let mut inset_request: Option<cs_client::render::InsetRequest> = None;
         if has_view {
             let v = &self.frame_view;
             let (wid, wflags, on_ground, ducking, ch_spd, clip) =
@@ -3660,39 +3755,100 @@ impl Cs16App {
                         &names,
                     );
                 }
-                // `spec_pip`: the overview map in the `inset` rect of overviews/<map>.txt while a
-                // 3D camera mode is active (retail swaps the roles in the map modes).
-                if !alive
-                    && observer_mode != 0
-                    && self.cvars.get_i32("spec_pip") != 0
-                    && !matches!(
-                        self.spectator_ui.mode,
-                        SpectatorMode::MapOverviewFree | SpectatorMode::MapOverviewChase
+                // Spectator inset (`spec_pip`), retail `V_CalcSpectatorRefdef` second pass: over a 3D
+                // main view the inset is the overview map (drawn by the HUD), over the overview main
+                // modes it is a real 3D scene from the inset camera, rendered into the inset target.
+                let local_ent = self
+                    .session
+                    .local_slot()
+                    .map_or(0, |s| u16::from(s) + 1);
+                let inset_plan = if !alive && observer_mode != 0 {
+                    cs_client::spectator_inset::plan_inset(
+                        observer_mode,
+                        self.cvars.get_i32("spec_pip"),
+                        u16::from(v.observed_target),
+                        local_ent,
                     )
-                    && let Some(ov) = &self.overview_tex
-                {
+                } else {
+                    None
+                };
+                if let Some(plan) = inset_plan {
                     let screen = rt.egui_ctx.content_rect();
-                    let [l, t, w, hgt] = ov.spec.inset_rect(screen.width());
+                    let default_spec = cs_assets::vgui_scripts::OverviewSpec::parse("");
+                    let spec = self
+                        .overview_tex
+                        .as_ref()
+                        .map_or(&default_spec, |ov| &ov.spec);
+                    let [l, t, w, hgt] = cs_client::spectator_inset::inset_pixel_rect(
+                        spec,
+                        screen.width(),
+                        screen.height(),
+                    );
                     let pip_rect = egui::Rect::from_min_size(
-                        screen.min + egui::vec2(l, t),
-                        egui::vec2(w, hgt),
+                        screen.min + egui::vec2(l as f32, t as f32),
+                        egui::vec2(w as f32, hgt as f32),
                     );
                     let pip_painter = rt.egui_ctx.layer_painter(egui::LayerId::new(
                         egui::Order::Middle,
                         egui::Id::unique("cs16_spectator_pip"),
                     ));
-                    draw_overview_map(
-                        &pip_painter,
-                        pip_rect,
-                        screen.width() / screen.height().max(1.0),
-                        ov,
-                        h,
-                        v.eye,
-                        self.camera.yaw_deg,
-                        self.cvars.get_bool("spec_drawcone"),
-                        false,
-                        &names,
-                    );
+                    if plan.renders_scene {
+                        if let Some(pose) = v.inset_pose {
+                            let ppp = rt.egui_ctx.pixels_per_point();
+                            let pw = ((w as f32 * ppp).round() as u32).max(1);
+                            let ph = ((hgt as f32 * ppp).round() as u32).max(1);
+                            if let Some(tex) = rt.renderer.ensure_inset_target(pw, ph) {
+                                pip_painter.image(
+                                    tex,
+                                    pip_rect,
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::Pos2::new(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                                pip_painter.rect_stroke(
+                                    pip_rect,
+                                    0.0,
+                                    egui::Stroke::new(1.0, egui::Color32::from_gray(200)),
+                                    egui::StrokeKind::Outside,
+                                );
+                                inset_request = Some(cs_client::render::InsetRequest {
+                                    camera: Camera {
+                                        position: pose.eye,
+                                        pitch_deg: finite_or(pose.angles.x, 0.0).clamp(-89.0, 89.0),
+                                        yaw_deg: finite_or(pose.angles.y, 0.0).rem_euclid(360.0),
+                                        roll_deg: 0.0,
+                                    },
+                                    width: pw,
+                                    height: ph,
+                                });
+                            }
+                        }
+                    } else if let Some(ov) = &self.overview_tex {
+                        // `MapChase` is centred on the observed player, `MapFree` on the view.
+                        let centre = match plan.camera {
+                            cs_client::spectator_inset::InsetCamera::MapChase { follow: true } => v
+                                .entity_positions
+                                .get(usize::from(v.observed_target))
+                                .copied()
+                                .flatten()
+                                .unwrap_or(v.eye),
+                            _ => v.eye,
+                        };
+                        draw_overview_map(
+                            &pip_painter,
+                            pip_rect,
+                            screen.width() / screen.height().max(1.0),
+                            ov,
+                            h,
+                            centre,
+                            self.camera.yaw_deg,
+                            self.cvars.get_bool("spec_drawcone"),
+                            false,
+                            &names,
+                        );
+                    }
                 }
             });
             let _ = hud_state;
@@ -4458,6 +4614,7 @@ impl Cs16App {
             lightstyles: lightstyles_ref,
             lights,
             elights: elights_slice,
+            inset: inset_request,
         };
 
         self.frame_count += 1;

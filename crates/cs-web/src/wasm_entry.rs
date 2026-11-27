@@ -1135,6 +1135,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             lightstyles: &lightstyles,
             lights,
             elights: &elights,
+            inset: None,
         };
         r.decals.set_local_spray_player(local_spray_player);
         if let Some(stats) = r.render_frame(
