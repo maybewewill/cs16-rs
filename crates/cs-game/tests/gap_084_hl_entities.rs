@@ -518,7 +518,7 @@ fn gap_084_mortar_field_makes_monster_mortar_shells_that_explode_later() {
             assert_eq!(v.owner, Some(p0));
             assert_eq!((v.origin.x, v.origin.y), (at.x, at.y));
             assert!(v.origin.z < at.z, "the shell is on the ground under the start");
-            times.push(f64::from(v.nextthink) - now);
+            times.push(v.nextthink - now);
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((times[0] - 2.5).abs() < 0.05, "first shell after 2.5 s: {times:?}");
