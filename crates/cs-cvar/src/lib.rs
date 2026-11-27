@@ -10,12 +10,8 @@ pub const MAX_LOG_LINES: usize = 2000;
 pub const MAX_HISTORY: usize = 200;
 pub const MAX_WAIT_QUEUE: usize = 1024;
 
-/// A command waiting in the command buffer: `(tokens, alias depth, trusted)`. `trusted` marks
-/// commands that came from a config file run through [`CVarRegistry::execute_script_trusted`]
-/// and therefore bypass the `FCVAR_SPONLY` / `FCVAR_CHEAT` console gates; it is carried with the
-/// command so a `wait` cannot turn the tail of a cfg into an untrusted (or a console line into a
-/// trusted) command.
-type PendingCmd = (Vec<String>, usize, bool);
+/// A command waiting in the command buffer: `(tokens, alias depth)`.
+type PendingCmd = (Vec<String>, usize);
 
 /// Held input commands the client registers (`+attack` ... `-attack`, client.dll `IN_*` /
 /// `KB_*` command table plus the `+voicerecord` / `+commandmenu` pair). Only these produce an
@@ -722,8 +718,7 @@ pub struct CVarRegistry {
     server_dirty: BTreeSet<String>,
     wait_frames: u32,
     wait_queue: VecDeque<PendingCmd>,
-    /// Context the host sets for console assignments (`multiplayer`, `cheats_enabled`); the
-    /// `trusted` field is the per-command flag of the command currently being executed.
+    /// Context the host sets for console assignments (`multiplayer`, `cheats_enabled`).
     exec_context: CvarSetContext,
     /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
     /// `-nvgadjust`; zero until the first adjustment, like the retail `.bss` value.
@@ -951,8 +946,9 @@ impl CVarRegistry {
         Ok(self.set(&key, sanitized))
     }
 
-    /// Replaces the console set context (`multiplayer`, `cheats_enabled`). The `trusted` field is
-    /// ignored: trust is per command, see [`Self::execute_script_trusted`].
+    /// Replaces the console set context (`multiplayer`, `cheats_enabled`). `trusted` is ignored:
+    /// retail applies the multiplayer lock to every source of a console assignment, including
+    /// config files (hw.dll `Cvar_Command`, 0x101bd970).
     pub fn set_exec_context(&mut self, ctx: CvarSetContext) {
         self.exec_context.multiplayer = ctx.multiplayer;
         self.exec_context.cheats_enabled = ctx.cheats_enabled;
@@ -960,10 +956,7 @@ impl CVarRegistry {
 
     /// The host-provided console set context.
     pub fn exec_context(&self) -> CvarSetContext {
-        CvarSetContext {
-            trusted: false,
-            ..self.exec_context
-        }
+        self.exec_context
     }
 
     /// Tells the registry whether the running game is multiplayer (`maxclients > 1`), which
@@ -973,15 +966,15 @@ impl CVarRegistry {
     }
 
     /// The context applied to a console assignment right now. Cheats are allowed when the host
-    /// says so, when `sv_cheats` is non-zero, or when the game is not multiplayer (an
-    /// `FCVAR_CHEAT` cvar is only locked on a server that has not enabled cheats).
+    /// says the running server has them on, or when the game is not multiplayer (an
+    /// `FCVAR_CHEAT` cvar is only locked while connected to a server without cheats). The local
+    /// `sv_cheats` value is deliberately NOT consulted: on a remote server it is just a cvar the
+    /// player can type, not the server's setting.
     fn console_set_context(&self) -> CvarSetContext {
         CvarSetContext {
             multiplayer: self.exec_context.multiplayer,
-            cheats_enabled: self.exec_context.cheats_enabled
-                || !self.exec_context.multiplayer
-                || self.get_bool("sv_cheats"),
-            trusted: self.exec_context.trusted,
+            cheats_enabled: self.exec_context.cheats_enabled || !self.exec_context.multiplayer,
+            trusted: false,
         }
     }
 
@@ -1107,19 +1100,9 @@ impl CVarRegistry {
     /// `engine/common/cmd.c`, read 2026-11-25) defers remaining commands in the buffer to
     /// subsequent frames via [`Self::tick_wait_queue`].
     pub fn execute_script(&mut self, script: &str) -> Vec<EngineAction> {
-        self.run_script(script, false)
-    }
-
-    /// Like [`Self::execute_script`] for config files the user installed (`exec`, `config.cfg`,
-    /// `autoexec.cfg`): their assignments bypass the `FCVAR_SPONLY` / `FCVAR_CHEAT` gates.
-    pub fn execute_script_trusted(&mut self, script: &str) -> Vec<EngineAction> {
-        self.run_script(script, true)
-    }
-
-    fn run_script(&mut self, script: &str, trusted: bool) -> Vec<EngineAction> {
         let parsed: VecDeque<PendingCmd> = parser::parse_commands(script)
             .into_iter()
-            .map(|t| (t, 0, trusted))
+            .map(|t| (t, 0))
             .collect();
         self.queue_or_run(parsed)
     }
@@ -1166,11 +1149,9 @@ impl CVarRegistry {
         mut pending: VecDeque<PendingCmd>,
         actions: &mut Vec<EngineAction>,
     ) {
-        while let Some((tokens, depth, trusted)) = pending.pop_front() {
+        while let Some((tokens, depth)) = pending.pop_front() {
             let mut deferred = VecDeque::new();
-            self.exec_context.trusted = trusted;
             let wait_count = self.execute_tokens_deferrable(&tokens, depth, actions, &mut deferred);
-            self.exec_context.trusted = false;
             if let Some(frames) = wait_count {
                 // Prepend any remaining alias commands followed by the rest of `pending`.
                 let space = MAX_WAIT_QUEUE.saturating_sub(self.wait_queue.len());
@@ -1213,7 +1194,7 @@ impl CVarRegistry {
             // alias (and the other released commands) for the following frames.
             let items: VecDeque<PendingCmd> = parser::key_up_commands(&cmd)
                 .into_iter()
-                .map(|t| (t, 0, false))
+                .map(|t| (t, 0))
                 .collect();
             self.queue_or_run(items)
         }
@@ -1249,7 +1230,7 @@ impl CVarRegistry {
                         deferred.push_back(item);
                     }
                     for rem in &subs[idx + 1..] {
-                        deferred.push_back((rem.clone(), depth + 1, self.exec_context.trusted));
+                        deferred.push_back((rem.clone(), depth + 1));
                     }
                     return Some(wait_n);
                 }
@@ -1440,6 +1421,11 @@ impl CVarRegistry {
                     }
                 } else if args[0].len() >= 32 {
                     self.info("Alias name is too long");
+                } else if self.vars.contains_key(&args[0].to_ascii_lowercase())
+                    || args[0].eq_ignore_ascii_case("special")
+                    || args[0].eq_ignore_ascii_case("_special")
+                {
+                    self.info("Alias name is invalid");
                 } else {
                     let name = args[0].to_ascii_lowercase();
                     let body = args[1..].join(" ");
@@ -2289,8 +2275,16 @@ mod tests {
                 .iter()
                 .any(|l| l.text.contains("Unknown command") && l.text.contains("-orphan"))
         );
+        // In game the unknown release is handed to the server like any unknown command, still
+        // never a held input.
+        reg.set_forward_unknown(true);
+        let up = reg.handle_key_bind("k", false);
+        assert_eq!(up, vec![EngineAction::Forward(vec!["-orphan".into()])]);
         // Typed directly, an unregistered hold command is rejected too; registered ones work.
-        assert!(reg.execute_script("+frobnicate").is_empty());
+        assert_eq!(
+            reg.execute_script("+frobnicate"),
+            vec![EngineAction::Forward(vec!["+frobnicate".into()])]
+        );
         assert_eq!(
             reg.execute_script("-attack"),
             vec![EngineAction::ActionInput {
@@ -2322,6 +2316,12 @@ mod tests {
         // Over-long names are refused.
         reg.execute_script(&format!("alias {} echo x", "n".repeat(32)));
         assert!(reg.log_lines().iter().any(|l| l.text == "Alias name is too long"));
+        // A cvar name cannot be shadowed by an alias.
+        reg.execute_script("alias sensitivity echo x");
+        assert!(reg.log_lines().iter().any(|l| l.text == "Alias name is invalid"));
+        assert_eq!(reg.get_str("sensitivity"), "3.0");
+        assert!(reg.execute_script("sensitivity 2").is_empty());
+        assert_eq!(reg.get_str("sensitivity"), "2");
     }
 
     #[test]
@@ -2394,14 +2394,12 @@ mod tests {
                 .iter()
                 .any(|l| l.text == "Can't set cheaty unless sv_cheats is 1")
         );
-        // Server turns cheats on (replicated sv_cheats cvar).
+        // Typing `sv_cheats 1` locally does not unlock anything (on a remote server it is only
+        // the player's own copy of the cvar).
         reg.set("sv_cheats", "1");
-        reg.execute_script("cheaty 9");
-        assert_eq!(reg.get_str("cheaty"), "9");
-        // Host-declared cheats work as well.
-        reg.set("sv_cheats", "0");
         reg.execute_script("cheaty 1");
-        assert_eq!(reg.get_str("cheaty"), "9");
+        assert_eq!(reg.get_str("cheaty"), "5");
+        // The host reports the server's real setting.
         reg.set_exec_context(CvarSetContext {
             multiplayer: true,
             cheats_enabled: true,
@@ -2409,26 +2407,24 @@ mod tests {
         });
         reg.execute_script("cheaty 2");
         assert_eq!(reg.get_str("cheaty"), "2");
+        reg.execute_script("toggle cheaty");
+        assert_eq!(reg.get_str("cheaty"), "0");
     }
 
     #[test]
-    fn gap_031_trusted_cfg_scripts_bypass_the_locks_but_console_lines_do_not() {
+    fn gap_031_config_scripts_get_no_exemption_from_the_multiplayer_lock() {
+        // hw.dll Cvar_Command has no cfg exemption: `exec file.cfg` is refused too, including
+        // the lines that run after a `wait`.
         let mut reg = registry_with_locked_cvars();
         reg.set_multiplayer(true);
-        reg.execute_script_trusted("sp_only 1\ncheaty 8");
-        assert_eq!(reg.get_str("sp_only"), "1");
-        assert_eq!(reg.get_str("cheaty"), "8");
-        // Trust does not stick to the registry afterwards.
-        reg.execute_script("sp_only 0");
-        assert_eq!(reg.get_str("sp_only"), "1");
-        // Trust survives a `wait` inside a trusted script, and does not leak to a queued console line.
-        reg.execute_script_trusted("wait; sp_only 4");
-        reg.execute_script("cheaty 3");
-        assert_eq!(reg.get_str("sp_only"), "1");
+        reg.execute_script("sp_only 1\ncheaty 8\nwait\nsp_only 4");
         let _ = reg.tick_wait_queue();
         let _ = reg.tick_wait_queue();
-        assert_eq!(reg.get_str("sp_only"), "4", "trusted tail ran after the wait");
-        assert_eq!(reg.get_str("cheaty"), "8", "queued console line stayed untrusted");
+        assert_eq!(reg.get_str("sp_only"), "0");
+        assert_eq!(reg.get_str("cheaty"), "5");
+        reg.set_multiplayer(false);
+        reg.execute_script("sp_only 1");
+        assert_eq!(reg.get_str("sp_only"), "1");
     }
 
     #[test]

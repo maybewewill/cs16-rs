@@ -295,7 +295,7 @@ impl Cs16App {
         let config_path = PathBuf::from("config.cfg");
 
         if let Ok(cfg_text) = std::fs::read_to_string(&config_path) {
-            let _ = cvars.execute_script_trusted(&cfg_text);
+            let _ = cvars.execute_script(&cfg_text);
             cvars.clear_dirty();
         }
 
@@ -1168,13 +1168,13 @@ impl Cs16App {
         let local_path = Path::new(filename);
         if let Ok(content) = std::fs::read_to_string(local_path) {
             self.cvars.info(format!("Executing {filename} (local)..."));
-            return self.cvars.execute_script_trusted(&content);
+            return self.cvars.execute_script(&content);
         }
         if let Some(vfs) = &self.vfs
             && let Ok(content) = vfs.read_string_lossy(filename)
         {
             self.cvars.info(format!("Executing {filename} (VFS)..."));
-            return self.cvars.execute_script_trusted(&content);
+            return self.cvars.execute_script(&content);
         }
         self.cvars.warn(format!("couldn't exec {filename}"));
         Vec::new()
@@ -2494,8 +2494,16 @@ impl Cs16App {
         self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + (raw_dt * 1000.0) * 0.1;
         self.poll_rcon();
         // `FCVAR_SPONLY` locks apply while the running game has more than one client slot.
+        // Cheats are on for a server this process hosts when its own `sv_cheats` is set; for a
+        // remote server the local cvar says nothing, so they stay off.
         let multiplayer = self.session.max_clients() > 1;
-        self.cvars.set_multiplayer(multiplayer);
+        let local_cheats =
+            self.session.remote_udp_addr().is_none() && self.cvars.get_bool("sv_cheats");
+        self.cvars.set_exec_context(cs_cvar::CvarSetContext {
+            multiplayer,
+            cheats_enabled: local_cheats,
+            trusted: false,
+        });
 
         let wait_actions = self.cvars.tick_wait_queue();
         if !wait_actions.is_empty() && self.process_actions(wait_actions, event_loop) {
@@ -5534,7 +5542,7 @@ fn exec_startup_config_chain(cvars: &mut CVarRegistry, vfs: Option<&Vfs>, config
         }
 
         for content in sources {
-            let actions = cvars.execute_script_trusted(&content);
+            let actions = cvars.execute_script(&content);
             let mut nested: Vec<String> = actions
                 .into_iter()
                 .filter_map(|a| match a {
