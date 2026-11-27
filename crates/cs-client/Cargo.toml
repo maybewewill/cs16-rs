@@ -24,6 +24,8 @@ egui.workspace = true
 egui-wgpu.workspace = true
 glam.workspace = true
 image.workspace = true
+opus-pure = "0.2.5"
+oxideav-speex = "0.0.12"
 tracing.workspace = true
 wgpu.workspace = true
 

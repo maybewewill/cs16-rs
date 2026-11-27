@@ -7,8 +7,7 @@ use cs_client::audio::{
     MusicCommand, MusicController, NUM_ROOM_TYPES, ROOM_PRESETS, RoomDsp, SentenceTable,
     VOICE_SAMPLE_RATE, VoiceCodecKind, VoiceManager, build_impact_sounds, decode_ima_adpcm,
     decode_steam_opus_plc, decode_wav, encode_ima_adpcm, encode_steam_opus_plc,
-    encode_test_wav_pcm16, frame_speex_nb_packet, material_impact_sound, parse_speex_nb_packet,
-    parse_wav_loop_points, reload_sound_path, ricochet_sound,
+    encode_test_wav_pcm16, material_impact_sound, parse_wav_loop_points, reload_sound_path, ricochet_sound,
 };
 use cs_clientcore::sound::SoundStart;
 use cs_clientcore::{SoundCommand, VoiceEvent};
@@ -795,13 +794,9 @@ fn voice_goldsrc_compat_steam_opus_miles_and_speex() {
         "voice_miles loopback must produce 11025 Hz PCM"
     );
 
-    // 3. voice_speex narrowband framing & PLC fallback.
-    let framed = frame_speex_nb_packet(3, 42, &[0x11; 28]);
-    let framed2 = frame_speex_nb_packet(3, 43, &[0x11; 28]);
-    assert_eq!(
-        parse_speex_nb_packet(&framed),
-        Some((3, 42, [0x11; 28].as_slice()))
-    );
+    // 3. voice_speex: retail headerless fixed-size frames (voice quality 3 = 20 bytes/frame),
+    //    real libspeex-encoded frames decoded through the VoiceManager jitter path.
+    let spx = include_bytes!("fixtures/voice_speex/q4.spx");
     let mut speex = VoiceManager::new();
     speex.handle_event(
         VoiceEvent::Init {
@@ -814,22 +809,27 @@ fn voice_goldsrc_compat_steam_opus_miles_and_speex() {
     speex.handle_event(
         VoiceEvent::Data {
             player_slot: 4,
-            data: framed,
+            data: spx[..100].to_vec(),
         },
         0.2,
     );
     speex.handle_event(
         VoiceEvent::Data {
             player_slot: 4,
-            data: framed2,
+            data: spx[100..200].to_vec(),
         },
         0.22,
     );
     let speex_out = speex.drain_decoded(true);
+    assert_eq!(speex_out.len(), 2);
     assert!(
         speex_out
             .iter()
-            .any(|(slot, rate, s)| *slot == 4 && *rate == 8_000 && s.len() == 160)
+            .all(|(slot, rate, s)| *slot == 4 && *rate == 8_000 && s.len() == 5 * 160)
+    );
+    assert!(
+        speex_out[0].2.iter().any(|v| v.abs() > 0.01),
+        "decoded Speex speech must not be silent"
     );
 }
 
