@@ -53,6 +53,7 @@ impl<G: GameDll> Server<G> {
                 build: self.cfg.build.max(0) as u32,
             };
             let pkt = crate::master::MasterRegistration::encode_heartbeat_update(challenge, &snap);
+            self.masters.note_update_challenge(&from, challenge);
             self.net_stats.send(net, from, &pkt);
             return;
         }

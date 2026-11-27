@@ -107,7 +107,12 @@ pub struct HeartbeatInfo {
 pub enum HeartbeatPacket {
     ChallengeRequest,
     Update(Box<HeartbeatInfo>),
-    Shutdown,
+    /// `b\n[<challenge>]`: the server leaving. The challenge is the one its last accepted
+    /// update used; the master removes the entry only when it matches (a bare `b\n` cannot
+    /// be told from a spoofed datagram).
+    Shutdown {
+        challenge: Option<u32>,
+    },
 }
 
 /// Any request packet received on the master server UDP socket.
@@ -269,9 +274,13 @@ pub fn encode_heartbeat_update(fields: &[(&str, &str)]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Encode a game server shutdown packet (`"b\n"`).
-pub fn encode_heartbeat_shutdown() -> Vec<u8> {
-    b"b\n".to_vec()
+/// Encode a game server shutdown packet: `"b\n"`, followed by the decimal challenge of the
+/// server's last accepted update when it has one (`b\n<challenge>`).
+pub fn encode_heartbeat_shutdown(challenge: Option<u32>) -> Vec<u8> {
+    match challenge {
+        Some(c) => format!("b\n{c}").into_bytes(),
+        None => b"b\n".to_vec(),
+    }
 }
 
 /// Parse backslash-delimited key-value metadata into lowercase-keyed map.
@@ -363,8 +372,16 @@ pub fn parse_heartbeat_packet(data: &[u8]) -> Result<HeartbeatPacket, MasterErro
         }
         b'b' => {
             let rest = &body[1..];
-            if rest.iter().all(|&b| matches!(b, b'\0' | b'\r' | b'\n' | b' ')) {
-                Ok(HeartbeatPacket::Shutdown)
+            let text = std::str::from_utf8(rest).map_err(|_| {
+                MasterError::InvalidPacket("non-text bytes in shutdown packet".to_string())
+            })?;
+            let text = text.trim_matches(|c: char| matches!(c, '\0' | '\r' | '\n' | ' '));
+            if text.is_empty() {
+                Ok(HeartbeatPacket::Shutdown { challenge: None })
+            } else if let Ok(challenge) = text.parse::<u32>() {
+                Ok(HeartbeatPacket::Shutdown {
+                    challenge: Some(challenge),
+                })
             } else {
                 Err(MasterError::InvalidPacket(
                     "unexpected trailing bytes in shutdown packet".to_string(),
@@ -510,16 +527,23 @@ mod tests {
 
         assert_eq!(
             parse_heartbeat_packet(b"b").unwrap(),
-            HeartbeatPacket::Shutdown
+            HeartbeatPacket::Shutdown { challenge: None }
         );
         assert_eq!(
             parse_heartbeat_packet(b"b\n").unwrap(),
-            HeartbeatPacket::Shutdown
+            HeartbeatPacket::Shutdown { challenge: None }
         );
         assert_eq!(
             parse_heartbeat_packet(b"\xFF\xFF\xFF\xFFb\n").unwrap(),
-            HeartbeatPacket::Shutdown
+            HeartbeatPacket::Shutdown { challenge: None }
         );
+        assert_eq!(
+            parse_heartbeat_packet(&encode_heartbeat_shutdown(Some(4_000_000_000))).unwrap(),
+            HeartbeatPacket::Shutdown {
+                challenge: Some(4_000_000_000)
+            }
+        );
+        assert!(parse_heartbeat_packet(b"b\nxyz").is_err());
 
         let update = encode_heartbeat_update(&[
             ("protocol", "48"),

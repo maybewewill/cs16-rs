@@ -53,6 +53,9 @@ pub struct MasterEntry {
     pub app_id: u32,
     pub gametype: Vec<String>,
     pub last_heartbeat: f64,
+    /// The challenge of the last accepted update: the proof a later `b\n<challenge>`
+    /// shutdown must carry (0 when the update carried none).
+    pub shutdown_token: u32,
 }
 
 impl MasterEntry {
@@ -108,6 +111,7 @@ impl MasterEntry {
             app_id,
             gametype,
             last_heartbeat: now_secs,
+            shutdown_token: info.challenge.unwrap_or(0),
         }
     }
 }
@@ -393,6 +397,20 @@ struct ChallengeRecord {
     issued_at: f64,
 }
 
+/// A PRNG seed from the OS: `RandomState` keys come from the OS random source and differ per
+/// instance, mixed with the clock so two tables never start alike.
+fn entropy_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    h.write_u64(nanos);
+    let seed = h.finish();
+    if seed == 0 { 0x6A09_E667_F3BC_C909 } else { seed }
+}
+
 /// Bounded table of issued heartbeat challenges keyed by server IPv4 socket address.
 #[derive(Debug, Clone)]
 pub struct ChallengeTable {
@@ -416,8 +434,16 @@ impl ChallengeTable {
             records: BTreeMap::new(),
             max_challenges: max_challenges.max(1),
             ttl_secs: ttl_secs.max(0.0),
-            prng_state: 0x6A09_E667_F3BC_C909,
+            prng_state: entropy_seed(),
             counter: 0,
+        }
+    }
+
+    /// A table with a fixed PRNG seed (reproducible challenges, for tests).
+    pub fn with_seed(max_challenges: usize, ttl_secs: f64, seed: u64) -> Self {
+        Self {
+            prng_state: seed,
+            ..Self::new(max_challenges, ttl_secs)
         }
     }
 
@@ -579,10 +605,20 @@ impl MasterRegistry {
                 self.entries.insert(addr, entry);
                 Ok(None)
             }
-            HeartbeatPacket::Shutdown => {
-                self.entries.remove(&addr);
-                self.challenges.remove(&addr);
-                Ok(None)
+            HeartbeatPacket::Shutdown { challenge } => {
+                // A UDP source address can be forged, so a shutdown is honoured only with
+                // the token the server's last accepted update carried; anything else is
+                // dropped (the entry then simply expires with its TTL).
+                let authentic = challenge.is_some_and(|c| {
+                    c != 0 && self.entries.get(&addr).is_some_and(|e| e.shutdown_token == c)
+                });
+                if authentic {
+                    self.entries.remove(&addr);
+                    self.challenges.remove(&addr);
+                    Ok(None)
+                } else {
+                    Err(MasterError::InvalidChallenge)
+                }
             }
         }
     }
@@ -621,7 +657,7 @@ impl MasterRegistry {
         let mut results = Vec::with_capacity(max_per_page.min(self.entries.len()));
         let mut has_more = false;
         for (addr, entry) in self.entries.range((start_bound, Bound::Unbounded)) {
-            if !self.is_active(entry, now_secs) || !filter.matches(entry) {
+            if !self.is_listable(entry, now_secs) || !filter.matches(entry) {
                 continue;
             }
             if results.len() == max_per_page {
@@ -639,7 +675,7 @@ impl MasterRegistry {
         let mut out = String::from("[");
         let mut first = true;
         for entry in self.entries.values() {
-            if !self.is_active(entry, now_secs) {
+            if !self.is_listable(entry, now_secs) {
                 continue;
             }
             if !first {
@@ -690,6 +726,12 @@ impl MasterRegistry {
             .values()
             .filter(|e| self.is_active(e, now_secs))
             .count()
+    }
+
+    /// Active and not a LAN server: a `lan\1` server is not for the internet list, in a
+    /// `0x31` reply or in the JSON directory.
+    fn is_listable(&self, entry: &MasterEntry, now_secs: f64) -> bool {
+        !entry.lan && self.is_active(entry, now_secs)
     }
 
     fn is_active(&self, entry: &MasterEntry, now_secs: f64) -> bool {
@@ -773,9 +815,70 @@ mod tests {
         ));
 
         // Shutdown removes the entry.
-        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(), 12.0)
+        assert!(reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(None), 12.0).is_err());
+        assert_eq!(reg.len(), 1, "a bare b\n cannot remove an entry");
+        let token = reg.get(&s1).unwrap().shutdown_token;
+        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(Some(token)), 12.0)
             .unwrap();
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn gap_045_unauthenticated_or_forged_shutdown_never_removes_an_entry() {
+        let mut reg = MasterRegistry::default();
+        let s1 = addr(1, 27015);
+        register_server(&mut reg, s1, 10.0, &[]);
+        let token = reg.get(&s1).unwrap().shutdown_token;
+        assert_ne!(token, 0);
+        // Bare b\n, a wrong token and token 0 from the right address: all refused.
+        for bad in [None, Some(token.wrapping_add(1)), Some(0)] {
+            assert!(
+                reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(bad), 11.0)
+                    .is_err()
+            );
+            assert!(reg.get(&s1).is_some(), "{bad:?} must not deregister");
+        }
+        // The right token from another source address does not either.
+        let other = addr(2, 27015);
+        assert!(
+            reg.handle_heartbeat(other, &encode_heartbeat_shutdown(Some(token)), 11.0)
+                .is_err()
+        );
+        assert!(reg.get(&s1).is_some());
+        // The token of the server itself works exactly once.
+        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(Some(token)), 12.0)
+            .unwrap();
+        assert!(reg.get(&s1).is_none());
+    }
+
+    #[test]
+    fn gap_045_lan_servers_are_not_listed() {
+        let mut reg = MasterRegistry::default();
+        let wan = addr(1, 27015);
+        let lan = addr(2, 27015);
+        register_server(&mut reg, wan, 10.0, &[("lan", "0")]);
+        register_server(&mut reg, lan, 10.0, &[("lan", "1")]);
+        assert!(reg.get(&lan).is_some_and(|e| e.lan), "stored, flagged");
+        let (addrs, _) = reg.query(&MasterFilter::default(), None, 100, 11.0);
+        assert_eq!(addrs, vec![wan], "0x31 query must not list lan=1");
+        let json = reg.to_json(11.0);
+        assert!(json.contains("192.0.2.1:27015") && !json.contains("192.0.2.2:27015"));
+    }
+
+    #[test]
+    fn gap_045_challenge_prng_is_seeded_per_table_from_entropy() {
+        let a = addr(1, 27015);
+        let first: Vec<u32> = (0..3)
+            .map(|_| ChallengeTable::default().issue(a, 1.0))
+            .collect();
+        assert!(
+            first.iter().any(|c| *c != first[0]),
+            "fresh tables must not replay one fixed sequence: {first:?}"
+        );
+        // A fixed seed is still reproducible (test hook).
+        let x = ChallengeTable::with_seed(4, 15.0, 7).issue(a, 1.0);
+        let y = ChallengeTable::with_seed(4, 15.0, 7).issue(a, 1.0);
+        assert_eq!(x, y);
     }
 
     #[test]

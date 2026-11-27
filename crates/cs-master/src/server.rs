@@ -484,6 +484,13 @@ impl MasterServer {
                         None,
                         &info.to_json(),
                     ),
+                    Err(LobbyError::Forbidden) => write_http_response(
+                        stream,
+                        "403 Forbidden",
+                        "application/json; charset=utf-8",
+                        None,
+                        "{\"error\":\"lobby owner token missing or wrong\"}",
+                    ),
                     Err(err) => write_http_response(
                         stream,
                         "400 Bad Request",
@@ -587,22 +594,29 @@ impl MasterServer {
                 ),
             },
             "DELETE" => {
-                if self.lobbies.remove(rest) {
-                    write_http_response(
+                let token = crate::lobbies::token_from_query(query.unwrap_or(""));
+                match self.lobbies.remove(rest, token) {
+                    Ok(()) => write_http_response(
                         stream,
                         "200 OK",
                         "application/json; charset=utf-8",
                         None,
                         "{\"deleted\":true}",
-                    );
-                } else {
-                    write_http_response(
+                    ),
+                    Err(LobbyError::Forbidden) => write_http_response(
+                        stream,
+                        "403 Forbidden",
+                        "application/json; charset=utf-8",
+                        None,
+                        "{\"error\":\"lobby owner token missing or wrong\"}",
+                    ),
+                    Err(_) => write_http_response(
                         stream,
                         "404 Not Found",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby room not found\"}",
-                    );
+                    ),
                 }
             }
             _ => write_http_response(
@@ -703,7 +717,7 @@ mod tests {
         map: &str,
         players: &str,
         extra: &[(&str, &str)],
-    ) -> (UdpSocket, SocketAddrV4) {
+    ) -> (UdpSocket, SocketAddrV4, u32) {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let local_v4 = match sock.local_addr().unwrap() {
@@ -736,7 +750,7 @@ mod tests {
         let pkt = encode_heartbeat_update(&fields);
         sock.send_to(&pkt, master).unwrap();
 
-        (sock, local_v4)
+        (sock, local_v4, ch)
     }
 
     fn wait_until(mut pred: impl FnMut() -> bool) {
@@ -780,10 +794,10 @@ mod tests {
 
         // Register 3 cstrike/de_dust2 servers (will span 2 pages with max_per_page = 2)
         // plus 1 czero server.
-        let (sock1, addr1) = register_udp_server(udp_addr, "cstrike", "de_dust2", "10", &[]);
-        let (_sock2, addr2) = register_udp_server(udp_addr, "cstrike", "de_dust2", "5", &[]);
-        let (_sock3, addr3) = register_udp_server(udp_addr, "cstrike", "de_dust2", "1", &[]);
-        let (_sock4, addr4) = register_udp_server(udp_addr, "czero", "de_inferno", "2", &[]);
+        let (sock1, addr1, ch1) = register_udp_server(udp_addr, "cstrike", "de_dust2", "10", &[]);
+        let (_sock2, addr2, _) = register_udp_server(udp_addr, "cstrike", "de_dust2", "5", &[]);
+        let (_sock3, addr3, _) = register_udp_server(udp_addr, "cstrike", "de_dust2", "1", &[]);
+        let (_sock4, addr4, _) = register_udp_server(udp_addr, "czero", "de_inferno", "2", &[]);
 
         wait_until(|| {
             query_master_servers(udp_addr, REGION_ALL, "", Duration::from_secs(1))
@@ -834,9 +848,20 @@ mod tests {
         let resp_413 = http_get(http_addr, &huge_req);
         assert!(resp_413.starts_with("HTTP/1.1 413 Payload Too Large\r\n"));
 
-        // Shutdown server 1 via `b\n`.
+        // GAP-045: a bare `b\n` is ignored; only `b\n<challenge>` removes the entry.
         sock1
-            .send_to(&encode_heartbeat_shutdown(), udp_addr)
+            .send_to(&encode_heartbeat_shutdown(None), udp_addr)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            query_master_servers(udp_addr, REGION_ALL, "", Duration::from_secs(1))
+                .unwrap()
+                .contains(&addr1),
+            "an unauthenticated shutdown must not remove the server"
+        );
+        // Shutdown server 1 via `b\n<challenge>`.
+        sock1
+            .send_to(&encode_heartbeat_shutdown(Some(ch1)), udp_addr)
             .unwrap();
         wait_until(|| {
             query_master_servers(udp_addr, REGION_ALL, "", Duration::from_secs(1))
@@ -857,7 +882,7 @@ mod tests {
         assert_eq!(empty_body, "[]");
 
         // /lobbies registration, listing, signaling, and deletion.
-        let lobby_body = r#"{"room":"alpha","host":"127.0.0.1","port":27016,"map":"de_dust2","players":2,"max_players":16,"mode":"ws"}"#;
+        let lobby_body = r#"{"room":"alpha","host":"127.0.0.1","port":27016,"map":"de_dust2","players":2,"max_players":16,"mode":"ws","owner_token":"alpha-owner-secret-0001"}"#;
         let create_lobby = http_get(
             http_addr,
             &format!(
@@ -889,9 +914,25 @@ mod tests {
         );
         assert!(poll_sig.contains("sdp-offer"));
 
-        let del_lobby = http_get(
+        // GAP-045: another party can neither overwrite nor delete the room.
+        let steal_body = r#"{"room":"alpha","host":"6.6.6.6","port":1,"owner_token":"someone-else-secret-99"}"#;
+        let steal = http_get(
+            http_addr,
+            &format!(
+                "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                steal_body.len(),
+                steal_body
+            ),
+        );
+        assert!(steal.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{steal}");
+        let del_anon = http_get(
             http_addr,
             "DELETE /lobbies/alpha HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(del_anon.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{del_anon}");
+        let del_lobby = http_get(
+            http_addr,
+            "DELETE /lobbies/alpha?token=alpha-owner-secret-0001 HTTP/1.1\r\nHost: localhost\r\n\r\n",
         );
         assert!(del_lobby.contains("\"deleted\":true"));
 

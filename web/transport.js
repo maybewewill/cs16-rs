@@ -376,6 +376,11 @@ export class WebRtcHostHub {
     this.heartbeatTimer = null;
     this.polling = false;
     this.closed = false;
+    // The room's owner secret: the master only lets whoever registered a room refresh or
+    // delete it (GAP-045). 32 random bytes as hex (URL-safe).
+    const secret = new Uint8Array(32);
+    crypto.getRandomValues(secret);
+    this.ownerToken = Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join('');
   }
 
   async start() {
@@ -404,7 +409,8 @@ export class WebRtcHostHub {
       map: this.map,
       players: 1 + this.peersById.size,
       max_players: this.maxPlayers,
-      mode: 'webrtc'
+      mode: 'webrtc',
+      owner_token: this.ownerToken
     });
   }
 
@@ -550,7 +556,7 @@ export class WebRtcHostHub {
       this._dropPeer(label);
     }
     if (this.signalBaseUrl && this.room) {
-      fetch(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}`, {
+      fetch(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}?token=${this.ownerToken}`, {
         method: 'DELETE',
         keepalive: true
       }).catch(() => {});

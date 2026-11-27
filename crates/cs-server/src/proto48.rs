@@ -2060,8 +2060,7 @@ fn serve<G: GameDll + 'static>(
         runtime.step_from_server(&mut server, now);
         if server.is_shutting_down() {
             // A UDP `rcon quit`/`exit` (or any other path into `shutdown`) already sent every
-            // farewell and the master `b
-`; leave the loop so the process ends.
+            // farewell and the master shutdown notice; leave the loop so the process ends.
             info!("server shut down; exiting");
             return Ok(());
         }

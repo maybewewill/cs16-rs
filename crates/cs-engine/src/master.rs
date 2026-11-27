@@ -10,6 +10,9 @@ const MAX_MASTERS: usize = 16;
 struct MasterTarget {
     addr: PeerAddr,
     next_heartbeat_at: f64,
+    /// The challenge of the last update sent to this master: the shutdown notice carries it
+    /// (`b\n<challenge>`) so the master can tell it from a forged datagram.
+    last_challenge: Option<u32>,
 }
 
 /// Server metadata included in `0\n` heartbeat updates sent to master servers.
@@ -51,6 +54,7 @@ impl MasterRegistration {
         self.targets.push(MasterTarget {
             addr,
             next_heartbeat_at: now,
+            last_challenge: None,
         });
         true
     }
@@ -100,10 +104,22 @@ impl MasterRegistration {
         }
     }
 
-    /// Sends `"b\n"` shutdown packets to every registered master server.
+    /// Remembers the challenge of the update just sent to `master`.
+    pub fn note_update_challenge(&mut self, master: &PeerAddr, challenge: u32) {
+        if let Some(t) = self.targets.iter_mut().find(|t| &t.addr == master) {
+            t.last_challenge = Some(challenge);
+        }
+    }
+
+    /// Sends `"b\n<challenge>"` shutdown packets to every registered master server (a bare
+    /// `"b\n"` to one that never got an update from us).
     pub fn shutdown_all(&self, net: &mut dyn PacketTransport) {
         for target in &self.targets {
-            let _ = net.send(target.addr, b"b\n");
+            let pkt = match target.last_challenge {
+                Some(c) => format!("b\n{c}").into_bytes(),
+                None => b"b\n".to_vec(),
+            };
+            let _ = net.send(target.addr, &pkt);
         }
     }
 
