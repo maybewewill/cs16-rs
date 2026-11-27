@@ -402,6 +402,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("invprev", "Select previous weapon in inventory"),
     ("drawradar", "Radar visibility toggle (no effect in Build 10210)"),
     ("hideradar", "Radar visibility toggle (no effect in Build 10210)"),
+    ("+nvgadjust", "Brighten the night vision overlay by 10 (max 220)"),
+    ("-nvgadjust", "Dim the night vision overlay by 10 (min 30)"),
     ("sizeup", "Increase the view size by 10"),
     ("sizedown", "Decrease the view size by 10"),
     ("slot1", "Select weapon slot 1"),
@@ -663,6 +665,9 @@ pub struct CVarRegistry {
     server_dirty: BTreeSet<String>,
     wait_frames: u32,
     wait_queue: VecDeque<(Vec<String>, usize)>,
+    /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
+    /// `-nvgadjust`; zero until the first adjustment, like the retail `.bss` value.
+    nvg_adjust: i32,
 }
 
 impl Default for CVarRegistry {
@@ -685,7 +690,14 @@ impl CVarRegistry {
             server_dirty: BTreeSet::new(),
             wait_frames: 0,
             wait_queue: VecDeque::new(),
+            nvg_adjust: 0,
         }
+    }
+
+    /// Current `nvgadjust` level (`30..=220` once adjusted; `0` before any `+/-nvgadjust`).
+    /// Build 10210's HUD never reads it back (no visual effect), but the commands keep the state.
+    pub fn nvg_adjust(&self) -> i32 {
+        self.nvg_adjust
     }
 
     /// While set, a command nobody knows becomes [`EngineAction::Forward`] instead of an
@@ -1100,6 +1112,17 @@ impl CVarRegistry {
                     return Some(wait_n);
                 }
             }
+            return None;
+        }
+
+        // `+nvgadjust` / `-nvgadjust` (client.dll 0x1005cf60 / 0x1005cf40): +10 up to 220 and
+        // -10 down to 30 on each invocation; they are plain commands, not held inputs.
+        if cmd == "+nvgadjust" {
+            self.nvg_adjust = (self.nvg_adjust + 10).min(220);
+            return None;
+        }
+        if cmd == "-nvgadjust" {
+            self.nvg_adjust = (self.nvg_adjust - 10).max(30);
             return None;
         }
 
@@ -2066,6 +2089,33 @@ mod tests {
         }
         // `~` is the same physical key as backquote and normalizes onto it.
         assert_eq!(reg.bind_for_key("~"), Some("toggleconsole"));
+    }
+
+    #[test]
+    fn gap_219_nvgadjust_commands_step_the_level_like_client_dll() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set_forward_unknown(true);
+        assert_eq!(reg.nvg_adjust(), 0);
+        // Not held inputs: no ActionInput, not forwarded.
+        assert!(reg.execute_script("+nvgadjust").is_empty());
+        assert_eq!(reg.nvg_adjust(), 10);
+        for _ in 0..30 {
+            reg.execute_script("+nvgadjust");
+        }
+        assert_eq!(reg.nvg_adjust(), 220, "capped");
+        assert!(reg.execute_script("-nvgadjust").is_empty());
+        assert_eq!(reg.nvg_adjust(), 210);
+        for _ in 0..30 {
+            reg.execute_script("-nvgadjust");
+        }
+        assert_eq!(reg.nvg_adjust(), 30, "floored");
+        // A key bound to +nvgadjust: press steps up, release (-nvgadjust) steps back down.
+        reg.bind("j", "+nvgadjust");
+        let before = reg.nvg_adjust();
+        reg.handle_key_bind("j", true);
+        assert_eq!(reg.nvg_adjust(), before + 10);
+        reg.handle_key_bind("j", false);
+        assert_eq!(reg.nvg_adjust(), before);
     }
 
     #[test]
