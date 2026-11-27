@@ -18,11 +18,13 @@ use glam::Vec3;
 
 use crate::ui::hud_extras::{
     OverviewMapTex, WeaponBucketState, compute_damage_quadrants, damage_hazard_icons,
-    evaluate_dhud_text_fx, format_hud_text_entry, format_status_bar,
+    evaluate_dhud_text_fx, format_hud_text_entry, format_status_bar, typewriter_char_blend,
 };
 use crate::ui::vgui2::{VguiRuntime, VguiTextDrawOpts};
 use crate::view_effects::evaluate_screen_fade;
 
+/// Retail `RGB_REDISH` (255,16,16): colour of the odd `BlinkAcct` flashes.
+pub(crate) const MONEY_BLINK_REDISH: [u8; 3] = [255, 16, 16];
 const HUD_AMBER: Color32 = Color32::from_rgb(255, 160, 0);
 const TEAM_CT_COLOR: Color32 = Color32::from_rgb(153, 204, 255);
 const TEAM_T_COLOR: Color32 = Color32::from_rgb(255, 64, 64);
@@ -1763,11 +1765,7 @@ fn draw_cs16_hud_impl(
                 );
                 delta_info = Some((anim.money_delta, d_scaled));
             }
-            let main_col = if anim.money_blink_amt > 0 && (anim.money_blink_amt & 1) != 0 {
-                [255, 160, 0]
-            } else {
-                scaled_main
-            };
+            let main_col = money_main_color(anim.money_blink_amt, scaled_main);
             let money_col = Color32::from_rgb_additive(main_col[0], main_col[1], main_col[2]);
             let dollar_x = right_margin - 20.0 * scale * 5.0 - 18.0 * scale;
             if let Some(sp) = sprites {
@@ -2536,15 +2534,19 @@ fn draw_cs16_hud_impl(
             raw_center.to_string()
         };
         let (b_pos, center_col) = center_print_layout(screen);
-        hud_paint_text(
+        paint_hud_message(
             ctx,
             &painter,
             &mut font_ctx,
-            egui::Align2::CENTER_CENTER,
-            b_pos,
             &resolved_center,
+            usize::MAX,
+            b_pos.x,
+            false,
+            b_pos.y,
+            18.0 * scale,
             16.0 * scale,
             center_col,
+            None,
         );
     }
 
@@ -2552,51 +2554,89 @@ fn draw_cs16_hud_impl(
     let mut hint_y = screen.top() + screen.height() * 0.70;
     for entry in state.hud_texts.iter().rev() {
         let age = hud.now - entry.received_at;
-        if !(0.0..=4.2).contains(&age) {
+        let msg = format_hud_text_entry(&entry.text, &entry.args, extras.titles, extras.loc);
+        if msg.is_empty() {
             continue;
         }
-        let msg = format_hud_text_entry(&entry.text, &entry.args, extras.titles, extras.loc);
-        if !msg.is_empty() {
-            let clean_key = entry.text.trim().trim_start_matches('#');
-            let is_hint = clean_key.starts_with("Hint_");
-            let title_entry = extras.titles.and_then(|t| t.get(&entry.text));
-            let (pos, col) = if is_hint {
-                let p = Pos2::new(center_x, hint_y);
-                hint_y += 18.0 * scale;
-                (p, Color32::from_rgb(40, 200, 40))
-            } else if let Some(te) = title_entry {
-                let px = if te.position[0] < 0.0 {
-                    center_x
-                } else {
-                    screen.left() + screen.width() * te.position[0].clamp(0.05, 0.95)
-                };
-                let py = if te.position[1] < 0.0 {
-                    screen.center().y
-                } else {
-                    screen.top() + screen.height() * te.position[1].clamp(0.05, 0.95)
-                };
-                let c = if te.color[0] == 0 && te.color[1] == 0 && te.color[2] == 0 {
-                    Color32::from_rgb(255, 196, 64)
-                } else {
-                    Color32::from_rgb(te.color[0], te.color[1], te.color[2])
-                };
-                (Pos2::new(px, py), c)
-            } else {
-                let p = Pos2::new(center_x, hint_y);
-                hint_y += 18.0 * scale;
-                (p, Color32::from_rgb(255, 212, 96))
+        let clean_key = entry.text.trim().trim_start_matches('#');
+        let is_hint = clean_key.starts_with("Hint_");
+        let title_entry = extras.titles.and_then(|t| t.get(&entry.text));
+        let line_h = 16.0 * scale;
+        if !is_hint && let Some(te) = title_entry {
+            // `titles.txt` entry: its own effect / colours / fade / hold / fxtime timings.
+            let elapsed = age.max(0.0) as f32;
+            let Some((shown_text, alpha_f, _typing)) = evaluate_dhud_text_fx(
+                &msg,
+                te.effect,
+                te.fadein,
+                te.holdtime,
+                te.fadeout,
+                te.fxtime,
+                elapsed,
+            ) else {
+                continue;
             };
-            hud_paint_text(
+            if alpha_f <= 0.01 {
+                continue;
+            }
+            let c1 = if te.color[0] == 0 && te.color[1] == 0 && te.color[2] == 0 {
+                [255, 196, 64]
+            } else {
+                [te.color[0], te.color[1], te.color[2]]
+            };
+            let a = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
+            let col = Color32::from_rgba_unmultiplied(c1[0], c1[1], c1[2], a);
+            let col2 =
+                Color32::from_rgba_unmultiplied(te.color2[0], te.color2[1], te.color2[2], a);
+            let lines = msg.split('\n').count();
+            let (anchor_x, left) = message_anchor_x(screen, te.position[0]);
+            let y0 = message_first_line_y(screen, te.position[1], lines, line_h);
+            paint_hud_message(
                 ctx,
                 &painter,
                 &mut font_ctx,
-                egui::Align2::CENTER_CENTER,
-                pos,
                 &msg,
+                shown_text.chars().count(),
+                anchor_x,
+                left,
+                y0,
+                line_h,
                 14.0 * scale,
                 col,
+                (te.effect == 2).then_some(MessageTrail {
+                    color2: col2,
+                    fadein: te.fadein,
+                    fxtime: te.fxtime,
+                    elapsed,
+                }),
             );
+            continue;
         }
+        // Hints and untitled plain strings keep the banner stack.
+        if !(0.0..=4.2).contains(&age) {
+            continue;
+        }
+        let col = if is_hint {
+            Color32::from_rgb(40, 200, 40)
+        } else {
+            Color32::from_rgb(255, 212, 96)
+        };
+        let pos = Pos2::new(center_x, hint_y);
+        hint_y += 18.0 * scale;
+        paint_hud_message(
+            ctx,
+            &painter,
+            &mut font_ctx,
+            &msg,
+            usize::MAX,
+            pos.x,
+            false,
+            pos.y,
+            line_h,
+            14.0 * scale,
+            col,
+            None,
+        );
     }
 
     // 12. Notifications under the radar, chat bottom-left above the health.
@@ -2710,58 +2750,49 @@ fn draw_cs16_hud_impl(
         if alpha_f <= 0.01 {
             continue;
         }
-        let nx = if msg.x < 0 {
-            0.5
+        let x_frac = if msg.x < 0 {
+            -1.0
         } else {
-            (f32::from(msg.x) / 8192.0).clamp(0.05, 0.95)
+            f32::from(msg.x) / 8192.0
         };
-        let ny = if msg.y < 0 {
-            0.5
+        let y_frac = if msg.y < 0 {
+            -1.0
         } else {
-            (f32::from(msg.y) / 8192.0).clamp(0.05, 0.95)
+            f32::from(msg.y) / 8192.0
         };
-        let pos = Pos2::new(
-            screen.left() + screen.width() * nx,
-            screen.top() + screen.height() * ny,
-        );
-        let base_c = if typing { msg.color2 } else { msg.color1 };
-        let a = (alpha_f.clamp(0.0, 1.0) * f32::from(base_c[3].max(180))) as u8;
-        let col = Color32::from_rgba_unmultiplied(base_c[0], base_c[1], base_c[2], a);
         let font_px = if msg.channel == 0 {
             20.0 * scale
         } else {
             16.0 * scale
         };
-        let lines: Vec<&str> = shown_text.lines().collect();
-        if lines.len() <= 1 {
-            hud_paint_text(
-                ctx,
-                &painter,
-                &mut font_ctx,
-                egui::Align2::CENTER_CENTER,
-                pos,
-                &shown_text,
-                font_px,
-                col,
-            );
-        } else {
-            let line_h = font_px * 1.25;
-            let start_y = pos.y - ((lines.len() - 1) as f32 * 0.5) * line_h;
-            for (idx, line) in lines.iter().enumerate() {
-                if !line.is_empty() {
-                    hud_paint_text(
-                        ctx,
-                        &painter,
-                        &mut font_ctx,
-                        egui::Align2::CENTER_CENTER,
-                        Pos2::new(pos.x, start_y + idx as f32 * line_h),
-                        line,
-                        font_px,
-                        col,
-                    );
-                }
-            }
-        }
+        let line_h = font_px * 1.25;
+        let (anchor_x, left) = message_anchor_x(screen, x_frac);
+        let y0 = message_first_line_y(screen, y_frac, msg_text.split('\n').count(), line_h);
+        let base_c = msg.color1;
+        let a = (alpha_f.clamp(0.0, 1.0) * f32::from(base_c[3].max(180))) as u8;
+        let col = Color32::from_rgba_unmultiplied(base_c[0], base_c[1], base_c[2], a);
+        let c2 = msg.color2;
+        let col2 = Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], a);
+        let _ = typing;
+        paint_hud_message(
+            ctx,
+            &painter,
+            &mut font_ctx,
+            &msg_text,
+            shown_text.chars().count(),
+            anchor_x,
+            left,
+            y0,
+            line_h,
+            font_px,
+            col,
+            (msg.effect == 2).then_some(MessageTrail {
+                color2: col2,
+                fadein: fade_in,
+                fxtime: fx_time,
+                elapsed,
+            }),
+        );
     }
 
     // Spectator bars are drawn exclusively by `SpectatorVguiUi` (`Spectator.res`).
@@ -2986,12 +3017,139 @@ fn hud_paint_text(
     painter.text(pos, anchor, text, font, color);
 }
 
+/// Horizontal anchor of a `titles.txt` / `TE_TEXTMESSAGE` coordinate: `x < 0` centres every
+/// line on the screen, `x >= 0` is the left edge of the (left-aligned) block.
+fn message_anchor_x(screen: Rect, x_frac: f32) -> (f32, bool) {
+    if x_frac < 0.0 {
+        (screen.center().x, false)
+    } else {
+        (screen.left() + screen.width() * x_frac.clamp(0.0, 1.0), true)
+    }
+}
+
+/// Centre y of the first line of a message block: `y < 0` centres the block vertically,
+/// `y >= 0` is the top of the block.
+fn message_first_line_y(screen: Rect, y_frac: f32, lines: usize, line_h: f32) -> f32 {
+    if y_frac < 0.0 {
+        screen.center().y - lines.saturating_sub(1) as f32 * 0.5 * line_h
+    } else {
+        screen.top() + screen.height() * y_frac.clamp(0.0, 1.0) + line_h * 0.5
+    }
+}
+
+/// Left x of one message line: left-aligned blocks start at the anchor, centred ones are
+/// centred on it by the width of the *full* line (so scan-out text does not shift while typing).
+fn message_line_left(anchor_x: f32, left_aligned: bool, line_w: f32) -> f32 {
+    if left_aligned {
+        anchor_x
+    } else {
+        anchor_x - line_w * 0.5
+    }
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Scan-out trail for [`paint_hud_message`]: per-character `color2 -> color1` blend.
+#[derive(Clone, Copy)]
+struct MessageTrail {
+    color2: Color32,
+    fadein: f32,
+    fxtime: f32,
+    elapsed: f32,
+}
+
+/// Paints a (possibly multi-line) HUD message block. `first_line_y` is the centre y of line 0,
+/// `shown` the number of leading characters (counting `\n`) that are visible, `trail` the scan-out
+/// colour blend for freshly written characters.
+#[allow(clippy::too_many_arguments)]
+fn paint_hud_message(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    font_ctx: &mut Option<HudFontCtx<'_>>,
+    text: &str,
+    shown: usize,
+    anchor_x: f32,
+    left_aligned: bool,
+    first_line_y: f32,
+    line_h: f32,
+    font_px: f32,
+    color: Color32,
+    trail: Option<MessageTrail>,
+) {
+    let mut char_base = 0usize;
+    for (row, line) in text.split('\n').enumerate() {
+        let line_chars = line.chars().count();
+        let first_idx = char_base;
+        let visible = shown.saturating_sub(first_idx).min(line_chars);
+        let y = first_line_y + row as f32 * line_h;
+        char_base += line_chars + 1;
+        if visible == 0 || line.is_empty() {
+            continue;
+        }
+        let line_w = hud_measure_text(ctx, painter, font_ctx, line, font_px).x;
+        let left = message_line_left(anchor_x, left_aligned, line_w);
+        let slice_end = line
+            .char_indices()
+            .nth(visible)
+            .map_or(line.len(), |(i, _)| i);
+        match trail {
+            None => hud_paint_text(
+                ctx,
+                painter,
+                font_ctx,
+                egui::Align2::LEFT_CENTER,
+                Pos2::new(left, y),
+                &line[..slice_end],
+                font_px,
+                color,
+            ),
+            Some(tr) => {
+                for (ci, (byte, ch)) in line.char_indices().take(visible).enumerate() {
+                    let blend =
+                        typewriter_char_blend(first_idx + ci, tr.fadein, tr.fxtime, tr.elapsed);
+                    let x =
+                        left + hud_measure_text(ctx, painter, font_ctx, &line[..byte], font_px).x;
+                    let mut buf = [0u8; 4];
+                    hud_paint_text(
+                        ctx,
+                        painter,
+                        font_ctx,
+                        egui::Align2::LEFT_CENTER,
+                        Pos2::new(x, y),
+                        ch.encode_utf8(&mut buf),
+                        font_px,
+                        lerp_color(color, tr.color2, blend),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Team color for a 1-based killfeed player entity index in `HudState::players`.
 fn killfeed_team_color(state: &HudState, slot: u8) -> Color32 {
     state
         .players
         .get(&slot)
         .map_or(HUD_AMBER, |p| team_color(&p.team))
+}
+
+/// Colour of the account number: odd `BlinkAcct` phases flash `RGB_REDISH`.
+fn money_main_color(blink_amt: i32, normal: [u8; 3]) -> [u8; 3] {
+    if blink_amt > 0 && (blink_amt & 1) != 0 {
+        MONEY_BLINK_REDISH
+    } else {
+        normal
+    }
 }
 
 /// The weapon sprite of a `DeathMsg` weapon name (`d_<name>` in `hud.txt`).
@@ -3002,6 +3160,9 @@ fn killfeed_sprite_name(weapon: &str) -> String {
         "glock" => "d_glock18".to_string(),
         "grenade" | "hegrenade" => "d_grenade".to_string(),
         "" | "world" | "worldspawn" | "trigger_hurt" | "env_explosion" => "d_skull".to_string(),
+        // Train kills: the game DLL strips `func_` from the inflictor classname and
+        // `hud.txt` ships `d_tracktrain`.
+        "train" | "tracktrain" | "func_train" | "func_tracktrain" => "d_tracktrain".to_string(),
         other => format!("d_{other}"),
     }
 }
@@ -3610,6 +3771,74 @@ mod tests {
         assert_eq!(hud_additive_color(HUD_AMBER, 0), Color32::TRANSPARENT);
         assert_eq!(ammo_fade_alpha(200.0), 200);
         assert_eq!(ammo_fade_alpha(40.0), 100);
+    }
+
+    #[test]
+    fn gap_181_blink_acct_flashes_redish_not_amber() {
+        let normal = [255, 160, 0];
+        assert_eq!(money_main_color(3, normal), [255, 16, 16]);
+        assert_eq!(money_main_color(2, normal), normal);
+        assert_eq!(money_main_color(0, normal), normal);
+    }
+
+    #[test]
+    fn gap_182_train_and_world_deaths_use_sprites() {
+        assert_eq!(killfeed_sprite_name("func_tracktrain"), "d_tracktrain");
+        assert_eq!(killfeed_sprite_name("tracktrain"), "d_tracktrain");
+        assert_eq!(killfeed_sprite_name("train"), "d_tracktrain");
+        assert_eq!(killfeed_sprite_name("world"), "d_skull");
+    }
+
+    #[test]
+    fn gap_265_message_layout_left_aligns_positive_x_and_stacks_lines() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        // x = -1 centres each line; x >= 0 is a left edge, never centred.
+        assert_eq!(message_anchor_x(screen, -1.0), (500.0, false));
+        assert_eq!(message_anchor_x(screen, 0.25), (250.0, true));
+        assert_eq!(message_line_left(500.0, false, 200.0), 400.0);
+        assert_eq!(message_line_left(250.0, true, 200.0), 250.0);
+        // y >= 0 is the block top; y = -1 centres a 3-line block on the screen.
+        assert_eq!(message_first_line_y(screen, 0.5, 3, 20.0), 410.0);
+        assert_eq!(message_first_line_y(screen, -1.0, 3, 20.0), 380.0);
+        assert_eq!(message_first_line_y(screen, -1.0, 1, 20.0), 400.0);
+    }
+
+    #[test]
+    fn gap_265_message_block_splits_lines_and_honours_shown_chars() {
+        // Drive the real painter headless: a 2-line `#Cant_buy`-style message must emit one
+        // text shape per line, stacked `line_h` apart, and scan-out limits the visible chars.
+        let ctx = egui::Context::default();
+        let mut texts: Vec<(f32, String)> = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let mut font_ctx: Option<HudFontCtx<'_>> = None;
+            paint_hud_message(
+                ctx,
+                &painter,
+                &mut font_ctx,
+                "Line one\nLine two",
+                11,
+                100.0,
+                true,
+                50.0,
+                20.0,
+                14.0,
+                Color32::WHITE,
+                None,
+            );
+        });
+        out.textures_delta.clear();
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push((t.pos.y, t.galley.text().to_string()));
+            }
+        }
+        // First line fully visible, second line cut to 11 - 9 = 2 chars ("Li").
+        assert!(texts.iter().any(|(_, t)| t == "Line one"), "{texts:?}");
+        assert!(texts.iter().any(|(_, t)| t == "Li"), "{texts:?}");
+        let y_of = |needle: &str| texts.iter().find(|(_, t)| t == needle).unwrap().0;
+        assert!(y_of("Li") > y_of("Line one"));
     }
 
     #[test]

@@ -638,8 +638,8 @@ impl HudState {
             let hold = f64::from(msg.holdtime) / 256.0;
             let fade_out = f64::from(msg.fadeout) / 256.0;
             let total = if msg.effect == 2 {
-                let char_rate = (f64::from(msg.fxtime.unwrap_or(0)) / 256.0).max(0.01);
-                char_rate * (msg.text.chars().count().max(1) as f64) + hold + fade_out
+                // Retail scans out one character per `fadein` (not `fxtime`).
+                fade_in * (msg.text.chars().count() as f64) + hold + fade_out
             } else {
                 fade_in + hold + fade_out
             };
@@ -2521,6 +2521,34 @@ mod tests {
 
         // Expiry cleans up after fadein + hold + fadeout.
         h.prune_te_text_messages(6.0);
+        assert!(h.te_text_messages.is_empty());
+    }
+
+    #[test]
+    fn gap_264_scanout_message_expires_after_fadein_per_char_not_fxtime() {
+        let mut h = HudState::default();
+        let mut m = TeTextMessage {
+            channel: 0,
+            x: -1,
+            y: -1,
+            effect: 2,
+            color1: [255, 255, 255, 255],
+            color2: [0, 0, 0, 255],
+            // fadein 0.01s/char (2.56/256 rounds to 3), fxtime 0.25s, hold 1s, fadeout 1s.
+            fadein: 3,
+            fadeout: 256,
+            holdtime: 256,
+            fxtime: Some(64),
+            text: "ABCDEFGHIJ".to_string(),
+            received_at: 0.0,
+        };
+        m.received_at = 0.0;
+        h.push_te_text_message(m, 0.0);
+        // 10 chars * 3/256 + 1 + 1 = ~2.12s (+0.1 slack): alive at 2.0, gone at 2.4. The old
+        // fxtime-based total (10 * 0.25 + 2 = 4.5s) would still keep it.
+        h.prune_te_text_messages(2.0);
+        assert_eq!(h.te_text_messages.len(), 1);
+        h.prune_te_text_messages(2.4);
         assert!(h.te_text_messages.is_empty());
     }
 }
