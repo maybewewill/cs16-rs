@@ -144,6 +144,23 @@ pub struct MenuCommands {
 }
 
 impl MainMenuUi {
+    /// Runs one `GameMenu.res` row command (see [`run_game_menu_command`]).
+    fn dispatch_game_menu_command(
+        &mut self,
+        command: &str,
+        cvars: &mut CVarRegistry,
+        out: &mut MenuCommands,
+    ) {
+        run_game_menu_command(
+            &mut self.new_game_open,
+            &mut self.find_servers_open,
+            &mut self.server_browser,
+            command,
+            cvars,
+            out,
+        );
+    }
+
     pub fn open_new_game_bots_tab(&mut self) {
         self.new_game_open = true;
         self.new_game_tab = NewGameTab::Bots;
@@ -257,7 +274,7 @@ impl MainMenuUi {
         };
         let visible_entries: Vec<GameMenuEntry> = source_entries
             .iter()
-            .filter(|e| !(e.only_in_game && !in_game) && !(e.not_multi && in_game))
+            .filter(|e| game_menu_entry_visible(e, in_game))
             .cloned()
             .collect();
         let rows = visible_entries.len().max(1) as f32;
@@ -394,6 +411,7 @@ impl MainMenuUi {
             }
         }
 
+        let mut clicked_cmd: Option<String> = None;
         egui::Area::new(egui::Id::unique("cs16_main_menu_items"))
             .order(egui::Order::Middle)
             .fixed_pos(Pos2::new(menu_x, menu_top))
@@ -423,27 +441,21 @@ impl MainMenuUi {
                         armed = row;
                     }
                     if clicked {
-                        match entry.command.as_str() {
-                            "ResumeGame" => out.resume_game = true,
-                            "Disconnect" => out.actions.push(EngineAction::Disconnect),
-                            "OpenPlayerListDialog" => out.open_player_list = true,
-                            "OpenCreateMultiplayerGameDialog" => self.new_game_open = true,
-                            "OpenServerBrowser" => {
-                                self.find_servers_open = true;
-                                self.server_browser.open = true;
-                            }
-                            "OpenOptionsDialog" => out.open_options = true,
-                            "Quit" => out.actions.push(EngineAction::Quit),
-                            cmd => {
-                                if let Some(rest) = cmd.strip_prefix("engine ") {
-                                    out.actions.extend(cvars.execute_script(rest));
-                                }
-                            }
-                        }
+                        clicked_cmd = Some(entry.command.clone());
                     }
                 }
                 self.armed_item = armed;
             });
+        if let Some(cmd) = clicked_cmd {
+            run_game_menu_command(
+                &mut self.new_game_open,
+                &mut self.find_servers_open,
+                &mut self.server_browser,
+                &cmd,
+                cvars,
+                &mut out,
+            );
+        }
 
         // 3. `New Game` Steam 2003 VGUI2 modal window (`CreateMultiplayerGameDialog`, `FUN_1001e9b0`)
         if self.new_game_open {
@@ -1244,6 +1256,60 @@ fn set_or_register(cvars: &mut CVarRegistry, name: &str, value: &str) {
 /// `pitch` tall and the text baseline sits three quarters down it; fonts scale with `s`.
 /// Returns `(clicked, hovered)`.
 #[allow(clippy::too_many_arguments)]
+/// Runs one `GameMenu.res` row command. `Quit` raises the GameUI `QuitConfirmation` box
+/// (`EngineAction::QuitPrompt`, answered by OK/Cancel) instead of exiting outright.
+fn run_game_menu_command(
+    new_game_open: &mut bool,
+    find_servers_open: &mut bool,
+    server_browser: &mut ServerBrowserUi,
+    command: &str,
+    cvars: &mut CVarRegistry,
+    out: &mut MenuCommands,
+) {
+    match command {
+        "ResumeGame" => out.resume_game = true,
+        "Disconnect" => out.actions.push(EngineAction::Disconnect),
+        "OpenPlayerListDialog" => out.open_player_list = true,
+        "OpenCreateMultiplayerGameDialog" => *new_game_open = true,
+        "OpenServerBrowser" => {
+            *find_servers_open = true;
+            server_browser.open = true;
+        }
+        "OpenOptionsDialog" => out.open_options = true,
+        "Quit" => out.actions.push(EngineAction::QuitPrompt),
+        cmd => {
+            if let Some(rest) = cmd.strip_prefix("engine ") {
+                out.actions.extend(cvars.execute_script(rest));
+            }
+        }
+    }
+}
+
+/// Retail `CGameMenu::UpdateMenuItemState`: `OnlyInGame` rows need a running game, `notmulti`
+/// rows hide in a multiplayer game and `notsingle` rows (`Disconnect`, `PlayerList`) hide
+/// outside one. A running CS game is always multiplayer, so `in_game` doubles as the flag.
+pub fn game_menu_entry_visible(e: &GameMenuEntry, in_game: bool) -> bool {
+    !(e.only_in_game && !in_game) && !(e.not_multi && in_game) && !(e.not_single && !in_game)
+}
+
+/// Text colour of a game-menu row: the pressed row uses `DepressedMenuColor`, a hovered/armed
+/// row `ArmedMenuColor`, any other `MenuColor` (`Button::GetButtonFgColor`).
+fn menu_item_text_color(
+    pressed: bool,
+    lit: bool,
+    menu: Color32,
+    armed: Color32,
+    depressed: Color32,
+) -> Color32 {
+    if pressed {
+        depressed
+    } else if lit {
+        armed
+    } else {
+        menu
+    }
+}
+
 fn menu_item_vgui(
     ui: &mut egui::Ui,
     runtime: &mut VguiRuntime,
@@ -1279,6 +1345,7 @@ fn menu_item_vgui(
     let menu_color = scheme_color(runtime, "MenuColor", [238, 174, 0, 255]);
     let armed_color = scheme_color(runtime, "ArmedMenuColor", [255, 186, 0, 255]);
     let blur_color = scheme_color(runtime, "BlurMenuColor", [255, 178, 67, 255]);
+    let depressed_color = scheme_color(runtime, "DepressedMenuColor", [192, 186, 80, 255]);
     let measured = runtime.font_atlas.measure_text_scaled(
         &ctx,
         vfs,
@@ -1294,6 +1361,7 @@ fn menu_item_vgui(
     runtime.track_interactive(id_salt, &response);
     let hovered = response.hovered();
     let lit = armed || hovered;
+    let pressed = response.is_pointer_button_down_on();
     // Text box: its bottom is the baseline (three quarters down the row) plus the descent.
     let baseline = rect.min.y + pitch * 0.75;
     let text_rect = Rect::from_min_max(
@@ -1357,7 +1425,7 @@ fn menu_item_vgui(
         screen_h,
         text_rect,
         label,
-        if lit { armed_color } else { menu_color },
+        menu_item_text_color(pressed, lit, menu_color, armed_color, depressed_color),
         opts,
     );
     (response.clicked(), hovered)
@@ -1451,6 +1519,87 @@ fn cvar_edit_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RETAIL_GAME_MENU: &str = r##"
+    "GameMenu"
+    {
+        "1" { "label" "#GameUI_GameMenu_ResumeGame" "command" "ResumeGame" "OnlyInGame" "1" }
+        "2" { "label" "#GameUI_GameMenu_Disconnect" "command" "Disconnect" "OnlyInGame" "1" "notsingle" "1" }
+        "4" { "label" "#GameUI_GameMenu_PlayerList" "command" "OpenPlayerListDialog" "OnlyInGame" "1" "notsingle" "1" }
+        "9" { "label" "#GameUI_GameMenu_NewGame" "command" "OpenCreateMultiplayerGameDialog" }
+        "12" { "label" "#GameUI_GameMenu_Quit" "command" "Quit" }
+    }
+    "##;
+
+    #[test]
+    fn gap_166_quit_row_raises_the_confirmation_prompt_not_an_immediate_quit() {
+        let mut ui = MainMenuUi::default();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        let mut out = MenuCommands {
+            actions: Vec::new(),
+            open_options: false,
+            open_player_list: false,
+            open_demo_player: false,
+            resume_game: false,
+        };
+        ui.dispatch_game_menu_command("Quit", &mut cvars, &mut out);
+        assert_eq!(out.actions, vec![EngineAction::QuitPrompt]);
+        ui.dispatch_game_menu_command("Disconnect", &mut cvars, &mut out);
+        ui.dispatch_game_menu_command("OpenPlayerListDialog", &mut cvars, &mut out);
+        assert_eq!(out.actions.last(), Some(&EngineAction::Disconnect));
+        assert!(out.open_player_list);
+    }
+
+    #[test]
+    fn gap_166_notsingle_rows_follow_the_in_game_state() {
+        let entries = GameMenuEntry::parse(RETAIL_GAME_MENU);
+        let cmds = |in_game: bool| -> Vec<&str> {
+            entries
+                .iter()
+                .filter(|e| game_menu_entry_visible(e, in_game))
+                .map(|e| e.command.as_str())
+                .collect()
+        };
+        assert_eq!(
+            cmds(true),
+            [
+                "ResumeGame",
+                "Disconnect",
+                "OpenPlayerListDialog",
+                "OpenCreateMultiplayerGameDialog",
+                "Quit"
+            ]
+        );
+        assert_eq!(cmds(false), ["OpenCreateMultiplayerGameDialog", "Quit"]);
+        // `notsingle` alone (without OnlyInGame) hides outside a multiplayer game, `notmulti`
+        // hides inside one.
+        let only_single = GameMenuEntry {
+            label: String::new(),
+            command: "x".into(),
+            only_in_game: false,
+            not_single: true,
+            not_multi: false,
+        };
+        assert!(!game_menu_entry_visible(&only_single, false));
+        assert!(game_menu_entry_visible(&only_single, true));
+        let only_multi = GameMenuEntry {
+            not_single: false,
+            not_multi: true,
+            ..only_single
+        };
+        assert!(game_menu_entry_visible(&only_multi, false));
+        assert!(!game_menu_entry_visible(&only_multi, true));
+    }
+
+    #[test]
+    fn gap_166_pressed_row_uses_depressed_menu_color() {
+        let m = Color32::from_rgb(200, 200, 200);
+        let a = Color32::from_rgb(255, 255, 255);
+        let d = Color32::from_rgb(192, 186, 80);
+        assert_eq!(menu_item_text_color(true, true, m, a, d), d);
+        assert_eq!(menu_item_text_color(false, true, m, a, d), a);
+        assert_eq!(menu_item_text_color(false, false, m, a, d), m);
+    }
 
     #[test]
     fn random_map_picks_mounted_classic_maps_and_bots_tab_writes_cvars() {
