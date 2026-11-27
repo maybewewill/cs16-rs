@@ -467,6 +467,10 @@ struct BulletBrushTarget {
     model: u16,
     /// `rendermode == kRenderNormal`: an opaque brush takes `{shot1..5`, any other `{bproof1`.
     plain: bool,
+    /// `physent_t::classnumber` (`entity_state_t::playerclass`, 1 marks a decalable breakable).
+    /// The retail `cstrike/delta.lst` does not put `playerclass` on the wire, so the client
+    /// always sees 0 and the `{break%i` decal is unreachable with real servers.
+    classnumber: u8,
     collider: BrushCollider,
 }
 
@@ -481,6 +485,7 @@ struct BulletTrace {
     entity: u16,
     model: u16,
     plain: bool,
+    classnumber: u8,
     brush: Option<usize>,
 }
 
@@ -1112,6 +1117,15 @@ impl SpecXrayPolicy {
             Self::TeamOnly(own) => norm.is_some_and(|t| t == own),
         }
     }
+}
+
+/// The hit callback of the wall-puff smoke (`client.dll` `sub_10002DC0`): with `d` the unit
+/// velocity and `n` the plane normal, the new velocity is `(d x n) x n` times
+/// `min(speed, 2000) * 1.5`, the surface-tangent part of the old direction reversed.
+fn wall_puff_hit_velocity(vel: Vec3, normal: Vec3) -> Vec3 {
+    let speed = vel.length();
+    let dir = if speed == 0.0 { Vec3::ZERO } else { vel / speed };
+    dir.cross(normal).cross(normal) * (speed.min(2000.0) * 1.5)
 }
 
 fn normalize_player_team(team: &str, team_id: i16) -> Option<&'static str> {
@@ -2596,6 +2610,7 @@ impl ViewBuilder {
                         entity: e.index,
                         model: e.model.0,
                         plain: e.rendermode == EntRenderMode::Normal,
+                        classnumber: 0,
                         collider: BrushCollider {
                             submodel,
                             origin: e.origin,
@@ -2634,6 +2649,7 @@ impl ViewBuilder {
             entity: 0,
             model: 0,
             plain: true,
+            classnumber: 0,
             brush: None,
         };
         for (i, t) in targets.iter().enumerate() {
@@ -2649,6 +2665,7 @@ impl ViewBuilder {
                     entity: t.entity,
                     model: t.model,
                     plain: t.plain,
+                    classnumber: t.classnumber,
                     brush: Some(i),
                 };
             }
@@ -2806,7 +2823,11 @@ impl ViewBuilder {
         rng: &mut FxRandom,
         sounds: &mut Vec<SoundStart>,
     ) {
-        let decal_name = if hit.plain {
+        // `sub_10001DA0`: a breakable (`classnumber == 1`) takes `{break1..3`, a translucent
+        // brush `{bproof1`, anything else `{shot1..5`.
+        let decal_name = if hit.classnumber == 1 {
+            format!("{{break{}", rng.long(0, 2) + 1)
+        } else if hit.plain {
             format!("{{shot{}", rng.long(0, 4) + 1)
         } else {
             "{bproof1".to_string()
@@ -2903,8 +2924,21 @@ impl ViewBuilder {
         while self.puff_step_acc >= WALL_PUFF_STEP {
             self.puff_step_acc -= WALL_PUFF_STEP;
             let step = WALL_PUFF_STEP as f32;
+            let coll = self.collision.clone();
             for p in &mut self.wall_puffs {
-                p.origin += p.vel * step;
+                let to = p.origin + p.vel * step;
+                // `FTENT_COLLIDEWORLD`: a puff that runs into the world stops there and its
+                // hit callback (`sub_10002DC0`) throws it back along the surface.
+                match coll
+                    .as_ref()
+                    .map(|c| c.trace_world(p.origin, to, Hull::Point))
+                {
+                    Some(tr) if tr.fraction < 1.0 && !tr.start_solid => {
+                        p.origin = tr.end_pos;
+                        p.vel = wall_puff_hit_velocity(p.vel, tr.plane_normal);
+                    }
+                    _ => p.origin = to,
+                }
                 let frame = ((now - p.born).max(0.0) * WALL_PUFF_FPS) as f32;
                 if frame > 7.0 {
                     p.vel.x *= 0.97;
@@ -4670,6 +4704,67 @@ mod tests {
     }
 
     #[test]
+    fn gap_117_wall_puff_hit_callback_reverses_the_tangent_and_scales_by_one_and_a_half() {
+        // Sliding along +x+z into a floor (n = +z): the tangent (+x, 30 of speed 50) comes back as -x at 1.5x.
+        let v = wall_puff_hit_velocity(Vec3::new(30.0, 0.0, -40.0), Vec3::Z);
+        assert!((v - Vec3::new(-45.0, 0.0, 0.0)).length() < 1e-3, "{v:?}");
+        // Straight into the wall: no tangent, no motion left.
+        let v = wall_puff_hit_velocity(Vec3::new(0.0, 0.0, -40.0), Vec3::Z);
+        assert!(v.length() < 1e-3, "{v:?}");
+        // Speed is capped at 2000 before the 1.5.
+        let v = wall_puff_hit_velocity(Vec3::new(9000.0, 0.0, -1.0), Vec3::Z);
+        assert!((v.length() - 3000.0).abs() < 1.0, "{v:?}");
+        assert_eq!(wall_puff_hit_velocity(Vec3::ZERO, Vec3::Z), Vec3::ZERO);
+    }
+
+    #[test]
+    fn gap_117_puff_running_into_the_world_is_thrown_back_by_the_callback() {
+        let mut builder = slab_builder(100.0, 4096.0);
+        builder.wall_puffs.push(ActiveWallPuff {
+            sprite: WALL_PUFF_SPRITES[0],
+            origin: Vec3::new(99.0, 0.0, 0.0),
+            vel: Vec3::new(120.0, 60.0, 0.0),
+            born: 5.0,
+            die: 6.0,
+            scale: 0.4,
+            rgb: [40; 3],
+        });
+        builder.puff_clock = 5.0;
+        builder.step_wall_puffs(5.0 + WALL_PUFF_STEP * 1.01);
+        let p = builder.wall_puffs[0];
+        assert!(p.origin.x < 100.0 + 1e-3, "stopped at the wall: {:?}", p.origin);
+        // Tangent (+y) reversed and scaled: (d x n) x n with n = -x.
+        assert!(p.vel.y < -80.0 && p.vel.x.abs() < 1e-2, "{:?}", p.vel);
+    }
+
+    #[test]
+    fn gap_117_breakable_brush_takes_a_break_decal_before_bproof() {
+        let mut builder = slab_builder(128.0, 4096.0);
+        let mut rng = FxRandom::new(3);
+        let mut sounds = Vec::new();
+        let hit = |plain, classnumber| BulletTrace {
+            fraction: 0.5,
+            pos: Vec3::new(128.0, 0.0, 0.0),
+            normal: Vec3::NEG_X,
+            start_solid: false,
+            all_solid: false,
+            entity: 4,
+            model: 1,
+            plain,
+            classnumber,
+            brush: None,
+        };
+        let style = ImpactStyle { rgb: [40; 3], scale: 0.4 };
+        for h in [hit(false, 1), hit(true, 0), hit(false, 0)] {
+            builder.decal_gunshot(&h, 0, style, false, 1.0, false, &mut rng, &mut sounds);
+        }
+        let names: Vec<_> = builder.pending_decals.iter().map(|d| d.decal_name.clone()).collect();
+        assert!(["{break1", "{break2", "{break3"].contains(&names[0].as_str()), "{names:?}");
+        assert!(names[1].starts_with("{shot"), "{names:?}");
+        assert_eq!(names[2], "{bproof1");
+    }
+
+    #[test]
     fn gap_117_wall_puffs_drift_play_35fps_and_die_after_thirty_frames() {
         let mut builder = slab_builder(128.0, 228.0);
         let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 1, 5)];
@@ -6074,40 +6169,39 @@ mod tests {
     }
 
     /// Retail ground truth for GAP-154: the strings are absent from the retail binaries (with a
-    /// positive control that does exist). Skips without a retail install; `CS16_REQUIRE_RETAIL=1`
-    /// makes missing assets a failure.
+    /// positive control that does exist in each). Found through the crate's Steam discovery
+    /// (`Vfs::discover`: `CS16_GAMEDIR`, then Steam libraries); the DLLs are only read. Skips
+    /// without a retail install; `CS16_REQUIRE_RETAIL=1` makes that a failure.
     #[test]
     fn gap_154_retail_binaries_have_no_v_dmg_or_v_kick_strings() {
         let require = std::env::var_os("CS16_REQUIRE_RETAIL").is_some_and(|v| v == "1");
-        let Some(root) = std::env::var_os("CS16_GAMEDIR") else {
-            assert!(!require, "CS16_REQUIRE_RETAIL=1 but CS16_GAMEDIR is unset");
-            eprintln!("SKIPPED gap_154 retail binary check: CS16_GAMEDIR not set");
+        let Ok(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(!require, "CS16_REQUIRE_RETAIL=1 but no retail install was found");
+            eprintln!("SKIPPED gap_154 retail binary check: no Half-Life install found");
             return;
         };
-        let root = std::path::PathBuf::from(root);
-        let mut found_any = false;
+        let hl = vfs.root().to_path_buf();
+        let mut checked = 0;
         for (rel, control) in [
-            (root.join("cl_dlls").join("client.dll"), &b"v_ipitch_level"[..]),
-            (
-                root.parent()
-                    .map(|p| p.join("hw.dll"))
-                    .unwrap_or_default(),
-                &b"cl_updaterate"[..],
-            ),
+            ("hw.dll", &b"cl_updaterate"[..]),
+            ("swds.dll", &b"sv_maxspeed"[..]),
+            ("cstrike/cl_dlls/client.dll", &b"v_ipitch_level"[..]),
+            ("cstrike/dlls/mp.dll", &b"mp_freezetime"[..]),
         ] {
-            let Ok(bytes) = std::fs::read(&rel) else {
+            let path = hl.join(rel);
+            let Ok(bytes) = std::fs::read(&path) else {
+                assert!(!require, "CS16_REQUIRE_RETAIL=1 but {path:?} is missing");
                 continue;
             };
-            found_any = true;
+            checked += 1;
             let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
-            assert!(has(control), "positive control {control:?} missing in {rel:?}");
+            assert!(has(control), "positive control {control:?} missing in {path:?}");
             for needle in [&b"v_dmg_pitch"[..], b"v_dmg_roll", b"v_dmg_time", b"v_kick"] {
-                assert!(!has(needle), "{rel:?} unexpectedly contains {needle:?}");
+                assert!(!has(needle), "{path:?} unexpectedly contains {needle:?}");
             }
         }
-        if !found_any {
-            assert!(!require, "CS16_REQUIRE_RETAIL=1 but retail binaries are missing");
-            eprintln!("SKIPPED gap_154 retail binary check: no client.dll/hw.dll under CS16_GAMEDIR");
+        if checked == 0 {
+            eprintln!("SKIPPED gap_154 retail binary check: no DLLs under {hl:?}");
         }
     }
 

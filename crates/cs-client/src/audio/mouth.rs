@@ -10,50 +10,56 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Source frames between two amplitude samples (`SND_MoveMouth*` step).
-pub const MOUTH_SAMPLE_STRIDE: f64 = 80.0;
 /// Amplitudes averaged into one `mouthopen` update (`CAVGSAMPLES`).
-pub const CAVGSAMPLES: usize = 10;
+pub const CAVGSAMPLES: u8 = 10;
 /// Entity slots tracked (`MAX_EDICTS`).
 pub const MOUTH_TABLE_LEN: usize = 1024;
 
-/// Running `mouthopen` estimate for one speaking entity.
-#[derive(Debug, Clone, Default)]
+/// An 8-bit signed sample as the engine keeps it (`-128..=127`).
+pub fn quantize_i8(sample: f32) -> i8 {
+    (sample * 128.0).round().clamp(-128.0, 127.0) as i8
+}
+
+/// `SND_MoveMouth` state of one entity (`sndcount`, `sndavg`, `mouthopen`).
+#[derive(Debug, Clone, Copy, Default)]
 pub struct MouthTracker {
-    amps: [u8; CAVGSAMPLES],
-    count: usize,
-    /// Output frames elapsed since the last amplitude sample.
-    acc: f64,
+    count: u8,
+    sum: i32,
     open: u8,
 }
 
 impl MouthTracker {
-    /// Feeds one mixed frame (`mono` in `-1.0..=1.0`). `stride_frames` is
-    /// [`MOUTH_SAMPLE_STRIDE`] converted to mixer output frames for the source's sample rate.
-    pub fn feed(&mut self, mono: f32, stride_frames: f64) {
-        self.acc += 1.0;
-        if self.acc < stride_frames.max(1.0) {
+    /// The 8-bit path of `SND_MoveMouth` (`hw.dll` `0x102017ad`) over the samples a channel
+    /// plays in one mix call: starting at index 0, take `|data[i]|` and step
+    /// `i += 80 + (data[i] & 0x1f)` until the chunk or `CAVGSAMPLES` is used up; when ten have
+    /// been summed, `mouthopen = sum / 10` and the window restarts.
+    pub fn feed_chunk(&mut self, data: &[i8]) {
+        if data.is_empty() {
             return;
         }
-        self.acc -= stride_frames.max(1.0);
-        // 8-bit style amplitude `|sample|` (0..=127).
-        let amp = (mono.abs().min(1.0) * 127.0).round() as u8;
-        self.amps[self.count] = amp;
-        self.count += 1;
+        let mut i = 0usize;
+        let mut sum = 0i32;
+        loop {
+            if self.count >= CAVGSAMPLES {
+                break;
+            }
+            self.count += 1;
+            sum += i32::from(data[i]).abs();
+            i += 80 + usize::from((data[i] as u8) & 0x1f);
+            if i >= data.len() {
+                break;
+            }
+        }
+        self.sum += sum;
         if self.count >= CAVGSAMPLES {
-            let sum: u32 = self.amps.iter().map(|&a| u32::from(a)).sum();
-            self.open = (sum / CAVGSAMPLES as u32).min(255) as u8;
+            self.open = (self.sum / i32::from(CAVGSAMPLES)).clamp(0, 255) as u8;
+            self.sum = 0;
             self.count = 0;
         }
     }
 
     pub fn mouthopen(&self) -> u8 {
         self.open
-    }
-
-    /// The sound ended: the mouth closes.
-    pub fn reset(&mut self) {
-        *self = Self::default();
     }
 }
 
@@ -102,16 +108,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gap_148_tracker_publishes_mean_amplitude_per_ten_samples() {
+    fn gap_148_tracker_uses_the_retail_jittered_stride_and_ten_sample_mean() {
+        // Constant 0x40 (low five bits 0): stride 80; 10 samples need 721 samples.
         let mut t = MouthTracker::default();
-        // Constant half-scale square wave, stride 4 frames: 10 samples need 40 frames.
-        for i in 0..39 {
-            t.feed(if i % 2 == 0 { 0.5 } else { -0.5 }, 4.0);
-        }
-        assert_eq!(t.mouthopen(), 0, "window not full yet");
-        t.feed(0.5, 4.0);
-        assert_eq!(t.mouthopen(), 64, "0.5 * 127 rounded");
-        t.reset();
-        assert_eq!(t.mouthopen(), 0);
+        t.feed_chunk(&[0x40; 720]);
+        assert_eq!(t.mouthopen(), 0, "only 9 samples fit in 720");
+        t.feed_chunk(&[0x40; 80]);
+        assert_eq!(t.mouthopen(), 64, "10th sample from the next chunk, mean 64");
+        // The jitter: data[i] & 0x1f widens the stride (0x5f & 0x1f = 31 -> step 111).
+        let mut t = MouthTracker::default();
+        let chunk = [0x5fi8; 1000];
+        t.feed_chunk(&chunk);
+        // 1000 / 111 -> samples at 0, 111, ..., 999 is 10 samples (i = 0..=999 step 111): 9.01 -> 10.
+        assert_eq!(t.mouthopen(), 0x5f);
+        let mut t = MouthTracker::default();
+        t.feed_chunk(&[0x5fi8; 999]);
+        assert_eq!(t.mouthopen(), 0, "stride 111 fits only 9 samples in 999 (not 12 as with 80)");
+        // Negative samples count by magnitude.
+        let mut t = MouthTracker::default();
+        t.feed_chunk(&[-50i8; 2000]);
+        assert_eq!(t.mouthopen(), 50);
     }
 }
