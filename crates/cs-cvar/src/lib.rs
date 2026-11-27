@@ -10,8 +10,9 @@ pub const MAX_LOG_LINES: usize = 2000;
 pub const MAX_HISTORY: usize = 200;
 pub const MAX_WAIT_QUEUE: usize = 1024;
 
-/// A command waiting in the command buffer: `(tokens, alias depth)`.
-type PendingCmd = (Vec<String>, usize);
+/// A command waiting in the command buffer: `(tokens, alias depth, raw argument text)`. The raw
+/// text is `Cmd_Args`: what followed the command name exactly as typed, quotes included.
+type PendingCmd = (Vec<String>, usize, Option<String>);
 
 /// Held input commands the client registers (`+attack` ... `-attack`, client.dll `IN_*` /
 /// `KB_*` command table plus the `+voicerecord` / `+commandmenu` pair). Only these produce an
@@ -718,6 +719,8 @@ pub struct CVarRegistry {
     server_dirty: BTreeSet<String>,
     wait_frames: u32,
     wait_queue: VecDeque<PendingCmd>,
+    /// `Cmd_Args` of the command being executed (see [`PendingCmd`]); `None` outside one.
+    cur_raw_args: Option<String>,
     /// Context the host sets for console assignments (`multiplayer`, `cheats_enabled`).
     exec_context: CvarSetContext,
     /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
@@ -751,6 +754,7 @@ impl CVarRegistry {
             server_dirty: BTreeSet::new(),
             wait_frames: 0,
             wait_queue: VecDeque::new(),
+            cur_raw_args: None,
             exec_context: CvarSetContext::default(),
             nvg_adjust: NVG_ALPHA_DEFAULT,
             radar_visible: true,
@@ -1100,9 +1104,9 @@ impl CVarRegistry {
     /// `engine/common/cmd.c`, read 2026-11-25) defers remaining commands in the buffer to
     /// subsequent frames via [`Self::tick_wait_queue`].
     pub fn execute_script(&mut self, script: &str) -> Vec<EngineAction> {
-        let parsed: VecDeque<PendingCmd> = parser::parse_commands(script)
+        let parsed: VecDeque<PendingCmd> = parser::parse_commands_raw(script)
             .into_iter()
-            .map(|t| (t, 0))
+            .map(|(t, raw)| (t, 0, Some(raw)))
             .collect();
         self.queue_or_run(parsed)
     }
@@ -1149,9 +1153,11 @@ impl CVarRegistry {
         mut pending: VecDeque<PendingCmd>,
         actions: &mut Vec<EngineAction>,
     ) {
-        while let Some((tokens, depth)) = pending.pop_front() {
+        while let Some((tokens, depth, raw)) = pending.pop_front() {
             let mut deferred = VecDeque::new();
+            self.cur_raw_args = raw;
             let wait_count = self.execute_tokens_deferrable(&tokens, depth, actions, &mut deferred);
+            self.cur_raw_args = None;
             if let Some(frames) = wait_count {
                 // Prepend any remaining alias commands followed by the rest of `pending`.
                 let space = MAX_WAIT_QUEUE.saturating_sub(self.wait_queue.len());
@@ -1194,7 +1200,7 @@ impl CVarRegistry {
             // alias (and the other released commands) for the following frames.
             let items: VecDeque<PendingCmd> = parser::key_up_commands(&cmd)
                 .into_iter()
-                .map(|t| (t, 0))
+                .map(|t| (t, 0, None))
                 .collect();
             self.queue_or_run(items)
         }
@@ -1220,17 +1226,19 @@ impl CVarRegistry {
 
         // Check aliases first
         if let Some(body) = self.aliases.get(&cmd).cloned() {
-            let subs = parser::parse_commands(&body);
-            for (idx, sub) in subs.iter().enumerate() {
+            let subs = parser::parse_commands_raw(&body);
+            for (idx, (sub, raw)) in subs.iter().enumerate() {
                 let mut sub_deferred = VecDeque::new();
-                if let Some(wait_n) =
-                    self.execute_tokens_deferrable(sub, depth + 1, actions, &mut sub_deferred)
-                {
+                self.cur_raw_args = Some(raw.clone());
+                let waited =
+                    self.execute_tokens_deferrable(sub, depth + 1, actions, &mut sub_deferred);
+                self.cur_raw_args = None;
+                if let Some(wait_n) = waited {
                     for item in sub_deferred {
                         deferred.push_back(item);
                     }
-                    for rem in &subs[idx + 1..] {
-                        deferred.push_back((rem.clone(), depth + 1));
+                    for (rem, rem_raw) in &subs[idx + 1..] {
+                        deferred.push_back((rem.clone(), depth + 1, Some(rem_raw.clone())));
                     }
                     return Some(wait_n);
                 }
@@ -1433,10 +1441,16 @@ impl CVarRegistry {
                 }
             }
             "rcon" => {
+                // hw.dll `CL_Rcon_f` sends `Cmd_Args` verbatim (quotes intact):
+                // `rcon hostname "My Server"` reaches the server as `hostname "My Server"`.
                 // The password is read from `rcon_password` by the host when it builds the
                 // packet; it is never part of the command line that reaches a server as a
                 // plain stringcmd (`rcon` stays in NEVER_FORWARDED).
-                actions.push(EngineAction::RconCommand(args.join(" ")));
+                let raw = self
+                    .cur_raw_args
+                    .take()
+                    .unwrap_or_else(|| args.join(" "));
+                actions.push(EngineAction::RconCommand(raw));
             }
             "toggle" => {
                 let Some(var_name) = args.first() else {
@@ -2224,7 +2238,21 @@ mod tests {
         reg.set_forward_unknown(true);
         reg.execute_script("rcon_password hunter2");
         let acts = reg.execute_script("rcon hostname \"My Server\"");
-        assert_eq!(acts, vec![EngineAction::RconCommand("hostname My Server".into())]);
+        assert_eq!(
+            acts,
+            vec![EngineAction::RconCommand("hostname \"My Server\"".into())],
+            "Cmd_Args keeps the quotes exactly as typed"
+        );
+        assert_eq!(
+            reg.execute_script("rcon say  \"hi\"  there"),
+            vec![EngineAction::RconCommand("say  \"hi\"  there".into())]
+        );
+        // Through an alias body the raw text of the sub-command is used.
+        reg.execute_script("alias rn \"rcon status now\"");
+        assert_eq!(
+            reg.execute_script("rn"),
+            vec![EngineAction::RconCommand("status now".into())]
+        );
         assert!(
             !format!("{acts:?}").contains("hunter2"),
             "the password must not appear in the action"

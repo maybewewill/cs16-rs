@@ -227,8 +227,8 @@ pub(crate) struct ClientView {
     pub(crate) fake: bool,
     /// `client_t::pViewEntity`: custom view entity set by `EngineApi::set_view` (`None` = own edict).
     pub(crate) view_entity: Option<EdictId>,
-    /// The uniqueid the SERVER derived for the slot at connect (`VALVE_...`, `BOT`,
-    /// `VALVE_ID_LOOPBACK`); empty for a free slot. Mods and admin checks read identity here,
+    /// The uniqueid the SERVER derived for the slot at connect (`VALVE_0:1:12345`, `BOT`,
+    /// `VALVE_ID_LOOPBACK`, `VALVE_ID_LAN`, `HLTV`); empty for a free slot. Mods and admin checks read identity here,
     /// never from the client-writable userinfo.
     pub(crate) auth_id: String,
     /// The transport address the slot's datagrams come from; `None` for a bot or a free slot.

@@ -233,32 +233,49 @@ pub const LOOPBACK_AUTH_ID: &str = "VALVE_ID_LOOPBACK";
 /// The uniqueid of a bot made by `create_fake_client`.
 pub const BOT_AUTH_ID: &str = "BOT";
 
-/// Derives the uniqueid of a connecting peer from what the SERVER observes of it.
+/// The uniqueid of a peer on the LAN server (`sv_lan 1`): retail hands every client the same
+/// string, so only the IP ban list can tell them apart (hw.dll `SV_GetIDString`, 0x1020afe0).
+pub const LAN_AUTH_ID: &str = "VALVE_ID_LAN";
+/// The uniqueid of an HLTV proxy.
+pub const HLTV_AUTH_ID: &str = "HLTV";
+
+/// Derives the uniqueid of a connecting peer in the formats retail prints
+/// (`SV_GetIDString`, hw.dll 0x1020afe0 / 0x1020aef0), from what the SERVER observes of it.
 ///
-/// Nothing the client sends takes part: not `*sid`/`steamid` userinfo, not the `STEAM_` text
-/// of the protinfo and not the SteamID inside the auth ticket (this server has no Steam
-/// backend to validate any of them, so each is as forgeable as the next and would let a
-/// player claim an admin's or a banned player's identity).
-///
-/// * UDP peer: `VALVE_` + 12 hex digits of the MD5 of the peer's IP address WITHOUT the port,
-///   so the id is stable across reconnects (bans hold) and does not depend on the ephemeral
-///   source port.
-/// * In-process peer: `VALVE_ID_LOOPBACK`, as in retail.
-/// * Browser / WebTransport peers (no observable IP): an id derived from the connection's
-///   unique `userid`, never from the reusable peer number, so a later peer cannot inherit an
-///   earlier peer's id.
-pub fn derive_auth_id(from: &PeerAddr, userid: i32) -> String {
-    let digest = |text: String| {
-        format!(
-            "VALVE_{}",
-            cs_proto48::crypto::md5_hex(text.as_bytes())[..12].to_ascii_uppercase()
-        )
+/// * in-process (loopback) peer: `VALVE_ID_LOOPBACK`. Only the in-process transport counts: a
+///   UDP client on `127.0.0.1` is an ordinary IP client in retail too.
+/// * `sv_lan 1`: `VALVE_ID_LAN` for every client.
+/// * HLTV proxy: `HLTV`.
+/// * otherwise `VALVE_%u:%u:%u` (universe 0, low bit, id >> 1) with the 32-bit account number
+///   taken from the MD5 of the peer's base IP address (no port). The id is stable across
+///   reconnects, so `banid` holds, and no client-sent byte takes part: not the `*sid` /
+///   `steamid` userinfo, not the `STEAM_` text of the protinfo and not the SteamID inside
+///   the auth ticket (there is no Steam backend to validate any of them, so each is as
+///   forgeable as the next and would let a player claim an admin's identity). Clients behind
+///   one NAT address share one id, as WON-era retail servers did.
+/// * browser / WebTransport peers (no observable IP): the same format, from the connection's
+///   unique `userid`, never from the reusable peer number.
+pub fn derive_auth_id(from: &PeerAddr, userid: i32, sv_lan: bool, hltv: bool) -> String {
+    let account = |text: String| {
+        let digest = cs_proto48::crypto::md5_hex(text.as_bytes());
+        // 8 hex digits = 32 bits; zero would read as "pending" in retail, so never 0.
+        let n = u32::from_str_radix(&digest[..8], 16).unwrap_or(1).max(1);
+        format!("VALVE_0:{}:{}", n & 1, n >> 1)
     };
+    if matches!(from, PeerAddr::Loopback(_)) {
+        return LOOPBACK_AUTH_ID.to_string();
+    }
+    if hltv {
+        return HLTV_AUTH_ID.to_string();
+    }
+    if sv_lan {
+        return LAN_AUTH_ID.to_string();
+    }
     match from {
-        PeerAddr::Udp(sa) => digest(sa.ip().to_string()),
-        PeerAddr::Loopback(_) => LOOPBACK_AUTH_ID.to_string(),
-        PeerAddr::Web(_) => digest(format!("web-session:{userid}")),
-        PeerAddr::WebTransport(_) => digest(format!("wt-session:{userid}")),
+        PeerAddr::Udp(sa) => account(sa.ip().to_string()),
+        PeerAddr::Web(_) => account(format!("web-session:{userid}")),
+        PeerAddr::WebTransport(_) => account(format!("wt-session:{userid}")),
+        PeerAddr::Loopback(_) => unreachable!("handled above"),
     }
 }
 

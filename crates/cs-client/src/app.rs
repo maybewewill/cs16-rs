@@ -721,14 +721,14 @@ impl Cs16App {
 
     fn issue_rcon_command(&mut self, args: &[String]) {
         use std::net::ToSocketAddrs;
-        if args.iter().all(|a| a.trim().is_empty()) {
-            self.cvars.warn("Usage: rcon <command>");
-            return;
-        }
+        // hw.dll `CL_Rcon_f` order and texts: password first, then an empty `Cmd_Args`.
         let password = self.cvars.get_str("rcon_password").to_string();
         if password.is_empty() {
-            // hw.dll CL_Rcon_f text.
             self.warn_lines("You must set 'rcon_password' before\nissuing an rcon command.\n");
+            return;
+        }
+        if args.iter().all(|a| a.trim().is_empty()) {
+            self.warn_lines("Rcon:  Empty rcon string\n");
             return;
         }
         let raw_addr = self.cvars.get_str("rcon_address").trim().to_string();
@@ -6360,7 +6360,7 @@ mod tests {
         app.cvars.set("rcon_address", server_addr.to_string());
 
         // The console turns `rcon status` into RconCommand, which the shell dispatches.
-        let actions = app.cvars.execute_script("rcon status");
+        let actions = app.cvars.execute_script("rcon hostname \"My Server\"");
         let [cs_cvar::EngineAction::RconCommand(cmd)] = actions.as_slice() else {
             panic!("expected one RconCommand, got {actions:?}");
         };
@@ -6385,7 +6385,11 @@ mod tests {
             }
         }
         let got = got.expect("authenticated rcon packet");
-        assert!(got.contains("rcon 777 \"hunter2\" status"), "{got:?}");
+        // `Cmd_Args` verbatim: the quotes around "My Server" are still there.
+        assert!(
+            got.contains("rcon 777 \"hunter2\" hostname \"My Server\""),
+            "{got:?}"
+        );
         // The password never reaches the console log.
         assert!(
             !app.cvars.log_lines().iter().any(|l| l.text.contains("hunter2")),
@@ -6414,7 +6418,7 @@ mod tests {
             app.cvars
                 .log_lines()
                 .iter()
-                .any(|l| l.text == "Usage: rcon <command>")
+                .any(|l| l.text == "Rcon:  Empty rcon string")
         );
     }
 }

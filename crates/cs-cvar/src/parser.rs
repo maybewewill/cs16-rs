@@ -6,7 +6,41 @@
 /// Parse a script or single console input into a sequence of commands,
 /// where each command is a non-empty list of tokens `[name, arg1, arg2, ...]`.
 pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
-    let mut commands = Vec::new();
+    parse_commands_raw(input)
+        .into_iter()
+        .map(|(tokens, _)| tokens)
+        .collect()
+}
+
+/// The text after the command name exactly as typed (`Cmd_Args`): quotes and inner spacing are
+/// kept, a trailing run of whitespace is dropped. `chars[start..end]` is the whole command.
+fn raw_args(chars: &[char], start: usize, end: usize) -> String {
+    let mut i = start;
+    if chars.get(i) == Some(&'"') {
+        i += 1;
+        while i < end && chars[i] != '"' {
+            i += 1;
+        }
+        i = (i + 1).min(end);
+    } else {
+        while i < end && !chars[i].is_whitespace() {
+            i += 1;
+        }
+    }
+    while i < end && chars[i].is_whitespace() {
+        i += 1;
+    }
+    chars[i..end]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// [`parse_commands`] that also returns, per command, its raw argument text (`Cmd_Args`).
+pub fn parse_commands_raw(input: &str) -> Vec<(Vec<String>, String)> {
+    let mut commands: Vec<(Vec<String>, String)> = Vec::new();
+    let mut cmd_start: Option<usize> = None;
     let mut current: Vec<String> = Vec::new();
     let mut token = String::new();
     let mut has_token = false;
@@ -37,8 +71,10 @@ pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
                 has_token = false;
             }
             if !current.is_empty() {
-                commands.push(std::mem::take(&mut current));
+                let raw = raw_args(&chars, cmd_start.unwrap_or(i), i);
+                commands.push((std::mem::take(&mut current), raw));
             }
+            cmd_start = None;
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -51,6 +87,9 @@ pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
                     current.push(std::mem::take(&mut token));
                     has_token = false;
                 }
+                if current.is_empty() && cmd_start.is_none() {
+                    cmd_start = Some(i);
+                }
                 in_quotes = true;
             }
             '\n' | '\r' | ';' => {
@@ -59,8 +98,10 @@ pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
                     has_token = false;
                 }
                 if !current.is_empty() {
-                    commands.push(std::mem::take(&mut current));
+                    let raw = raw_args(&chars, cmd_start.unwrap_or(i), i);
+                    commands.push((std::mem::take(&mut current), raw));
                 }
+                cmd_start = None;
             }
             c if c.is_whitespace() => {
                 if has_token {
@@ -69,6 +110,9 @@ pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
                 }
             }
             other => {
+                if !has_token && current.is_empty() && cmd_start.is_none() {
+                    cmd_start = Some(i);
+                }
                 token.push(other);
                 has_token = true;
             }
@@ -80,7 +124,8 @@ pub fn parse_commands(input: &str) -> Vec<Vec<String>> {
         current.push(token);
     }
     if !current.is_empty() {
-        commands.push(current);
+        let raw = raw_args(&chars, cmd_start.unwrap_or(chars.len()), chars.len());
+        commands.push((current, raw));
     }
 
     commands
@@ -126,6 +171,19 @@ mod tests {
         assert_eq!(cmds[3], vec!["cl_crosshair_color", "50 250 50"]);
         assert_eq!(cmds[4], vec!["echo", "hello", "world"]);
         assert_eq!(cmds[5], vec!["fps_max", "100"]);
+    }
+
+    #[test]
+    fn raw_args_keep_quotes_and_spacing_like_cmd_args() {
+        let cmds = parse_commands_raw(r#"rcon hostname "My Server"; say  "hi"  there // c"#);
+        assert_eq!(cmds[0].0, vec!["rcon", "hostname", "My Server"]);
+        assert_eq!(cmds[0].1, r#"hostname "My Server""#);
+        assert_eq!(cmds[1].0, vec!["say", "hi", "there"]);
+        assert_eq!(cmds[1].1, r#""hi"  there"#);
+        let one = parse_commands_raw("status");
+        assert_eq!(one[0].1, "");
+        let q = parse_commands_raw(r#""rcon" a b"#);
+        assert_eq!(q[0].1, "a b");
     }
 
     #[test]

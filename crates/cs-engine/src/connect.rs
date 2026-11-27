@@ -213,7 +213,12 @@ impl<G: GameDll> Server<G> {
         }
         // The id comes from the address the server observed, never from anything the client
         // sent (see `derive_auth_id`).
-        let auth_id = crate::bans::derive_auth_id(&from, self.next_userid);
+        let auth_id = crate::bans::derive_auth_id(
+            &from,
+            self.next_userid,
+            self.cvars.get_bool("sv_lan"),
+            request.userinfo.get("*hltv").is_some(),
+        );
         if self.bans.is_id_banned(&auth_id, self.real_time) {
             return encode_s2c_reject("STEAM UserID is banned.\n");
         }

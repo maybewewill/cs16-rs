@@ -57,21 +57,33 @@ fn print_text(pkt: &[u8]) -> Option<String> {
 #[test]
 fn gap_253_auth_id_ignores_client_supplied_identity_and_is_port_independent() {
     use cs_engine::bans::derive_auth_id;
-    let a = derive_auth_id(&udp([203, 0, 113, 7], 27005), 1);
-    let b = derive_auth_id(&udp([203, 0, 113, 7], 40111), 9);
-    let c = derive_auth_id(&udp([203, 0, 113, 8], 27005), 1);
+    let id = |p: PeerAddr, userid, lan, hltv| derive_auth_id(&p, userid, lan, hltv);
+    let a = id(udp([203, 0, 113, 7], 27005), 1, false, false);
+    let b = id(udp([203, 0, 113, 7], 40111), 9, false, false);
+    let c = id(udp([203, 0, 113, 8], 27005), 1, false, false);
     assert_eq!(a, b, "same IP, other port and userid: same id");
     assert_ne!(a, c, "another IP: another id");
-    assert!(a.starts_with("VALVE_") && a.len() == "VALVE_".len() + 12, "{a}");
-    assert_eq!(derive_auth_id(&PeerAddr::Loopback(3), 5), "VALVE_ID_LOOPBACK");
+    // Retail `VALVE_%u:%u:%u`: universe 0, low bit, account >> 1.
+    let parts: Vec<&str> = a.strip_prefix("VALVE_").expect("prefix").split(':').collect();
+    assert_eq!(parts.len(), 3, "{a}");
+    assert_eq!(parts[0], "0");
+    assert!(matches!(parts[1], "0" | "1"));
+    assert!(parts[2].parse::<u32>().is_ok_and(|n| n < 1 << 31), "{a}");
+    // In-process peer, LAN mode, HLTV: the fixed retail strings.
+    assert_eq!(id(PeerAddr::Loopback(3), 5, false, false), "VALVE_ID_LOOPBACK");
+    assert_eq!(id(PeerAddr::Loopback(3), 5, true, false), "VALVE_ID_LOOPBACK");
+    assert_eq!(id(udp([203, 0, 113, 7], 1), 1, true, false), "VALVE_ID_LAN");
+    assert_eq!(id(udp([203, 0, 113, 7], 1), 1, false, true), "HLTV");
+    // A UDP client on 127.0.0.1 is an ordinary IP client (retail: NA_IP, not NA_LOOPBACK).
+    assert!(id(udp([127, 0, 0, 1], 27005), 1, false, false).starts_with("VALVE_0:"));
     // Browser peers: the reusable peer number never decides the id, the unique userid does.
     assert_ne!(
-        derive_auth_id(&PeerAddr::Web(4), 10),
-        derive_auth_id(&PeerAddr::Web(4), 11)
+        id(PeerAddr::Web(4), 10, false, false),
+        id(PeerAddr::Web(4), 11, false, false)
     );
     assert_eq!(
-        derive_auth_id(&PeerAddr::Web(4), 10),
-        derive_auth_id(&PeerAddr::Web(99), 10)
+        id(PeerAddr::Web(4), 10, false, false),
+        id(PeerAddr::Web(99), 10, false, false)
     );
 }
 
