@@ -207,13 +207,19 @@ pub struct LastGrenadeThrow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RebuyRecord {
     pub(crate) primary: Option<WeaponId>,
+    /// `m_primaryAmmo`: the primary weapon's reserve ammo when recorded.
+    pub(crate) primary_ammo: i32,
     pub(crate) secondary: Option<WeaponId>,
+    /// `m_secondaryAmmo`.
+    pub(crate) secondary_ammo: i32,
     pub(crate) armor: ArmorType,
     pub(crate) defuser: bool,
     pub(crate) nvg: bool,
-    pub(crate) he_grenade: bool,
+    /// `m_heGrenade`: how many were carried.
+    pub(crate) he_grenade: i32,
     pub(crate) flashbangs: i32,
-    pub(crate) smoke_grenade: bool,
+    /// `m_smokeGrenade`: how many were carried.
+    pub(crate) smoke_grenade: i32,
     pub(crate) shield: bool,
 }
 /// The speed of a player with no active item (`CBasePlayer::ResetMaxSpeed`, ReGameDLL

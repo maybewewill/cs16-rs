@@ -876,6 +876,51 @@ impl CsGame {
         }
     }
 
+    /// Sets `m_rgAmmo[index]` of the player of `slot`. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_ammo(&mut self, slot: u8, index: usize, count: i32) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+            && let Some(a) = p.ammo.get_mut(index)
+        {
+            *a = count;
+        }
+    }
+
+    /// `m_rgAmmo[index]` of the player of `slot` (0 for none). For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_ammo(&self, slot: u8, index: usize) -> i32 {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|p| p.ammo.get(index).copied())
+            .unwrap_or(0)
+    }
+
+    /// Sets `m_iKevlar` and the armor value of the player of `slot`. For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_kevlar(&mut self, slot: u8, kevlar: player::ArmorType, armor: f32) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            p.kevlar = kevlar;
+            p.armor = armor;
+        }
+    }
+
     /// Sets `m_bNotKilled` of the player of `slot` (false: the next spawn takes its items). For
     /// tests only (cargo feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
