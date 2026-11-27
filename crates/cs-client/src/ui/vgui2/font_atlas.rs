@@ -994,3 +994,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "gap_regress_d4_font_atlas.rs"]
+mod gap_regress_d4_font_atlas;
