@@ -86,6 +86,11 @@ pub struct PlayerScore {
     pub attrib: u8,
     /// `TeamInfo`: `TERRORIST`, `CT`, `SPECTATOR`, `UNASSIGNED`.
     pub team: String,
+    /// `svc_pings` round trip in milliseconds (the engine's `cl.players[slot].ping`, shown in
+    /// the scoreboard Latency column; 0 = not measured yet).
+    pub ping: u16,
+    /// `svc_pings` packet loss in percent.
+    pub loss: u8,
 }
 
 /// A status icon (`StatusIcon`).
@@ -669,6 +674,15 @@ impl HudState {
                 }
             }
             SvcMessage::UserMsg { id, decoded, .. } => self.user_message(*id, decoded, now),
+            // `CL_ParsePings`: slots are the engine's 0-based client indices, the scoreboard
+            // (`ScoreInfo`/`TeamInfo` player ids) is 1-based.
+            SvcMessage::Pings(pings) => {
+                for &(slot, ping, loss) in pings {
+                    let p = self.players.entry(slot.saturating_add(1)).or_default();
+                    p.ping = ping;
+                    p.loss = loss;
+                }
+            }
             _ => {}
         }
     }
@@ -1306,6 +1320,7 @@ impl ClientEffects {
             SvcMessage::NewUserMsg(_)
             | SvcMessage::CenterPrint(_)
             | SvcMessage::WeaponAnim { .. }
+            | SvcMessage::Pings(_)
             | SvcMessage::Director(_) => self.hud.handle(msg, env.time),
             SvcMessage::LightStyle { index, pattern } => {
                 if let Some(slot) = self.hud.lightstyles.get_mut(usize::from(*index)) {

@@ -25,6 +25,24 @@ pub struct ScoreRow {
     pub dead: bool,
     pub bomb: bool,
     pub vip: bool,
+    /// `ScoreAttrib` bit 3: carries a defuse kit (`#Cstrike_DEFUSE_KIT`).
+    pub defuser: bool,
+    /// Userinfo `*bot` > 0: the Latency column reads `BOT` while the ping is 0.
+    pub bot: bool,
+}
+
+impl ScoreRow {
+    /// The Latency cell of retail `CClientScoreBoardDialog::GetPlayerScoreInfo`
+    /// (client.dll 0x10032070): the ping when it is at least 1, `BOT` for a bot, else blank.
+    pub fn ping_label(&self) -> String {
+        if self.ping >= 1 {
+            self.ping.to_string()
+        } else if self.bot {
+            "BOT".to_string()
+        } else {
+            String::new()
+        }
+    }
 }
 
 pub struct ScoreboardRenderCtx<'a> {
@@ -301,6 +319,7 @@ pub fn show_scoreboard_vgui(
     let dead_lbl = loc_or(s.loc, "#Cstrike_DEAD", "Dead");
     let bomb_lbl = loc_or(s.loc, "#Cstrike_BOMB", "Bomb");
     let vip_lbl = loc_or(s.loc, "#Cstrike_VIP", "VIP");
+    let defuse_lbl = loc_or(s.loc, "#Cstrike_DEFUSE_KIT", "Defuse Kit");
 
     let teams = [
         (ct_name, "CT", s.ct_score, ct_col),
@@ -422,6 +441,8 @@ pub fn show_scoreboard_vgui(
                 bomb_lbl.as_str()
             } else if p.vip {
                 vip_lbl.as_str()
+            } else if p.defuser {
+                defuse_lbl.as_str()
             } else {
                 ""
             };
@@ -494,7 +515,7 @@ pub fn show_scoreboard_vgui(
             for (rx, val) in [
                 (x_score, p.frags.to_string()),
                 (x_deaths, p.deaths.to_string()),
-                (x_ping, p.ping.to_string()),
+                (x_ping, p.ping_label()),
             ] {
                 runtime.font_atlas.paint_text_with_scale(
                     &painter,
@@ -591,7 +612,7 @@ pub fn show_scoreboard_vgui(
                 "Default",
                 screen_h,
                 Rect::from_min_size(Pos2::new(x_ping - 52.0, y), Vec2::new(52.0, row_h)),
-                &p.ping.to_string(),
+                &p.ping_label(),
                 spec_col,
                 TextAlignment::NorthEast,
                 false,
@@ -763,6 +784,8 @@ pub fn show_scoreboard(
                 "Bomb"
             } else if p.vip {
                 "VIP"
+            } else if p.defuser {
+                "Defuse Kit"
             } else {
                 ""
             };
@@ -792,7 +815,7 @@ pub fn show_scoreboard(
             painter.text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
-                p.ping.to_string(),
+                p.ping_label(),
                 font_row.clone(),
                 row_col,
             );
@@ -850,7 +873,7 @@ pub fn show_scoreboard(
             painter.text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
-                p.ping.to_string(),
+                p.ping_label(),
                 font_row.clone(),
                 spec_col,
             );

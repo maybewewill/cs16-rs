@@ -3,7 +3,7 @@
 //! input as a usercmd, steps the session, draws the scene and the HUD the session built, and
 //! plays the sounds it queued.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2258,8 +2258,10 @@ impl Cs16App {
 
     /// The scoreboard rows from the HUD state.
     fn score_rows(&self, names: &BTreeMap<u8, String>) -> (Vec<ScoreRow>, i16, i16) {
+        let bots = self.session.bot_slots();
+        let local_slot = self.session.local_slot();
         self.session
-            .with_hud(|hud| build_score_rows(hud, names))
+            .with_hud(|hud| build_score_rows(hud, names, &bots, local_slot))
             .unwrap_or_default()
     }
 
@@ -5369,7 +5371,28 @@ fn should_use_100hz_cmd_grid(
 }
 
 /// Converts 1-based `HudState.players` entity keys to 0-based `ScoreRow.slot` and `names` keys.
-fn build_score_rows(hud: &HudState, names: &BTreeMap<u8, String>) -> (Vec<ScoreRow>, i16, i16) {
+///
+/// `bots` are the 0-based slots whose userinfo has `*bot > 0`; `local_slot` is the viewer's
+/// 0-based slot. The status flags follow retail `GetPlayerScoreInfo` (client.dll 0x10032070):
+/// the bomb carrier is shown to unassigned/Terrorist viewers (team number < 2) or any dead viewer,
+/// the VIP and defuse kit to unassigned/CT viewers (team number 0 or 2) or any dead viewer.
+fn build_score_rows(
+    hud: &HudState,
+    names: &BTreeMap<u8, String>,
+    bots: &BTreeSet<u8>,
+    local_slot: Option<u8>,
+) -> (Vec<ScoreRow>, i16, i16) {
+    let local = local_slot.and_then(|s| hud.players.get(&(s.saturating_add(1))));
+    // `g_iTeamNumber`: 0 unassigned, 1 Terrorist, 2 CT, 3 spectator.
+    let viewer_team = match local.map(|p| p.team.as_str()) {
+        Some("TERRORIST") => 1,
+        Some("CT") => 2,
+        Some("SPECTATOR") => 3,
+        _ => 0,
+    };
+    let viewer_dead = local.is_some_and(|p| p.attrib & 1 != 0);
+    let see_bomb = viewer_team < 2 || viewer_dead;
+    let see_vip_kit = viewer_team == 2 || viewer_team == 0 || viewer_dead;
     let rows = hud
         .players
         .iter()
@@ -5389,11 +5412,13 @@ fn build_score_rows(hud: &HudState, names: &BTreeMap<u8, String>) -> (Vec<ScoreR
                     .unwrap_or_else(|| format!("player {slot}")),
                 frags: p.frags,
                 deaths: p.deaths,
-                ping: 0,
+                ping: p.ping,
                 team: p.team.clone(),
                 dead: p.attrib & 1 != 0,
-                bomb: p.attrib & 2 != 0,
-                vip: p.attrib & 4 != 0,
+                bomb: p.attrib & 2 != 0 && see_bomb,
+                vip: p.attrib & 4 != 0 && see_vip_kit,
+                defuser: p.attrib & 8 != 0 && see_vip_kit,
+                bot: bots.contains(&slot0),
             })
         })
         .collect();
@@ -5518,10 +5543,86 @@ mod tests {
         );
         let mut names = BTreeMap::new();
         names.insert(0, "Alpha".to_string());
-        let (rows, _, _) = build_score_rows(&hud, &names);
+        let (rows, _, _) = build_score_rows(&hud, &names, &BTreeSet::new(), None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].slot, 0);
         assert_eq!(rows[0].name, "Alpha");
+    }
+
+    fn hud_with_players(rows: &[(u8, &str, u8, u16)]) -> HudState {
+        let mut hud = HudState::default();
+        for &(slot1, team, attrib, ping) in rows {
+            hud.players.insert(
+                slot1,
+                PlayerScore {
+                    team: team.to_string(),
+                    attrib,
+                    ping,
+                    ..Default::default()
+                },
+            );
+        }
+        hud
+    }
+
+    #[test]
+    fn gap_176_scoreboard_latency_comes_from_svc_pings_and_bots_read_bot() {
+        use cs_proto48::messages::SvcMessage;
+        let mut hud = HudState::default();
+        for (slot1, team) in [(1u8, "CT"), (2, "TERRORIST"), (3, "TERRORIST")] {
+            hud.players.insert(
+                slot1,
+                PlayerScore {
+                    team: team.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        // Engine slots are 0-based: slot 0 is HUD player 1.
+        hud.handle(&SvcMessage::Pings(vec![(0, 47, 0), (1, 130, 4)]), 1.0);
+        let bots: BTreeSet<u8> = [2u8].into_iter().collect();
+        let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &bots, Some(0));
+        let by_slot = |s: u8| rows.iter().find(|r| r.slot == s).unwrap();
+        assert_eq!(by_slot(0).ping, 47);
+        assert_eq!(by_slot(0).ping_label(), "47");
+        assert_eq!(by_slot(1).ping_label(), "130");
+        assert_eq!(by_slot(2).ping, 0);
+        assert_eq!(by_slot(2).ping_label(), "BOT");
+        // A non-bot without a measured ping shows nothing, like retail.
+        let (rows2, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), Some(0));
+        assert_eq!(rows2.iter().find(|r| r.slot == 2).unwrap().ping_label(), "");
+        assert_eq!(hud.players[&2].loss, 4);
+    }
+
+    #[test]
+    fn gap_176_bomb_vip_and_kit_labels_follow_the_viewers_team_and_death() {
+        // attribs: 2 bomb, 4 vip, 8 defuse kit, 1 dead.
+        let flags = |viewer_team: &str, viewer_attrib: u8| {
+            let hud = hud_with_players(&[
+                (1, viewer_team, viewer_attrib, 0),
+                (2, "TERRORIST", 2, 0),
+                (3, "CT", 4, 0),
+                (4, "CT", 8, 0),
+            ]);
+            let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), Some(0));
+            let r = |s: u8| rows.iter().find(|r| r.slot == s).unwrap().clone();
+            (r(1).bomb, r(2).vip, r(3).defuser)
+        };
+        // Terrorist viewer sees the bomb but neither VIP nor kits (retail hides CT intel).
+        assert_eq!(flags("TERRORIST", 0), (true, false, false));
+        // CT viewer: no bomb, sees VIP + kit.
+        assert_eq!(flags("CT", 0), (false, true, true));
+        // Unassigned viewer sees everything.
+        assert_eq!(flags("UNASSIGNED", 0), (true, true, true));
+        // A live spectator (team number 3) sees none of it ...
+        assert_eq!(flags("SPECTATOR", 0), (false, false, false));
+        // ... but a dead viewer sees all, whatever the team.
+        assert_eq!(flags("CT", 1), (true, true, true));
+        assert_eq!(flags("SPECTATOR", 1), (true, true, true));
+        // No local slot (demo/unknown): behaves as unassigned.
+        let hud = hud_with_players(&[(2, "TERRORIST", 2, 0)]);
+        let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), None);
+        assert!(rows[0].bomb);
     }
 
     #[test]
@@ -5545,7 +5646,7 @@ mod tests {
             );
         }
         let names = BTreeMap::new();
-        let (rows, _, _) = build_score_rows(&hud, &names);
+        let (rows, _, _) = build_score_rows(&hud, &names, &BTreeSet::new(), None);
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().any(|r| r.slot == 2 && r.team == "SPECTATOR"));
         assert!(rows.iter().any(|r| r.slot == 3 && r.team == "UNASSIGNED"));

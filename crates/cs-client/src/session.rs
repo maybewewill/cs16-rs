@@ -3,7 +3,7 @@
 //! Both run the same [`Connection`]; only the transport differs. Nothing here touches a window
 //! or a GPU, so the tests run headless.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
@@ -472,6 +472,31 @@ impl Session {
                     .map(|n| (*slot, n.to_string()))
             })
             .collect()
+    }
+
+    /// Slots whose userinfo carries `*bot` > 0 (the scoreboard shows `BOT` instead of a ping).
+    pub fn bot_slots(&self) -> BTreeSet<u8> {
+        let is_bot = |raw: &str| {
+            InfoString::parse(raw)
+                .get("*bot")
+                .and_then(|v| v.trim().parse::<i32>().ok())
+                .is_some_and(|v| v > 0)
+        };
+        match &self.kind {
+            Kind::Demo { player, .. } => player
+                .userinfos()
+                .iter()
+                .filter(|(_, raw)| is_bot(raw))
+                .map(|(slot, _)| *slot)
+                .collect(),
+            _ => with_conn!(self, c => c
+                .userinfos()
+                .iter()
+                .filter(|(_, raw)| is_bot(raw))
+                .map(|(slot, _)| *slot)
+                .collect(),
+                else BTreeSet::new()),
+        }
     }
 
     pub fn local_slot(&self) -> Option<u8> {

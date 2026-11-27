@@ -254,6 +254,8 @@ fn ui_screen_scoreboard_tab_builds_rows_and_list_panel() {
             dead: false,
             bomb: false,
             vip: false,
+            defuser: false,
+            bot: false,
         },
         ScoreRow {
             slot: 1,
@@ -265,6 +267,8 @@ fn ui_screen_scoreboard_tab_builds_rows_and_list_panel() {
             dead: true,
             bomb: true,
             vip: false,
+            defuser: false,
+            bot: false,
         },
         ScoreRow {
             slot: 2,
@@ -276,6 +280,8 @@ fn ui_screen_scoreboard_tab_builds_rows_and_list_panel() {
             dead: true,
             bomb: false,
             vip: false,
+            defuser: false,
+            bot: false,
         },
     ];
     let list = scoreboard_to_list_panel(&rows, 0b10);
@@ -1888,6 +1894,8 @@ fn screen5_scoreboard_short_headers_local_highlight_and_spectators() {
             dead: false,
             bomb: false,
             vip: false,
+            defuser: false,
+            bot: false,
         },
         ScoreRow {
             slot: 2,
@@ -1899,6 +1907,8 @@ fn screen5_scoreboard_short_headers_local_highlight_and_spectators() {
             dead: false,
             bomb: false,
             vip: false,
+            defuser: false,
+            bot: false,
         },
     ];
     let prims = run_egui_frame(|ctx| {
