@@ -231,7 +231,13 @@ impl AutoDirector {
 
     /// Encodes the welcome banner message for a newly active spectator.
     pub fn welcome_banner(&self) -> Vec<u8> {
-        Self::encode_director_message(&self.banner_text, -1.0, 0.85, 6.0, [255, 180, 50, 255])
+        Self::encode_director_message(
+            &self.banner_text,
+            -1.0,
+            0.85,
+            6.0,
+            director_color(255, 180, 50),
+        )
     }
 
     /// Inspects delayed messages and entities to produce any due `svc_director` payloads.
@@ -1244,7 +1250,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
         self.stats.spectators_joined += 1;
         info!(slot = slot_num, userid, %from, name = %name, is_hltv, "spectator connected");
 
-        encode_s2c_connection(userid, &from.to_string(), false, 8684)
+        encode_s2c_connection(userid, &from.to_string(), false, HLTV_ENGINE_BUILD)
     }
 
     fn next_free_spectator_slot(&self) -> u8 {
@@ -1657,6 +1663,18 @@ fn entity_record_map(
         .collect()
 }
 
+/// Engine build the proxy reports in its connection reply (retail Steam Build 10210).
+const HLTV_ENGINE_BUILD: i32 = 10210;
+
+/// `OBS_ROAMING`: the spectator mode every spectator of the proxy starts in.
+const OBS_ROAMING: i32 = 4;
+
+/// The colour field of `drc::CMD_MESSAGE`: the client reads the 4 bytes as one little-endian
+/// long, `B | G << 8 | R << 16`, so the bytes go out as `[B, G, R, 0]`.
+fn director_color(r: u8, g: u8, b: u8) -> [u8; 4] {
+    [b, g, r, 0]
+}
+
 /// Re-serializes a decoded `SvcMessage` (other than `PacketEntities`) onto `w`.
 fn write_svc_message(
     w: &mut MsgWriter,
@@ -1691,6 +1709,11 @@ fn write_svc_message(
             ..
         } => {
             if let Some(cd_schema) = deltas.get("clientdata_t") {
+                // The upstream clientdata is the proxy's own player slot: its `iuser1` (0)
+                // must not overwrite the spectator mode the spectator was put in.
+                let mut parsed = parsed.clone();
+                parsed.iuser1 = OBS_ROAMING;
+                let parsed = &parsed;
                 let weapons_map: WeaponRecords = weapon_deltas.iter().cloned().collect();
                 let empty_map = WeaponRecords::new();
                 let weapon_delta = deltas.get("weapon_data_t").map(|ws| WeaponDelta {
@@ -1812,6 +1835,52 @@ mod tests {
     use cs_proto48::query::{A2sInfoReply, decode_a2s_info_reply, encode_a2s_info_request};
     use cs_transport::{LoopbackEndpoint, LoopbackHub};
 
+    #[test]
+    fn gap_043_banner_colour_is_bgr0_and_build_is_10210() {
+        let msg = AutoDirector::encode_director_message("x", 0.0, 0.0, 1.0, director_color(255, 180, 50));
+        // [CMD_MESSAGE, effect, B, G, R, 0, ...]
+        assert_eq!(&msg[2..6], &[50, 180, 255, 0]);
+        assert_eq!(HLTV_ENGINE_BUILD, 10210);
+        let pkt = encode_s2c_connection(1, "1.2.3.4:27005", false, HLTV_ENGINE_BUILD);
+        assert!(matches!(
+            parse_oob_packet(&pkt).unwrap(),
+            OobPacket::S2cConnection { build: 10210, .. }
+        ));
+    }
+
+    #[test]
+    fn gap_043_forwarded_clientdata_keeps_the_spectator_mode() {
+        use cs_proto48::messages::{SvcParseContext, parse_svc_stream};
+        let deltas = DeltaRegistry::cs16_default();
+        let usermsgs = UserMsgRegistry::cs16_default();
+        let mut w = MsgWriter::new();
+        write_svc_deltadescriptions(&mut w, &deltas);
+        let upstream = cs_proto48::delta::GoldSrcClientData {
+            fov: 90.0,
+            health: 77.0,
+            iuser1: 0, // the upstream proxy player's own value
+            ..Default::default()
+        };
+        let msg = SvcMessage::ClientData {
+            delta_seq: None,
+            record: DeltaRecord::default(),
+            parsed: upstream,
+            weapon_deltas: Vec::new(),
+        };
+        write_svc_message(&mut w, &msg, &deltas, &usermsgs, 1.0);
+        let mut ctx = SvcParseContext::new();
+        let out = parse_svc_stream(w.as_slice(), &mut ctx).expect("parse");
+        let cd = out
+            .iter()
+            .find_map(|m| match m {
+                SvcMessage::ClientData { parsed, .. } => Some(parsed.clone()),
+                _ => None,
+            })
+            .expect("clientdata forwarded");
+        assert_eq!(cd.iuser1, OBS_ROAMING);
+        assert!((cd.health - 77.0).abs() < 0.5, "other fields pass through");
+    }
+
     struct MockUpstreamServer {
         hub: LoopbackHub,
         client_addr: Option<PeerAddr>,
@@ -1872,7 +1941,7 @@ mod tests {
                                 self.connect_userinfo = Some(userinfo);
                                 self.client_addr = Some(from);
                                 self.chan = Some(NetChan::new(FRAGMENT_S2C_MAX_SIZE));
-                                let reply = encode_s2c_connection(1, &from.to_string(), false, 8684);
+                                let reply = encode_s2c_connection(1, &from.to_string(), false, HLTV_ENGINE_BUILD);
                                 let _ = self.hub.send(from, &reply);
                             }
                             _ => {}
