@@ -644,6 +644,8 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "world_items" => Box::new(crate::hl_items::WorldItems::default()),
         "item_airtank" => Box::new(crate::hl_items::Airtank::default()),
         "monster_mortar" => Box::new(crate::hl_items::Mortar::default()),
+        "item_sodacan" => Box::new(crate::hl_items::ItemSoda::default()),
+        "test_effect" => Box::new(crate::hl_items::TestEffect::default()),
         "monster_hevsuit_dead" => Box::new(crate::hl_items::DeadHev),
         "fireanddie" => Box::new(crate::hl_items::FireAndDie),
         "player_loadsaved" => Box::new(crate::hl_items::RevertSaved::default()),

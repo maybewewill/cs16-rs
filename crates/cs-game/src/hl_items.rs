@@ -968,3 +968,240 @@ impl GameEntity for RevertSaved {
         let _ = g;
     }
 }
+
+// ---- CBaseEntity::Create, item_sodacan, test_effect ----
+
+/// `CBaseEntity::Create(classname, origin, angles, owner)` (retail mp.dll 0x1005e6a0): makes the
+/// entity of class `classname` at `origin` with `angles`, owned by `owner`, and runs its `Spawn`;
+/// the edict is freed again when the class is unknown or refuses to spawn.
+pub(crate) fn create_class_entity(
+    eng: &mut EngineApi<'_>,
+    classname: &str,
+    origin: Vec3,
+    angles: Vec3,
+    owner: Option<EdictId>,
+) -> Option<EdictId> {
+    let mut entity = crate::entity::create_entity(classname)?;
+    let id = eng.create_entity(classname)?;
+    if let Some(v) = eng.ent_mut(id) {
+        v.origin = origin;
+        v.angles = angles;
+        v.owner = owner;
+    }
+    if entity.spawn(eng, id, &[]) {
+        attach(eng, id, entity);
+        Some(id)
+    } else {
+        eng.remove_entity(id);
+        None
+    }
+}
+
+/// `item_sodacan` (`CItemSoda`, retail mp.dll `Spawn` 0x10072f80, `CanThink` 0x10070200,
+/// `CanTouch` 0x100702a0): the can an `env_beverage` throws, or one a map places. It is not
+/// solid and falls for half a second, then bounces (sound), becomes a trigger and waits; the
+/// first player to touch it gets 1 HP, frees the dispenser's latch (`owner.frags = 0`) and the
+/// can goes away.
+#[derive(Default)]
+pub(crate) struct ItemSoda {
+    state: SodaState,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SodaState {
+    /// `CanThink` is next.
+    #[default]
+    Falling,
+    /// `CanTouch` is armed.
+    Waiting,
+    /// `SUB_Remove` is next.
+    Taken,
+}
+
+impl GameEntity for ItemSoda {
+    fn classname(&self) -> &'static str {
+        "item_sodacan"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+        // `Precache`.
+        let _ = eng.precache_model("models/can.mdl");
+        let _ = eng.precache_sound("weapons/g_bounce3.wav");
+        if let Some(v) = eng.ent_mut(id) {
+            v.solid = cs_engine::consts::SOLID_NOT;
+            v.movetype = MOVETYPE_TOSS;
+        }
+        eng.set_model(id, "models/can.mdl");
+        eng.set_size(id, Vec3::ZERO, Vec3::ZERO);
+        let due = eng.time() + 0.5;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = due;
+        }
+        self.state = SodaState::Falling;
+        true
+    }
+
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        match self.state {
+            SodaState::Falling => {
+                // `CItemSoda::CanThink`.
+                eng.emit_sound(id, 1, "weapons/g_bounce3.wav", 1.0, 0.8, PITCH_NORM);
+                if let Some(v) = eng.ent_mut(id) {
+                    v.solid = SOLID_TRIGGER;
+                }
+                eng.set_size(id, Vec3::new(-8.0, -8.0, 0.0), Vec3::new(8.0, 8.0, 8.0));
+                self.state = SodaState::Waiting;
+            }
+            SodaState::Taken => util_remove(eng, id),
+            SodaState::Waiting => {}
+        }
+    }
+
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        if self.state != SodaState::Waiting {
+            return;
+        }
+        let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) else {
+            return;
+        };
+        // `pOther->TakeHealth(1, DMG_GENERIC)`: the result does not matter, a player at full
+        // health uses the can up as well.
+        let _ = crate::player::take_health(g, eng, slot, 1.0, 0);
+        let owner = eng.ent(id).and_then(|v| v.owner);
+        if let Some(owner) = owner
+            && let Some(ov) = eng.ent_mut(owner)
+        {
+            ov.frags = 0.0;
+        }
+        let now = eng.time();
+        if let Some(v) = eng.ent_mut(id) {
+            v.movetype = cs_engine::consts::MOVETYPE_NONE;
+            v.solid = cs_engine::consts::SOLID_NOT;
+            v.effects = crate::player::EF_NODRAW;
+            v.nextthink = now;
+        }
+        self.state = SodaState::Taken;
+    }
+}
+
+/// `test_effect` (`CTestEffect`, retail mp.dll `Use` 0x10074dc0, `TestThink` 0x10073ec0): a
+/// debugging entity. Used, it grows one random lightning beam (`sprites/lgtning.spr`, orange,
+/// 100 wide, scrolling at 12) every tenth of a second, up to 24, each fading in over the three
+/// seconds the effect lasts; then the beams are removed.
+#[derive(Default)]
+pub(crate) struct TestEffect {
+    beams: Vec<EdictId>,
+    beam_times: Vec<f64>,
+    start_time: f64,
+    running: bool,
+}
+
+/// `CTestEffect::m_pBeam` holds at most 24 beams.
+const TEST_EFFECT_MAX_BEAMS: usize = 24;
+
+impl GameEntity for TestEffect {
+    fn classname(&self) -> &'static str {
+        "test_effect"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, _id: EdictId, _keys: &[(String, String)]) -> bool {
+        let _ = eng.precache_model("sprites/lgtning.spr");
+        true
+    }
+
+    fn use_(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        _activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: UseType,
+        _value: f32,
+    ) {
+        let now = eng.time();
+        self.running = true;
+        self.start_time = now;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = now + 0.1;
+        }
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.running {
+            return;
+        }
+        let now = eng.time();
+        let t = now - self.start_time;
+        if self.beams.len() < TEST_EFFECT_MAX_BEAMS {
+            let Some(origin) = eng.ent(id).map(|v| v.origin) else {
+                return;
+            };
+            let dir = Vec3::new(
+                crate::bullets::random_float(g, -1.0, 1.0),
+                crate::bullets::random_float(g, -1.0, 1.0),
+                crate::bullets::random_float(g, -1.0, 1.0),
+            );
+            let dir = crate::bullets::normalize_hl(dir);
+            let tr = eng.trace_line(
+                origin,
+                origin + dir * 128.0,
+                cs_engine::MoveFilter::NoMonsters,
+                Some(id),
+            );
+            if let Some(beam) = make_points_beam(eng, origin, tr.trace.end_pos) {
+                self.beams.push(beam);
+                self.beam_times.push(now);
+            }
+        }
+        if t < 3.0 {
+            for (beam, born) in self.beams.iter().zip(&self.beam_times) {
+                let level = (now - born) / ((self.start_time + 3.0) - born) * 255.0;
+                if let Some(v) = eng.ent_mut(*beam) {
+                    v.renderamt = level.clamp(0.0, 255.0) as u8;
+                }
+            }
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = now + 0.1;
+            }
+        } else {
+            for beam in self.beams.drain(..) {
+                util_remove(eng, beam);
+            }
+            self.beam_times.clear();
+            self.start_time = now;
+            self.running = false;
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = 0.0;
+            }
+        }
+    }
+}
+
+/// `CBeam::BeamCreate("sprites/lgtning.spr", 100)` and `PointsInit(start, end)`, then the colour
+/// (255, 180, 100), width 100 and scroll rate 12 `CTestEffect::TestThink` gives it. The beam is
+/// a custom entity: the origin is the start, the angles are the end, `RelinkBeam` sizes the box
+/// to the two points.
+fn make_points_beam(eng: &mut EngineApi<'_>, start: Vec3, end: Vec3) -> Option<EdictId> {
+    let id = eng.create_entity("beam")?;
+    eng.set_model(id, "sprites/lgtning.spr");
+    if let Some(v) = eng.ent_mut(id) {
+        v.flags |= cs_engine::consts::FL_CUSTOMENTITY;
+        v.rendercolor = [255, 180, 100];
+        v.renderamt = 0;
+        v.body = 0;
+        v.frame = 0.0;
+        v.animtime = 12.0;
+        v.scale = 100.0;
+        v.skin = 0;
+        v.sequence = 0;
+        v.rendermode = 0;
+        v.solid = cs_engine::consts::SOLID_NOT;
+        v.movetype = cs_engine::consts::MOVETYPE_NONE;
+        v.origin = start;
+        v.angles = end;
+    }
+    eng.set_size(id, start.min(end) - start, start.max(end) - start);
+    eng.set_origin(id, start);
+    Some(id)
+}
