@@ -427,26 +427,41 @@ mod tests {
     }
 
     #[test]
-    fn gap_190_autoaim_state_byte_is_just_active_in_the_stock_crosshair_path() {
-        // client.dll `CurWeapon` (0x100462a0) only picks a `zoom_autoaim` sprite when the state byte
-        // is > 1 and the FOV is < 90; the CS server sends 0/1 and `hud.txt` `autoaim_c` is never
-        // looked up (no such literal in client.dll). A state > 1 must still count as "active".
+    fn gap_190_curweapon_state_byte_decodes_through_the_wire_and_never_selects_an_autoaim_sprite() {
+        // Retail `CurWeapon` (client.dll 0x100462a0) reads `state, id, clip`; only `state > 1`
+        // (with fov < 90) would pick the `zoom_autoaim` crosshair sprite, and the CS server only
+        // ever sends 0 or 1. There is no `autoaim_c` lookup at all (no such literal in client.dll),
+        // so the stock crosshair path must be unaffected by the state byte: the decoded message
+        // keeps the weapon id and clip, treats every non-zero state as "active", and the HUD
+        // never grows any crosshair-sprite state from it.
         use crate::hud::HudState;
-        use cs_proto48::usermsg::CsUserMsg;
+        use cs_proto48::messages::SvcMessage;
+        use cs_proto48::usermsg::decode_cs_usermsg;
         let mut h = HudState::default();
-        h.handle(
-            &cs_proto48::messages::SvcMessage::UserMsg {
-                id: 71,
-                name: "CurWeapon".into(),
-                decoded: CsUserMsg::CurWeapon {
-                    is_active: true,
-                    weapon_id: 28,
-                    clip_ammo: 30,
+        for (state, expect_active) in [(0u8, false), (1, true), (2, true), (255, true)] {
+            let msg = decode_cs_usermsg("CurWeapon", &[state, 28, 30]).expect("CurWeapon decodes");
+            h.handle(
+                &SvcMessage::UserMsg {
+                    id: 71,
+                    name: "CurWeapon".into(),
+                    decoded: msg,
                 },
-            },
-            1.0,
-        );
-        let cur = h.current_weapon.expect("active weapon");
-        assert_eq!((cur.weapon_id, cur.clip, cur.is_active), (28, 30, true));
+                1.0,
+            );
+            if expect_active {
+                let cur = h.current_weapon.expect("active weapon recorded");
+                assert_eq!(
+                    (cur.weapon_id, cur.clip, cur.is_active),
+                    (28, 30, true),
+                    "state byte {state}"
+                );
+            } else {
+                // An inactive CurWeapon only updates the clip table, never the active weapon.
+                assert!(h.current_weapon.is_none(), "state byte {state}");
+                assert_eq!(h.clips.get(&28), Some(&30));
+            }
+        }
+        // Truncated payloads are rejected rather than half-applied.
+        assert!(decode_cs_usermsg("CurWeapon", &[2, 28]).is_err());
     }
 }

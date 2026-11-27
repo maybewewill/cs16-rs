@@ -1908,12 +1908,40 @@ impl WebClientState {
                         self.demo_player_ui.open = true;
                         self.input.clear_held();
                     }
-                    EngineAction::SpecMode(mode) => {
-                        let next = SpectatorMode::from_i32(mode);
-                        self.spectator_ui.mode = next;
-                        if self.is_in_game() {
-                            self.send_stringcmd(&format!("specmode {}", next as i32));
+                    EngineAction::SpecMode(args) => {
+                        use cs_client::spectator_inset::{
+                            INVALID_MODE_MSG, SPEC_MODE_USAGE, SpecModeRequest, SpecState,
+                            parse_spec_mode, set_modes,
+                        };
+                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                        let pip = self.cvars.get_i32("spec_pip");
+                        match parse_spec_mode(&refs, pip) {
+                            SpecModeRequest::Usage => self.cvars.info(SPEC_MODE_USAGE),
+                            SpecModeRequest::Ignored => {}
+                            SpecModeRequest::Set { main, inset } => {
+                                let st = SpecState {
+                                    main_mode: self.spectator_ui.mode as i32,
+                                    pip,
+                                    intermission: false,
+                                };
+                                let out = set_modes(st, main, inset);
+                                self.cvars.set("spec_pip", out.pip.to_string());
+                                if out.invalid {
+                                    self.cvars.info(INVALID_MODE_MSG);
+                                } else if let Some(mode) = out.new_main {
+                                    self.spectator_ui.mode = SpectatorMode::from_i32(mode);
+                                    if self.is_in_game() {
+                                        self.send_stringcmd(&format!("specmode {mode}"));
+                                    }
+                                }
+                            }
                         }
+                    }
+                    EngineAction::SpecToggleInset => {
+                        let main_mode = self.spectator_ui.mode as i32;
+                        let pip = self.cvars.get_i32("spec_pip");
+                        let next = cs_client::spectator_inset::toggle_inset(main_mode, pip);
+                        self.cvars.set("spec_pip", next.to_string());
                     }
                     EngineAction::SpecMenu(visible) => {
                         self.spectator_ui.menu_visible = visible != 0;
@@ -2265,6 +2293,7 @@ impl WebClientState {
             sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
             sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
             spec_xray: self.cvars.get_bool("spec_xray"),
+            spec_pip: self.cvars.get_i32("spec_pip"),
             cl_time: None,
             view_entity,
             predicted_view_anims,
@@ -3854,6 +3883,7 @@ impl WebClientState {
                     draw_overview_map(
                         &ov_painter,
                         ov_rect,
+                        screen.width() / screen.height().max(1.0),
                         ov,
                         h,
                         fv.eye,
@@ -3914,6 +3944,8 @@ impl WebClientState {
                 let spec_ctx = SpectatorRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
+                    titles: Some(&self.titles),
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     ct_score,
                     t_score,
                     round_timer_secs: round_secs_left,
@@ -4003,7 +4035,7 @@ impl WebClientState {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
                     hostname: &hostname,
-                    map_name: &map_name,
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     ct_score,
                     t_score,
                     players: &score_rows,
@@ -4059,7 +4091,7 @@ impl WebClientState {
                 let buy_ctx = BuyMenuRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
-                    map_name: &map_name,
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     is_ct: local_is_ct,
                     allowed_keys: active_vgui_menu.as_ref().map_or(0, |v| v.keys),
                     can_cancel,
@@ -4392,6 +4424,11 @@ fn build_score_rows(
     local_slot: Option<u8>,
     local_ping_ms: u16,
 ) -> (Vec<ScoreRow>, i16, i16) {
+    let local = local_slot.and_then(|s| hud.players.get(&s.saturating_add(1)));
+    let (see_bomb, see_vip_kit) = cs_client::ui::scoreboard::score_status_visibility(
+        local.map(|p| p.team.as_str()),
+        local.is_some_and(|p| p.attrib & 1 != 0),
+    );
     let rows = hud
         .players
         .iter()
@@ -4405,7 +4442,10 @@ fn build_score_rows(
         })
         .filter_map(|(slot, p)| {
             let slot0 = slot.checked_sub(1)?;
-            let ping = if local_slot == Some(slot0) {
+            // `svc_pings` ping when the server sent one, else the measured local round trip.
+            let ping = if p.ping > 0 {
+                p.ping
+            } else if local_slot == Some(slot0) {
                 local_ping_ms
             } else {
                 0
@@ -4421,8 +4461,10 @@ fn build_score_rows(
                 ping,
                 team: p.team.clone(),
                 dead: p.attrib & 1 != 0,
-                bomb: p.attrib & 2 != 0,
-                vip: p.attrib & 4 != 0,
+                bomb: p.attrib & 2 != 0 && see_bomb,
+                vip: p.attrib & 4 != 0 && see_vip_kit,
+                defuser: p.attrib & 8 != 0 && see_vip_kit,
+                bot: false,
             })
         })
         .collect();

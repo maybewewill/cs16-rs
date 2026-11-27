@@ -3,7 +3,7 @@
 //! input as a usercmd, steps the session, draws the scene and the HUD the session built, and
 //! plays the sounds it queued.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,7 +60,8 @@ use cs_client::ui::screens::{
     BuyClassTeamMenuUi, BuyMenuRenderCtx, CommandMenuUi, DemoPlayerUi, DemoUiAction,
     DialogRenderCtx, DisconnectErrorDialog, LoadingDialogUi, MotdRenderCtx, MotdVguiUi,
     PlayerListDialogUi, ServerPasswordUi, SpecSidebarPlayer, SpectatorMode, SpectatorRenderCtx,
-    SpectatorVguiUi, VguiMenuKind, collect_spec_sidebar_players,
+    SpectatorVguiUi, VguiMenuKind, collect_spec_sidebar_players, decode_voice_ban_file,
+    encode_voice_ban_file,
 };
 use cs_client::ui::server_menu::{
     draw_styled_text_menu_vgui, draw_text_menu_vgui, menu_key_enabled,
@@ -240,6 +241,12 @@ pub struct Cs16App {
     demo_player_ui: DemoPlayerUi,
     password_ui: ServerPasswordUi,
     disconnect_err_ui: DisconnectErrorDialog,
+    /// `quit prompt` confirmation (GameUI `QuitConfirmation`).
+    quit_prompt_open: bool,
+    /// `voice_ban.dt` was read into [`PlayerListDialogUi::muted_ids`].
+    voice_ban_loaded: bool,
+    /// `HudState::hud_resets` already applied to the night-vision alpha (`CHudNightVision::Reset`).
+    nvg_resets_seen: u32,
     weapon_buckets: WeaponBucketState,
     titles: TitlesTable,
     overview_tex: Option<OverviewMapTex>,
@@ -464,6 +471,9 @@ impl Cs16App {
             demo_player_ui: DemoPlayerUi::default(),
             password_ui: ServerPasswordUi::default(),
             disconnect_err_ui: DisconnectErrorDialog::default(),
+            quit_prompt_open: false,
+            voice_ban_loaded: false,
+            nvg_resets_seen: 0,
             weapon_buckets: WeaponBucketState::default(),
             titles,
             overview_tex: None,
@@ -600,6 +610,104 @@ impl Cs16App {
         self.start_local_map(DEMO_MAP_NAME);
     }
 
+    /// Main observer mode the spectator commands act on (`g_iUser1`).
+    fn spec_main_mode(&self) -> i32 {
+        if self.frame_view.observer_mode != 0 {
+            self.frame_view.observer_mode
+        } else {
+            self.spectator_ui.mode as i32
+        }
+    }
+
+    /// `g_iTeamNumber`: 1 = T, 2 = CT, 0 otherwise.
+    fn local_team_number(&self) -> i32 {
+        let Some(slot1) = self.session.local_slot().map(|s| s.saturating_add(1)) else {
+            return 0;
+        };
+        self.session
+            .with_hud(|h| {
+                h.players.get(&slot1).map_or(0, |p| match p.team.as_str() {
+                    "TERRORIST" => 1,
+                    "CT" => 2,
+                    _ => 0,
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    fn spec_state(&self) -> cs_client::spectator_inset::SpecState {
+        cs_client::spectator_inset::SpecState {
+            main_mode: self.spec_main_mode(),
+            pip: self.cvars.get_i32("spec_pip"),
+            // `gHUD.m_iIntermission` is not tracked by the client core.
+            intermission: false,
+        }
+    }
+
+    /// `spec_mode <Main Mode> [<Inset Mode>]` (`client.dll` `0x10058380` -> `SetModes`).
+    fn spec_mode_command(&mut self, args: &[String]) {
+        use cs_client::spectator_inset::{SPEC_MODE_USAGE, SpecModeRequest, parse_spec_mode};
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match parse_spec_mode(&refs, self.cvars.get_i32("spec_pip")) {
+            SpecModeRequest::Usage => self.cvars.info(SPEC_MODE_USAGE),
+            SpecModeRequest::Ignored => {}
+            SpecModeRequest::Set { main, inset } => self.spec_set_modes(main, inset),
+        }
+    }
+
+    /// `spec_toggleinset` (`0x100586c0`).
+    fn spec_toggle_inset(&mut self) {
+        let st = self.spec_state();
+        let next = cs_client::spectator_inset::toggle_inset(st.main_mode, st.pip);
+        self.spec_set_modes(-1, next);
+    }
+
+    /// `CHudSpectator::SetModes` (`0x10057ef0`): stores `spec_pip`, validates the main mode and asks
+    /// the server for it with `specmode N` when it changes.
+    fn spec_set_modes(&mut self, main: i32, inset: i32) {
+        let out = cs_client::spectator_inset::set_modes(self.spec_state(), main, inset);
+        self.cvars.set("spec_pip", out.pip.to_string());
+        if out.invalid {
+            self.cvars
+                .info(cs_client::spectator_inset::INVALID_MODE_MSG);
+        } else if let Some(mode) = out.new_main {
+            self.spectator_ui.mode = SpectatorMode::from_i32(mode);
+            if self.is_in_game() {
+                self.session.send_stringcmd(&format!("specmode {mode}"));
+            }
+        }
+    }
+
+    /// Per-frame `CHudSpectator::CheckSettings`: keeps `spec_pip` legal for the main view and shows
+    /// `#Spec_No_PIP` when a team player in in-eye mode asks for the inset.
+    fn spec_check_inset(&mut self, now: f64) {
+        let main_mode = self.frame_view.observer_mode;
+        if self.frame_view.alive || main_mode == 0 {
+            return;
+        }
+        let pip = self.cvars.get_i32("spec_pip");
+        let out = cs_client::spectator_inset::check_settings(
+            cs_client::spectator_inset::CheckInput {
+                main_mode,
+                pip,
+                intermission: false,
+                team: self.local_team_number(),
+            },
+        );
+        if out.pip != pip {
+            self.cvars.set("spec_pip", out.pip.to_string());
+        }
+        if out.no_pip_message {
+            let text = format_message_with_titles(
+                "#Spec_No_PIP",
+                &[],
+                self.loc.as_ref(),
+                Some(&self.titles),
+            );
+            self.feeds.center = Some((text, now));
+        }
+    }
+
     fn is_in_game(&self) -> bool {
         self.session.in_game()
     }
@@ -693,6 +801,7 @@ impl Cs16App {
             || self.demo_player_ui.open
             || self.password_ui.open
             || self.disconnect_err_ui.open
+            || self.quit_prompt_open
             || !self.mod_transfer.pending_approvals().is_empty()
     }
 
@@ -1024,6 +1133,11 @@ impl Cs16App {
         self.sync_cursor_capture();
     }
 
+    /// `voice_ban.dt` lives next to the config file (retail: in the game directory).
+    fn voice_ban_path(&self) -> PathBuf {
+        self.config_path.with_file_name("voice_ban.dt")
+    }
+
     fn save_config(&mut self) {
         let data = self.cvars.serialize_config();
         match std::fs::write(&self.config_path, data) {
@@ -1342,6 +1456,9 @@ impl Cs16App {
                         self.end_session();
                         self.cvars.info("Disconnected to main menu.");
                     }
+                    EngineAction::QuitPrompt => {
+                        self.quit_prompt_open = true;
+                    }
                     EngineAction::Quit => {
                         if self.cvars.is_dirty() {
                             self.save_config();
@@ -1387,6 +1504,8 @@ impl Cs16App {
                             self.demo_player_ui.open = false;
                         } else if self.password_ui.open {
                             self.password_ui.open = false;
+                        } else if self.quit_prompt_open {
+                            self.quit_prompt_open = false;
                         } else if self.disconnect_err_ui.open {
                             self.disconnect_err_ui.open = false;
                         } else if self.chat_ui.open {
@@ -1573,14 +1692,8 @@ impl Cs16App {
                         self.demo_player_ui.open = true;
                         self.sync_cursor_capture();
                     }
-                    EngineAction::SpecMode(mode) => {
-                        let next = SpectatorMode::from_i32(mode);
-                        self.spectator_ui.mode = next;
-                        if self.is_in_game() {
-                            self.session
-                                .send_stringcmd(&format!("specmode {}", next as i32));
-                        }
-                    }
+                    EngineAction::SpecMode(args) => self.spec_mode_command(&args),
+                    EngineAction::SpecToggleInset => self.spec_toggle_inset(),
                     EngineAction::SpecMenu(visible) => {
                         self.spectator_ui.menu_visible = visible != 0;
                     }
@@ -2261,8 +2374,10 @@ impl Cs16App {
 
     /// The scoreboard rows from the HUD state.
     fn score_rows(&self, names: &BTreeMap<u8, String>) -> (Vec<ScoreRow>, i16, i16) {
+        let bots = self.session.bot_slots();
+        let local_slot = self.session.local_slot();
         self.session
-            .with_hud(|hud| build_score_rows(hud, names))
+            .with_hud(|hud| build_score_rows(hud, names, &bots, local_slot))
             .unwrap_or_default()
     }
 
@@ -3187,6 +3302,7 @@ impl Cs16App {
                 sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
                 sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
                 spec_xray: self.cvars.get_bool("spec_xray"),
+                spec_pip: self.cvars.get_i32("spec_pip"),
                 cl_time: None,
                 view_entity: self.session.view_entity(),
                 predicted_view_anims: self.session.drain_view_anims(),
@@ -3208,6 +3324,7 @@ impl Cs16App {
                 has_view = true;
             }
             self.collect_hud_feeds(inputs.now);
+            self.spec_check_inset(inputs.now);
             let hud_now = self.session.now();
             let eye = if has_view {
                 self.frame_view.eye
@@ -3250,7 +3367,31 @@ impl Cs16App {
         for ve in self.session.take_voice_events() {
             self.audio.push_voice_event(ve, sess_now_voice);
         }
-        let mut muted_mask = 0u32;
+        // Players muted in the Current Players dialog (`vban`) are tracked by identity and also
+        // silenced locally (P2P / listen-server voice never passes the server mask).
+        let hud_resets = self.session.with_hud(|h| h.hud_resets).unwrap_or(0);
+        if hud_resets != self.nvg_resets_seen {
+            self.nvg_resets_seen = hud_resets;
+            self.cvars.reset_nvg_adjust();
+        }
+        if !self.voice_ban_loaded {
+            self.voice_ban_loaded = true;
+            if let Ok(bytes) = std::fs::read(self.voice_ban_path()) {
+                self.player_list_ui.muted_ids = decode_voice_ban_file(&bytes);
+            }
+        }
+        let voice_names = self.session.player_names();
+        self.player_list_ui.identities = self.session.player_identities();
+        let local_slot_now = self.session.local_slot();
+        if self
+            .player_list_ui
+            .refresh_mask(&voice_names, local_slot_now)
+            && self.session.is_active()
+        {
+            let cmd = self.player_list_ui.vban_command();
+            self.forward_to_server(&cmd);
+        }
+        let mut muted_mask = self.player_list_ui.muted_mask;
         if self.cvars.get_bool("cl_mute_enemy_team")
             && let Some(local_slot1) = self.session.local_slot().map(|s| s + 1)
         {
@@ -3322,6 +3463,11 @@ impl Cs16App {
                     })
             })
             .flatten();
+        // Retail `BuyClose` usermsg -> HideVGUIMenu(MENU_BUY): close the buy menu this frame.
+        {
+            let ui = &mut self.buy_team_class_ui;
+            self.session.with_hud_mut(|h| ui.apply_buy_close(h));
+        }
         let use_vgui_menus = self.cvars.get_bool("_vgui_menus");
         let active_vgui_menu = self
             .session
@@ -3484,6 +3630,7 @@ impl Cs16App {
             })
             .unwrap_or((0, 0, false, false, 0));
         let hud_vis = compute_hud_visibility(alive, hud_health, hud_hidden, hud_timer_vis);
+        let mut inset_request: Option<cs_client::render::InsetRequest> = None;
         if has_view {
             let v = &self.frame_view;
             let (wid, wflags, on_ground, ducking, ch_spd, clip) =
@@ -3601,6 +3748,7 @@ impl Cs16App {
                     draw_overview_map(
                         &ov_painter,
                         ov_rect,
+                        screen.width() / screen.height().max(1.0),
                         ov,
                         h,
                         v.eye,
@@ -3609,6 +3757,101 @@ impl Cs16App {
                         self.cvars.get_bool("spec_drawnames"),
                         &names,
                     );
+                }
+                // Spectator inset (`spec_pip`), retail `V_CalcSpectatorRefdef` second pass: over a 3D
+                // main view the inset is the overview map (drawn by the HUD), over the overview main
+                // modes it is a real 3D scene from the inset camera, rendered into the inset target.
+                let local_ent = self
+                    .session
+                    .local_slot()
+                    .map_or(0, |s| u16::from(s) + 1);
+                let inset_plan = if !alive && observer_mode != 0 {
+                    cs_client::spectator_inset::plan_inset(
+                        observer_mode,
+                        self.cvars.get_i32("spec_pip"),
+                        u16::from(v.observed_target),
+                        local_ent,
+                    )
+                } else {
+                    None
+                };
+                if let Some(plan) = inset_plan {
+                    let screen = rt.egui_ctx.content_rect();
+                    let default_spec = cs_assets::vgui_scripts::OverviewSpec::parse("");
+                    let spec = self
+                        .overview_tex
+                        .as_ref()
+                        .map_or(&default_spec, |ov| &ov.spec);
+                    let [l, t, w, hgt] = cs_client::spectator_inset::inset_pixel_rect(
+                        spec,
+                        screen.width(),
+                        screen.height(),
+                    );
+                    let pip_rect = egui::Rect::from_min_size(
+                        screen.min + egui::vec2(l as f32, t as f32),
+                        egui::vec2(w as f32, hgt as f32),
+                    );
+                    let pip_painter = rt.egui_ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Middle,
+                        egui::Id::unique("cs16_spectator_pip"),
+                    ));
+                    if plan.renders_scene {
+                        if let Some(pose) = v.inset_pose {
+                            let ppp = rt.egui_ctx.pixels_per_point();
+                            let pw = ((w as f32 * ppp).round() as u32).max(1);
+                            let ph = ((hgt as f32 * ppp).round() as u32).max(1);
+                            if let Some(tex) = rt.renderer.ensure_inset_target(pw, ph) {
+                                pip_painter.image(
+                                    tex,
+                                    pip_rect,
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::Pos2::new(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                                pip_painter.rect_stroke(
+                                    pip_rect,
+                                    0.0,
+                                    egui::Stroke::new(1.0, egui::Color32::from_gray(200)),
+                                    egui::StrokeKind::Outside,
+                                );
+                                inset_request = Some(cs_client::render::InsetRequest {
+                                    camera: Camera {
+                                        position: pose.eye,
+                                        pitch_deg: finite_or(pose.angles.x, 0.0).clamp(-89.0, 89.0),
+                                        yaw_deg: finite_or(pose.angles.y, 0.0).rem_euclid(360.0),
+                                        roll_deg: 0.0,
+                                    },
+                                    width: pw,
+                                    height: ph,
+                                });
+                            }
+                        }
+                    } else if let Some(ov) = &self.overview_tex {
+                        // `MapChase` is centred on the observed player, `MapFree` on the view.
+                        let centre = match plan.camera {
+                            cs_client::spectator_inset::InsetCamera::MapChase { follow: true } => v
+                                .entity_positions
+                                .get(usize::from(v.observed_target))
+                                .copied()
+                                .flatten()
+                                .unwrap_or(v.eye),
+                            _ => v.eye,
+                        };
+                        draw_overview_map(
+                            &pip_painter,
+                            pip_rect,
+                            screen.width() / screen.height().max(1.0),
+                            ov,
+                            h,
+                            centre,
+                            self.camera.yaw_deg,
+                            self.cvars.get_bool("spec_drawcone"),
+                            false,
+                            &names,
+                        );
+                    }
                 }
             });
             let _ = hud_state;
@@ -3661,6 +3904,8 @@ impl Cs16App {
                 let spec_ctx = SpectatorRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
+                    titles: Some(&self.titles),
+                    map_name: &map_name,
                     ct_score,
                     t_score,
                     round_timer_secs: round_secs_left,
@@ -3962,6 +4207,18 @@ impl Cs16App {
             .show(&rt.egui_ctx, &mut self.vgui_rt, &dlg_ctx);
         self.disconnect_err_ui
             .show(&rt.egui_ctx, &mut self.vgui_rt, &dlg_ctx);
+        let mut quit_from_prompt = false;
+        if self.quit_prompt_open {
+            let labels = quit_prompt_texts(self.loc.as_ref());
+            match draw_quit_prompt(&rt.egui_ctx, &labels) {
+                Some(true) => {
+                    self.quit_prompt_open = false;
+                    quit_from_prompt = true;
+                }
+                Some(false) => self.quit_prompt_open = false,
+                None => {}
+            }
+        }
         let mod_decisions = draw_mod_approval_prompt(&rt.egui_ctx, &pending_mod_approvals);
         let mut mount_path_requested: Option<PathBuf> = None;
         let mut launch_demo_from_setup = false;
@@ -4360,6 +4617,7 @@ impl Cs16App {
             lightstyles: lightstyles_ref,
             lights,
             elights: elights_slice,
+            inset: inset_request,
         };
 
         self.frame_count += 1;
@@ -4450,7 +4708,7 @@ impl Cs16App {
         if open_console_from_setup {
             self.console_ui.open();
         }
-        if quit_from_setup {
+        if quit_from_setup || quit_from_prompt {
             pending_actions.push(EngineAction::Quit);
         }
         self.apply_demo_ui_actions(demo_actions);
@@ -4482,6 +4740,10 @@ impl Cs16App {
             pending_actions.extend(self.cvars.execute_script(&cmd));
         }
         if let Some(vban) = vban_cmd {
+            let bytes = encode_voice_ban_file(&self.player_list_ui.muted_ids);
+            if let Err(err) = std::fs::write(self.voice_ban_path(), bytes) {
+                self.cvars.error(format!("Failed to write voice_ban.dt: {err}"));
+            }
             self.forward_to_server(&vban);
         }
         if let Some((addr, pw)) = pw_submit {
@@ -5382,8 +5644,67 @@ fn should_use_100hz_cmd_grid(
     effective_fps_limit(fps_max, fps_override, active, max_clients).is_none_or(|f| f > 105.0)
 }
 
+/// Title, body and OK/Cancel labels of the `quit prompt` message box (`#GameUI_QuitConfirmation*`).
+fn quit_prompt_texts(loc: Option<&LocalizationTable>) -> [String; 4] {
+    let get = |token: &str, fb: &str| {
+        loc.map(|l| l.resolve(token))
+            .filter(|r| !r.is_empty() && !r.starts_with('#'))
+            .unwrap_or(fb)
+            .to_string()
+    };
+    [
+        get("#GameUI_QuitConfirmationTitle", "Quit game"),
+        get(
+            "#GameUI_QuitConfirmationText",
+            "Do you wish to stop playing now?",
+        ),
+        get("#GameUI_OK", "OK"),
+        get("#GameUI_Cancel", "Cancel"),
+    ]
+}
+
+/// Modal OK/Cancel quit confirmation: `Some(true)` = quit, `Some(false)` = stay, `None` = undecided.
+fn draw_quit_prompt(ctx: &egui::Context, labels: &[String; 4]) -> Option<bool> {
+    let [title, text, ok, cancel] = labels;
+    let mut decision = None;
+    egui::Window::new(title.as_str())
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(text.as_str());
+            ui.horizontal(|ui| {
+                if ui.button(ok.as_str()).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button(cancel.as_str()).clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        decision = Some(false);
+    }
+    decision
+}
+
 /// Converts 1-based `HudState.players` entity keys to 0-based `ScoreRow.slot` and `names` keys.
-fn build_score_rows(hud: &HudState, names: &BTreeMap<u8, String>) -> (Vec<ScoreRow>, i16, i16) {
+///
+/// `bots` are the 0-based slots whose userinfo has `*bot > 0`; `local_slot` is the viewer's
+/// 0-based slot. The status flags follow retail `GetPlayerScoreInfo` (client.dll 0x10032070):
+/// the bomb carrier is shown to unassigned/Terrorist viewers (team number < 2) or any dead viewer,
+/// the VIP and defuse kit to unassigned/CT viewers (team number 0 or 2) or any dead viewer.
+fn build_score_rows(
+    hud: &HudState,
+    names: &BTreeMap<u8, String>,
+    bots: &BTreeSet<u8>,
+    local_slot: Option<u8>,
+) -> (Vec<ScoreRow>, i16, i16) {
+    let local = local_slot.and_then(|s| hud.players.get(&(s.saturating_add(1))));
+    let (see_bomb, see_vip_kit) = cs_client::ui::scoreboard::score_status_visibility(
+        local.map(|p| p.team.as_str()),
+        local.is_some_and(|p| p.attrib & 1 != 0),
+    );
     let rows = hud
         .players
         .iter()
@@ -5403,11 +5724,13 @@ fn build_score_rows(hud: &HudState, names: &BTreeMap<u8, String>) -> (Vec<ScoreR
                     .unwrap_or_else(|| format!("player {slot}")),
                 frags: p.frags,
                 deaths: p.deaths,
-                ping: 0,
+                ping: p.ping,
                 team: p.team.clone(),
                 dead: p.attrib & 1 != 0,
-                bomb: p.attrib & 2 != 0,
-                vip: p.attrib & 4 != 0,
+                bomb: p.attrib & 2 != 0 && see_bomb,
+                vip: p.attrib & 4 != 0 && see_vip_kit,
+                defuser: p.attrib & 8 != 0 && see_vip_kit,
+                bot: bots.contains(&slot0),
             })
         })
         .collect();
@@ -5532,10 +5855,110 @@ mod tests {
         );
         let mut names = BTreeMap::new();
         names.insert(0, "Alpha".to_string());
-        let (rows, _, _) = build_score_rows(&hud, &names);
+        let (rows, _, _) = build_score_rows(&hud, &names, &BTreeSet::new(), None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].slot, 0);
         assert_eq!(rows[0].name, "Alpha");
+    }
+
+    #[test]
+    fn gap_032_quit_prompt_uses_gameui_quit_confirmation_strings_with_ok_cancel() {
+        let none = quit_prompt_texts(None);
+        assert_eq!(none[0], "Quit game");
+        assert_eq!(none[1], "Do you wish to stop playing now?");
+        assert_eq!((none[2].as_str(), none[3].as_str()), ("OK", "Cancel"));
+        let mut loc = LocalizationTable::default();
+        loc.insert_text(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"GameUI_QuitConfirmationTitle\"	\"Spiel beenden\"
+\"GameUI_OK\"	\"Okay\"
+}
+}
+",
+        );
+        let some = quit_prompt_texts(Some(&loc));
+        assert_eq!(some[0], "Spiel beenden");
+        assert_eq!(some[2], "Okay");
+        assert_eq!(some[3], "Cancel", "missing tokens fall back to English");
+    }
+
+    fn hud_with_players(rows: &[(u8, &str, u8, u16)]) -> HudState {
+        let mut hud = HudState::default();
+        for &(slot1, team, attrib, ping) in rows {
+            hud.players.insert(
+                slot1,
+                PlayerScore {
+                    team: team.to_string(),
+                    attrib,
+                    ping,
+                    ..Default::default()
+                },
+            );
+        }
+        hud
+    }
+
+    #[test]
+    fn gap_176_scoreboard_latency_comes_from_svc_pings_and_bots_read_bot() {
+        use cs_proto48::messages::SvcMessage;
+        let mut hud = HudState::default();
+        for (slot1, team) in [(1u8, "CT"), (2, "TERRORIST"), (3, "TERRORIST")] {
+            hud.players.insert(
+                slot1,
+                PlayerScore {
+                    team: team.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        // Engine slots are 0-based: slot 0 is HUD player 1.
+        hud.handle(&SvcMessage::Pings(vec![(0, 47, 0), (1, 130, 4)]), 1.0);
+        let bots: BTreeSet<u8> = [2u8].into_iter().collect();
+        let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &bots, Some(0));
+        let by_slot = |s: u8| rows.iter().find(|r| r.slot == s).unwrap();
+        assert_eq!(by_slot(0).ping, 47);
+        assert_eq!(by_slot(0).ping_label(), "47");
+        assert_eq!(by_slot(1).ping_label(), "130");
+        assert_eq!(by_slot(2).ping, 0);
+        assert_eq!(by_slot(2).ping_label(), "BOT");
+        // A non-bot without a measured ping shows nothing, like retail.
+        let (rows2, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), Some(0));
+        assert_eq!(rows2.iter().find(|r| r.slot == 2).unwrap().ping_label(), "");
+        assert_eq!(hud.players[&2].loss, 4);
+    }
+
+    #[test]
+    fn gap_176_bomb_vip_and_kit_labels_follow_the_viewers_team_and_death() {
+        // attribs: 2 bomb, 4 vip, 8 defuse kit, 1 dead.
+        let flags = |viewer_team: &str, viewer_attrib: u8| {
+            let hud = hud_with_players(&[
+                (1, viewer_team, viewer_attrib, 0),
+                (2, "TERRORIST", 2, 0),
+                (3, "CT", 4, 0),
+                (4, "CT", 8, 0),
+            ]);
+            let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), Some(0));
+            let r = |s: u8| rows.iter().find(|r| r.slot == s).unwrap().clone();
+            (r(1).bomb, r(2).vip, r(3).defuser)
+        };
+        // Terrorist viewer sees the bomb but neither VIP nor kits (retail hides CT intel).
+        assert_eq!(flags("TERRORIST", 0), (true, false, false));
+        // CT viewer: no bomb, sees VIP + kit.
+        assert_eq!(flags("CT", 0), (false, true, true));
+        // Unassigned viewer sees everything.
+        assert_eq!(flags("UNASSIGNED", 0), (true, true, true));
+        // A live spectator (team number 3) sees none of it ...
+        assert_eq!(flags("SPECTATOR", 0), (false, false, false));
+        // ... but a dead viewer sees all, whatever the team.
+        assert_eq!(flags("CT", 1), (true, true, true));
+        assert_eq!(flags("SPECTATOR", 1), (true, true, true));
+        // No local slot (demo/unknown): behaves as unassigned.
+        let hud = hud_with_players(&[(2, "TERRORIST", 2, 0)]);
+        let (rows, _, _) = build_score_rows(&hud, &BTreeMap::new(), &BTreeSet::new(), None);
+        assert!(rows[0].bomb);
     }
 
     #[test]
@@ -5559,7 +5982,7 @@ mod tests {
             );
         }
         let names = BTreeMap::new();
-        let (rows, _, _) = build_score_rows(&hud, &names);
+        let (rows, _, _) = build_score_rows(&hud, &names, &BTreeSet::new(), None);
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().any(|r| r.slot == 2 && r.team == "SPECTATOR"));
         assert!(rows.iter().any(|r| r.slot == 3 && r.team == "UNASSIGNED"));

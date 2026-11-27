@@ -86,6 +86,11 @@ pub struct PlayerScore {
     pub attrib: u8,
     /// `TeamInfo`: `TERRORIST`, `CT`, `SPECTATOR`, `UNASSIGNED`.
     pub team: String,
+    /// `svc_pings` round trip in milliseconds (the engine's `cl.players[slot].ping`, shown in
+    /// the scoreboard Latency column; 0 = not measured yet).
+    pub ping: u16,
+    /// `svc_pings` packet loss in percent.
+    pub loss: u8,
 }
 
 /// A status icon (`StatusIcon`).
@@ -669,6 +674,15 @@ impl HudState {
                 }
             }
             SvcMessage::UserMsg { id, decoded, .. } => self.user_message(*id, decoded, now),
+            // `CL_ParsePings`: slots are the engine's 0-based client indices, the scoreboard
+            // (`ScoreInfo`/`TeamInfo` player ids) is 1-based.
+            SvcMessage::Pings(pings) => {
+                for &(slot, ping, loss) in pings {
+                    let p = self.players.entry(slot.saturating_add(1)).or_default();
+                    p.ping = ping;
+                    p.loss = loss;
+                }
+            }
             _ => {}
         }
     }
@@ -1119,6 +1133,8 @@ impl HudState {
             // the server sends again (health, money, ammo) stay until it does (assumption).
             CsUserMsg::ResetHud => {
                 self.hud_resets = self.hud_resets.saturating_add(1);
+                // `CHudNightVision::Reset` (client.dll 0x1005cf30): the overlay is switched off.
+                self.night_vision = false;
                 self.bar = None;
                 self.menu = None;
                 self.vgui_menu = None;
@@ -1306,6 +1322,7 @@ impl ClientEffects {
             SvcMessage::NewUserMsg(_)
             | SvcMessage::CenterPrint(_)
             | SvcMessage::WeaponAnim { .. }
+            | SvcMessage::Pings(_)
             | SvcMessage::Director(_) => self.hud.handle(msg, env.time),
             SvcMessage::LightStyle { index, pattern } => {
                 if let Some(slot) = self.hud.lightstyles.get_mut(usize::from(*index)) {
@@ -2408,7 +2425,10 @@ mod tests {
         );
         assert!(!h.radio_flashes.contains_key(&0));
 
+        h.handle(&um("NVGToggle", CsUserMsg::NvgToggle(true)), 11.0);
+        assert!(h.night_vision);
         h.handle(&um("ResetHUD", CsUserMsg::ResetHud), 12.0);
+        assert!(!h.night_vision, "CHudNightVision::Reset switches the overlay off (gap_219)");
         assert!(h.radio_flashes.is_empty());
     }
 

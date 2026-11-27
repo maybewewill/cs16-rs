@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
-use cs_assets::vgui_scripts::{CommandMenuAction, CommandMenuItem, CommandMenuTree};
+use cs_assets::vgui_scripts::{CommandMenuAction, CommandMenuItem, CommandMenuTree, TitlesTable};
 use cs_clientcore::hud::HudState;
 use cs_cvar::{CVarRegistry, EngineAction};
 use cs_vfs::Vfs;
@@ -56,6 +56,86 @@ impl SpectatorMode {
             .find(|(m, _)| *m == self)
             .map_or("Free Chase Cam", |(_, l)| *l)
     }
+
+    /// `titles.txt` token of the camera mode (`OBS_*`, retail `CHudSpectator` /
+    /// `CSpectatorGUI` mode text), localized through `cstrike_english.txt`.
+    pub fn obs_token(self) -> &'static str {
+        match self {
+            Self::None => "#OBS_NONE",
+            Self::ChaseLocked => "#OBS_CHASE_LOCKED",
+            Self::ChaseFree => "#OBS_CHASE_FREE",
+            Self::FreeLook => "#OBS_ROAMING",
+            Self::FirstPerson => "#OBS_IN_EYE",
+            Self::MapOverviewFree => "#OBS_MAP_FREE",
+            Self::MapOverviewChase => "#OBS_MAP_CHASE",
+        }
+    }
+}
+
+/// Resolve a `#Token` through the localization table and `titles.txt`, falling back to `fallback`.
+fn spec_loc(
+    loc: Option<&LocalizationTable>,
+    titles: Option<&TitlesTable>,
+    token: &str,
+    fallback: &str,
+) -> String {
+    if let Some(l) = loc {
+        let r = l.resolve_with_titles(token, titles);
+        if !r.is_empty() && !r.starts_with('#') {
+            return r.to_string();
+        }
+    }
+    if let Some(t) = titles
+        && let Some(entry) = token.strip_prefix('#').and_then(|k| t.get(k))
+        && !entry.text.is_empty()
+        && !entry.text.starts_with('#')
+    {
+        return entry.text.clone();
+    }
+    fallback.to_string()
+}
+
+/// Camera-mode entries of retail `spectcammenu.txt`, in file order: `(label token, mode)` for
+/// every `spec_mode N` command (the view combo of the bottom bar).
+pub fn cam_menu_modes(tree: &CommandMenuTree) -> Vec<(String, SpectatorMode)> {
+    flatten_spec_items(&tree.items)
+        .into_iter()
+        .filter_map(|it| {
+            let mut parts = it.command.split_whitespace();
+            if !parts.next()?.eq_ignore_ascii_case("spec_mode") {
+                return None;
+            }
+            let n: i32 = parts.next()?.parse().ok()?;
+            (1..=6)
+                .contains(&n)
+                .then(|| (it.label, SpectatorMode::from_i32(n)))
+        })
+        .collect()
+}
+
+/// `extrainfo` text of the top bar (client.dll `CSpectatorGUI::Update`, 0x100b0da0): the localized
+/// `#Spec_Map` string (`"Map: %s1"` in `valve_english.txt`) constructed with the map name.
+pub fn spectator_map_label(
+    loc: Option<&LocalizationTable>,
+    titles: Option<&TitlesTable>,
+    map_name: &str,
+) -> String {
+    if map_name.is_empty() {
+        return String::new();
+    }
+    let fmt = spec_loc(loc, titles, "#Spec_Map", "");
+    let fmt = if fmt.contains("%s1") {
+        fmt
+    } else {
+        "Map: %s1".to_string()
+    };
+    fmt.replace("%s1", map_name)
+}
+
+/// Text of the bottom-bar `playerlabel` while the menu is hidden: the observed player's name
+/// (client.dll sets it from the player name when the target changes), empty without a target.
+pub fn spectator_bottom_label(target: Option<&str>) -> String {
+    target.unwrap_or_default().to_string()
 }
 
 /// One player card in the HLTV-style CT/T spectator sidebar (`spec_hud_bars 1`).
@@ -173,6 +253,9 @@ pub fn collect_spec_sidebar_players(
 pub struct SpectatorRenderCtx<'a> {
     pub vfs: Option<&'a Vfs>,
     pub loc: Option<&'a LocalizationTable>,
+    pub titles: Option<&'a TitlesTable>,
+    /// Current map (`Map: <name>` extra-info label at the top right).
+    pub map_name: &'a str,
     pub ct_score: i16,
     pub t_score: i16,
     pub round_timer_secs: u32,
@@ -192,6 +275,8 @@ pub struct SpectatorVguiUi {
     pub player_popup: bool,
     pub view_popup: bool,
     spec_menu_tree: Option<CommandMenuTree>,
+    /// Retail `spectcammenu.txt` (view combo entries).
+    cam_menu_tree: Option<CommandMenuTree>,
 }
 
 impl Default for SpectatorVguiUi {
@@ -204,6 +289,7 @@ impl Default for SpectatorVguiUi {
             player_popup: false,
             view_popup: false,
             spec_menu_tree: None,
+            cam_menu_tree: None,
         }
     }
 }
@@ -211,6 +297,7 @@ impl Default for SpectatorVguiUi {
 impl SpectatorVguiUi {
     pub fn load_assets(&mut self, vfs: &Vfs) {
         self.spec_menu_tree = CommandMenuTree::load(vfs, "spectatormenu.txt");
+        self.cam_menu_tree = CommandMenuTree::load(vfs, "spectcammenu.txt");
     }
 
     pub fn show(
@@ -285,15 +372,7 @@ impl SpectatorVguiUi {
         painter.rect_filled(bot_rect, 0.0, Color32::from_black_alpha(205));
 
         let client_fonts = runtime.client_scheme.fonts.clone();
-        let loc_lbl = |token: &str, fb: &str| -> String {
-            if let Some(l) = s.loc {
-                let r = l.resolve(token);
-                if !r.is_empty() && !r.starts_with('#') {
-                    return r.to_string();
-                }
-            }
-            fb.to_string()
-        };
+        let loc_lbl = |token: &str, fb: &str| -> String { spec_loc(s.loc, s.titles, token, fb) };
 
         // `Spectator.res` right-anchored proportional coords (`rN = screen.right - N * sy`).
         let top_r = |r_off: f32, y: f32, w: f32, h: f32| -> Rect {
@@ -363,7 +442,68 @@ impl SpectatorVguiUi {
             draw_vgui_image_panel(&painter, timer_img_rect, Some(&tex), amber);
         }
 
+        // `extrainfo` (top right): `Map: <name>`, right-aligned to the 12-unit margin.
+        let map_text = spectator_map_label(s.loc, s.titles, s.map_name);
+        if !map_text.is_empty() {
+            // `Spectator.res` `extrainfo`: `r56, 12, 44 x 15`, west aligned.
+            let rect = top_r(56.0, 12.0, 44.0, 15.0);
+            runtime.font_atlas.paint_text(
+                &painter,
+                ctx,
+                s.vfs,
+                &client_fonts,
+                "client",
+                "DefaultSmall",
+                screen_h,
+                rect,
+                &map_text,
+                amber,
+                VguiTextDrawOpts {
+                    align: TextAlignment::West,
+                    process_hotkey: false,
+                    proportional_scale: false,
+                },
+            );
+        }
+
         if !self.menu_visible {
+            // `bottombarblank`: the bar stays empty except for the `playerlabel` (`c-175`, 350 x 26)
+            // holding the observed player's name.
+            let target = (!s.players.is_empty()).then(|| {
+                let idx = self.target_index.min(s.players.len() - 1);
+                s.players[idx].1.as_str()
+            });
+            let label = spectator_bottom_label(target);
+            if !label.is_empty() {
+                let bar_painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Middle,
+                    egui::Id::unique("cs16_spectator_bottom_text"),
+                ));
+                let lbl_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (bot_rect.center().x - 175.0 * sy).round(),
+                        bot_rect.top() + (12.0 * sy).round(),
+                    ),
+                    Vec2::new((350.0 * sy).round(), (26.0 * sy).round()),
+                );
+                runtime.font_atlas.paint_text(
+                    &bar_painter,
+                    ctx,
+                    s.vfs,
+                    &client_fonts,
+                    "client",
+                    "DefaultSmall",
+                    screen_h,
+                    lbl_rect,
+                    &label,
+                    amber,
+                    VguiTextDrawOpts {
+                        align: TextAlignment::Center,
+                        process_hotkey: false,
+                        proportional_scale: false,
+                    },
+                );
+            }
             let toggle_hit = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Middle,
                 egui::Id::unique("cs16_spec_bot_hit"),
@@ -405,6 +545,7 @@ impl SpectatorVguiUi {
         let r_next = bot_rect_of("playernext", Rect::from_min_size(Pos2::new(bot_rect.center().x + 155.0, bot_rect.top() + 20.0), Vec2::new(22.0, 22.0)));
         let r_view = bot_rect_of("viewcombo", Rect::from_min_size(Pos2::new(bot_rect.right() - 144.0, bot_rect.top() + 20.0), Vec2::new(135.0, 22.0)));
 
+        let view_label = loc_lbl(self.mode.obs_token(), self.mode.label());
         let target_label = if s.players.is_empty() {
             "Spectating".to_string()
         } else {
@@ -517,7 +658,7 @@ impl SpectatorVguiUi {
                         s.vfs,
                         "spec_view_btn",
                         r_view,
-                        self.mode.label(),
+                        &view_label,
                         false,
                         true,
                         self.view_popup,
@@ -627,7 +768,17 @@ impl SpectatorVguiUi {
                         .stroke(Stroke::new(1.0, border_col))
                         .inner_margin(egui::Margin::same(4))
                         .show(ui, |ui| {
-                            for (m, label) in SpectatorMode::ALL {
+                            let entries: Vec<(String, SpectatorMode)> = match &self.cam_menu_tree {
+                                Some(tree) if !cam_menu_modes(tree).is_empty() => cam_menu_modes(tree)
+                                    .into_iter()
+                                    .map(|(tok, m)| (loc_lbl(&tok, m.label()), m))
+                                    .collect(),
+                                _ => SpectatorMode::ALL
+                                    .iter()
+                                    .map(|(m, l)| (loc_lbl(m.obs_token(), l), *m))
+                                    .collect(),
+                            };
+                            for (label, m) in entries.iter().map(|(l, m)| (l.as_str(), *m)) {
                                 let (rr, _) = ui.allocate_exact_size(Vec2::new(r_view.width().max(145.0), 20.0), egui::Sense::hover());
                                 if runtime
                                     .draw_client_button(
@@ -648,7 +799,7 @@ impl SpectatorVguiUi {
                                 {
                                     self.mode = m;
                                     self.view_popup = false;
-                                    actions.push(EngineAction::SpecMode(m as i32));
+                                    actions.push(EngineAction::SpecMode(vec![(m as i32).to_string()]));
                                 }
                             }
                         });
@@ -915,4 +1066,110 @@ fn flatten_spec_items(items: &[CommandMenuItem]) -> Vec<FlatSpecItem> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPECTCAMMENU: &str = r##"
+"6" "#Spec_Mode6"	"spec_mode 6"
+"5" "#Spec_Mode5"	"spec_mode 5"
+"4" "#Spec_Mode4"	"spec_mode 4"
+"3" "#Spec_Mode3"	"spec_mode 3"
+"2" "#Spec_Mode2"	"spec_mode 2"
+"1" "#Spec_Mode1"	"spec_mode 1"
+"##;
+
+    fn loc_from(text: &str) -> LocalizationTable {
+        let mut l = LocalizationTable::default();
+        l.insert_text(text);
+        l
+    }
+
+    #[test]
+    fn gap_177_view_combo_entries_come_from_spectcammenu_in_file_order() {
+        let tree = CommandMenuTree::parse(SPECTCAMMENU);
+        let modes = cam_menu_modes(&tree);
+        assert_eq!(
+            modes,
+            vec![
+                ("#Spec_Mode6".to_string(), SpectatorMode::MapOverviewChase),
+                ("#Spec_Mode5".to_string(), SpectatorMode::MapOverviewFree),
+                ("#Spec_Mode4".to_string(), SpectatorMode::FirstPerson),
+                ("#Spec_Mode3".to_string(), SpectatorMode::FreeLook),
+                ("#Spec_Mode2".to_string(), SpectatorMode::ChaseFree),
+                ("#Spec_Mode1".to_string(), SpectatorMode::ChaseLocked),
+            ]
+        );
+        // The settings menu (`spectatormenu.txt`) has no `spec_mode N` entry that is a camera mode.
+        let settings = CommandMenuTree::parse(
+            r##""6" "#Valve_Close" "spec_menu 0"
+"3" "#Valve_PIP" "spec_mode -1 -1""##,
+        );
+        assert!(cam_menu_modes(&settings).is_empty());
+    }
+
+    #[test]
+    fn gap_177_labels_are_localized_not_hardcoded_english() {
+        let loc = loc_from(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"Cstrike_TitlesTXT_OBS_MAP_CHASE\"	\"Chase Overview\"
+ \"Cstrike_TitlesTXT_Spec_Map\"	\"Map\"
+ \"Cstrike_TitlesTXT_Spec_Duck\"	\"Press DUCK for Spectator Menu\"
+ \"Cstrike_TitlesTXT_Spec_Mode2\"	\"Free Chase Cam\"
+}
+}
+",
+        );
+        assert_eq!(
+            spec_loc(Some(&loc), None, SpectatorMode::MapOverviewChase.obs_token(), "x"),
+            "Chase Overview"
+        );
+        // Unknown token falls back to the English label.
+        assert_eq!(spec_loc(Some(&loc), None, "#OBS_ROAMING", "Free Look"), "Free Look");
+        assert_eq!(spec_loc(Some(&loc), None, "#Spec_Mode2", "?"), "Free Chase Cam");
+        assert_eq!(SpectatorMode::FirstPerson.obs_token(), "#OBS_IN_EYE");
+        assert_eq!(SpectatorMode::FreeLook.obs_token(), "#OBS_ROAMING");
+    }
+
+    #[test]
+    fn gap_177_extrainfo_constructs_spec_map_with_the_map_name_and_bar_shows_the_player_name() {
+        let valve = loc_from(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"Spec_Map\"	\"Map: %s1\"
+}
+}
+",
+        );
+        assert_eq!(
+            spectator_map_label(Some(&valve), None, "de_dust2"),
+            "Map: de_dust2"
+        );
+        assert_eq!(spectator_map_label(Some(&valve), None, ""), "");
+        // Only the cstrike titles variant ("Map", no %s1) loaded: use the stock format.
+        let titles_only = loc_from(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"Cstrike_TitlesTXT_Spec_Map\"	\"Map\"
+}
+}
+",
+        );
+        assert_eq!(
+            spectator_map_label(Some(&titles_only), None, "cs_italy"),
+            "Map: cs_italy"
+        );
+        assert_eq!(spectator_map_label(None, None, "de_aztec"), "Map: de_aztec");
+        assert_eq!(spectator_bottom_label(Some("Alice")), "Alice");
+        assert_eq!(spectator_bottom_label(None), "");
+    }
 }

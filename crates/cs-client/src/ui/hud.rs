@@ -177,14 +177,27 @@ pub fn center_print_layout(screen: Rect) -> (Pos2, Color32) {
     )
 }
 
-/// GoldSrc `CHudRadar::Draw` (`client.dll` `FUN_1004e6c0`) player dot size and RGBA:
-/// classic cyan-green for teammates and bright amber for VIP / bomb carrier (never purple).
+/// Retail `CHudRadar::Draw` (client.dll 0x1004e6c0) player dot size and RGBA (`FillRGBA` r,g,b,a):
+/// teammates are violet-blue `150,75,250`, a visible bomb carrier or VIP is red `250,0,0`, both at
+/// the base dot size (2x only for `trackplayer`-ed players, which the client does not expose).
 pub fn radar_player_dot_style(is_vip_or_bomb: bool, dot_sz: i32) -> (i32, [u8; 4]) {
     if is_vip_or_bomb {
-        (dot_sz * 2, [255, 180, 30, 235])
+        (dot_sz, [250, 0, 0, 235])
     } else {
-        (dot_sz, [80, 240, 180, 235])
+        (dot_sz, [150, 75, 250, 235])
     }
+}
+
+/// Whether the radar paints this teammate red: the bomb carrier for Terrorist/unassigned viewers
+/// (`g_iTeamNumber < 2`), the VIP for CT/unassigned viewers (`== 2 || == 0`), per `ScoreAttrib` bits.
+pub fn radar_is_bomb_or_vip_blip(attrib: u8, local_team: Option<&str>) -> bool {
+    let team_number = match local_team {
+        Some(t) if t.eq_ignore_ascii_case("TERRORIST") => 1,
+        Some(t) if t.eq_ignore_ascii_case("CT") => 2,
+        Some(t) if t.eq_ignore_ascii_case("SPECTATOR") => 3,
+        _ => 0,
+    };
+    (attrib & 2 != 0 && team_number < 2) || (attrib & 4 != 0 && (team_number == 2 || team_number == 0))
 }
 
 /// Filter active killfeed notices by `hud_deathnotice_time` (`client.dll` `FUN_10047d70`, `FUN_10048270`),
@@ -1187,6 +1200,10 @@ pub struct HudExtrasContext<'a> {
     pub scr_centertime: f32,
     /// Local player team (`"CT"` / `"TERRORIST"`) used to filter radar allies and hide bomb from CTs.
     pub local_team: Option<&'a str>,
+    /// `drawradar` / `hideradar`: the `CHudRadar` enable byte (client.dll `this+128`).
+    pub radar_visible: bool,
+    /// Night-vision overlay alpha (`CHudNightVision` `this+24`: 110, `+/-nvgadjust` 30..=220).
+    pub nvg_alpha: u8,
 }
 
 impl Default for HudExtrasContext<'_> {
@@ -1213,6 +1230,8 @@ impl Default for HudExtrasContext<'_> {
             con_color: [255, 180, 30],
             scr_centertime: 2.0,
             local_team: None,
+            radar_visible: true,
+            nvg_alpha: 110,
         }
     }
 }
@@ -1234,17 +1253,25 @@ impl HudExtrasContext<'_> {
         }
         self.hud_fastswitch = cvars.get_bool("hud_fastswitch");
         self.cl_radartype = cvars.get_bool("cl_radartype");
+        self.radar_visible = cvars.radar_visible();
+        self.nvg_alpha = cvars.nvg_adjust().clamp(0, 255) as u8;
         let ct = cvars.get_f32("scr_centertime");
         if ct.is_finite() && ct > 0.0 {
             self.scr_centertime = ct;
         }
-        let mut nums = cvars
-            .get_str("con_color")
-            .split_whitespace()
-            .filter_map(|p| p.parse::<u8>().ok());
-        if let (Some(r), Some(g), Some(b)) = (nums.next(), nums.next(), nums.next()) {
-            self.con_color = [r, g, b];
+        if let Some(c) = parse_con_color(cvars.get_str("con_color")) {
+            self.con_color = c;
         }
+    }
+}
+
+/// `con_color` cvar (`"R G B"`, 0..255 each) as used by the engine for console/notify text;
+/// `None` for anything that is not three bytes.
+pub fn parse_con_color(s: &str) -> Option<[u8; 3]> {
+    let mut nums = s.split_whitespace().filter_map(|p| p.parse::<u8>().ok());
+    match (nums.next(), nums.next(), nums.next()) {
+        (Some(r), Some(g), Some(b)) => Some([r, g, b]),
+        _ => None,
     }
 }
 
@@ -1310,20 +1337,13 @@ fn draw_cs16_hud_impl(
     // 1. Night vision overlay and the sniper scope mask (also active in `OBS_IN_EYE == 4`).
     let first_person_view = hud.alive || extras.observer_mode == 4;
     if first_person_view && state.night_vision {
+        // `CHudNightVision::Draw` (client.dll 0x1005ce50): one full-screen `FillRGBA(50,225,50,alpha)`
+        // with the `nvgadjust` alpha (110 by default); no scanlines.
         painter.rect_filled(
             screen,
             0.0,
-            Color32::from_rgba_unmultiplied(20, 215, 45, 78),
+            Color32::from_rgba_unmultiplied(50, 225, 50, extras.nvg_alpha),
         );
-        let mut sy = screen.top();
-        let line_col = Color32::from_rgba_unmultiplied(0, 30, 0, 55);
-        while sy < screen.bottom() {
-            painter.line_segment(
-                [Pos2::new(screen.left(), sy), Pos2::new(screen.right(), sy)],
-                Stroke::new(1.0, line_col),
-            );
-            sy += 3.0;
-        }
     }
     if first_person_view && hud.scoped {
         draw_sniper_scope(&painter, screen, sprites);
@@ -2044,7 +2064,7 @@ fn draw_cs16_hud_impl(
     }
 
     // 7. Top-left: the radar of the teammates the server reports (`Radar`) and the bomb.
-    if vis.radar {
+    if vis.radar && extras.radar_visible {
         draw_radar_with_extras(&painter, sprites, hud, extras, scale);
     }
 
@@ -3199,7 +3219,7 @@ fn draw_radar_with_extras(
         };
         let dz = pos.z - hud.eye.z;
         let attrib = hud.hud.players.get(&slot).map_or(0, |p| p.attrib);
-        let is_vip_or_bomb = (attrib & (2 | 4)) != 0;
+        let is_vip_or_bomb = radar_is_bomb_or_vip_blip(attrib, local_team);
         let (player_dot_sz, [r, g, b, a]) = radar_player_dot_style(is_vip_or_bomb, dot_sz);
         draw_radar_dot(painter, ix, iy, dz, player_dot_sz, 0, r, g, b, a);
         let is_radio = extras
@@ -3769,6 +3789,181 @@ mod tests {
         assert!(filter_active_chat_entries(&chat, Some(&chat_times), 10.0, -1.0).is_empty());
     }
 
+    fn radar_fill_colors(
+        hud: &mut HudState,
+        local_team: &str,
+        eye: Vec3,
+    ) -> Vec<Color32> {
+        let names = BTreeMap::new();
+        let owned = HashSet::new();
+        let view = HudView {
+            hud,
+            now: 100.0,
+            time_sec: 0.0,
+            names: &names,
+            owned: &owned,
+            feed: &[],
+            chat: &[],
+            notify: &[],
+            center: None,
+            weapon_switch_timer: 0.0,
+            alive: true,
+            scoped: false,
+            eye,
+            yaw_deg: 0.0,
+            underwater_tint: None,
+        };
+        let extras = HudExtrasContext {
+            local_team: Some(local_team),
+            ..HudExtrasContext::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            ..Default::default()
+        });
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::unique("gap179_radar"),
+        ));
+        draw_radar_with_extras(&painter, None, &view, &extras, 1.0);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gap_179_radar_paints_violet_teammates_red_carriers_and_hides_the_dead_and_enemies() {
+        use cs_clientcore::hud::PlayerScore;
+        let violet = hud_additive_color(Color32::from_rgb(150, 75, 250), 235);
+        let red = hud_additive_color(Color32::from_rgb(250, 0, 0), 235);
+        let player = |team: &str, attrib: u8| PlayerScore {
+            team: team.to_string(),
+            attrib,
+            ..Default::default()
+        };
+        let mut hud = HudState::default();
+        // T team: a plain teammate, the bomb carrier, a dead teammate; plus a CT enemy.
+        hud.players.insert(2, player("TERRORIST", 0));
+        hud.players.insert(3, player("TERRORIST", 2));
+        hud.players.insert(4, player("TERRORIST", 1));
+        hud.players.insert(5, player("CT", 0));
+        for (slot, x) in [(2u8, 100.0), (3, 200.0), (4, 300.0), (5, 400.0)] {
+            hud.radar.insert(slot, Vec3::new(x, 0.0, 0.0));
+        }
+        let t_view = radar_fill_colors(&mut hud, "TERRORIST", Vec3::ZERO);
+        assert_eq!(t_view.iter().filter(|c| **c == violet).count(), 1, "one live teammate");
+        assert_eq!(t_view.iter().filter(|c| **c == red).count(), 1, "bomb carrier is red");
+
+        // The CT viewer never sees the T bomb carrier or T players (not on the same team).
+        let ct_view = radar_fill_colors(&mut hud, "CT", Vec3::ZERO);
+        assert_eq!(ct_view.iter().filter(|c| **c == red).count(), 0);
+        assert_eq!(ct_view.iter().filter(|c| **c == violet).count(), 1, "only the CT mate");
+
+        // A dropped (not planted) C4 blip is Terrorist-only.
+        hud.radar.clear();
+        hud.bomb = Some((Vec3::new(50.0, 0.0, 0.0), false));
+        let ct_bomb = radar_fill_colors(&mut hud, "CT", Vec3::ZERO);
+        let t_bomb = radar_fill_colors(&mut hud, "TERRORIST", Vec3::ZERO);
+        assert!(t_bomb.len() > ct_bomb.len(), "the T radar draws an extra C4 blip");
+    }
+
+    #[test]
+    fn gap_179_hideradar_stops_the_radar_and_drawradar_restores_it() {
+        let mut cvars = cs_cvar::CVarRegistry::new_with_defaults();
+        let mut extras = HudExtrasContext::default();
+        extras.apply_cvars(&cvars);
+        assert!(extras.radar_visible);
+        cvars.execute_script("hideradar");
+        extras.apply_cvars(&cvars);
+        assert!(!extras.radar_visible);
+        cvars.execute_script("drawradar");
+        extras.apply_cvars(&cvars);
+        assert!(extras.radar_visible);
+    }
+
+    #[test]
+    fn gap_219_nvg_overlay_is_one_green_fill_with_the_nvgadjust_alpha() {
+        let nvg_fill = |extras: &HudExtrasContext<'_>| -> Vec<Color32> {
+            let hud = HudState {
+                night_vision: true,
+                ..HudState::default()
+            };
+            let names = BTreeMap::new();
+            let owned = HashSet::new();
+            let view = HudView {
+                hud: &hud,
+                now: 1.0,
+                time_sec: 1.0,
+                names: &names,
+                owned: &owned,
+                feed: &[],
+                chat: &[],
+                notify: &[],
+                center: None,
+                weapon_switch_timer: 0.0,
+                alive: true,
+                scoped: false,
+                eye: Vec3::ZERO,
+                yaw_deg: 0.0,
+                underwater_tint: None,
+            };
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            });
+            draw_cs16_hud_with_runtime(
+                &ctx,
+                None,
+                &view,
+                extras,
+                &mut crate::ui::vgui2::VguiRuntime::new(),
+                None,
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.rect == screen => Some(r.fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut extras = HudExtrasContext::default();
+        assert_eq!(
+            nvg_fill(&extras),
+            vec![Color32::from_rgba_unmultiplied(50, 225, 50, 110)]
+        );
+        let mut cvars = cs_cvar::CVarRegistry::new_with_defaults();
+        for _ in 0..3 {
+            cvars.execute_script("+nvgadjust");
+        }
+        extras.apply_cvars(&cvars);
+        assert_eq!(
+            nvg_fill(&extras),
+            vec![Color32::from_rgba_unmultiplied(50, 225, 50, 140)]
+        );
+    }
+
+    #[test]
+    fn gap_179_bomb_blip_is_red_for_t_and_vip_blip_red_for_ct_only() {
+        assert!(radar_is_bomb_or_vip_blip(2, Some("TERRORIST")));
+        assert!(!radar_is_bomb_or_vip_blip(2, Some("CT")));
+        assert!(radar_is_bomb_or_vip_blip(4, Some("CT")));
+        assert!(!radar_is_bomb_or_vip_blip(4, Some("TERRORIST")));
+        assert!(radar_is_bomb_or_vip_blip(2, None) && radar_is_bomb_or_vip_blip(4, None));
+        assert!(!radar_is_bomb_or_vip_blip(0, Some("CT")));
+    }
+
     #[test]
     fn centerprint_and_radar_vip_dot_match_build_10210() {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
@@ -3776,8 +3971,8 @@ mod tests {
         assert_eq!(pos, Pos2::new(640.0, 280.0));
         assert_eq!(col, Color32::from_rgb(255, 180, 30));
 
-        assert_eq!(radar_player_dot_style(true, 2), (4, [255, 180, 30, 235]));
-        assert_eq!(radar_player_dot_style(false, 2), (2, [80, 240, 180, 235]));
+        assert_eq!(radar_player_dot_style(true, 2), (2, [250, 0, 0, 235]));
+        assert_eq!(radar_player_dot_style(false, 2), (2, [150, 75, 250, 235]));
 
         // World/fall deaths map to `d_skull`, never `[world]`.
         assert_eq!(killfeed_sprite_name("world"), "d_skull");

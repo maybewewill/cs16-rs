@@ -327,6 +327,7 @@ fn render_fv_into_renderer(
         lightstyles: &fv.lightstyles,
         lights: fv.lights,
         elights: &fv.elights,
+        inset: None,
     };
     let stats = renderer.render_frame(
         &cam,

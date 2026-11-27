@@ -440,11 +440,28 @@ pub fn evaluate_dhud_text_fx(
     Some((text.to_string(), alpha, false))
 }
 
+/// Screen position of world `xy` on an overview image drawn into `rect`. `screen_aspect` is the
+/// real screen width / height (retail `DrawOverviewLayer` places the image by the screen aspect,
+/// not by the aspect of the rect it is shown in).
+pub fn overview_marker_pos(
+    rect: Rect,
+    spec: &cs_assets::vgui_scripts::OverviewSpec,
+    screen_aspect: f32,
+    xy: [f32; 2],
+) -> Pos2 {
+    let uv = spec.world_to_overview_uv_aspect(xy, screen_aspect);
+    Pos2::new(
+        rect.left() + uv[0].clamp(0.02, 0.98) * rect.width(),
+        rect.top() + uv[1].clamp(0.02, 0.98) * rect.height(),
+    )
+}
+
 /// Render full-screen or spectator map overview (`overviews/<map>.txt` + `.bmp`) with player/bomb/hostage markers.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_overview_map(
     painter: &egui::Painter,
     rect: Rect,
+    screen_aspect: f32,
     ov: &OverviewMapTex,
     hud: &HudState,
     local_eye: Vec3,
@@ -461,13 +478,8 @@ pub fn draw_overview_map(
         Color32::WHITE,
     );
 
-    let to_screen = |xy: [f32; 2]| -> Pos2 {
-        let uv = ov.spec.world_to_overview_uv(xy);
-        Pos2::new(
-            rect.left() + uv[0].clamp(0.02, 0.98) * rect.width(),
-            rect.top() + uv[1].clamp(0.02, 0.98) * rect.height(),
-        )
-    };
+    let to_screen =
+        |xy: [f32; 2]| -> Pos2 { overview_marker_pos(rect, &ov.spec, screen_aspect, xy) };
 
     for (&slot, &pos) in &hud.radar {
         let p = to_screen([pos.x, pos.y]);
@@ -527,6 +539,23 @@ pub fn format_hud_text_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_122_overview_markers_use_the_screen_aspect_not_the_rect_aspect() {
+        // de_dust2 origin must land at the image centre on a 4:3 screen even when the overview is
+        // drawn into a differently shaped (shrunken) rect.
+        let spec = cs_assets::vgui_scripts::OverviewSpec::parse(
+            "global { ZOOM 1.50 ORIGIN -223 1097 -192 ROTATED 0 }",
+        );
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        let rect = screen.shrink2(Vec2::new(32.0, 72.0));
+        let aspect = screen.width() / screen.height();
+        let p = overview_marker_pos(rect, &spec, aspect, [-223.0, 1097.0]);
+        assert!((p.x - rect.center().x).abs() < 0.5 && (p.y - rect.center().y).abs() < 0.5);
+        // The wrong (rect) aspect would have moved it ~7% of the height off centre.
+        let wrong = overview_marker_pos(rect, &spec, rect.width() / rect.height(), [-223.0, 1097.0]);
+        assert!((wrong.y - rect.center().y).abs() > 10.0);
+    }
     use crate::input::step_inventory_cycle_mode;
     use cs_clientcore::hud::{CurrentWeapon, WeaponInfo};
 
