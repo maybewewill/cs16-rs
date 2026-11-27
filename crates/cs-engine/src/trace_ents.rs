@@ -9,8 +9,10 @@
 //! `rehlds/engine/mathlib.cpp` (`AngleVectors`, `AngleVectorsTranspose`), read 2026-11-21.
 //!
 //! Left out, on purpose:
-//! - `pfnShouldCollide` of the game, the `groupinfo` filters and `FMOVE_IGNORE_GLASS`: the
-//!   engine has no such hook, field or flag yet.
+//! - `pfnShouldCollide` of the game and the `groupinfo` filters: the engine has no such hook
+//!   or field yet. (`FMOVE_IGNORE_GLASS` is done: see [`FMOVE_IGNORE_GLASS`]; retail hw.dll
+//!   `SV_ClipToLinks` 0x10236210 skips an entity whose `rendermode` is not 0 unless it has
+//!   `FL_WORLDBRUSH`.)
 //! - `SV_CheckSphereIntersection` (`rehlds/engine/r_studio.cpp`, read 2026-11-21): called from
 //!   `SV_ClipToLinks` for entities that are not `SOLID_SLIDEBOX`, or, with `REHLDS_FIXES`, for
 //!   all when `sv_force_ent_intersection` is on. It never rejects an entity without
@@ -52,7 +54,7 @@ use crate::edict::{EdictId, EntVars};
 use crate::game::EngineApi;
 use crate::studio::StudioHull;
 use crate::world::consts::{
-    FL_MONSTER, FL_MONSTERCLIP, MOVETYPE_PUSH, MOVETYPE_PUSHSTEP, SOLID_BSP, SOLID_NOT,
+    FL_MONSTER, FL_MONSTERCLIP, FL_WORLDBRUSH, MOVETYPE_PUSH, MOVETYPE_PUSHSTEP, SOLID_BSP, SOLID_NOT,
     SOLID_TRIGGER,
 };
 
@@ -67,6 +69,27 @@ pub enum MoveFilter {
     /// As `Normal`, but entities with `FL_MONSTER` are hit with a box of +-15 around the moving
     /// one, which also widens the area searched for entities.
     Missile,
+}
+
+/// `FMOVE_IGNORE_GLASS`: the `fNoMonsters` bit that makes a move pass through every entity
+/// with a render mode (glass and the like) that is not a world brush. The low byte of the
+/// `fNoMonsters` argument is the [`MoveFilter`] (`MOVE_NORMAL` 0, `MOVE_NOMONSTERS` 1,
+/// `MOVE_MISSILE` 2).
+pub const FMOVE_IGNORE_GLASS: i32 = 0x100;
+
+impl MoveFilter {
+    /// Splits the `fNoMonsters` argument of `PF_traceline_DLL` / `TraceHull` / `SV_Move`
+    /// into the filter (low byte; an unknown value acts as `MOVE_NORMAL`, as retail's
+    /// `type == MOVE_NOMONSTERS` / `MOVE_MISSILE` tests do) and the `FMOVE_IGNORE_GLASS` bit.
+    #[must_use]
+    pub fn from_fmove(fmove: i32) -> (Self, bool) {
+        let filter = match fmove & 0xFF {
+            1 => Self::NoMonsters,
+            2 => Self::Missile,
+            _ => Self::Normal,
+        };
+        (filter, fmove & FMOVE_IGNORE_GLASS != 0)
+    }
 }
 
 /// A trace and the entity it hit.
@@ -226,6 +249,39 @@ impl EngineApi<'_> {
     ) -> EntTrace {
         self.move_counted(start, mins, maxs, end, filter, pass, false)
             .0
+    }
+
+    /// [`trace_box`](Self::trace_box) taking the raw `fNoMonsters` argument, so that the game
+    /// can pass `FMOVE_IGNORE_GLASS` along with `MOVE_*`.
+    pub fn trace_box_fmove(
+        &self,
+        start: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        end: Vec3,
+        fmove: i32,
+        pass: Option<EdictId>,
+    ) -> EntTrace {
+        let (filter, glass) = MoveFilter::from_fmove(fmove);
+        self.move_counted_glass(start, mins, maxs, end, filter, glass, pass, false)
+            .0
+    }
+
+    /// [`trace_line`](Self::trace_line) taking the raw `fNoMonsters` argument (see
+    /// [`trace_box_fmove`](Self::trace_box_fmove)).
+    pub fn trace_line_fmove(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        fmove: i32,
+        pass: Option<EdictId>,
+    ) -> EntTrace {
+        let pass = pass.unwrap_or_else(|| self.world());
+        let mut t = self.trace_box_fmove(start, Vec3::ZERO, Vec3::ZERO, end, fmove, Some(pass));
+        if t.ent.is_none() && in_world(start) && in_world(end) {
+            t.ent = Some(self.world());
+        }
+        t
     }
 
     /// `PF_TraceModel` (`SV_ClipMoveToEntity`): traces the box of `hull` from `start` to `end`
@@ -398,6 +454,22 @@ impl EngineApi<'_> {
         pass: Option<EdictId>,
         monster_clip: bool,
     ) -> (EntTrace, MoveStats) {
+        self.move_counted_glass(start, mins, maxs, end, filter, false, pass, monster_clip)
+    }
+
+    /// [`move_counted`](Self::move_counted) with `ignore_glass` (`FMOVE_IGNORE_GLASS`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn move_counted_glass(
+        &self,
+        start: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        end: Vec3,
+        filter: MoveFilter,
+        ignore_glass: bool,
+        pass: Option<EdictId>,
+        monster_clip: bool,
+    ) -> (EntTrace, MoveStats) {
         let mut stats = MoveStats::default();
         if !in_world(start) || !in_world(end) || !in_world(mins) || !in_world(maxs) {
             return (
@@ -450,6 +522,9 @@ impl EngineApi<'_> {
             } else if filter == MoveFilter::NoMonsters && touch.movetype != MOVETYPE_PUSHSTEP {
                 // Everything that is not a brush is a "monster", pushables apart.
                 continue;
+            }
+            if ignore_glass && touch.rendermode != 0 && touch.flags & FL_WORLDBRUSH == 0 {
+                continue; // `FMOVE_IGNORE_GLASS`: translucent entities are not hit
             }
             if let Some((_, p)) = pass_vars
                 && p.size.x != 0.0
@@ -1040,6 +1115,44 @@ mod tests {
             eng.point_contents_ents(Vec3::splat(f32::NAN)),
             CONTENTS_EMPTY
         );
+    }
+
+    #[test]
+    fn gap_006_ignore_glass_skips_translucent_entities_but_not_world_brushes() {
+        let mut f = Fixture::on(ServerMap::stub("t"), 64);
+        let mut eng = f.api();
+        let glass = boxed(&mut eng, SOLID_BBOX, Vec3::new(100.0, 0.0, 0.0), 16.0);
+        eng.ent_mut(glass).unwrap().rendermode = 2;
+        let (start, end) = (Vec3::ZERO, Vec3::new(200.0, 0.0, 0.0));
+        // Without the flag the translucent box stops the trace.
+        let t = eng.trace_line_fmove(start, end, 0, None);
+        assert_eq!(t.ent, Some(glass));
+        assert!(t.trace.fraction < 0.5);
+        // With it the trace flies through (and is the world's miss).
+        let t = eng.trace_line_fmove(start, end, FMOVE_IGNORE_GLASS, None);
+        assert_eq!(t.trace.fraction, 1.0);
+        assert_eq!(t.ent, Some(eng.world()));
+        // A box with rendermode 0 is still hit with the flag.
+        eng.ent_mut(glass).unwrap().rendermode = 0;
+        let t = eng.trace_line_fmove(start, end, FMOVE_IGNORE_GLASS, None);
+        assert_eq!(t.ent, Some(glass));
+        // Unbreakable glass carries FL_WORLDBRUSH and is still hit.
+        {
+            let v = eng.ent_mut(glass).unwrap();
+            v.rendermode = 2;
+            v.flags |= FL_WORLDBRUSH;
+        }
+        let t = eng.trace_line_fmove(start, end, FMOVE_IGNORE_GLASS, None);
+        assert_eq!(t.ent, Some(glass));
+        // The low byte still selects the monster filter alongside the flag.
+        assert_eq!(
+            MoveFilter::from_fmove(FMOVE_IGNORE_GLASS | 1),
+            (MoveFilter::NoMonsters, true)
+        );
+        assert_eq!(MoveFilter::from_fmove(2), (MoveFilter::Missile, false));
+        let mon = boxed(&mut eng, SOLID_SLIDEBOX, Vec3::new(50.0, 0.0, 0.0), 8.0);
+        let t = eng.trace_line_fmove(start, end, FMOVE_IGNORE_GLASS | 1, None);
+        assert_ne!(t.ent, Some(mon), "NoMonsters bit still honoured");
     }
 
     #[test]
