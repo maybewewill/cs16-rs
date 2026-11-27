@@ -457,13 +457,33 @@ impl<G: GameDll> Server<G> {
         let player = self.edicts.client(slot);
         let touched = std::mem::take(&mut self.world.player_impacts);
         let solid = self.edicts.get(player).is_some_and(|e| e.vars.solid != SOLID_NOT);
+        self.world.touch_time = Some(time);
         if solid {
             self.with_engine(|eng| eng.link_entity(player, true));
-            for (_, other) in touched.into_iter().filter(|&(p, _)| p == player) {
-                self.impact(other, player);
+            // The velocity the command ended with, put back after the impacts that ran under
+            // their own `deltavelocity` (when no touch changed it since).
+            let final_velocity = self.edicts.get(player).map(|e| e.vars.velocity);
+            let mut impact_velocity = None;
+            for (_, other, delta) in touched.into_iter().filter(|&(p, _, _)| p == player) {
+                if let Some(dv) = delta {
+                    if let Some(e) = self.edicts.get_mut(player) {
+                        e.vars.velocity = dv;
+                        impact_velocity = Some(dv);
+                    }
+                    self.impact(other, player);
+                    // Delivered now, while the player has the impact's velocity.
+                    self.dispatch_touches();
+                } else {
+                    self.impact(other, player);
+                }
+            }
+            if let (Some(set), Some(back)) = (impact_velocity, final_velocity)
+                && let Some(e) = self.edicts.get_mut(player)
+                && e.vars.velocity == set
+            {
+                e.vars.velocity = back;
             }
         }
-        self.world.touch_time = Some(time);
         self.dispatch_touches();
         self.world.touch_time = None;
     }

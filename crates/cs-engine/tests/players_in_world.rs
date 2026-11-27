@@ -428,3 +428,56 @@ fn commands_run_at_their_clients_time_base() {
         assert!((got - want).abs() < 1e-6, "{frametimes:?}");
     }
 }
+
+/// GAP-004: the touches the movement reports with a `deltavelocity` are delivered while the
+/// player's velocity is that impact velocity (`SV_ProcessImpacts`), and the velocity the
+/// command ended with is back afterwards.
+#[test]
+fn gap_004_impacts_run_under_their_deltavelocity() {
+    let mut h = harness(TestGame::default());
+    let mut probe = joined(&mut h);
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+        solid_box(eng, "wall2", SOLID_BBOX, Vec3::new(0.0, -500.0, 0.0), 8.0);
+    });
+    h.step(&mut [&mut probe], 1);
+    let wall = find(&h, "wall").expect("wall");
+    let wall2 = find(&h, "wall2").expect("wall2");
+    let me = player_id(&h);
+    // `test_mover` toucher states are recorded with the toucher's velocity at touch time.
+    h.server.game_mut().act(move |eng| eng.ent_mut(me).unwrap().classname = "test_mover".into());
+    h.step(&mut [&mut probe], 1);
+
+    let end_velocity = Vec3::new(1.0, 2.0, 3.0);
+    h.server.game_mut().usercmd_hook.set(move |eng, slot| {
+        let id = eng.client_edict(slot);
+        eng.ent_mut(id).unwrap().velocity = end_velocity;
+        eng.player_touched_with_velocity(id, wall, Vec3::new(0.0, 321.0, 0.0));
+        eng.player_touched_with_velocity(id, wall2, Vec3::new(0.0, -123.0, 0.0));
+        // A non-finite impact velocity counts as none: the velocity is left as it is.
+        eng.player_touched_with_velocity(id, wall, Vec3::NAN);
+    });
+    h.server.game_mut().mover_touch_states.clear();
+    probe.queue_cmd(forward(10));
+    h.step(&mut [&mut probe], 1);
+
+    let seen: Vec<Vec3> = h
+        .server
+        .game()
+        .mover_touch_states
+        .iter()
+        .filter(|(index, ..)| *index == me.index)
+        .map(|(_, _, velocity, _)| *velocity)
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            Vec3::new(0.0, 321.0, 0.0),
+            Vec3::new(0.0, -123.0, 0.0),
+            end_velocity
+        ],
+        "each touch of the player ran under its own deltavelocity"
+    );
+    let velocity = h.server.edicts().get(me).unwrap().vars.velocity;
+    assert_eq!(velocity, end_velocity, "the command's velocity is back");
+}

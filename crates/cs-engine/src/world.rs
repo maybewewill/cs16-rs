@@ -362,9 +362,10 @@ pub(crate) struct WorldLinks {
     /// The time the touches being dispatched run at: the command's `svtimebase` while
     /// `SV_ProcessImpacts` delivers a command's touches, `None` (the server time) otherwise.
     pub(crate) touch_time: Option<f64>,
-    /// Touches the movement of the player being run found, as `(player, other)`, until the
-    /// engine turns them into impacts after the command (`EngineApi::player_touched`).
-    pub(crate) player_impacts: Vec<(EdictId, EdictId)>,
+    /// Touches the movement of the player being run found, as `(player, other,
+    /// deltavelocity)`, until the engine turns them into impacts after the command
+    /// (`EngineApi::player_touched`, `EngineApi::player_touched_with_velocity`).
+    pub(crate) player_impacts: Vec<(EdictId, EdictId, Option<Vec3>)>,
     /// The players lag compensation has moved for the command being run (see `unlag.rs`), with
     /// where they really are; empty outside a command.
     pub(crate) moved_players: Vec<crate::unlag::MovedPlayer>,
