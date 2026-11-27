@@ -1811,7 +1811,8 @@ impl GameEntity for WeaponBox {
                         self.items[i].remove(at);
                         continue;
                     }
-                } else if i == PRIMARY_WEAPON_SLOT && player_ref(g, slot).is_some_and(|p| p.owns_shield)
+                } else if i == PRIMARY_WEAPON_SLOT
+                    && player_ref(g, slot).is_some_and(|p| p.owns_shield)
                 {
                     // A shield owner cannot take a primary weapon: it stays in the box.
                 } else {

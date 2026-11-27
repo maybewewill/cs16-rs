@@ -2,7 +2,8 @@
 //! ported from ReGameDLL_CS (`triggers.cpp`, `effects.cpp`, `subs.cpp`).
 
 use cs_engine::consts::{
-    EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, MOVETYPE_NONE, SOLID_NOT, SOLID_TRIGGER,
+    EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, MOVETYPE_NONE,
+    SOLID_NOT, SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi};
 use cs_proto48::tempent;

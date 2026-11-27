@@ -341,6 +341,12 @@ pub trait GameEntity: Send + 'static {
         false
     }
 
+    /// `CBaseEntity::HasTarget(targetname)` (a `CMultiManager` answers for the targets it
+    /// fires; `CMultiSource::Register` asks the managers). Defaults to `false`.
+    fn has_target(&self, _targetname: &str) -> bool {
+        false
+    }
+
     /// `CBaseEntity::IsTriggered(pActivator)`: whether this entity is currently active for
     /// master gating (`multisource`, `game_team_master`). Defaults to `true`.
     fn is_triggered(

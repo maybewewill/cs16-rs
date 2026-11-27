@@ -127,7 +127,8 @@ impl GameDll for Rig {
         to: &cs_proto48::delta::GoldSrcEntityState,
         marks: &mut cs_proto48::delta::DeltaMarks<'_>,
     ) {
-        self.game.delta_encode(encoder, current_player, from, to, marks);
+        self.game
+            .delta_encode(encoder, current_player, from, to, marks);
     }
 }
 
@@ -429,8 +430,7 @@ pub fn map_named(vfs: &Vfs, name: &str) -> ServerMap {
 /// scanned with `cs-assets`, not guessed.
 pub fn find_map_with_entity(vfs: &Vfs, class: &str) -> Option<String> {
     vfs.list_maps().into_iter().find(|name| {
-        BspMap::load(vfs, name)
-            .is_ok_and(|bsp| bsp.entities.iter().any(|e| e.classname() == class))
+        BspMap::load(vfs, name).is_ok_and(|bsp| bsp.entities.iter().any(|e| e.classname() == class))
     })
 }
 
