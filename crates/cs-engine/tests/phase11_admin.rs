@@ -75,6 +75,8 @@ fn password_and_ip_ban_reject_connecting_client() {
     let mut h = Harness::new(4);
     h.server.console_command("sv_password secret");
 
+    // Retail `SV_CheckPassword` exempts loopback peers, so the in-process probe gets in without
+    // the password (the `8BADPASSWORD` rejection of remote peers is covered in `server.rs`).
     let mut bad = h.add_probe("Bad");
     for _ in 0..40 {
         h.step(&mut [&mut bad], 1);
@@ -83,7 +85,7 @@ fn password_and_ip_ban_reject_connecting_client() {
         }
     }
     assert!(
-        matches!(bad.state(), ProbeState::Rejected(r) if r.contains("password")),
+        !matches!(bad.state(), ProbeState::Rejected(_)),
         "{:?}",
         bad.state()
     );

@@ -10,6 +10,13 @@ use crate::{CONNECTIONLESS_HEADER, PROTOCOL_VERSION};
 pub const S2C_CHALLENGE: u8 = b'A';
 pub const S2C_CONNECTION: u8 = b'B';
 pub const S2C_REJECT: u8 = b'9';
+/// `S2C_CONNREJECT`: `swds.dll` `SV_CheckPassword` answers a wrong `sv_password` with
+/// `\xFF\xFF\xFF\xFF8BADPASSWORD\0` (not a `9` reject).
+pub const S2C_CONNREJECT: u8 = b'8';
+/// `S2C_REDIRECT`: `\xFF\xFF\xFF\xFFL<address>\0`; the client then runs `connect <address>`.
+pub const S2C_REDIRECT: u8 = b'L';
+/// Text of the retail password rejection.
+pub const BAD_PASSWORD_TEXT: &str = "BADPASSWORD";
 pub const A2A_PRINT: u8 = b'l';
 
 /// Parsed connectionless (`0xFFFF_FFFF`) GoldSrc packet.
@@ -52,6 +59,10 @@ pub enum OobPacket {
         build: i32,
     },
     S2cReject(String),
+    /// `8<text>`: password rejection (`BADPASSWORD`).
+    S2cConnReject(String),
+    /// `L<address>`: connect elsewhere instead.
+    S2cRedirect(String),
     A2aPrint(String),
     ChallengeRcon,
     S2cChallengeRcon(u32),
@@ -174,6 +185,29 @@ pub fn encode_s2c_connection(
     w.into_bytes()
 }
 
+/// Server -> Client: `FFFFFFFF 8 BADPASSWORD 0` (retail `SV_CheckPassword`).
+pub fn encode_s2c_badpassword() -> Vec<u8> {
+    encode_s2c_connreject(BAD_PASSWORD_TEXT)
+}
+
+/// Server -> Client: connectionless `8<text>` NUL-terminated.
+pub fn encode_s2c_connreject(text: &str) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(text.len() + 8);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_u8(S2C_CONNREJECT);
+    w.write_str(text);
+    w.into_bytes()
+}
+
+/// Server -> Client: connectionless `L<address>` NUL-terminated.
+pub fn encode_s2c_redirect(address: &str) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(address.len() + 8);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_u8(S2C_REDIRECT);
+    w.write_str(address);
+    w.into_bytes()
+}
+
 /// Server → Client: `\xFF\xFF\xFF\xFF9<reason>\n\0`.
 pub fn encode_s2c_reject(reason: &str) -> Vec<u8> {
     let mut w = MsgWriter::with_capacity(reason.len() + 16);
@@ -278,6 +312,14 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
         S2C_REJECT => {
             let _ = r.read_u8()?;
             return Ok(OobPacket::S2cReject(r.read_str()?));
+        }
+        S2C_CONNREJECT => {
+            let _ = r.read_u8()?;
+            return Ok(OobPacket::S2cConnReject(r.read_str()?));
+        }
+        S2C_REDIRECT => {
+            let _ = r.read_u8()?;
+            return Ok(OobPacket::S2cRedirect(r.read_str()?));
         }
         A2A_PRINT => {
             let _ = r.read_u8()?;
@@ -557,6 +599,28 @@ mod tests {
         assert_eq!(
             parse_oob_packet(&ap).unwrap(),
             OobPacket::A2aPrint("hostname: test\n".to_string())
+        );
+    }
+
+    #[test]
+    fn gap_229_connreject_and_redirect_oob_roundtrip() {
+        let raw = encode_s2c_badpassword();
+        assert_eq!(&raw[4..], b"8BADPASSWORD\0");
+        assert_eq!(
+            parse_oob_packet(&raw).unwrap(),
+            OobPacket::S2cConnReject(BAD_PASSWORD_TEXT.to_string())
+        );
+        let raw = encode_s2c_redirect("10.0.0.2:27015");
+        assert_eq!(
+            parse_oob_packet(&raw).unwrap(),
+            OobPacket::S2cRedirect("10.0.0.2:27015".to_string())
+        );
+        // The legacy `9` reject still parses as before.
+        assert_eq!(
+            parse_oob_packet(&encode_s2c_reject("Server is full.
+")).unwrap(),
+            OobPacket::S2cReject("Server is full.
+".to_string())
         );
     }
 }

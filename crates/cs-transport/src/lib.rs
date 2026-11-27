@@ -46,6 +46,18 @@ pub enum PeerAddr {
     WebTransport(u32),
 }
 
+impl PeerAddr {
+    /// `true` for the in-process loopback transport and UDP peers on a loopback address
+    /// (retail `NET_IsLocalAddress`/`SV_CheckPassword` exemption).
+    pub fn is_loopback(&self) -> bool {
+        match self {
+            PeerAddr::Loopback(_) => true,
+            PeerAddr::Udp(addr) => addr.ip().is_loopback(),
+            PeerAddr::Web(_) | PeerAddr::WebTransport(_) => false,
+        }
+    }
+}
+
 impl fmt::Display for PeerAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

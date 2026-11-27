@@ -424,6 +424,8 @@ pub fn handle_oob(
         | OobPacket::S2cChallenge { .. }
         | OobPacket::S2cConnection { .. }
         | OobPacket::S2cReject(_)
+        | OobPacket::S2cConnReject(_)
+        | OobPacket::S2cRedirect(_)
         | OobPacket::A2aPrint(_)
         | OobPacket::ChallengeRcon
         | OobPacket::S2cChallengeRcon(_)
