@@ -565,6 +565,7 @@ fn bullet_impact_onto_solid_brush_entity_sets_entity_index_and_model_index() {
                 distance: 256.0,
                 bullet: BulletType::Mm762,
                 penetration: 2,
+                random_seed: 1,
             }),
         }),
     }];
