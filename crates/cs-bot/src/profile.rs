@@ -247,9 +247,12 @@ impl BotWeapon {
     /// Weapon category used for restriction checks and combat heuristics.
     pub const fn category(self) -> WeaponCategory {
         match self {
-            Self::Glock18 | Self::Usp | Self::P228 | Self::Deagle | Self::FiveSeven | Self::Elite => {
-                WeaponCategory::Pistol
-            }
+            Self::Glock18
+            | Self::Usp
+            | Self::P228
+            | Self::Deagle
+            | Self::FiveSeven
+            | Self::Elite => WeaponCategory::Pistol,
             Self::M3 | Self::Xm1014 => WeaponCategory::Shotgun,
             Self::Mac10 | Self::Tmp | Self::Mp5n | Self::Ump45 | Self::P90 => WeaponCategory::Smg,
             Self::Galil | Self::Famas | Self::Ak47 | Self::M4a1 | Self::Aug | Self::Sg552 => {
@@ -289,6 +292,32 @@ impl BotWeapon {
     /// True if this weapon has a secondary scope zoom (AUG/SG552 or sniper).
     pub const fn has_zoom(self) -> bool {
         self.is_sniper() || matches!(self, Self::Aug | Self::Sg552)
+    }
+
+    /// Magazine capacity of the weapon (retail CS 1.6 `ItemInfo.iMaxClip`); 0 for
+    /// weapons without a magazine (knife, grenades, C4, shield).
+    pub const fn max_clip(self) -> u16 {
+        match self {
+            Self::Glock18 | Self::FiveSeven | Self::G3sg1 => 20,
+            Self::Usp => 12,
+            Self::P228 => 13,
+            Self::Deagle => 7,
+            Self::Elite | Self::Mac10 | Self::Tmp | Self::Mp5n => 30,
+            Self::M3 => 8,
+            Self::Xm1014 => 7,
+            Self::Ump45 | Self::Famas => 25,
+            Self::P90 => 50,
+            Self::Galil => 35,
+            Self::Ak47 | Self::M4a1 | Self::Aug | Self::Sg552 | Self::Sg550 => 30,
+            Self::Scout | Self::Awp => 10,
+            Self::M249 => 100,
+            Self::ShieldGun
+            | Self::HeGrenade
+            | Self::Flashbang
+            | Self::SmokeGrenade
+            | Self::Knife
+            | Self::C4 => 0,
+        }
     }
 }
 
@@ -463,12 +492,29 @@ impl BotProfile {
 /// Errors produced when parsing a `BotProfile.db` document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileParseError {
-    UnexpectedEnd { line: usize },
-    UnterminatedBlock { name: String, line: usize },
-    UnknownTemplate { name: String, line: usize },
-    CyclicInheritance { template: String },
-    InvalidValue { key: String, value: String, line: usize },
-    InvalidHeader { line: usize, text: String },
+    UnexpectedEnd {
+        line: usize,
+    },
+    UnterminatedBlock {
+        name: String,
+        line: usize,
+    },
+    UnknownTemplate {
+        name: String,
+        line: usize,
+    },
+    CyclicInheritance {
+        template: String,
+    },
+    InvalidValue {
+        key: String,
+        value: String,
+        line: usize,
+    },
+    InvalidHeader {
+        line: usize,
+        text: String,
+    },
 }
 
 impl fmt::Display for ProfileParseError {
@@ -478,7 +524,10 @@ impl fmt::Display for ProfileParseError {
                 write!(f, "unexpected `End` outside profile block at line {line}")
             }
             Self::UnterminatedBlock { name, line } => {
-                write!(f, "unterminated profile/template block `{name}` starting at line {line}")
+                write!(
+                    f,
+                    "unterminated profile/template block `{name}` starting at line {line}"
+                )
             }
             Self::UnknownTemplate { name, line } => {
                 write!(f, "unknown BotProfile template `{name}` at line {line}")
@@ -743,11 +792,8 @@ impl BotProfileDb {
             return matching_unused[idx].clone();
         }
 
-        let any_unused: Vec<&BotProfile> = self
-            .profiles
-            .iter()
-            .filter(|p| !is_used(&p.name))
-            .collect();
+        let any_unused: Vec<&BotProfile> =
+            self.profiles.iter().filter(|p| !is_used(&p.name)).collect();
         if !any_unused.is_empty() {
             let idx = (mix64(rng_seed) as usize) % any_unused.len();
             return any_unused[idx].clone();
@@ -939,7 +985,10 @@ fn parse_profile_header(
     Ok((name, parents))
 }
 
-fn parse_attribute_line(line: &str, line_no: usize) -> Result<Option<BlockPatch>, ProfileParseError> {
+fn parse_attribute_line(
+    line: &str,
+    line_no: usize,
+) -> Result<Option<BlockPatch>, ProfileParseError> {
     let (key, val) = if let Some((k, v)) = line.split_once('=') {
         (k.trim(), unquote(v.trim()))
     } else {
@@ -996,7 +1045,9 @@ fn parse_attribute_line(line: &str, line_no: usize) -> Result<Option<BlockPatch>
     } else if key.eq_ignore_ascii_case("AimFocusInitial") {
         Ok(Some(BlockPatch::AimFocusInitial(parse_f32()?.max(0.0))))
     } else if key.eq_ignore_ascii_case("AimFocusDecay") {
-        Ok(Some(BlockPatch::AimFocusDecay(parse_f32()?.clamp(0.0, 1.0))))
+        Ok(Some(BlockPatch::AimFocusDecay(
+            parse_f32()?.clamp(0.0, 1.0),
+        )))
     } else if key.eq_ignore_ascii_case("AimFocusOffsetScale") {
         Ok(Some(BlockPatch::AimFocusOffsetScale(parse_f32()?.max(0.0))))
     } else if key.eq_ignore_ascii_case("AimFocusInterval") {
@@ -1005,19 +1056,22 @@ fn parse_attribute_line(line: &str, line_no: usize) -> Result<Option<BlockPatch>
         if val.eq_ignore_ascii_case("none") {
             Ok(Some(BlockPatch::ClearWeaponPreferences))
         } else {
-            let weapon = BotWeapon::from_alias(val).ok_or_else(|| ProfileParseError::InvalidValue {
+            let weapon =
+                BotWeapon::from_alias(val).ok_or_else(|| ProfileParseError::InvalidValue {
+                    key: key.to_string(),
+                    value: val.to_string(),
+                    line: line_no,
+                })?;
+            Ok(Some(BlockPatch::AddWeaponPreference(weapon)))
+        }
+    } else if key.eq_ignore_ascii_case("Cost") {
+        let c = val
+            .parse::<u8>()
+            .map_err(|_| ProfileParseError::InvalidValue {
                 key: key.to_string(),
                 value: val.to_string(),
                 line: line_no,
             })?;
-            Ok(Some(BlockPatch::AddWeaponPreference(weapon)))
-        }
-    } else if key.eq_ignore_ascii_case("Cost") {
-        let c = val.parse::<u8>().map_err(|_| ProfileParseError::InvalidValue {
-            key: key.to_string(),
-            value: val.to_string(),
-            line: line_no,
-        })?;
         Ok(Some(BlockPatch::Cost(c)))
     } else if key.eq_ignore_ascii_case("Difficulty") {
         let mask =
@@ -1028,18 +1082,22 @@ fn parse_attribute_line(line: &str, line_no: usize) -> Result<Option<BlockPatch>
             })?;
         Ok(Some(BlockPatch::Difficulty(mask)))
     } else if key.eq_ignore_ascii_case("VoicePitch") {
-        let p = val.parse::<u16>().map_err(|_| ProfileParseError::InvalidValue {
-            key: key.to_string(),
-            value: val.to_string(),
-            line: line_no,
-        })?;
+        let p = val
+            .parse::<u16>()
+            .map_err(|_| ProfileParseError::InvalidValue {
+                key: key.to_string(),
+                value: val.to_string(),
+                line: line_no,
+            })?;
         Ok(Some(BlockPatch::VoicePitch(p)))
     } else if key.eq_ignore_ascii_case("Skin") {
-        let s = val.parse::<u8>().map_err(|_| ProfileParseError::InvalidValue {
-            key: key.to_string(),
-            value: val.to_string(),
-            line: line_no,
-        })?;
+        let s = val
+            .parse::<u8>()
+            .map_err(|_| ProfileParseError::InvalidValue {
+                key: key.to_string(),
+                value: val.to_string(),
+                line: line_no,
+            })?;
         Ok(Some(BlockPatch::Skin(s)))
     } else if key.eq_ignore_ascii_case("Walk") {
         Ok(Some(BlockPatch::Walk(parse_bool()?)))
@@ -1072,11 +1130,17 @@ fn parse_attribute_line(line: &str, line_no: usize) -> Result<Option<BlockPatch>
     } else if key.eq_ignore_ascii_case("LookAngleDampingNormal") {
         Ok(Some(BlockPatch::LookDampingNormal(parse_f32()?.max(0.5))))
     } else if key.eq_ignore_ascii_case("LookAngleMaxAccelAttacking") {
-        Ok(Some(BlockPatch::LookMaxAccelAttacking(parse_f32()?.max(1.0))))
+        Ok(Some(BlockPatch::LookMaxAccelAttacking(
+            parse_f32()?.max(1.0),
+        )))
     } else if key.eq_ignore_ascii_case("LookAngleStiffnessAttacking") {
-        Ok(Some(BlockPatch::LookStiffnessAttacking(parse_f32()?.max(1.0))))
+        Ok(Some(BlockPatch::LookStiffnessAttacking(
+            parse_f32()?.max(1.0),
+        )))
     } else if key.eq_ignore_ascii_case("LookAngleDampingAttacking") {
-        Ok(Some(BlockPatch::LookDampingAttacking(parse_f32()?.max(0.5))))
+        Ok(Some(BlockPatch::LookDampingAttacking(
+            parse_f32()?.max(0.5),
+        )))
     } else {
         // Ignore unknown future extension attributes gracefully, matching Valve's parser.
         Ok(None)

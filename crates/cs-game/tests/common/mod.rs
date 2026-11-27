@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -367,7 +366,7 @@ pub fn entity(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 

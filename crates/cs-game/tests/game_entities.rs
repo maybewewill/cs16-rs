@@ -3,7 +3,6 @@
 //! that need the installed game return without assertions when it is absent.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -170,7 +169,7 @@ fn entity(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 

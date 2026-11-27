@@ -2,7 +2,7 @@
 //! (`PlayersShouldCollide`), `CustomWeaponSpec`, 1-line Protocol 48 `VfxOp` emission,
 //! and CS 1.6 mod-host gameplay natives.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use cs_assets::bsp::Entity;
@@ -290,19 +290,19 @@ impl CsHookSink for RecordingSink {
 fn spawn_map() -> ServerMap {
     let ents = vec![
         Entity {
-            properties: HashMap::from([("classname".into(), "worldspawn".into())]),
+            properties: vec![("classname".into(), "worldspawn".into())],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     ServerMap::stub_with_entities("de_dust2", ents)

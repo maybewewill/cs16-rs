@@ -4,7 +4,6 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -78,7 +77,7 @@ fn sounds(p: &Probe) -> Vec<SoundMsg> {
 
 fn spawn_entity(classname: &str) -> Entity {
     Entity {
-        properties: HashMap::from([("classname".to_string(), classname.to_string())]),
+        properties: vec![("classname".to_string(), classname.to_string())],
     }
 }
 

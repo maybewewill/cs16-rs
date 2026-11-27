@@ -692,3 +692,50 @@ fn a_removed_entity_still_takes_damage_until_it_is_freed() {
     });
     assert!(health < 1000.0);
 }
+
+/// A damageable entity whose box is `at` but whose `pev->origin` is the world origin, as a brush
+/// entity (`func_breakable`) is: its model carries the geometry, its origin stays `0 0 0`.
+fn brush_like(b: &mut Bench, n: usize) -> EdictId {
+    let id = nth(b, n);
+    b.run(move |_, eng| eng.ent_mut(id).unwrap().origin = Vec3::ZERO);
+    id
+}
+
+#[test]
+fn gap_076_radius_damage_measures_to_pev_origin_like_retail_mp_dll() {
+    // Retail mp.dll `RadiusDamage` (0x1006B800, non-CZ branch) and `RadiusDamage2` (0x1006B4D0)
+    // take the distance from the blast to `pev->origin`, not to `BodyTarget`/the trace end.
+    // The audit's "use BodyTarget" claim is not what retail does, so a brush-like entity (box at
+    // x=250, origin 0 0 0) loses `damage - |src - origin| * falloff`, not the (near-zero) damage
+    // of its far-away box centre.
+    let src = Vec3::new(0.0, 0.0, 100.0);
+    let mut b = arena(vec![target("250 0 100", &[("damageable", "1"), ("health", "1000")])]);
+    let t = brush_like(&mut b, 0);
+    b.run(move |game, eng| {
+        let me = eng.client_edict(0);
+        game.test_radius_damage(eng, src, None, None, Some(me), 100.0, 350.0, dmg::EXPLOSION);
+    });
+    let expected = 1000.0 - blast(100.0, 350.0, src, Vec3::ZERO);
+    assert!(expected < 1000.0 - 70.0, "fixture must make origin distance the short one");
+    assert_eq!(health_of(&mut b, t), expected);
+
+    // `RadiusDamage2` (planted C4): same distance rule, then capped at 75.
+    let mut b = arena(vec![target("250 0 100", &[("damageable", "1"), ("health", "1000")])]);
+    let t = brush_like(&mut b, 0);
+    b.run(move |game, eng| {
+        let me = eng.client_edict(0);
+        cs_game::grenade::radius_damage2(
+            game.state_mut(),
+            eng,
+            src,
+            None,
+            Some(me),
+            100.0,
+            350.0,
+            dmg::BLAST,
+        );
+    });
+    let expected = 1000.0 - blast(100.0, 350.0, src, Vec3::ZERO);
+    let got = health_of(&mut b, t);
+    assert!((got - expected).abs() < 1e-3, "got {got}, expected {expected}");
+}

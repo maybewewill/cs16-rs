@@ -347,10 +347,10 @@ fn hookchains_run_pre_post_and_support_override_and_supercede() {
         .unwrap();
 
     let ents = vec![cs_assets::bsp::Entity {
-        properties: std::collections::HashMap::from([(
+        properties: vec![(
             "classname".to_string(),
             "blocked_entity".to_string(),
-        )]),
+        )],
     }];
     let mut server = Server::new(
         ServerConfig::default(),

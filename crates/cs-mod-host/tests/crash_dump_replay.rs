@@ -7,7 +7,7 @@
 //!   the exact `FAULT` on buggy WASM / AMXX binaries and returning `PASS` with exact `EngineOp`s
 //!   and storage mutations on fixed binaries.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -82,16 +82,16 @@ fn make_v2_pkg(id: &str, toml_extra: &str, server_wat: &str) -> LoadedPackage {
 fn spawn_map() -> ServerMap {
     let ents = vec![
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     ServerMap::stub_with_entities("de_dust2", ents)

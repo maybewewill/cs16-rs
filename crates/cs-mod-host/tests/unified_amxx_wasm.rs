@@ -10,7 +10,7 @@
 //! 6. Real `CsGame` ReAPI (`rg_add_account`, `rg_give_item`, `rg_set_user_armor`, `get_member`/`set_member`)
 //!    and Hamsandwich (`Ham_TakeDamage` + `SetHamParamFloat`) alongside WASM hooks + `plugins.toml`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use cs_amxx::amxxfile::build_test_amxx_plugin;
 use cs_amxx::natives::{AS_ADD, CS_ARMOR_VESTHELM, ET_CONTINUE, FP_CELL, FP_STRING, HAM_HANDLED, HamFunction, reapi_member};
@@ -196,16 +196,16 @@ fn make_v2_pkg(id: &str, toml_extra: &str, server_wat: &str) -> LoadedPackage {
 fn spawn_map() -> ServerMap {
     let ents = vec![
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     ServerMap::stub_with_entities("de_dust2", ents)
