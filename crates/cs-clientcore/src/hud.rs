@@ -389,8 +389,12 @@ pub struct HudState {
     pub scenario_received_at: f64,
     /// `Geiger` radiation distance byte (`range / 4`; `0` or `>= 250` = silent).
     pub geiger_range: u8,
-    /// `Train` HUD gear indicator (`0` off, `1..=5` speed gear).
+    /// `Train` message byte (`0` off, `n` draws frame `n - 1` of `sprites/%d_train.spr`).
     pub train_speed: u8,
+    /// `BotProgress` bar (`CSProgressBar`), `None` while hidden.
+    pub bot_progress: Option<crate::cz_hud::BotProgress>,
+    /// `Tutor*` window state (gated off in stock cstrike, see [`crate::cz_hud::TutorHud`]).
+    pub tutor: crate::cz_hud::TutorHud,
     pub night_vision: bool,
     pub flashlight_on: bool,
     pub flash_battery: u8,
@@ -479,6 +483,8 @@ impl Default for HudState {
             scenario_received_at: 0.0,
             geiger_range: 0,
             train_speed: 0,
+            bot_progress: None,
+            tutor: crate::cz_hud::TutorHud::default(),
             night_vision: false,
             flashlight_on: false,
             flash_battery: 100,
@@ -1124,7 +1130,8 @@ impl HudState {
                 self.screen_shake = None;
                 self.status_icons.clear();
                 self.geiger_range = 0;
-                self.train_speed = 0;
+                // `CHudTrain::Reset` is an empty slot and `VidInit` only drops the sprite
+                // handle: `ResetHUD` does not clear the train indicator (client.dll 0x10069b50).
             }
             CsUserMsg::InitHud => self.initialized = true,
             // `HLTV(0, 0)` is CS 1.6's `NewRound` broadcast; clear round-scoped corpses cleanly.
@@ -1155,6 +1162,13 @@ impl HudState {
                         self.train_speed = gear;
                     }
                 }
+                "BotProgress" => {
+                    crate::cz_hud::apply_bot_progress(&mut self.bot_progress, payload);
+                }
+                "TutorText" => self.tutor.text(payload),
+                "TutorLine" => self.tutor.line(payload),
+                "TutorState" => self.tutor.state(payload),
+                "TutorClose" => self.tutor.close(payload),
                 _ => {
                     self.unknown_total = self.unknown_total.saturating_add(1);
                     if self.unknown_messages.len() >= UNKNOWN_CAPACITY {

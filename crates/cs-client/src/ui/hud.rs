@@ -259,6 +259,10 @@ pub struct HudSprites {
     /// Legacy/weapon-script `zoom` sprite (`sprites/sniper_scope.spr` / `sprites/ch_sniper.spr`),
     /// loaded with GoldSrc `AlphaTest` palette-index 255 transparency.
     sniper_scope_spr: Option<(TextureHandle, [f32; 2])>,
+    /// `sprites/{320,640}_train.spr` (`CHudTrain`).
+    train_sprites: Vec<crate::ui::cz_hud::TrainSprite>,
+    /// `CSProgressBar.res` layout + scheme colours, when the VFS has the file.
+    bot_progress_assets: Option<crate::ui::cz_hud::BotProgressAssets>,
 }
 
 /// Load `sniper_scope.spr` / `ch_sniper.spr` from VFS (preferring `weapon_awp.txt` `zoom` entry
@@ -506,6 +510,8 @@ impl HudSprites {
             radar_opaque_tex,
             scope_arcs,
             sniper_scope_spr,
+            train_sprites: crate::ui::cz_hud::load_train_sprites(ctx, vfs),
+            bot_progress_assets: crate::ui::cz_hud::load_bot_progress_assets(vfs),
         }
     }
 
@@ -1424,6 +1430,41 @@ fn draw_cs16_hud_impl(
         state.hidden,
         state.timer_visible,
     );
+
+    // 2b. `Train` speed indicator and the `BotProgress` bar (client.dll `CHudTrain`, `CCSProgressBar`).
+    if (state.hidden & HIDEHUD_ALL) == 0 {
+        if state.train_speed != 0
+            && let Some(sp) = sprites
+        {
+            crate::ui::cz_hud::draw_train(
+                &painter,
+                &sp.train_sprites,
+                screen,
+                state.train_speed,
+                num_h,
+            );
+        }
+        if let Some(bar) = state.bot_progress.as_ref()
+            && let Some(assets) = sprites.and_then(|sp| sp.bot_progress_assets.as_ref())
+            && let Some(layout) =
+                crate::ui::cz_hud::bot_progress_layout(&assets.doc, screen, bar.percent)
+        {
+            crate::ui::cz_hud::paint_bot_progress_boxes(&painter, assets, &layout);
+            let (title, text) = crate::ui::cz_hud::bot_progress_labels(bar);
+            for (rect, label) in [(layout.title, title), (layout.text, text)] {
+                hud_paint_text(
+                    ctx,
+                    &painter,
+                    &mut font_ctx,
+                    egui::Align2::LEFT_TOP,
+                    rect.min,
+                    label,
+                    14.0 * scale,
+                    HUD_AMBER,
+                );
+            }
+        }
+    }
 
     // 3. Bottom-left: health and armor (`640hud7` cross, suit, digits) matching `FUN_1004d9e0` & `FUN_10046f20`.
     if vis.health_armor {
