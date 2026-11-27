@@ -1195,13 +1195,25 @@ impl<G: GameDll> Server<G> {
         for payload in payloads {
             // The parser does not tell a bad `clc_move` checksum from other errors, so every
             // unparsable payload counts as a bad move.
-            let Ok(messages) = parse_clc_stream(&payload, &schema, incoming.sequence) else {
+            let messages = match parse_clc_stream(&payload, &schema, incoming.sequence) {
+                Ok(messages) => messages,
+                Err(cs_proto48::ProtoError::InvalidPayload(reason))
+                    if reason == cs_proto48::messages::CMD_MAXBACKUP_HIT =>
+                {
+                    // Retail `SV_ParseMove` drops the client at once rather than counting.
+                    self.net_stats.payloads_rejected += 1;
+                    self.release_slot(slot, Some(cs_proto48::messages::CMD_MAXBACKUP_HIT));
+                    self.drain_outbox();
+                    return;
+                }
+                Err(_) => {
                 self.net_stats.payloads_rejected += 1;
                 self.count_bad_move(slot);
                 if self.clients[index].is_free() {
                     return;
                 }
                 continue;
+                }
             };
             // At most one sign-on stage command is honoured per payload.
             let mut stage_done = false;

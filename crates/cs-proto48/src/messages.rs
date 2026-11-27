@@ -2866,6 +2866,7 @@ pub fn write_clc_fileconsistency(w: &mut MsgWriter, payload: &[u8]) {
 fn encode_clc_move_body(
     usercmd_schema: &DeltaSchema,
     packet_loss: u8,
+    voice_loopback: bool,
     num_backup: u8,
     cmds_newest_first: &[GoldSrcUserCmd],
 ) -> Vec<u8> {
@@ -2873,7 +2874,7 @@ fn encode_clc_move_body(
     let num_cmds = total.saturating_sub(num_backup as usize) as u8;
 
     let mut body = MsgWriter::with_capacity(64);
-    body.write_u8(packet_loss & 0x7F);
+    body.write_u8((packet_loss & 0x7F) | (u8::from(voice_loopback) << 7));
     body.write_u8(num_backup);
     body.write_u8(num_cmds);
 
@@ -2896,7 +2897,7 @@ pub fn clc_move_body_len(
     num_backup: u8,
     cmds_newest_first: &[GoldSrcUserCmd],
 ) -> usize {
-    encode_clc_move_body(usercmd_schema, 0, num_backup, cmds_newest_first).len()
+    encode_clc_move_body(usercmd_schema, 0, false, num_backup, cmds_newest_first).len()
 }
 
 /// Encode `clc_move` (opcode 2) with exact GoldSrc `COM_BlockSequenceCRCByte` + `COM_Munge`
@@ -2914,7 +2915,38 @@ pub fn write_clc_move(
     num_backup: u8,
     cmds_newest_first: &[GoldSrcUserCmd],
 ) {
-    let total = cmds_newest_first.len();
+    write_clc_move_ex(
+        w,
+        usercmd_schema,
+        outgoing_sequence,
+        packet_loss,
+        false,
+        num_backup,
+        cmds_newest_first,
+    );
+}
+
+/// Retail `SV_ParseMove` kicks a client whose `numbackup + numcmds` exceeds this
+/// (`swds.dll`: `total > 0x3E` -> "CMD_MAXBACKUP hit").
+pub const MAX_CLC_MOVE_CMDS: usize = 62;
+
+/// Disconnect reason retail uses when a `clc_move` carries too many commands.
+pub const CMD_MAXBACKUP_HIT: &str = "CMD_MAXBACKUP hit";
+
+/// [`write_clc_move`] with the `voice_loopback` flag (bit 7 of the first body byte; the low 7
+/// bits are the packet-loss percentage). Never emits more than [`MAX_CLC_MOVE_CMDS`] commands:
+/// backup commands are trimmed first, then the oldest new commands.
+pub fn write_clc_move_ex(
+    w: &mut MsgWriter,
+    usercmd_schema: &DeltaSchema,
+    outgoing_sequence: u32,
+    packet_loss: u8,
+    voice_loopback: bool,
+    num_backup: u8,
+    cmds_newest_first: &[GoldSrcUserCmd],
+) {
+    let total = cmds_newest_first.len().min(MAX_CLC_MOVE_CMDS);
+    let cmds_newest_first = &cmds_newest_first[..total];
     let mut backups = usize::from(num_backup).min(total);
     let mut new_count = total - backups;
     let mut body_bytes = loop {
@@ -2922,6 +2954,7 @@ pub fn write_clc_move(
         let bytes = encode_clc_move_body(
             usercmd_schema,
             packet_loss,
+            voice_loopback,
             backups as u8,
             &cmds_newest_first[..end],
         );
@@ -2979,6 +3012,9 @@ pub fn parse_clc_stream(
                 let num_backup = br.read_u8()?;
                 let num_cmds = br.read_u8()?;
                 let total = (num_backup as usize) + (num_cmds as usize);
+                if total > MAX_CLC_MOVE_CMDS {
+                    return Err(ProtoError::InvalidPayload(CMD_MAXBACKUP_HIT.to_string()));
+                }
                 let mut cmds_oldest_first = Vec::with_capacity(total);
                 let mut cur = GoldSrcUserCmd::default();
                 for _ in 0..total {
@@ -3228,6 +3264,71 @@ mod tests {
             other => panic!("unexpected clc: {other:?}"),
         }
         assert_eq!(clc_msgs[2], ClcMessage::StringCmd("jointeam 2".to_string()));
+    }
+
+    fn gap_019_frame(body: &[u8], seq: u32) -> Vec<u8> {
+        let mut body = body.to_vec();
+        let crc = com_block_sequence_crc_byte(&body, seq);
+        com_munge(&mut body, seq as i32);
+        let mut out = vec![clc::MOVE, body.len() as u8, crc];
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn gap_019_clc_move_cmd_cap_and_voice_loopback() {
+        let reg = DeltaRegistry::cs16_default();
+        let schema = reg.get("usercmd_t").unwrap();
+        let cmd = |n: u8| GoldSrcUserCmd {
+            msec: n,
+            ..Default::default()
+        };
+
+        // Voice loopback bit survives a write/parse round trip; loss stays 7 bits.
+        let mut w = MsgWriter::new();
+        write_clc_move_ex(&mut w, schema, 9, 0xFF, true, 1, &[cmd(10), cmd(11)]);
+        match &parse_clc_stream(w.as_slice(), schema, 9).unwrap()[0] {
+            ClcMessage::Move {
+                voice_loopback,
+                packet_loss,
+                ..
+            } => {
+                assert!(*voice_loopback);
+                assert_eq!(*packet_loss, 0x7F);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let mut w = MsgWriter::new();
+        write_clc_move(&mut w, schema, 9, 5, 1, &[cmd(10), cmd(11)]);
+        match &parse_clc_stream(w.as_slice(), schema, 9).unwrap()[0] {
+            ClcMessage::Move { voice_loopback, .. } => assert!(!*voice_loopback),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // The writer never exceeds the retail cap, even when asked for 80 commands.
+        let many: Vec<GoldSrcUserCmd> = (0..80u8).map(|i| cmd(1 + i % 50)).collect();
+        let mut w = MsgWriter::new();
+        write_clc_move_ex(&mut w, schema, 3, 0, false, 2, &many);
+        match &parse_clc_stream(w.as_slice(), schema, 3).unwrap()[0] {
+            ClcMessage::Move { cmds, .. } => assert!(cmds.len() <= MAX_CLC_MOVE_CMDS),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // A hostile client claiming 63 commands is refused with the retail reason, 62 is fine.
+        for (total, ok) in [(62usize, true), (63, false)] {
+            let cmds: Vec<GoldSrcUserCmd> = (0..total).map(|_| cmd(1)).collect();
+            let body = encode_clc_move_body(schema, 0, false, 0, &cmds);
+            let framed = gap_019_frame(&body, 4);
+            let res = parse_clc_stream(&framed, schema, 4);
+            if ok {
+                res.unwrap();
+            } else {
+                match res.unwrap_err() {
+                    ProtoError::InvalidPayload(m) => assert_eq!(m, CMD_MAXBACKUP_HIT),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
     }
 
     fn gap_018_server_info(max_clients: u8) -> ServerInfoMsg {
