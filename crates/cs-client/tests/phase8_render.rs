@@ -332,8 +332,10 @@ fn bsp_animated_toggleable_and_scroll_textures() {
     .collect();
     let table = TextureAnimTable::from_textures(&textures);
     assert_eq!(table.resolve(3, 0.0, 0.0), 3);
-    assert_eq!(table.resolve(3, 0.25, 0.0), 4);
-    assert_eq!(table.resolve(3, 0.45, 0.0), 5);
+    // Retail GoldSrc `R_TextureAnimation` steps at `(int)(cl.time * 10)` (10 fps), 3-frame loop.
+    assert_eq!(table.resolve(3, 0.15, 0.0), 4);
+    assert_eq!(table.resolve(3, 0.25, 0.0), 5);
+    assert_eq!(table.resolve(3, 0.45, 0.0), 4);
     assert_eq!(table.resolve(0, 0.0, 0.0), 0);
     assert_eq!(table.resolve(0, 0.0, 1.0), 2);
     let scroll_flag: u32 = SURF_FLAG_SCROLL;
