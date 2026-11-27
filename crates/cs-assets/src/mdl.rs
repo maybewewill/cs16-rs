@@ -18,6 +18,8 @@ pub const MDL_VERSION: i32 = 10;
 /// 2048 ([`MAXSTUDIOBONES`], the `StudioPoseData` limit); these leave room above them.
 const MAX_PARSED_BONES: usize = 512;
 const MAX_PARSED_SEQUENCES: usize = 4096;
+/// Bone-frames [`studio_bounds`] evaluates at most (retail models stay below 210 000).
+const MAX_BOUNDS_WORK: usize = 8 * 1024 * 1024;
 
 pub const STUDIO_NF_FLATSHADE: i32 = 0x0001;
 pub const STUDIO_NF_CHROME: i32 = 0x0002;
@@ -1310,10 +1312,11 @@ fn decode_sequence_blends_budgeted(
                 *slot = read_u16(data, anim_base + ch * 2).unwrap_or(0) as usize;
             }
             let mut frames = vec![[0.0f32; 6]; num_frames];
-            for (f, frame_vals) in frames.iter_mut().enumerate() {
-                for (ch, &rel_off) in offsets.iter().enumerate() {
-                    if rel_off != 0 {
-                        frame_vals[ch] = decode_anim_value(data, anim_base + rel_off, f);
+            for (ch, &rel_off) in offsets.iter().enumerate() {
+                if rel_off != 0 {
+                    let values = anim_channel_values(data, anim_base + rel_off, num_frames, 2048);
+                    for (frame_vals, v) in frames.iter_mut().zip(values) {
+                        frame_vals[ch] = v;
                     }
                 }
             }
@@ -1435,32 +1438,36 @@ fn remap_mesh_textures(
     }
 }
 
-fn decode_anim_value(data: &[u8], start_offset: usize, target_frame: usize) -> f32 {
-    let mut ptr = start_offset;
-    let mut k = target_frame;
-    let mut guard = 0usize;
-    while ptr + 2 <= data.len() && guard < 2048 {
-        guard += 1;
-        let valid = data[ptr] as usize;
-        let total = data[ptr + 1] as usize;
+/// The value of one animation channel (`mstudioanimvalue_t` runs starting at `start`) for each of
+/// `num_frames` frames, in one pass over the runs. A frame whose run is not found within
+/// `max_runs` runs, whose run header is outside the file, or that follows a run of no frames is
+/// 0. Reading a frame at a time from the start of the channel (the original walk) costs
+/// `frames * runs` steps, which a hostile file turns into minutes of work.
+fn anim_channel_values(data: &[u8], start: usize, num_frames: usize, max_runs: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; num_frames];
+    let mut ptr = start;
+    let mut first = 0usize;
+    let mut runs = 0usize;
+    while first < num_frames && runs < max_runs {
+        let (Some(&valid), Some(&total)) =
+            (data.get(ptr), ptr.checked_add(1).and_then(|p| data.get(p)))
+        else {
+            break;
+        };
+        let (valid, total) = (usize::from(valid), usize::from(total));
         if total == 0 {
-            return 0.0;
+            break;
         }
-        if k < total {
-            let idx = if valid == 0 {
-                0
-            } else if k < valid {
-                k
-            } else {
-                valid - 1
-            };
-            let val_off = ptr + 2 + idx * 2;
-            return read_i16(data, val_off).unwrap_or(0) as f32;
+        runs += 1;
+        let end = first.saturating_add(total).min(num_frames);
+        for (k, slot) in out[first..end].iter_mut().enumerate() {
+            let idx = if valid == 0 { 0 } else { k.min(valid - 1) };
+            *slot = read_i16(data, ptr + 2 + idx * 2).map_or(0.0, f32::from);
         }
-        k -= total;
+        first = first.saturating_add(total);
         ptr += (valid + 1) * 2;
     }
-    0.0
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1883,43 +1890,15 @@ impl StudioPoseData {
     }
 }
 
-fn eval_studio_anim_pos(data: &[u8], anim_off: usize, chan: usize, frame: usize) -> f32 {
-    let Ok(rel) = read_u16(data, anim_off + chan * 2) else {
-        return 0.0;
-    };
-    if rel == 0 {
-        return 0.0;
-    }
-    let mut p = anim_off + usize::from(rel);
-    let mut k = frame;
-    let mut steps = 0usize;
-    while steps < 4096 {
-        steps += 1;
-        let Some(&valid) = data.get(p) else {
-            return 0.0;
-        };
-        let Some(&total) = data.get(p + 1) else {
-            return 0.0;
-        };
-        let valid = usize::from(valid);
-        let total = usize::from(total);
-        if total == 0 {
-            return 0.0;
+/// The value of position channel `chan` of the bone whose `mstudioanim_t` is at `anim_off`, for
+/// each of `num_frames` frames (see [`anim_channel_values`]; this walk allows 4096 runs).
+fn studio_anim_pos_values(data: &[u8], anim_off: usize, chan: usize, num_frames: usize) -> Vec<f32> {
+    match read_u16(data, anim_off + chan * 2) {
+        Ok(rel) if rel != 0 => {
+            anim_channel_values(data, anim_off + usize::from(rel), num_frames, 4096)
         }
-        if k < total {
-            let idx = if k < valid {
-                k
-            } else {
-                valid.saturating_sub(1)
-            };
-            return read_i16(data, p + 2 + idx * 2)
-                .map(f32::from)
-                .unwrap_or(0.0);
-        }
-        k -= total;
-        p += (valid + 1) * 2;
+        _ => vec![0.0; num_frames],
     }
-    0.0
 }
 
 fn bound_vertex(
@@ -1977,6 +1956,10 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     let mut mins = [0.0f32; 3];
     let mut maxs = [0.0f32; 3];
     let mut vert_count = 0usize;
+    // Bodyparts may share one submodel table and submodels one vertex table: charge what is
+    // walked, and the per-frame work below, so a small file cannot make this run for minutes.
+    let mut budget = DecodeBudget::default();
+    let mut work = 0usize;
 
     for i in 0..num_bodyparts {
         let bp = bodypart_index + i * 76;
@@ -1990,6 +1973,9 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
             let num_verts = usize::try_from(read_i32(data, m + 80).ok()?).ok()?;
             let vert_index = usize::try_from(read_i32(data, m + 88).ok()?).ok()?;
             if vert_index.checked_add(num_verts.checked_mul(12)?)? > data.len() {
+                return None;
+            }
+            if !budget.take_submodel() || !budget.take_geometry(num_verts) {
                 return None;
             }
             for k in 0..num_verts {
@@ -2033,11 +2019,22 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
                 read_f32(data, bo + 92).ok()?,
                 read_f32(data, bo + 96).ok()?,
             ];
-            for k in 0..num_frames {
-                let mut pos = [0.0f32; 3];
-                for a in 0..3 {
-                    pos[a] = val[a] + eval_studio_anim_pos(data, anim_off, a, k) * scl[a];
-                }
+            work = work.checked_add(num_frames)?;
+            if work > MAX_BOUNDS_WORK {
+                return None;
+            }
+            let channels = [
+                studio_anim_pos_values(data, anim_off, 0, num_frames),
+                studio_anim_pos_values(data, anim_off, 1, num_frames),
+                studio_anim_pos_values(data, anim_off, 2, num_frames),
+            ];
+            let [cx, cy, cz] = &channels;
+            for ((x, y), z) in cx.iter().zip(cy).zip(cz) {
+                let pos = [
+                    val[0] + x * scl[0],
+                    val[1] + y * scl[1],
+                    val[2] + z * scl[2],
+                ];
                 bound_vertex(&mut bone_mins, &mut bone_maxs, &mut bone_count, pos)?;
             }
         }
@@ -2176,6 +2173,77 @@ fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, MdlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The original walk: one frame at a time from the start of the channel.
+    fn per_frame_reference(data: &[u8], start: usize, frame: usize, max_runs: usize) -> f32 {
+        let (mut ptr, mut k, mut guard) = (start, frame, 0usize);
+        while ptr + 2 <= data.len() && guard < max_runs {
+            guard += 1;
+            let valid = data[ptr] as usize;
+            let total = data[ptr + 1] as usize;
+            if total == 0 {
+                return 0.0;
+            }
+            if k < total {
+                let idx = if valid == 0 { 0 } else { k.min(valid - 1) };
+                return read_i16(data, ptr + 2 + idx * 2).map_or(0.0, f32::from);
+            }
+            k -= total;
+            ptr += (valid + 1) * 2;
+        }
+        0.0
+    }
+
+    #[test]
+    fn gap_293_channel_values_match_the_per_frame_walk() {
+        // Deterministic noise with small `valid`/`total` bytes so runs of every shape occur,
+        // including zero totals, runs past the end and valid > total.
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..300 {
+            let len = 8 + (next() % 120) as usize;
+            let data: Vec<u8> = (0..len)
+                .map(|i| {
+                    let r = next();
+                    if i % 2 == 0 || round % 3 == 0 {
+                        (r % 7) as u8
+                    } else {
+                        r as u8
+                    }
+                })
+                .collect();
+            let start = (next() % 6) as usize;
+            let frames = 1 + (next() % 40) as usize;
+            for max_runs in [2048, 3] {
+                let fast = anim_channel_values(&data, start, frames, max_runs);
+                for (f, &got) in fast.iter().enumerate() {
+                    let want = per_frame_reference(&data, start, f, max_runs);
+                    assert_eq!(got, want, "round {round} frame {f} max_runs {max_runs}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gap_293_a_long_hostile_channel_is_decoded_in_one_pass() {
+        // 3000 one-frame runs, asked for 200 000 frames: the per-frame walk would take
+        // ~6e8 steps; one pass is linear in the frames.
+        let mut data = Vec::new();
+        for _ in 0..3000 {
+            data.extend_from_slice(&[1, 1, 7, 0]);
+        }
+        let started = std::time::Instant::now();
+        let values = anim_channel_values(&data, 0, 200_000, 2048);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(values[0], 7.0);
+        assert_eq!(values[2047], 7.0);
+        assert_eq!(values[2048], 0.0, "past the 2048-run limit");
+    }
 
     #[test]
     fn studio_bounds_computes_mesh_vertex_bounds_and_rejects_bad_data() {

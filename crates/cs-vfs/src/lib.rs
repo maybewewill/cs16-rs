@@ -166,6 +166,9 @@ pub struct Vfs {
 
 /// Most bytes of downloaded files a [`Vfs`] without a disk root keeps in memory.
 pub const MAX_MEMORY_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+/// Most bytes [`Vfs::store_download`] writes to disk through one `Vfs` (and its clones): a
+/// server cannot fill the disk with repeated maximum-size files.
+pub const MAX_DISK_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// Largest single downloaded file [`Vfs::store_download`] keeps (`MAX_NETCHAN_DECOMPRESSED_SIZE`).
 pub const MAX_DOWNLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
 /// Directory (under the game root) downloads are written to, `%s/%s_downloads` in `hw.dll`.
@@ -184,6 +187,7 @@ enum DownloadEntry {
 struct DownloadLayer {
     files: HashMap<String, DownloadEntry>,
     memory_bytes: usize,
+    disk_bytes: usize,
 }
 
 impl Vfs {
@@ -504,8 +508,8 @@ impl Vfs {
     /// - the file exists already in any layer, a backend or an earlier download: a download
     ///   fills a gap and never replaces or shadows a game file;
     /// - it is empty or above [`MAX_DOWNLOAD_FILE_BYTES`];
-    /// - the disk write failed, or (without a disk root) memory is above
-    ///   [`MAX_MEMORY_DOWNLOAD_BYTES`].
+    /// - the disk write failed, or this `Vfs` already stored [`MAX_DISK_DOWNLOAD_BYTES`] on disk
+    ///   (or, without a disk root, [`MAX_MEMORY_DOWNLOAD_BYTES`] in memory).
     ///
     /// With a game root the file is written to `<root>/cstrike_downloads/<path>` (created, never
     /// truncated) and survives the session; every game layer on disk is asked as well, so the
@@ -533,8 +537,14 @@ impl Vfs {
             layer.memory_bytes += data.len();
             DownloadEntry::Memory(Arc::from(data))
         } else {
+            if layer.disk_bytes.saturating_add(data.len()) > MAX_DISK_DOWNLOAD_BYTES {
+                return false;
+            }
             match write_download_file(&self.root, &key, data) {
-                Some(path) => DownloadEntry::Disk(path),
+                Some(path) => {
+                    layer.disk_bytes += data.len();
+                    DownloadEntry::Disk(path)
+                }
                 None => return false,
             }
         };
