@@ -140,6 +140,8 @@ impl<G: GameDll> Server<G> {
     ///
     /// [`frame`]: Server::frame
     pub fn change_map(&mut self, map: ServerMap) {
+        // `maps/<old>_unload.cfg` runs while the old map is still current (`sub_1020C5F0`).
+        let _ = self.exec_map_unload_config();
         self.inactivate_fake_clients();
         self.with_game(|game, eng| game.server_deactivate(eng));
         for (client, view) in self.clients.iter_mut().zip(&mut self.views) {
@@ -167,6 +169,9 @@ impl<G: GameDll> Server<G> {
         self.map = map;
         self.activate_map();
         self.outbox.change_level = None;
+        // `mapchangecfgfile` and `maps/<map>_load.cfg` (and a listen server's own config) run for
+        // every spawned map; a map change they ask for waits for the caller like any other.
+        let _ = self.exec_map_load_configs();
         let mut reconnect = MsgWriter::new();
         write_svc_stufftext(&mut reconnect, "reconnect\n");
         let now = self.real_time;

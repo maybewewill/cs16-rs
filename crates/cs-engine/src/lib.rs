@@ -3,6 +3,7 @@
 mod api_entities;
 mod api_messages;
 pub mod bans;
+pub mod cfgexec;
 pub use bans::BanList;
 pub mod client;
 pub use cs_pm::collision;

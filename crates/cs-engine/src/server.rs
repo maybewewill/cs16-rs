@@ -144,6 +144,10 @@ pub struct Server<G: GameDll> {
     /// they run leaves the rest of the queue to that loop.
     pub(crate) in_fake_moves: bool,
     pub(crate) file_provider: Option<Box<dyn crate::downloads::ServerFileProvider>>,
+    /// Nesting depth of `exec`, so a config that executes itself stops.
+    pub(crate) exec_depth: u8,
+    /// A listen server re-runs `lservercfgfile` on every map change.
+    pub(crate) listen_server: bool,
     pub(crate) consistency_rules: BTreeMap<String, crate::downloads::ConsistencyRule>,
     pub(crate) customizations: crate::downloads::CustomizationStore,
     pub(crate) resource_cache: Vec<cs_proto48::messages::ResourceEntry>,
@@ -296,6 +300,8 @@ impl<G: GameDll> Server<G> {
             next_sendinfo_at: vec![0.0; slots],
             in_fake_moves: false,
             file_provider: None,
+            exec_depth: 0,
+            listen_server: false,
             consistency_rules: BTreeMap::new(),
             customizations: crate::downloads::CustomizationStore::default(),
             resource_cache: Vec::new(),

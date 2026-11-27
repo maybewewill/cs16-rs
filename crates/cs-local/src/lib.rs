@@ -372,7 +372,7 @@ pub fn load_decal_names(vfs: &Vfs) -> Vec<String> {
 /// on `map` with `game`, the Protocol 48 deltas, the vanilla cvars, the decal list of the game
 /// directory and the game files as the studio model loader (the players' hitboxes).
 pub fn new_server<G: GameDll>(cfg: ServerConfig, map: ServerMap, game: G, vfs: &Vfs) -> Server<G> {
-    new_server_with(cfg, map, game, Some(vfs), &[])
+    new_server_with(cfg, map, game, Some(vfs), &[], false)
 }
 
 /// The game directory as the engine's `dlfile` / consistency file source (`SV_Customization`
@@ -401,6 +401,7 @@ fn new_server_with<G: GameDll>(
     game: G,
     vfs: Option<&Vfs>,
     initial_cvars: &[(String, String)],
+    listen: bool,
 ) -> Server<G> {
     let mut cvars = vanilla_cvars();
     for (k, v) in initial_cvars {
@@ -414,6 +415,19 @@ fn new_server_with<G: GameDll>(
         let model_vfs = vfs.clone();
         server.set_model_loader(Arc::new(move |name| model_vfs.read_bytes(name).ok()));
         server.set_file_provider(Box::new(VfsFileProvider(vfs.clone())));
+        server.set_listen_server(listen);
+        // Retail runs `servercfgfile` once at dedicated start-up, then the map's configs
+        // (`mapchangecfgfile`, `maps/<map>_load.cfg`; a listen server's `lservercfgfile` with
+        // them) for the map it spawns. Anything the caller set explicitly is applied last.
+        if !listen {
+            let _ = server.exec_startup_config(false);
+        }
+        let _ = server.exec_map_load_configs();
+        for (k, v) in initial_cvars {
+            if !v.is_empty() {
+                server.set_cvar(k, v);
+            }
+        }
     }
     server
 }
@@ -617,6 +631,7 @@ impl LocalGame {
             game,
             vfs.as_ref(),
             &opts.initial_cvars,
+            true,
         )));
         Self::finish_start(server, vfs, opts)
     }
@@ -648,6 +663,7 @@ impl LocalGame {
             modded,
             vfs.as_ref(),
             &opts.initial_cvars,
+            true,
         )));
         Self::finish_start(server, vfs, opts)
     }
@@ -1368,5 +1384,30 @@ mod tests {
         assert!(provider.read_file("models/missing.mdl").is_none());
         assert!(provider.read_file("../models/test.mdl").is_none());
         assert!(provider.md5("models/test.mdl").is_some());
+    }
+
+    #[test]
+    fn gap_036_listen_server_runs_listenserver_cfg_and_keeps_explicit_cvars() {
+        let vfs = Vfs::from_memory([
+            (
+                "listenserver.cfg".to_string(),
+                b"sv_gravity 333\nmp_freezetime 6\n".to_vec(),
+            ),
+            ("maps/de_dust2_load.cfg".to_string(), b"mp_buytime 3\n".to_vec()),
+        ]);
+        let opts = LocalOptions {
+            max_clients: 4,
+            bots: 0,
+            text_menus: true,
+            initial_cvars: vec![("mp_freezetime".to_string(), "2".to_string())],
+            ..LocalOptions::default()
+        };
+        let local = LocalGame::start_with_map(ServerMap::stub("de_dust2"), Some(vfs), &opts)
+            .expect("listen server starts");
+        let server = local.server();
+        assert_eq!(server.cvar_str("sv_gravity"), "333");
+        assert_eq!(server.cvar_str("mp_buytime"), "3");
+        // An option the caller set explicitly wins over the config.
+        assert_eq!(server.cvar_str("mp_freezetime"), "2");
     }
 }
