@@ -2023,6 +2023,26 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         arch,
         "[compat] ATI TruForm N-patch tessellation",
     );
+    // Retail `hw.dll` names: `r_bmodelinterp`, `cl_fixmodelinterpolationartifacts` (engine) and
+    // `cl_gaitestimation` (read by the player studio renderer). All default to `1`.
+    reg.register(
+        "r_bmodelinterp",
+        "1",
+        CVarFlags::NONE,
+        "Interpolate moving brush entities",
+    );
+    reg.register(
+        "cl_fixmodelinterpolationartifacts",
+        "1",
+        CVarFlags::NONE,
+        "Smooth model interpolation across animtime discontinuities",
+    );
+    reg.register(
+        "cl_gaitestimation",
+        "1",
+        CVarFlags::NONE,
+        "Estimate player gait from origin deltas (0: use the entity velocity)",
+    );
     reg.register(
         "cl_bmodelinterp",
         "1",
