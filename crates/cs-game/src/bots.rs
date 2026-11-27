@@ -3613,7 +3613,11 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 } else if now < b.crouch_jump_until && on_ground && b.stuck_ticks >= 3 {
                     jump = true;
                 }
-                if crouch_jump_hold(&mut b.jump_crouch_since, jump, on_ground, now) {
+                let (allowed, hold_duck) =
+                    jump_crouch_step(&mut b.jump_crouch_since, jump, on_ground, now);
+                // `CCSBot::Jump` refuses while `m_isJumpCrouching` is set.
+                jump = allowed;
+                if hold_duck {
                     duck = true;
                 }
             }
@@ -4506,48 +4510,68 @@ pub(crate) fn server_command(
     }
 }
 
-/// The jump-crouch of retail `CCSBot::Upkeep` (mp.dll 0x1002b300): a bot that jumps from the
-/// ground sets `m_isJumpCrouching` and the timestamp (0x100248f0 also stands it up); from 0.05 s
-/// after the jump it crouches until 0.6 s, then stands, and the flag clears after 0.75 s. Returns
-/// true while the duck key must be held.
-fn crouch_jump_hold(since: &mut Option<f64>, jump_requested: bool, on_ground: bool, now: f64) -> bool {
+/// The jump-crouch of retail `CCSBot::Upkeep` (mp.dll 0x1002b300) and `CCSBot::Jump` (0x100248f0):
+/// a bot that jumps from the ground sets `m_isJumpCrouching` and the timestamp (and stands up);
+/// from 0.05 s after the jump it crouches until 0.6 s, then stands, and the flag clears after
+/// 0.75 s. `Jump` returns without jumping while the flag is set. Returns `(jump, duck)`: whether
+/// the jump key may be pressed this tick and whether the duck key must be held.
+fn jump_crouch_step(
+    since: &mut Option<f64>,
+    jump_requested: bool,
+    on_ground: bool,
+    now: f64,
+) -> (bool, bool) {
     const CROUCH_AFTER: f64 = 0.05;
     const STAND_AFTER: f64 = 0.6;
     const CLEAR_AFTER: f64 = 0.75;
-    if since.is_none() && jump_requested && on_ground {
+    if since.is_some_and(|at| now - at > CLEAR_AFTER) {
+        *since = None;
+    }
+    let jump = jump_requested && since.is_none();
+    if jump && on_ground {
         *since = Some(now);
     }
-    let Some(at) = *since else {
-        return false;
-    };
-    let dt = now - at;
-    if dt > CLEAR_AFTER {
-        *since = None;
-        return false;
-    }
-    dt > CROUCH_AFTER && dt < STAND_AFTER
+    let duck = since.is_some_and(|at| {
+        let dt = now - at;
+        dt > CROUCH_AFTER && dt < STAND_AFTER
+    });
+    (jump, duck)
 }
 
 #[cfg(test)]
 mod gap_092_tests {
-    use super::crouch_jump_hold;
+    use super::jump_crouch_step;
 
     #[test]
     fn gap_092_duck_window_follows_the_retail_jump_crouch_timing() {
         let mut since = None;
-        // The tick of the jump command: nothing yet (it stands up for the jump).
-        assert!(!crouch_jump_hold(&mut since, true, true, 10.0));
+        // The tick of the jump command: the jump goes out, nothing to crouch yet.
+        assert_eq!(jump_crouch_step(&mut since, true, true, 10.0), (true, false));
         // Retail Upkeep: crouch from 0.05 s to 0.6 s after the jump, stand after that.
-        assert!(!crouch_jump_hold(&mut since, false, false, 10.04));
-        assert!(crouch_jump_hold(&mut since, false, false, 10.06));
-        assert!(crouch_jump_hold(&mut since, false, false, 10.59));
-        assert!(!crouch_jump_hold(&mut since, false, false, 10.61));
-        assert!(!crouch_jump_hold(&mut since, false, false, 10.74));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.04), (false, false));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.06), (false, true));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.59), (false, true));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.61), (false, false));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.74), (false, false));
         // The flag clears after 0.75 s; a fall (no jump) never crouches, a new jump re-arms.
-        assert!(!crouch_jump_hold(&mut since, false, false, 10.76));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 10.76), (false, false));
         assert!(since.is_none());
-        assert!(!crouch_jump_hold(&mut since, false, false, 11.0));
-        assert!(!crouch_jump_hold(&mut since, true, true, 12.0));
-        assert!(crouch_jump_hold(&mut since, false, false, 12.3));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 11.0), (false, false));
+        assert_eq!(jump_crouch_step(&mut since, true, true, 12.0), (true, false));
+        assert_eq!(jump_crouch_step(&mut since, false, false, 12.3), (false, true));
+    }
+
+    #[test]
+    fn gap_092_jump_is_refused_while_the_jump_crouch_flag_is_set() {
+        let mut since = None;
+        assert_eq!(jump_crouch_step(&mut since, true, true, 20.0), (true, false));
+        // Retail `Jump` (0x100248f0) returns 0 at once while `m_isJumpCrouching`: a second
+        // request on the ground, even one that lands inside the window, does nothing.
+        assert_eq!(jump_crouch_step(&mut since, true, true, 20.3), (false, true));
+        assert_eq!(jump_crouch_step(&mut since, true, true, 20.7), (false, false));
+        assert_eq!(since, Some(20.0), "the refused jump does not re-stamp the time");
+        // After 0.75 s the flag is gone and the jump goes out again.
+        assert_eq!(jump_crouch_step(&mut since, true, true, 20.76), (true, false));
+        assert_eq!(since, Some(20.76));
     }
 }
