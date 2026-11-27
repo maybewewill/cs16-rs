@@ -1101,7 +1101,7 @@ mod tests {
         let big: Vec<u8> = (0..4000u32).map(|i| (i * 7 + 3) as u8).collect();
         let pieces = encode_split_packets(&big, 42, SPLIT_MAX_DATAGRAM).unwrap();
         // Retail: 1391 payload bytes per piece, `(len + 1390) / 1391` pieces.
-        assert_eq!(pieces.len(), (big.len() + 1390) / 1391);
+        assert_eq!(pieces.len(), big.len().div_ceil(1391));
         assert!(pieces.iter().all(|p| p.len() <= SPLIT_MAX_DATAGRAM));
         assert_eq!(pieces[0].len(), SPLIT_MAX_DATAGRAM);
         for (i, p) in pieces.iter().enumerate() {

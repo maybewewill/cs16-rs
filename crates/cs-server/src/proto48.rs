@@ -2788,7 +2788,7 @@ mod tests {
         assert!(overview_ok.contains("\"map\":\"de_dust2\""));
 
         // Public CORS WebRTC lobby signaling routes (/lobbies, /lobbies/<room>, /lobbies/<room>/signal).
-        let lobby_body = r#"{"room":"p2p-1","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc"}"#;
+        let lobby_body = r#"{"room":"p2p-1","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc","owner_token":"p2p-1-owner-token-abc"}"#;
         let lobby_req = format!(
             "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             lobby_body.len(),
@@ -2818,7 +2818,7 @@ mod tests {
 
         let del_resp = String::from_utf8(tcp_http_request(
             http_addr,
-            "DELETE /lobbies/p2p-1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "DELETE /lobbies/p2p-1?token=p2p-1-owner-token-abc HTTP/1.1\r\nHost: localhost\r\n\r\n",
         ))
         .unwrap();
         assert!(del_resp.starts_with("HTTP/1.1 200 OK\r\n"));
