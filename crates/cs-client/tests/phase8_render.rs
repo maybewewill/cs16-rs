@@ -20,7 +20,7 @@ use cs_client::render::decal_renderer::{DecalRenderer, project_decal_onto_faces}
 use cs_client::render::fx_renderer::FxRenderer;
 use cs_client::render::gamma::{GammaParams, apply_goldsrc_gamma_rgb};
 use cs_client::render::lighting::{
-    DLightPool, GpuLightsUniform, TextureFilterMode, compute_flashlight_spot,
+    DLightPool, GpuLightsUniform, TextureFilterMode, local_flashlight_dlight,
     generate_mipmaps_rgba,
 };
 use cs_client::render::mdl_renderer::MdlRenderer;
@@ -262,18 +262,18 @@ fn dynamic_lights_dlights_and_elights() {
     let el = pool.sample_elights_at(Vec3::ZERO);
     assert!(el.x > 0.5 && el.z > 0.3);
 
-    let uni = pool.pack_uniform(Vec3::ZERO, &[]);
+    let uni = pool.pack_uniform(Vec3::ZERO);
     assert_eq!(uni.counts[0], 1);
     assert_eq!(uni.counts[1], 0);
 }
 
 #[test]
-fn flashlight_spotlight_trace_and_hud_battery() {
-    let pool = DLightPool::default();
-    let (spot, _bounce) = compute_flashlight_spot(Vec3::ZERO, Vec3::X, None, 1.0);
-    assert!(spot.radius >= 64.0 && spot.cos_half_angle > 0.8);
-    let uni = pool.pack_uniform(Vec3::ZERO, &[spot]);
-    assert_eq!(uni.counts[1], 1);
+fn flashlight_is_a_point_dlight_and_never_a_spotlight() {
+    let mut pool = DLightPool::default();
+    pool.add_light(local_flashlight_dlight(Vec3::ZERO, Vec3::X, None, 1.0));
+    let uni = pool.pack_uniform(Vec3::ZERO);
+    assert_eq!((uni.counts[0], uni.counts[1]), (1, 0));
+    assert_eq!(uni.dlight_pos_rad[0][3], 80.0);
 }
 
 #[test]
