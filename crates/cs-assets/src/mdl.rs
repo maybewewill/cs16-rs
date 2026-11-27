@@ -1594,11 +1594,23 @@ pub struct RawSequence {
     pub numblends: i32,
     pub blendstart: [f32; 2],
     pub blendend: [f32; 2],
-    /// `0` for animations in the file itself; those of another sequence group are not read.
+    /// `0` for animations in the file itself; any other group keeps them in its own `IDSQ`
+    /// file ([`StudioPoseData::external_groups`], [`StudioPoseData::attach_group`]).
     pub seqgroup: i32,
-    /// Byte offset of the animations (`animindex`), in the file for group 0.
+    /// Byte offset of the animations (`animindex`) in the file of the sequence's group.
     pub animindex: usize,
 }
+
+/// `mstudioseqgroup_t`: where the animations of a sequence group live.
+#[derive(Debug, Clone)]
+pub struct RawSeqGroup {
+    pub label: String,
+    /// Path of the group's `IDSQ` file (`models/hostage01.mdl`), as the model names it.
+    pub name: String,
+}
+
+/// Sequence groups the engine's cache array holds (`R_GetAnim` keeps 16 `cache_user_t`).
+pub const MAX_SEQ_GROUPS: usize = 16;
 
 /// `mstudiobbox_t`.
 #[derive(Debug, Clone, Copy)]
@@ -1621,7 +1633,40 @@ pub struct StudioPoseData {
     pub controllers: Vec<RawController>,
     pub sequences: Vec<RawSequence>,
     pub hitboxes: Vec<RawHitbox>,
+    /// `mstudioseqgroup_t` table; entry 0 is the model file itself.
+    pub seq_groups: Vec<RawSeqGroup>,
     data: Vec<u8>,
+    /// Loaded `IDSQ` files by group number (`None` for group 0, which is `data`, and for a
+    /// group not loaded). Always `MAX_SEQ_GROUPS` long.
+    group_data: Vec<Option<std::sync::Arc<[u8]>>>,
+}
+
+/// The animation bytes of one sequence group: the model file for group 0, the `IDSQ` file for
+/// another. `mstudioanim_t` offsets and `mstudioanimvalue_t` positions are relative to it.
+#[derive(Debug, Clone, Copy)]
+pub struct PoseGroup<'a> {
+    data: &'a [u8],
+}
+
+impl PoseGroup<'_> {
+    /// The six animation offsets (`mstudioanim_t::offset`) of bone `bone` of the blend whose
+    /// first `mstudioanim_t` is at byte `anim_base`, and the byte position of that entry (the
+    /// offsets are relative to it). `None` when they are outside the file.
+    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
+        let at = anim_base.checked_add(bone.checked_mul(12)?)?;
+        let mut offsets = [0u16; 6];
+        for (i, slot) in offsets.iter_mut().enumerate() {
+            *slot = read_u16(self.data, at.checked_add(i * 2)?).ok()?;
+        }
+        Some((at, offsets))
+    }
+
+    /// The `mstudioanimvalue_t` at byte `pos`: `(num.valid, num.total, value)` (the same two
+    /// bytes read three ways, as the union is). `None` outside the file.
+    pub fn anim_value(&self, pos: usize) -> Option<(u8, u8, i16)> {
+        let bytes = self.data.get(pos..pos.checked_add(2)?)?;
+        Some((bytes[0], bytes[1], i16::from_le_bytes([bytes[0], bytes[1]])))
+    }
 }
 
 impl StudioPoseData {
@@ -1646,6 +1691,8 @@ impl StudioPoseData {
         let hitbox_index = count(160)?;
         let num_seq = count(164)?;
         let seq_index = count(168)?;
+        let num_seqgroups = count(172)?;
+        let seqgroup_index = count(176)?;
         if num_bones > MAXSTUDIOBONES
             || num_controllers > MAXSTUDIOCONTROLLERS
             || num_hitboxes > STUDIO_NUM_HULLS
@@ -1743,6 +1790,24 @@ impl StudioPoseData {
             });
         }
 
+        // `mstudioseqgroup_t`: `label[32]`, `name[64]`, an unused pointer and the cache `data`
+        // (104 bytes). Only the table that fits the file is read, and no more than the
+        // engine's 16 groups; a group a sequence names beyond it is never loaded.
+        let mut seq_groups = Vec::new();
+        for g in 0..num_seqgroups.min(MAX_SEQ_GROUPS) {
+            let base = seqgroup_index.saturating_add(g * 104);
+            let (Some(label), Some(path)) = (
+                data.get(base..base.saturating_add(32)),
+                data.get(base.saturating_add(32)..base.saturating_add(96)),
+            ) else {
+                break;
+            };
+            seq_groups.push(RawSeqGroup {
+                label: read_cstr(label),
+                name: read_cstr(path),
+            });
+        }
+
         Ok(Self {
             name,
             flags,
@@ -1750,27 +1815,70 @@ impl StudioPoseData {
             controllers,
             sequences,
             hitboxes,
+            seq_groups,
             data: data.to_vec(),
+            group_data: vec![None; MAX_SEQ_GROUPS],
         })
     }
 
-    /// The six animation offsets (`mstudioanim_t::offset`) of bone `bone` of the blend whose
-    /// first `mstudioanim_t` is at byte `anim_base`, and the byte position of that entry (the
-    /// offsets are relative to it). `None` when they are outside the file.
-    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
-        let at = anim_base.checked_add(bone.checked_mul(12)?)?;
-        let mut offsets = [0u16; 6];
-        for (i, slot) in offsets.iter_mut().enumerate() {
-            *slot = read_u16(&self.data, at.checked_add(i * 2)?).ok()?;
+    /// The `IDSQ` files this model needs for its sequences of other groups, as
+    /// `(group number, path)` with the path made ready for a file lookup (`\` -> `/`, no
+    /// leading `/`). A group no sequence uses is left out, as the engine only loads a group
+    /// when one of its sequences is posed (`R_GetAnim`).
+    pub fn external_groups(&self) -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = Vec::new();
+        for seq in &self.sequences {
+            let Ok(group) = usize::try_from(seq.seqgroup) else {
+                continue;
+            };
+            if group == 0 || out.iter().any(|(g, _)| *g == group) {
+                continue;
+            }
+            if let Some(entry) = self.seq_groups.get(group) {
+                let path = entry.name.replace('\\', "/");
+                out.push((group, path.trim_start_matches('/').to_string()));
+            }
         }
-        Some((at, offsets))
+        out.sort_by_key(|(g, _)| *g);
+        out
     }
 
-    /// The `mstudioanimvalue_t` at byte `pos`: `(num.valid, num.total, value)` (the same two
-    /// bytes read three ways, as the union is). `None` outside the file.
+    /// Supplies the bytes of the `IDSQ` file of sequence group `group` (see
+    /// [`external_groups`](Self::external_groups)). Refuses (never panics) bytes that are not
+    /// an `IDSQ` v10 file and a group the model does not have.
+    pub fn attach_group(&mut self, group: usize, bytes: &[u8]) -> Result<(), MdlError> {
+        if group == 0 || group >= self.seq_groups.len() || group >= MAX_SEQ_GROUPS {
+            return Err(MdlError::InvalidHeader);
+        }
+        if bytes.len() < 8
+            || &bytes[0..4] != IDSQ_MAGIC
+            || read_i32(bytes, 4)? != MDL_VERSION
+        {
+            return Err(MdlError::InvalidHeader);
+        }
+        self.group_data[group] = Some(std::sync::Arc::from(bytes));
+        Ok(())
+    }
+
+    /// The animation bytes of sequence group `group`; `None` for a group whose file was not
+    /// supplied (the engine would read a null cache pointer there).
+    pub fn pose_group(&self, group: i32) -> Option<PoseGroup<'_>> {
+        let group = usize::try_from(group).ok()?;
+        if group == 0 {
+            return Some(PoseGroup { data: &self.data });
+        }
+        let data = self.group_data.get(group)?.as_deref()?;
+        Some(PoseGroup { data })
+    }
+
+    /// [`PoseGroup::anim_entry`] of the model file itself (group 0).
+    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
+        PoseGroup { data: &self.data }.anim_entry(anim_base, bone)
+    }
+
+    /// [`PoseGroup::anim_value`] of the model file itself (group 0).
     pub fn anim_value(&self, pos: usize) -> Option<(u8, u8, i16)> {
-        let bytes = self.data.get(pos..pos.checked_add(2)?)?;
-        Some((bytes[0], bytes[1], i16::from_le_bytes([bytes[0], bytes[1]])))
+        PoseGroup { data: &self.data }.anim_value(pos)
     }
 }
 
