@@ -3012,6 +3012,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                     self_id: slot as u32,
                     team: bot_team,
                     now: now_f32,
+                    round_elapsed: (now - g.rules.round_start_time()) as f32,
                     dt: 0.1,
                     pos: hv.origin,
                     eye,

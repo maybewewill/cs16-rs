@@ -39,7 +39,8 @@ use glam::Vec3;
 use crate::render::decal_renderer::{DecalSpawn, query_submodel_faces_in_sphere};
 use crate::render::fx_renderer::{FxBeam, FxPoint};
 use crate::render::lighting::{
-    DLightPool, GpuLightsUniform, SpotLight, compute_flashlight_spot_for_entity,
+    DLightPool, GpuLightsUniform, brightlight_dlight, entity_dimlight_dlight,
+    local_flashlight_dlight,
 };
 use crate::render::mdl_renderer::{STUDIO_LOOPING, studio_frame, viewmodel_transform_with_angles};
 use crate::render::particles::{BeamSystem, ParticleSystem};
@@ -168,6 +169,25 @@ impl FxWorld for MapFxWorld {
             .as_ref()
             .is_some_and(|c| c.point_contents(point, Hull::Point) == CONTENTS_SOLID)
     }
+}
+
+/// Whether the first-person weapon model is drawn mirrored (retail client.dll
+/// `StudioDrawModel` + `StudioSetupBones` for the viewmodel, `cstrike`): the knife inverts the
+/// `cl_righthand` setting for the draw (its `v_knife.mdl` is authored the other way round), and
+/// a model drawn while holding a shield is never mirrored. Only the model is mirrored (a Y flip of
+/// the bone matrices); the idle/bob/view angles are the same for both hands (`V_CalcGunAngle` and
+/// `V_AddIdle` never read `cl_righthand`).
+pub fn viewmodel_is_mirrored(
+    cl_righthand: bool,
+    holding_knife: bool,
+    holding_shield: bool,
+) -> bool {
+    let effective = if holding_knife {
+        !cl_righthand
+    } else {
+        cl_righthand
+    };
+    effective && !holding_shield
 }
 
 /// What the shell knows that the connection does not.
@@ -882,7 +902,6 @@ pub struct ViewBuilder {
     puff_clock: f64,
     puff_step_acc: f64,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
-    spotlights_scratch: Vec<SpotLight>,
     shadow_origins_scratch: Vec<Vec3>,
     player_model_handles: [Option<ModelHandle>; 32],
     player_model_extra: Vec<(u8, ModelHandle)>,
@@ -946,6 +965,8 @@ struct ClientDataSnapshot {
     dead: bool,
     observer_mode: i32,
     observed_target: u8,
+    /// `PLAYER_HOLDING_SHIELD` in `iuser3`.
+    holding_shield: bool,
 }
 
 impl ClientDataSnapshot {
@@ -962,6 +983,8 @@ impl ClientDataSnapshot {
             dead: cd.deadflag != 0 || cd.health <= 0.0,
             observer_mode: cd.iuser1,
             observed_target: u8::try_from(cd.iuser2.max(0)).unwrap_or(0),
+            holding_shield: (cd.iuser3 & cs_clientcore::weapons_predict::PLAYER_HOLDING_SHIELD)
+                != 0,
         }
     }
 }
@@ -980,6 +1003,8 @@ struct PredictionSnapshot {
     weapon_fov: f32,
     weapon_anim: i32,
     weapon_viewmodel: i32,
+    weapon_id: i32,
+    holding_shield: bool,
     standing_on: Option<u16>,
 }
 
@@ -998,6 +1023,8 @@ impl PredictionSnapshot {
             weapon_fov: p.weapon.fov,
             weapon_anim: p.weapon.weaponanim,
             weapon_viewmodel: p.weapon.viewmodel,
+            weapon_id: p.weapon.weapon_id,
+            holding_shield: p.holding_shield,
             standing_on: p.standing_on(),
         }
     }
@@ -1300,7 +1327,6 @@ impl ViewBuilder {
             puff_rng: FxRandom::new(0x57A1_1B0F),
             puff_clock: 0.0,
             puff_step_acc: 0.0,
-            spotlights_scratch: Vec::new(),
             shadow_origins_scratch: Vec::new(),
             player_model_handles: [None; 32],
             player_model_extra: Vec::new(),
@@ -2115,22 +2141,24 @@ impl ViewBuilder {
         self.dlights.step(now, dt);
         self.particles.step(now, dt);
 
-        // Local player flashlight spotlight (`impulse 100` -> Flashlight HUD/prediction).
-        self.spotlights_scratch.clear();
+        // Local player `EF_DIMLIGHT` (flashlight, `impulse 100`) / `EF_BRIGHTLIGHT` (hw.dll):
+        // plain point dlights, applied to the world through the lightmap path.
         let pred_effects = prediction.map_or(0, |p| p.effects);
         if alive && (fx.hud.flashlight_on || (pred_effects as u32 & ef::DIMLIGHT) != 0) {
-            let (fwd, _, _) = crate::render::scene::angle_vectors(view_angles + punch);
-            let (spot, bounce) = compute_flashlight_spot_for_entity(
-                local_number.unwrap_or(0),
+            let (fwd, _, _) = crate::render::scene::angle_vectors(view_angles);
+            self.dlights.add_light(local_flashlight_dlight(
                 eye,
                 fwd,
                 self.collision.as_deref(),
                 now,
-            );
-            self.spotlights_scratch.push(spot);
-            if let Some(b) = bounce {
-                self.dlights.add_light(b);
-            }
+            ));
+        }
+        if alive && (pred_effects as u32 & ef::BRIGHTLIGHT) != 0 {
+            self.dlights.add_light(brightlight_dlight(
+                local_number.unwrap_or(0),
+                eye - Vec3::new(0.0, 0.0, 17.0),
+                now,
+            ));
         }
         // `CHudNightVision` 3D green illumination around the camera eye when NVG is active.
         if fx.hud.night_vision && (alive || obs_in_eye) {
@@ -2213,41 +2241,22 @@ impl ViewBuilder {
             }
             let eff = e.state.effects;
             if (eff & ef::BRIGHTLIGHT) != 0 {
-                self.dlights.add_light(DynamicLight {
-                    key: e.number,
-                    entity_light: false,
-                    origin: e.origin + Vec3::new(0.0, 0.0, 16.0),
-                    radius: 400.0,
-                    color: [250, 250, 200],
-                    die: now + 0.05,
-                    decay: 0.0,
-                });
+                self.dlights
+                    .add_light(brightlight_dlight(e.number, e.origin, now));
             }
             if (eff & ef::DIMLIGHT) != 0 {
-                if e.kind == EntityKind::Player {
-                    let (fwd, _, _) = crate::render::scene::angle_vectors(e.angles);
-                    let (spot, bounce) = compute_flashlight_spot_for_entity(
-                        e.number,
-                        e.origin + Vec3::new(0.0, 0.0, 24.0),
-                        fwd,
-                        self.collision.as_deref(),
-                        now,
-                    );
-                    self.spotlights_scratch.push(spot);
-                    if let Some(b) = bounce {
-                        self.dlights.add_light(b);
-                    }
-                } else {
-                    self.dlights.add_light(DynamicLight {
-                        key: e.number,
-                        entity_light: false,
-                        origin: e.origin,
-                        radius: 200.0,
-                        color: [220, 220, 200],
-                        die: now + 0.05,
-                        decay: 0.0,
-                    });
-                }
+                // Retail `rand() & 31`: any per-frame jitter will do.
+                let jitter = ((now * 1000.0) as u64)
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(u64::from(e.number))
+                    .wrapping_mul(40_503)
+                    >> 7;
+                self.dlights.add_light(entity_dimlight_dlight(
+                    e.number,
+                    e.origin,
+                    (jitter & 31) as u8,
+                    now,
+                ));
             }
             if (eff & ef::MUZZLEFLASH) != 0 {
                 let (fwd, _, _) = crate::render::scene::angle_vectors(e.angles);
@@ -2429,6 +2438,14 @@ impl ViewBuilder {
             fov,
             viewmodel_index,
             inputs,
+            viewmodel_is_mirrored(
+                inputs.right_hand,
+                prediction.is_some_and(|p| {
+                    p.weapon_id == cs_clientcore::weapons_predict::weapon_id::KNIFE
+                }),
+                prediction.is_some_and(|p| p.holding_shield)
+                    || cd.is_some_and(|c| c.holding_shield),
+            ),
         );
         if let Some(ref vm) = out.viewmodel {
             self.sample_viewmodel_events_into(
@@ -2534,7 +2551,7 @@ impl ViewBuilder {
         out.viewmodel_lag = viewmodel_lag;
         out.underwater_tint = underwater_tint;
         out.underwater_fov_delta = underwater_fov_delta;
-        out.lights = self.dlights.pack_uniform(eye, &self.spotlights_scratch);
+        out.lights = self.dlights.pack_uniform(eye);
         out.elights.extend_from_slice(&self.dlights.elights);
         out.decals.append(&mut self.pending_decals);
         out.lightstyles = evaluate_lightstyles(&fx.hud.lightstyles, local_time);
@@ -4017,6 +4034,7 @@ impl ViewBuilder {
         fov: f32,
         viewmodel_index: i32,
         inputs: &ViewInputs,
+        mirrored: bool,
     ) {
         // Hide the viewmodel at sniper scope zoom tiers (<= 40 deg), keeping AUG/SG552 (55 deg).
         if !alive
@@ -4042,14 +4060,14 @@ impl ViewBuilder {
             existing.sequence = anim.sequence;
             existing.body = anim.body;
             existing.animtime = anim.started;
-            existing.right_hand = inputs.right_hand;
+            existing.right_hand = mirrored;
         } else {
             *out = Some(ViewmodelView {
                 path: self.vm_path_scratch.clone(),
                 sequence: anim.sequence,
                 body: anim.body,
                 animtime: anim.started,
-                right_hand: inputs.right_hand,
+                right_hand: mirrored,
             });
         }
     }
@@ -4547,6 +4565,39 @@ mod tests {
                 }),
             }),
         }
+    }
+
+    #[test]
+    fn gap_139_flashlight_is_a_point_dlight_at_the_trace_end_like_retail() {
+        use crate::render::lighting::{
+            DLightPool, brightlight_dlight, entity_dimlight_dlight, local_flashlight_dlight,
+        };
+        // Wall 300 units ahead: dlight at the wall, key 1, radius 80, grey (500/300 -> 1)^2 = 255.
+        let coll = WorldCollision::from_bsp(&slab_bsp(300.0, 400.0));
+        let eye = Vec3::new(0.0, 0.0, 64.0);
+        let near = local_flashlight_dlight(eye, Vec3::X, Some(&coll), 10.0);
+        assert_eq!((near.key, near.radius), (1, 80.0));
+        assert!((near.origin.x - 300.0).abs() < 2.0, "{:?}", near.origin);
+        assert_eq!(near.color, [255; 3]);
+        assert!((near.die - 10.2).abs() < 1e-9);
+        // Open air: end of the 2000-unit trace, grey = (500/2000)^2 * 255 = 15.
+        let far = local_flashlight_dlight(eye, Vec3::X, None, 10.0);
+        assert!((far.origin.x - 2000.0).abs() < 1e-3);
+        assert_eq!(far.color, [15; 3]);
+        // Brightlight and other entities' dimlight.
+        let b = brightlight_dlight(7, Vec3::new(1.0, 2.0, 3.0), 1.0);
+        assert_eq!((b.radius, b.color, b.origin.z), (500.0, [250; 3], 19.0));
+        let d = entity_dimlight_dlight(9, Vec3::ZERO, 31, 1.0);
+        assert_eq!((d.key, d.radius, d.color), (9, 231.0, [100; 3]));
+        assert!((d.die - 1.001).abs() < 1e-9);
+        // The same key updates in place; the uniform carries them as point lights only.
+        let mut pool = DLightPool::default();
+        pool.add_light(near);
+        pool.add_light(local_flashlight_dlight(eye, Vec3::X, Some(&coll), 10.1));
+        pool.add_light(d);
+        assert_eq!(pool.dlights.len(), 2);
+        let u = pool.pack_uniform(Vec3::ZERO);
+        assert_eq!((u.counts[0], u.counts[1]), (2, 0));
     }
 
     fn slab_builder(near: f32, far: f32) -> ViewBuilder {
@@ -5070,6 +5121,86 @@ mod tests {
         let origins: Vec<Vec3> = draw_lists.sprites.iter().map(|s| s.origin).collect();
         assert!(origins.contains(&Vec3::new(40.0, -40.0, 0.0)));
         assert!(origins.contains(&Vec3::new(50.0, 0.0, 0.0)));
+    }
+
+    /// GAP-145 (retail client.dll `StudioDrawModel`/`StudioSetupBones`): the viewmodel mirror is
+    /// `cl_righthand`, inverted for the knife, and absent while holding a shield; the idle/bob
+    /// angles do not depend on the hand (`calc_viewmodel_angles` takes no handedness).
+    #[test]
+    fn gap_145_viewmodel_mirror_follows_righthand_knife_inversion_and_shield() {
+        use cs_clientcore::interp::EmitResult;
+        use cs_clientcore::weapons_predict::weapon_id;
+        use cs_clientcore::{PrecacheEntry, Prediction, WeaponState};
+        use cs_proto48::delta::GoldSrcClientData;
+
+        let truth = [
+            // (righthand, knife, shield) -> mirrored
+            ((true, false, false), true),
+            ((false, false, false), false),
+            ((true, true, false), false),
+            ((false, true, false), true),
+            ((true, false, true), false),
+            ((true, true, true), false),
+        ];
+        for ((rh, knife, shield), want) in truth {
+            assert_eq!(viewmodel_is_mirrored(rh, knife, shield), want, "{rh} {knife} {shield}");
+        }
+
+        let mut precache = PrecacheTables::default();
+        for (idx, name) in [(10u16, "models/v_ak47.mdl"), (11u16, "models/v_knife.mdl")] {
+            precache.models.insert(
+                idx,
+                PrecacheEntry {
+                    name: name.to_string(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+        }
+        let frame = |right_hand: bool, vm: i32, id: i32, shield: bool| {
+            let mut builder = ViewBuilder::new();
+            let mut fx = ClientEffects::default();
+            let cd = GoldSrcClientData {
+                health: 100.0,
+                weapons: 1 << 31,
+                fov: 90.0,
+                viewmodel: vm,
+                ..Default::default()
+            };
+            let pred = Prediction {
+                predicted: true,
+                viewmodel: vm,
+                holding_shield: shield,
+                weapon: WeaponState {
+                    fov: 90.0,
+                    viewmodel: vm,
+                    weapon_id: id,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut ins = inputs(1.0);
+            ins.right_hand = right_hand;
+            let (fv, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                Some(cd),
+                Some(0),
+                Some(&pred),
+                EmitResult::default(),
+                Vec::new(),
+                Vec3::ZERO,
+                &ins,
+            );
+            fv.viewmodel.expect("viewmodel visible").right_hand
+        };
+        let ak = weapon_id::AK47;
+        assert!(frame(true, 10, ak, false), "ak47 + cl_righthand 1 is mirrored");
+        assert!(!frame(false, 10, ak, false), "cl_righthand 0 leaves the model as authored");
+        assert!(!frame(true, 11, weapon_id::KNIFE, false), "knife inverts cl_righthand");
+        assert!(frame(false, 11, weapon_id::KNIFE, false));
+        assert!(!frame(true, 10, ak, true), "a held shield is never mirrored");
     }
 
     #[test]
