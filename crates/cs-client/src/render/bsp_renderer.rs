@@ -432,6 +432,8 @@ struct UploadedMap {
     tex_anim: TextureAnimTable,
     tex_views: Vec<wgpu::TextureView>,
     tex_bgs: Vec<wgpu::BindGroup>,
+    /// Detail-texture bind group per map texture (`<map>_detail.txt`), `None` = no detail.
+    detail_bgs: Vec<Option<wgpu::BindGroup>>,
     model_batches: Vec<Vec<usize>>,
     submodel_wave_heights: Vec<f32>,
     pvs_data: BspPvsData,
@@ -460,6 +462,11 @@ pub struct BspRenderer {
     additive_pipeline: wgpu::RenderPipeline,
     add_one_pipeline: wgpu::RenderPipeline,
     sky_mask_pipeline: wgpu::RenderPipeline,
+    detail_pipeline: wgpu::RenderPipeline,
+    detail_layout: wgpu::PipelineLayout,
+    detail_bgl: wgpu::BindGroupLayout,
+    detail_sampler: wgpu::Sampler,
+    detail_enabled: bool,
     color_format: wgpu::TextureFormat,
     msaa_samples: u32,
     ent_bgl: wgpu::BindGroupLayout,
@@ -579,6 +586,51 @@ impl BspRenderer {
             immediate_size: 0,
         });
 
+        // Detail pass: group 1 additionally carries the `hscale`/`vscale` uniform.
+        let detail_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bsp_detail_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let detail_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bsp_detail_pipeline_layout"),
+            bind_group_layouts: &[Some(&global_bgl), Some(&detail_bgl), Some(&ent_bgl)],
+            immediate_size: 0,
+        });
+        let detail_sampler = create_sampler(
+            device,
+            "bsp_detail_sampler",
+            TextureFilterMode::LinearMipmapLinear,
+            1,
+            false,
+        );
+
         let msaa_samples = 1;
         let (
             opaque_pipeline,
@@ -589,6 +641,8 @@ impl BspRenderer {
         ) = build_all_pipelines(device, &layout, &shader, color_format, msaa_samples);
         let sky_mask_pipeline =
             build_sky_mask_pipeline(device, &layout, &shader, color_format, msaa_samples);
+        let detail_pipeline =
+            build_detail_pipeline(device, &detail_layout, &shader, color_format, msaa_samples);
 
         let ent_cap = 64;
         let (ent_buf, ent_bg) = create_entity_buffer(device, &ent_bgl, ent_cap, ent_stride);
@@ -633,6 +687,11 @@ impl BspRenderer {
             additive_pipeline,
             add_one_pipeline,
             sky_mask_pipeline,
+            detail_pipeline,
+            detail_layout,
+            detail_bgl,
+            detail_sampler,
+            detail_enabled: false,
             color_format,
             msaa_samples,
             ent_bgl,
@@ -702,6 +761,81 @@ impl BspRenderer {
             self.color_format,
             samples,
         );
+        self.detail_pipeline = build_detail_pipeline(
+            device,
+            &self.detail_layout,
+            &self.shader,
+            self.color_format,
+            msaa_samples,
+        );
+    }
+
+    /// `r_detailtextures`: draw the detail pass over textures that have a detail mapping.
+    pub fn set_detail_enabled(&mut self, enabled: bool) {
+        self.detail_enabled = enabled;
+    }
+
+    /// Number of map textures that currently have a detail texture bound.
+    pub fn detail_texture_count(&self) -> usize {
+        self.uploaded
+            .as_ref()
+            .map_or(0, |m| m.detail_bgs.iter().flatten().count())
+    }
+
+    /// Binds the detail textures of `<map>_detail.txt` to the uploaded map's textures (matched
+    /// by texture name, case-insensitively). Replaces any previously bound set.
+    pub fn set_detail_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        details: &[cs_assets::detail::DetailTexture],
+    ) {
+        let Some(map) = &mut self.uploaded else {
+            return;
+        };
+        let tables = map.cached_gamma_tables.clone();
+        let mut bgs: Vec<Option<wgpu::BindGroup>> = Vec::with_capacity(map.textures_raw.len());
+        for tex in &map.textures_raw {
+            let found = details
+                .iter()
+                .find(|d| d.mapping.texture.eq_ignore_ascii_case(&tex.name));
+            bgs.push(found.map(|d| {
+                let view = upload_rgba_texture_mipmapped_with_config(
+                    device,
+                    queue,
+                    &d.mapping.detail,
+                    d.image.width.max(1),
+                    d.image.height.max(1),
+                    &d.image.rgba,
+                    Some(&tables),
+                    TextureUploadConfig::default(),
+                );
+                let scale = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("bsp_detail_scale"),
+                    contents: bytemuck::bytes_of(&[d.mapping.hscale, d.mapping.vscale, 0.0f32, 0.0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&d.mapping.detail),
+                    layout: &self.detail_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.detail_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: scale.as_entire_binding(),
+                        },
+                    ],
+                })
+            }));
+        }
+        map.detail_bgs = bgs;
     }
 
     pub fn set_texture_filter(
@@ -963,6 +1097,7 @@ impl BspRenderer {
             tex_anim: map.build_texture_anim_table(),
             tex_views,
             tex_bgs,
+            detail_bgs: Vec::new(),
             model_batches: group_batches_by_model(&map.batches),
             submodel_wave_heights,
             pvs_data: BspPvsData::from_map(map),
@@ -1470,8 +1605,24 @@ impl BspRenderer {
         }
     }
 
-    /// Draws the opaque or the translucent half of the world geometry.
+    /// Draws the opaque or the translucent half of the world geometry (the opaque half is
+    /// followed by the detail-texture pass when `r_detailtextures` is on).
     pub fn draw_world<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'a>,
+        params: &BspDrawParams,
+        hidden_models: &[usize],
+        kind: WorldPassKind,
+    ) -> BspRenderStats {
+        let mut stats = self.draw_world_base(queue, pass, params, hidden_models, kind);
+        if kind == WorldPassKind::Opaque {
+            stats.draw_calls += self.draw_detail_pass(pass, params, hidden_models);
+        }
+        stats
+    }
+
+    fn draw_world_base<'a>(
         &'a self,
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'a>,
@@ -1547,6 +1698,66 @@ impl BspRenderer {
             draw_calls: calls,
             triangles: indices / 3,
         }
+    }
+
+    /// Retail detail-texture pass: re-draws the opaque batches whose texture has a detail
+    /// mapping with the detail image modulating (2x) the already lit surface. Returns the
+    /// number of draw calls issued.
+    fn draw_detail_pass<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        params: &BspDrawParams,
+        hidden_models: &[usize],
+    ) -> usize {
+        let Some(map) = &self.uploaded else {
+            return 0;
+        };
+        if !self.detail_enabled || map.detail_bgs.iter().all(Option::is_none) {
+            return 0;
+        }
+        pass.set_pipeline(&self.detail_pipeline);
+        pass.set_bind_group(0, &map.global_bg, &[]);
+        pass.set_bind_group(2, &self.ent_bg, &[0]);
+        let mut calls = 0usize;
+        if params.r_vis && !map.pvs_batches.is_empty() && self.skip_submodels {
+            pass.set_vertex_buffer(0, map.world_vbuf.slice(..));
+            pass.set_index_buffer(map.pvs_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            for &(mode, tex_idx, first, count) in &map.pvs_batches {
+                if mode != RenderMode::Normal {
+                    continue;
+                }
+                let resolved = map.tex_anim.resolve(tex_idx, params.time_sec, 0.0);
+                if let Some(Some(bg)) = map.detail_bgs.get(resolved) {
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.draw_indexed(first..first + count, 0, 0..1);
+                    calls += 1;
+                }
+            }
+            return calls;
+        }
+        pass.set_vertex_buffer(0, map.vertex_buf.slice(..));
+        pass.set_index_buffer(map.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        for batch in &map.batches {
+            if batch.render_mode != RenderMode::Normal
+                || (batch.model_index != 0
+                    && (self.skip_submodels || hidden_models.contains(&batch.model_index)))
+            {
+                continue;
+            }
+            let resolved = map
+                .tex_anim
+                .resolve(batch.texture_index, params.time_sec, 0.0);
+            if let Some(Some(bg)) = map.detail_bgs.get(resolved) {
+                pass.set_bind_group(1, bg, &[]);
+                pass.draw_indexed(
+                    batch.first_index..batch.first_index + batch.index_count,
+                    0,
+                    0..1,
+                );
+                calls += 1;
+            }
+        }
+        calls
     }
 
     fn pipeline_for(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
@@ -1725,6 +1936,69 @@ fn build_pipeline(
     blend: Option<wgpu::BlendState>,
     depth_write: bool,
 ) -> wgpu::RenderPipeline {
+    build_pipeline_ex(
+        device,
+        layout,
+        shader,
+        color_format,
+        msaa_samples,
+        label,
+        cull_mode,
+        blend,
+        depth_write,
+        "fs_main",
+        wgpu::CompareFunction::Less,
+    )
+}
+
+/// Detail pass pipeline: `GL_DST_COLOR, GL_SRC_COLOR` blend, `LEQUAL` depth, no depth write.
+fn build_detail_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    build_pipeline_ex(
+        device,
+        layout,
+        shader,
+        color_format,
+        msaa_samples,
+        "bsp_detail",
+        Some(wgpu::Face::Back),
+        Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        }),
+        false,
+        "fs_detail",
+        wgpu::CompareFunction::LessEqual,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_pipeline_ex(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    msaa_samples: u32,
+    label: &str,
+    cull_mode: Option<wgpu::Face>,
+    blend: Option<wgpu::BlendState>,
+    depth_write: bool,
+    fragment_entry: &str,
+    depth_compare: wgpu::CompareFunction,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -1747,7 +2021,7 @@ fn build_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
@@ -1764,7 +2038,7 @@ fn build_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(depth_write),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(depth_compare),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
