@@ -12,7 +12,7 @@
 //! - Capability-gated non-blocking HTTP POST JSON `WebhookClient` (allowlist rejection + real
 //!   loopback `TcpListener` delivery with zero tick blocking).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
@@ -51,16 +51,16 @@ fn make_v2_pkg(id: &str, toml_extra: &str, server_wat: &str) -> LoadedPackage {
 fn spawn_map() -> ServerMap {
     let ents = vec![
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     ServerMap::stub_with_entities("de_dust2", ents)

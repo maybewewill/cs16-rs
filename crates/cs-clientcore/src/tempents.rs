@@ -2241,8 +2241,34 @@ impl TempEnts {
                 x_noise,
                 y_noise,
                 count,
-                decal: _,
+                decal,
             } => {
+                // `R_MultiGunshot`: every shot is a circular-gaussian pellet traced 2048 units
+                // out of `origin`; each one that hits the world paints the message's decal.
+                let (right, up) = vector_vectors(*direction);
+                for _ in 0..*count {
+                    let (x, y) = loop {
+                        let x = s.rng.float(-0.5, 0.5) + s.rng.float(-0.5, 0.5);
+                        let y = s.rng.float(-0.5, 0.5) + s.rng.float(-0.5, 0.5);
+                        if x * x + y * y <= 1.0 {
+                            break (x, y);
+                        }
+                    };
+                    let dir = *direction + right * (x * *x_noise) + up * (y * *y_noise);
+                    let end = *origin + dir * 2048.0;
+                    if let Some(hit) = s.world.trace_line(*origin, end)
+                        && hit.fraction < 1.0
+                    {
+                        self.push_effect(decal_effect(
+                            s.precache,
+                            hit.end,
+                            u16::from(*decal),
+                            0,
+                            0,
+                            false,
+                        ));
+                    }
+                }
                 self.push_effect(RenderEffect::Particles(ParticleEffect::MultiGunshot {
                     origin: *origin,
                     direction: *direction,
@@ -2519,6 +2545,14 @@ fn ricochet_sound(s: &mut Spawn, position: Vec3) {
         1.0,
         100,
     )));
+}
+
+/// `VectorVectors`: a `right` and `up` perpendicular to `forward` (and to each other).
+fn vector_vectors(forward: Vec3) -> (Vec3, Vec3) {
+    let mut right = Vec3::new(forward.z, -forward.x, forward.y);
+    right -= forward * forward.dot(right);
+    let right = right.normalize_or(Vec3::Y);
+    (right, right.cross(forward))
 }
 
 fn decal_effect(
@@ -2969,6 +3003,73 @@ mod tests {
         assert!(t.has(ftent::SPARKSHOWER | ftent::NOMODEL | ftent::SLOWGRAVITY));
         assert_eq!(t.die, 2.5);
         assert_eq!(ents.render_list().count(), 0);
+    }
+
+    #[test]
+    fn gap_117_multigunshot_paints_its_decal_where_each_pellet_hits_the_world() {
+        let mut precache = PrecacheTables::default();
+        precache.add(&[ResourceEntry {
+            res_type: crate::resources::res_type::DECAL,
+            filename: "{shot3".into(),
+            index: 9,
+            download_size: 0,
+            flags: 0,
+            md5: None,
+            reserved: None,
+        }]);
+        let mut ents = TempEnts::default();
+        let mut sounds = SoundQueue::default();
+        let mut rng = FxRandom::new(5);
+        // Shooting straight down at a floor 100 units below.
+        let effect = TempEffect::MultiGunshot {
+            origin: Vec3::new(0.0, 0.0, 100.0),
+            direction: Vec3::NEG_Z,
+            x_noise: 0.2,
+            y_noise: 0.2,
+            count: 6,
+            decal: 9,
+        };
+        ents.spawn_effect(
+            &effect,
+            1.0,
+            &precache,
+            &Floor { frames: 1 },
+            &mut rng,
+            &mut sounds,
+        );
+        let effects = ents.take_effects();
+        let decals: Vec<_> = effects
+            .iter()
+            .filter_map(|e| match e {
+                RenderEffect::Decal {
+                    position,
+                    decal,
+                    decal_name,
+                    ..
+                } => Some((*position, *decal, decal_name.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(decals.len(), 6, "one decal per pellet: {effects:?}");
+        for (pos, decal, name) in &decals {
+            assert_eq!(*decal, 9);
+            assert_eq!(name.as_deref(), Some("{shot3"));
+            assert!(pos.z.abs() < 1e-3, "on the floor: {pos:?}");
+            assert!(pos.truncate().length() <= 100.0 * 0.2 * 2.0 + 1.0);
+        }
+        assert!(
+            decals.iter().any(|(p, ..)| p.truncate().length() > 0.5),
+            "the noise spreads the pellets"
+        );
+        // Nothing to hit: the decals are not invented.
+        let mut ents = TempEnts::default();
+        ents.spawn_effect(&effect, 1.0, &precache, &NoWorld, &mut rng, &mut sounds);
+        assert!(
+            !ents
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, RenderEffect::Decal { .. }))
+        );
     }
 
     #[test]

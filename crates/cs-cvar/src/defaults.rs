@@ -2390,6 +2390,18 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register("r_cachestudio", "1", arch, "Cache decoded studio models");
     reg.register(
+        "_cl_addons_folder",
+        "0",
+        arch,
+        "Load custom content from the addons folder (set by _setaddons_folder)",
+    );
+    reg.register(
+        "r_detailtexturessupported",
+        "1",
+        CVarFlags::NONE,
+        "Renderer supports detail textures (enables the Options checkbox)",
+    );
+    reg.register(
         "r_detailtextures",
         "0",
         arch,

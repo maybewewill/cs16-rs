@@ -1336,7 +1336,7 @@ fn ui_hud_hudtext_and_amx_dhud_evaluates_titles_and_fx_0_1_2() {
     assert_eq!(titles.get("GAMEOVER").unwrap().text, "Round Over");
     assert!(evaluate_dhud_text_fx("Hello", 0, 1.0, 2.0, 1.0, 0.0, 1.5).is_some());
     assert!(evaluate_dhud_text_fx("Hello", 1, 1.0, 2.0, 1.0, 0.0, 1.5).is_some());
-    let (typed, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.0, 2.0, 1.0, 0.1, 0.15).unwrap();
+    let (typed, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.1, 2.0, 1.0, 0.1, 0.25).unwrap();
     assert!(typing);
     assert_eq!(typed.len(), 2);
 }

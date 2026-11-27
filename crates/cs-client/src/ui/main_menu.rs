@@ -39,6 +39,18 @@ enum NewGameTab {
 
 const BOT_DIFFICULTIES: [(i32, &str); 4] = [(0, "Easy"), (1, "Normal"), (2, "Hard"), (3, "Expert")];
 
+/// `bot_allow_*` weapon-class cvars of the bot page, with their checkbox labels.
+const BOT_WEAPON_CLASSES: [(&str, &str); 8] = [
+    ("bot_allow_pistols", "Pistols"),
+    ("bot_allow_shotguns", "Shotguns"),
+    ("bot_allow_sub_machine_guns", "Sub-machine guns"),
+    ("bot_allow_rifles", "Rifles"),
+    ("bot_allow_snipers", "Sniper rifles"),
+    ("bot_allow_machine_guns", "Machine guns"),
+    ("bot_allow_grenades", "Grenades"),
+    ("bot_allow_shield", "Tactical shield"),
+];
+
 const BOT_JOIN_TEAMS: [(&str, &str); 3] = [
     ("any", "Any"),
     ("ct", "Counter-Terrorists"),
@@ -86,6 +98,14 @@ pub struct MainMenuUi {
     bot_join_team_idx: usize,
     bot_chatter_idx: usize,
     bot_join_after_player: bool,
+    /// `bot_prefix` text entry (`CStrike_Bot_NamePrefix`).
+    bot_prefix_buf: String,
+    /// `bot_defer_to_human` (`Cstrike_Bot_Defer`).
+    bot_defer_to_human: bool,
+    /// `bot_allow_rogues` (`CStrike_Bot_GoRogue`).
+    bot_allow_rogues: bool,
+    /// `bot_allow_*` weapon-class checks, in [`BOT_WEAPON_CLASSES`] order.
+    bot_allow_weapons: [bool; BOT_WEAPON_CLASSES.len()],
     random_map_counter: u64,
     pub selected_map: String,
     pub game_menu: Vec<GameMenuEntry>,
@@ -120,6 +140,10 @@ impl Default for MainMenuUi {
             bot_join_team_idx: 0,
             bot_chatter_idx: 0,
             bot_join_after_player: true,
+            bot_prefix_buf: String::new(),
+            bot_defer_to_human: true,
+            bot_allow_rogues: true,
+            bot_allow_weapons: [true; BOT_WEAPON_CLASSES.len()],
             random_map_counter: 0,
             selected_map: "de_dust2".to_string(),
             game_menu: Vec::new(),
@@ -144,6 +168,24 @@ pub struct MenuCommands {
 }
 
 impl MainMenuUi {
+    /// Runs one `GameMenu.res` row command (see [`run_game_menu_command`]).
+    #[cfg(test)]
+    fn dispatch_game_menu_command(
+        &mut self,
+        command: &str,
+        cvars: &mut CVarRegistry,
+        out: &mut MenuCommands,
+    ) {
+        run_game_menu_command(
+            &mut self.new_game_open,
+            &mut self.find_servers_open,
+            &mut self.server_browser,
+            command,
+            cvars,
+            out,
+        );
+    }
+
     pub fn open_new_game_bots_tab(&mut self) {
         self.new_game_open = true;
         self.new_game_tab = NewGameTab::Bots;
@@ -257,7 +299,7 @@ impl MainMenuUi {
         };
         let visible_entries: Vec<GameMenuEntry> = source_entries
             .iter()
-            .filter(|e| !(e.only_in_game && !in_game) && !(e.not_multi && in_game))
+            .filter(|e| game_menu_entry_visible(e, in_game))
             .cloned()
             .collect();
         let rows = visible_entries.len().max(1) as f32;
@@ -394,6 +436,7 @@ impl MainMenuUi {
             }
         }
 
+        let mut clicked_cmd: Option<String> = None;
         egui::Area::new(egui::Id::unique("cs16_main_menu_items"))
             .order(egui::Order::Middle)
             .fixed_pos(Pos2::new(menu_x, menu_top))
@@ -423,27 +466,21 @@ impl MainMenuUi {
                         armed = row;
                     }
                     if clicked {
-                        match entry.command.as_str() {
-                            "ResumeGame" => out.resume_game = true,
-                            "Disconnect" => out.actions.push(EngineAction::Disconnect),
-                            "OpenPlayerListDialog" => out.open_player_list = true,
-                            "OpenCreateMultiplayerGameDialog" => self.new_game_open = true,
-                            "OpenServerBrowser" => {
-                                self.find_servers_open = true;
-                                self.server_browser.open = true;
-                            }
-                            "OpenOptionsDialog" => out.open_options = true,
-                            "Quit" => out.actions.push(EngineAction::Quit),
-                            cmd => {
-                                if let Some(rest) = cmd.strip_prefix("engine ") {
-                                    out.actions.extend(cvars.execute_script(rest));
-                                }
-                            }
-                        }
+                        clicked_cmd = Some(entry.command.clone());
                     }
                 }
                 self.armed_item = armed;
             });
+        if let Some(cmd) = clicked_cmd {
+            run_game_menu_command(
+                &mut self.new_game_open,
+                &mut self.find_servers_open,
+                &mut self.server_browser,
+                &cmd,
+                cvars,
+                &mut out,
+            );
+        }
 
         // 3. `New Game` Steam 2003 VGUI2 modal window (`CreateMultiplayerGameDialog`, `FUN_1001e9b0`)
         if self.new_game_open {
@@ -470,6 +507,13 @@ impl MainMenuUi {
                 self.bot_join_after_player = cvars
                     .get("bot_join_after_player")
                     .is_none_or(|v| v.as_bool());
+                load_extra_bot_cvars(
+                    cvars,
+                    &mut self.bot_prefix_buf,
+                    &mut self.bot_defer_to_human,
+                    &mut self.bot_allow_rogues,
+                    &mut self.bot_allow_weapons,
+                );
             }
             if let Some(v) = cvars.get("sv_use_steam_networking") {
                 self.steam_networking = v.as_bool();
@@ -728,7 +772,11 @@ impl MainMenuUi {
                                 self.selected_map = mp.clone();
                             }
 
-                            let div_r = page_sub(28.0, 70.0, 380.0, 2.0);
+                            // Retail `CreateMultiplayerGameServerPage.res` keeps its bot widgets
+                            // (`EnableBotsCheck`, `BotQuotaCombo`, `SkillLevel*`, ...) at `visible 0`:
+                            // they live on the Bots tab, so only the map row, divider and the
+                            // Steam Networking check are shown here.
+                            let div_r = page_sub(28.0, 70.0, 280.0, 2.0);
                             ui.painter().rect_filled(
                                 Rect::from_min_size(div_r.min, Vec2::new(div_r.width(), 1.0)),
                                 0.0,
@@ -738,106 +786,6 @@ impl MainMenuUi {
                                 Rect::from_min_size(
                                     Pos2::new(div_r.left(), div_r.top() + 1.0),
                                     Vec2::new(div_r.width(), 1.0),
-                                ),
-                                0.0,
-                                tc.palette.border_bright,
-                            );
-
-                            let inc_lbl = loc_or(
-                                loc_ref,
-                                "#Cstrike_Include_CPU_Players",
-                                "Include CPU players (Bots) in this game",
-                            );
-                            if draw_tracker_check_button_rect(
-                                ui,
-                                runtime,
-                                &tc,
-                                "ng_srv_include_bots",
-                                page_sub(21.0, 84.0, 360.0, 24.0),
-                                &mut self.include_bots,
-                                &inc_lbl,
-                                true,
-                            ) {
-                                bot_cvars_dirty = true;
-                            }
-
-                            let qty_lbl =
-                                loc_or(loc_ref, "#Cstrike_Bot_Quota", "Number of CPU players");
-                            paint_tracker_label_rect(
-                                ui.painter(),
-                                runtime,
-                                &tc,
-                                page_sub(42.0, 114.0, 180.0, 24.0),
-                                &qty_lbl,
-                                "Default",
-                                TextAlignment::West,
-                                if self.include_bots {
-                                    tc.palette.base_text
-                                } else {
-                                    tc.palette.dim_text
-                                },
-                                false,
-                                true,
-                            );
-                            if draw_tracker_text_entry_rect(
-                                ui,
-                                runtime,
-                                &tc,
-                                "ng_srv_bot_quota",
-                                page_sub(228.0, 114.0, 56.0, 24.0),
-                                &mut self.bot_quota_buf,
-                                false,
-                                true,
-                                self.include_bots,
-                            ) {
-                                bot_cvars_dirty = true;
-                            }
-
-                            paint_tracker_label_rect(
-                                ui.painter(),
-                                runtime,
-                                &tc,
-                                page_sub(42.0, 146.0, 120.0, 24.0),
-                                "Difficulty",
-                                "Default",
-                                TextAlignment::West,
-                                if self.include_bots {
-                                    tc.palette.base_text
-                                } else {
-                                    tc.palette.dim_text
-                                },
-                                false,
-                                true,
-                            );
-                            let diff_items: Vec<String> = BOT_DIFFICULTIES
-                                .iter()
-                                .map(|(_, l)| (*l).to_string())
-                                .collect();
-                            let mut diff_idx = self.bot_difficulty.clamp(0, 3) as usize;
-                            if draw_tracker_combo_box_rect(
-                                ui,
-                                runtime,
-                                &tc,
-                                "ng_srv_bot_diff",
-                                page_sub(228.0, 146.0, 140.0, 24.0),
-                                &diff_items,
-                                &mut diff_idx,
-                                self.include_bots,
-                            ) {
-                                self.bot_difficulty = diff_idx as i32;
-                                bot_cvars_dirty = true;
-                            }
-
-                            let div2 = page_sub(28.0, 188.0, 380.0, 2.0);
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(div2.min, Vec2::new(div2.width(), 1.0)),
-                                0.0,
-                                tc.palette.border_dark,
-                            );
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(div2.left(), div2.top() + 1.0),
-                                    Vec2::new(div2.width(), 1.0),
                                 ),
                                 0.0,
                                 tc.palette.border_bright,
@@ -853,7 +801,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_steam_net",
-                                page_sub(21.0, 202.0, 320.0, 24.0),
+                                page_sub(21.0, 83.0, 320.0, 24.0),
                                 &mut self.steam_networking,
                                 &net_lbl,
                                 true,
@@ -943,9 +891,11 @@ impl MainMenuUi {
                             });
                         }
                         NewGameTab::Bots => {
+                            // Layout follows `CreateMultiplayerGameBotPage.res` (not shipped in the
+                            // retail install) packed into the 438x368 sheet.
                             let inc_lbl = loc_or(
                                 loc_ref,
-                                "#Cstrike_Include_CPU_Players",
+                                "#Cstrike_Bot_IncludeBots",
                                 "Include CPU players (Bots) in this game",
                             );
                             if draw_tracker_check_button_rect(
@@ -953,7 +903,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_enable",
-                                page_sub(21.0, 18.0, 360.0, 24.0),
+                                page_sub(21.0, 10.0, 360.0, 24.0),
                                 &mut self.include_bots,
                                 &inc_lbl,
                                 true,
@@ -968,12 +918,14 @@ impl MainMenuUi {
                                 tc.palette.dim_text
                             };
 
+                            let qty_lbl =
+                                loc_or(loc_ref, "#Cstrike_Bot_NumberOfBots", "Number of CPU players");
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 50.0, 180.0, 24.0),
-                                "Number of CPU players",
+                                page_sub(28.0, 36.0, 180.0, 24.0),
+                                &qty_lbl,
                                 "Default",
                                 TextAlignment::West,
                                 txt_col,
@@ -985,7 +937,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_quota",
-                                page_sub(220.0, 50.0, 64.0, 24.0),
+                                page_sub(220.0, 36.0, 64.0, 24.0),
                                 &mut self.bot_quota_buf,
                                 false,
                                 true,
@@ -994,12 +946,14 @@ impl MainMenuUi {
                                 bot_cvars_dirty = true;
                             }
 
+                            let diff_lbl =
+                                loc_or(loc_ref, "#Cstrike_Bot_Difficulty", "Difficulty");
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 86.0, 160.0, 22.0),
-                                "Difficulty",
+                                page_sub(28.0, 62.0, 160.0, 22.0),
+                                &diff_lbl,
                                 "DefaultBold",
                                 TextAlignment::West,
                                 if enabled {
@@ -1011,16 +965,16 @@ impl MainMenuUi {
                                 true,
                             );
                             for (idx, &(val, lbl)) in BOT_DIFFICULTIES.iter().enumerate() {
-                                let col_x = if idx % 2 == 0 { 36.0 } else { 190.0 };
-                                let row_y = 110.0 + (idx / 2) as f32 * 24.0;
+                                let token = format!("#Cstrike_Bot_Difficulty{val}");
+                                let lbl = loc_or(loc_ref, &token, lbl);
                                 if draw_tracker_radio_button_rect(
                                     ui,
                                     runtime,
                                     &tc,
                                     &format!("ng_bot_diff_{val}"),
-                                    page_sub(col_x, row_y, 140.0, 22.0),
+                                    page_sub(21.0 + idx as f32 * 100.0, 86.0, 98.0, 22.0),
                                     self.bot_difficulty == val,
-                                    lbl,
+                                    &lbl,
                                     enabled,
                                 ) {
                                     self.bot_difficulty = val;
@@ -1028,7 +982,7 @@ impl MainMenuUi {
                                 }
                             }
 
-                            let div_r = page_sub(28.0, 168.0, 380.0, 2.0);
+                            let div_r = page_sub(28.0, 114.0, 380.0, 2.0);
                             ui.painter().rect_filled(
                                 Rect::from_min_size(div_r.min, Vec2::new(div_r.width(), 1.0)),
                                 0.0,
@@ -1047,7 +1001,7 @@ impl MainMenuUi {
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 182.0, 170.0, 24.0),
+                                page_sub(28.0, 122.0, 170.0, 24.0),
                                 "Bot join team",
                                 "Default",
                                 TextAlignment::West,
@@ -1064,7 +1018,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_team",
-                                page_sub(220.0, 182.0, 176.0, 24.0),
+                                page_sub(220.0, 122.0, 176.0, 24.0),
                                 &team_items,
                                 &mut self.bot_join_team_idx,
                                 enabled,
@@ -1072,12 +1026,14 @@ impl MainMenuUi {
                                 bot_cvars_dirty = true;
                             }
 
+                            let chatter_lbl =
+                                loc_or(loc_ref, "#Cstrike_Bot_Chatter", "Bot Radio Chatter");
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 218.0, 170.0, 24.0),
-                                "Bot radio chatter",
+                                page_sub(28.0, 150.0, 170.0, 24.0),
+                                &chatter_lbl,
                                 "Default",
                                 TextAlignment::West,
                                 txt_col,
@@ -1093,9 +1049,37 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_chatter",
-                                page_sub(220.0, 218.0, 176.0, 24.0),
+                                page_sub(220.0, 150.0, 176.0, 24.0),
                                 &chatter_items,
                                 &mut self.bot_chatter_idx,
+                                enabled,
+                            ) {
+                                bot_cvars_dirty = true;
+                            }
+
+                            let prefix_lbl =
+                                loc_or(loc_ref, "#CStrike_Bot_NamePrefix", "Bot Name Prefix");
+                            paint_tracker_label_rect(
+                                ui.painter(),
+                                runtime,
+                                &tc,
+                                page_sub(28.0, 178.0, 170.0, 24.0),
+                                &prefix_lbl,
+                                "Default",
+                                TextAlignment::West,
+                                txt_col,
+                                false,
+                                true,
+                            );
+                            if draw_tracker_text_entry_rect(
+                                ui,
+                                runtime,
+                                &tc,
+                                "ng_bot_prefix",
+                                page_sub(220.0, 178.0, 176.0, 24.0),
+                                &mut self.bot_prefix_buf,
+                                false,
+                                false,
                                 enabled,
                             ) {
                                 bot_cvars_dirty = true;
@@ -1106,12 +1090,72 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_after_player",
-                                page_sub(21.0, 256.0, 340.0, 24.0),
+                                page_sub(21.0, 206.0, 340.0, 24.0),
                                 &mut self.bot_join_after_player,
                                 "Bots join after a player joins",
                                 enabled,
                             ) {
                                 bot_cvars_dirty = true;
+                            }
+                            let defer_lbl =
+                                loc_or(loc_ref, "#Cstrike_Bot_Defer", "Bots defer goals to humans");
+                            if draw_tracker_check_button_rect(
+                                ui,
+                                runtime,
+                                &tc,
+                                "ng_bot_defer",
+                                page_sub(21.0, 230.0, 200.0, 24.0),
+                                &mut self.bot_defer_to_human,
+                                &defer_lbl,
+                                enabled,
+                            ) {
+                                bot_cvars_dirty = true;
+                            }
+                            let rogue_lbl =
+                                loc_or(loc_ref, "#CStrike_Bot_GoRogue", "Bots can go rogue");
+                            if draw_tracker_check_button_rect(
+                                ui,
+                                runtime,
+                                &tc,
+                                "ng_bot_rogues",
+                                page_sub(230.0, 230.0, 190.0, 24.0),
+                                &mut self.bot_allow_rogues,
+                                &rogue_lbl,
+                                enabled,
+                            ) {
+                                bot_cvars_dirty = true;
+                            }
+
+                            let div_w = page_sub(28.0, 258.0, 380.0, 2.0);
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(div_w.min, Vec2::new(div_w.width(), 1.0)),
+                                0.0,
+                                tc.palette.border_dark,
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(div_w.left(), div_w.top() + 1.0),
+                                    Vec2::new(div_w.width(), 1.0),
+                                ),
+                                0.0,
+                                tc.palette.border_bright,
+                            );
+                            // The eight `bot_allow_*` weapon-class checks, two columns of four.
+                            for (idx, (cvar, lbl)) in BOT_WEAPON_CLASSES.iter().enumerate() {
+                                let col_x = if idx % 2 == 0 { 21.0 } else { 230.0 };
+                                let row_y = 266.0 + (idx / 2) as f32 * 22.0;
+                                if draw_tracker_check_button_rect(
+                                    ui,
+                                    runtime,
+                                    &tc,
+                                    &format!("ng_{cvar}"),
+                                    page_sub(col_x, row_y, 200.0, 22.0),
+                                    &mut self.bot_allow_weapons[idx],
+                                    lbl,
+                                    enabled,
+                                ) {
+                                    bot_cvars_dirty = true;
+                                }
                             }
                         }
                     }
@@ -1230,12 +1274,91 @@ impl MainMenuUi {
             "bot_join_after_player",
             if self.bot_join_after_player { "1" } else { "0" },
         );
+        set_or_register(cvars, "bot_prefix", self.bot_prefix_buf.trim());
+        let b = |v: bool| if v { "1" } else { "0" };
+        set_or_register(cvars, "bot_defer_to_human", b(self.bot_defer_to_human));
+        set_or_register(cvars, "bot_allow_rogues", b(self.bot_allow_rogues));
+        for (on, (name, _)) in self.bot_allow_weapons.iter().zip(BOT_WEAPON_CLASSES) {
+            set_or_register(cvars, name, b(*on));
+        }
+    }
+}
+
+/// Reads the bot-page controls that are plain cvar mirrors (`bot_prefix`, `bot_defer_to_human`,
+/// `bot_allow_rogues`, the eight `bot_allow_*` weapon checks).
+fn load_extra_bot_cvars(
+    cvars: &CVarRegistry,
+    prefix: &mut String,
+    defer_to_human: &mut bool,
+    allow_rogues: &mut bool,
+    allow_weapons: &mut [bool; BOT_WEAPON_CLASSES.len()],
+) {
+    *prefix = cvars.get_str("bot_prefix").to_string();
+    let flag = |name: &str| cvars.get(name).is_none_or(|v| v.as_bool());
+    *defer_to_human = flag("bot_defer_to_human");
+    *allow_rogues = flag("bot_allow_rogues");
+    for (slot, (name, _)) in allow_weapons.iter_mut().zip(BOT_WEAPON_CLASSES) {
+        *slot = flag(name);
     }
 }
 
 fn set_or_register(cvars: &mut CVarRegistry, name: &str, value: &str) {
     if !cvars.set(name, value) {
         cvars.register(name, value, cs_cvar::CVarFlags::ARCHIVE, "");
+    }
+}
+
+/// Runs one `GameMenu.res` row command. `Quit` raises the GameUI `QuitConfirmation` box
+/// (`EngineAction::QuitPrompt`, answered by OK/Cancel) instead of exiting outright.
+fn run_game_menu_command(
+    new_game_open: &mut bool,
+    find_servers_open: &mut bool,
+    server_browser: &mut ServerBrowserUi,
+    command: &str,
+    cvars: &mut CVarRegistry,
+    out: &mut MenuCommands,
+) {
+    match command {
+        "ResumeGame" => out.resume_game = true,
+        "Disconnect" => out.actions.push(EngineAction::Disconnect),
+        "OpenPlayerListDialog" => out.open_player_list = true,
+        "OpenCreateMultiplayerGameDialog" => *new_game_open = true,
+        "OpenServerBrowser" => {
+            *find_servers_open = true;
+            server_browser.open = true;
+        }
+        "OpenOptionsDialog" => out.open_options = true,
+        "Quit" => out.actions.push(EngineAction::QuitPrompt),
+        cmd => {
+            if let Some(rest) = cmd.strip_prefix("engine ") {
+                out.actions.extend(cvars.execute_script(rest));
+            }
+        }
+    }
+}
+
+/// Retail `CGameMenu::UpdateMenuItemState`: `OnlyInGame` rows need a running game, `notmulti`
+/// rows hide in a multiplayer game and `notsingle` rows (`Disconnect`, `PlayerList`) hide
+/// outside one. A running CS game is always multiplayer, so `in_game` doubles as the flag.
+pub fn game_menu_entry_visible(e: &GameMenuEntry, in_game: bool) -> bool {
+    !(e.only_in_game && !in_game) && !(e.not_multi && in_game) && !(e.not_single && !in_game)
+}
+
+/// Text colour of a game-menu row: the pressed row uses `DepressedMenuColor`, a hovered/armed
+/// row `ArmedMenuColor`, any other `MenuColor` (`Button::GetButtonFgColor`).
+fn menu_item_text_color(
+    pressed: bool,
+    lit: bool,
+    menu: Color32,
+    armed: Color32,
+    depressed: Color32,
+) -> Color32 {
+    if pressed {
+        depressed
+    } else if lit {
+        armed
+    } else {
+        menu
     }
 }
 
@@ -1279,6 +1402,7 @@ fn menu_item_vgui(
     let menu_color = scheme_color(runtime, "MenuColor", [238, 174, 0, 255]);
     let armed_color = scheme_color(runtime, "ArmedMenuColor", [255, 186, 0, 255]);
     let blur_color = scheme_color(runtime, "BlurMenuColor", [255, 178, 67, 255]);
+    let depressed_color = scheme_color(runtime, "DepressedMenuColor", [192, 186, 80, 255]);
     let measured = runtime.font_atlas.measure_text_scaled(
         &ctx,
         vfs,
@@ -1294,6 +1418,7 @@ fn menu_item_vgui(
     runtime.track_interactive(id_salt, &response);
     let hovered = response.hovered();
     let lit = armed || hovered;
+    let pressed = response.is_pointer_button_down_on();
     // Text box: its bottom is the baseline (three quarters down the row) plus the descent.
     let baseline = rect.min.y + pitch * 0.75;
     let text_rect = Rect::from_min_max(
@@ -1357,7 +1482,7 @@ fn menu_item_vgui(
         screen_h,
         text_rect,
         label,
-        if lit { armed_color } else { menu_color },
+        menu_item_text_color(pressed, lit, menu_color, armed_color, depressed_color),
         opts,
     );
     (response.clicked(), hovered)
@@ -1452,6 +1577,87 @@ fn cvar_edit_row(
 mod tests {
     use super::*;
 
+    const RETAIL_GAME_MENU: &str = r##"
+    "GameMenu"
+    {
+        "1" { "label" "#GameUI_GameMenu_ResumeGame" "command" "ResumeGame" "OnlyInGame" "1" }
+        "2" { "label" "#GameUI_GameMenu_Disconnect" "command" "Disconnect" "OnlyInGame" "1" "notsingle" "1" }
+        "4" { "label" "#GameUI_GameMenu_PlayerList" "command" "OpenPlayerListDialog" "OnlyInGame" "1" "notsingle" "1" }
+        "9" { "label" "#GameUI_GameMenu_NewGame" "command" "OpenCreateMultiplayerGameDialog" }
+        "12" { "label" "#GameUI_GameMenu_Quit" "command" "Quit" }
+    }
+    "##;
+
+    #[test]
+    fn gap_166_quit_row_raises_the_confirmation_prompt_not_an_immediate_quit() {
+        let mut ui = MainMenuUi::default();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        let mut out = MenuCommands {
+            actions: Vec::new(),
+            open_options: false,
+            open_player_list: false,
+            open_demo_player: false,
+            resume_game: false,
+        };
+        ui.dispatch_game_menu_command("Quit", &mut cvars, &mut out);
+        assert_eq!(out.actions, vec![EngineAction::QuitPrompt]);
+        ui.dispatch_game_menu_command("Disconnect", &mut cvars, &mut out);
+        ui.dispatch_game_menu_command("OpenPlayerListDialog", &mut cvars, &mut out);
+        assert_eq!(out.actions.last(), Some(&EngineAction::Disconnect));
+        assert!(out.open_player_list);
+    }
+
+    #[test]
+    fn gap_166_notsingle_rows_follow_the_in_game_state() {
+        let entries = GameMenuEntry::parse(RETAIL_GAME_MENU);
+        let cmds = |in_game: bool| -> Vec<&str> {
+            entries
+                .iter()
+                .filter(|e| game_menu_entry_visible(e, in_game))
+                .map(|e| e.command.as_str())
+                .collect()
+        };
+        assert_eq!(
+            cmds(true),
+            [
+                "ResumeGame",
+                "Disconnect",
+                "OpenPlayerListDialog",
+                "OpenCreateMultiplayerGameDialog",
+                "Quit"
+            ]
+        );
+        assert_eq!(cmds(false), ["OpenCreateMultiplayerGameDialog", "Quit"]);
+        // `notsingle` alone (without OnlyInGame) hides outside a multiplayer game, `notmulti`
+        // hides inside one.
+        let only_single = GameMenuEntry {
+            label: String::new(),
+            command: "x".into(),
+            only_in_game: false,
+            not_single: true,
+            not_multi: false,
+        };
+        assert!(!game_menu_entry_visible(&only_single, false));
+        assert!(game_menu_entry_visible(&only_single, true));
+        let only_multi = GameMenuEntry {
+            not_single: false,
+            not_multi: true,
+            ..only_single
+        };
+        assert!(game_menu_entry_visible(&only_multi, false));
+        assert!(!game_menu_entry_visible(&only_multi, true));
+    }
+
+    #[test]
+    fn gap_166_pressed_row_uses_depressed_menu_color() {
+        let m = Color32::from_rgb(200, 200, 200);
+        let a = Color32::from_rgb(255, 255, 255);
+        let d = Color32::from_rgb(192, 186, 80);
+        assert_eq!(menu_item_text_color(true, true, m, a, d), d);
+        assert_eq!(menu_item_text_color(false, true, m, a, d), a);
+        assert_eq!(menu_item_text_color(false, false, m, a, d), m);
+    }
+
     #[test]
     fn random_map_picks_mounted_classic_maps_and_bots_tab_writes_cvars() {
         let maps = vec![
@@ -1490,5 +1696,160 @@ mod tests {
         ui.include_bots = false;
         ui.sync_bot_cvars(&mut cvars);
         assert_eq!(cvars.get_i32("bot_quota"), 0);
+    }
+
+    /// One headless frame of the New Game dialog (1280x720 so the UI scale is exactly 1).
+    fn new_game_frame(
+        ctx: &egui::Context,
+        ui: &mut MainMenuUi,
+        rt: &mut VguiRuntime,
+        cvars: &mut CVarRegistry,
+        events: Vec<egui::Event>,
+    ) {
+        let maps = vec!["de_dust2".to_string()];
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |egui_ui| {
+            let _ = ui.show(
+                egui_ui.ctx(),
+                rt,
+                cvars,
+                &MainMenuRenderCtx {
+                    vfs: None,
+                    loc: None,
+                    available_maps: &maps,
+                    in_game: false,
+                    bg_texture: None,
+                    steam_icon: None,
+                    palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+                },
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Clicks at `sheet`-relative `(x, y)` of the New Game page (dialog centred at 1280x720:
+    /// origin `(416, 130)`, page sheet at `+(5, 55)`).
+    fn click_page(
+        ctx: &egui::Context,
+        ui: &mut MainMenuUi,
+        rt: &mut VguiRuntime,
+        cvars: &mut CVarRegistry,
+        x: f32,
+        y: f32,
+    ) {
+        let pos = Pos2::new(416.0 + 5.0 + x, 130.0 + 55.0 + y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        new_game_frame(ctx, ui, rt, cvars, vec![egui::Event::PointerMoved(pos)]);
+        new_game_frame(ctx, ui, rt, cvars, vec![button(true)]);
+        new_game_frame(ctx, ui, rt, cvars, vec![button(false)]);
+    }
+
+    #[test]
+    fn gap_167_server_tab_shows_no_hidden_bot_widgets() {
+        // Retail `CreateMultiplayerGameServerPage.res` keeps EnableBotsCheck / BotQuotaCombo /
+        // SkillLevel* at `visible 0`: clicking where they used to be must change nothing.
+        let ctx = egui::Context::default();
+        let mut ui = MainMenuUi {
+            new_game_open: true,
+            new_game_tab: NewGameTab::Server,
+            ..MainMenuUi::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
+        let quota_before = cvars.get_i32("bot_quota");
+        let diff_before = cvars.get_i32("bot_difficulty");
+        for y in (84..240).step_by(8) {
+            for x in [30.0, 130.0, 230.0, 330.0] {
+                click_page(&ctx, &mut ui, &mut rt, &mut cvars, x, y as f32);
+            }
+        }
+        assert!(ui.include_bots);
+        assert_eq!(ui.new_game_tab, NewGameTab::Server);
+        assert_eq!(cvars.get_i32("bot_quota"), quota_before);
+        assert_eq!(cvars.get_i32("bot_difficulty"), diff_before);
+    }
+
+    #[test]
+    fn gap_167_server_tab_steam_networking_check_sits_at_the_retail_position() {
+        let ctx = egui::Context::default();
+        let mut ui = MainMenuUi {
+            new_game_open: true,
+            new_game_tab: NewGameTab::Server,
+            ..MainMenuUi::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("sv_use_steam_networking", "1");
+        new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
+        // `EnableSteamNetworkingCheck` is at (21, 83) 320x24 in the retail page.
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 95.0);
+        assert_eq!(cvars.get_str("sv_use_steam_networking"), "0");
+    }
+
+    #[test]
+    fn gap_167_bots_tab_weapon_and_rogue_checks_write_their_cvars() {
+        let ctx = egui::Context::default();
+        let mut ui = MainMenuUi {
+            new_game_open: true,
+            new_game_tab: NewGameTab::Bots,
+            ..MainMenuUi::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
+        assert!(ui.bot_allow_weapons.iter().all(|w| *w));
+        // Sniper rifles: weapon index 4 -> left column, 3rd row (y 266 + 2 * 22).
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 316.0);
+        assert_eq!(cvars.get_str("bot_allow_snipers"), "0");
+        assert_eq!(cvars.get_str("bot_allow_pistols"), "1");
+        // Machine guns: index 5 -> right column, 3rd row.
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 240.0, 316.0);
+        assert_eq!(cvars.get_str("bot_allow_machine_guns"), "0");
+        // Bots defer goals to humans (21, 230) and Bots can go rogue (230, 230).
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 240.0);
+        assert_eq!(cvars.get_str("bot_defer_to_human"), "0");
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 240.0, 240.0);
+        assert_eq!(cvars.get_str("bot_allow_rogues"), "0");
+    }
+
+    #[test]
+    fn gap_167_bot_page_state_round_trips_through_the_cvars() {
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("bot_prefix", "[BOT]");
+        cvars.set("bot_defer_to_human", "0");
+        cvars.set("bot_allow_rogues", "0");
+        cvars.set("bot_allow_shotguns", "0");
+        cvars.set("bot_allow_shield", "0");
+        let mut ui = MainMenuUi::default();
+        load_extra_bot_cvars(
+            &cvars,
+            &mut ui.bot_prefix_buf,
+            &mut ui.bot_defer_to_human,
+            &mut ui.bot_allow_rogues,
+            &mut ui.bot_allow_weapons,
+        );
+        assert_eq!(ui.bot_prefix_buf, "[BOT]");
+        assert!(!ui.bot_defer_to_human && !ui.bot_allow_rogues);
+        assert_eq!(
+            ui.bot_allow_weapons,
+            [true, false, true, true, true, true, true, false]
+        );
+        ui.bot_prefix_buf = "  ZZ ".into();
+        ui.bot_allow_weapons[0] = false;
+        ui.sync_bot_cvars(&mut cvars);
+        assert_eq!(cvars.get_str("bot_prefix"), "ZZ");
+        assert_eq!(cvars.get_str("bot_allow_pistols"), "0");
+        assert_eq!(cvars.get_str("bot_allow_shotguns"), "0");
+        assert_eq!(cvars.get_str("bot_allow_rifles"), "1");
     }
 }

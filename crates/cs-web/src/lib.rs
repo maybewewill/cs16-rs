@@ -4,6 +4,7 @@
 //! [`input_web`] and [`state`] so they test natively without a browser, while [`wasm_entry`]
 //! binds them to `window.cs16Web`, WebGPU/WebGL2 `wgpu::Surface`, and DOM events on `wasm32`.
 
+pub mod http_fetch;
 pub mod input_web;
 pub mod state;
 

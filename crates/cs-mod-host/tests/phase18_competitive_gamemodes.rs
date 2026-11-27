@@ -1,7 +1,7 @@
 //! Phase 18 Stage 2A — Automated tests for competitive `retakes` (Rust -> WASM) plugin,
 //! `configs/plugins.toml` registration, and `configs/lang/gamemodes.toml` bilingual catalog.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cs_assets::bsp::Entity;
@@ -828,16 +828,16 @@ fn retakes_live_server_integration_and_configs_registration() {
 
     let ents = vec![
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     let mut cvars = CVarRegistry::new_with_defaults();

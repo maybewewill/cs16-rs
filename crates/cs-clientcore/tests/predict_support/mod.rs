@@ -2,7 +2,6 @@
 //! `cs-clientcore` connection over a loopback, for the prediction tests.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use cs_assets::bsp::{
@@ -201,7 +200,7 @@ pub fn entity(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 

@@ -474,6 +474,24 @@ pub enum BulletType {
 }
 
 impl BulletType {
+    /// The client's own penetration table (`client.dll` `EV_HLDM_FireBullets`, the first
+    /// `switch (iBulletType)`): `(power, distance)` where `power` is the number of units the
+    /// bullet is carried into a wall (twice the server's `penetration_power`) and `distance` the
+    /// longest shot that may still go through one.
+    pub fn client_penetration(self) -> (i32, f32) {
+        match self {
+            BulletType::Nine => (42, 800.0),
+            BulletType::Buckshot => (16, 500.0),
+            BulletType::Acp45 => (30, 500.0),
+            BulletType::Mag338 => (90, 8000.0),
+            BulletType::Mm762 => (78, 5000.0),
+            BulletType::Mm556 => (70, 4000.0),
+            BulletType::Ae50 => (60, 1000.0),
+            BulletType::Mm57 => (60, 2000.0),
+            BulletType::Sig357 => (50, 800.0),
+        }
+    }
+
     /// The penetration power of the ammunition: the ammunition table of `ReGameDLL_CS`
     /// (`CBaseEntity::FireBullets3`), as `cs-game` `bullets.rs` has it. Buckshot has none.
     pub fn penetration_power(self) -> i32 {
@@ -523,6 +541,10 @@ pub struct BulletFire {
     pub bullet: BulletType,
     /// The last argument of the call: how many walls the bullet may go through.
     pub penetration: i32,
+    /// Seed of the client random stream this call draws from (`COM_RandomFloat`/`RandomLong`:
+    /// shotgun pellet spread, texture sounds, decals and smoke puffs). It comes from the event's
+    /// own stream, never from the wall clock, so replays of an event are identical.
+    pub random_seed: u32,
 }
 
 /// A shell leaving the weapon (`EV_EjectBrass`).
@@ -1191,7 +1213,7 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
         Spread::Fixed(v) => [v, v],
         Spread::Elite => [a.fparam2, a.iparam1 as f32 / 100.0],
     };
-    let bullets = (w.shots > 0 && w.name != "knife").then_some(BulletFire {
+    let bullets = (w.shots > 0 && w.name != "knife").then(|| BulletFire {
         entity: idx,
         origin: gun,
         forward,
@@ -1202,6 +1224,7 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
         distance: w.distance,
         bullet: w.bullet,
         penetration: w.penetration,
+        random_seed: rng.long(0, i32::MAX) as u32,
     });
 
     WeaponFireFx {
@@ -1451,6 +1474,48 @@ mod tests {
         // The gun is at the eye.
         assert!((b.origin - Vec3::new(100.0, 200.0, 67.0)).length() < 1e-3);
         assert!((b.forward - forward).length() < 1e-5);
+    }
+
+    #[test]
+    fn gap_117_bullet_fire_carries_a_seed_from_the_event_stream_and_the_client_table() {
+        let precache = events_table(&["events/ak47.sc"]);
+        let mut entities = BTreeMap::new();
+        entities.insert(0, state(0, Vec3::ZERO, Vec3::ZERO));
+        entities.insert(3, state(3, Vec3::new(100.0, 200.0, 50.0), Vec3::ZERO));
+        let mut env = FxEnv::new(10.0, &precache, &entities, &NoWorld);
+        env.local_player = 3;
+        let fire = |rng_seed: u64| {
+            let mut q = EventQueue::default();
+            q.handle(
+                &wire(1, Some(1), Some(EventArgs::default()), None),
+                &env,
+            );
+            let mut rng = FxRandom::new(rng_seed);
+            let fired = q.fire_due(&env, &mut rng);
+            let EventFx::Weapon(fx) = &fired[0].fx else {
+                panic!("{:?}", fired[0].fx);
+            };
+            fx.bullets.as_ref().unwrap().random_seed
+        };
+        assert_eq!(fire(2), fire(2), "the same event stream gives the same seed");
+        assert_ne!(fire(2), fire(3), "another stream, another seed");
+
+        // `EV_HLDM_FireBullets`: power is twice the server's, the distance the same.
+        for bullet in [
+            BulletType::Nine,
+            BulletType::Acp45,
+            BulletType::Ae50,
+            BulletType::Mm762,
+            BulletType::Mm556,
+            BulletType::Mag338,
+            BulletType::Mm57,
+            BulletType::Sig357,
+        ] {
+            let (power, distance) = bullet.client_penetration();
+            assert_eq!(power, bullet.penetration_power() * 2, "{bullet:?}");
+            assert_eq!(distance, bullet.penetration_distance(), "{bullet:?}");
+        }
+        assert_eq!(BulletType::Buckshot.client_penetration(), (16, 500.0));
     }
 
     #[test]

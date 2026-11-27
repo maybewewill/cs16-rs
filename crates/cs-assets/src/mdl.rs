@@ -7,11 +7,19 @@ use cs_vfs::Vfs;
 use glam::{Mat4, Quat, Vec3};
 use thiserror::Error;
 
+use crate::bounds::{self, DecodeBudget};
 use crate::wad::read_cstr;
 
 pub const MDL_MAGIC: &[u8; 4] = b"IDST";
 pub const IDSQ_MAGIC: &[u8; 4] = b"IDSQ";
 pub const MDL_VERSION: i32 = 10;
+
+/// Most bones / sequences [`StudioModel::parse`] accepts. The engine's own arrays hold 128 and
+/// 2048 ([`MAXSTUDIOBONES`], the `StudioPoseData` limit); these leave room above them.
+const MAX_PARSED_BONES: usize = 512;
+const MAX_PARSED_SEQUENCES: usize = 4096;
+/// Bone-frames [`studio_bounds`] evaluates at most (retail models stay below 210 000).
+const MAX_BOUNDS_WORK: usize = 8 * 1024 * 1024;
 
 pub const STUDIO_NF_FLATSHADE: i32 = 0x0001;
 pub const STUDIO_NF_CHROME: i32 = 0x0002;
@@ -30,6 +38,8 @@ pub const STUDIO_LX: i32 = 0x0040;
 pub const STUDIO_LY: i32 = 0x0080;
 pub const STUDIO_LZ: i32 = 0x0100;
 pub const STUDIO_RLOOP: i32 = 0x8000;
+/// `STUDIO_TYPES`: mask of the controller type bits (excludes `STUDIO_RLOOP`).
+pub const STUDIO_TYPES: i32 = 0x7FFF;
 
 /// Extra `mstudioseqdesc_t` motion & bounding-box metadata (offsets `+68..+120`) parsed from
 /// GoldSrc StudioModel v10 headers without altering [`MdlSequence`]'s public struct layout.
@@ -72,6 +82,8 @@ pub enum MdlError {
     InvalidHeader,
     #[error("truncated MDL data: {0}")]
     Truncated(&'static str),
+    #[error("MDL exceeds a decoder limit: {0}")]
+    TooLarge(&'static str),
     #[error("VFS error: {0}")]
     Vfs(#[from] cs_vfs::VfsError),
 }
@@ -268,6 +280,8 @@ impl StudioModel {
         // Load external IDSQ sequence groups (*01.mdl, etc.) if present.
         if model.seq_groups.len() > 1 {
             let num_bones = model.bones.len();
+            // One allowance for every external group: their sequences may share animation data.
+            let mut group_budget = DecodeBudget::default();
             let stem = strip_mdl_extension(rel_path).unwrap_or(rel_path);
             for g in 1..model.seq_groups.len() {
                 let sg_name = model.seq_groups[g].name.replace('\\', "/");
@@ -288,13 +302,15 @@ impl StudioModel {
                 }
                 for seq in &mut model.sequences {
                     if seq.seqgroup == g as i32 && seq.anim_index > 0 {
-                        let blends = decode_sequence_blends(
+                        let blends = decode_sequence_blends_budgeted(
                             &seq_bytes,
                             seq.anim_index,
                             num_bones,
                             seq.num_frames,
                             seq.num_blends,
-                        );
+                            &mut group_budget,
+                        )
+                        .unwrap_or_default();
                         if !blends.is_empty() {
                             seq.bone_anims = blends[0].clone();
                             seq.blends = blends;
@@ -336,6 +352,26 @@ impl StudioModel {
         let bodypart_index = read_i32(data, 208)?.max(0) as usize;
         let num_attachments = read_i32(data, 212)?.max(0) as usize;
         let attachment_index = read_i32(data, 216)?.max(0) as usize;
+
+        // Header counts come from a downloaded file: every table must lie inside it before any
+        // capacity is reserved or any offset is computed (GAP-293; `wasm32` has a 32-bit usize).
+        if num_bones > MAX_PARSED_BONES || num_seq > MAX_PARSED_SEQUENCES {
+            return Err(MdlError::TooLarge("bone or sequence count"));
+        }
+        let len = data.len();
+        for (index, count, stride, need, what) in [
+            (bone_index, num_bones, 112, 112, "bones"),
+            (controller_index, num_controllers, 24, 24, "bonecontrollers"),
+            (attachment_index, num_attachments, 88, 52, "attachments"),
+            (hitbox_index, num_hitboxes, 32, 32, "hitboxes"),
+            (seq_index, num_seq, 176, 176, "sequences"),
+            (bodypart_index, num_bodyparts, 76, 76, "bodyparts"),
+        ] {
+            if !bounds::elems_fit(len, index, count, stride, need) {
+                return Err(MdlError::Truncated(what));
+            }
+        }
+        let mut budget = DecodeBudget::default();
 
         // 1. Bones & Bone Controllers
         let mut bones = Vec::with_capacity(num_bones);
@@ -447,11 +483,12 @@ impl StudioModel {
             num_skinref,
             num_skinfamilies,
             skin_index,
+            &mut budget,
         )?;
         let skin_table = skin_families.first().map(Vec::as_slice).unwrap_or(&[]);
 
         // Sequence groups
-        let mut seq_groups = Vec::with_capacity(num_seqgroups);
+        let mut seq_groups = Vec::with_capacity(bounds::capacity(len, num_seqgroups, 104));
         for i in 0..num_seqgroups {
             let base = seqgroup_index + i * 104;
             if base + 96 > data.len() {
@@ -508,7 +545,14 @@ impl StudioModel {
                 bbmax,
             });
 
-            let mut events = Vec::with_capacity(num_events);
+            // The events present in the file; sequences may point at one shared table.
+            let present_events = len
+                .checked_sub(event_index)
+                .map_or(0, |room| (room / 76).min(num_events));
+            if !budget.take_events(present_events) {
+                return Err(MdlError::TooLarge("sequence event total"));
+            }
+            let mut events = Vec::with_capacity(bounds::capacity(len, num_events, 76));
             for e in 0..num_events {
                 let eb = event_index + e * 76;
                 if eb + 76 > data.len() {
@@ -523,7 +567,14 @@ impl StudioModel {
             }
 
             let blends = if seqgroup == 0 && anim_index > 0 {
-                decode_sequence_blends(data, anim_index, num_bones, num_frames, num_blends)
+                decode_sequence_blends_budgeted(
+                    data,
+                    anim_index,
+                    num_bones,
+                    num_frames,
+                    num_blends,
+                    &mut budget,
+                )?
             } else {
                 Vec::new()
             };
@@ -557,6 +608,14 @@ impl StudioModel {
             let num_models = read_i32(data, bp_base + 64)?.max(0) as usize;
             let model_index = read_i32(data, bp_base + 72)?.max(0) as usize;
 
+            if !bounds::elems_fit(len, model_index, num_models, 112, 112) {
+                return Err(MdlError::Truncated("submodel"));
+            }
+            for _ in 0..num_models {
+                if !budget.take_submodel() {
+                    return Err(MdlError::TooLarge("submodel total"));
+                }
+            }
             let mut submodels = Vec::with_capacity(num_models);
             for m in 0..num_models {
                 let m_base = model_index + m * 112;
@@ -573,6 +632,18 @@ impl StudioModel {
                 let norm_info_idx = read_i32(data, m_base + 96)?.max(0) as usize;
                 let norm_idx = read_i32(data, m_base + 100)?.max(0) as usize;
 
+                if !bounds::elems_fit(len, vert_idx, num_verts, 12, 12) {
+                    return Err(MdlError::Truncated("model vertices"));
+                }
+                if !bounds::elems_fit(len, norm_idx, num_norms, 12, 12) {
+                    return Err(MdlError::Truncated("model normals"));
+                }
+                if !bounds::elems_fit(len, mesh_index, num_mesh, 20, 20) {
+                    return Err(MdlError::Truncated("mesh header"));
+                }
+                if !budget.take_geometry(num_verts.saturating_add(num_norms)) {
+                    return Err(MdlError::TooLarge("model vertex and normal total"));
+                }
                 let mut verts = Vec::with_capacity(num_verts);
                 for v in 0..num_verts {
                     let off = vert_idx + v * 12;
@@ -623,6 +694,9 @@ impl StudioModel {
                         .map(|t| (1.0 / t.width.max(1) as f32, 1.0 / t.height.max(1) as f32))
                         .unwrap_or((1.0 / 64.0, 1.0 / 64.0));
 
+                    if !budget.take_mesh() {
+                        return Err(MdlError::TooLarge("mesh count"));
+                    }
                     let tri_verts = decode_mesh_tristrips(
                         data,
                         tri_index,
@@ -632,7 +706,8 @@ impl StudioModel {
                         &norm_bones,
                         inv_w,
                         inv_h,
-                    );
+                        &mut budget,
+                    )?;
                     meshes.push(MdlMesh {
                         texture_index: tex_idx,
                         skinref,
@@ -695,6 +770,7 @@ impl StudioModel {
             num_skinref,
             num_skinfamilies,
             skin_index,
+            &mut DecodeBudget::default(),
         )
     }
 
@@ -995,8 +1071,10 @@ impl StudioModel {
     pub fn compute_controller_adj(&self, controller: &[u8; 4], mouth: u8) -> [f32; 8] {
         let mut adj = [0.0f32; 8];
         for (slot, ctrl) in self.controllers.iter().take(8).enumerate() {
-            let mut value = if ctrl.index == 4 {
-                ctrl.start + (f32::from(mouth) / 64.0) * (ctrl.end - ctrl.start)
+            let value = if ctrl.index > 3 {
+                // Controller 4 and up is the mouth: `mouthopen / 64`, clamped to 1.
+                let t = (f32::from(mouth) / 64.0).min(1.0);
+                (1.0 - t) * ctrl.start + t * ctrl.end
             } else if let Some(&raw) = usize::try_from(ctrl.index)
                 .ok()
                 .and_then(|idx| controller.get(idx))
@@ -1005,15 +1083,20 @@ impl StudioModel {
                     f32::from(raw) * (360.0 / 256.0) + ctrl.start
                 } else {
                     let t = (f32::from(raw) / 255.0).clamp(0.0, 1.0);
-                    ctrl.start + t * (ctrl.end - ctrl.start)
+                    (1.0 - t) * ctrl.start + t * ctrl.end
                 }
             } else {
                 continue;
             };
-            if (ctrl.kind & (STUDIO_XR | STUDIO_YR | STUDIO_ZR)) != 0 {
-                value = value.to_radians();
+            // `switch (type & STUDIO_TYPES)`: only the six exact X/Y/Z and XR/YR/ZR types write
+            // `adj[j]`; the rotational ones convert degrees to radians here.
+            match ctrl.kind & STUDIO_TYPES {
+                STUDIO_XR | STUDIO_YR | STUDIO_ZR => {
+                    adj[slot] = value * (std::f32::consts::PI / 180.0);
+                }
+                STUDIO_X | STUDIO_Y | STUDIO_Z => adj[slot] = value,
+                _ => {}
             }
-            adj[slot] = value;
         }
         adj
     }
@@ -1207,20 +1290,35 @@ pub fn goldsrc_angle_quat(rot: Vec3) -> Quat {
     Quat::from_rotation_z(rot.z) * Quat::from_rotation_y(rot.y) * Quat::from_rotation_x(rot.x)
 }
 
-fn decode_sequence_blends(
+/// Expands the run-length animation of every blend of a sequence into per-frame values. The
+/// expansion (`bones * blends * frames` entries of 24 bytes) is charged to `budget` before
+/// anything is allocated: all three factors are header values of a downloaded file.
+fn decode_sequence_blends_budgeted(
     data: &[u8],
     anim_index: usize,
     num_bones: usize,
     num_frames: usize,
     num_blends: usize,
-) -> Vec<Vec<MdlBoneAnim>> {
-    let blend_stride = num_bones * 12;
-    let mut blends = Vec::with_capacity(num_blends);
-    for bl in 0..num_blends {
+    budget: &mut DecodeBudget,
+) -> Result<Vec<Vec<MdlBoneAnim>>, MdlError> {
+    if num_bones == 0 {
+        return Ok(Vec::new());
+    }
+    let blend_stride = num_bones
+        .checked_mul(12)
+        .ok_or(MdlError::TooLarge("animation table"))?;
+    // Blends whose table lies outside the file are dropped, as before.
+    let present = if anim_index <= data.len() {
+        ((data.len() - anim_index) / blend_stride).min(num_blends)
+    } else {
+        0
+    };
+    if !budget.take_anim(num_bones, present, num_frames) {
+        return Err(MdlError::TooLarge("animation frame expansion"));
+    }
+    let mut blends = Vec::with_capacity(present);
+    for bl in 0..present {
         let base_off = anim_index + bl * blend_stride;
-        if base_off + blend_stride > data.len() {
-            break;
-        }
         let mut bone_anims = Vec::with_capacity(num_bones);
         for b in 0..num_bones {
             let anim_base = base_off + b * 12;
@@ -1229,10 +1327,11 @@ fn decode_sequence_blends(
                 *slot = read_u16(data, anim_base + ch * 2).unwrap_or(0) as usize;
             }
             let mut frames = vec![[0.0f32; 6]; num_frames];
-            for (f, frame_vals) in frames.iter_mut().enumerate() {
-                for (ch, &rel_off) in offsets.iter().enumerate() {
-                    if rel_off != 0 {
-                        frame_vals[ch] = decode_anim_value(data, anim_base + rel_off, f);
+            for (ch, &rel_off) in offsets.iter().enumerate() {
+                if rel_off != 0 {
+                    let values = anim_channel_values(data, anim_base + rel_off, num_frames, 2048);
+                    for (frame_vals, v) in frames.iter_mut().zip(values) {
+                        frame_vals[ch] = v;
                     }
                 }
             }
@@ -1240,7 +1339,7 @@ fn decode_sequence_blends(
         }
         blends.push(bone_anims);
     }
-    blends
+    Ok(blends)
 }
 
 fn parse_textures_and_skins(
@@ -1250,7 +1349,11 @@ fn parse_textures_and_skins(
     num_skinref: usize,
     num_skinfamilies: usize,
     skin_index: usize,
+    budget: &mut DecodeBudget,
 ) -> Result<(Vec<MdlTexture>, Vec<Vec<usize>>), MdlError> {
+    if !bounds::elems_fit(data.len(), texture_index, num_textures, 80, 80) {
+        return Err(MdlError::Truncated("texture headers"));
+    }
     let mut textures = Vec::with_capacity(num_textures);
     for i in 0..num_textures {
         let base = texture_index + i * 80;
@@ -1259,15 +1362,20 @@ fn parse_textures_and_skins(
         }
         let name = read_cstr(&data[base..base + 64]);
         let flags = read_i32(data, base + 64)?;
-        let width = read_i32(data, base + 68)?.max(1) as u32;
-        let height = read_i32(data, base + 72)?.max(1) as u32;
+        let width = read_i32(data, base + 68)?.max(1) as usize;
+        let height = read_i32(data, base + 72)?.max(1) as usize;
         let pix_off = read_i32(data, base + 76)?.max(0) as usize;
 
-        let pix_count = (width as usize) * (height as usize);
-        let pal_off = pix_off + pix_count;
-        if pal_off + 256 * 3 > data.len() {
-            return Err(MdlError::Truncated("texture pixels/palette"));
+        let pix_count = bounds::image_pixels(width, height)
+            .ok_or(MdlError::TooLarge("texture dimensions above 4096"))?;
+        let pal_off = pix_off
+            .checked_add(pix_count)
+            .filter(|&off| bounds::elems_fit(data.len(), off, 256, 3, 3))
+            .ok_or(MdlError::Truncated("texture pixels/palette"))?;
+        if !budget.take_pixels(pix_count) {
+            return Err(MdlError::TooLarge("texture pixel total"));
         }
+        let (width, height) = (width as u32, height as u32);
         let indices = &data[pix_off..pal_off];
         let palette = &data[pal_off..pal_off + 256 * 3];
         let masked = (flags & STUDIO_NF_MASKED) != 0;
@@ -1291,6 +1399,16 @@ fn parse_textures_and_skins(
         });
     }
 
+    // The skin table is read as far as the file goes. Both counts are header values, so they
+    // are clamped to the 16-bit entries the file can still hold (rows past the end are empty
+    // and are not kept, so clamping changes nothing a valid file can observe).
+    let max_entries = data.len().saturating_sub(skin_index) / 2;
+    let num_skinref = num_skinref.min(max_entries);
+    let num_skinfamilies = if num_skinref == 0 {
+        0
+    } else {
+        num_skinfamilies.min(max_entries.div_ceil(num_skinref))
+    };
     let mut skin_families = Vec::with_capacity(num_skinfamilies);
     for fam in 0..num_skinfamilies {
         let mut row = Vec::with_capacity(num_skinref);
@@ -1342,32 +1460,36 @@ fn remap_mesh_textures(
     }
 }
 
-fn decode_anim_value(data: &[u8], start_offset: usize, target_frame: usize) -> f32 {
-    let mut ptr = start_offset;
-    let mut k = target_frame;
-    let mut guard = 0usize;
-    while ptr + 2 <= data.len() && guard < 2048 {
-        guard += 1;
-        let valid = data[ptr] as usize;
-        let total = data[ptr + 1] as usize;
+/// The value of one animation channel (`mstudioanimvalue_t` runs starting at `start`) for each of
+/// `num_frames` frames, in one pass over the runs. A frame whose run is not found within
+/// `max_runs` runs, whose run header is outside the file, or that follows a run of no frames is
+/// 0. Reading a frame at a time from the start of the channel (the original walk) costs
+/// `frames * runs` steps, which a hostile file turns into minutes of work.
+fn anim_channel_values(data: &[u8], start: usize, num_frames: usize, max_runs: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; num_frames];
+    let mut ptr = start;
+    let mut first = 0usize;
+    let mut runs = 0usize;
+    while first < num_frames && runs < max_runs {
+        let (Some(&valid), Some(&total)) =
+            (data.get(ptr), ptr.checked_add(1).and_then(|p| data.get(p)))
+        else {
+            break;
+        };
+        let (valid, total) = (usize::from(valid), usize::from(total));
         if total == 0 {
-            return 0.0;
+            break;
         }
-        if k < total {
-            let idx = if valid == 0 {
-                0
-            } else if k < valid {
-                k
-            } else {
-                valid - 1
-            };
-            let val_off = ptr + 2 + idx * 2;
-            return read_i16(data, val_off).unwrap_or(0) as f32;
+        runs += 1;
+        let end = first.saturating_add(total).min(num_frames);
+        for (k, slot) in out[first..end].iter_mut().enumerate() {
+            let idx = if valid == 0 { 0 } else { k.min(valid - 1) };
+            *slot = read_i16(data, ptr + 2 + idx * 2).map_or(0.0, f32::from);
         }
-        k -= total;
+        first = first.saturating_add(total);
         ptr += (valid + 1) * 2;
     }
-    0.0
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1380,7 +1502,8 @@ fn decode_mesh_tristrips(
     norm_bones: &[u8],
     inv_w: f32,
     inv_h: f32,
-) -> Vec<MdlVertexRef> {
+    budget: &mut DecodeBudget,
+) -> Result<Vec<MdlVertexRef>, MdlError> {
     let mut out = Vec::new();
 
     while offset + 2 <= data.len() {
@@ -1393,6 +1516,10 @@ fn decode_mesh_tristrips(
         let count = cmd.unsigned_abs() as usize;
         if count < 3 || offset + count * 8 > data.len() {
             break;
+        }
+        // Each strip or fan of `count` vertices emits `3 * (count - 2)` triangle vertices.
+        if !budget.take_vertices(3 * (count - 2)) {
+            return Err(MdlError::TooLarge("triangle vertex total"));
         }
 
         let mut strip = Vec::with_capacity(count);
@@ -1435,7 +1562,7 @@ fn decode_mesh_tristrips(
         }
     }
 
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1497,11 +1624,23 @@ pub struct RawSequence {
     pub numblends: i32,
     pub blendstart: [f32; 2],
     pub blendend: [f32; 2],
-    /// `0` for animations in the file itself; those of another sequence group are not read.
+    /// `0` for animations in the file itself; any other group keeps them in its own `IDSQ`
+    /// file ([`StudioPoseData::external_groups`], [`StudioPoseData::attach_group`]).
     pub seqgroup: i32,
-    /// Byte offset of the animations (`animindex`), in the file for group 0.
+    /// Byte offset of the animations (`animindex`) in the file of the sequence's group.
     pub animindex: usize,
 }
+
+/// `mstudioseqgroup_t`: where the animations of a sequence group live.
+#[derive(Debug, Clone)]
+pub struct RawSeqGroup {
+    pub label: String,
+    /// Path of the group's `IDSQ` file (`models/hostage01.mdl`), as the model names it.
+    pub name: String,
+}
+
+/// Sequence groups the engine's cache array holds (`R_GetAnim` keeps 16 `cache_user_t`).
+pub const MAX_SEQ_GROUPS: usize = 16;
 
 /// `mstudiobbox_t`.
 #[derive(Debug, Clone, Copy)]
@@ -1524,7 +1663,40 @@ pub struct StudioPoseData {
     pub controllers: Vec<RawController>,
     pub sequences: Vec<RawSequence>,
     pub hitboxes: Vec<RawHitbox>,
+    /// `mstudioseqgroup_t` table; entry 0 is the model file itself.
+    pub seq_groups: Vec<RawSeqGroup>,
     data: Vec<u8>,
+    /// Loaded `IDSQ` files by group number (`None` for group 0, which is `data`, and for a
+    /// group not loaded). Always `MAX_SEQ_GROUPS` long.
+    group_data: Vec<Option<std::sync::Arc<[u8]>>>,
+}
+
+/// The animation bytes of one sequence group: the model file for group 0, the `IDSQ` file for
+/// another. `mstudioanim_t` offsets and `mstudioanimvalue_t` positions are relative to it.
+#[derive(Debug, Clone, Copy)]
+pub struct PoseGroup<'a> {
+    data: &'a [u8],
+}
+
+impl PoseGroup<'_> {
+    /// The six animation offsets (`mstudioanim_t::offset`) of bone `bone` of the blend whose
+    /// first `mstudioanim_t` is at byte `anim_base`, and the byte position of that entry (the
+    /// offsets are relative to it). `None` when they are outside the file.
+    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
+        let at = anim_base.checked_add(bone.checked_mul(12)?)?;
+        let mut offsets = [0u16; 6];
+        for (i, slot) in offsets.iter_mut().enumerate() {
+            *slot = read_u16(self.data, at.checked_add(i * 2)?).ok()?;
+        }
+        Some((at, offsets))
+    }
+
+    /// The `mstudioanimvalue_t` at byte `pos`: `(num.valid, num.total, value)` (the same two
+    /// bytes read three ways, as the union is). `None` outside the file.
+    pub fn anim_value(&self, pos: usize) -> Option<(u8, u8, i16)> {
+        let bytes = self.data.get(pos..pos.checked_add(2)?)?;
+        Some((bytes[0], bytes[1], i16::from_le_bytes([bytes[0], bytes[1]])))
+    }
 }
 
 impl StudioPoseData {
@@ -1549,6 +1721,8 @@ impl StudioPoseData {
         let hitbox_index = count(160)?;
         let num_seq = count(164)?;
         let seq_index = count(168)?;
+        let num_seqgroups = count(172)?;
+        let seqgroup_index = count(176)?;
         if num_bones > MAXSTUDIOBONES
             || num_controllers > MAXSTUDIOCONTROLLERS
             || num_hitboxes > STUDIO_NUM_HULLS
@@ -1646,6 +1820,24 @@ impl StudioPoseData {
             });
         }
 
+        // `mstudioseqgroup_t`: `label[32]`, `name[64]`, an unused pointer and the cache `data`
+        // (104 bytes). Only the table that fits the file is read, and no more than the
+        // engine's 16 groups; a group a sequence names beyond it is never loaded.
+        let mut seq_groups = Vec::new();
+        for g in 0..num_seqgroups.min(MAX_SEQ_GROUPS) {
+            let base = seqgroup_index.saturating_add(g * 104);
+            let (Some(label), Some(path)) = (
+                data.get(base..base.saturating_add(32)),
+                data.get(base.saturating_add(32)..base.saturating_add(96)),
+            ) else {
+                break;
+            };
+            seq_groups.push(RawSeqGroup {
+                label: read_cstr(label),
+                name: read_cstr(path),
+            });
+        }
+
         Ok(Self {
             name,
             flags,
@@ -1653,67 +1845,82 @@ impl StudioPoseData {
             controllers,
             sequences,
             hitboxes,
+            seq_groups,
             data: data.to_vec(),
+            group_data: vec![None; MAX_SEQ_GROUPS],
         })
     }
 
-    /// The six animation offsets (`mstudioanim_t::offset`) of bone `bone` of the blend whose
-    /// first `mstudioanim_t` is at byte `anim_base`, and the byte position of that entry (the
-    /// offsets are relative to it). `None` when they are outside the file.
-    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
-        let at = anim_base.checked_add(bone.checked_mul(12)?)?;
-        let mut offsets = [0u16; 6];
-        for (i, slot) in offsets.iter_mut().enumerate() {
-            *slot = read_u16(&self.data, at.checked_add(i * 2)?).ok()?;
+    /// The `IDSQ` files this model needs for its sequences of other groups, as
+    /// `(group number, path)` with the path made ready for a file lookup (`\` -> `/`, no
+    /// leading `/`). A group no sequence uses is left out, as the engine only loads a group
+    /// when one of its sequences is posed (`R_GetAnim`).
+    pub fn external_groups(&self) -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = Vec::new();
+        for seq in &self.sequences {
+            let Ok(group) = usize::try_from(seq.seqgroup) else {
+                continue;
+            };
+            if group == 0 || out.iter().any(|(g, _)| *g == group) {
+                continue;
+            }
+            if let Some(entry) = self.seq_groups.get(group) {
+                let path = entry.name.replace('\\', "/");
+                out.push((group, path.trim_start_matches('/').to_string()));
+            }
         }
-        Some((at, offsets))
+        out.sort_by_key(|(g, _)| *g);
+        out
     }
 
-    /// The `mstudioanimvalue_t` at byte `pos`: `(num.valid, num.total, value)` (the same two
-    /// bytes read three ways, as the union is). `None` outside the file.
+    /// Supplies the bytes of the `IDSQ` file of sequence group `group` (see
+    /// [`external_groups`](Self::external_groups)). Refuses (never panics) bytes that are not
+    /// an `IDSQ` v10 file and a group the model does not have.
+    pub fn attach_group(&mut self, group: usize, bytes: &[u8]) -> Result<(), MdlError> {
+        if group == 0 || group >= self.seq_groups.len() || group >= MAX_SEQ_GROUPS {
+            return Err(MdlError::InvalidHeader);
+        }
+        if bytes.len() < 8
+            || &bytes[0..4] != IDSQ_MAGIC
+            || read_i32(bytes, 4)? != MDL_VERSION
+        {
+            return Err(MdlError::InvalidHeader);
+        }
+        self.group_data[group] = Some(std::sync::Arc::from(bytes));
+        Ok(())
+    }
+
+    /// The animation bytes of sequence group `group`; `None` for a group whose file was not
+    /// supplied (the engine would read a null cache pointer there).
+    pub fn pose_group(&self, group: i32) -> Option<PoseGroup<'_>> {
+        let group = usize::try_from(group).ok()?;
+        if group == 0 {
+            return Some(PoseGroup { data: &self.data });
+        }
+        let data = self.group_data.get(group)?.as_deref()?;
+        Some(PoseGroup { data })
+    }
+
+    /// [`PoseGroup::anim_entry`] of the model file itself (group 0).
+    pub fn anim_entry(&self, anim_base: usize, bone: usize) -> Option<(usize, [u16; 6])> {
+        PoseGroup { data: &self.data }.anim_entry(anim_base, bone)
+    }
+
+    /// [`PoseGroup::anim_value`] of the model file itself (group 0).
     pub fn anim_value(&self, pos: usize) -> Option<(u8, u8, i16)> {
-        let bytes = self.data.get(pos..pos.checked_add(2)?)?;
-        Some((bytes[0], bytes[1], i16::from_le_bytes([bytes[0], bytes[1]])))
+        PoseGroup { data: &self.data }.anim_value(pos)
     }
 }
 
-fn eval_studio_anim_pos(data: &[u8], anim_off: usize, chan: usize, frame: usize) -> f32 {
-    let Ok(rel) = read_u16(data, anim_off + chan * 2) else {
-        return 0.0;
-    };
-    if rel == 0 {
-        return 0.0;
-    }
-    let mut p = anim_off + usize::from(rel);
-    let mut k = frame;
-    let mut steps = 0usize;
-    while steps < 4096 {
-        steps += 1;
-        let Some(&valid) = data.get(p) else {
-            return 0.0;
-        };
-        let Some(&total) = data.get(p + 1) else {
-            return 0.0;
-        };
-        let valid = usize::from(valid);
-        let total = usize::from(total);
-        if total == 0 {
-            return 0.0;
+/// The value of position channel `chan` of the bone whose `mstudioanim_t` is at `anim_off`, for
+/// each of `num_frames` frames (see [`anim_channel_values`]; this walk allows 4096 runs).
+fn studio_anim_pos_values(data: &[u8], anim_off: usize, chan: usize, num_frames: usize) -> Vec<f32> {
+    match read_u16(data, anim_off + chan * 2) {
+        Ok(rel) if rel != 0 => {
+            anim_channel_values(data, anim_off + usize::from(rel), num_frames, 4096)
         }
-        if k < total {
-            let idx = if k < valid {
-                k
-            } else {
-                valid.saturating_sub(1)
-            };
-            return read_i16(data, p + 2 + idx * 2)
-                .map(f32::from)
-                .unwrap_or(0.0);
-        }
-        k -= total;
-        p += (valid + 1) * 2;
+        _ => vec![0.0; num_frames],
     }
-    0.0
 }
 
 fn bound_vertex(
@@ -1754,6 +1961,10 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     let num_bodyparts = usize::try_from(read_i32(data, 204).ok()?).ok()?;
     let bodypart_index = usize::try_from(read_i32(data, 208).ok()?).ok()?;
 
+    // The per-sequence loop below walks bones x sequences x frames; keep it to model sizes.
+    if num_bones > MAX_PARSED_BONES || num_seq > MAX_PARSED_SEQUENCES {
+        return None;
+    }
     if bone_index.checked_add(num_bones.checked_mul(112)?)? > data.len() {
         return None;
     }
@@ -1767,6 +1978,10 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     let mut mins = [0.0f32; 3];
     let mut maxs = [0.0f32; 3];
     let mut vert_count = 0usize;
+    // Bodyparts may share one submodel table and submodels one vertex table: charge what is
+    // walked, and the per-frame work below, so a small file cannot make this run for minutes.
+    let mut budget = DecodeBudget::default();
+    let mut work = 0usize;
 
     for i in 0..num_bodyparts {
         let bp = bodypart_index + i * 76;
@@ -1780,6 +1995,9 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
             let num_verts = usize::try_from(read_i32(data, m + 80).ok()?).ok()?;
             let vert_index = usize::try_from(read_i32(data, m + 88).ok()?).ok()?;
             if vert_index.checked_add(num_verts.checked_mul(12)?)? > data.len() {
+                return None;
+            }
+            if !budget.take_submodel() || !budget.take_geometry(num_verts) {
                 return None;
             }
             for k in 0..num_verts {
@@ -1823,11 +2041,22 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
                 read_f32(data, bo + 92).ok()?,
                 read_f32(data, bo + 96).ok()?,
             ];
-            for k in 0..num_frames {
-                let mut pos = [0.0f32; 3];
-                for a in 0..3 {
-                    pos[a] = val[a] + eval_studio_anim_pos(data, anim_off, a, k) * scl[a];
-                }
+            work = work.checked_add(num_frames)?;
+            if work > MAX_BOUNDS_WORK {
+                return None;
+            }
+            let channels = [
+                studio_anim_pos_values(data, anim_off, 0, num_frames),
+                studio_anim_pos_values(data, anim_off, 1, num_frames),
+                studio_anim_pos_values(data, anim_off, 2, num_frames),
+            ];
+            let [cx, cy, cz] = &channels;
+            for ((x, y), z) in cx.iter().zip(cy).zip(cz) {
+                let pos = [
+                    val[0] + x * scl[0],
+                    val[1] + y * scl[1],
+                    val[2] + z * scl[2],
+                ];
                 bound_vertex(&mut bone_mins, &mut bone_maxs, &mut bone_count, pos)?;
             }
         }
@@ -1966,6 +2195,77 @@ fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, MdlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The original walk: one frame at a time from the start of the channel.
+    fn per_frame_reference(data: &[u8], start: usize, frame: usize, max_runs: usize) -> f32 {
+        let (mut ptr, mut k, mut guard) = (start, frame, 0usize);
+        while ptr + 2 <= data.len() && guard < max_runs {
+            guard += 1;
+            let valid = data[ptr] as usize;
+            let total = data[ptr + 1] as usize;
+            if total == 0 {
+                return 0.0;
+            }
+            if k < total {
+                let idx = if valid == 0 { 0 } else { k.min(valid - 1) };
+                return read_i16(data, ptr + 2 + idx * 2).map_or(0.0, f32::from);
+            }
+            k -= total;
+            ptr += (valid + 1) * 2;
+        }
+        0.0
+    }
+
+    #[test]
+    fn gap_293_channel_values_match_the_per_frame_walk() {
+        // Deterministic noise with small `valid`/`total` bytes so runs of every shape occur,
+        // including zero totals, runs past the end and valid > total.
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..300 {
+            let len = 8 + (next() % 120) as usize;
+            let data: Vec<u8> = (0..len)
+                .map(|i| {
+                    let r = next();
+                    if i % 2 == 0 || round % 3 == 0 {
+                        (r % 7) as u8
+                    } else {
+                        r as u8
+                    }
+                })
+                .collect();
+            let start = (next() % 6) as usize;
+            let frames = 1 + (next() % 40) as usize;
+            for max_runs in [2048, 3] {
+                let fast = anim_channel_values(&data, start, frames, max_runs);
+                for (f, &got) in fast.iter().enumerate() {
+                    let want = per_frame_reference(&data, start, f, max_runs);
+                    assert_eq!(got, want, "round {round} frame {f} max_runs {max_runs}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gap_293_a_long_hostile_channel_is_decoded_in_one_pass() {
+        // 3000 one-frame runs, asked for 200 000 frames: the per-frame walk would take
+        // ~6e8 steps; one pass is linear in the frames.
+        let mut data = Vec::new();
+        for _ in 0..3000 {
+            data.extend_from_slice(&[1, 1, 7, 0]);
+        }
+        let started = std::time::Instant::now();
+        let values = anim_channel_values(&data, 0, 200_000, 2048);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(values[0], 7.0);
+        assert_eq!(values[2047], 7.0);
+        assert_eq!(values[2048], 0.0, "past the 2048-run limit");
+    }
 
     #[test]
     fn studio_bounds_computes_mesh_vertex_bounds_and_rejects_bad_data() {
@@ -2649,5 +2949,148 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gap_148_controller_tests {
+    use super::*;
+
+    fn bone(name: &str, bonecontroller: [i32; 6], rot_scale: f32) -> MdlBone {
+        MdlBone {
+            name: name.into(),
+            parent: -1,
+            bonecontroller,
+            default_pos: Vec3::ZERO,
+            default_rot: Vec3::ZERO,
+            pos_scale: Vec3::ONE,
+            rot_scale: Vec3::splat(rot_scale),
+        }
+    }
+
+    fn ctrl(kind: i32, start: f32, end: f32, index: i32) -> MdlBoneController {
+        MdlBoneController {
+            bone: 0,
+            kind,
+            start,
+            end,
+            rest: 0,
+            index,
+        }
+    }
+
+    /// A model of static (animation-less) bones: the controllers are the only thing that moves them.
+    fn model(bones: Vec<MdlBone>, controllers: Vec<MdlBoneController>) -> StudioModel {
+        let seq = MdlSequence {
+            label: "idle".into(),
+            fps: 30.0,
+            flags: 1,
+            num_frames: 1,
+            num_blends: 1,
+            blend_type: [0, 0],
+            blend_start: [0.0, 0.0],
+            blend_end: [0.0, 0.0],
+            seqgroup: 0,
+            anim_index: 0,
+            events: Vec::new(),
+            bone_anims: Vec::new(),
+            blends: Vec::new(),
+        };
+        StudioModel {
+            name: "gap148.mdl".into(),
+            bones,
+            controllers,
+            attachments: Vec::new(),
+            hitboxes: Vec::new(),
+            sequences: vec![seq],
+            seq_groups: Vec::new(),
+            textures: Vec::new(),
+            skin_families: Vec::new(),
+            bodyparts: Vec::new(),
+        }
+    }
+
+    fn yaw_deg(m: &Mat4) -> f32 {
+        let x = m.x_axis.truncate();
+        x.y.atan2(x.x).to_degrees()
+    }
+
+    fn eval(mdl: &StudioModel, controller: [u8; 4], mouth: u8) -> Vec<Mat4> {
+        mdl.evaluate_bones_full(&BoneEvalParams {
+            sequence: 0,
+            controller,
+            mouth,
+            ..BoneEvalParams::default()
+        })
+    }
+
+    #[test]
+    fn gap_148_controller_adj_is_indexed_by_slot_converted_to_radians_and_skips_rot_scale() {
+        // Slot 0 reads controller byte 2, slot 1 reads byte 0 (index != slot on purpose).
+        let mdl = model(
+            vec![
+                // rot_scale 0.001 (a real player.mdl value) must not scale the controller.
+                bone("a", [-1, -1, -1, -1, -1, 1], 0.001),
+                bone("b", [-1, -1, -1, -1, -1, 0], 0.001),
+            ],
+            vec![
+                ctrl(STUDIO_ZR, -45.0, 45.0, 2),
+                ctrl(STUDIO_ZR, 0.0, 90.0, 0),
+            ],
+        );
+        let adj = mdl.compute_controller_adj(&[255, 0, 255, 0], 0);
+        assert!((adj[0] - 45.0f32.to_radians()).abs() < 1e-5, "slot 0: {adj:?}");
+        assert!((adj[1] - 90.0f32.to_radians()).abs() < 1e-5, "slot 1: {adj:?}");
+        let m = eval(&mdl, [255, 0, 255, 0], 0);
+        assert!((yaw_deg(&m[0]) - 90.0).abs() < 1e-3, "bone a follows slot 1: {}", yaw_deg(&m[0]));
+        assert!((yaw_deg(&m[1]) - 45.0).abs() < 1e-3, "bone b follows slot 0: {}", yaw_deg(&m[1]));
+    }
+
+    #[test]
+    fn gap_148_neutral_controllers_sit_at_the_middle_of_the_range() {
+        let mdl = model(
+            vec![bone("a", [-1, -1, -1, -1, -1, 0], 1.0)],
+            vec![ctrl(STUDIO_ZR, -40.0, 40.0, 0)],
+        );
+        // 127/255 is within half a step of the centre: ~ -0.157 deg, never a full deflection.
+        let m = eval(&mdl, [127; 4], 0);
+        assert!(yaw_deg(&m[0]).abs() < 0.2, "neutral yaw {}", yaw_deg(&m[0]));
+    }
+
+    #[test]
+    fn gap_148_rloop_controller_wraps_degrees_over_256_steps() {
+        let mdl = model(
+            vec![bone("a", [-1, -1, -1, -1, -1, 0], 1.0)],
+            vec![ctrl(STUDIO_ZR | STUDIO_RLOOP, 10.0, 0.0, 0)],
+        );
+        // byte 64 of 256 = quarter turn, plus `start`; `end` is ignored for a looping controller.
+        let adj = mdl.compute_controller_adj(&[64, 0, 0, 0], 0);
+        assert!((adj[0] - 100.0f32.to_radians()).abs() < 1e-5, "{adj:?}");
+        let m = eval(&mdl, [64, 0, 0, 0], 0);
+        assert!((yaw_deg(&m[0]) - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gap_148_mouth_controller_is_mouthopen_over_64_clamped() {
+        // Controller index 4 (>3) is the mouth; a translation type is not converted to radians.
+        let mdl = model(
+            vec![bone("jaw", [-1, -1, 0, -1, -1, -1], 1.0)],
+            vec![ctrl(STUDIO_Z, 0.0, 8.0, 4)],
+        );
+        let z = |mouth| eval(&mdl, [127; 4], mouth)[0].w_axis.z;
+        assert!(z(0).abs() < 1e-5);
+        assert!((z(32) - 4.0).abs() < 1e-4, "half open");
+        assert!((z(64) - 8.0).abs() < 1e-4, "fully open at 64");
+        assert!((z(200) - 8.0).abs() < 1e-4, "clamped at 1.0 above 64");
+    }
+
+    #[test]
+    fn gap_148_non_xyz_controller_types_leave_adj_zero() {
+        // `switch (type & STUDIO_TYPES)` only handles X/Y/Z/XR/YR/ZR.
+        let mdl = model(
+            vec![bone("a", [0, -1, -1, -1, -1, -1], 1.0)],
+            vec![ctrl(STUDIO_LX, 0.0, 10.0, 0)],
+        );
+        assert_eq!(mdl.compute_controller_adj(&[255; 4], 0)[0], 0.0);
     }
 }

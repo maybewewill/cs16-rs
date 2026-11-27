@@ -2,7 +2,6 @@
 //! runs closures the test queued, at the start of the next frame) with probe clients.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use cs_assets::bsp::Entity;
@@ -227,7 +226,7 @@ fn entity(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 
