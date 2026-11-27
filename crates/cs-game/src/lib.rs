@@ -149,8 +149,9 @@ pub struct GameState {
     /// `bodyque` corpse ring edicts and next slot index.
     pub(crate) bodyque: Vec<EdictId>,
     pub(crate) bodyque_head: usize,
-    /// Active world sounds tracked for `soundent`.
-    pub(crate) world_sounds: Vec<(Vec3, i32, f64)>,
+    /// Active world sounds tracked for `soundent`: origin, `bits_SOUND_*` type, expiry time and
+    /// volume (`CSound`).
+    pub(crate) world_sounds: Vec<(Vec3, i32, f64, i32)>,
     /// Active `votemap` selections per player slot (1-based index into `map_cycle.items`).
     pub(crate) map_votes: [Option<usize>; MAX_PLAYERS],
     /// Active `vote` kick selections per player slot (target slot index).
@@ -874,6 +875,14 @@ impl CsGame {
         {
             p.has_defuser = has;
         }
+    }
+
+    /// The live world sounds (`CSoundEnt`): origin, type, expiry time and volume. For tests only
+    /// (cargo feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_world_sounds(&self) -> Vec<(Vec3, i32, f64, i32)> {
+        self.state.world_sounds.clone()
     }
 
     /// Sets `m_rgAmmo[index]` of the player of `slot`. For tests only (cargo feature

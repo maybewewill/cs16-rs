@@ -62,7 +62,10 @@ fn spawn_box(
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    assert!(game.spawn_entity(eng, id, classname, &kv), "spawn {classname}");
+    assert!(
+        game.spawn_entity(eng, id, classname, &kv),
+        "spawn {classname}"
+    );
     id
 }
 
@@ -89,18 +92,36 @@ fn gap_288_a_grenade_shatters_see_through_glass_but_not_an_opaque_brush() {
     let mut b = setup();
     b.run(|game, eng| {
         let glass = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 2,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            2,
             &[("material", "0"), ("health", "50")],
         );
         let opaque = spawn_box(
-            game, eng, "func_breakable", Vec3::new(500.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(500.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
             &[("material", "0"), ("health", "50")],
         );
         let grenade = eng.create_entity("grenade").unwrap();
         game.touch(eng, opaque, grenade);
-        assert!(!broken(eng, opaque), "an opaque breakable ignores a grenade");
+        assert!(
+            !broken(eng, opaque),
+            "an opaque breakable ignores a grenade"
+        );
         game.touch(eng, glass, grenade);
-        assert!(broken(eng, glass), "see-through glass shatters when a grenade touches it");
+        assert!(
+            broken(eng, glass),
+            "see-through glass shatters when a grenade touches it"
+        );
     });
     b.step(2);
     let msgs = breakmodels(&b);
@@ -117,11 +138,23 @@ fn gap_288_touch_break_needs_speed_and_hurts_the_breaker() {
     b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         let slow = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 2, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            2,
+            0,
             &[("material", "0"), ("health", "5")],
         );
         let fast = spawn_box(
-            game, eng, "func_breakable", Vec3::new(500.0, 0.0, 0.0), Vec3::splat(32.0), 2, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(500.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            2,
+            0,
             &[("material", "0"), ("health", "5")],
         );
         // 300 u/s * 0.01 = 3 < 5 health: nothing.
@@ -134,7 +167,10 @@ fn gap_288_touch_break_needs_speed_and_hurts_the_breaker() {
         game.touch(eng, fast, p0);
         assert!(broken(eng, fast));
         let health = game.state().players[0].as_ref().unwrap().health;
-        assert!(health < 100.0 && health >= 97.0, "slash feedback of 2.5, got {health}");
+        assert!(
+            health < 100.0 && health >= 97.0,
+            "slash feedback of 2.5, got {health}"
+        );
     });
 }
 
@@ -144,7 +180,13 @@ fn gap_288_pressure_plate_creaks_then_breaks_at_the_next_think() {
     let plate = b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         let plate = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::new(64.0, 64.0, 8.0), 4, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::new(64.0, 64.0, 8.0),
+            4,
+            0,
             &[("material", "1"), ("health", "50")],
         );
         // Stand on the plate: the feet at its top.
@@ -153,7 +195,10 @@ fn gap_288_pressure_plate_creaks_then_breaks_at_the_next_think() {
         eng.set_origin(p0, Vec3::new(300.0, 0.0, top + 36.0));
         eng.ent_mut(p0).unwrap().absmin.z = top;
         game.touch(eng, plate, p0);
-        assert!(!broken(eng, plate), "not broken at once: it waits for a think");
+        assert!(
+            !broken(eng, plate),
+            "not broken at once: it waits for a think"
+        );
         plate
     });
     b.step(30);
@@ -165,7 +210,13 @@ fn gap_288_breaking_unsets_the_ground_of_whatever_rested_on_it() {
     let mut b = setup();
     b.run(|game, eng| {
         let crate_ = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
             &[("material", "1"), ("health", "5")],
         );
         let rider = eng.create_entity("info_target").unwrap();
@@ -191,8 +242,18 @@ fn gap_288_explosion_is_owned_by_the_breakable_not_the_shooter() {
     b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         let barrel = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
-            &[("material", "2"), ("health", "5"), ("explodemagnitude", "80")],
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
+            &[
+                ("material", "2"),
+                ("health", "5"),
+                ("explodemagnitude", "80"),
+            ],
         );
         game.test_damage_entity(eng, barrel, Some(p0), 50.0, dmg::BULLET);
         let blast = eng
@@ -215,7 +276,13 @@ fn gap_288_club_doubles_and_poison_tenths_the_damage() {
     b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         let wall = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
             &[("material", "1"), ("health", "100")],
         );
         game.test_damage_entity(eng, wall, Some(p0), 10.0, dmg::CLUB);
@@ -224,7 +291,13 @@ fn gap_288_club_doubles_and_poison_tenths_the_damage() {
         assert_eq!(eng.ent(wall).unwrap().health, 79.0);
         // Crowbar-breakable (`SF_BREAK_CROWBAR`): a club blow from a player finishes it.
         let weak = spawn_box(
-            game, eng, "func_breakable", Vec3::new(500.0, 0.0, 0.0), Vec3::splat(32.0), 256, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(500.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            256,
+            0,
             &[("material", "1"), ("health", "100")],
         );
         game.test_damage_entity(eng, weak, Some(p0), 1.0, dmg::CLUB);
@@ -238,7 +311,13 @@ fn gap_089_unbreakable_glass_and_use_follow_isbreakable() {
     b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         let hard = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 2,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            2,
             &[("material", "7"), ("health", "5")],
         );
         game.test_use_entity(eng, hard);
@@ -246,7 +325,13 @@ fn gap_089_unbreakable_glass_and_use_follow_isbreakable() {
         assert!(!game.test_damage_entity(eng, hard, Some(p0), 500.0, dmg::BULLET));
         assert!(!broken(eng, hard));
         let wood = spawn_box(
-            game, eng, "func_breakable", Vec3::new(500.0, 0.0, 0.0), Vec3::splat(32.0), 1, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(500.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            1,
+            0,
             &[("material", "1"), ("health", "5")],
         );
         // Trigger-only: shots do nothing, Use breaks it.
@@ -261,18 +346,32 @@ fn gap_089_spawnobject_makes_the_item_where_it_broke() {
     let mut b = setup();
     b.run(|game, eng| {
         let crate_ = spawn_box(
-            game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
             &[("material", "1"), ("health", "5"), ("spawnobject", "2")],
         );
         // The precache copy is gone again.
         assert!(eng.find_by_classname(None, "item_healthkit").is_none());
         let center = (eng.ent(crate_).unwrap().absmin + eng.ent(crate_).unwrap().absmax) * 0.5;
         game.test_use_entity(eng, crate_);
-        let kit = eng.find_by_classname(None, "item_healthkit").expect("kit spawned");
+        let kit = eng
+            .find_by_classname(None, "item_healthkit")
+            .expect("kit spawned");
         assert!(eng.ent(kit).unwrap().origin.distance(center) < 1.0);
         // A Half-Life only class retail does not export makes nothing.
         let other = spawn_box(
-            game, eng, "func_breakable", Vec3::new(600.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(600.0, 0.0, 0.0),
+            Vec3::splat(32.0),
+            0,
+            0,
             &[("material", "1"), ("health", "5"), ("spawnobject", "3")],
         );
         game.test_use_entity(eng, other);
@@ -283,11 +382,26 @@ fn gap_089_spawnobject_makes_the_item_where_it_broke() {
 #[test]
 fn gap_089_materials_send_their_own_break_flags() {
     let mut b = setup();
-    for (material, flag) in [("0", 0x01u8), ("1", 0x08), ("2", 0x02), ("3", 0x04), ("4", 0x40), ("5", 0x00), ("6", 0x02), ("8", 0x40)] {
+    for (material, flag) in [
+        ("0", 0x01u8),
+        ("1", 0x08),
+        ("2", 0x02),
+        ("3", 0x04),
+        ("4", 0x40),
+        ("5", 0x00),
+        ("6", 0x02),
+        ("8", 0x40),
+    ] {
         b.probe.clear_messages();
         b.run(|game, eng| {
             let e = spawn_box(
-                game, eng, "func_breakable", Vec3::new(300.0, 0.0, 0.0), Vec3::splat(32.0), 0, 0,
+                game,
+                eng,
+                "func_breakable",
+                Vec3::new(300.0, 0.0, 0.0),
+                Vec3::splat(32.0),
+                0,
+                0,
                 &[("material", material), ("health", "5")],
             );
             game.test_use_entity(eng, e);
@@ -304,13 +418,25 @@ fn gap_089_func_rotating_spawnorigin_and_case_sensitive_volume() {
     let mut b = setup();
     b.run(|game, eng| {
         let fan = spawn_box(
-            game, eng, "func_rotating", Vec3::new(10.0, 0.0, 0.0), Vec3::splat(16.0), 0, 0,
+            game,
+            eng,
+            "func_rotating",
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::splat(16.0),
+            0,
+            0,
             &[("spawnorigin", "100 200 300"), ("speed", "100")],
         );
         assert_eq!(eng.ent(fan).unwrap().origin, Vec3::new(100.0, 200.0, 300.0));
         // `0 0 0` is the "not given" value: the origin stays.
         let still = spawn_box(
-            game, eng, "func_rotating", Vec3::new(10.0, 0.0, 0.0), Vec3::splat(16.0), 0, 0,
+            game,
+            eng,
+            "func_rotating",
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::splat(16.0),
+            0,
+            0,
             &[("spawnorigin", "0 0 0"), ("speed", "100")],
         );
         assert_eq!(eng.ent(still).unwrap().origin, Vec3::new(10.0, 0.0, 0.0));

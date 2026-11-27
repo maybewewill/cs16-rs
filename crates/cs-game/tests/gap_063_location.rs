@@ -161,7 +161,10 @@ fn gap_063_cstrike_never_updates_location_but_czero_does() {
         "the other terrorist's place reaches the probe: {told:?}"
     );
     // The counter-terrorist's place is not sent to a terrorist.
-    assert!(!told.iter().any(|(p, text)| *p == 2 && !text.is_empty()), "{told:?}");
+    assert!(
+        !told.iter().any(|(p, text)| *p == 2 && !text.is_empty()),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -170,7 +173,11 @@ fn gap_063_a_leaver_loses_its_place_for_everyone() {
     b.probe.clear_messages();
     b.run(|game: &mut CsGame, eng: &mut EngineApi<'_>| game.client_disconnect(eng, 2));
     b.step(4);
-    assert!(locations(&b).contains(&(3, String::new())), "{:?}", locations(&b));
+    assert!(
+        locations(&b).contains(&(3, String::new())),
+        "{:?}",
+        locations(&b)
+    );
 }
 
 #[test]
@@ -178,9 +185,11 @@ fn gap_063_a_player_that_waits_for_the_next_round_has_no_place() {
     let mut b = Bench::stub_slots(spawns(3, 3), 4);
     b.idle_cmds = true;
     b.step(6);
-    let vfs = place_vfs("Place BombsiteA
+    let vfs = place_vfs(
+        "Place BombsiteA
 End
-");
+",
+    );
     b.run(move |g, _| g.load_bot_assets(&vfs));
     join(&mut b, 0, 1, 1);
     enter(&mut b, 1);
@@ -200,7 +209,10 @@ End
     let got = locations(&b);
     assert!(got.contains(&(4, String::new())), "{got:?}");
     assert_eq!(
-        b.server.game().game.state().players[3].as_ref().unwrap().team,
+        b.server.game().game.state().players[3]
+            .as_ref()
+            .unwrap()
+            .team,
         Team::Terrorist
     );
 }
