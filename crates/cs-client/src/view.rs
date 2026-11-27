@@ -39,7 +39,8 @@ use glam::Vec3;
 use crate::render::decal_renderer::{DecalSpawn, query_submodel_faces_in_sphere};
 use crate::render::fx_renderer::{FxBeam, FxPoint};
 use crate::render::lighting::{
-    DLightPool, GpuLightsUniform, SpotLight, compute_flashlight_spot_for_entity,
+    DLightPool, GpuLightsUniform, brightlight_dlight, entity_dimlight_dlight,
+    local_flashlight_dlight,
 };
 use crate::render::mdl_renderer::{STUDIO_LOOPING, studio_frame, viewmodel_transform_with_angles};
 use crate::render::particles::{BeamSystem, ParticleSystem};
@@ -901,7 +902,6 @@ pub struct ViewBuilder {
     puff_clock: f64,
     puff_step_acc: f64,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
-    spotlights_scratch: Vec<SpotLight>,
     shadow_origins_scratch: Vec<Vec3>,
     player_model_handles: [Option<ModelHandle>; 32],
     player_model_extra: Vec<(u8, ModelHandle)>,
@@ -1327,7 +1327,6 @@ impl ViewBuilder {
             puff_rng: FxRandom::new(0x57A1_1B0F),
             puff_clock: 0.0,
             puff_step_acc: 0.0,
-            spotlights_scratch: Vec::new(),
             shadow_origins_scratch: Vec::new(),
             player_model_handles: [None; 32],
             player_model_extra: Vec::new(),
@@ -2142,22 +2141,24 @@ impl ViewBuilder {
         self.dlights.step(now, dt);
         self.particles.step(now, dt);
 
-        // Local player flashlight spotlight (`impulse 100` -> Flashlight HUD/prediction).
-        self.spotlights_scratch.clear();
+        // Local player `EF_DIMLIGHT` (flashlight, `impulse 100`) / `EF_BRIGHTLIGHT` (hw.dll):
+        // plain point dlights, applied to the world through the lightmap path.
         let pred_effects = prediction.map_or(0, |p| p.effects);
         if alive && (fx.hud.flashlight_on || (pred_effects as u32 & ef::DIMLIGHT) != 0) {
-            let (fwd, _, _) = crate::render::scene::angle_vectors(view_angles + punch);
-            let (spot, bounce) = compute_flashlight_spot_for_entity(
-                local_number.unwrap_or(0),
+            let (fwd, _, _) = crate::render::scene::angle_vectors(view_angles);
+            self.dlights.add_light(local_flashlight_dlight(
                 eye,
                 fwd,
                 self.collision.as_deref(),
                 now,
-            );
-            self.spotlights_scratch.push(spot);
-            if let Some(b) = bounce {
-                self.dlights.add_light(b);
-            }
+            ));
+        }
+        if alive && (pred_effects as u32 & ef::BRIGHTLIGHT) != 0 {
+            self.dlights.add_light(brightlight_dlight(
+                local_number.unwrap_or(0),
+                eye - Vec3::new(0.0, 0.0, 17.0),
+                now,
+            ));
         }
         // `CHudNightVision` 3D green illumination around the camera eye when NVG is active.
         if fx.hud.night_vision && (alive || obs_in_eye) {
@@ -2240,41 +2241,22 @@ impl ViewBuilder {
             }
             let eff = e.state.effects;
             if (eff & ef::BRIGHTLIGHT) != 0 {
-                self.dlights.add_light(DynamicLight {
-                    key: e.number,
-                    entity_light: false,
-                    origin: e.origin + Vec3::new(0.0, 0.0, 16.0),
-                    radius: 400.0,
-                    color: [250, 250, 200],
-                    die: now + 0.05,
-                    decay: 0.0,
-                });
+                self.dlights
+                    .add_light(brightlight_dlight(e.number, e.origin, now));
             }
             if (eff & ef::DIMLIGHT) != 0 {
-                if e.kind == EntityKind::Player {
-                    let (fwd, _, _) = crate::render::scene::angle_vectors(e.angles);
-                    let (spot, bounce) = compute_flashlight_spot_for_entity(
-                        e.number,
-                        e.origin + Vec3::new(0.0, 0.0, 24.0),
-                        fwd,
-                        self.collision.as_deref(),
-                        now,
-                    );
-                    self.spotlights_scratch.push(spot);
-                    if let Some(b) = bounce {
-                        self.dlights.add_light(b);
-                    }
-                } else {
-                    self.dlights.add_light(DynamicLight {
-                        key: e.number,
-                        entity_light: false,
-                        origin: e.origin,
-                        radius: 200.0,
-                        color: [220, 220, 200],
-                        die: now + 0.05,
-                        decay: 0.0,
-                    });
-                }
+                // Retail `rand() & 31`: any per-frame jitter will do.
+                let jitter = ((now * 1000.0) as u64)
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(u64::from(e.number))
+                    .wrapping_mul(40_503)
+                    >> 7;
+                self.dlights.add_light(entity_dimlight_dlight(
+                    e.number,
+                    e.origin,
+                    (jitter & 31) as u8,
+                    now,
+                ));
             }
             if (eff & ef::MUZZLEFLASH) != 0 {
                 let (fwd, _, _) = crate::render::scene::angle_vectors(e.angles);
@@ -2569,7 +2551,7 @@ impl ViewBuilder {
         out.viewmodel_lag = viewmodel_lag;
         out.underwater_tint = underwater_tint;
         out.underwater_fov_delta = underwater_fov_delta;
-        out.lights = self.dlights.pack_uniform(eye, &self.spotlights_scratch);
+        out.lights = self.dlights.pack_uniform(eye);
         out.elights.extend_from_slice(&self.dlights.elights);
         out.decals.append(&mut self.pending_decals);
         out.lightstyles = evaluate_lightstyles(&fx.hud.lightstyles, local_time);
@@ -4586,38 +4568,36 @@ mod tests {
     }
 
     #[test]
-    fn gap_139_flashlight_bounce_light_is_keyed_3000_plus_entity_and_feeds_the_lightmap_path() {
-        use crate::render::lighting::{DLightPool, FLASHLIGHT_BOUNCE_KEY_BASE};
+    fn gap_139_flashlight_is_a_point_dlight_at_the_trace_end_like_retail() {
+        use crate::render::lighting::{
+            DLightPool, brightlight_dlight, entity_dimlight_dlight, local_flashlight_dlight,
+        };
+        // Wall 300 units ahead: dlight at the wall, key 1, radius 80, grey (500/300 -> 1)^2 = 255.
         let coll = WorldCollision::from_bsp(&slab_bsp(300.0, 400.0));
+        let eye = Vec3::new(0.0, 0.0, 64.0);
+        let near = local_flashlight_dlight(eye, Vec3::X, Some(&coll), 10.0);
+        assert_eq!((near.key, near.radius), (1, 80.0));
+        assert!((near.origin.x - 300.0).abs() < 2.0, "{:?}", near.origin);
+        assert_eq!(near.color, [255; 3]);
+        assert!((near.die - 10.2).abs() < 1e-9);
+        // Open air: end of the 2000-unit trace, grey = (500/2000)^2 * 255 = 15.
+        let far = local_flashlight_dlight(eye, Vec3::X, None, 10.0);
+        assert!((far.origin.x - 2000.0).abs() < 1e-3);
+        assert_eq!(far.color, [15; 3]);
+        // Brightlight and other entities' dimlight.
+        let b = brightlight_dlight(7, Vec3::new(1.0, 2.0, 3.0), 1.0);
+        assert_eq!((b.radius, b.color, b.origin.z), (500.0, [250; 3], 19.0));
+        let d = entity_dimlight_dlight(9, Vec3::ZERO, 31, 1.0);
+        assert_eq!((d.key, d.radius, d.color), (9, 231.0, [100; 3]));
+        assert!((d.die - 1.001).abs() < 1e-9);
+        // The same key updates in place; the uniform carries them as point lights only.
         let mut pool = DLightPool::default();
-        let mut spots = Vec::new();
-        for (frame, entity) in [(0u16, 7u16), (1, 7), (2, 9)] {
-            let now = f64::from(frame) * 0.1;
-            let (spot, bounce) = crate::render::lighting::compute_flashlight_spot_for_entity(
-                entity,
-                Vec3::new(0.0, 0.0, 64.0),
-                Vec3::X,
-                Some(&coll),
-                now,
-            );
-            // The cone stops at the wall 300 units ahead.
-            assert!((spot.radius - 300.0).abs() < 2.0, "reach {}", spot.radius);
-            spots.push(spot);
-            let b = bounce.expect("wall hit makes a bounce light");
-            assert_eq!(b.key, FLASHLIGHT_BOUNCE_KEY_BASE + entity);
-            assert!(b.origin.x < 300.0 && b.origin.x > 290.0, "{:?}", b.origin);
-            pool.add_light(b);
-        }
-        // Entity 7's second frame updated in place; entity 9 got its own light.
+        pool.add_light(near);
+        pool.add_light(local_flashlight_dlight(eye, Vec3::X, Some(&coll), 10.1));
+        pool.add_light(d);
         assert_eq!(pool.dlights.len(), 2);
-        let mut keys: Vec<u16> = pool.dlights.iter().map(|l| l.key).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, vec![3007, 3009]);
-        // Both the cone and the bounce reach the GPU uniform the BSP shader reads.
-        let uniform = pool.pack_uniform(Vec3::ZERO, &spots[..1]);
-        assert_eq!(uniform.counts[0], 2, "bounce dlights -> lightmap path");
-        assert_eq!(uniform.counts[1], 1, "flashlight cone -> bsp.wgsl spot_light_rgb");
-        assert_eq!(uniform.spot_dir_cos[0][..3], [1.0, 0.0, 0.0]);
+        let u = pool.pack_uniform(Vec3::ZERO);
+        assert_eq!((u.counts[0], u.counts[1]), (2, 0));
     }
 
     fn slab_builder(near: f32, far: f32) -> ViewBuilder {

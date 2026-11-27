@@ -3,8 +3,6 @@
 //! scene pass uses, and the pixels are inspected.
 //!
 //! * GAP-136: a wall that sits behind a `sky` roof must not bleed through it; the skybox shows.
-//! * GAP-139: the flashlight (`impulse 100`) cone in `GpuLightsUniform` lights the world, only
-//!   inside the cone.
 //!
 //! Skipped (with a note) when the machine has no GPU adapter unless `CS16_REQUIRE_RETAIL=1`.
 
@@ -16,7 +14,7 @@ use cs_assets::scheme::{RgbaImageData, SkyboxTextures};
 use cs_assets::wad::DecodedTexture;
 use cs_client::camera::Camera;
 use cs_client::render::bsp_renderer::BspDrawParams;
-use cs_client::render::lighting::{DLightPool, GpuLightsUniform, SpotLight};
+use cs_client::render::lighting::GpuLightsUniform;
 use cs_client::render::render_offscreen_pixels;
 use glam::Vec3;
 
@@ -255,60 +253,4 @@ fn gap_136_sky_roof_occludes_pvs_geometry_behind_it() {
         r > 200 && g < 60,
         "wall beside the roof must stay visible: {r},{g}"
     );
-}
-
-#[test]
-fn gap_139_flashlight_cone_in_lights_uniform_lights_the_world() {
-    let Some((device, queue)) = headless() else {
-        assert!(!require(), "CS16_REQUIRE_RETAIL=1 but no GPU adapter");
-        eprintln!("SKIPPED gap_139 GPU test: no adapter");
-        return;
-    };
-    let map = fixture(false, [90, 90, 90]);
-    let dark = render(&device, &queue, &map, Default::default());
-
-    let pool = DLightPool::default();
-    let lit_uniform = pool.pack_uniform(
-        Vec3::ZERO,
-        &[SpotLight {
-            origin: Vec3::ZERO,
-            dir: Vec3::X,
-            // As `compute_flashlight_spot_for_entity` builds it: the beam length is the trace
-            // distance to the wall, so the lit wall sits exactly at `radius`.
-            radius: 200.0,
-            cos_half_angle: 12.0f32.to_radians().cos(),
-            color: [0.95, 0.93, 0.85],
-        }],
-    );
-    assert_eq!(lit_uniform.counts[1], 1);
-    let lit = render(&device, &queue, &map, lit_uniform);
-
-    let luma = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
-    let centre_dark = luma(pixel(&dark, W / 2, H / 2));
-    let centre_lit = luma(pixel(&lit, W / 2, H / 2));
-    assert!(
-        centre_lit > centre_dark + centre_dark / 8,
-        "cone centre must be brighter: {centre_dark} -> {centre_lit}"
-    );
-    // A beam that stops short of the wall (blocked at 100 units) does not light it.
-    let short = pool.pack_uniform(
-        Vec3::ZERO,
-        &[SpotLight {
-            origin: Vec3::ZERO,
-            dir: Vec3::X,
-            radius: 100.0,
-            cos_half_angle: 12.0f32.to_radians().cos(),
-            color: [0.95, 0.93, 0.85],
-        }],
-    );
-    let blocked = render(&device, &queue, &map, short);
-    assert_eq!(
-        luma(pixel(&blocked, W / 2, H / 2)),
-        centre_dark,
-        "light must not pass the point where the beam was blocked"
-    );
-    // The far corner is ~45 degrees off the axis, well outside a 12 degree half-angle cone.
-    let corner_dark = luma(pixel(&dark, 2, 2));
-    let corner_lit = luma(pixel(&lit, 2, 2));
-    assert_eq!(corner_dark, corner_lit, "light leaked outside the cone");
 }
