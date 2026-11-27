@@ -507,7 +507,7 @@ fn nuke_squeaky_office_glass_hostage_and_aztec_round1_ambient() {
         );
     }
 
-    // 2. cs_office hostages have `skin == 1` & glass window shatters with `BREAK_TRANS (0x20)`
+    // 2. cs_office hostages have `skin == 1` & glass window shatters with `BREAK_GLASS`
     //    and `debris/bustglass1..2.wav`.
     {
         let mut b = stock_bench(map_named(&vfs, "cs_office"), 2);
@@ -549,12 +549,14 @@ fn nuke_squeaky_office_glass_hostage_and_aztec_round1_ambient() {
                 m,
                 SvcMessage::TempEntity { te_type, raw }
                     if *te_type == te::BREAKMODEL
-                        && raw.last().is_some_and(|&flags| flags & 0x20 != 0)
+                        && raw.last().is_some_and(|&flags| flags == 0x01)
             )
         });
+        // Retail `CBreakable::Die` (mp.dll 0x10076340) sends the material's flag alone
+        // (`BREAK_GLASS`): it never adds `BREAK_TRANS` for a see-through brush.
         assert!(
             got_break_trans,
-            "cs_office translucent glass window must emit TE_BREAKMODEL with BREAK_TRANS (0x20)"
+            "cs_office translucent glass window must emit TE_BREAKMODEL with BREAK_GLASS only"
         );
         let got_bust_sound = b.probe.messages().iter().any(|m| {
             matches!(

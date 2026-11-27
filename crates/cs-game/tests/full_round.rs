@@ -79,6 +79,13 @@ fn floor_bsp(entities: Vec<Entity>) -> ServerMap {
             plane: 3,
             children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
         },
+        // Trailing unused node: the engine treats a hull whose first clipnode is also its last
+        // as empty (`PM_HullPointContents`: `firstclipnode >= lastclipnode`), which made the
+        // crouched hull (clipnode 2) pass through the floor.
+        ClipNode {
+            plane: 0,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
     ];
     let leafs = vec![leaf(CONTENTS_SOLID), leaf(CONTENTS_EMPTY)];
     let models = vec![BspModel {
@@ -367,7 +374,8 @@ fn a_bot_rescues_a_hostage_on_cs_office() {
     let _ = b.server.console_command("mp_autoteambalance 0");
     let _ = b.server.console_command("mp_limitteams 0");
     let _ = b.server.console_command("bot_add_ct");
-    let _ = b.server.console_command("bot_add_ct");
+    b.step(40);
+    let _ = b.server.console_command("bot_add_ct Second");
     b.step(120);
 
     let mut rescued = 0;

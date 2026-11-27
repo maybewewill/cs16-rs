@@ -1015,3 +1015,61 @@ fn knife_wall_strike() {
         assert_eq!(game.test_rng(), rng_after(game, start, &[(0, 1), (0, 3)]));
     });
 }
+
+/// GAP-077: retail `CKnife::Smack` (mp.dll 0x10008c60) only calls `DecalGunshot`, an empty
+/// function in the shipped binary (it is folded with `CBaseEntity::SUB_DoNothing`), so a knife
+/// hit on a wall paints no decal and sends no decal message, now or 0.2 s later.
+#[test]
+fn gap_077_knife_wall_hit_sends_no_decal_message() {
+    let Some(vfs) = common::discover() else {
+        eprintln!("no game directory: skipped");
+        return;
+    };
+    let mut b = Bench::on(common::dust2(&vfs));
+    b.run(|game, eng| {
+        assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        game.end_freeze_period(eng);
+        arm(game, eng, WeaponId::Knife, WEAPON_NOCLIP, 0);
+        let me = eng.client_edict(0);
+        let (origin, ofs) = {
+            let v = eng.ent(me).unwrap();
+            (v.origin, v.view_ofs)
+        };
+        let eye = origin + ofs;
+        let mut found = None;
+        for k in 0..16 {
+            let yaw = (k as f32) * 22.5;
+            let dir = Vec3::new(yaw.to_radians().cos(), yaw.to_radians().sin(), 0.0);
+            let t = eng.trace_line(eye, eye + dir * 200.0, MoveFilter::Normal, Some(me));
+            if t.trace.fraction < 1.0 && t.trace.fraction * 200.0 > 40.0 && !t.trace.start_solid {
+                found = Some((yaw, dir, t.trace.end_pos));
+                break;
+            }
+        }
+        let (yaw, dir, hit) = found.expect("a wall near the spawn");
+        let v = eng.ent_mut(me).unwrap();
+        v.origin = hit - dir * 30.0 - ofs;
+        v.v_angle = Vec3::new(0.0, yaw, 0.0);
+        assert!(game.test_weapon_call(eng, 0, WeaponId::Knife, TestCall::Primary, 0));
+    });
+    // Past the 0.2 s `Smack` think.
+    b.step(40);
+    let decals = b
+        .probe
+        .messages()
+        .iter()
+        .filter(|m| {
+            matches!(m, SvcMessage::TempEntity { te_type, .. } if matches!(
+                *te_type,
+                cs_proto48::tempent::te::GUNSHOTDECAL
+                    | cs_proto48::tempent::te::DECAL
+                    | cs_proto48::tempent::te::DECALHIGH
+                    | cs_proto48::tempent::te::BSPDECAL
+                    | cs_proto48::tempent::te::WORLDDECAL
+                    | cs_proto48::tempent::te::WORLDDECALHIGH
+            ))
+        })
+        .count();
+    assert_eq!(decals, 0, "retail Smack paints nothing");
+}
+

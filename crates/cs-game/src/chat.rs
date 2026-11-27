@@ -92,6 +92,10 @@ pub struct ChatState {
     /// `m_bHasChangedName` and `m_szNewName`: a name the player asked for while dead, which it
     /// gets when it respawns.
     pending_name: Option<String>,
+    /// `m_szLastLocation`: `#` and the place name last sent (empty for none).
+    pub(crate) location: String,
+    /// `m_flLastUpdateLocationTime`.
+    location_time: f64,
 }
 
 impl ChatState {
@@ -217,6 +221,91 @@ fn chat_format(team: Team, dead: bool, team_only: bool) -> &'static str {
     } else {
         "#Cstrike_Chat_All"
     }
+}
+
+/// The format key with a place in it: a living CT or T in team chat whose position is in a place
+/// the chatter database names says it where it is (`#Cstrike_Chat_CT_Loc`, `#Cstrike_Chat_T_Loc`).
+fn chat_format_at(team: Team, dead: bool, team_only: bool, place: bool) -> &'static str {
+    match (team_only && place && !dead, team) {
+        (true, Team::Ct) => "#Cstrike_Chat_CT_Loc",
+        (true, Team::Terrorist) => "#Cstrike_Chat_T_Loc",
+        _ => chat_format(team, dead, team_only),
+    }
+}
+
+/// The place `Host_Say` names for a team line of the player of `slot`: where the player stands
+/// (`TheNavAreaGrid.GetPlace`), looked up in the chatter database's places
+/// (`TheBotPhrases->GetPlaceList`). Nothing for a player on no team, for a place the database does
+/// not name, and when no navigation mesh is loaded.
+fn chat_place(g: &GameState, eng: &EngineApi<'_>, slot: u8, team: Team) -> Option<String> {
+    if !matches!(team, Team::Ct | Team::Terrorist) {
+        return None;
+    }
+    chat_place_any(g, eng, slot)
+}
+
+/// `CBasePlayer::UpdateLocation`: tells the player's team and the spectators where the player
+/// is, when that changed (`gmsgLocation`, `#<place>`). Only Condition Zero does it
+/// (`UTIL_IsGame("czero")`); a living player only. `force` also tells the other teams an empty
+/// place.
+pub(crate) fn update_location(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, force: bool) {
+    if !g.is_czero {
+        return;
+    }
+    let now = eng.time();
+    let id = eng.client_edict(slot);
+    let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        return;
+    };
+    if !force && p.chat.location_time >= now + 2.0 {
+        return;
+    }
+    if eng.ent(id).is_none_or(|v| v.deadflag != DEAD_NO) {
+        return;
+    }
+    let team = p.team;
+    let Some(place) = chat_place_any(g, eng, slot) else {
+        return;
+    };
+    if place.is_empty() {
+        return;
+    }
+    let p = g.players[usize::from(slot)].as_ref().unwrap();
+    if !p.chat.location.is_empty() && p.chat.location[1..] == place {
+        return;
+    }
+    let mut label = format!("#{place}");
+    truncate_in_place(&mut label, 31);
+    {
+        let p = g.players[usize::from(slot)].as_mut().unwrap();
+        p.chat.location_time = now;
+        p.chat.location = label.clone();
+    }
+    for (other, rcv) in g.players.iter().enumerate().take(MAX_PLAYERS) {
+        let Some(rcv) = rcv.as_ref() else {
+            continue;
+        };
+        if rcv.team == team || rcv.team == Team::Spectator {
+            crate::messages::location(eng, MsgDest::One(other as u8), slot + 1, &label);
+        } else if force {
+            crate::messages::location(eng, MsgDest::One(other as u8), slot + 1, "");
+        }
+    }
+}
+
+/// [`chat_place`] without the team restriction.
+fn chat_place_any(g: &GameState, eng: &EngineApi<'_>, slot: u8) -> Option<String> {
+    let origin = eng.ent(eng.client_edict(slot))?.origin;
+    let nav_place = g.bots.nav_mesh.as_ref()?.get_place(origin)?;
+    g.bots
+        .chatter_db
+        .place_phrase_name(nav_place)
+        .map(str::to_string)
+}
+
+fn truncate_in_place(s: &mut String, max: usize) {
+    let cut = truncate_bytes(s, max).len();
+    s.truncate(cut);
 }
 
 /// What the server console shows of a chat line (`pszConsoleFormat`), up to the name.
@@ -383,7 +472,12 @@ pub(crate) fn host_say(
     p.chat.last_talk = now;
     let team = p.team;
 
-    let format = chat_format(team, sender_dead, team_only);
+    let place = if team_only {
+        chat_place(g, eng, slot, team)
+    } else {
+        None
+    };
+    let format = chat_format_at(team, sender_dead, team_only, place.is_some());
     let console = console_prefix(team, sender_dead, team_only);
 
     // A `%` that starts anything but `%l` (a localization key) becomes a space.
@@ -399,7 +493,17 @@ pub(crate) fn host_say(
     }
     let text: String = chars.into_iter().collect();
 
-    send_say_message(g, eng, slot, team_only, &text, format, console, sender_dead);
+    send_say_message(
+        g,
+        eng,
+        slot,
+        team_only,
+        &text,
+        format,
+        console,
+        sender_dead,
+        place.as_deref(),
+    );
     let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
         sink.on_player_say(g, eng, cs_mod_api::HookPhase::Post, &mut say_ctx)
     });
@@ -417,9 +521,12 @@ fn send_say_message(
     format: &str,
     console: &str,
     sender_dead: bool,
+    place: Option<&str>,
 ) {
-    // Room for the newline and the terminator, and for the format key.
-    let room = SAY_LINE_BUDGET.saturating_sub(3 + format.len());
+    // Room for the newline and the terminator, and for the format key (and the place).
+    let room = SAY_LINE_BUDGET
+        .saturating_sub(3 + format.len())
+        .saturating_sub(place.map_or(0, |p| 1 + p.len()));
     let mut msg = truncate_bytes(text, room);
     if let Some(stripped) = msg.strip_suffix('\n') {
         msg = stripped;
@@ -442,7 +549,13 @@ fn send_say_message(
     let say_text = |line: &str| CsUserMsg::SayText {
         sender_id: sender_index,
         text: format.to_string(),
-        params: vec![String::new(), line.to_string()],
+        params: {
+            let mut params = vec![String::new(), line.to_string()];
+            if let Some(place) = place {
+                params.push(place.to_string());
+            }
+            params
+        },
     };
     for (other, rcv) in g.players.iter().enumerate().take(MAX_PLAYERS) {
         let other_slot = other as u8;
@@ -463,7 +576,11 @@ fn send_say_message(
     // The speaker hears itself, whatever the rules.
     eng.send_usermsg(MsgDest::One(slot), &say_text(&line));
 
-    tracing::info!("{console}{sender_name} : {line}", line = line.trim_end());
+    if let Some(place) = place.filter(|_| format.ends_with("_Loc")) {
+        tracing::info!("{console}{sender_name} @ {place} : {line}", line = line.trim_end());
+    } else {
+        tracing::info!("{console}{sender_name} : {line}", line = line.trim_end());
+    }
 }
 
 /// `ignoremsg`: cycles the player through hearing all, its own team only and nothing.
