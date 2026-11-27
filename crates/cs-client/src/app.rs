@@ -6331,3 +6331,7 @@ mod tests {
 #[cfg(test)]
 #[path = "gap_regress_c6_app.rs"]
 mod gap_regress_c6_app;
+
+#[cfg(test)]
+#[path = "gap_regress_d4_app.rs"]
+mod gap_regress_d4_app;
