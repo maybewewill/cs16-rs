@@ -85,6 +85,9 @@ pub struct RoundDamageEntry {
 
 /// What the game keeps outside its entities: handed to every entity call.
 pub struct GameState {
+    /// `UTIL_IsGame("czero")`: the game directory is Condition Zero's. Retail Counter-Strike
+    /// (`cstrike`, the default) is not, and then `UpdateLocation` sends nothing.
+    pub is_czero: bool,
     /// The spawn point the last counter-terrorist spawned at (`g_pLastCTSpawn`).
     pub last_ct_spawn: Option<EdictId>,
     /// The spawn point the last terrorist spawned at (`g_pLastTerroristSpawn`).
@@ -174,6 +177,7 @@ pub struct GameState {
 impl GameState {
     fn new() -> Self {
         Self {
+            is_czero: false,
             last_ct_spawn: None,
             last_t_spawn: None,
             players: std::array::from_fn(|_| None),
