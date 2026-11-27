@@ -15,9 +15,10 @@ pub mod vgui2;
 pub mod vgui_assets;
 pub mod vgui_theme;
 
+use crate::ui::vgui2::fallback_text::{FontSpec, HintedText};
 use cs_clientcore::{NET_TIMINGS, NetGraphTelemetry, PacketSampleStatus};
 use cs_cvar::CVarRegistry;
-use egui::{Color32, FontId, Pos2};
+use egui::{Color32, Pos2};
 
 use crate::ui::vgui_theme::VguiPalette;
 
@@ -333,17 +334,17 @@ pub fn draw_showspeed(ctx: &egui::Context, cvars: &CVarRegistry, speed_xy: f32) 
         egui::Order::Foreground,
         egui::Id::unique("cs16_cl_showspeed"),
     ));
-    let font = FontId::monospace(14.0);
+    let font = FontSpec::monospace(14.0);
     let label = format!("{:.0} u/s", speed_xy.max(0.0));
     let pos = Pos2::new(screen.center().x.floor(), (screen.bottom() - 82.0).floor());
-    painter.text(
+    painter.hinted_text(
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::CENTER_BOTTOM,
         &label,
         font.clone(),
         Color32::from_black_alpha(230),
     );
-    painter.text(
+    painter.hinted_text(
         pos,
         egui::Align2::CENTER_BOTTOM,
         &label,
@@ -363,7 +364,7 @@ pub fn draw_showkeys(ctx: &egui::Context, cvars: &CVarRegistry, keys: &KeyDispla
         egui::Order::Foreground,
         egui::Id::unique("cs16_cl_showkeys"),
     ));
-    let font = FontId::monospace(11.5);
+    let font = FontSpec::monospace(11.5);
     let items: [(&str, bool, f32); 6] = [
         ("W", keys.forward, 22.0),
         ("A", keys.left, 22.0),
@@ -395,14 +396,14 @@ pub fn draw_showkeys(ctx: &egui::Context, cvars: &CVarRegistry, keys: &KeyDispla
             egui::StrokeKind::Inside,
         );
         let center = Pos2::new(r.center().x.floor(), r.center().y.floor());
-        painter.text(
+        painter.hinted_text(
             center + egui::vec2(1.0, 1.0),
             egui::Align2::CENTER_CENTER,
             lbl,
             font.clone(),
             Color32::from_black_alpha(220),
         );
-        painter.text(
+        painter.hinted_text(
             center,
             egui::Align2::CENTER_CENTER,
             lbl,
@@ -436,14 +437,13 @@ pub fn draw_ljstats(
         egui::Order::Foreground,
         egui::Id::unique("cs16_cl_ljstats"),
     ));
-    let font = FontId::monospace(12.5);
+    let font = FontSpec::monospace(12.5);
     let label = stats.format_summary();
-    let galley =
-        painter.layout_no_wrap(label.clone(), font.clone(), Color32::from_rgb(255, 180, 30));
+    let galley_size = crate::ui::vgui2::fallback_text::measure_spec(ctx, &label, font);
     let pad_x = 8.0;
     let pad_y = 3.0;
-    let box_w = (galley.size().x + pad_x * 2.0).ceil();
-    let box_h = (galley.size().y + pad_y * 2.0).ceil();
+    let box_w = (galley_size.x + pad_x * 2.0).ceil();
+    let box_h = (galley_size.y + pad_y * 2.0).ceil();
     let rect = egui::Rect::from_min_size(
         Pos2::new(
             (screen.center().x - box_w * 0.5).floor(),
@@ -459,14 +459,14 @@ pub fn draw_ljstats(
         egui::StrokeKind::Inside,
     );
     let pos = Pos2::new(rect.center().x.floor(), rect.center().y.floor());
-    painter.text(
+    painter.hinted_text(
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::CENTER_CENTER,
         &label,
         font.clone(),
         Color32::from_black_alpha(230),
     );
-    painter.text(
+    painter.hinted_text(
         pos,
         egui::Align2::CENTER_CENTER,
         &label,
@@ -503,7 +503,7 @@ pub fn draw_showpos(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemetr
         egui::Order::Foreground,
         egui::Id::unique("cs16_cl_showpos"),
     ));
-    let font = FontId::monospace(12.0);
+    let font = FontSpec::monospace(12.0);
     let white = Color32::WHITE;
     let shadow = Color32::from_black_alpha(220);
     let lines = [
@@ -514,14 +514,14 @@ pub fn draw_showpos(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemetr
     let x = screen.right() - 12.0;
     for (idx, line) in lines.iter().enumerate() {
         let pos = Pos2::new(x, screen.top() + 8.0 + (idx as f32) * 15.0);
-        painter.text(
+        painter.hinted_text(
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::RIGHT_TOP,
             line,
             font.clone(),
             shadow,
         );
-        painter.text(pos, egui::Align2::RIGHT_TOP, line, font.clone(), white);
+        painter.hinted_text(pos, egui::Align2::RIGHT_TOP, line, font.clone(), white);
     }
 }
 
@@ -536,7 +536,7 @@ pub fn draw_r_speeds(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemet
         egui::Order::Foreground,
         egui::Id::unique("cs16_r_speeds"),
     ));
-    let font = FontId::monospace(12.0);
+    let font = FontSpec::monospace(12.0);
     let white = Color32::WHITE;
     let shadow = Color32::from_black_alpha(220);
     let line = format!(
@@ -544,14 +544,14 @@ pub fn draw_r_speeds(ctx: &egui::Context, cvars: &CVarRegistry, t: &FrameTelemet
         t.map_name, t.draw_calls, t.triangles, t.frame_ms
     );
     let pos = Pos2::new(screen.right() - 12.0, screen.top() + 64.0);
-    painter.text(
+    painter.hinted_text(
         pos + egui::vec2(1.0, 1.0),
         egui::Align2::RIGHT_TOP,
         &line,
         font.clone(),
         shadow,
     );
-    painter.text(pos, egui::Align2::RIGHT_TOP, &line, font, white);
+    painter.hinted_text(pos, egui::Align2::RIGHT_TOP, &line, font, white);
 }
 
 /// Draw classic CS 1.6 `net_graph 1/2/3` without live NetChan ring data.
@@ -606,7 +606,7 @@ pub fn draw_net_graph_with_telemetry(
 
     let text_color = Color32::from_rgb(230, 230, 179); // `cl_netgraph.c:366` (0.9, 0.9, 0.7)
     let shadow = Color32::from_black_alpha(220);
-    let font = FontId::monospace(12.0);
+    let font = FontSpec::monospace(12.0);
     let line_h = 14.0;
     let text_top = screen.bottom() - 8.0 - 4.0 * line_h;
 
@@ -633,14 +633,14 @@ pub fn draw_net_graph_with_telemetry(
     ];
     for (idx, line) in rows.iter().enumerate() {
         let pos = Pos2::new(x, text_top + (idx as f32) * line_h);
-        painter.text(
+        painter.hinted_text(
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::LEFT_TOP,
             line,
             font.clone(),
             shadow,
         );
-        painter.text(pos, egui::Align2::LEFT_TOP, line, font.clone(), text_color);
+        painter.hinted_text(pos, egui::Align2::LEFT_TOP, line, font.clone(), text_color);
     }
 
     if mode >= 3 {
@@ -899,28 +899,28 @@ pub fn draw_net_graph_with_telemetry(
     let cmd_label = format!("{cmdrate:.0}/s");
     let upd_pos = Pos2::new(rate_x, ping_bottom - (ping_height as f32));
     let cmd_pos = Pos2::new(rate_x, graph_bottom - (LERP_HEIGHT as f32));
-    painter.text(
+    painter.hinted_text(
         upd_pos + egui::vec2(1.0, 1.0),
         egui::Align2::LEFT_TOP,
         &upd_label,
         font.clone(),
         shadow,
     );
-    painter.text(
+    painter.hinted_text(
         upd_pos,
         egui::Align2::LEFT_TOP,
         &upd_label,
         font.clone(),
         text_color,
     );
-    painter.text(
+    painter.hinted_text(
         cmd_pos + egui::vec2(1.0, 1.0),
         egui::Align2::LEFT_TOP,
         &cmd_label,
         font.clone(),
         shadow,
     );
-    painter.text(
+    painter.hinted_text(
         cmd_pos,
         egui::Align2::LEFT_TOP,
         &cmd_label,
@@ -949,7 +949,7 @@ pub fn draw_top_left_console_overlays(
         egui::Order::Foreground,
         egui::Id::unique("cs16_top_left_overlays"),
     ));
-    let font = FontId::monospace(13.0);
+    let font = FontSpec::monospace(13.0);
     let mut y = screen.top() + 8.0;
     if show_fps {
         let fps_val = if fps.is_finite() {
@@ -966,14 +966,14 @@ pub fn draw_top_left_console_overlays(
         };
         let label = format!("{fps_val:.0} fps");
         let pos = Pos2::new(screen.left() + 8.0, y);
-        painter.text(
+        painter.hinted_text(
             pos + egui::vec2(1.0, 1.0),
             egui::Align2::LEFT_TOP,
             &label,
             font.clone(),
             Color32::BLACK,
         );
-        painter.text(pos, egui::Align2::LEFT_TOP, &label, font.clone(), col);
+        painter.hinted_text(pos, egui::Align2::LEFT_TOP, &label, font.clone(), col);
         y += 18.0;
     }
     if show_notify {
@@ -999,14 +999,14 @@ pub fn draw_top_left_console_overlays(
                 continue;
             }
             let pos = Pos2::new(screen.left() + 8.0, y);
-            painter.text(
+            painter.hinted_text(
                 pos + egui::vec2(1.0, 1.0),
                 egui::Align2::LEFT_TOP,
                 clean,
                 font.clone(),
                 Color32::BLACK,
             );
-            painter.text(
+            painter.hinted_text(
                 pos,
                 egui::Align2::LEFT_TOP,
                 clean,
@@ -1040,15 +1040,13 @@ mod tests {
             )),
             ..Default::default()
         });
+        let _ = crate::ui::vgui2::fallback_text::take_painted();
         draw_top_left_console_overlays(&ctx, cvars, 100.0, &lines, 11.0, false);
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
-        out.shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) => Some(t.fallback_color),
-                _ => None,
-            })
+        crate::ui::vgui2::fallback_text::take_painted()
+            .into_iter()
+            .map(|run| run.color)
             .collect()
     }
 

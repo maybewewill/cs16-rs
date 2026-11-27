@@ -1,0 +1,372 @@
+//! VGUI2 hinted text for the places that have no [`VguiRuntime`](super::VguiRuntime) at hand
+//! (HUD debug labels, mod prompts, scoreboard rows before the scheme fonts exist, ...).
+//!
+//! Retail never draws smooth anti-aliased text: every glyph comes from the GDI-matched, `NEAREST`
+//! filtered [`VguiFontAtlas`] (skrifa Mono-hinted rasteriser). These helpers keep one per-thread
+//! atlas with the default `Tahoma` scheme face (the `TrackerScheme.res` `Default` font family),
+//! so a caller without a runtime still gets the same pixel-snapped glyphs instead of an egui
+//! `FontId::proportional` galley.
+
+use std::cell::RefCell;
+
+use cs_assets::vgui_font::{SchemeFontSet, SchemeFontVariant};
+use cs_assets::vgui_res::TextAlignment;
+use egui::{Align2, Color32, Pos2, Rect, Vec2};
+
+use super::font_atlas::VguiFontAtlas;
+
+/// `SchemeFontSet::default()` has no entries, so the atlas resolves `Default` to the built-in
+/// `Tahoma 14` variant and `tall_scale` picks the pixel height.
+const BASE_TALL: f32 = 16.0;
+
+/// The scheme font name of the fixed-width face (`Courier New`, GDI `Courier`).
+const MONO_FONT: &str = "FallbackMono";
+
+fn fallback_fonts() -> SchemeFontSet {
+    let mut set = SchemeFontSet::default();
+    set.fonts.insert(
+        "default".to_string(),
+        vec![SchemeFontVariant {
+            name: "Tahoma".to_string(),
+            tall: BASE_TALL,
+            ..SchemeFontVariant::default()
+        }],
+    );
+    set.fonts.insert(
+        MONO_FONT.to_ascii_lowercase(),
+        vec![SchemeFontVariant {
+            name: "Courier New".to_string(),
+            tall: BASE_TALL,
+            ..SchemeFontVariant::default()
+        }],
+    );
+    set
+}
+
+/// One text run [`paint_spec`] drew, recorded while capture is on so layout/colour can be asserted
+/// without decoding glyph meshes (hinted text is a textured mesh, not an egui text shape).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintedText {
+    pub text: String,
+    pub rect: Rect,
+    pub color: Color32,
+}
+
+thread_local! {
+    static PAINTED: RefCell<Vec<PaintedText>> = const { RefCell::new(Vec::new()) };
+    static CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(test)) };
+}
+
+/// Turns recording of painted text runs on or off for this thread (on by default in this
+/// crate's own unit tests; integration tests call this).
+pub fn set_capture(on: bool) {
+    CAPTURE.with(|c| c.set(on));
+    if !on {
+        PAINTED.with(|p| p.borrow_mut().clear());
+    }
+}
+
+/// Drains the text runs painted on this thread since the last call.
+pub fn take_painted() -> Vec<PaintedText> {
+    PAINTED.with(|p| std::mem::take(&mut *p.borrow_mut()))
+}
+
+thread_local! {
+    static ATLAS: RefCell<(VguiFontAtlas, SchemeFontSet)> =
+        RefCell::new((VguiFontAtlas::new(), fallback_fonts()));
+}
+
+fn tall_scale(size_px: f32) -> f32 {
+    (size_px / BASE_TALL).max(0.25)
+}
+
+/// A hinted face at a pixel size: the replacement for an egui `FontId`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontSpec {
+    pub size: f32,
+    pub mono: bool,
+}
+
+impl FontSpec {
+    /// The `TrackerScheme.res` `Default` family (Tahoma).
+    pub fn proportional(size: f32) -> Self {
+        Self { size, mono: false }
+    }
+
+    /// A fixed-width face (Courier New).
+    pub fn monospace(size: f32) -> Self {
+        Self { size, mono: true }
+    }
+
+    fn name(self) -> &'static str {
+        if self.mono { MONO_FONT } else { "Default" }
+    }
+}
+
+/// Pixel size of `text` drawn at `size_px` (cell height).
+pub fn measure(ctx: &egui::Context, text: &str, size_px: f32) -> Vec2 {
+    measure_spec(ctx, text, FontSpec::proportional(size_px))
+}
+
+/// [`measure`] for an explicit [`FontSpec`].
+pub fn measure_spec(ctx: &egui::Context, text: &str, font: FontSpec) -> Vec2 {
+    if text.is_empty() {
+        return Vec2::ZERO;
+    }
+    let m = ATLAS.with(|a| {
+        let (atlas, fonts) = &mut *a.borrow_mut();
+        atlas.measure_text_with_scale(
+            ctx,
+            None,
+            fonts,
+            "fallback",
+            font.name(),
+            720,
+            text,
+            tall_scale(font.size),
+        )
+    });
+    if m.x > 0.5 && m.y > 0.5 {
+        m
+    } else {
+        // No usable TrueType face on this machine: a coarse monospace estimate keeps layout sane.
+        Vec2::new(text.chars().count() as f32 * font.size * 0.55, font.size * 1.2)
+    }
+}
+
+/// Top-left corner of a `size`-sized box anchored at `pos` by `anchor`.
+fn anchored_min(anchor: Align2, pos: Pos2, size: Vec2) -> Pos2 {
+    let x = match anchor.x() {
+        egui::Align::LEFT => pos.x,
+        egui::Align::Center => pos.x - size.x * 0.5,
+        egui::Align::RIGHT => pos.x - size.x,
+    };
+    let y = match anchor.y() {
+        egui::Align::TOP => pos.y,
+        egui::Align::Center => pos.y - size.y * 0.5,
+        egui::Align::BOTTOM => pos.y - size.y,
+    };
+    Pos2::new(x.round(), y.round())
+}
+
+/// Paints `text` hinted, anchored at `pos`. Returns the painted size.
+pub fn paint(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    anchor: Align2,
+    pos: Pos2,
+    text: &str,
+    size_px: f32,
+    color: Color32,
+) -> Vec2 {
+    paint_spec(
+        painter,
+        ctx,
+        anchor,
+        pos,
+        text,
+        FontSpec::proportional(size_px),
+        color,
+    )
+    .size()
+}
+
+/// [`paint`] for an explicit [`FontSpec`]; returns the painted rectangle.
+pub fn paint_spec(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    anchor: Align2,
+    pos: Pos2,
+    text: &str,
+    font: FontSpec,
+    color: Color32,
+) -> Rect {
+    if text.is_empty() {
+        return Rect::from_min_size(pos, Vec2::ZERO);
+    }
+    let size = measure_spec(ctx, text, font);
+    let min = anchored_min(anchor, pos, size);
+    let rect = Rect::from_min_size(min, size);
+    if CAPTURE.with(std::cell::Cell::get) {
+        PAINTED.with(|p| {
+            p.borrow_mut().push(PaintedText {
+                text: text.to_string(),
+                rect,
+                color,
+            });
+        });
+    }
+    ATLAS.with(|a| {
+        let (atlas, fonts) = &mut *a.borrow_mut();
+        atlas.paint_text_with_scale(
+            painter,
+            ctx,
+            None,
+            fonts,
+            "fallback",
+            font.name(),
+            720,
+            rect,
+            text,
+            color,
+            TextAlignment::NorthWest,
+            false,
+            tall_scale(font.size),
+        );
+    });
+    rect
+}
+
+/// `painter.text(pos, anchor, text, FontId, color)` with hinted VGUI2 glyphs instead of an egui
+/// galley.
+pub trait HintedText {
+    fn hinted_text(
+        &self,
+        pos: Pos2,
+        anchor: Align2,
+        text: impl ToString,
+        font: FontSpec,
+        color: Color32,
+    ) -> Rect;
+}
+
+impl HintedText for egui::Painter {
+    fn hinted_text(
+        &self,
+        pos: Pos2,
+        anchor: Align2,
+        text: impl ToString,
+        font: FontSpec,
+        color: Color32,
+    ) -> Rect {
+        paint_spec(self, self.ctx(), anchor, pos, &text.to_string(), font, color)
+    }
+}
+
+/// [`paint`] with the 1px black drop shadow retail HUD text carries.
+pub fn paint_shadowed(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    anchor: Align2,
+    pos: Pos2,
+    text: &str,
+    size_px: f32,
+    color: Color32,
+) -> Vec2 {
+    let shadow_a = (u16::from(color.a()) * 190 / 255) as u8;
+    paint(
+        painter,
+        ctx,
+        anchor,
+        pos + Vec2::new(1.0, 1.0),
+        text,
+        size_px,
+        Color32::from_black_alpha(shadow_a),
+    );
+    paint(painter, ctx, anchor, pos, text, size_px, color)
+}
+
+/// A hinted-text label that lays out like `ui.label` (allocates its measured size).
+pub fn label(ui: &mut egui::Ui, text: &str, size_px: f32, color: Color32) -> egui::Response {
+    let size = measure(ui.ctx(), text, size_px);
+    let (rect, resp) = ui.allocate_exact_size(size.max(Vec2::new(1.0, 1.0)), egui::Sense::hover());
+    paint(
+        ui.painter(),
+        ui.ctx(),
+        Align2::LEFT_TOP,
+        rect.min,
+        text,
+        size_px,
+        color,
+    );
+    resp
+}
+
+/// Colours of a [`button`].
+#[derive(Debug, Clone, Copy)]
+pub struct ButtonStyle {
+    pub text: Color32,
+    pub fill: Color32,
+    pub fill_hover: Color32,
+    pub border: Color32,
+}
+
+/// A square-cornered VGUI2 push button with a hinted caption (no egui galley).
+pub fn button(
+    ui: &mut egui::Ui,
+    text: &str,
+    size_px: f32,
+    style: ButtonStyle,
+    min_size: Vec2,
+) -> egui::Response {
+    let text_size = measure(ui.ctx(), text, size_px);
+    let size = (text_size + Vec2::new(16.0, 8.0)).max(min_size);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if resp.hovered() {
+        style.fill_hover
+    } else {
+        style.fill
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, style.border),
+        egui::StrokeKind::Inside,
+    );
+    paint(
+        ui.painter(),
+        ui.ctx(),
+        Align2::CENTER_CENTER,
+        rect.center(),
+        text,
+        size_px,
+        style.text,
+    );
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_162_fallback_text_is_atlas_hinted_not_egui_galley() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0)));
+        let mut sized = Vec2::ZERO;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter().clone();
+            sized = paint(
+                &painter,
+                ui.ctx(),
+                Align2::LEFT_TOP,
+                Pos2::new(10.0, 10.0),
+                "Hello",
+                13.0,
+                Color32::WHITE,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(sized.x > 10.0 && sized.y > 5.0);
+        // Hinted atlas glyphs are textured meshes in a user texture; egui galleys draw from the
+        // built-in font texture (TextureId::Managed(0)).
+        let user_text = out.shapes.iter().any(|s| match &s.shape {
+            egui::epaint::Shape::Mesh(m) => m.texture_id != egui::TextureId::Managed(0),
+            _ => false,
+        });
+        let galley = out
+            .shapes
+            .iter()
+            .any(|s| matches!(s.shape, egui::epaint::Shape::Text(_)));
+        // A machine with none of the scheme faces installed degrades to the last-resort path.
+        if user_text {
+            assert!(!galley, "no egui text galley when the atlas font resolved");
+        } else if cfg!(windows) {
+            panic!("Tahoma ships with Windows; the hinted atlas must have produced glyph meshes");
+        } else {
+            eprintln!("no Tahoma-compatible face on this machine; skipped hinted-glyph assertion");
+        }
+    }
+}

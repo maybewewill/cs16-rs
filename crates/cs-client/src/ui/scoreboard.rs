@@ -1,12 +1,13 @@
 //! 1-to-1 Counter-Strike 1.6 `TAB` Scoreboard driven by `Resource/UI/ScoreBoard.res`,
 //! `ClientScheme.res`, localization tokens, and `VguiFontAtlas`.
 
+use crate::ui::vgui2::fallback_text::{FontSpec, HintedText};
 use std::collections::BTreeMap;
 
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::ui::vgui_assets::ClientPalette;
 use crate::ui::vgui2::controls::{ListColumn, VguiListPanelState};
@@ -676,7 +677,7 @@ pub fn show_scoreboard(
         StrokeKind::Inside,
     );
 
-    let font_row = FontId::proportional((9.5 * s_h).clamp(11.0, 16.0));
+    let font_row = FontSpec::proportional((9.5 * s_h).clamp(11.0, 16.0));
     let line_x0 = rect.left() + 6.0;
     let line_x1 = rect.right() - 6.0;
     let x_name = rect.left() + (38.0 * s_h).round();
@@ -686,28 +687,28 @@ pub fn show_scoreboard(
     let x_status = x_score - (76.0 * s_h).round();
 
     let top_y = rect.top() + (3.5 * s_h).round();
-    painter.text(
+    painter.hinted_text(
         Pos2::new(rect.left() + (6.5 * s_h).round(), top_y),
         egui::Align2::LEFT_TOP,
         hostname,
         font_row.clone(),
         cp.title_text,
     );
-    painter.text(
+    painter.hinted_text(
         Pos2::new(x_score, top_y),
         egui::Align2::RIGHT_TOP,
         "Score",
         font_row.clone(),
         cp.base_text,
     );
-    painter.text(
+    painter.hinted_text(
         Pos2::new(x_deaths, top_y),
         egui::Align2::RIGHT_TOP,
         "Deaths",
         font_row.clone(),
         cp.base_text,
     );
-    painter.text(
+    painter.hinted_text(
         Pos2::new(x_ping, top_y),
         egui::Align2::RIGHT_TOP,
         "Latency",
@@ -745,14 +746,14 @@ pub fn show_scoreboard(
         } else {
             "players"
         };
-        painter.text(
+        painter.hinted_text(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
             format!("{title}    -   {} {noun}", team_players.len()),
             font_row.clone(),
             col,
         );
-        painter.text(
+        painter.hinted_text(
             Pos2::new(x_score, y),
             egui::Align2::RIGHT_TOP,
             team_rounds.to_string(),
@@ -786,7 +787,7 @@ pub fn show_scoreboard(
             } else {
                 Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 155)
             };
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_name, y),
                 egui::Align2::LEFT_TOP,
                 &p.name,
@@ -805,7 +806,7 @@ pub fn show_scoreboard(
                 ""
             };
             if !status.is_empty() {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(x_status, y),
                     egui::Align2::LEFT_TOP,
                     status,
@@ -813,21 +814,21 @@ pub fn show_scoreboard(
                     row_col,
                 );
             }
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_score, y),
                 egui::Align2::RIGHT_TOP,
                 p.frags.to_string(),
                 font_row.clone(),
                 row_col,
             );
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_deaths, y),
                 egui::Align2::RIGHT_TOP,
                 p.deaths.to_string(),
                 font_row.clone(),
                 row_col,
             );
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
                 p.ping_label(),
@@ -850,7 +851,7 @@ pub fn show_scoreboard(
         } else {
             "players"
         };
-        painter.text(
+        painter.hinted_text(
             Pos2::new(x_name, y),
             egui::Align2::LEFT_TOP,
             format!("Spectators    -   {} {noun}", specs.len()),
@@ -878,14 +879,14 @@ pub fn show_scoreboard(
                     local_row_bg,
                 );
             }
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_name, y),
                 egui::Align2::LEFT_TOP,
                 &p.name,
                 font_row.clone(),
                 spec_col,
             );
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(x_ping, y),
                 egui::Align2::RIGHT_TOP,
                 p.ping_label(),

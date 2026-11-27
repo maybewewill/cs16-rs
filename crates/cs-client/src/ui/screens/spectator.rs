@@ -1,6 +1,7 @@
 //! `.res`-driven CS 1.6 Spectator letterbox & bottom control bar
 //! (`Resource/UI/Spectator.res`, `BottomSpectator.res`, `spectatormenu.txt`, `ClientScheme.res`).
 
+use crate::ui::vgui2::fallback_text::{FontSpec, HintedText};
 use std::collections::BTreeMap;
 
 use cs_assets::scheme::LocalizationTable;
@@ -870,8 +871,8 @@ fn draw_spec_hud_bars(
         egui::Order::Middle,
         egui::Id::unique("cs16_spec_hud_bars"),
     ));
-    let font_sm = egui::FontId::proportional((11.0 * sy).clamp(10.0, 15.0));
-    let font_xs = egui::FontId::monospace((10.0 * sy).clamp(9.0, 13.0));
+    let font_sm = FontSpec::proportional((11.0 * sy).clamp(10.0, 15.0));
+    let font_xs = FontSpec::monospace((10.0 * sy).clamp(9.0, 13.0));
 
     let mut draw_team_column = |list: &[&SpecSidebarPlayer], left_x: f32, is_ct: bool| {
         // Authentic CS 1.6 `ClientScheme.res` team colors (`team2` CT, `team1` T) and translucent dark HUD panels.
@@ -940,7 +941,7 @@ fn draw_spec_hud_bars(
             let hdr_name: String = p.name.chars().take(15).collect();
             let top_txt = format!("[{}] {}", p.slot_key, hdr_name);
             let name_x = rect.left() + if is_ct { 6.0 } else { 5.0 };
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(name_x, rect.top() + 3.0),
                 egui::Align2::LEFT_TOP,
                 top_txt,
@@ -948,7 +949,7 @@ fn draw_spec_hud_bars(
                 text_col,
             );
             let kd_txt = format!("{} / {}", p.frags, p.deaths);
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(rect.right() - if is_ct { 5.0 } else { 6.0 }, rect.top() + 3.0),
                 egui::Align2::RIGHT_TOP,
                 kd_txt,
@@ -963,7 +964,7 @@ fn draw_spec_hud_bars(
             } else {
                 "DEAD".to_string()
             };
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(name_x, row2_y),
                 egui::Align2::LEFT_TOP,
                 hp_txt,
@@ -973,7 +974,7 @@ fn draw_spec_hud_bars(
 
             let mut badge_x = rect.left() + (52.0 * sy).round();
             if let Some(money) = p.money {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(badge_x, row2_y),
                     egui::Align2::LEFT_TOP,
                     format!("${money}"),
@@ -998,7 +999,7 @@ fn draw_spec_hud_bars(
             }
             if !badges.is_empty() {
                 let bstr = badges.join(" ");
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(badge_x, row2_y),
                     egui::Align2::LEFT_TOP,
                     bstr,
@@ -1017,7 +1018,7 @@ fn draw_spec_hud_bars(
                     }
                 }
                 if !drew_spr {
-                    painter.text(
+                    painter.hinted_text(
                         Pos2::new(rect.right() - 5.0, row2_y),
                         egui::Align2::RIGHT_TOP,
                         wpn.to_ascii_uppercase(),

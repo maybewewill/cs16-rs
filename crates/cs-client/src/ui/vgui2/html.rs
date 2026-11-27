@@ -5,7 +5,7 @@
 
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
-use egui::{Color32, CursorIcon, FontId, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, CursorIcon, Sense, Stroke, Vec2};
 
 use crate::ui::vgui2::runtime::{VguiRuntime, VguiSchemeKind};
 
@@ -282,36 +282,6 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
     doc
 }
 
-/// Paint a parsed `HtmlDoc` inside an `egui::Ui` scrollable container.
-pub fn paint_html_doc(ui: &mut egui::Ui, doc: &HtmlDoc) {
-    let default_col = rgba_to_color32(doc.text_color);
-    let link_col = rgba_to_color32(doc.link_color);
-    for block in &doc.blocks {
-        match block {
-            HtmlBlock::HorizontalRule => {
-                ui.separator();
-            }
-            HtmlBlock::Heading { spans, centered, .. } | HtmlBlock::Paragraph { spans, centered } => {
-                let layout = if *centered {
-                    egui::Layout::left_to_right(egui::Align::Center)
-                } else {
-                    egui::Layout::left_to_right(egui::Align::Min)
-                };
-                ui.with_layout(layout.with_main_wrap(true), |ui| {
-                    paint_spans_basic(ui, spans, default_col, link_col, doc.link_underline);
-                });
-                ui.add_space(2.0);
-            }
-            HtmlBlock::BulletItem(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("•").color(default_col));
-                    paint_spans_basic(ui, spans, default_col, link_col, doc.link_underline);
-                });
-            }
-        }
-    }
-}
-
 /// Paint a parsed `HtmlDoc` using `VguiRuntime`'s GDI-calibrated scheme font atlas and return
 /// any clicked `<a href="...">` URL.
 pub fn paint_html_doc_vgui(
@@ -333,16 +303,38 @@ pub fn paint_html_doc_vgui(
     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
     for (b_idx, block) in doc.blocks.iter().enumerate() {
-        match block {
+        // A bullet item is a paragraph that starts with a `U+2022` span drawn by the same
+        // hinted scheme font as its text.
+        let bullet_spans: Vec<HtmlSpan>;
+        let (spans, centered): (&[HtmlSpan], bool) = match block {
             HtmlBlock::HorizontalRule => {
                 ui.separator();
+                continue;
             }
             HtmlBlock::Heading { spans, centered, .. } | HtmlBlock::Paragraph { spans, centered } => {
+                (spans.as_slice(), *centered)
+            }
+            HtmlBlock::BulletItem(spans) => {
+                bullet_spans = std::iter::once(HtmlSpan {
+                    text: "\u{2022} ".to_string(),
+                    color: None,
+                    bold: false,
+                    italic: false,
+                    size: spans.first().map_or(doc.body_font_size, |sp| sp.size),
+                    link: None,
+                })
+                .chain(spans.iter().cloned())
+                .collect();
+                (bullet_spans.as_slice(), false)
+            }
+        };
+        {
+            {
                 if spans.is_empty() {
                     ui.add_space(doc.line_height.unwrap_or(14.0));
                     continue;
                 }
-                let layout = if *centered {
+                let layout = if centered {
                     egui::Layout::left_to_right(egui::Align::Center)
                 } else {
                     egui::Layout::left_to_right(egui::Align::Min)
@@ -435,41 +427,10 @@ pub fn paint_html_doc_vgui(
                     }
                 });
             }
-            HtmlBlock::BulletItem(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("•").color(default_col));
-                    paint_spans_basic(ui, spans, default_col, link_col, doc.link_underline);
-                });
-            }
         }
     }
     ui.spacing_mut().item_spacing = prev_item_spacing;
     clicked_url
-}
-
-fn paint_spans_basic(
-    ui: &mut egui::Ui,
-    spans: &[HtmlSpan],
-    default_col: Color32,
-    link_col: Color32,
-    link_underline: bool,
-) {
-    for sp in spans {
-        let col = sp.color.map_or(default_col, rgba_to_color32);
-        let mut rt = RichText::new(&sp.text)
-            .color(if sp.link.is_some() { link_col } else { col })
-            .font(FontId::proportional(sp.size));
-        if sp.bold {
-            rt = rt.strong();
-        }
-        if sp.italic {
-            rt = rt.italics();
-        }
-        if sp.link.is_some() && link_underline {
-            rt = rt.underline();
-        }
-        ui.label(rt);
-    }
 }
 
 fn apply_css_rules(css: &str, doc: &mut HtmlDoc) {
@@ -677,4 +638,51 @@ www.counter-strike.net<br>
             other => panic!("expected link paragraph, got {other:?}"),
         }
     }
+
+    /// Runs `draw` in one egui pass and returns `(has_egui_text_galley, hinted_mesh_count)`.
+    fn paint_pass(mut draw: impl FnMut(&mut egui::Ui)) -> (bool, usize) {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(640.0, 480.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| draw(ui));
+        let galley = out.shapes.iter().any(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) => t.override_text_color != Some(egui::Color32::TRANSPARENT)
+                && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0),
+            _ => false,
+        });
+        out.textures_delta.clear();
+        let hinted = out
+            .shapes
+            .iter()
+            .filter(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(m) => m.texture_id != egui::TextureId::Managed(0),
+                _ => false,
+            })
+            .count();
+        (galley, hinted)
+    }
+
+    #[test]
+    fn gap_162_html_bullets_and_paragraphs_use_hinted_scheme_fonts_only() {
+        let doc = parse_html_doc("<ul><li>First rule</li><li>Second rule</li></ul><p>Body</p>");
+        assert!(
+            doc.blocks
+                .iter()
+                .any(|b| matches!(b, HtmlBlock::BulletItem(_)))
+        );
+        let mut rt = VguiRuntime::new();
+        let (galley, hinted) = paint_pass(|ui| {
+            paint_html_doc_vgui(ui, &doc, &mut rt, None, VguiSchemeKind::Tracker, 480);
+        });
+        assert!(!galley, "BulletItem used to paint an egui RichText galley");
+        if cfg!(windows) {
+            assert!(hinted > 0, "hinted atlas glyph meshes expected on Windows");
+        }
+    }
+
 }

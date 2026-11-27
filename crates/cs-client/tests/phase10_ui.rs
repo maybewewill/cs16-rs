@@ -46,7 +46,7 @@ use cs_client::ui::vgui2::controls::{
 };
 use cs_client::ui::vgui2::{
     HtmlBlock, VguiEvent, VguiRuntime, client_ui_viewport, install_marlett_into_egui,
-    install_scheme_fonts_into_egui, paint_html_doc, parse_html_doc,
+    install_scheme_fonts_into_egui, paint_html_doc_vgui, parse_html_doc, VguiSchemeKind,
 };
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, draw_crosshair, draw_crosshair_vgui,
@@ -867,7 +867,7 @@ fn ui_screen_motd_html_parses_tags_colors_and_renders_res() {
     let mut rt = VguiRuntime::new();
     let out = run_egui_frame(|ctx| {
         egui::Area::new(egui::Id::unique("test_html")).show(ctx, |ui| {
-            paint_html_doc(ui, &doc);
+            paint_html_doc_vgui(ui, &doc, &mut rt, None, VguiSchemeKind::Tracker, 768);
         });
         let closed = motd.show(
             ctx,
@@ -1307,7 +1307,7 @@ fn ui_hud_text_menus_showmenu_parses_amx_colors_and_right_align() {
     let lines = menu_styled_lines("\\yAMX Mod\\n\n\\w1. \\rAK-47\\R$2500", None);
     assert_eq!(
         lines[0].spans[0],
-        (MenuSpanColor::Yellow, "AMX Mod\\n".into())
+        (MenuSpanColor::Yellow, "AMX Mod".into())
     );
     assert!(lines[1].spans.iter().any(|(c, _)| *c == MenuSpanColor::Red));
     assert_eq!(lines[1].right.as_deref(), Some("$2500"));

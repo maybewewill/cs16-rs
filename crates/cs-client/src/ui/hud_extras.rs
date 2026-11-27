@@ -11,7 +11,7 @@ use cs_assets::scheme::{LocalizationTable, load_overview_image_rgba};
 use cs_assets::vgui_scripts::{OverviewSpec, TitlesTable};
 use cs_clientcore::HudState;
 use cs_clientcore::hud::DamageState;
-use egui::{Color32, FontId, Pos2, Rect, Stroke, TextureHandle, Vec2};
+use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 use glam::Vec3;
 
 /// Damage bitflags (`const.h` / ReGameDLL `DMG_*`).
@@ -503,11 +503,13 @@ pub fn draw_overview_map(
         let p = to_screen([pos.x, pos.y]);
         painter.circle_filled(p, 4.0, Color32::from_rgb(130, 220, 255));
         if draw_names && let Some(name) = names.get(&slot.saturating_sub(1)) {
-            painter.text(
-                p + Vec2::new(6.0, -4.0),
+            crate::ui::vgui2::fallback_text::paint(
+                painter,
+                painter.ctx(),
                 egui::Align2::LEFT_CENTER,
+                p + Vec2::new(6.0, -4.0),
                 name,
-                FontId::proportional(11.0),
+                11.0,
                 Color32::WHITE,
             );
         }

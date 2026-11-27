@@ -69,7 +69,9 @@ use cs_client::ui::server_menu::{
 };
 use cs_client::ui::vgui_assets::VguiAssetBank;
 use cs_client::ui::vgui_theme::{VguiPalette, apply_vgui2_theme, paint_vgui_bevel};
-use cs_client::ui::vgui2::{VguiRuntime, install_scheme_fonts_into_egui};
+use cs_client::ui::vgui2::{
+    VguiRuntime, draw_tracker_text_entry_rect, fallback_text, install_scheme_fonts_into_egui,
+};
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
     draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
@@ -4283,18 +4285,17 @@ impl Cs16App {
                             ));
                         }
                         ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new("cs16-rs — Half-Life / CS 1.6 Asset Setup")
-                                    .color(pal.bright_control_text)
-                                    .strong()
-                                    .size(15.0),
+                            fallback_text::label(
+                                ui,
+                                "cs16-rs — Half-Life / CS 1.6 Asset Setup",
+                                15.0,
+                                pal.bright_control_text,
                             );
-                            ui.label(
-                                egui::RichText::new(
-                                    "Assets are mounted read-only from your local Steam Half-Life install.",
-                                )
-                                .color(pal.base_text)
-                                .size(12.0),
+                            fallback_text::label(
+                                ui,
+                                "Assets are mounted read-only from your local Steam Half-Life install.",
+                                12.0,
+                                pal.base_text,
                             );
                         });
                     });
@@ -4305,20 +4306,46 @@ impl Cs16App {
                         .inner_margin(egui::Margin::same(8))
                         .stroke(egui::Stroke::new(1.0, pal.border_dark))
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Enter path to your Half-Life folder (containing cstrike/ and valve/):",
-                                )
-                                .color(pal.bright_text)
-                                .size(12.0),
+                            fallback_text::label(
+                                ui,
+                                "Enter path to your Half-Life folder (containing cstrike/ and valve/):",
+                                12.0,
+                                pal.bright_text,
                             );
                             ui.add_space(4.0);
-                            let edit = egui::TextEdit::singleline(&mut self.setup_gamedir_input)
-                                .desired_width(410.0)
-                                .hint_text(r"C:\Program Files (x86)\Steam\steamapps\common\Half-Life");
-                            let edit_resp = ui.add(edit);
-                            if edit_resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            let (edit_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(410.0, 22.0), egui::Sense::hover());
+                            let setup_tc = cs_client::ui::vgui2::TrackerCtx {
+                                ctx: &rt.egui_ctx,
+                                vfs: None,
+                                palette: pal,
+                                screen_h: rt.egui_ctx.content_rect().height().round().max(480.0)
+                                    as u32,
+                                scale: 1.0,
+                            };
+                            draw_tracker_text_entry_rect(
+                                ui,
+                                &mut self.vgui_rt,
+                                &setup_tc,
+                                "setup_gamedir",
+                                edit_rect,
+                                &mut self.setup_gamedir_input,
+                                false,
+                                false,
+                                true,
+                            );
+                            if self.setup_gamedir_input.is_empty() {
+                                fallback_text::paint(
+                                    ui.painter(),
+                                    &rt.egui_ctx,
+                                    egui::Align2::LEFT_CENTER,
+                                    edit_rect.left_center() + egui::vec2(6.0, 0.0),
+                                    r"C:\Program Files (x86)\Steam\steamapps\common\Half-Life",
+                                    12.0,
+                                    pal.dim_text,
+                                );
+                            }
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 && !self.setup_gamedir_input.trim().is_empty()
                             {
                                 mount_path_requested =
@@ -4326,53 +4353,69 @@ impl Cs16App {
                             }
                             if let Some(ref err) = self.setup_error {
                                 ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new(err)
-                                        .color(egui::Color32::from_rgb(255, 160, 0))
-                                        .size(11.5),
+                                fallback_text::label(
+                                    ui,
+                                    err,
+                                    11.5,
+                                    egui::Color32::from_rgb(255, 160, 0),
                                 );
                             }
                         });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let demo_btn = egui::Button::new(
-                            egui::RichText::new("Play Instant Demo (No Steam Files)")
-                                .color(pal.bright_control_text)
-                                .strong(),
+                        let style = |text: egui::Color32, border: egui::Color32| {
+                            fallback_text::ButtonStyle {
+                                text,
+                                fill: pal.control_bg,
+                                fill_hover: pal.control_dark_bg,
+                                border,
+                            }
+                        };
+                        let min = egui::vec2(0.0, 22.0);
+                        if fallback_text::button(
+                            ui,
+                            "Play Instant Demo (No Steam Files)",
+                            13.0,
+                            style(pal.bright_control_text, pal.bright_control_text),
+                            min,
                         )
-                        .fill(pal.control_bg)
-                        .corner_radius(egui::CornerRadius::ZERO)
-                        .stroke(egui::Stroke::new(1.0, pal.bright_control_text));
-                        if ui.add(demo_btn).clicked() {
+                        .clicked()
+                        {
                             launch_demo_from_setup = true;
                         }
-                        let mount_btn = egui::Button::new(
-                            egui::RichText::new("Mount Folder").color(pal.bright_control_text),
+                        if fallback_text::button(
+                            ui,
+                            "Mount Folder",
+                            13.0,
+                            style(pal.bright_control_text, pal.border_bright),
+                            min,
                         )
-                        .fill(pal.control_bg)
-                        .corner_radius(egui::CornerRadius::ZERO)
-                        .stroke(egui::Stroke::new(1.0, pal.border_bright));
-                        if ui.add(mount_btn).clicked()
+                        .clicked()
                             && !self.setup_gamedir_input.trim().is_empty()
                         {
                             mount_path_requested =
                                 Some(PathBuf::from(self.setup_gamedir_input.trim()));
                         }
-                        let con_btn = egui::Button::new(
-                            egui::RichText::new("Console").color(pal.base_text),
+                        if fallback_text::button(
+                            ui,
+                            "Console",
+                            13.0,
+                            style(pal.base_text, pal.border_bright),
+                            min,
                         )
-                        .fill(pal.control_bg)
-                        .corner_radius(egui::CornerRadius::ZERO)
-                        .stroke(egui::Stroke::new(1.0, pal.border_bright));
-                        if ui.add(con_btn).clicked() {
+                        .clicked()
+                        {
                             open_console_from_setup = true;
                         }
-                        let quit_btn =
-                            egui::Button::new(egui::RichText::new("Quit").color(pal.base_text))
-                                .fill(pal.control_bg)
-                                .corner_radius(egui::CornerRadius::ZERO)
-                                .stroke(egui::Stroke::new(1.0, pal.border_bright));
-                        if ui.add(quit_btn).clicked() {
+                        if fallback_text::button(
+                            ui,
+                            "Quit",
+                            13.0,
+                            style(pal.base_text, pal.border_bright),
+                            min,
+                        )
+                        .clicked()
+                        {
                             quit_from_setup = true;
                         }
                     });
@@ -5721,12 +5764,21 @@ fn draw_quit_prompt(ctx: &egui::Context, labels: &[String; 4]) -> Option<bool> {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.label(text.as_str());
+            let fg = ui.visuals().text_color();
+            let widgets = &ui.visuals().widgets;
+            let style = fallback_text::ButtonStyle {
+                text: fg,
+                fill: widgets.inactive.weak_bg_fill,
+                fill_hover: widgets.hovered.weak_bg_fill,
+                border: widgets.inactive.bg_stroke.color,
+            };
+            fallback_text::label(ui, text.as_str(), 13.0, fg);
             ui.horizontal(|ui| {
-                if ui.button(ok.as_str()).clicked() {
+                let min = egui::vec2(60.0, 22.0);
+                if fallback_text::button(ui, ok.as_str(), 13.0, style, min).clicked() {
                     decision = Some(true);
                 }
-                if ui.button(cancel.as_str()).clicked() {
+                if fallback_text::button(ui, cancel.as_str(), 13.0, style, min).clicked() {
                     decision = Some(false);
                 }
             });

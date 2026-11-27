@@ -4,6 +4,7 @@
 //! Sprite-Digit Money & Clip/Reserve Ammo, Translucent Radar, Weapon-Icon Killfeed,
 //! Top Bucket Selector, AWP Sniper Scope, and C4 Plant/Defuse Bar.
 
+use crate::ui::vgui2::fallback_text::{FontSpec, HintedText};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cs_assets::scheme::{HudSpriteEntry, load_hud_txt, load_tga_image, parse_hud_txt};
@@ -13,7 +14,7 @@ use cs_assets::vgui_res::TextAlignment;
 use cs_clientcore::HudState;
 use cs_clientcore::hud::{DeathNotice, ScreenFade, StatusIcon};
 use cs_vfs::Vfs;
-use egui::{Color32, FontId, Pos2, Rect, Stroke, TextureHandle, Vec2};
+use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 use glam::Vec3;
 
 use crate::ui::hud_extras::{
@@ -809,11 +810,11 @@ impl HudSprites {
             {
                 x += sz.x + 1.0 * scale;
             } else {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(x, pos.y),
                     egui::Align2::LEFT_TOP,
                     ch.to_string(),
-                    FontId::monospace(24.0 * scale),
+                    FontSpec::monospace(24.0 * scale),
                     tint,
                 );
                 x += digit_w;
@@ -1568,11 +1569,11 @@ fn draw_cs16_hud_impl(
             let (cross_x, _) = health_layout_x(24.0 * scale, 20.0 * scale);
             let text_col =
                 Color32::from_rgba_unmultiplied(hp_base.r(), hp_base.g(), hp_base.b(), hp_alpha);
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(screen.left() + cross_x, bottom_y),
                 egui::Align2::LEFT_TOP,
                 format!("+ {health:3}    A {armor:3}"),
-                FontId::monospace(24.0 * scale),
+                FontSpec::monospace(24.0 * scale),
                 text_col,
             );
         }
@@ -1698,11 +1699,11 @@ fn draw_cs16_hud_impl(
             tx += 10.0 * scale;
             sp.draw_number(&painter, secs, Pos2::new(tx, bottom_y), scale, timer_col, 2);
         } else {
-            painter.text(
+            painter.hinted_text(
                 Pos2::new(center_x, bottom_y + 12.0 * scale),
                 egui::Align2::CENTER_CENTER,
                 format!("{mins}:{secs:02}"),
-                FontId::monospace(24.0 * scale),
+                FontSpec::monospace(24.0 * scale),
                 timer_text_col,
             );
         }
@@ -1721,11 +1722,11 @@ fn draw_cs16_hud_impl(
                 let sy = bottom_y - (sz.y - num_h) * 0.5;
                 let _ = sp.draw_sprite(&painter, &sc.sprite, Pos2::new(sx, sy), scale, spr_col);
             } else {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(sx, bottom_y + 12.0 * scale),
                     egui::Align2::CENTER_CENTER,
                     "[C4]",
-                    FontId::monospace(14.0 * scale),
+                    FontSpec::monospace(14.0 * scale),
                     Color32::from_rgba_unmultiplied(255, 160, 0, sc_alpha),
                 );
             }
@@ -1786,11 +1787,11 @@ fn draw_cs16_hud_impl(
                     money_col,
                 );
             } else {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(right_margin, money_y),
                     egui::Align2::RIGHT_TOP,
                     format!("$ {}", state.money),
-                    FontId::monospace(22.0 * scale),
+                    FontSpec::monospace(22.0 * scale),
                     Color32::from_rgba_unmultiplied(mr, mg, mb, ma),
                 );
             }
@@ -1860,11 +1861,11 @@ fn draw_cs16_hud_impl(
                     money_col,
                 );
             } else {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(right_margin, money_y),
                     egui::Align2::RIGHT_TOP,
                     format!("$ {}", state.money),
-                    FontId::monospace(22.0 * scale),
+                    FontSpec::monospace(22.0 * scale),
                     Color32::from_rgba_unmultiplied(255, 160, 0, 140),
                 );
             }
@@ -1940,11 +1941,11 @@ fn draw_cs16_hud_impl(
                     1,
                 );
             } else {
-                painter.text(
+                painter.hinted_text(
                     Pos2::new(num_right, bottom_y),
                     egui::Align2::RIGHT_TOP,
                     format!("{} | {}", cur.clip, reserve),
-                    FontId::monospace(24.0 * scale),
+                    FontSpec::monospace(24.0 * scale),
                     Color32::from_rgba_unmultiplied(255, 160, 0, ammo_a),
                 );
             }
@@ -2173,11 +2174,13 @@ fn draw_cs16_hud_impl(
                         );
                         painter.rect_filled(box_r, 0.0, tint);
                         let short = w.name.strip_prefix("weapon_").unwrap_or(&w.name);
-                        painter.text(
-                            box_r.center(),
+                        crate::ui::vgui2::fallback_text::paint(
+                            &painter,
+                            ctx,
                             egui::Align2::CENTER_CENTER,
+                            box_r.center(),
                             short,
-                            FontId::proportional(11.5 * scale),
+                            11.5 * scale,
                             if is_hi { Color32::WHITE } else { HUD_AMBER },
                         );
                     }
@@ -2900,7 +2903,7 @@ fn parse_saytext_spans(
 
 fn hud_measure_text(
     ctx: &egui::Context,
-    painter: &egui::Painter,
+    _painter: &egui::Painter,
     font_ctx: &mut Option<HudFontCtx<'_>>,
     text: &str,
     fallback_size: f32,
@@ -2921,13 +2924,7 @@ fn hud_measure_text(
             return m;
         }
     }
-    painter
-        .layout_no_wrap(
-            text.to_string(),
-            FontId::proportional(fallback_size),
-            Color32::WHITE,
-        )
-        .size()
+    crate::ui::vgui2::fallback_text::measure(ctx, text, fallback_size)
 }
 
 fn rect_for_anchored_pos(anchor: egui::Align2, pos: Pos2, size: Vec2) -> (TextAlignment, Rect) {
@@ -3005,16 +3002,15 @@ fn hud_paint_text(
             return;
         }
     }
-    let font = FontId::proportional(fallback_size);
-    let shadow_a = (u16::from(color.a()) * 190 / 255) as u8;
-    painter.text(
-        pos + Vec2::new(1.0, 1.0),
+    crate::ui::vgui2::fallback_text::paint_shadowed(
+        painter,
+        ctx,
         anchor,
+        pos,
         text,
-        font.clone(),
-        Color32::from_black_alpha(shadow_a),
+        fallback_size,
+        color,
     );
-    painter.text(pos, anchor, text, font, color);
 }
 
 /// Horizontal anchor of a `titles.txt` / `TE_TEXTMESSAGE` coordinate: `x < 0` centres every
@@ -3577,10 +3573,8 @@ pub fn draw_voice_speakers(
             .unwrap_or_else(|| format!("Player #{slot}"));
         labels.push((format!("[VOICE] {label}"), HUD_AMBER));
     }
-    let font = FontId::proportional(13.0);
     let border = Color32::from_rgba_unmultiplied(188, 112, 0, 128);
     let bg = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
-    let shadow = Color32::from_black_alpha(220);
     let mut y = (screen.bottom() - 120.0).floor();
     for (text, color) in labels.into_iter().rev().take(6) {
         let rect = Rect::from_min_size(
@@ -3595,14 +3589,15 @@ pub fn draw_voice_speakers(
             egui::StrokeKind::Inside,
         );
         let pos = Pos2::new(rect.left() + 8.0, rect.center().y.floor());
-        painter.text(
-            pos + Vec2::new(1.0, 1.0),
+        crate::ui::vgui2::fallback_text::paint_shadowed(
+            &painter,
+            ctx,
             egui::Align2::LEFT_CENTER,
+            pos,
             &text,
-            font.clone(),
-            shadow,
+            13.0,
+            color,
         );
-        painter.text(pos, egui::Align2::LEFT_CENTER, text, font.clone(), color);
         y -= 24.0;
     }
 }
@@ -3809,6 +3804,7 @@ mod tests {
         // text shape per line, stacked `line_h` apart, and scan-out limits the visible chars.
         let ctx = egui::Context::default();
         let mut texts: Vec<(f32, String)> = Vec::new();
+        let _ = crate::ui::vgui2::fallback_text::take_painted();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
             let painter = ctx.layer_painter(egui::LayerId::background());
@@ -3829,10 +3825,9 @@ mod tests {
             );
         });
         out.textures_delta.clear();
-        for clipped in &out.shapes {
-            if let egui::epaint::Shape::Text(t) = &clipped.shape {
-                texts.push((t.pos.y, t.galley.text().to_string()));
-            }
+        // The HUD fallback path draws hinted atlas glyphs; the test build records each run.
+        for run in crate::ui::vgui2::fallback_text::take_painted() {
+            texts.push((run.rect.min.y, run.text));
         }
         // First line fully visible, second line cut to 11 - 9 = 2 chars ("Li").
         assert!(texts.iter().any(|(_, t)| t == "Line one"), "{texts:?}");
