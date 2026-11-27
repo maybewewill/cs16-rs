@@ -400,6 +400,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("lastinv", "Switch to previously held weapon"),
     ("invnext", "Select next weapon in inventory"),
     ("invprev", "Select previous weapon in inventory"),
+    ("drawradar", "Radar visibility toggle (no effect in Build 10210)"),
+    ("hideradar", "Radar visibility toggle (no effect in Build 10210)"),
     ("sizeup", "Increase the view size by 10"),
     ("sizedown", "Decrease the view size by 10"),
     ("slot1", "Select weapon slot 1"),
@@ -1410,6 +1412,9 @@ impl CVarRegistry {
                 actions.push(EngineAction::QuitPrompt)
             }
             "quit" | "exit" => actions.push(EngineAction::Quit),
+            // client.dll 0x1004fdd0/0x1004fde0 only store a flag byte that nothing reads in
+            // Build 10210 (the radar is gated by `cl_radartype`/death only): accepted, no effect.
+            "drawradar" | "hideradar" => {}
             "sizeup" | "sizedown" => {
                 // `SCR_SizeUp_f` / `SCR_SizeDown_f`: viewsize +/- 10, clamped to 30..=120.
                 let step = if cmd == "sizeup" { 10.0 } else { -10.0 };
@@ -2061,6 +2066,22 @@ mod tests {
         }
         // `~` is the same physical key as backquote and normalizes onto it.
         assert_eq!(reg.bind_for_key("~"), Some("toggleconsole"));
+    }
+
+    #[test]
+    fn gap_179_drawradar_and_hideradar_are_known_commands_without_side_effects() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set_forward_unknown(true);
+        for cmd in ["drawradar", "hideradar"] {
+            assert!(
+                reg.execute_script(cmd).is_empty(),
+                "{cmd} must not be forwarded to the server or act"
+            );
+            assert!(
+                CVarRegistry::known_command_names().any(|n| n == cmd),
+                "{cmd} must be completable"
+            );
+        }
     }
 
     #[test]
