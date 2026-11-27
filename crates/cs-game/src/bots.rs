@@ -245,9 +245,9 @@ struct BotSlot {
     ladder_look: Option<(f32, f32)>,
     spawn_yaw: Option<f32>,
     crouch_jump_until: f64,
-    /// True from a ground jump until landing: the duck key stays held for the whole
-    /// airtime so the feet clear crate lips (GAP-092).
-    crouch_jump_airborne: bool,
+    /// `m_isJumpCrouching` with `m_jumpCrouchTimestamp`: when the last ground jump was issued;
+    /// the duck key is held in the retail window after it (GAP-092).
+    jump_crouch_since: Option<f64>,
     wiggle_until: f64,
     wiggle_sign: f32,
     next_full_think: f64,
@@ -296,7 +296,7 @@ impl BotSlot {
             ladder_look: None,
             spawn_yaw: None,
             crouch_jump_until: 0.0,
-            crouch_jump_airborne: false,
+            jump_crouch_since: None,
             wiggle_until: 0.0,
             wiggle_sign: 1.0,
             next_full_think: now,
@@ -3606,14 +3606,14 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             if ladder_active {
                 jump = false;
                 b.crouch_jump_until = 0.0;
-                b.crouch_jump_airborne = false;
+                b.jump_crouch_since = None;
             } else {
                 if jump && on_ground {
                     b.crouch_jump_until = b.crouch_jump_until.max(now + 0.45);
                 } else if now < b.crouch_jump_until && on_ground && b.stuck_ticks >= 3 {
                     jump = true;
                 }
-                if crouch_jump_hold(&mut b.crouch_jump_airborne, jump, on_ground) {
+                if crouch_jump_hold(&mut b.jump_crouch_since, jump, on_ground, now) {
                     duck = true;
                 }
             }
@@ -3745,7 +3745,7 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
             b.ladder_look = None;
             b.spawn_yaw = None;
             b.crouch_jump_until = 0.0;
-            b.crouch_jump_airborne = false;
+            b.jump_crouch_since = None;
             b.wiggle_until = 0.0;
             b.wiggle_sign = 1.0;
             b.next_feeler_time = 0.0;
@@ -4506,17 +4506,26 @@ pub(crate) fn server_command(
     }
 }
 
-/// Crouch-jump duck latch: a jump issued from the ground arms the latch and the duck
-/// key is held for the entire airtime (jump airtime is ~0.8 s, far longer than a fixed
-/// timer) until the bot lands again. Returns true while duck must be held.
-fn crouch_jump_hold(airborne: &mut bool, jump_requested: bool, on_ground: bool) -> bool {
-    if on_ground {
-        // Landed (or leaving the ground this very tick): re-arm only on a jump.
-        *airborne = jump_requested;
-        false
-    } else {
-        *airborne
+/// The jump-crouch of retail `CCSBot::Upkeep` (mp.dll 0x1002b300): a bot that jumps from the
+/// ground sets `m_isJumpCrouching` and the timestamp (0x100248f0 also stands it up); from 0.05 s
+/// after the jump it crouches until 0.6 s, then stands, and the flag clears after 0.75 s. Returns
+/// true while the duck key must be held.
+fn crouch_jump_hold(since: &mut Option<f64>, jump_requested: bool, on_ground: bool, now: f64) -> bool {
+    const CROUCH_AFTER: f64 = 0.05;
+    const STAND_AFTER: f64 = 0.6;
+    const CLEAR_AFTER: f64 = 0.75;
+    if since.is_none() && jump_requested && on_ground {
+        *since = Some(now);
     }
+    let Some(at) = *since else {
+        return false;
+    };
+    let dt = now - at;
+    if dt > CLEAR_AFTER {
+        *since = None;
+        return false;
+    }
+    dt > CROUCH_AFTER && dt < STAND_AFTER
 }
 
 #[cfg(test)]
@@ -4524,20 +4533,21 @@ mod gap_092_tests {
     use super::crouch_jump_hold;
 
     #[test]
-    fn gap_092_duck_held_for_whole_jump_airtime_until_landing() {
-        let mut latch = false;
-        // Tick of the jump command: still on ground, no duck yet.
-        assert!(!crouch_jump_hold(&mut latch, true, true));
-        // 0.8 s of airtime at 100 Hz: duck stays held well past the old 0.45 s window.
-        for tick in 0..80 {
-            assert!(
-                crouch_jump_hold(&mut latch, false, false),
-                "duck released mid-air at tick {tick}"
-            );
-        }
-        // Landing releases the latch and the duck.
-        assert!(!crouch_jump_hold(&mut latch, false, true));
-        // A fall off a ledge (no jump) must not crouch.
-        assert!(!crouch_jump_hold(&mut latch, false, false));
+    fn gap_092_duck_window_follows_the_retail_jump_crouch_timing() {
+        let mut since = None;
+        // The tick of the jump command: nothing yet (it stands up for the jump).
+        assert!(!crouch_jump_hold(&mut since, true, true, 10.0));
+        // Retail Upkeep: crouch from 0.05 s to 0.6 s after the jump, stand after that.
+        assert!(!crouch_jump_hold(&mut since, false, false, 10.04));
+        assert!(crouch_jump_hold(&mut since, false, false, 10.06));
+        assert!(crouch_jump_hold(&mut since, false, false, 10.59));
+        assert!(!crouch_jump_hold(&mut since, false, false, 10.61));
+        assert!(!crouch_jump_hold(&mut since, false, false, 10.74));
+        // The flag clears after 0.75 s; a fall (no jump) never crouches, a new jump re-arms.
+        assert!(!crouch_jump_hold(&mut since, false, false, 10.76));
+        assert!(since.is_none());
+        assert!(!crouch_jump_hold(&mut since, false, false, 11.0));
+        assert!(!crouch_jump_hold(&mut since, true, true, 12.0));
+        assert!(crouch_jump_hold(&mut since, false, false, 12.3));
     }
 }

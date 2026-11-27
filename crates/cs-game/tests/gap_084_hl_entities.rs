@@ -63,6 +63,11 @@ fn gap_084_every_ported_class_resolves() {
         "trigger_monsterjump",
         "trigger_transition",
         "trigger_changelevel",
+        "item_airtank",
+        "monster_mortar",
+        "monster_hevsuit_dead",
+        "fireanddie",
+        "player_loadsaved",
     ] {
         let e = create_entity(class).unwrap_or_else(|| panic!("{class} is not registered"));
         assert_eq!(e.classname(), class);
@@ -229,4 +234,168 @@ fn gap_084_single_player_triggers_leave_and_the_landmark_stays() {
         assert!(eng.find_by_classname(None, "trigger_endsection").is_none());
         assert!(eng.find_by_classname(None, "info_landmark").is_some());
     });
+}
+
+/// Makes and spawns an entity of `class` now (the bench runs about a second before a test body).
+fn spawn_now(game: &mut CsGame, eng: &mut EngineApi<'_>, class: &str, keys: &[(&str, &str)]) -> EdictId {
+    let keys: Vec<(String, String)> = keys
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    game.test_spawn_entity(eng, class, &keys).expect(class)
+}
+
+fn gone(eng: &EngineApi<'_>, class: &str) -> bool {
+    eng.find_by_classname(None, class)
+        .is_none_or(|e| eng.ent(e).is_none_or(|v| v.flags & FL_KILLME != 0))
+}
+
+#[test]
+fn gap_084_airtank_gives_air_refills_and_explodes_when_shot() {
+    let mut b = setup(vec![entity(&[
+        ("classname", "item_airtank"),
+        ("targetname", "tank"),
+        ("origin", "0 0 0"),
+    ])]);
+    b.run(|game, eng| {
+        let tank = find(eng, "item_airtank");
+        let p0 = eng.client_edict(0);
+        let now = eng.time();
+        game.touch(eng, tank, p0);
+        let air = eng.ent(p0).unwrap().air_finished;
+        assert!(f64::from(air) > now + 11.0, "12 more seconds of air: {air} at {now}");
+        // The tank is empty for 30 s: the next touch only makes the swim sound.
+        let before = eng.ent(tank).unwrap().nextthink;
+        assert!(before > now + 29.0);
+        eng.ent_mut(p0).unwrap().air_finished = 0.0;
+        game.touch(eng, tank, p0);
+        assert_eq!(eng.ent(p0).unwrap().air_finished, 0.0);
+        // Shot (20 health, a blast of 100 at its feet): it explodes and is gone after the smoke.
+        let me = eng.client_edict(0);
+        game.test_radius_damage(
+            eng,
+            eng.ent(tank).unwrap().origin,
+            None,
+            None,
+            Some(me),
+            100.0,
+            350.0,
+            cs_game::player::dmg::EXPLOSION,
+        );
+        assert!(eng.ent(tank).unwrap().model.is_empty(), "the explosion hides the tank");
+    });
+    b.step(60);
+    b.run(|_, eng| assert!(gone(eng, "item_airtank")));
+}
+
+#[test]
+fn gap_084_mortar_draws_its_beam_explodes_and_goes_away() {
+    use cs_proto48::messages::SvcMessage;
+    let mut b = setup(vec![entity(&[
+        ("classname", "monster_mortar"),
+        ("origin", "200 0 100"),
+    ])]);
+    b.run(|_, eng| {
+        let m = find(eng, "monster_mortar");
+        assert_eq!(eng.ent(m).unwrap().dmg, 200.0);
+        // Nothing happens until the field sets its think.
+        assert_eq!(eng.ent(m).unwrap().nextthink, 0.0);
+        let at = eng.time() + 0.05;
+        eng.ent_mut(m).unwrap().nextthink = at;
+    });
+    b.step(20);
+    // TE_BEAMPOINTS (0) from the sky to the shell.
+    assert!(b.probe.messages().iter().any(
+        |m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == 0)
+    ));
+    b.step(60);
+    b.run(|_, eng| assert!(gone(eng, "monster_mortar")));
+}
+
+#[test]
+fn gap_084_dead_hev_is_a_short_lived_corpse_with_the_pose_sequence() {
+    let mut b = setup(vec![]);
+    b.run(|game, eng| {
+        let e = spawn_now(game, eng, "monster_hevsuit_dead", &[("pose", "2"), ("origin", "300 0 100")]);
+        let v = eng.ent(e).unwrap();
+        assert_eq!(v.health, 8.0);
+        assert_eq!(v.deadflag, 2);
+        assert_eq!(v.body, 1);
+        assert_eq!(v.model, "models/player.mdl");
+        assert_eq!(v.solid, cs_engine::consts::SOLID_BBOX);
+    });
+    // Retail MonsterInitDead removes the corpse half a second later.
+    b.step(80);
+    b.run(|_, eng| assert!(gone(eng, "monster_hevsuit_dead")));
+}
+
+#[test]
+fn gap_084_fireanddie_uses_its_targets_after_its_delay_and_goes() {
+    let mut b = setup(vec![entity(&[
+        ("classname", "test_target"),
+        ("targetname", "dest"),
+        ("caps", "8"),
+    ])]);
+    b.run(|game, eng| {
+        game.state_mut().dispatch_log.clear();
+        let f = spawn_now(
+            game,
+            eng,
+            "fireanddie",
+            &[("target", "dest"), ("delay", "0.3"), ("origin", "0 0 0")],
+        );
+        assert!(eng.ent(f).unwrap().nextthink > eng.time());
+        let dest = find(eng, "test_target");
+        assert_eq!(uses_of(game, dest), 0);
+    });
+    b.step(60);
+    b.run(|game, eng| {
+        let dest = find(eng, "test_target");
+        assert_eq!(uses_of(game, dest), 1);
+        assert!(gone(eng, "fireanddie"));
+    });
+}
+
+fn uses_of(game: &CsGame, target: EdictId) -> usize {
+    game.state()
+        .dispatch_log
+        .iter()
+        .filter(|e| matches!(e, cs_game::entity::DispatchEvent::Use { id, .. } if *id == target))
+        .count()
+}
+
+#[test]
+fn gap_084_player_loadsaved_fades_everybody_then_shows_the_message() {
+    let mut b = setup(vec![entity(&[
+        ("classname", "player_loadsaved"),
+        ("targetname", "ls"),
+        ("message", "RELOADING"),
+        ("duration", "1"),
+        ("holdtime", "2"),
+        ("messagetime", "0.2"),
+        ("loadtime", "0.5"),
+        ("rendercolor", "10 20 30"),
+        ("renderamt", "200"),
+    ])]);
+    b.run(|game, eng| {
+        let me = eng.client_edict(0);
+        fire_targets(game.state_mut(), eng, "ls", Some(me), Some(me), UseType::Toggle, 0.0);
+    });
+    b.step(2);
+    let msgs = b.messages();
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            CsUserMsg::ScreenFade { flags: 1, color, .. } if *color == [10, 20, 30, 200]
+        )),
+        "FFADE_OUT with the entity colour: {msgs:?}"
+    );
+    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::HudText { .. })), "not yet");
+    b.step(40);
+    assert!(
+        b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::HudText { text, .. } if text.starts_with("RELOADING"))),
+        "the message is shown after messagetime"
+    );
 }

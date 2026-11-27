@@ -393,6 +393,15 @@ impl Grenade {
     /// are made only out of the water.
     fn explode_flashbang(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, tr: &EntTrace, bits: u32) {
         self.record_trail(eng, id, false);
+        Self::flash_explosion(g, eng, id, tr, bits);
+        self.set_think(Think::Smoke);
+        schedule(eng, id, 0.3);
+    }
+
+    /// The body of `CGrenade::Explode(pTrace, bitsDamageType)` that any entity can run (retail
+    /// mp.dll 0x1007ccb0, which `CAirtank::Killed` and `CMortar::MortarExplode` call on
+    /// themselves): the caller then thinks `Smoke` 0.3 s later ([`Grenade::smoke_once`]).
+    pub(crate) fn flash_explosion(g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, tr: &EntTrace, bits: u32) {
         Self::begin_explosion(eng, id, tr);
         let Some(v) = eng.ent(id) else {
             return;
@@ -416,8 +425,6 @@ impl Grenade {
             v.effects |= EF_NODRAW;
             v.velocity = Vec3::ZERO;
         }
-        self.set_think(Think::Smoke);
-        schedule(eng, id, 0.3);
         // Draw sparks.
         if contents != CONTENTS_WATER {
             Self::spark_showers(g, eng, origin, tr.trace.plane_normal);
@@ -517,7 +524,7 @@ impl Grenade {
 
     /// `CGrenade::Smoke2` (`TE_SMOKE`, scale 150, framerate 8) and `CGrenade::Smoke` (scale 25,
     /// framerate 6): one puff at the origin, then the grenade is gone.
-    fn smoke_once(eng: &mut EngineApi<'_>, id: EdictId, scale: u8, framerate: u8) {
+    pub(crate) fn smoke_once(eng: &mut EngineApi<'_>, id: EdictId, scale: u8, framerate: u8) {
         let Some(origin) = eng.ent(id).map(|v| v.origin) else {
             return;
         };
@@ -1588,7 +1595,7 @@ pub(crate) fn shoot_satchel_charge(
 /// `UTIL_ScreenShake(center, amplitude, frequency, duration, radius)` (`util.cpp` 497-539):
 /// shakes every player standing on the ground within `radius` (or all grounded players if
 /// `radius <= 0`).
-fn screen_shake(
+pub(crate) fn screen_shake(
     g: &GameState,
     eng: &mut EngineApi<'_>,
     center: Vec3,

@@ -578,3 +578,393 @@ impl GameEntity for Charger {
         }
     }
 }
+
+// ---- item_airtank, monster_mortar, monster_hevsuit_dead, fireanddie, player_loadsaved ----
+
+/// `FL_MONSTER`.
+const FL_MONSTER: u32 = 1 << 5;
+/// `EF_BRIGHTFIELD`.
+const EF_BRIGHTFIELD: u32 = 1;
+/// `DMG_BLAST` and the `DMG_BLAST | DMG_MORTAR` of the mortar.
+const DMG_BLAST: u32 = 1 << 6;
+const DMG_MORTAR_BLAST: u32 = (1 << 23) | (1 << 6);
+const CHAN_BODY: u8 = 4;
+
+/// `item_airtank` (`CAirtank`, retail mp.dll 0x10055860): a tank that gives a player twelve more
+/// seconds of air, refills 30 s later, and explodes (the flash explosion of
+/// `CGrenade::Explode`) when it is shot. It uses its targets when taken and when refilled.
+#[derive(Default)]
+pub(crate) struct Airtank {
+    /// `m_state`: 1 when full.
+    state: i32,
+    exploded: bool,
+}
+
+impl GameEntity for Airtank {
+    fn classname(&self) -> &'static str {
+        "item_airtank"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+        let _ = eng.precache_model("models/w_oxygen.mdl");
+        let _ = eng.precache_sound("doors/aliendoor3.wav");
+        let _ = eng.precache_sound("player/pl_swim2.wav");
+        if let Some(v) = eng.ent_mut(id) {
+            v.movetype = cs_engine::consts::MOVETYPE_FLY;
+            v.solid = cs_engine::consts::SOLID_BBOX;
+        }
+        eng.set_model(id, "models/w_oxygen.mdl");
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
+        let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
+        eng.set_origin(id, origin);
+        if let Some(v) = eng.ent_mut(id) {
+            v.flags |= FL_MONSTER;
+            v.health = 20.0;
+            v.dmg = 50.0;
+        }
+        self.state = 1;
+        self.exploded = false;
+        true
+    }
+
+    fn takes_damage(&self) -> bool {
+        !self.exploded
+    }
+
+    fn stop_damage(&mut self) {
+        self.exploded = true;
+    }
+
+    /// `CAirtank::TankTouch`.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        if player_slot(g, eng, other).is_none() {
+            return;
+        }
+        if self.state != 0 {
+            let now = eng.time();
+            if let Some(v) = eng.ent_mut(other) {
+                // Give the player 12 more seconds of air.
+                v.air_finished = (now + 12.0) as f32;
+            }
+            eng.emit_sound(
+                id,
+                CHAN_VOICE,
+                "doors/aliendoor3.wav",
+                1.0,
+                ATTN_NORM,
+                PITCH_NORM,
+            );
+            // Recharge the tank in 30 seconds.
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = now + 30.0;
+            }
+            self.state = 0;
+            use_targets(g, eng, id, Some(id), UseType::Toggle, 1.0);
+        } else {
+            eng.emit_sound(
+                id,
+                CHAN_BODY,
+                "player/pl_swim2.wav",
+                1.0,
+                ATTN_NORM,
+                PITCH_NORM,
+            );
+        }
+    }
+
+    /// `CAirtank::TankThink` (the tank is full again) and, after the explosion, `CGrenade::Smoke`.
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.exploded {
+            crate::grenade::Grenade::smoke_once(eng, id, 25, 6);
+            return;
+        }
+        self.state = 1;
+        use_targets(g, eng, id, Some(id), UseType::Toggle, 0.0);
+    }
+
+    /// `CAirtank::Killed`: the shooter owns the explosion, which is `Explode(origin, down)`: a
+    /// trace 32 units down from the origin and the flash explosion at its end.
+    fn killed(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        attacker: Option<EdictId>,
+        _gib: i32,
+    ) {
+        let Some(origin) = eng.ent_mut(id).map(|v| {
+            v.owner = attacker;
+            v.origin
+        }) else {
+            return;
+        };
+        let tr = eng.trace_line(
+            origin,
+            origin - Vec3::new(0.0, 0.0, 32.0),
+            cs_engine::MoveFilter::NoMonsters,
+            Some(id),
+        );
+        self.exploded = true;
+        crate::grenade::Grenade::flash_explosion(g, eng, id, &tr, DMG_BLAST);
+        let at = eng.time() + 0.3;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = at;
+        }
+    }
+}
+
+/// `monster_mortar` (`CMortar`, retail mp.dll 0x10084c30): an invisible shell that, when its
+/// think comes, draws a beam from the sky to its origin, explodes there with the flash explosion
+/// (damage 200) and shakes the ground players within 1000 units.
+#[derive(Default)]
+pub(crate) struct Mortar {
+    sprite: u16,
+    exploded: bool,
+}
+
+impl GameEntity for Mortar {
+    fn classname(&self) -> &'static str {
+        "monster_mortar"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+        if let Some(v) = eng.ent_mut(id) {
+            v.movetype = cs_engine::consts::MOVETYPE_NONE;
+            v.solid = cs_engine::consts::SOLID_NOT;
+            v.dmg = 200.0;
+            v.nextthink = 0.0;
+        }
+        self.sprite = eng.precache_model("sprites/lgtning.spr").unwrap_or(0);
+        self.exploded = false;
+        true
+    }
+
+    /// `CMortar::MortarExplode`, then `CGrenade::Smoke`.
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.exploded {
+            crate::grenade::Grenade::smoke_once(eng, id, 25, 6);
+            return;
+        }
+        let Some(origin) = eng.ent(id).map(|v| v.origin) else {
+            return;
+        };
+        let te = cs_proto48::tempent::beam_points(
+            origin,
+            origin + Vec3::new(0.0, 0.0, 1024.0),
+            &cs_proto48::tempent::BeamParams {
+                sprite: self.sprite,
+                start_frame: 0,
+                frame_rate: 0,
+                life: 1,
+                width: 40,
+                noise: 0,
+                color: [255, 160, 100],
+                brightness: 128,
+                speed: 0,
+            },
+        );
+        eng.send_temp_entity(MsgDest::Broadcast, &te);
+        let tr = eng.trace_line(
+            origin + Vec3::new(0.0, 0.0, 1024.0),
+            origin - Vec3::new(0.0, 0.0, 1024.0),
+            cs_engine::MoveFilter::Normal,
+            None,
+        );
+        self.exploded = true;
+        crate::grenade::Grenade::flash_explosion(g, eng, id, &tr, DMG_MORTAR_BLAST);
+        let at = eng.time() + 0.3;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = at;
+        }
+        crate::grenade::screen_shake(g, eng, origin, 25.0, 150.0, 1.0, 1000.0);
+    }
+}
+
+/// `monster_hevsuit_dead` (`CDeadHEV`, retail mp.dll 0x100a0c00 and `MonsterInitDead` 0x10085130):
+/// a dead scientist-in-a-suit prop with the `pose` key's sequence, 8 health, which the monster
+/// code then removes half a second later.
+#[derive(Default)]
+pub(crate) struct DeadHev;
+
+/// `m_szPoses` of `CDeadHEV`.
+const DEAD_HEV_POSES: [&str; 4] = ["deadback", "deadsitting", "deadstomach", "deadtable"];
+
+impl GameEntity for DeadHev {
+    fn classname(&self) -> &'static str {
+        "monster_hevsuit_dead"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        let pose = key_str(keys, "pose")
+            .map_or(0, crate::menus::atoi)
+            .clamp(0, DEAD_HEV_POSES.len() as i32 - 1) as usize;
+        let _ = eng.precache_model("models/player.mdl");
+        eng.set_model(id, "models/player.mdl");
+        let model_index = eng.ent(id).map_or(0, |v| v.modelindex);
+        let studio = eng.studio_model(model_index);
+        let sequence = crate::player_anim::lookup_sequence(studio.as_deref(), DEAD_HEV_POSES[pose]);
+        let Some(v) = eng.ent_mut(id) else {
+            return false;
+        };
+        v.effects = 0;
+        v.body = 1;
+        if sequence == -1 {
+            // "Dead hevsuit with bad pose".
+            v.sequence = 0;
+            v.effects = EF_BRIGHTFIELD;
+        } else {
+            v.sequence = sequence.max(0) as u16;
+        }
+        v.health = 8.0;
+        // `MonsterInitDead`.
+        v.solid = cs_engine::consts::SOLID_BBOX;
+        v.movetype = MOVETYPE_TOSS;
+        v.frame = 0.0;
+        v.framerate = 0.0;
+        v.deadflag = 2;
+        let (origin, at) = (v.origin, eng.time() + 0.5);
+        eng.set_size(id, Vec3::ZERO, Vec3::ZERO);
+        eng.set_origin(id, origin);
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = at;
+        }
+        true
+    }
+
+    /// `CBaseEntity::SUB_Remove`.
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        util_remove(eng, id);
+    }
+}
+
+/// `fireanddie` (`CFireAndDie`, retail mp.dll 0x100b4c10 and its `Precache` 0x100b4270): waits its
+/// `delay`, uses its targets, and goes away.
+#[derive(Default)]
+pub(crate) struct FireAndDie;
+
+impl GameEntity for FireAndDie {
+    fn classname(&self) -> &'static str {
+        "fireanddie"
+    }
+
+    fn is_delay(&self) -> bool {
+        true
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        let delay = key_str(keys, "delay").map_or(0.0, crate::world::atof);
+        let at = eng.time() + f64::from(delay);
+        if let Some(v) = eng.ent_mut(id) {
+            v.classname = "fireanddie".to_string();
+            v.nextthink = at;
+        }
+        true
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        use_targets(g, eng, id, Some(id), UseType::Toggle, 0.0);
+        eng.remove_entity(id);
+    }
+}
+
+/// `player_loadsaved` (`CRevertSaved`, retail mp.dll 0x100b06d0, `Use` 0x100a5570,
+/// `MessageThink` 0x1009a760, `LoadThink` 0x1009a410): on use the screen fades out for everybody,
+/// `messagetime` later the `message` is shown to everybody, and `loadtime` after the fade the
+/// saved game would reload, which a deathmatch server (every CS server) never does.
+#[derive(Default)]
+pub(crate) struct RevertSaved {
+    message: String,
+    message_time: f32,
+    load_time: f32,
+    duration: f32,
+    hold_time: f32,
+    stage: u8,
+}
+
+impl GameEntity for RevertSaved {
+    fn classname(&self) -> &'static str {
+        "player_loadsaved"
+    }
+
+    fn is_delay(&self) -> bool {
+        true
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        let number = |name: &str| key_str(keys, name).map_or(0.0, crate::world::atof);
+        self.message = key_str(keys, "message").unwrap_or("").to_string();
+        self.message_time = number("messagetime");
+        self.load_time = number("loadtime");
+        self.duration = number("duration");
+        self.hold_time = number("holdtime");
+        self.stage = 0;
+        if let Some(v) = eng.ent_mut(id) {
+            v.solid = cs_engine::consts::SOLID_NOT;
+        }
+        true
+    }
+
+    fn use_(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        _activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: UseType,
+        _value: f32,
+    ) {
+        let Some((color, alpha)) = eng.ent(id).map(|v| (v.rendercolor, v.renderamt)) else {
+            return;
+        };
+        // `UTIL_ScreenFadeAll(pev->rendercolor, Duration, HoldTime, pev->renderamt, FFADE_OUT)`.
+        let present: Vec<usize> = g
+            .players
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, p)| p.is_some().then_some(slot))
+            .collect();
+        for slot in present {
+            crate::observer::screen_fade_color(
+                eng,
+                slot as u8,
+                color,
+                self.duration,
+                self.hold_time,
+                alpha,
+                crate::observer::FFADE_OUT,
+            );
+        }
+        let at = eng.time() + f64::from(self.message_time);
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = at;
+        }
+        self.stage = 1;
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        match self.stage {
+            1 => {
+                // `MessageThink`: `UTIL_ShowMessageAll(message)`, then the load if it is later.
+                crate::messages::hud_text(eng, MsgDest::All, &self.message);
+                let wait = self.load_time - self.message_time;
+                if wait > 0.0 {
+                    let at = eng.time() + f64::from(wait);
+                    if let Some(v) = eng.ent_mut(id) {
+                        v.nextthink = at;
+                    }
+                    self.stage = 2;
+                } else {
+                    self.stage = 0;
+                }
+            }
+            // `LoadThink`: `if (!gpGlobals->deathmatch) SERVER_COMMAND("reload\n")`.
+            _ => self.stage = 0,
+        }
+        let _ = g;
+    }
+}

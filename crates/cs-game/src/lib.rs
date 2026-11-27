@@ -944,6 +944,32 @@ impl CsGame {
         });
     }
 
+    /// Makes and spawns an entity of `classname` with the map `keys` now, as the map loader
+    /// does; `None` when the class is unknown or its spawn refuses. For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_spawn_entity(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        classname: &str,
+        keys: &[(String, String)],
+    ) -> Option<EdictId> {
+        let mut entity = entity::create_entity(classname)?;
+        let id = eng.create_entity(classname)?;
+        eng.apply_map_keys(id, keys);
+        if !entity.spawn(eng, id, keys) {
+            eng.remove_entity(id);
+            return None;
+        }
+        if entity.is_delay() {
+            targets::note_keys(&mut self.state, id, keys);
+        }
+        entity::attach(eng, id, entity);
+        eng.link_entity(id, false);
+        Some(id)
+    }
+
     /// Gives or takes the suit bit of `slot` (`pev->weapons & (1 << WEAPON_SUIT)`) and tells
     /// whether the player carries the long-jump module. For tests only (cargo feature
     /// `test-hooks`).
