@@ -10,6 +10,60 @@ pub const MAX_LOG_LINES: usize = 2000;
 pub const MAX_HISTORY: usize = 200;
 pub const MAX_WAIT_QUEUE: usize = 1024;
 
+/// A command waiting in the command buffer: `(tokens, alias depth, trusted)`. `trusted` marks
+/// commands that came from a config file run through [`CVarRegistry::execute_script_trusted`]
+/// and therefore bypass the `FCVAR_SPONLY` / `FCVAR_CHEAT` console gates; it is carried with the
+/// command so a `wait` cannot turn the tail of a cfg into an untrusted (or a console line into a
+/// trusted) command.
+type PendingCmd = (Vec<String>, usize, bool);
+
+/// Held input commands the client registers (`+attack` ... `-attack`, client.dll `IN_*` /
+/// `KB_*` command table plus the `+voicerecord` / `+commandmenu` pair). Only these produce an
+/// [`EngineAction::ActionInput`]; any other `+x` / `-x` is an ordinary (usually unknown) command.
+const HOLD_ACTIONS: &[&str] = &[
+    "attack",
+    "attack2",
+    "use",
+    "jump",
+    "duck",
+    "forward",
+    "back",
+    "left",
+    "right",
+    "lookup",
+    "lookdown",
+    "strafe",
+    "moveleft",
+    "moveright",
+    "moveup",
+    "movedown",
+    "speed",
+    "klook",
+    "mlook",
+    "jlook",
+    "reload",
+    "alt1",
+    "score",
+    "showscores",
+    "graph",
+    "break",
+    "commandmenu",
+    "voicerecord",
+    "campitchup",
+    "campitchdown",
+    "camyawleft",
+    "camyawright",
+    "camin",
+    "camout",
+    "cammousemove",
+    "camdistance",
+];
+
+/// Whether `name` (without the `+` / `-` prefix) is a registered held-input command.
+fn is_hold_action(name: &str) -> bool {
+    HOLD_ACTIONS.contains(&name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CVarFlags(u32);
 
@@ -667,7 +721,10 @@ pub struct CVarRegistry {
     userinfo_dirty: BTreeSet<String>,
     server_dirty: BTreeSet<String>,
     wait_frames: u32,
-    wait_queue: VecDeque<(Vec<String>, usize)>,
+    wait_queue: VecDeque<PendingCmd>,
+    /// Context the host sets for console assignments (`multiplayer`, `cheats_enabled`); the
+    /// `trusted` field is the per-command flag of the command currently being executed.
+    exec_context: CvarSetContext,
     /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
     /// `-nvgadjust`; zero until the first adjustment, like the retail `.bss` value.
     nvg_adjust: i32,
@@ -699,6 +756,7 @@ impl CVarRegistry {
             server_dirty: BTreeSet::new(),
             wait_frames: 0,
             wait_queue: VecDeque::new(),
+            exec_context: CvarSetContext::default(),
             nvg_adjust: NVG_ALPHA_DEFAULT,
             radar_visible: true,
         }
@@ -893,6 +951,53 @@ impl CVarRegistry {
         Ok(self.set(&key, sanitized))
     }
 
+    /// Replaces the console set context (`multiplayer`, `cheats_enabled`). The `trusted` field is
+    /// ignored: trust is per command, see [`Self::execute_script_trusted`].
+    pub fn set_exec_context(&mut self, ctx: CvarSetContext) {
+        self.exec_context.multiplayer = ctx.multiplayer;
+        self.exec_context.cheats_enabled = ctx.cheats_enabled;
+    }
+
+    /// The host-provided console set context.
+    pub fn exec_context(&self) -> CvarSetContext {
+        CvarSetContext {
+            trusted: false,
+            ..self.exec_context
+        }
+    }
+
+    /// Tells the registry whether the running game is multiplayer (`maxclients > 1`), which
+    /// locks `FCVAR_SPONLY` cvars (`Can't set %s in multiplayer`).
+    pub fn set_multiplayer(&mut self, multiplayer: bool) {
+        self.exec_context.multiplayer = multiplayer;
+    }
+
+    /// The context applied to a console assignment right now. Cheats are allowed when the host
+    /// says so, when `sv_cheats` is non-zero, or when the game is not multiplayer (an
+    /// `FCVAR_CHEAT` cvar is only locked on a server that has not enabled cheats).
+    fn console_set_context(&self) -> CvarSetContext {
+        CvarSetContext {
+            multiplayer: self.exec_context.multiplayer,
+            cheats_enabled: self.exec_context.cheats_enabled
+                || !self.exec_context.multiplayer
+                || self.get_bool("sv_cheats"),
+            trusted: self.exec_context.trusted,
+        }
+    }
+
+    /// A console assignment (`<cvar> <value>`, `toggle`, `incrementvar`, `multvar`): goes through
+    /// [`Self::set_with_context`] and prints the refusal. Returns whether the cvar was set.
+    fn console_set(&mut self, name: &str, value: String) -> bool {
+        let ctx = self.console_set_context();
+        match self.set_with_context(name, &value, ctx) {
+            Ok(set) => set,
+            Err(msg) => {
+                self.warn(msg);
+                false
+            }
+        }
+    }
+
     pub fn vars(&self) -> &BTreeMap<String, CVar> {
         &self.vars
     }
@@ -1002,11 +1107,26 @@ impl CVarRegistry {
     /// `engine/common/cmd.c`, read 2026-11-25) defers remaining commands in the buffer to
     /// subsequent frames via [`Self::tick_wait_queue`].
     pub fn execute_script(&mut self, script: &str) -> Vec<EngineAction> {
-        let mut actions = Vec::new();
-        let parsed: VecDeque<(Vec<String>, usize)> = parser::parse_commands(script)
+        self.run_script(script, false)
+    }
+
+    /// Like [`Self::execute_script`] for config files the user installed (`exec`, `config.cfg`,
+    /// `autoexec.cfg`): their assignments bypass the `FCVAR_SPONLY` / `FCVAR_CHEAT` gates.
+    pub fn execute_script_trusted(&mut self, script: &str) -> Vec<EngineAction> {
+        self.run_script(script, true)
+    }
+
+    fn run_script(&mut self, script: &str, trusted: bool) -> Vec<EngineAction> {
+        let parsed: VecDeque<PendingCmd> = parser::parse_commands(script)
             .into_iter()
-            .map(|t| (t, 0))
+            .map(|t| (t, 0, trusted))
             .collect();
+        self.queue_or_run(parsed)
+    }
+
+    /// Runs `parsed` now, or appends it to the `wait` queue when a `wait` is still pending.
+    fn queue_or_run(&mut self, parsed: VecDeque<PendingCmd>) -> Vec<EngineAction> {
+        let mut actions = Vec::new();
         if self.wait_frames > 0 || !self.wait_queue.is_empty() {
             for item in parsed {
                 if self.wait_queue.len() >= MAX_WAIT_QUEUE {
@@ -1043,12 +1163,14 @@ impl CVarRegistry {
 
     fn drain_command_deque(
         &mut self,
-        mut pending: VecDeque<(Vec<String>, usize)>,
+        mut pending: VecDeque<PendingCmd>,
         actions: &mut Vec<EngineAction>,
     ) {
-        while let Some((tokens, depth)) = pending.pop_front() {
+        while let Some((tokens, depth, trusted)) = pending.pop_front() {
             let mut deferred = VecDeque::new();
+            self.exec_context.trusted = trusted;
             let wait_count = self.execute_tokens_deferrable(&tokens, depth, actions, &mut deferred);
+            self.exec_context.trusted = false;
             if let Some(frames) = wait_count {
                 // Prepend any remaining alias commands followed by the rest of `pending`.
                 let space = MAX_WAIT_QUEUE.saturating_sub(self.wait_queue.len());
@@ -1087,12 +1209,13 @@ impl CVarRegistry {
         if pressed {
             self.execute_script(&cmd)
         } else {
-            let mut actions = Vec::new();
-            for tokens in parser::key_up_commands(&cmd) {
-                let mut deferred = VecDeque::new();
-                let _ = self.execute_tokens_deferrable(&tokens, 0, &mut actions, &mut deferred);
-            }
-            actions
+            // Same command buffer as a press: a `wait` inside a `-alias` keeps the tail of the
+            // alias (and the other released commands) for the following frames.
+            let items: VecDeque<PendingCmd> = parser::key_up_commands(&cmd)
+                .into_iter()
+                .map(|t| (t, 0, false))
+                .collect();
+            self.queue_or_run(items)
         }
     }
 
@@ -1101,7 +1224,7 @@ impl CVarRegistry {
         tokens: &[String],
         depth: usize,
         actions: &mut Vec<EngineAction>,
-        deferred: &mut VecDeque<(Vec<String>, usize)>,
+        deferred: &mut VecDeque<PendingCmd>,
     ) -> Option<u32> {
         if tokens.is_empty() {
             return None;
@@ -1126,7 +1249,7 @@ impl CVarRegistry {
                         deferred.push_back(item);
                     }
                     for rem in &subs[idx + 1..] {
-                        deferred.push_back((rem.clone(), depth + 1));
+                        deferred.push_back((rem.clone(), depth + 1, self.exec_context.trusted));
                     }
                     return Some(wait_n);
                 }
@@ -1147,14 +1270,20 @@ impl CVarRegistry {
         }
 
         // `+action` / `-action` input commands
-        if let Some(rest) = cmd.strip_prefix('+') {
+        // Only the registered hold commands are inputs; an undefined `+x` / `-x` (for example the
+        // `-name` release of a `+name` alias that has no `-name` partner) is an unknown command.
+        if let Some(rest) = cmd.strip_prefix('+')
+            && is_hold_action(rest)
+        {
             actions.push(EngineAction::ActionInput {
                 name: rest.to_string(),
                 pressed: true,
             });
             return None;
         }
-        if let Some(rest) = cmd.strip_prefix('-') {
+        if let Some(rest) = cmd.strip_prefix('-')
+            && is_hold_action(rest)
+        {
             actions.push(EngineAction::ActionInput {
                 name: rest.to_string(),
                 pressed: false,
@@ -1255,7 +1384,7 @@ impl CVarRegistry {
                     next = max_v;
                 }
                 let formatted = format_cvar_number(next);
-                self.set(&key, formatted);
+                self.console_set(&key, formatted);
             }
             "multvar" => {
                 if args.len() < 4 {
@@ -1278,7 +1407,7 @@ impl CVarRegistry {
                 let cur = f64::from(self.get_f32(&key));
                 let next = (cur * factor).clamp(min_v.min(max_v), min_v.max(max_v));
                 let formatted = format_cvar_number(next);
-                self.set(&key, formatted);
+                self.console_set(&key, formatted);
             }
             "condump" => {
                 actions.push(EngineAction::ConDump(args.first().cloned()));
@@ -1293,36 +1422,36 @@ impl CVarRegistry {
             "unbindall" => {
                 self.unbind_all();
             }
-            "alias" => match args.len() {
-                0 => {
+            // hw.dll `Cmd_Alias_f` (0x101b52b0): no argument lists "Current alias commands:" with
+            // one `name : body` line each; a name of 32+ characters is refused; `alias name`
+            // with no body does NOT delete or print, it (re)defines the alias with an empty
+            // body, so running it afterwards does nothing.
+            "alias" => {
+                if args.is_empty() {
+                    self.info("Current alias commands:");
                     let mut list: Vec<_> = self
                         .aliases
                         .iter()
-                        .map(|(k, v)| format!("  {k} : {v}"))
+                        .map(|(k, v)| format!("{k} : {v}"))
                         .collect();
                     list.sort();
-                    if list.is_empty() {
-                        self.info("No aliases defined.");
-                    } else {
-                        for line in list {
-                            self.info(line);
-                        }
+                    for line in list {
+                        self.info(line);
                     }
-                }
-                1 => {
-                    let name = args[0].to_ascii_lowercase();
-                    if let Some(val) = self.aliases.get(&name).cloned() {
-                        self.info(format!("{name} : {val}"));
-                    } else {
-                        self.info(format!("Alias \"{name}\" not found"));
-                    }
-                }
-                _ => {
+                } else if args[0].len() >= 32 {
+                    self.info("Alias name is too long");
+                } else {
                     let name = args[0].to_ascii_lowercase();
                     let body = args[1..].join(" ");
                     self.aliases.insert(name, body);
                 }
-            },
+            }
+            "rcon" => {
+                // The password is read from `rcon_password` by the host when it builds the
+                // packet; it is never part of the command line that reaches a server as a
+                // plain stringcmd (`rcon` stays in NEVER_FORWARDED).
+                actions.push(EngineAction::RconCommand(args.join(" ")));
+            }
             "toggle" => {
                 let Some(var_name) = args.first() else {
                     self.info("Usage: toggle <cvar> [val1 val2 ...]");
@@ -1345,8 +1474,9 @@ impl CVarRegistry {
                 } else {
                     "0".to_string()
                 };
-                self.set(&key, next.clone());
-                self.info(format!("\"{key}\" is \"{next}\""));
+                if self.console_set(&key, next.clone()) {
+                    self.info(format!("\"{key}\" is \"{next}\""));
+                }
             }
             "cvarlist" => {
                 let prefix = args
@@ -1773,7 +1903,7 @@ impl CVarRegistry {
                         ));
                     } else {
                         let new_val = args.join(" ");
-                        self.set(&cmd, new_val);
+                        self.console_set(&cmd, new_val);
                     }
                 } else if is_never_forwarded(&cmd) {
                     // The user's own: passwords, config and key commands stay on this machine.
@@ -1832,6 +1962,11 @@ impl CVarRegistry {
             }
         }
         for name in self.vars.keys() {
+            if name.starts_with(&needle) {
+                matches.push(name.clone());
+            }
+        }
+        for name in self.aliases.keys() {
             if name.starts_with(&needle) {
                 matches.push(name.clone());
             }
@@ -1906,6 +2041,15 @@ impl CVarRegistry {
                         is_cvar: true,
                     },
                 );
+            }
+        }
+        for (name, body) in &self.aliases {
+            if name.starts_with(&lower) && !self.vars.contains_key(name) {
+                map.entry(name.clone()).or_insert(CompletionEntry {
+                    fill: name.clone(),
+                    display: format!("{name} : {body}"),
+                    is_cvar: false,
+                });
             }
         }
         map.into_values().collect()
@@ -2063,7 +2207,6 @@ mod tests {
         reg.set_forward_unknown(true);
         for line in [
             "rcon_password hunter2",
-            "rcon status",
             "password secret",
             "sv_password x",
             "RCON_PASSWORD hunter2",
@@ -2071,8 +2214,228 @@ mod tests {
             let actions = reg.execute_script(line);
             assert!(actions.is_empty(), "{line}: {actions:?}");
         }
+        // `rcon <cmd>` is a local command that asks the host to send an rcon packet (the host
+        // reads `rcon_password` itself); it must never become a Forward stringcmd.
+        assert_eq!(
+            reg.execute_script("rcon status"),
+            vec![EngineAction::RconCommand("status".into())]
+        );
+        assert!(is_never_forwarded("rcon"));
         assert!(is_never_forwarded("rcon_password"));
         assert!(!is_never_forwarded("jointeam"));
+    }
+
+    #[test]
+    fn gap_029_rcon_command_carries_the_command_and_never_the_password() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set_forward_unknown(true);
+        reg.execute_script("rcon_password hunter2");
+        let acts = reg.execute_script("rcon hostname \"My Server\"");
+        assert_eq!(acts, vec![EngineAction::RconCommand("hostname My Server".into())]);
+        assert!(
+            !format!("{acts:?}").contains("hunter2"),
+            "the password must not appear in the action"
+        );
+        // Bare `rcon` still reaches the host, which prints the usage line.
+        assert_eq!(
+            reg.execute_script("rcon"),
+            vec![EngineAction::RconCommand(String::new())]
+        );
+        // Case-insensitive like every console command, and never a Forward.
+        let acts = reg.execute_script("RCON status");
+        assert!(matches!(acts.as_slice(), [EngineAction::RconCommand(c)] if c == "status"));
+        assert!(!acts.iter().any(|a| matches!(a, EngineAction::Forward(_))));
+    }
+
+    #[test]
+    fn gap_030_wait_in_a_released_alias_defers_the_tail_to_later_frames() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.execute_script(r#"alias +cjump "+jump; +duck"; alias -cjump "-duck; wait; -jump"; bind k +cjump"#);
+        let down = reg.handle_key_bind("k", true);
+        assert_eq!(down.len(), 2);
+        let up = reg.handle_key_bind("k", false);
+        assert_eq!(
+            up,
+            vec![EngineAction::ActionInput {
+                name: "duck".into(),
+                pressed: false
+            }],
+            "only the part before `wait` runs on the release frame"
+        );
+        assert_eq!(reg.pending_wait_count(), 1, "`-jump` is kept, not discarded");
+        let next = reg.tick_wait_queue();
+        assert_eq!(
+            next,
+            vec![EngineAction::ActionInput {
+                name: "jump".into(),
+                pressed: false
+            }]
+        );
+        assert_eq!(reg.pending_wait_count(), 0);
+    }
+
+    #[test]
+    fn gap_030_release_of_an_undefined_minus_alias_is_an_unknown_command_not_an_input() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.execute_script(r#"alias +orphan "echo down"; bind k +orphan"#);
+        let up = reg.handle_key_bind("k", false);
+        assert!(
+            up.iter()
+                .all(|a| !matches!(a, EngineAction::ActionInput { .. })),
+            "{up:?}"
+        );
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text.contains("Unknown command") && l.text.contains("-orphan"))
+        );
+        // Typed directly, an unregistered hold command is rejected too; registered ones work.
+        assert!(reg.execute_script("+frobnicate").is_empty());
+        assert_eq!(
+            reg.execute_script("-attack"),
+            vec![EngineAction::ActionInput {
+                name: "attack".into(),
+                pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn gap_030_alias_with_one_argument_blanks_it_like_retail_and_lists_print_header() {
+        // hw.dll Cmd_Alias_f: `alias name` defines an empty alias (no deletion, no print).
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.execute_script(r#"alias greet "echo hello""#);
+        assert!(reg.execute_script("greet").is_empty());
+        assert!(reg.log_lines().iter().any(|l| l.text == "hello"));
+        reg.execute_script("alias greet");
+        let before = reg.log_lines().len();
+        assert!(reg.execute_script("greet").is_empty());
+        assert_eq!(reg.log_lines().len(), before, "an emptied alias prints nothing");
+        assert!(
+            !reg.log_lines().iter().skip(before).any(|l| l.text.contains("Unknown")),
+            "still a defined alias, not an unknown command"
+        );
+        reg.execute_script("alias");
+        let lines: Vec<&str> = reg.log_lines().iter().map(|l| l.text.as_str()).collect();
+        assert!(lines.contains(&"Current alias commands:"));
+        assert!(lines.contains(&"greet : "));
+        // Over-long names are refused.
+        reg.execute_script(&format!("alias {} echo x", "n".repeat(32)));
+        assert!(reg.log_lines().iter().any(|l| l.text == "Alias name is too long"));
+    }
+
+    #[test]
+    fn gap_030_aliases_are_tab_completed() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.execute_script(r#"alias my_buy_kit "ak47; vesthelm""#);
+        let (done, list) = reg.complete("my_buy", &[]);
+        assert_eq!(list, vec!["my_buy_kit".to_string()]);
+        assert_eq!(done.as_deref(), Some("my_buy_kit"));
+        let entries = reg.completion_entries("my_buy", &[]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].fill, "my_buy_kit");
+        assert!(!entries[0].is_cvar);
+    }
+
+    fn registry_with_locked_cvars() -> CVarRegistry {
+        let mut reg = CVarRegistry::new_empty();
+        reg.register("sp_only", "0", CVarFlags::SPONLY, "");
+        reg.register("cheaty", "5", CVarFlags::CHEAT, "");
+        reg.register("print_only", "a", CVarFlags::PRINTABLEONLY, "");
+        reg.register("sv_cheats", "0", CVarFlags::NONE, "");
+        reg
+    }
+
+    #[test]
+    fn gap_031_every_console_assignment_path_honours_sponly_in_multiplayer() {
+        let mut reg = registry_with_locked_cvars();
+        reg.set_multiplayer(true);
+        for line in [
+            "sp_only 1",
+            "toggle sp_only",
+            "incrementvar sp_only 0 10 1",
+            "multvar sp_only 0 10 2",
+        ] {
+            reg.execute_script(line);
+            assert_eq!(reg.get_str("sp_only"), "0", "{line}");
+        }
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text == "Can't set sp_only in multiplayer")
+        );
+        // Single player: the same lines work.
+        reg.set_multiplayer(false);
+        reg.execute_script("sp_only 1");
+        assert_eq!(reg.get_str("sp_only"), "1");
+        reg.execute_script("toggle sp_only");
+        assert_eq!(reg.get_str("sp_only"), "0");
+        reg.execute_script("incrementvar sp_only 0 10 3");
+        assert_eq!(reg.get_str("sp_only"), "3");
+        reg.execute_script("multvar sp_only 0 10 2");
+        assert_eq!(reg.get_str("sp_only"), "6");
+    }
+
+    #[test]
+    fn gap_031_cheat_cvars_need_sv_cheats_in_multiplayer_on_every_path() {
+        let mut reg = registry_with_locked_cvars();
+        reg.set_multiplayer(true);
+        for line in [
+            "cheaty 9",
+            "toggle cheaty",
+            "incrementvar cheaty 0 10 1",
+            "multvar cheaty 0 10 2",
+        ] {
+            reg.execute_script(line);
+            assert_eq!(reg.get_str("cheaty"), "5", "{line}");
+        }
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text == "Can't set cheaty unless sv_cheats is 1")
+        );
+        // Server turns cheats on (replicated sv_cheats cvar).
+        reg.set("sv_cheats", "1");
+        reg.execute_script("cheaty 9");
+        assert_eq!(reg.get_str("cheaty"), "9");
+        // Host-declared cheats work as well.
+        reg.set("sv_cheats", "0");
+        reg.execute_script("cheaty 1");
+        assert_eq!(reg.get_str("cheaty"), "9");
+        reg.set_exec_context(CvarSetContext {
+            multiplayer: true,
+            cheats_enabled: true,
+            trusted: false,
+        });
+        reg.execute_script("cheaty 2");
+        assert_eq!(reg.get_str("cheaty"), "2");
+    }
+
+    #[test]
+    fn gap_031_trusted_cfg_scripts_bypass_the_locks_but_console_lines_do_not() {
+        let mut reg = registry_with_locked_cvars();
+        reg.set_multiplayer(true);
+        reg.execute_script_trusted("sp_only 1\ncheaty 8");
+        assert_eq!(reg.get_str("sp_only"), "1");
+        assert_eq!(reg.get_str("cheaty"), "8");
+        // Trust does not stick to the registry afterwards.
+        reg.execute_script("sp_only 0");
+        assert_eq!(reg.get_str("sp_only"), "1");
+        // Trust survives a `wait` inside a trusted script, and does not leak to a queued console line.
+        reg.execute_script_trusted("wait; sp_only 4");
+        reg.execute_script("cheaty 3");
+        assert_eq!(reg.get_str("sp_only"), "1");
+        let _ = reg.tick_wait_queue();
+        let _ = reg.tick_wait_queue();
+        assert_eq!(reg.get_str("sp_only"), "4", "trusted tail ran after the wait");
+        assert_eq!(reg.get_str("cheaty"), "8", "queued console line stayed untrusted");
+    }
+
+    #[test]
+    fn gap_031_printable_only_values_are_sanitised_on_console_assignment() {
+        let mut reg = registry_with_locked_cvars();
+        reg.execute_script("print_only \"hi\x07!\"");
+        assert_eq!(reg.get_str("print_only"), "hi!");
     }
 
     use super::*;

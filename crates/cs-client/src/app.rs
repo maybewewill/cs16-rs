@@ -295,7 +295,7 @@ impl Cs16App {
         let config_path = PathBuf::from("config.cfg");
 
         if let Ok(cfg_text) = std::fs::read_to_string(&config_path) {
-            let _ = cvars.execute_script(&cfg_text);
+            let _ = cvars.execute_script_trusted(&cfg_text);
             cvars.clear_dirty();
         }
 
@@ -712,15 +712,23 @@ impl Cs16App {
         self.session.in_game()
     }
 
+    /// Prints a multi-line engine message as one console warning per line.
+    fn warn_lines(&mut self, text: &str) {
+        for line in text.lines() {
+            self.cvars.warn(line);
+        }
+    }
+
     fn issue_rcon_command(&mut self, args: &[String]) {
         use std::net::ToSocketAddrs;
-        if args.is_empty() {
+        if args.iter().all(|a| a.trim().is_empty()) {
             self.cvars.warn("Usage: rcon <command>");
             return;
         }
         let password = self.cvars.get_str("rcon_password").to_string();
         if password.is_empty() {
-            self.cvars.warn("rcon_password is empty");
+            // hw.dll CL_Rcon_f text.
+            self.warn_lines("You must set 'rcon_password' before\nissuing an rcon command.\n");
             return;
         }
         let raw_addr = self.cvars.get_str("rcon_address").trim().to_string();
@@ -739,15 +747,16 @@ impl Cs16App {
             {
                 Some(sa) => sa,
                 None => {
-                    self.cvars.warn(format!("rcon: cannot resolve {with_port}"));
+                    self.warn_lines(&format!("Unable to resolve rcon address {with_port}\n"));
                     return;
                 }
             }
         } else if let Some(sa) = self.session.remote_udp_addr() {
             sa
         } else {
-            self.cvars
-                .warn("rcon: connect to a remote server or set rcon_address");
+            self.warn_lines(
+                "You must either be connected,\nor set the 'rcon_address' cvar\nto issue rcon commands\n",
+            );
             return;
         };
         let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
@@ -1159,13 +1168,13 @@ impl Cs16App {
         let local_path = Path::new(filename);
         if let Ok(content) = std::fs::read_to_string(local_path) {
             self.cvars.info(format!("Executing {filename} (local)..."));
-            return self.cvars.execute_script(&content);
+            return self.cvars.execute_script_trusted(&content);
         }
         if let Some(vfs) = &self.vfs
             && let Ok(content) = vfs.read_string_lossy(filename)
         {
             self.cvars.info(format!("Executing {filename} (VFS)..."));
-            return self.cvars.execute_script(&content);
+            return self.cvars.execute_script_trusted(&content);
         }
         self.cvars.warn(format!("couldn't exec {filename}"));
         Vec::new()
@@ -1589,13 +1598,12 @@ impl Cs16App {
                     }
                     EngineAction::SelectSlot(slot) => self.select_slot(slot),
                     EngineAction::Impulse(n) => self.pending_impulse = n,
+                    EngineAction::RconCommand(cmd) => {
+                        // Sent as an out-of-band rcon packet with `rcon_password`; the password
+                        // is never echoed to the console nor sent as a stringcmd.
+                        self.issue_rcon_command(&[cmd]);
+                    }
                     EngineAction::Forward(tokens) => {
-                        if let Some(cmd) = tokens.first().map(String::as_str)
-                            && cmd.eq_ignore_ascii_case("rcon")
-                        {
-                            self.issue_rcon_command(&tokens[1..]);
-                            continue;
-                        }
                         if let Some(cmd) = tokens.first().map(String::as_str)
                             && (cmd == "mod_approve" || cmd == "mod_deny")
                         {
@@ -1749,7 +1757,7 @@ impl Cs16App {
                     EngineAction::TimeDemo(name) => {
                         self.start_demo_file(&name, true);
                     }
-                    EngineAction::RconCommand(_) | EngineAction::SetMaster(_) => {}
+                    EngineAction::SetMaster(_) => {}
                     EngineAction::ForceCenterView => {
                         self.camera.pitch_deg = 0.0;
                     }
@@ -2485,6 +2493,9 @@ impl Cs16App {
         self.fps_smooth = self.fps_smooth * 0.9 + inst_fps * 0.1;
         self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + (raw_dt * 1000.0) * 0.1;
         self.poll_rcon();
+        // `FCVAR_SPONLY` locks apply while the running game has more than one client slot.
+        let multiplayer = self.session.max_clients() > 1;
+        self.cvars.set_multiplayer(multiplayer);
 
         let wait_actions = self.cvars.tick_wait_queue();
         if !wait_actions.is_empty() && self.process_actions(wait_actions, event_loop) {
@@ -5523,7 +5534,7 @@ fn exec_startup_config_chain(cvars: &mut CVarRegistry, vfs: Option<&Vfs>, config
         }
 
         for content in sources {
-            let actions = cvars.execute_script(&content);
+            let actions = cvars.execute_script_trusted(&content);
             let mut nested: Vec<String> = actions
                 .into_iter()
                 .filter_map(|a| match a {
