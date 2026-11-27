@@ -234,3 +234,81 @@ fn gap_124_retail_hostage_groups_load() {
         assert!(pose.pose_group(group as i32).is_some());
     }
 }
+
+/// A trace against the retail hostage, posed by a sequence that lives in an external group:
+/// with the group files its hitboxes answer (a hitgroup), without them the model is a box.
+#[test]
+fn gap_124_retail_hostage_sequence_in_a_group_traces_hitboxes() {
+    let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+        assert!(
+            std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+            "CS16_REQUIRE_RETAIL=1 but no retail game directory was found"
+        );
+        eprintln!("SKIPPED: retail game not found");
+        return;
+    };
+    let Ok(bytes) = vfs.read_bytes("models/hostage.mdl") else {
+        eprintln!("SKIPPED: no models/hostage.mdl");
+        return;
+    };
+    let pose = StudioPoseData::parse(&bytes).expect("hostage.mdl parses");
+    let sequence = pose
+        .sequences
+        .iter()
+        .position(|s| s.seqgroup >= 1)
+        .expect("a hostage sequence in an external group") as u16;
+    assert!(!pose.hitboxes.is_empty());
+
+    let sweep = |with_groups: bool| -> Vec<i32> {
+        let vfs = vfs.clone();
+        let mut h = Harness::new(2);
+        h.server.set_model_loader(Arc::new(move |name| {
+            if name == "models/test.mdl" {
+                return vfs.read_bytes("models/hostage.mdl").ok();
+            }
+            if !with_groups && name.to_ascii_lowercase().starts_with("models/hostage0") {
+                return None;
+            }
+            vfs.read_bytes(name).ok()
+        }));
+        run(&mut h, move |eng| {
+            let id = eng.create_entity("test_studio").expect("free edict");
+            assert!(eng.set_model(id, "models/test.mdl"));
+            {
+                let v = eng.ent_mut(id).unwrap();
+                v.solid = SOLID_SLIDEBOX;
+                v.sequence = sequence;
+                v.frame = 0.0;
+            }
+            eng.set_size(
+                id,
+                Vec3::new(-16.0, -16.0, 0.0),
+                Vec3::new(16.0, 16.0, 72.0),
+            );
+            eng.set_origin(id, Vec3::ZERO);
+            (1..36)
+                .map(|i| {
+                    let z = i as f32 * 2.0;
+                    eng.trace_line(
+                        Vec3::new(-100.0, 0.0, z),
+                        Vec3::new(100.0, 0.0, z),
+                        MoveFilter::Normal,
+                        None,
+                    )
+                    .trace
+                    .hitgroup
+                })
+                .collect()
+        })
+    };
+    let posed = sweep(true);
+    assert!(
+        posed.iter().any(|&g| g > 0),
+        "the group's animation poses the hitboxes: hit groups {posed:?}"
+    );
+    let boxed = sweep(false);
+    assert!(
+        boxed.iter().all(|&g| g == 0),
+        "without the group files the model is traced as a box: {boxed:?}"
+    );
+}

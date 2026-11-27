@@ -209,7 +209,13 @@ pub(crate) fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
     apply_standard_keys(vars, &get);
 }
 
-/// The rest of the `EntvarsKeyvalue` table that [`EntVars`] has a field for.
+/// The rest of the game's `EntvarsKeyvalue` table (`gEntvarsDescription`) that [`EntVars`] has a
+/// field for. The names are the ones retail `mp.dll` carries in that table: `classname`,
+/// `globalname`, `origin` .. `radsuit_finished`. Names it lacks (`iuser*`, `fuser*`, `vuser*`,
+/// `maxspeed`, `fov`, `gaitsequence`, `weaponanim`, `pushmsec`, `oldbuttons`, `gamestate`, the
+/// duck, step and swim state) are not keys a map can set, and the name-valued ones (`model`,
+/// `viewmodel`, `weaponmodel`, `modelindex`) and the ones whose original storage type is
+/// uncertain (`flags`, `deadflag`, `fixangle`) are left to the game's own handling.
 fn apply_standard_keys<'a>(vars: &mut EntVars, get: &impl Fn(&str) -> Option<&'a str>) {
     macro_rules! floats {
         ($($key:literal => $field:ident),+ $(,)?) => {$(
@@ -238,9 +244,7 @@ fn apply_standard_keys<'a>(vars: &mut EntVars, get: &impl Fn(&str) -> Option<&'a
         "animtime" => animtime, "air_finished" => air_finished,
         "pain_finished" => pain_finished, "dmgtime" => dmgtime,
         "radsuit_finished" => radsuit_finished, "teleport_time" => teleport_time,
-        "ideal_yaw" => ideal_yaw, "maxspeed" => max_speed, "fov" => fov,
-        "fuser1" => fuser1, "fuser2" => fuser2, "fuser3" => fuser3, "fuser4" => fuser4,
-        "flfallvelocity" => fl_fall_velocity,
+        "ideal_yaw" => ideal_yaw,
     }
     if let Some(v) = get("ltime").and_then(atof) {
         vars.ltime = f64::from(v);
@@ -249,40 +253,20 @@ fn apply_standard_keys<'a>(vars: &mut EntVars, get: &impl Fn(&str) -> Option<&'a
         vars.nextthink = f64::from(v);
     }
     ints! {
-        "weaponanim" => weaponanim, "impulse" => impulse, "button" => button,
-        "oldbuttons" => oldbuttons, "waterlevel" => waterlevel, "watertype" => watertype,
-        "deadflag" => deadflag, "fixangle" => fixangle, "gamestate" => gamestate,
-        "pushmsec" => pushmsec, "iuser1" => iuser1, "iuser2" => iuser2, "iuser3" => iuser3,
-        "iuser4" => iuser4, "flducktime" => fl_duck_time,
-        "fltimestepsound" => fl_time_step_sound, "flswimtime" => fl_swim_time,
-        "istepleft" => i_step_left,
-    }
-    if let Some(v) = get("binduck") {
-        vars.b_in_duck = atoi(v) != 0;
+        "impulse" => impulse, "button" => button, "waterlevel" => waterlevel,
+        "watertype" => watertype,
     }
     for (key, field) in [
-        ("modelindex", &mut vars.modelindex),
-        ("weaponmodel", &mut vars.weaponmodel),
-        ("viewmodel", &mut vars.viewmodel),
         ("colormap", &mut vars.colormap),
-    ] {
-        if let Some(v) = get(key) {
-            *field = atoi(v).clamp(0, i32::from(u16::MAX)) as u16;
-        }
-    }
-    for (key, field) in [
         ("sequence", &mut vars.sequence),
-        ("gaitsequence", &mut vars.gaitsequence),
     ] {
         if let Some(v) = get(key) {
             *field = atoi(v).clamp(0, i32::from(u16::MAX)) as u16;
         }
     }
-    for (key, field) in [("effects", &mut vars.effects), ("flags", &mut vars.flags)] {
-        if let Some(v) = get(key) {
-            // The 32-bit pattern, so `-1` sets every bit.
-            *field = atoi(v) as u32;
-        }
+    if let Some(v) = get("effects") {
+        // The 32-bit pattern, so `-1` sets every bit.
+        vars.effects = atoi(v) as u32;
     }
     for (key, field) in [("solid", &mut vars.solid), ("movetype", &mut vars.movetype)] {
         if let Some(v) = get(key) {
@@ -294,7 +278,6 @@ fn apply_standard_keys<'a>(vars: &mut EntVars, get: &impl Fn(&str) -> Option<&'a
         "punchangle" => punchangle, "v_angle" => v_angle, "view_ofs" => view_ofs,
         "mins" => mins, "maxs" => maxs, "size" => size, "absmin" => absmin,
         "absmax" => absmax, "movedir" => movedir,
-        "vuser1" => vuser1, "vuser2" => vuser2, "vuser3" => vuser3, "vuser4" => vuser4,
     }
 }
 
@@ -578,19 +561,13 @@ mod tests {
             ("effects", "8"),
             ("solid", "3"),
             ("movetype", "7"),
-            ("flags", "4096"),
             ("velocity", "1 2 3"),
             ("mins", "-8 -8 -8"),
             ("maxs", "8 8 8"),
             ("movedir", "0 0 1"),
-            ("iuser2", "-5"),
-            ("fuser3", "0.75"),
-            ("vuser1", "7 8 9"),
             ("nextthink", "12.5"),
-            ("maxspeed", "250"),
-            ("modelindex", "70000"),
-            ("fixangle", "2"),
-            ("deadflag", "1"),
+            ("waterlevel", "2"),
+            ("button", "3"),
         ]);
         assert_eq!(v.speed, 120.5);
         assert_eq!(v.health, 75.0);
@@ -603,20 +580,27 @@ mod tests {
         assert_eq!(v.sequence, 4);
         assert_eq!(v.effects, 8);
         assert_eq!((v.solid, v.movetype), (3, 7));
-        assert_eq!(v.flags, 4096);
         assert_eq!(v.velocity, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!((v.mins, v.maxs), (Vec3::splat(-8.0), Vec3::splat(8.0)));
         assert_eq!(v.movedir, Vec3::Z);
-        assert_eq!(v.iuser2, -5);
-        assert_eq!(v.fuser3, 0.75);
-        assert_eq!(v.vuser1, Vec3::new(7.0, 8.0, 9.0));
         assert_eq!(v.nextthink, 12.5);
-        assert_eq!(v.max_speed, 250.0);
-        assert_eq!(v.modelindex, u16::MAX, "clamped to the 16-bit field");
-        assert_eq!((v.fixangle, v.deadflag), (2, 1));
-        // `message`, `sounds` and `style` are not entvars: no field is touched.
+        assert_eq!((v.waterlevel, v.button), (2, 3));
+        // Not in retail's table (or not an entvars variable at all): no field is touched.
         assert_eq!(
-            vars_from(&[("message", "hi"), ("sounds", "3"), ("style", "9")]),
+            vars_from(&[
+                ("message", "hi"),
+                ("sounds", "3"),
+                ("style", "9"),
+                ("iuser1", "5"),
+                ("fuser2", "1.5"),
+                ("vuser3", "1 2 3"),
+                ("maxspeed", "250"),
+                ("fov", "90"),
+                ("gaitsequence", "4"),
+                ("gamestate", "1"),
+                ("weaponmodel", "models/p_ak47.mdl"),
+                ("modelindex", "7"),
+            ]),
             EntVars::default()
         );
     }
@@ -627,10 +611,10 @@ mod tests {
         assert_eq!(vars_from(&[("speed", "  -3.5e1x")]).speed, -35.0);
         assert_eq!(vars_from(&[("speed", "abc")]).speed, 0.0);
         assert_eq!(vars_from(&[("speed", "1e999")]).speed, 0.0, "not finite: ignored");
-        assert_eq!(vars_from(&[("iuser1", "7x")]).iuser1, 7);
-        assert_eq!(vars_from(&[("iuser1", "x7")]).iuser1, 0);
-        assert_eq!(vars_from(&[("iuser1", "99999999999")]).iuser1, i32::MAX);
-        assert_eq!(vars_from(&[("flags", "-1")]).flags, u32::MAX);
+        assert_eq!(vars_from(&[("waterlevel", "7x")]).waterlevel, 7);
+        assert_eq!(vars_from(&[("waterlevel", "x7")]).waterlevel, 0);
+        assert_eq!(vars_from(&[("button", "99999999999")]).button, i32::MAX);
+        assert_eq!(vars_from(&[("effects", "-1")]).effects, u32::MAX);
         // A later pair wins.
         assert_eq!(vars_from(&[("health", "10"), ("health", "20")]).health, 20.0);
     }

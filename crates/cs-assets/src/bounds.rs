@@ -25,6 +25,12 @@ const MAX_ANIM_ENTRIES: usize = 4 * 1024 * 1024;
 const MAX_VERTICES: usize = 2 * 1024 * 1024;
 /// Total mesh headers one model may walk (several headers may point at one payload).
 const MAX_MESHES: usize = 1 << 20;
+/// Total sequence events one model may keep (headers of many sequences may share one table).
+const MAX_EVENTS: usize = 1 << 18;
+/// Total submodel records one model may walk (bodyparts may share one submodel table).
+const MAX_SUBMODELS: usize = 1 << 14;
+/// Total model vertices and normals (the per-submodel tables) one model may read.
+const MAX_GEOMETRY: usize = 4 * 1024 * 1024;
 
 /// Whether `count` records of `stride` bytes starting at `index` lie inside `len` bytes, where
 /// only the last record needs just `last_need` of its `stride` bytes. Never overflows.
@@ -61,6 +67,9 @@ pub struct DecodeBudget {
     anim_entries: usize,
     vertices: usize,
     meshes: usize,
+    events: usize,
+    submodels: usize,
+    geometry: usize,
 }
 
 impl Default for DecodeBudget {
@@ -70,6 +79,9 @@ impl Default for DecodeBudget {
             anim_entries: MAX_ANIM_ENTRIES,
             vertices: MAX_VERTICES,
             meshes: MAX_MESHES,
+            events: MAX_EVENTS,
+            submodels: MAX_SUBMODELS,
+            geometry: MAX_GEOMETRY,
         }
     }
 }
@@ -104,6 +116,19 @@ impl DecodeBudget {
 
     pub fn take_mesh(&mut self) -> bool {
         take(&mut self.meshes, 1)
+    }
+
+    pub fn take_events(&mut self, n: usize) -> bool {
+        take(&mut self.events, n)
+    }
+
+    pub fn take_submodel(&mut self) -> bool {
+        take(&mut self.submodels, 1)
+    }
+
+    /// Charges the vertices and normals of one submodel.
+    pub fn take_geometry(&mut self, n: usize) -> bool {
+        take(&mut self.geometry, n)
     }
 }
 
@@ -153,5 +178,13 @@ mod tests {
         let mut b = DecodeBudget::default();
         assert!(b.take_vertices(MAX_VERTICES));
         assert!(!b.take_vertices(1));
+        let mut b = DecodeBudget::default();
+        assert!(b.take_events(MAX_EVENTS));
+        assert!(!b.take_events(1));
+        assert!(b.take_geometry(MAX_GEOMETRY) && !b.take_geometry(1));
+        for _ in 0..MAX_SUBMODELS {
+            assert!(b.take_submodel());
+        }
+        assert!(!b.take_submodel());
     }
 }

@@ -272,6 +272,8 @@ impl StudioModel {
         // Load external IDSQ sequence groups (*01.mdl, etc.) if present.
         if model.seq_groups.len() > 1 {
             let num_bones = model.bones.len();
+            // One allowance for every external group: their sequences may share animation data.
+            let mut group_budget = DecodeBudget::default();
             let stem = rel_path.strip_suffix(".mdl").unwrap_or(rel_path);
             for g in 1..model.seq_groups.len() {
                 let sg_name = model.seq_groups[g].name.replace('\\', "/");
@@ -292,13 +294,15 @@ impl StudioModel {
                 }
                 for seq in &mut model.sequences {
                     if seq.seqgroup == g as i32 && seq.anim_index > 0 {
-                        let blends = decode_sequence_blends(
+                        let blends = decode_sequence_blends_budgeted(
                             &seq_bytes,
                             seq.anim_index,
                             num_bones,
                             seq.num_frames,
                             seq.num_blends,
-                        );
+                            &mut group_budget,
+                        )
+                        .unwrap_or_default();
                         if !blends.is_empty() {
                             seq.bone_anims = blends[0].clone();
                             seq.blends = blends;
@@ -533,6 +537,13 @@ impl StudioModel {
                 bbmax,
             });
 
+            // The events present in the file; sequences may point at one shared table.
+            let present_events = len
+                .checked_sub(event_index)
+                .map_or(0, |room| (room / 76).min(num_events));
+            if !budget.take_events(present_events) {
+                return Err(MdlError::TooLarge("sequence event total"));
+            }
             let mut events = Vec::with_capacity(bounds::capacity(len, num_events, 76));
             for e in 0..num_events {
                 let eb = event_index + e * 76;
@@ -592,6 +603,11 @@ impl StudioModel {
             if !bounds::elems_fit(len, model_index, num_models, 112, 112) {
                 return Err(MdlError::Truncated("submodel"));
             }
+            for _ in 0..num_models {
+                if !budget.take_submodel() {
+                    return Err(MdlError::TooLarge("submodel total"));
+                }
+            }
             let mut submodels = Vec::with_capacity(num_models);
             for m in 0..num_models {
                 let m_base = model_index + m * 112;
@@ -616,6 +632,9 @@ impl StudioModel {
                 }
                 if !bounds::elems_fit(len, mesh_index, num_mesh, 20, 20) {
                     return Err(MdlError::Truncated("mesh header"));
+                }
+                if !budget.take_geometry(num_verts.saturating_add(num_norms)) {
+                    return Err(MdlError::TooLarge("model vertex and normal total"));
                 }
                 let mut verts = Vec::with_capacity(num_verts);
                 for v in 0..num_verts {
@@ -1252,24 +1271,6 @@ impl StudioModel {
 /// Exact Half-Life SDK `AngleQuaternion(rx, ry, rz)` (`Z * Y * X` Euler order).
 pub fn goldsrc_angle_quat(rot: Vec3) -> Quat {
     Quat::from_rotation_z(rot.z) * Quat::from_rotation_y(rot.y) * Quat::from_rotation_x(rot.x)
-}
-
-fn decode_sequence_blends(
-    data: &[u8],
-    anim_index: usize,
-    num_bones: usize,
-    num_frames: usize,
-    num_blends: usize,
-) -> Vec<Vec<MdlBoneAnim>> {
-    decode_sequence_blends_budgeted(
-        data,
-        anim_index,
-        num_bones,
-        num_frames,
-        num_blends,
-        &mut DecodeBudget::default(),
-    )
-    .unwrap_or_default()
 }
 
 /// Expands the run-length animation of every blend of a sequence into per-frame values. The

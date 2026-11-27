@@ -154,6 +154,107 @@ fn gap_293_texture_dimensions_and_aliased_pixel_totals_are_capped() {
     assert!(matches!(err, MdlError::TooLarge(_)), "{err}");
 }
 
+#[test]
+fn gap_293_sequences_sharing_one_event_table_cannot_multiply_it() {
+    // 4000 sequences, each claiming every 76-byte slot of the file as an event.
+    let seqs = 4000usize;
+    let seq_off = 244usize;
+    let mut d = base_mdl(seq_off + seqs * 176);
+    put_i32(&mut d, NUM_SEQ, seqs as i32);
+    put_i32(&mut d, SEQ_INDEX, seq_off as i32);
+    for i in 0..seqs {
+        let at = seq_off + i * 176;
+        put_i32(&mut d, at + 48, i32::MAX); // numevents
+        put_i32(&mut d, at + 52, 0); // eventindex: the start of the file
+    }
+    let err = StudioModel::parse(&d).unwrap_err();
+    assert!(matches!(err, MdlError::TooLarge(_)), "{err}");
+}
+
+#[test]
+fn gap_293_bodyparts_sharing_one_submodel_table_cannot_multiply_it() {
+    let parts = 1000usize;
+    let models = 100usize;
+    let bp_off = 244usize;
+    let model_off = bp_off + parts * 76;
+    let mut d = base_mdl(model_off + models * 112);
+    put_i32(&mut d, NUM_BODYPARTS, parts as i32);
+    put_i32(&mut d, BODYPART_INDEX, bp_off as i32);
+    for i in 0..parts {
+        let at = bp_off + i * 76;
+        put_i32(&mut d, at + 64, models as i32);
+        put_i32(&mut d, at + 72, model_off as i32);
+    }
+    let err = StudioModel::parse(&d).unwrap_err();
+    assert!(matches!(err, MdlError::TooLarge(_)), "{err}");
+}
+
+#[test]
+fn gap_293_submodels_sharing_one_vertex_table_cannot_multiply_it() {
+    // One bodypart, 200 submodels, each claiming the same ~1 MB vertex table (80000 vertices).
+    let models = 200usize;
+    let bp_off = 244usize;
+    let model_off = bp_off + 76;
+    let vert_off = model_off + models * 112;
+    let verts = 80_000usize;
+    let mut d = base_mdl(vert_off + verts * 12);
+    put_i32(&mut d, NUM_BODYPARTS, 1);
+    put_i32(&mut d, BODYPART_INDEX, bp_off as i32);
+    put_i32(&mut d, bp_off + 64, models as i32);
+    put_i32(&mut d, bp_off + 72, model_off as i32);
+    for i in 0..models {
+        let at = model_off + i * 112;
+        put_i32(&mut d, at + 80, verts as i32);
+        put_i32(&mut d, at + 88, vert_off as i32);
+    }
+    let err = StudioModel::parse(&d).unwrap_err();
+    assert!(matches!(err, MdlError::TooLarge(_)), "{err}");
+}
+
+#[test]
+fn gap_293_external_group_sequences_share_one_decode_allowance() {
+    // Six sequences of group 1 all point at one animation table of an `IDSQ` file; each asks
+    // for 800 000 frames of its one bone (19 MB): fine alone, too much together.
+    let seqs = 6usize;
+    let bone_off = 244usize;
+    let seq_off = bone_off + 112;
+    let sg_off = seq_off + seqs * 176;
+    let mut main = base_mdl(sg_off + 2 * 104);
+    put_i32(&mut main, NUM_BONES, 1);
+    put_i32(&mut main, BONE_INDEX, bone_off as i32);
+    put_i32(&mut main, NUM_SEQ, seqs as i32);
+    put_i32(&mut main, SEQ_INDEX, seq_off as i32);
+    put_i32(&mut main, NUM_SEQGROUPS, 2);
+    put_i32(&mut main, 176, sg_off as i32); // seqgroupindex
+    let name = b"models/t01.mdl";
+    main[sg_off + 104 + 32..sg_off + 104 + 32 + name.len()].copy_from_slice(name);
+    for i in 0..seqs {
+        let at = seq_off + i * 176;
+        put_i32(&mut main, at + 56, 800_000); // numframes
+        put_i32(&mut main, at + 120, 1); // numblends
+        put_i32(&mut main, at + 124, 100); // animindex, in the group file
+        put_i32(&mut main, at + 156, 1); // seqgroup
+    }
+    let mut group = vec![0u8; 200];
+    group[0..4].copy_from_slice(b"IDSQ");
+    put_i32(&mut group, 4, 10);
+
+    let vfs = cs_vfs::Vfs::from_memory([
+        ("models/t.mdl".to_string(), main),
+        ("models/t01.mdl".to_string(), group),
+    ]);
+    let model = StudioModel::load(&vfs, "models/t.mdl").expect("the model loads");
+    let decoded = model
+        .sequences
+        .iter()
+        .filter(|s| !s.bone_anims.is_empty())
+        .count();
+    assert_eq!(
+        decoded, 5,
+        "5 x 800000 entries fit the 4M allowance, the 6th does not; a fresh allowance per sequence would decode all 6"
+    );
+}
+
 fn spr_header(frames: i32) -> Vec<u8> {
     let mut d = Vec::new();
     d.extend_from_slice(b"IDSP");

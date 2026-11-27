@@ -214,13 +214,34 @@ async fn browser_fetch(url: &str) -> Result<Vec<u8>, String> {
     if !response.ok() {
         return Err(format!("HTTP status {}", response.status()));
     }
+    // Refuse by the announced length before the body is buffered, and again by the real
+    // length before it is copied out of the JS heap into wasm memory.
+    let announced = response
+        .headers()
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<usize>().ok());
+    if announced.is_some_and(|len| len > MAX_BODY_BYTES) {
+        return Err(format!(
+            "Content-Length {} exceeds the 64 MiB cap",
+            announced.unwrap_or(0)
+        ));
+    }
     let buffer = response
         .array_buffer()
         .map_err(|e| describe("reading the body", e))?;
     let buffer = JsFuture::from(buffer)
         .await
         .map_err(|e| describe("reading the body", e))?;
-    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+    let bytes = js_sys::Uint8Array::new(&buffer);
+    if bytes.length() as usize > MAX_BODY_BYTES {
+        return Err(format!(
+            "body of {} bytes exceeds the 64 MiB cap",
+            bytes.length()
+        ));
+    }
+    Ok(bytes.to_vec())
 }
 
 #[cfg(test)]
