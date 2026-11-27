@@ -168,7 +168,7 @@ fn gap_288_touch_break_needs_speed_and_hurts_the_breaker() {
         assert!(broken(eng, fast));
         let health = game.state().players[0].as_ref().unwrap().health;
         assert!(
-            health < 100.0 && health >= 97.0,
+            (97.0..100.0).contains(&health),
             "slash feedback of 2.5, got {health}"
         );
     });

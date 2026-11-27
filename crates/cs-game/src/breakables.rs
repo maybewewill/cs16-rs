@@ -281,9 +281,9 @@ impl FuncBreakable {
         };
         let vol = crate::bullets::random_float(g, 0.75, 1.0);
         let mat = self.material;
-        let sounds: &[&str] = if mat == MAT_COMPUTER && g.random_range(0, 1) != 0 {
-            &["debris/metal1.wav", "debris/metal3.wav"]
-        } else if mat == MAT_METAL {
+        // A computer is metal half the time (the generator is drawn only for it).
+        let metal = mat == MAT_METAL || (mat == MAT_COMPUTER && g.random_range(0, 1) != 0);
+        let sounds: &[&str] = if metal {
             &["debris/metal1.wav", "debris/metal3.wav"]
         } else {
             material_hit_sounds(mat)
