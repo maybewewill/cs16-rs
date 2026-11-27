@@ -3306,6 +3306,11 @@ impl Cs16App {
                     })
             })
             .flatten();
+        // Retail `BuyClose` usermsg -> HideVGUIMenu(MENU_BUY): close the buy menu this frame.
+        {
+            let ui = &mut self.buy_team_class_ui;
+            self.session.with_hud_mut(|h| ui.apply_buy_close(h));
+        }
         let use_vgui_menus = self.cvars.get_bool("_vgui_menus");
         let active_vgui_menu = self
             .session
