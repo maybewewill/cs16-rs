@@ -14,3 +14,6 @@ thiserror.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros"] }
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "self-signed", "quinn"] }
+
+[dev-dependencies]
+cs-proto48.workspace = true

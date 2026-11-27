@@ -952,6 +952,7 @@ dependencies = [
 name = "cs-transport"
 version = "0.4.0"
 dependencies = [
+ "cs-proto48",
  "thiserror 2.0.21",
  "tokio",
  "wtransport",

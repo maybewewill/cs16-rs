@@ -11,6 +11,7 @@ use cs_proto48::messages::{
     ClcMessage, ServerInfoMsg, entity_schema_name, parse_clc_stream, wire_entity_type,
     write_svc_newmovevars, write_svc_stufftext, write_svc_voicedata,
 };
+use cs_proto48::netchan::{SPLIT_MAX_DATAGRAM, encode_split_packets, next_split_seq};
 use cs_proto48::usermsg::UserMsgRegistry;
 use cs_transport::{PacketTransport, PeerAddr};
 
@@ -208,11 +209,35 @@ pub struct NetStats {
     pub touches_dropped: u64,
     /// Frames that dropped touches (one `tracing::warn!` each).
     pub touch_cap_frames: u64,
+    /// Datagrams over [`SPLIT_MAX_DATAGRAM`] sent to a UDP peer as `-2` split pieces
+    /// (`NET_SendLong`).
+    pub datagrams_split: u64,
+    /// The split sequence of the last split datagram (`NET_SendLong`'s counter).
+    pub(crate) split_seq: i32,
 }
 
 impl NetStats {
-    /// Sends `data` to `to`, counting a refused send in `send_failures`.
+    /// Sends `data` to `to`, counting a refused send in `send_failures`. A datagram longer
+    /// than [`SPLIT_MAX_DATAGRAM`] for a UDP peer goes out as `-2` split pieces, as
+    /// `NET_SendLong` does (a large `S2A_RULES` reply); one that would need more than 15
+    /// pieces is not sent and counts as a failure. In-process and browser peers are
+    /// unlimited and get the datagram whole.
     pub(crate) fn send(&mut self, net: &mut dyn PacketTransport, to: PeerAddr, data: &[u8]) {
+        if data.len() > SPLIT_MAX_DATAGRAM && matches!(to, PeerAddr::Udp(_)) {
+            self.split_seq = next_split_seq(self.split_seq);
+            let Some(pieces) = encode_split_packets(data, self.split_seq, SPLIT_MAX_DATAGRAM)
+            else {
+                self.send_failures += 1;
+                return;
+            };
+            self.datagrams_split += 1;
+            for piece in pieces {
+                if net.send(to, &piece).is_err() {
+                    self.send_failures += 1;
+                }
+            }
+            return;
+        }
         if net.send(to, data).is_err() {
             self.send_failures += 1;
         }
@@ -2077,5 +2102,54 @@ mod tests {
             try_connect(&mut server, PeerAddr::Loopback(5), "LocalMem"),
             OobPacket::S2cConnection { .. }
         ));
+    }
+
+    /// Records every datagram it is asked to send.
+    #[derive(Default)]
+    struct SinkNet(Vec<(PeerAddr, Vec<u8>)>);
+
+    impl PacketTransport for SinkNet {
+        fn recv(&mut self) -> Option<(PeerAddr, Vec<u8>)> {
+            None
+        }
+        fn send(&mut self, to: PeerAddr, data: &[u8]) -> Result<(), cs_transport::TransportError> {
+            self.0.push((to, data.to_vec()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn gap_021_oversized_udp_datagrams_go_out_as_split_pieces() {
+        use cs_proto48::netchan::SplitPacketAssembler;
+        let udp = PeerAddr::Udp(std::net::SocketAddr::from(([203, 0, 113, 9], 27005)));
+        let big: Vec<u8> = (0..3500u32).map(|i| (i % 251) as u8).collect();
+        let mut stats = NetStats::default();
+        let mut net = SinkNet::default();
+        stats.send(&mut net, udp, &big);
+        assert!(net.0.len() >= 3 && net.0.iter().all(|(to, p)| *to == udp && p.len() <= SPLIT_MAX_DATAGRAM));
+        assert_eq!(stats.datagrams_split, 1);
+        let mut rx = SplitPacketAssembler::default();
+        let mut whole = None;
+        for (_, piece) in &net.0 {
+            whole = rx.push(piece);
+        }
+        assert_eq!(whole, Some(big.clone()));
+        // Each oversized datagram has its own split sequence.
+        let mut net2 = SinkNet::default();
+        stats.send(&mut net2, udp, &big);
+        assert_ne!(net.0[0].1[4..8], net2.0[0].1[4..8]);
+        // A datagram that fits, and any peer that is not UDP, is sent as it is.
+        let mut net3 = SinkNet::default();
+        stats.send(&mut net3, udp, &big[..SPLIT_MAX_DATAGRAM]);
+        stats.send(&mut net3, PeerAddr::Loopback(1), &big);
+        assert_eq!(net3.0.len(), 2);
+        assert_eq!(net3.0[0].1, &big[..SPLIT_MAX_DATAGRAM]);
+        assert_eq!(net3.0[1].1, big);
+        // More than 15 pieces cannot be sent: counted, nothing goes out.
+        let mut net4 = SinkNet::default();
+        let before = stats.send_failures;
+        stats.send(&mut net4, udp, &vec![0u8; 1391 * 15 + 1]);
+        assert!(net4.0.is_empty());
+        assert_eq!(stats.send_failures, before + 1);
     }
 }

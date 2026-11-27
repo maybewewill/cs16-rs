@@ -2,12 +2,25 @@
 //! `COM_Munge2` packet obfuscation, and `-2` UDP split-packet reassembly
 //! (`ReHLDS/engine/net_chan.cpp` & `net_ws.cpp`).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::bitbuf::{MsgReader, MsgWriter, ProtoError};
 use crate::compress::decompress_stream;
 use crate::crypto::{com_munge2, com_unmunge2};
 use crate::SPLIT_PACKET_HEADER;
+
+/// Mask of the 30-bit packet sequence of a netchan header (bit 30 marks fragments, bit 31 the
+/// reliable payload).
+pub const NETCHAN_SEQUENCE_MASK: u32 = 0x3FFF_FFFF;
+
+/// Largest datagram the server sends unsplit (`NET_SendLong`: `len > 1400` is split).
+pub const SPLIT_MAX_DATAGRAM: usize = 1400;
+/// Bytes of a `-2` split piece before its payload: header, sequence, `index << 4 | total`.
+pub const SPLIT_HEADER_LEN: usize = 9;
+/// Most pieces a packet may be split in (`total` is a 4-bit field).
+pub const MAX_SPLIT_CHUNKS: usize = 15;
+/// Partially received split packets one [`SplitPacketAssembler`] keeps; the oldest goes first.
+pub const MAX_SPLIT_IN_FLIGHT: usize = 8;
 
 pub const MAX_STREAMS: usize = 2;
 pub const FRAG_NORMAL_STREAM: usize = 0;
@@ -455,14 +468,16 @@ impl NetChan {
         }
 
         let send_reliable_fragment = self.reliable_fragment[0] || self.reliable_fragment[1];
-        let mut w1 = self.outgoing_sequence | ((send_reliable as u32) << 31);
-        let w2 = self.incoming_sequence | (self.incoming_reliable_sequence << 31);
+        // The sequence is 30 bits: its carry must never reach the fragments flag (bit 30).
+        let seq_this = self.outgoing_sequence & NETCHAN_SEQUENCE_MASK;
+        let mut w1 = seq_this | ((send_reliable as u32) << 31);
+        let w2 = (self.incoming_sequence & NETCHAN_SEQUENCE_MASK)
+            | (self.incoming_reliable_sequence << 31);
         if send_reliable && send_reliable_fragment {
             w1 |= 1 << 30;
         }
 
-        let seq_this = self.outgoing_sequence;
-        self.outgoing_sequence = self.outgoing_sequence.wrapping_add(1);
+        self.outgoing_sequence = seq_this.wrapping_add(1) & NETCHAN_SEQUENCE_MASK;
 
         let mut pkt = MsgWriter::with_capacity(64 + self.reliable_buf.len() + unreliable.len());
         pkt.write_u32(w1);
@@ -545,12 +560,22 @@ impl NetChan {
 
         let dropped = sequence.saturating_sub(self.incoming_sequence.saturating_add(1));
 
-        if reliable_ack == self.reliable_sequence && sequence_ack >= self.last_reliable_sequence {
+        // Only an acknowledgement of a reliable payload that is in flight completes it: with
+        // nothing outstanding every packet carries `reliable_ack == reliable_sequence`, and
+        // must not be taken for the end of a file transfer.
+        let reliable_in_flight = !self.reliable_buf.is_empty();
+        if reliable_in_flight
+            && reliable_ack == self.reliable_sequence
+            && sequence_ack >= self.last_reliable_sequence
+        {
             self.reliable_buf.clear();
+            // The file stream is done when its last fragment is the one acknowledged: the name
+            // of that transfer (the oldest) is released, those queued behind it are not.
             if self.reliable_fragment[FRAG_FILE_STREAM] && self.fragbufs[FRAG_FILE_STREAM].is_empty()
             {
                 let _ = self.active_file_names.pop_front();
             }
+            self.reliable_fragment = [false; MAX_STREAMS];
         }
 
         self.incoming_sequence = sequence;
@@ -610,14 +635,86 @@ impl NetChan {
     }
 }
 
+/// Splits a datagram longer than `max_datagram` into GoldSrc `-2` (`0xFFFF_FFFE`) pieces
+/// (`NET_SendLong`, retail hw.dll `sub_101DFAC0`): `FE FF FF FF`, the `i32` split sequence
+/// `split_seq`, a byte `index << 4 | total`, then up to `max_datagram - 9` payload bytes (1391
+/// with the retail 1400). A datagram that already fits is returned as one unmodified piece.
+/// `None` when `max_datagram` leaves no room for payload or the datagram would need more than
+/// [`MAX_SPLIT_CHUNKS`] pieces (the 4-bit `total`). Retail does not compress here: BZ2 is a
+/// property of netchan fragment streams (`Netchan_CreateFragments`), not of split packets.
+pub fn encode_split_packets(
+    payload: &[u8],
+    split_seq: i32,
+    max_datagram: usize,
+) -> Option<Vec<Vec<u8>>> {
+    if payload.len() <= max_datagram {
+        return Some(vec![payload.to_vec()]);
+    }
+    let chunk = max_datagram
+        .checked_sub(SPLIT_HEADER_LEN)
+        .filter(|c| *c > 0)?;
+    let total = payload.len().div_ceil(chunk);
+    if total > MAX_SPLIT_CHUNKS {
+        return None;
+    }
+    Some(
+        payload
+            .chunks(chunk)
+            .enumerate()
+            .map(|(index, body)| {
+                let mut piece = Vec::with_capacity(SPLIT_HEADER_LEN + body.len());
+                piece.extend_from_slice(&SPLIT_PACKET_HEADER.to_le_bytes());
+                piece.extend_from_slice(&split_seq.to_le_bytes());
+                piece.push(((index as u8) << 4) | total as u8);
+                piece.extend_from_slice(body);
+                piece
+            })
+            .collect(),
+    )
+}
+
+/// The next split sequence of `NET_SendLong`: `current + 1`, restarting at 1 when it would go
+/// negative (the retail counter is never 0 or negative).
+#[must_use]
+pub fn next_split_seq(current: i32) -> i32 {
+    current.checked_add(1).filter(|s| *s > 0).unwrap_or(1)
+}
+
+#[derive(Debug)]
+struct SplitEntry {
+    seq: i32,
+    total: u8,
+    parts: Vec<Option<Vec<u8>>>,
+    received: u8,
+    bytes: usize,
+}
+
 /// Reassembles GoldSrc `-2` (`0xFFFF_FFFE`) split UDP datagrams (used by large A2S_RULES /
-/// multi-MTU packets).
+/// multi-MTU packets), as `NET_GetLong` does but bounded against hostile input: at most
+/// [`MAX_SPLIT_IN_FLIGHT`] unfinished packets (the oldest is dropped for a new one), pieces of
+/// at most [`SPLIT_MAX_DATAGRAM`] bytes, so a packet is at most [`MAX_SPLIT_CHUNKS`] of them.
+/// A piece whose index is not below its total, a piece that disagrees with its packet about
+/// the total (the packet is dropped) and a duplicate piece (the first is kept, as retail's
+/// "Ignoring duplicated split packet") never complete anything wrongly. Retail applies no BZ2
+/// step after reassembly (hw.dll `sub_101DE840`), so none is applied here.
 #[derive(Debug, Default)]
 pub struct SplitPacketAssembler {
-    in_flight: HashMap<i32, (u8, BTreeMap<u8, Vec<u8>>)>,
+    in_flight: VecDeque<SplitEntry>,
 }
 
 impl SplitPacketAssembler {
+    /// Unfinished packets held.
+    #[must_use]
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// Payload bytes held for unfinished packets.
+    #[must_use]
+    pub fn buffered_bytes(&self) -> usize {
+        self.in_flight.iter().map(|e| e.bytes).sum()
+    }
+
     /// Feed a raw UDP packet. Returns `Some(full_packet)` if the packet was not split or if
     /// this chunk completed a split packet.
     pub fn push(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
@@ -628,31 +725,53 @@ impl SplitPacketAssembler {
         if header != SPLIT_PACKET_HEADER {
             return Some(packet.to_vec());
         }
-        if packet.len() < 9 {
+        if packet.len() <= SPLIT_HEADER_LEN {
             return None;
         }
         let seq_id = i32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
         let pbyte = packet[8];
         let pkt_idx = (pbyte >> 4) & 0x0F;
         let pkt_total = pbyte & 0x0F;
-        if pkt_total == 0 {
+        if pkt_total == 0 || pkt_idx >= pkt_total {
             return None;
         }
-        let entry = self
-            .in_flight
-            .entry(seq_id)
-            .or_insert_with(|| (pkt_total, BTreeMap::new()));
-        entry.1.insert(pkt_idx, packet[9..].to_vec());
-        if entry.1.len() == entry.0 as usize {
-            let (_, parts) = self.in_flight.remove(&seq_id)?;
-            let mut full = Vec::new();
-            for (_, chunk) in parts {
-                full.extend_from_slice(&chunk);
-            }
-            Some(full)
-        } else {
-            None
+        let body = &packet[SPLIT_HEADER_LEN..];
+        if body.len() > SPLIT_MAX_DATAGRAM {
+            return None;
         }
+        let slot = match self.in_flight.iter().position(|e| e.seq == seq_id) {
+            Some(i) => i,
+            None => {
+                while self.in_flight.len() >= MAX_SPLIT_IN_FLIGHT {
+                    self.in_flight.pop_front();
+                }
+                self.in_flight.push_back(SplitEntry {
+                    seq: seq_id,
+                    total: pkt_total,
+                    parts: vec![None; usize::from(pkt_total)],
+                    received: 0,
+                    bytes: 0,
+                });
+                self.in_flight.len() - 1
+            }
+        };
+        let entry = &mut self.in_flight[slot];
+        if entry.total != pkt_total {
+            // The pieces of one packet disagree about its size: forget it.
+            self.in_flight.remove(slot);
+            return None;
+        }
+        let part = &mut entry.parts[usize::from(pkt_idx)];
+        if part.is_none() {
+            entry.bytes += body.len();
+            entry.received += 1;
+            *part = Some(body.to_vec());
+        }
+        if entry.received < entry.total {
+            return None;
+        }
+        let done = self.in_flight.remove(slot)?;
+        Some(done.parts.into_iter().flatten().flatten().collect())
     }
 }
 
@@ -923,6 +1042,159 @@ mod tests {
                 .is_err()
         );
         assert_eq!(chan.incoming_buffered_bytes(), 0);
+    }
+
+    fn split_piece(seq: i32, idx: u8, total: u8, body: &[u8]) -> Vec<u8> {
+        let mut p = SPLIT_PACKET_HEADER.to_le_bytes().to_vec();
+        p.extend_from_slice(&seq.to_le_bytes());
+        p.push((idx << 4) | total);
+        p.extend_from_slice(body);
+        p
+    }
+
+    #[test]
+    fn gap_021_split_assembler_validates_pieces_and_bounds_memory() {
+        let mut rx = SplitPacketAssembler::default();
+        // A normal packet passes through; a bare header is dropped.
+        assert_eq!(rx.push(b"\xff\xff\xff\xffhello"), Some(b"\xff\xff\xff\xffhello".to_vec()));
+        assert_eq!(rx.push(&split_piece(1, 0, 1, b"")), None);
+        // idx >= total is refused and holds nothing (this used to count towards completion).
+        assert_eq!(rx.push(&split_piece(5, 3, 2, b"x")), None);
+        assert_eq!(rx.push(&split_piece(5, 2, 2, b"x")), None);
+        assert_eq!(rx.in_flight_count(), 0);
+        // total 0 is refused.
+        assert_eq!(rx.push(&split_piece(5, 0, 0, b"x")), None);
+        // An oversized piece is refused.
+        assert_eq!(rx.push(&split_piece(6, 0, 2, &vec![0; SPLIT_MAX_DATAGRAM + 1])), None);
+        assert_eq!(rx.in_flight_count(), 0);
+
+        // Out of order, with a duplicate piece (the first copy is kept).
+        assert_eq!(rx.push(&split_piece(7, 1, 3, b"BBB")), None);
+        assert_eq!(rx.push(&split_piece(7, 1, 3, b"zzz")), None);
+        assert_eq!(rx.push(&split_piece(7, 2, 3, b"CCC")), None);
+        assert_eq!(rx.push(&split_piece(7, 0, 3, b"AAA")), Some(b"AAABBBCCC".to_vec()));
+        assert_eq!(rx.in_flight_count(), 0);
+
+        // A piece that disagrees about the total drops the whole packet.
+        assert_eq!(rx.push(&split_piece(8, 0, 2, b"A")), None);
+        assert_eq!(rx.push(&split_piece(8, 1, 3, b"B")), None);
+        assert_eq!(rx.in_flight_count(), 0);
+        assert_eq!(rx.push(&split_piece(8, 1, 2, b"B")), None, "restarted: only one piece");
+
+        // Unfinished packets are bounded: the oldest is dropped for a new one.
+        let mut rx = SplitPacketAssembler::default();
+        for seq in 0..(MAX_SPLIT_IN_FLIGHT as i32 + 10) {
+            assert_eq!(rx.push(&split_piece(seq, 0, 2, &[7u8; 1000])), None);
+        }
+        assert_eq!(rx.in_flight_count(), MAX_SPLIT_IN_FLIGHT);
+        assert!(rx.buffered_bytes() <= MAX_SPLIT_IN_FLIGHT * SPLIT_MAX_DATAGRAM * MAX_SPLIT_CHUNKS);
+        // The first sequences are gone: their second piece starts a new packet, not a finish.
+        assert_eq!(rx.push(&split_piece(0, 1, 2, b"late")), None);
+        // A recent one still completes.
+        let recent = MAX_SPLIT_IN_FLIGHT as i32 + 9;
+        let done = rx.push(&split_piece(recent, 1, 2, b"tail")).unwrap();
+        assert_eq!(done.len(), 1000 + 4);
+    }
+
+    #[test]
+    fn gap_021_encode_split_packets_round_trips_and_follows_net_sendlong() {
+        let big: Vec<u8> = (0..4000u32).map(|i| (i * 7 + 3) as u8).collect();
+        let pieces = encode_split_packets(&big, 42, SPLIT_MAX_DATAGRAM).unwrap();
+        // Retail: 1391 payload bytes per piece, `(len + 1390) / 1391` pieces.
+        assert_eq!(pieces.len(), (big.len() + 1390) / 1391);
+        assert!(pieces.iter().all(|p| p.len() <= SPLIT_MAX_DATAGRAM));
+        assert_eq!(pieces[0].len(), SPLIT_MAX_DATAGRAM);
+        for (i, p) in pieces.iter().enumerate() {
+            assert_eq!(&p[..4], &SPLIT_PACKET_HEADER.to_le_bytes());
+            assert_eq!(i32::from_le_bytes(p[4..8].try_into().unwrap()), 42);
+            assert_eq!(p[8], ((i as u8) << 4) | pieces.len() as u8);
+        }
+        // Any arrival order reassembles to the original.
+        let mut rx = SplitPacketAssembler::default();
+        let mut got = None;
+        for p in pieces.iter().rev() {
+            got = rx.push(p);
+        }
+        assert_eq!(got, Some(big.clone()));
+        // A datagram that fits is not split; one needing > 15 pieces, or no payload room, is refused.
+        assert_eq!(
+            encode_split_packets(b"short", 1, SPLIT_MAX_DATAGRAM),
+            Some(vec![b"short".to_vec()])
+        );
+        assert_eq!(encode_split_packets(&vec![0; 1391 * 15 + 1], 1, SPLIT_MAX_DATAGRAM), None);
+        assert!(encode_split_packets(&vec![0; 1391 * 15], 1, SPLIT_MAX_DATAGRAM).is_some());
+        assert_eq!(encode_split_packets(&big, 1, SPLIT_HEADER_LEN), None);
+        // The retail counter never reaches 0 or goes negative.
+        assert_eq!(next_split_seq(0), 1);
+        assert_eq!(next_split_seq(41), 42);
+        assert_eq!(next_split_seq(i32::MAX), 1);
+        assert_eq!(next_split_seq(-5), 1);
+        // No BZ2 step after reassembly (retail NET_GetLong has none): a "BZ2\0" payload
+        // comes back untouched.
+        let payload = [b"BZ2\0".as_slice(), b"not really bzip2 data".as_slice()].concat();
+        let mut rx = SplitPacketAssembler::default();
+        assert_eq!(rx.push(&split_piece(9, 0, 1, &payload)), Some(payload));
+    }
+
+    #[test]
+    fn gap_231_outgoing_sequence_wraps_at_30_bits_without_touching_the_flags() {
+        let mut server = NetChan::new(FRAGMENT_S2C_MAX_SIZE);
+        server.outgoing_sequence = NETCHAN_SEQUENCE_MASK;
+        let pkt = server.build_packet(&[]);
+        let w1 = u32::from_le_bytes(pkt[0..4].try_into().unwrap());
+        assert_eq!(w1 & NETCHAN_SEQUENCE_MASK, NETCHAN_SEQUENCE_MASK);
+        assert_eq!(w1 >> 30, 0, "no fragments or reliable flag from the sequence");
+        assert_eq!(server.outgoing_sequence, 0, "wrapped inside 30 bits");
+        // A raw u32 carry into bit 30 (an unmasked counter) is also folded.
+        server.outgoing_sequence = 1 << 30;
+        let pkt = server.build_packet(&[]);
+        let w1 = u32::from_le_bytes(pkt[0..4].try_into().unwrap());
+        assert_eq!(w1 >> 30, 0);
+        assert_eq!(w1 & NETCHAN_SEQUENCE_MASK, 0);
+    }
+
+    #[test]
+    fn gap_231_a_second_queued_file_keeps_its_name_until_its_own_last_fragment_is_acked() {
+        let mut server = NetChan::new(FRAGMENT_S2C_MAX_SIZE);
+        let mut client = NetChan::new(FRAGMENT_C2S_SIZE);
+        // Both files take several fragments.
+        assert!(server.create_file_fragments("a.bin", &vec![1u8; 3000], false));
+        assert!(server.create_file_fragments("b.bin", &vec![2u8; 3000], false));
+        let mut a_done_at = None;
+        let mut files = 0;
+        for round in 0..200 {
+            let pkt = server.build_packet(&[]);
+            if let Some(inc) = client.process_packet(&pkt).unwrap()
+                && inc.completed_file_stream.is_some()
+            {
+                files += 1;
+            }
+            let ack = client.build_packet(&[]);
+            server.process_packet(&ack).unwrap();
+            if a_done_at.is_none() && !server.is_file_transfer_active("a.bin") {
+                a_done_at = Some(round);
+                // `a` is released when its last fragment is acknowledged; `b` is still its own.
+                assert!(
+                    server.is_file_transfer_active("b.bin"),
+                    "b's name must outlive a's completion"
+                );
+                assert_eq!(files, 1, "a arrived before its name was released");
+            }
+            if !server.is_file_transfer_active("b.bin") {
+                break;
+            }
+        }
+        assert!(a_done_at.is_some());
+        assert_eq!(files, 2, "b completed too");
+        assert!(!server.is_file_transfer_active("a.bin"));
+        // Idle acknowledgements (nothing in flight) never release anything: queue a third file
+        // and flood the channel with acks of nothing.
+        assert!(server.create_file_fragments("c.bin", &vec![3u8; 3000], false));
+        for _ in 0..10 {
+            let ack = client.build_packet(&[]);
+            server.process_packet(&ack).unwrap();
+        }
+        assert!(server.is_file_transfer_active("c.bin"), "idle acks must not pop a queued name");
     }
 
     #[test]

@@ -181,4 +181,28 @@ mod tests {
         }
         assert!(rx.in_flight.len() <= MAX_IN_FLIGHT);
     }
+
+    /// GAP-021: the engine's `NET_SendLong` encoder (`cs-proto48`) and the transport-level
+    /// split layer speak the same `-2` wire format, so either side's pieces reassemble with
+    /// the other's reassembler.
+    #[test]
+    fn gap_021_engine_split_pieces_and_transport_split_pieces_interoperate() {
+        use cs_proto48::netchan::{SplitPacketAssembler, encode_split_packets};
+        let original = packet(3000);
+        let engine = encode_split_packets(&original, 9, 1400).unwrap();
+        let mut rx = SplitReassembler::default();
+        let mut whole = None;
+        for p in &engine {
+            whole = rx.push(p);
+        }
+        assert_eq!(whole, Some(original.clone()));
+
+        let transport = split_datagram(&original, 10, 1150).unwrap();
+        let mut asm = SplitPacketAssembler::default();
+        let mut whole = None;
+        for p in &transport {
+            whole = asm.push(p);
+        }
+        assert_eq!(whole, Some(original));
+    }
 }
