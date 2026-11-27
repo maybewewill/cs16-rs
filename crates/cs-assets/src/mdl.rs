@@ -244,10 +244,14 @@ impl StudioModel {
 
         // Some GoldSrc models split textures into `<name>T.mdl`
         if model.textures.is_empty()
-            && let Some(stem) = rel_path.strip_suffix(".mdl")
+            && let Some(stem) = strip_mdl_extension(rel_path)
         {
-            let tex_path = format!("{stem}t.mdl");
-            if let Ok(tex_bytes) = vfs.read_bytes(&tex_path)
+            let ext = &rel_path[stem.len()..];
+            let tex_bytes = ["t", "T"]
+                .iter()
+                .flat_map(|t| [format!("{stem}{t}{ext}"), format!("{stem}{t}.mdl")])
+                .find_map(|p| vfs.read_bytes(&p).ok());
+            if let Some(tex_bytes) = tex_bytes
                 && let Ok((texs, families)) = Self::parse_textures_only(&tex_bytes)
             {
                 model.textures = texs;
@@ -264,7 +268,7 @@ impl StudioModel {
         // Load external IDSQ sequence groups (*01.mdl, etc.) if present.
         if model.seq_groups.len() > 1 {
             let num_bones = model.bones.len();
-            let stem = rel_path.strip_suffix(".mdl").unwrap_or(rel_path);
+            let stem = strip_mdl_extension(rel_path).unwrap_or(rel_path);
             for g in 1..model.seq_groups.len() {
                 let sg_name = model.seq_groups[g].name.replace('\\', "/");
                 let candidate_a = sg_name.trim_start_matches('/').to_string();
@@ -696,8 +700,10 @@ impl StudioModel {
 
     /// Resolve a mesh texture index for a given entity `skin` family and mesh `skinref`.
     pub fn resolve_skin_texture(&self, skin: i32, skinref: usize) -> usize {
-        if !self.skin_families.is_empty() && skin > 0 {
-            let fam_idx = (skin as usize).min(self.skin_families.len() - 1);
+        // GoldSrc `R_StudioSetupSkin`: `if (skin >= numskinfamilies) skin = 0`.
+        if !self.skin_families.is_empty() && skin > 0 && (skin as usize) < self.skin_families.len()
+        {
+            let fam_idx = skin as usize;
             if let Some(&idx) = self.skin_families[fam_idx].get(skinref) {
                 return idx;
             }
@@ -1302,6 +1308,13 @@ fn parse_textures_and_skins(
     Ok((textures, skin_families))
 }
 
+/// Strip a trailing `.mdl` regardless of case (`FOO.MDL`), returning the stem.
+fn strip_mdl_extension(path: &str) -> Option<&str> {
+    let split = path.len().checked_sub(4)?;
+    (path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(".mdl"))
+        .then(|| &path[..split])
+}
+
 fn remap_mesh_textures(
     bodyparts: &mut [MdlBodyPart],
     skin_table: &[usize],
@@ -1311,9 +1324,9 @@ fn remap_mesh_textures(
         for sub in &mut bp.submodels {
             for mesh in &mut sub.meshes {
                 let tex_idx = skin_table
-                    .get(mesh.texture_index)
+                    .get(mesh.skinref)
                     .copied()
-                    .unwrap_or(mesh.texture_index);
+                    .unwrap_or(mesh.skinref);
                 mesh.texture_index = tex_idx;
                 if let Some(tex) = textures.get(tex_idx) {
                     // Rescale UVs if previously scaled with 64x64 placeholder
@@ -1988,7 +2001,7 @@ mod tests {
     }
 
     #[test]
-    fn external_seqgroup_and_skin_families_load() {
+    fn gap_245_external_seqgroup_and_skin_families_load() {
         let mut mdl = vec![0u8; 244];
         mdl[0..4].copy_from_slice(MDL_MAGIC);
         mdl[4..8].copy_from_slice(&MDL_VERSION.to_le_bytes());
@@ -2052,12 +2065,61 @@ mod tests {
         let loaded = StudioModel::load(&vfs, "models/test.mdl").expect("load with IDSQ");
         assert_eq!(loaded.resolve_skin_texture(0, 0), 0);
         assert_eq!(loaded.resolve_skin_texture(1, 0), 1);
+        // GoldSrc: skin >= numskinfamilies falls back to family 0 (not the last family).
+        assert_eq!(loaded.resolve_skin_texture(2, 0), 0);
+        assert_eq!(loaded.resolve_skin_texture(3, 0), 0);
         assert!(!loaded.sequences[0].bone_anims.is_empty());
         let bones = loaded.evaluate_bones_full(&BoneEvalParams {
             sequence: 0,
             ..BoneEvalParams::default()
         });
         assert!((bones[0].transform_point3(Vec3::ZERO).x - 42.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_245_mdl_extension_strip_is_case_insensitive() {
+        assert_eq!(strip_mdl_extension("models/FOO.MDL"), Some("models/FOO"));
+        assert_eq!(strip_mdl_extension("models/foo.Mdl"), Some("models/foo"));
+        assert_eq!(strip_mdl_extension("models/foo.mdl"), Some("models/foo"));
+        assert_eq!(strip_mdl_extension("models/foo.bsp"), None);
+        assert_eq!(strip_mdl_extension("mdl"), None);
+    }
+
+    #[test]
+    fn gap_245_remap_uses_mesh_skinref_not_texture_index() {
+        let vert = MdlVertexRef {
+            pos: Vec3::ZERO,
+            normal: Vec3::Z,
+            bone: 0,
+            norm_bone: 0,
+            uv: [1.0, 1.0],
+        };
+        // Parse left texture_index == skinref (no textures yet); family 0 maps skinref 1 -> tex 2.
+        // A stale texture_index of 0 must not be used for the lookup.
+        let mut parts = vec![MdlBodyPart {
+            name: "b".into(),
+            submodels: vec![MdlSubModel {
+                name: "s".into(),
+                meshes: vec![MdlMesh {
+                    texture_index: 0,
+                    skinref: 1,
+                    vertices: vec![vert],
+                }],
+            }],
+        }];
+        let tex = |w: u32| MdlTexture {
+            name: "t".into(),
+            width: w,
+            height: 32,
+            flags: 0,
+            rgba: vec![0; (w * 32 * 4) as usize],
+        };
+        let textures = vec![tex(64), tex(64), tex(128)];
+        remap_mesh_textures(&mut parts, &[0, 2], &textures);
+        let mesh = &parts[0].submodels[0].meshes[0];
+        assert_eq!(mesh.texture_index, 2);
+        assert!((mesh.vertices[0].uv[0] - 0.5).abs() < 1e-6);
+        assert!((mesh.vertices[0].uv[1] - 2.0).abs() < 1e-6);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
