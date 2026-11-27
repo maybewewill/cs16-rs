@@ -494,17 +494,25 @@ mod tests {
 
     #[test]
     fn gap_109_local_player_state_takes_clientdata_origin() {
-        let mut store = EntityStore::default();
-        store.max_clients = 8;
-        store.playernum = 2; // entity number 3
-        let mut local = GoldSrcEntityState::default();
-        local.number = 3;
-        local.origin = Vec3::new(1.0, 2.0, 3.0);
-        let mut other = local.clone();
-        other.number = 4;
-        let mut cd = GoldSrcClientData::default();
-        cd.origin = Vec3::new(10.25, 20.5, 30.75);
-        cd.iuser4 = 5;
+        let mut store = EntityStore {
+            max_clients: 8,
+            playernum: 2, // entity number 3
+            ..EntityStore::default()
+        };
+        let local = GoldSrcEntityState {
+            number: 3,
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            ..GoldSrcEntityState::default()
+        };
+        let other = GoldSrcEntityState {
+            number: 4,
+            ..local.clone()
+        };
+        let cd = GoldSrcClientData {
+            origin: Vec3::new(10.25, 20.5, 30.75),
+            iuser4: 5,
+            ..GoldSrcClientData::default()
+        };
         let frame = Frame {
             valid: true,
             entities: vec![

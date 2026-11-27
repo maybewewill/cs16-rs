@@ -801,8 +801,10 @@ mod tests {
         ent.model = Some(ModelKind::Brush);
         ent.curstate.origin = Vec3::new(100.0, 0.0, 0.0);
         ent.curstate.animtime = 2.0;
-        let mut settings = InterpSettings::default();
-        settings.bmodel_interp = false;
+        let settings = InterpSettings {
+            bmodel_interp: false,
+            ..InterpSettings::default()
+        };
         assert!(interpolate_model(&mut ent, 2.05, 8, &settings, None));
         assert_eq!(ent.origin, Vec3::new(100.0, 0.0, 0.0));
     }
