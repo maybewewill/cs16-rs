@@ -318,6 +318,7 @@ impl VguiRuntime {
         self.client_scheme = VguiScheme::load_client(vfs);
         self.scheme_fonts = self.tracker_scheme.fonts.clone();
         self.font_atlas.clear();
+        super::fallback_text::configure(Some(vfs), &self.scheme_fonts);
     }
 
     pub fn scheme(&self, kind: VguiSchemeKind) -> &VguiScheme {
@@ -370,6 +371,7 @@ impl VguiRuntime {
         self.textures.clear();
         self.brand_panel_logo = None;
         self.font_atlas.clear();
+        super::fallback_text::clear();
     }
 
     /// Load or fetch cached `.res` document from VFS (automatically picks up custom server `.res` layers).

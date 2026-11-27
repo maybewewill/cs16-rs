@@ -13,6 +13,8 @@ use cs_assets::vgui_font::{SchemeFontSet, SchemeFontVariant};
 use cs_assets::vgui_res::TextAlignment;
 use egui::{Align2, Color32, Pos2, Rect, Vec2};
 
+use cs_vfs::Vfs;
+
 use super::font_atlas::VguiFontAtlas;
 
 /// `SchemeFontSet::default()` has no entries, so the atlas resolves `Default` to the built-in
@@ -74,10 +76,33 @@ pub fn take_painted() -> Vec<PaintedText> {
 thread_local! {
     static ATLAS: RefCell<(VguiFontAtlas, SchemeFontSet)> =
         RefCell::new((VguiFontAtlas::new(), fallback_fonts()));
+    static VFS: RefCell<Option<Vfs>> = const { RefCell::new(None) };
 }
 
+/// Egui font sizes are em sizes; a GDI cell (`tall`) of the same face is about 1.15x taller.
+/// Keeping the old sizes' look means scaling them into cell heights.
+const EM_TO_CELL: f32 = 1.15;
+
 fn tall_scale(size_px: f32) -> f32 {
-    (size_px / BASE_TALL).max(0.25)
+    (size_px * EM_TO_CELL / BASE_TALL).max(0.25)
+}
+
+/// Gives the fallback atlas the mounted game files and the scheme's custom font files, so the
+/// scheme faces (`resource/*.ttf`, needed on wasm where no system fonts exist) resolve. Called
+/// by [`VguiRuntime::load_scheme_fonts`](super::VguiRuntime::load_scheme_fonts).
+pub fn configure(vfs: Option<&Vfs>, scheme: &SchemeFontSet) {
+    VFS.with(|v| *v.borrow_mut() = vfs.cloned());
+    ATLAS.with(|a| {
+        let (atlas, fonts) = &mut *a.borrow_mut();
+        fonts.custom_font_files = scheme.custom_font_files.clone();
+        atlas.clear();
+    });
+}
+
+/// Drops every cached glyph tier and texture (GPU backend / egui context rebuilds), see
+/// [`VguiRuntime::invalidate_cache`](super::VguiRuntime::invalidate_cache).
+pub fn clear() {
+    ATLAS.with(|a| a.borrow_mut().0.clear());
 }
 
 /// A hinted face at a pixel size: the replacement for an egui `FontId`.
@@ -108,30 +133,46 @@ pub fn measure(ctx: &egui::Context, text: &str, size_px: f32) -> Vec2 {
     measure_spec(ctx, text, FontSpec::proportional(size_px))
 }
 
-/// [`measure`] for an explicit [`FontSpec`].
+/// [`measure`] for an explicit [`FontSpec`]. Multi-line text (`\n`) stacks its lines.
 pub fn measure_spec(ctx: &egui::Context, text: &str, font: FontSpec) -> Vec2 {
     if text.is_empty() {
         return Vec2::ZERO;
     }
+    let line_h = measure_line(ctx, "Ay", font).y;
+    let mut width = 0.0f32;
+    let mut lines = 0usize;
+    for line in text.split('\n') {
+        lines += 1;
+        if !line.is_empty() {
+            width = width.max(measure_line(ctx, line, font).x);
+        }
+    }
+    Vec2::new(width, line_h * lines as f32)
+}
+
+/// One line (no `\n`) through the hinted atlas.
+fn measure_line(ctx: &egui::Context, line: &str, font: FontSpec) -> Vec2 {
     let m = ATLAS.with(|a| {
-        let (atlas, fonts) = &mut *a.borrow_mut();
-        atlas.measure_text_with_scale(
-            ctx,
-            None,
-            fonts,
-            "fallback",
-            font.name(),
-            720,
-            text,
-            tall_scale(font.size),
-        )
+        VFS.with(|v| {
+            let (atlas, fonts) = &mut *a.borrow_mut();
+            atlas.measure_text_with_scale(
+                ctx,
+                v.borrow().as_ref(),
+                fonts,
+                "fallback",
+                font.name(),
+                720,
+                line,
+                tall_scale(font.size),
+            )
+        })
     });
     if m.x > 0.5 && m.y > 0.5 {
         m
     } else {
         // No usable TrueType face on this machine: a coarse monospace estimate keeps layout sane.
         Vec2::new(
-            text.chars().count() as f32 * font.size * 0.55,
+            line.chars().count() as f32 * font.size * 0.55,
             font.size * 1.2,
         )
     }
@@ -199,24 +240,42 @@ pub fn paint_spec(
             });
         });
     }
-    ATLAS.with(|a| {
-        let (atlas, fonts) = &mut *a.borrow_mut();
-        atlas.paint_text_with_scale(
-            painter,
-            ctx,
-            None,
-            fonts,
-            "fallback",
-            font.name(),
-            720,
-            rect,
-            text,
-            color,
-            TextAlignment::NorthWest,
-            false,
-            tall_scale(font.size),
+    let line_h = (size.y / text.split('\n').count() as f32).max(1.0);
+    for (i, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let lw = measure_line(ctx, line, font).x;
+        let x = match anchor.x() {
+            egui::Align::LEFT => min.x,
+            egui::Align::Center => min.x + ((size.x - lw) * 0.5).floor(),
+            egui::Align::RIGHT => min.x + (size.x - lw),
+        };
+        let row = Rect::from_min_size(
+            Pos2::new(x, min.y + line_h * i as f32),
+            Vec2::new(lw, line_h),
         );
-    });
+        ATLAS.with(|a| {
+            VFS.with(|v| {
+                let (atlas, fonts) = &mut *a.borrow_mut();
+                atlas.paint_text_with_scale(
+                    painter,
+                    ctx,
+                    v.borrow().as_ref(),
+                    fonts,
+                    "fallback",
+                    font.name(),
+                    720,
+                    row,
+                    line,
+                    color,
+                    TextAlignment::NorthWest,
+                    false,
+                    tall_scale(font.size),
+                );
+            });
+        });
+    }
     rect
 }
 

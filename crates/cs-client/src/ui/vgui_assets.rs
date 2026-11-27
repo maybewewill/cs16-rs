@@ -109,6 +109,19 @@ pub fn show_tracker_window(
     cfg: &TrackerWindowCfg<'_>,
     add_contents: impl FnOnce(&mut egui::Ui, &mut VguiRuntime),
 ) {
+    show_tracker_window_ordered(ctx, runtime, open, cfg, egui::Order::Middle, add_contents);
+}
+
+/// [`show_tracker_window`] on an explicit layer order (a modal that must sit above the
+/// `Foreground` Server Browser uses `Order::Tooltip`).
+pub fn show_tracker_window_ordered(
+    ctx: &egui::Context,
+    runtime: &mut VguiRuntime,
+    open: &mut bool,
+    cfg: &TrackerWindowCfg<'_>,
+    order: egui::Order,
+    add_contents: impl FnOnce(&mut egui::Ui, &mut VguiRuntime),
+) {
     if !*open {
         return;
     }
@@ -117,6 +130,7 @@ pub fn show_tracker_window(
     let mut close_clicked = false;
     let resp = egui::Window::new(cfg.title)
         .id(egui::Id::unique(cfg.id))
+        .order(order)
         .title_bar(false)
         .default_pos(cfg.default_pos)
         .default_size(cfg.default_size)

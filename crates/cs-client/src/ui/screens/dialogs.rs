@@ -12,7 +12,7 @@ use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, TextureHandle, Vec2};
 
-use crate::ui::vgui_assets::{TrackerWindowCfg, show_tracker_window};
+use crate::ui::vgui_assets::{TrackerWindowCfg, show_tracker_window, show_tracker_window_ordered};
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 use crate::ui::vgui2::controls::{
     ListColumn, VguiListPanelState, draw_tracker_text_entry_rect, draw_vgui_progress_bar,
@@ -851,7 +851,7 @@ impl ServerPasswordUi {
         let enter_pressed = ctx.input(|i| i.key_pressed(Key::Enter));
         let esc_pressed = ctx.input(|i| i.key_pressed(Key::Escape));
 
-        show_tracker_window(
+        show_tracker_window_ordered(
             ctx,
             runtime,
             &mut open,
@@ -866,6 +866,8 @@ impl ServerPasswordUi {
                 steam_icon: d.steam_icon,
                 vfs: d.vfs,
             },
+            // Above the `Foreground` Server Browser it was opened from.
+            egui::Order::Tooltip,
             |ui, rt| {
                 let tc = dialog_tracker_ctx(ctx, d);
                 // `.res` coordinates are relative to the frame; the window content starts one

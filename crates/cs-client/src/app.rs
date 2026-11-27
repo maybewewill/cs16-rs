@@ -1180,6 +1180,7 @@ impl Cs16App {
             self.password_ui.password.clear();
             self.password_ui.open = true;
         }
+        self.menu_ui.server_browser.modal_open = self.password_ui.open;
     }
 
     fn save_config(&mut self) {
@@ -5779,11 +5780,13 @@ fn draw_quit_prompt(ctx: &egui::Context, labels: &[String; 4]) -> Option<bool> {
     let [title, text, ok, cancel] = labels;
     let mut decision = None;
     egui::Window::new(title.as_str())
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             let fg = ui.visuals().text_color();
+            fallback_text::label(ui, title.as_str(), 13.0, fg);
             let widgets = &ui.visuals().widgets;
             let style = fallback_text::ButtonStyle {
                 text: fg,

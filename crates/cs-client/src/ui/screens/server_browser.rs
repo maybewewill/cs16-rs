@@ -372,6 +372,8 @@ pub struct ServerBrowserUi {
     password_request: Option<String>,
     /// Set when the favourites list changed so the host persists it.
     favorites_dirty: bool,
+    /// A modal (the password dialog) is open above the browser: Escape belongs to it.
+    pub modal_open: bool,
 }
 
 impl Default for ServerBrowserUi {
@@ -428,6 +430,7 @@ impl Default for ServerBrowserUi {
             refresh: None,
             password_request: None,
             favorites_dirty: false,
+            modal_open: false,
         }
     }
 }
@@ -596,11 +599,11 @@ impl ServerBrowserUi {
     /// then `DialogServerPassword` is requested instead (`JoinServerWithPassword`), and the host
     /// connects with the typed password via [`take_password_request`](Self::take_password_request).
     pub fn begin_join(&mut self, srv: &ServerBrowserEntry) -> Option<String> {
+        self.record_history(srv.clone());
         if srv.password {
             self.password_request = Some(srv.addr.clone());
             None
         } else {
-            self.record_history(srv.clone());
             Some(srv.addr.clone())
         }
     }
@@ -921,6 +924,7 @@ impl ServerBrowserUi {
 
         let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape))
             && !self.add_dialog_open
+            && !self.modal_open
             && self.game_info.is_none();
         let mut connect_to: Option<String> = None;
 
@@ -3202,12 +3206,48 @@ mod tests {
         assert_eq!(sb.begin_join(&locked), None, "no connect before the password");
         assert_eq!(sb.take_password_request().as_deref(), Some("10.1.1.1:27015"));
         assert!(sb.take_password_request().is_none());
-        assert!(sb.history.is_empty());
+        assert_eq!(sb.history[0].addr, "10.1.1.1:27015", "History records the join attempt");
 
         let open = sample_entry("10.1.1.2:27015", "Counter-Strike", "de_dust2", 3, false);
         assert_eq!(sb.begin_join(&open).as_deref(), Some("10.1.1.2:27015"));
         assert!(sb.take_password_request().is_none());
         assert_eq!(sb.history[0].addr, "10.1.1.2:27015");
+    }
+
+    #[test]
+    fn gap_170_escape_belongs_to_the_password_modal_not_the_browser() {
+        let mut sb = ServerBrowserUi {
+            open: true,
+            modal_open: true,
+            ..Default::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            sb.show(
+                ui.ctx(),
+                &mut rt,
+                &ServerBrowserRenderCtx {
+                    vfs: None,
+                    loc: None,
+                    palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+                    steam_icon: None,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(sb.open, "Escape with the password modal open must not close the browser");
     }
 
     #[test]

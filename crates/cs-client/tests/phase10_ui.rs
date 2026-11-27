@@ -2110,3 +2110,136 @@ fn ui_main_buy_menu_ammo_captions_fit_single_line_without_clipping() {
         }
     }
 }
+
+/// Counts egui text shapes that would actually be visible (non-transparent): the smooth,
+/// anti-aliased `FontId`/`RichText` rendering retail never has.
+fn visible_egui_text(out: &egui::FullOutput) -> Vec<String> {
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t)
+                if t.override_text_color != Some(egui::Color32::TRANSPARENT)
+                    && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0) =>
+            {
+                Some(t.galley.text().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gap_162_main_screens_emit_no_visible_egui_text() {
+    let palette = palette();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::new(1280.0, 720.0),
+        )),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut rt = VguiRuntime::new();
+    let mut cvars = CVarRegistry::new_with_defaults();
+    cvars.info("log line");
+    let maps = vec!["de_dust2".to_string()];
+
+    let mut console = ConsoleUi::default();
+    console.open();
+    let mut opts = OptionsUi::default();
+    opts.open = true;
+    opts.tab = OptionsTab::Multiplayer;
+    let mut menu = MainMenuUi::default();
+    menu.new_game_open = true;
+    let mut browser = ServerBrowserUi::default();
+    browser.open = true;
+    browser.tab = ServerBrowserTab::Favorites;
+    browser.add_favorite(ServerBrowserEntry {
+        addr: "10.0.0.1:27015".into(),
+        name: "Test server".into(),
+        game: "Counter-Strike".into(),
+        map: "de_dust2".into(),
+        players: 3,
+        max_players: 16,
+        ping_ms: 40,
+        password: true,
+        vac: true,
+        spectate_port: false,
+    });
+    let mut password = ServerPasswordUi {
+        open: true,
+        target_addr: "10.0.0.1:27015".into(),
+        password: String::new(),
+    };
+    let mut loading = LoadingDialogUi {
+        visible: true,
+        status_text: "Connecting".into(),
+        ..Default::default()
+    };
+
+    let mut out = ctx.run_ui(raw, |ui| {
+        let c = ui.ctx();
+        console.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &ConsoleRenderCtx {
+                vfs: None,
+                loc: None,
+                available_maps: &maps,
+                palette,
+                steam_icon: None,
+            },
+        );
+        opts.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &OptionsRenderCtx {
+                vfs: None,
+                loc: None,
+                palette,
+                steam_icon: None,
+            },
+        );
+        menu.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &MainMenuRenderCtx {
+                vfs: None,
+                loc: None,
+                available_maps: &maps,
+                in_game: false,
+                bg_texture: None,
+                steam_icon: None,
+                palette,
+            },
+        );
+        browser.show(
+            c,
+            &mut rt,
+            &cs_client::ui::screens::ServerBrowserRenderCtx {
+                vfs: None,
+                loc: None,
+                palette,
+                steam_icon: None,
+            },
+        );
+        let d = DialogRenderCtx {
+            vfs: None,
+            loc: None,
+            palette,
+            steam_icon: None,
+        };
+        password.show(c, &mut rt, &d);
+        loading.show(c, &mut rt, &d);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() > 50, "screens must actually draw");
+    let leaked = visible_egui_text(&out);
+    assert!(
+        leaked.is_empty(),
+        "visible smooth egui text leaked on screens: {leaked:?}"
+    );
+}
