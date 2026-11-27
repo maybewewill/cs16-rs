@@ -283,7 +283,6 @@ pub(crate) fn write_spawn_tail(w: &mut MsgWriter) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use cs_proto48::crypto::com_unmunge2;
     use cs_proto48::messages::{ENTITY_NORMAL, SvcMessage, SvcParseContext, parse_svc_stream, svc};
@@ -475,10 +474,10 @@ mod tests {
         cvars.set("sv_maxvelocity", "1500");
         cvars.set("sv_bounce", "0.5");
         let world = Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".to_string(), "worldspawn".to_string()),
                 ("skyname".to_string(), "space".to_string()),
-            ]),
+            ],
         };
         let mv = move_vars(&cvars, &[world]);
         assert_eq!((mv.gravity, mv.stepsize), (600.0, 20.0));
@@ -500,10 +499,10 @@ mod tests {
         // A long name is cut to 31 bytes, from the lump and from the cvar alike.
         let long = "s".repeat(40);
         let world = Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".to_string(), "worldspawn".to_string()),
                 ("skyname".to_string(), long.clone()),
-            ]),
+            ],
         };
         assert_eq!(move_vars(&cvars, &[world]).sky_name, "s".repeat(31));
         cvars.set("sv_skyname", &long);

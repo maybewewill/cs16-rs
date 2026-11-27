@@ -132,6 +132,9 @@ pub struct EntVars {
     pub dmgtime: f32,
     /// Server time the radiation suit protection ends (`entvars_t::radsuit_finished`).
     pub radsuit_finished: f32,
+    /// `entvars_t::frags`: the frag count of a client; map entities use it as a latch
+    /// (`env_beverage`: a can is out until somebody takes it).
+    pub frags: f32,
     pub iuser1: i32,
     pub iuser2: i32,
     pub iuser3: i32,

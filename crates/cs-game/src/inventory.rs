@@ -1088,11 +1088,13 @@ pub(crate) fn drop_player_item(
         p.weapons &= !id.bit();
     }
     get_next_best_weapon(g, eng, slot, id);
-    // `UTIL_MakeVectors(pev->angles)` negates `angles.x` relative to `v_angle`.
+    // `UTIL_MakeVectors(pev->angles)`: retail passes the entity angles straight to
+    // `MAKE_VECTORS`; here `angles.x` is stored as `-pitch / 3` (see `pmove.rs`), so the pitch is
+    // negated back to the sign the retail forward vector has (looking down throws the box down).
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(model_angles_to_view(angles));
     if item_slot(id) == PRIMARY_WEAPON_SLOT
         && let Some(p) = player_mut(g, slot)
     {
@@ -1231,7 +1233,7 @@ pub(crate) fn drop_shield(
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(model_angles_to_view(angles));
     remove_shield(g, eng, slot);
     if !deploy && let Some(p) = player_mut(g, slot) {
         p.rebuy_record.shield = false;
@@ -1732,6 +1734,12 @@ impl GameEntity for WeaponBox {
             let mut at = 0;
             while at < self.items[i].len() {
                 let item_id = self.items[i][at].weapon.id;
+                // Retail mp.dll (`0x100c1270`): a shield owner does not touch a box that holds
+                // the dual Elites at all (the whole `Touch` returns here).
+                if item_id == WeaponId::Elite && player_ref(g, slot).is_some_and(|p| p.owns_shield)
+                {
+                    return;
+                }
                 if item_id == WeaponId::C4 {
                     // Vanilla (`!REGAMEDLL_FIXES`): only living terrorists pick up the bomb.
                     let is_living_t = player_ref(g, slot)
@@ -1805,6 +1813,10 @@ impl GameEntity for WeaponBox {
                         self.items[i].remove(at);
                         continue;
                     }
+                } else if i == PRIMARY_WEAPON_SLOT
+                    && player_ref(g, slot).is_some_and(|p| p.owns_shield)
+                {
+                    // A shield owner cannot take a primary weapon: it stays in the box.
                 } else {
                     let item = self.items[i].remove(at);
                     if add_player_item(g, eng, slot, item) {
@@ -2432,4 +2444,10 @@ impl GameEntity for GamePlayerEquip {
             }
         }
     }
+}
+
+/// `pev->angles` of a player as `UTIL_MakeVectors` sees it in retail: this port stores the model
+/// pitch as `-pitch / 3`, so `angles.x` is negated before [`angle_vectors`](cs_sim::pm::math).
+pub(crate) fn model_angles_to_view(angles: Vec3) -> Vec3 {
+    Vec3::new(-angles.x, angles.y, angles.z)
 }

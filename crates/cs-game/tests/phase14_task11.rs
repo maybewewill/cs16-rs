@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::collections::HashMap;
 
 use cs_assets::bsp::Entity;
 use cs_cvar::CVarRegistry;
@@ -23,7 +22,7 @@ fn entity(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 

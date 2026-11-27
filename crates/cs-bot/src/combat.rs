@@ -359,7 +359,9 @@ pub fn step_combat(state: &mut BotCombatState, input: &CombatInput<'_>) -> Comba
         let ready_weapon = select_out_of_combat_weapon(&input.inventory, input.restrictions);
         out.desired_weapon = Some(ready_weapon);
         let active_needs_reload = active_clip_and_reserve(&input.inventory, ready_weapon)
-            .is_some_and(|(clip, max_clip, reserve)| reserve > 0 && clip < (max_clip / 3).max(1));
+            .is_some_and(|(clip, max_clip, reserve)| {
+                reserve > 0 && clip < max_clip && clip < (max_clip / 3).max(1)
+            });
         if active_needs_reload && input.inventory.active_weapon == Some(ready_weapon) {
             out.reload = true;
         }
@@ -966,10 +968,14 @@ fn needs_reload(inv: &CombatInventory) -> bool {
 }
 
 fn active_clip_and_reserve(inv: &CombatInventory, w: BotWeapon) -> Option<(u16, u16, u16)> {
+    let max_clip = w.max_clip();
+    if max_clip == 0 {
+        return None;
+    }
     if inv.primary == Some(w) {
-        Some((inv.primary_clip, 30, inv.primary_reserve))
+        Some((inv.primary_clip, max_clip, inv.primary_reserve))
     } else if inv.secondary == Some(w) {
-        Some((inv.secondary_clip, 12, inv.secondary_reserve))
+        Some((inv.secondary_clip, max_clip, inv.secondary_reserve))
     } else {
         None
     }
@@ -1014,6 +1020,75 @@ mod tests {
             is_moving: false,
             has_primary: true,
         }
+    }
+
+    fn idle_reload(primary: BotWeapon, clip: u16, reserve: u16) -> bool {
+        let prof = BotProfile::fallback("Shawn", BotDifficulty::Normal);
+        let restrictions = WeaponRestrictions::default();
+        let mut state = BotCombatState::default();
+        let inv = CombatInventory {
+            primary: Some(primary),
+            primary_clip: clip,
+            primary_reserve: reserve,
+            active_weapon: Some(primary),
+            ..Default::default()
+        };
+        step_combat(
+            &mut state,
+            &CombatInput {
+                dt: 0.05,
+                self_pos: Vec3::ZERO,
+                self_eye: Vec3::new(0.0, 0.0, 64.0),
+                self_vel: Vec3::ZERO,
+                current_yaw_deg: 0.0,
+                current_pitch_deg: 0.0,
+                punch_angle_deg: Vec3::ZERO,
+                current_fov: 90,
+                on_ground: true,
+                is_crouching: false,
+                health: 100.0,
+                flash_alpha: 0.0,
+                inventory: inv,
+                visible_enemies: &[],
+                grenade_request: None,
+                look_at_override: None,
+                profile: &prof,
+                difficulty: BotDifficulty::Normal,
+                restrictions: &restrictions,
+                rng_seed: 3,
+            },
+        )
+        .reload
+    }
+
+    #[test]
+    fn gap_096_full_shotgun_clip_never_requests_reload() {
+        // Retail clips: M3 8, XM1014 7. Full magazines must not loop IN_RELOAD.
+        assert!(!idle_reload(BotWeapon::M3, 8, 32));
+        assert!(!idle_reload(BotWeapon::Xm1014, 7, 32));
+        assert!(!idle_reload(BotWeapon::Awp, 10, 30));
+        // Low magazines (< max/3) still reload.
+        assert!(idle_reload(BotWeapon::M3, 1, 32));
+        assert!(idle_reload(BotWeapon::Xm1014, 1, 32));
+        assert!(idle_reload(BotWeapon::Ak47, 5, 90));
+        // Per-weapon clip table is reported by the combat helper.
+        let inv = CombatInventory {
+            primary: Some(BotWeapon::M3),
+            primary_clip: 8,
+            primary_reserve: 32,
+            secondary: Some(BotWeapon::Deagle),
+            secondary_clip: 7,
+            secondary_reserve: 35,
+            ..Default::default()
+        };
+        assert_eq!(
+            active_clip_and_reserve(&inv, BotWeapon::M3),
+            Some((8, 8, 32))
+        );
+        assert_eq!(
+            active_clip_and_reserve(&inv, BotWeapon::Deagle),
+            Some((7, 7, 35))
+        );
     }
 
     #[test]

@@ -92,13 +92,18 @@ fn parse_team(s: &str) -> Option<Team> {
     }
 }
 
-/// `multi_manager` (`CMultiManager`): schedules sorted target activations at per-key delays.
+/// `multi_manager` (`CMultiManager`, retail mp.dll `ManagerUse` `0x100b3c60`, `ManagerThink`
+/// `0x100b3b70`): schedules sorted target activations at per-key delays. A manager that is
+/// running ignores `Use` until its last target has fired (retail `SetUse(NULL)`); one with
+/// `SF_MULTIMAN_THREAD` clones itself on every use (`SF_MULTIMAN_CLONE` marks the clone), runs the
+/// timeline on the clone and the clone removes itself when done. Retail has no loop flag.
 #[derive(Default)]
 pub(crate) struct MultiManager {
     entries: Vec<(String, f32)>,
     index: usize,
     start_time: f64,
     activator: Option<EdictId>,
+    /// A timeline is running (`Use` disabled until it ends).
     active: bool,
 }
 
@@ -109,6 +114,10 @@ impl GameEntity for MultiManager {
 
     fn object_caps(&self) -> i32 {
         FCAP_ACROSS_TRANSITION
+    }
+
+    fn has_target(&self, targetname: &str) -> bool {
+        self.entries.iter().any(|(t, _)| t == targetname)
     }
 
     fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, keys: &[(String, String)]) -> bool {
@@ -137,22 +146,28 @@ impl GameEntity for MultiManager {
         eng: &mut EngineApi<'_>,
         id: EdictId,
         activator: Option<EdictId>,
-        _caller: Option<EdictId>,
-        _use_type: UseType,
-        _value: f32,
+        caller: Option<EdictId>,
+        use_type: UseType,
+        value: f32,
     ) {
         let spawnflags = eng.ent(id).map_or(0, |v| v.spawnflags);
-        if self.active && (spawnflags & (SF_MULTIMAN_THREAD | SF_MULTIMAN_CLONE)) == 0 {
+        // `ShouldClone`: not a clone itself, and `SF_MULTIMAN_THREAD`.
+        if spawnflags & SF_MULTIMAN_CLONE == 0 && spawnflags & SF_MULTIMAN_THREAD != 0 {
+            if let Some(clone) = self.clone_manager(eng, id) {
+                crate::entity::use_entity(g, eng, clone, activator, caller, use_type, value);
+            }
             return;
         }
-        if self.entries.is_empty() {
+        if self.active {
             return;
         }
         self.active = true;
         self.index = 0;
         self.start_time = eng.time();
         self.activator = activator;
-        self.fire_due(g, eng, id);
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = self.start_time;
+        }
     }
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
@@ -168,16 +183,48 @@ impl GameEntity for MultiManager {
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = 0.0;
         }
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_MULTIMAN_CLONE != 0)
+        {
+            util_remove(eng, id);
+        }
     }
 }
 
 impl MultiManager {
+    /// `CMultiManager::Clone`: a new entity with a copy of this one's variables (the clone keeps
+    /// its own edict), `SF_MULTIMAN_CLONE` set and the same target list.
+    fn clone_manager(&self, eng: &mut EngineApi<'_>, id: EdictId) -> Option<EdictId> {
+        let vars = eng.ent(id)?.clone();
+        let clone = eng.create_entity("multi_manager")?;
+        *eng.ent_mut(clone)? = vars;
+        eng.ent_mut(clone)?.spawnflags |= SF_MULTIMAN_CLONE;
+        crate::entity::attach(
+            eng,
+            clone,
+            Box::new(MultiManager {
+                entries: self.entries.clone(),
+                ..Default::default()
+            }),
+        );
+        Some(clone)
+    }
+
     fn fire_due(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         let elapsed = (eng.time() - self.start_time) as f32;
         while self.index < self.entries.len() && self.entries[self.index].1 <= elapsed + 1e-4 {
             let target = self.entries[self.index].0.clone();
             self.index += 1;
-            fire_targets(g, eng, &target, self.activator, Some(id), UseType::Toggle, 0.0);
+            fire_targets(
+                g,
+                eng,
+                &target,
+                self.activator,
+                Some(id),
+                UseType::Toggle,
+                0.0,
+            );
         }
         if self.index < self.entries.len() {
             let next_delay = f64::from(self.entries[self.index].1);
@@ -185,20 +232,38 @@ impl MultiManager {
                 v.nextthink = self.start_time + next_delay;
             }
         } else {
+            // All targets fired: allow re-use; a clone is removed.
             self.active = false;
+            let is_clone = eng
+                .ent(id)
+                .is_some_and(|v| v.spawnflags & SF_MULTIMAN_CLONE != 0);
             if let Some(v) = eng.ent_mut(id) {
                 v.nextthink = 0.0;
+            }
+            if is_clone {
+                util_remove(eng, id);
             }
         }
     }
 }
 
-/// `multisource` (`CMultiSource`): multi-input master gate that requires all callers active.
+/// `MS_MAX_TARGETS` of `CMultiSource`.
+const MULTISOURCE_MAX_TARGETS: usize = 32;
+/// Delay of `CMultiSource::Spawn`'s `Register` think.
+const MULTISOURCE_REGISTER_DELAY: f64 = 0.1;
+
+/// `multisource` (`CMultiSource`, retail mp.dll `Register` `0x1005c1a0`, `Use` `0x1005d6a0`):
+/// master gate that is triggered once every registered input is on. The inputs are registered
+/// 0.1 s after spawn by a think: the entities whose `target` is this one's `targetname`, then the
+/// `multi_manager`s that fire it (32 at most). Until then it is not triggered. Its `Restart` is
+/// empty in retail: a round restart keeps the inputs' state.
 #[derive(Default)]
 pub(crate) struct MultiSource {
     globalstate: String,
     entities: Vec<EdictId>,
-    triggered: u32,
+    triggered: [bool; MULTISOURCE_MAX_TARGETS],
+    /// `SF_MULTI_INIT` cleared by `Register`.
+    registered: bool,
 }
 
 impl GameEntity for MultiSource {
@@ -213,13 +278,60 @@ impl GameEntity for MultiSource {
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         self.globalstate = key_str(keys, "globalstate").unwrap_or("").to_string();
         self.entities.clear();
-        self.triggered = 0;
+        self.triggered = [false; MULTISOURCE_MAX_TARGETS];
+        self.registered = false;
+        let now = eng.time();
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_NOT;
+            v.nextthink = now + MULTISOURCE_REGISTER_DELAY;
         }
         true
     }
 
+    /// `CMultiSource::Register`.
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.registered {
+            return;
+        }
+        self.entities.clear();
+        let name = eng
+            .ent(id)
+            .map(|v| v.targetname.clone())
+            .unwrap_or_default();
+        if !name.is_empty() {
+            for other in eng.entity_ids() {
+                if self.entities.len() >= MULTISOURCE_MAX_TARGETS {
+                    break;
+                }
+                if other != id
+                    && eng.ent(other).is_some_and(|v| v.target == name)
+                    && eng.private::<Box<dyn GameEntity>>(other).is_some()
+                {
+                    self.entities.push(other);
+                }
+            }
+            let mut after = None;
+            while let Some(manager) = eng.find_by_classname(after, "multi_manager") {
+                after = Some(manager);
+                if self.entities.len() >= MULTISOURCE_MAX_TARGETS {
+                    break;
+                }
+                if eng
+                    .private::<Box<dyn GameEntity>>(manager)
+                    .is_some_and(|e| e.has_target(&name))
+                {
+                    self.entities.push(manager);
+                }
+            }
+        }
+        self.registered = true;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = 0.0;
+        }
+    }
+
+    /// `CMultiSource::Use`: a use always toggles the caller's input (retail looks the caller up
+    /// in the list; one that is not found toggles the last input, as `i` ends at the count).
     fn use_(
         &mut self,
         g: &mut GameState,
@@ -227,27 +339,31 @@ impl GameEntity for MultiSource {
         id: EdictId,
         activator: Option<EdictId>,
         caller: Option<EdictId>,
-        use_type: UseType,
+        _use_type: UseType,
         _value: f32,
     ) {
-        let source = caller.unwrap_or(id);
-        let idx = if let Some(pos) = self.entities.iter().position(|&e| e == source) {
-            pos
-        } else if self.entities.len() < 32 {
-            self.entities.push(source);
-            self.entities.len() - 1
-        } else {
-            0
-        };
-        let mask = 1_u32 << idx;
-        match use_type {
-            UseType::On => self.triggered |= mask,
-            UseType::Off => self.triggered &= !mask,
-            UseType::Toggle => self.triggered ^= mask,
-            UseType::Set => {}
+        let total = self.entities.len();
+        let mut i = 0;
+        if total > 0 {
+            loop {
+                let hit = Some(self.entities[i]) == caller;
+                i += 1;
+                if hit || i >= total {
+                    break;
+                }
+            }
+        }
+        if i >= 1 {
+            self.triggered[i - 1] ^= true;
         }
         if self.is_triggered(g, eng, id, activator) {
-            use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
+            // `SUB_UseTargets(NULL, m_globalstate ? USE_ON : USE_TOGGLE, 0)`.
+            let use_type = if self.globalstate.is_empty() {
+                UseType::Toggle
+            } else {
+                UseType::On
+            };
+            use_targets(g, eng, id, None, use_type, 0.0);
         }
     }
 
@@ -258,22 +374,15 @@ impl GameEntity for MultiSource {
         _id: EdictId,
         _activator: Option<EdictId>,
     ) -> bool {
-        if !self.globalstate.is_empty() && g.global_states.get(&self.globalstate).copied().unwrap_or(0) != 1 {
+        // Still initializing?
+        if !self.registered {
             return false;
         }
-        if self.entities.is_empty() {
-            return !self.globalstate.is_empty();
+        if self.triggered[..self.entities.len()].iter().any(|t| !t) {
+            return false;
         }
-        let expected = if self.entities.len() >= 32 {
-            u32::MAX
-        } else {
-            (1_u32 << self.entities.len()) - 1
-        };
-        (self.triggered & expected) == expected
-    }
-
-    fn restart(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {
-        self.triggered = 0;
+        self.globalstate.is_empty()
+            || g.global_states.get(&self.globalstate).copied().unwrap_or(0) == 1
     }
 }
 
@@ -311,7 +420,8 @@ impl GameEntity for EnvGlobal {
     fn think(&mut self, g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {
         if !self.spawn_init_done {
             self.spawn_init_done = true;
-            g.global_states.insert(self.globalstate.clone(), self.initialstate);
+            g.global_states
+                .insert(self.globalstate.clone(), self.initialstate);
         }
     }
 
@@ -528,9 +638,20 @@ impl GameEntity for GamePlayerHurt {
             return;
         };
         if let Some(slot) = player_slot(g, eng, act) {
-            player::take_damage(g, eng, slot as u8, Some(id), Some(id), self.damage, dmg::GENERIC);
+            player::take_damage(
+                g,
+                eng,
+                slot as u8,
+                Some(id),
+                Some(id),
+                self.damage,
+                dmg::GENERIC,
+            );
         }
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_PKILL_FIREONCE != 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_PKILL_FIREONCE != 0)
+        {
             self.disabled = true;
         }
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
@@ -578,7 +699,8 @@ impl GameEntity for GamePlayerTeam {
         let Some(slot) = player_slot(g, eng, act) else {
             return;
         };
-        let Some((target, spawnflags)) = eng.ent(id).map(|v| (v.target.clone(), v.spawnflags)) else {
+        let Some((target, spawnflags)) = eng.ent(id).map(|v| (v.target.clone(), v.spawnflags))
+        else {
             return;
         };
         let Some(new_team) = g
@@ -610,7 +732,15 @@ impl GameEntity for GamePlayerTeam {
             messages::score_info(eng, act.index, p);
         }
         if spawnflags & (SF_PTEAM_KILL | SF_PTEAM_GIB) != 0 {
-            player::take_damage(g, eng, slot as u8, Some(id), Some(id), 10000.0, dmg::GENERIC);
+            player::take_damage(
+                g,
+                eng,
+                slot as u8,
+                Some(id),
+                Some(id),
+                10000.0,
+                dmg::GENERIC,
+            );
         }
         if spawnflags & SF_PTEAM_FIREONCE != 0 {
             self.disabled = true;
@@ -744,19 +874,24 @@ impl GameEntity for GameTeamMaster {
             if let Some(name) = eng.ent(id).map(|v| v.targetname.clone())
                 && !name.is_empty()
             {
-                g.global_states.insert(format!("__team_master:{name}"), self.team_index);
+                g.global_states
+                    .insert(format!("__team_master:{name}"), self.team_index);
             }
             return;
         }
         if let Some(name) = eng.ent(id).map(|v| v.targetname.clone())
             && !name.is_empty()
         {
-            g.global_states.insert(format!("__team_master:{name}"), self.team_index);
+            g.global_states
+                .insert(format!("__team_master:{name}"), self.team_index);
         }
         if !self.is_triggered(g, eng, id, activator) {
             return;
         }
-        if eng.ent(id).is_some_and(|v| v.spawnflags & SF_TEAMMASTER_FIREONCE != 0) {
+        if eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_TEAMMASTER_FIREONCE != 0)
+        {
             self.disabled = true;
         }
         use_targets(g, eng, id, activator, self.trigger_type, 0.0);
@@ -896,7 +1031,9 @@ impl GameEntity for GameText {
         if !is_master_triggered(g, eng, &self.master, activator) {
             return;
         }
-        let all = eng.ent(id).is_some_and(|v| v.spawnflags & SF_ENVTEXT_ALLPLAYERS != 0);
+        let all = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_ENVTEXT_ALLPLAYERS != 0);
         let dest = if all {
             MsgDest::All
         } else if let Some(slot) = activator.and_then(|a| player_slot(g, eng, a)) {
@@ -958,8 +1095,9 @@ impl GameEntity for GameZonePlayer {
         _use_type: UseType,
         _value: f32,
     ) {
-        let Some((mins, maxs, ignore_clients)) =
-            eng.ent(id).map(|v| (v.absmin, v.absmax, v.spawnflags & SF_GZP_NO_CLIENTS != 0))
+        let Some((mins, maxs, ignore_clients)) = eng
+            .ent(id)
+            .map(|v| (v.absmin, v.absmax, v.spawnflags & SF_GZP_NO_CLIENTS != 0))
         else {
             return;
         };
@@ -967,7 +1105,10 @@ impl GameEntity for GameZonePlayer {
         let mut outside = 0_i32;
         if !ignore_clients {
             for slot in 0..eng.max_clients() {
-                if !g.players[usize::from(slot)].as_ref().is_some_and(|p| p.alive) {
+                if !g.players[usize::from(slot)]
+                    .as_ref()
+                    .is_some_and(|p| p.alive)
+                {
                     continue;
                 }
                 let pe = eng.client_edict(slot);
@@ -981,21 +1122,53 @@ impl GameEntity for GameZonePlayer {
                 if intersects {
                     inside += 1;
                     if !self.in_target.is_empty() {
-                        fire_targets(g, eng, &self.in_target, Some(pe), Some(id), UseType::Toggle, 0.0);
+                        fire_targets(
+                            g,
+                            eng,
+                            &self.in_target,
+                            Some(pe),
+                            Some(id),
+                            UseType::Toggle,
+                            0.0,
+                        );
                     }
                 } else {
                     outside += 1;
                     if !self.out_target.is_empty() {
-                        fire_targets(g, eng, &self.out_target, Some(pe), Some(id), UseType::Toggle, 0.0);
+                        fire_targets(
+                            g,
+                            eng,
+                            &self.out_target,
+                            Some(pe),
+                            Some(id),
+                            UseType::Toggle,
+                            0.0,
+                        );
                     }
                 }
             }
         }
         if !self.in_count.is_empty() {
-            fire_targets(g, eng, &self.in_count, None, Some(id), UseType::Set, inside as f32);
+            fire_targets(
+                g,
+                eng,
+                &self.in_count,
+                None,
+                Some(id),
+                UseType::Set,
+                inside as f32,
+            );
         }
         if !self.out_count.is_empty() {
-            fire_targets(g, eng, &self.out_count, None, Some(id), UseType::Set, outside as f32);
+            fire_targets(
+                g,
+                eng,
+                &self.out_count,
+                None,
+                Some(id),
+                UseType::Set,
+                outside as f32,
+            );
         }
     }
 }

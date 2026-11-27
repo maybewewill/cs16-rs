@@ -252,7 +252,8 @@ impl PrecacheTables {
             return;
         };
         match StudioPoseData::parse(&bytes) {
-            Ok(model) => {
+            Ok(mut model) => {
+                attach_sequence_groups(&mut model, name, loader.as_ref());
                 let model = Arc::new(model);
                 if self.studio_by_name.len() >= MAX_STUDIO_CACHE {
                     // Full: drop the models this map does not use before taking a new one.
@@ -520,6 +521,29 @@ impl Table {
 
 fn key(name: &str) -> String {
     name.replace('\\', "/").to_ascii_lowercase()
+}
+
+/// `R_GetAnim`: the animations of a sequence in another group are in the `IDSQ` file the model
+/// names (`mstudioseqgroup_t::name`). Reads each such file through `loader` (the name as the
+/// model spells it first, then in lower case, as lookups are case-insensitive) and hands it to
+/// the model. A group whose file is missing or is not an `IDSQ` v10 file is reported and left
+/// unloaded: its sequences cannot be posed, so the model is traced as a box for them.
+fn attach_sequence_groups(
+    model: &mut StudioPoseData,
+    model_name: &str,
+    loader: &(dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync),
+) {
+    for (group, path) in model.external_groups() {
+        let lower = path.to_ascii_lowercase();
+        let bytes = loader(&path).or_else(|| (lower != path).then(|| loader(&lower)).flatten());
+        let Some(bytes) = bytes else {
+            tracing::warn!(model = model_name, group, path, "sequence group file not found");
+            continue;
+        };
+        if let Err(error) = model.attach_group(group, &bytes) {
+            tracing::warn!(model = model_name, group, path, %error, "sequence group file refused");
+        }
+    }
 }
 
 #[cfg(test)]

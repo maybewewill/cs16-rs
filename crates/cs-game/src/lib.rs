@@ -31,6 +31,7 @@ pub mod hud_misc;
 pub mod intro;
 pub mod inventory;
 pub mod io;
+pub mod hl_items;
 pub mod items;
 pub mod kz;
 pub mod mapcycle;
@@ -941,6 +942,65 @@ impl CsGame {
                 0.0,
             );
         });
+    }
+
+    /// Makes and spawns an entity of `classname` with the map `keys` now, as the map loader
+    /// does; `None` when the class is unknown or its spawn refuses. For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_spawn_entity(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        classname: &str,
+        keys: &[(String, String)],
+    ) -> Option<EdictId> {
+        let mut entity = entity::create_entity(classname)?;
+        let id = eng.create_entity(classname)?;
+        eng.apply_map_keys(id, keys);
+        if !entity.spawn(eng, id, keys) {
+            eng.remove_entity(id);
+            return None;
+        }
+        if entity.is_delay() {
+            targets::note_keys(&mut self.state, id, keys);
+        }
+        entity::attach(eng, id, entity);
+        eng.link_entity(id, false);
+        Some(id)
+    }
+
+    /// Gives or takes the suit bit of `slot` (`pev->weapons & (1 << WEAPON_SUIT)`) and tells
+    /// whether the player carries the long-jump module. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_suit(&mut self, slot: u8, suit: bool) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            if suit {
+                p.weapons |= 1 << weapons::WEAPON_SUIT;
+            } else {
+                p.weapons &= !(1 << weapons::WEAPON_SUIT);
+            }
+        }
+    }
+
+    /// Whether `slot` has the suit bit, the long-jump module and the counters of the antidote
+    /// and security items. For tests only (cargo feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_hl_items(&self, slot: u8) -> Option<(bool, bool, [i32; 4])> {
+        let p = self.state.players.get(usize::from(slot))?.as_ref()?;
+        Some((
+            p.weapons & (1 << weapons::WEAPON_SUIT) != 0,
+            p.long_jump,
+            p.rg_items,
+        ))
     }
 
     /// `GiveNamedItem` for `slot`. For tests only (cargo feature `test-hooks`).

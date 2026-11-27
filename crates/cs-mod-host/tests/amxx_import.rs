@@ -4,7 +4,6 @@
 //! and `ServerModHost` + `AmxxRuntime`, while strictly rejecting path traversal, symlink escapes,
 //! and oversized files.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,16 +117,16 @@ fn build_greeter_amxx(plugin_title: &str, boot_marker: &str) -> Vec<u8> {
 fn spawn_map() -> ServerMap {
     let ents = vec![
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_start".into()),
                 ("origin".into(), "0 0 64".into()),
-            ]),
+            ],
         },
         Entity {
-            properties: HashMap::from([
+            properties: vec![
                 ("classname".into(), "info_player_deathmatch".into()),
                 ("origin".into(), "128 0 64".into()),
-            ]),
+            ],
         },
     ];
     ServerMap::stub_with_entities("de_dust2", ents)

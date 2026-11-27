@@ -1,6 +1,7 @@
 //! GoldSrc binary & text asset parsers (`WAD3`, `BSP v30`, `MDL v10`, `SPR v2`, `materials.txt`,
 //! `TrackerScheme.res`, `BackgroundLayout.txt`, `hud.txt`, Skybox TGA).
 
+pub mod bounds;
 pub mod bsp;
 pub mod demo_pack;
 pub mod gamma;

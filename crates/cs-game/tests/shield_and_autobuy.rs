@@ -458,3 +458,153 @@ fn game_player_equip_gives_configured_weapons_on_spawn_and_use() {
         assert!(p.has_defuser);
     });
 }
+
+fn ct_in_zone(b: &mut Bench) {
+    b.run(|game, eng| {
+        game.test_set_not_killed(0, false);
+        assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        game.place_player(eng, 0, Vec3::new(200.0, 0.0, 0.0));
+        game.state_mut().players[0].as_mut().unwrap().money = 16000;
+    });
+    settle_zone(b);
+}
+
+#[test]
+fn gap_056_cl_autobuy_ignores_its_arguments_like_retail() {
+    // Retail mp.dll (0x100610e0, "cl_autobuy" -> 0x100941f0) runs `AutoBuy()` without looking at
+    // the command's arguments: the list from `cl_setautobuy` decides what is bought.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "usp", "deagle", "glock", "famas"]);
+    ct_in_zone(&mut b);
+    command_argv(&mut b, 0, &["cl_autobuy", "ak47", "awp"]);
+    b.run(|game, _| {
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(cs_game::inventory::has_player_item(p, WeaponId::Famas), "list wins");
+        assert!(!cs_game::inventory::has_player_item(p, WeaponId::Awp), "arguments ignored");
+    });
+}
+
+#[test]
+fn gap_056_autobuy_is_refused_after_the_buy_time_like_can_player_buy() {
+    // Retail `CanPlayerBuy` (mp.dll 0x10094720): `time - round start > mp_buytime * 60` refuses,
+    // no exemption of any period.
+    let mut b = setup_bench(zone_map(), 2);
+    b.run(|_, eng| eng.set_cvar("mp_buytime", "0.25"));
+    b.run(|game, eng| game.restart_round_now(eng));
+    ct_in_zone(&mut b);
+    b.step(1700);
+    command(&mut b, 0, "autobuy");
+    b.run(|game, _| {
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(!cs_game::inventory::has_player_item(p, WeaponId::M4a1));
+        assert_eq!(p.money, 16000, "nothing was bought");
+    });
+}
+
+fn has(b: &mut Bench, id: WeaponId) -> bool {
+    b.run(move |game, _| {
+        cs_game::inventory::has_player_item(game.state().players[0].as_ref().unwrap(), id)
+    })
+}
+
+fn money_of(b: &mut Bench) -> i32 {
+    b.run(|game, _| game.state().players[0].as_ref().unwrap().money)
+}
+
+#[test]
+fn gap_056_held_pistol_counts_as_the_bought_secondary_so_the_list_drains_nothing() {
+    // Retail `ParseAutoBuy` (mp.dll 0x1009aa30): after each command, the pistol slot head equal
+    // to the entry sets `boughtSecondary`, a pistol the player already holds included. The
+    // CT starts with the USP: `usp` fails (already owned) but counts, `deagle` / `glock` are
+    // skipped, no money moves.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "usp", "deagle", "glock"]);
+    ct_in_zone(&mut b);
+    assert!(has(&mut b, WeaponId::Usp));
+    command(&mut b, 0, "autobuy");
+    assert!(has(&mut b, WeaponId::Usp));
+    assert!(!has(&mut b, WeaponId::Deagle), "the deagle was not bought");
+    assert_eq!(money_of(&mut b), 16000, "nothing was bought");
+}
+
+#[test]
+fn gap_056_held_deagle_is_replaced_by_the_first_pistol_of_the_list() {
+    // The player holds a non-default pistol, the list is `usp deagle glock`: the first entry is
+    // bought (it replaces the Deagle) and the rest of the pistols are skipped.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "usp", "deagle", "glock"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "deagle");
+    assert!(has(&mut b, WeaponId::Deagle));
+    let before = money_of(&mut b);
+    command(&mut b, 0, "autobuy");
+    assert!(has(&mut b, WeaponId::Usp));
+    assert!(!has(&mut b, WeaponId::Deagle) && !has(&mut b, WeaponId::Glock18));
+    assert_eq!(before - money_of(&mut b), 500, "one USP and no other pistol");
+}
+
+#[test]
+fn gap_056_held_pistol_later_in_the_list_still_blocks_the_following_pistols() {
+    // Holding the Deagle with `deagle usp`: `deagle` counts as bought, `usp` is skipped.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "deagle", "usp"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "deagle");
+    let before = money_of(&mut b);
+    command(&mut b, 0, "autobuy");
+    assert!(has(&mut b, WeaponId::Deagle) && !has(&mut b, WeaponId::Usp));
+    assert_eq!(money_of(&mut b), before);
+}
+
+#[test]
+fn gap_056_held_primary_does_not_stop_the_first_primary_of_the_list() {
+    // Retail runs the buy command whatever the player carries: the CT holds the M4A1 and the
+    // list starts with `famas`, which is bought over it; `m4a1` is then skipped.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "famas", "m4a1"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "m4a1");
+    assert!(has(&mut b, WeaponId::M4a1));
+    command(&mut b, 0, "autobuy");
+    assert!(has(&mut b, WeaponId::Famas) && !has(&mut b, WeaponId::M4a1));
+}
+
+#[test]
+fn gap_056_held_primary_in_the_list_counts_as_bought() {
+    // `m4a1 famas` while holding the M4A1: `m4a1` fails (owned) but counts, `famas` is skipped.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "m4a1", "famas", "vest"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "m4a1");
+    let before = money_of(&mut b);
+    command(&mut b, 0, "autobuy");
+    assert!(has(&mut b, WeaponId::M4a1) && !has(&mut b, WeaponId::Famas));
+    assert_eq!(before - money_of(&mut b), 650, "only the vest was bought");
+}
+
+#[test]
+fn gap_056_autobuy_ignores_tokens_that_are_not_in_the_retail_table() {
+    // `primaryammo`, `nvg` and `hegrenade` are rebuy names, not autobuy aliases (the table at
+    // mp.dll 0x100f7000 has `primammo`, `nvgs`, `hegren`): nothing is bought.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "primaryammo", "nvg", "hegrenade", "idfdefender"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "autobuy");
+    assert_eq!(money_of(&mut b), 16000);
+}
+
+#[test]
+fn gap_056_rebuy_buys_the_primary_weapon_only_while_the_primary_slot_is_empty() {
+    // Retail `Rebuy` (mp.dll 0x1009d440): `primaryWeapon` is bought only when the primary slot
+    // is empty, so a player who holds another primary keeps it.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setrebuy", "PrimaryWeapon"]);
+    ct_in_zone(&mut b);
+    command(&mut b, 0, "famas");
+    // The rebuy record now names the Famas; the player swaps to the M4A1 by hand.
+    command(&mut b, 0, "m4a1");
+    let before = money_of(&mut b);
+    command(&mut b, 0, "rebuy");
+    assert!(has(&mut b, WeaponId::M4a1) && !has(&mut b, WeaponId::Famas));
+    assert_eq!(money_of(&mut b), before);
+}
