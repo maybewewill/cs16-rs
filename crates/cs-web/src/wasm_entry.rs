@@ -878,6 +878,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
                 if let Some(r) = &mut g.renderer {
                     r.clear_model_caches();
                     r.load_map(&bsp, &sky);
+                    r.set_detail_textures(&cs_assets::detail::load_detail_textures(
+                        &vfs, &map_name,
+                    ));
                     let _ = r.prewarm_default_combat_assets(&vfs);
                 }
             }
@@ -1097,6 +1100,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         state, renderer, ..
     } = &mut *g;
     if let Some(r) = renderer {
+        r.set_detail_textures_enabled(
+            state.cvars.get_bool("r_detailtextures")
+                && state.cvars.get_bool("r_detailtexturessupported"),
+        );
         if let Some((sky_vec, sky_color)) = movevars_sky {
             r.set_sky_lighting(sky_vec, sky_color);
         }

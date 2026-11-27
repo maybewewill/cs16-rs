@@ -39,16 +39,18 @@ enum NewGameTab {
 
 const BOT_DIFFICULTIES: [(i32, &str); 4] = [(0, "Easy"), (1, "Normal"), (2, "Hard"), (3, "Expert")];
 
-/// `bot_allow_*` weapon-class cvars of the bot page, with their checkbox labels.
-const BOT_WEAPON_CLASSES: [(&str, &str); 8] = [
-    ("bot_allow_pistols", "Pistols"),
-    ("bot_allow_shotguns", "Shotguns"),
-    ("bot_allow_sub_machine_guns", "Sub-machine guns"),
-    ("bot_allow_rifles", "Rifles"),
-    ("bot_allow_snipers", "Sniper rifles"),
-    ("bot_allow_machine_guns", "Machine guns"),
-    ("bot_allow_grenades", "Grenades"),
-    ("bot_allow_shield", "Tactical shield"),
+/// `bot_allow_*` weapon-class cvars of the bot page in retail control order
+/// (`BotAllow{Pistols,Shotguns,SubmachineGuns,Rifles,MachineGuns,Grenades,Snipers,Shield}Check`),
+/// with their `cstrike_english.txt` token and its text as fallback.
+const BOT_WEAPON_CLASSES: [(&str, &str, &str); 8] = [
+    ("bot_allow_pistols", "#CStrike_Bot_UsePistols", "Pistols"),
+    ("bot_allow_shotguns", "#CStrike_Bot_UseShotguns", "Shotguns"),
+    ("bot_allow_sub_machine_guns", "#CStrike_Bot_UseSub", "Submachine guns"),
+    ("bot_allow_rifles", "#CStrike_Bot_UseRifles", "Rifles"),
+    ("bot_allow_machine_guns", "#CStrike_Bot_UseMachineGuns", "Machine guns"),
+    ("bot_allow_grenades", "#CStrike_Bot_UseGrenades", "Grenades"),
+    ("bot_allow_snipers", "#CStrike_Bot_UseSniper", "Sniper Rifles"),
+    ("bot_allow_shield", "#CStrike_Bot_UseShield", "Shields"),
 ];
 
 const BOT_JOIN_TEAMS: [(&str, &str); 3] = [
@@ -1001,8 +1003,8 @@ impl MainMenuUi {
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 122.0, 170.0, 24.0),
-                                "Bot join team",
+                                page_sub(28.0, 296.0, 170.0, 24.0),
+                                &loc_or(loc_ref, "#CStrike_Bot_JoinTeam", "Bots Join Team"),
                                 "Default",
                                 TextAlignment::West,
                                 txt_col,
@@ -1018,7 +1020,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_team",
-                                page_sub(220.0, 122.0, 176.0, 24.0),
+                                page_sub(220.0, 296.0, 176.0, 24.0),
                                 &team_items,
                                 &mut self.bot_join_team_idx,
                                 enabled,
@@ -1032,7 +1034,7 @@ impl MainMenuUi {
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 150.0, 170.0, 24.0),
+                                page_sub(28.0, 320.0, 170.0, 24.0),
                                 &chatter_lbl,
                                 "Default",
                                 TextAlignment::West,
@@ -1049,7 +1051,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_chatter",
-                                page_sub(220.0, 150.0, 176.0, 24.0),
+                                page_sub(220.0, 320.0, 176.0, 24.0),
                                 &chatter_items,
                                 &mut self.bot_chatter_idx,
                                 enabled,
@@ -1063,7 +1065,7 @@ impl MainMenuUi {
                                 ui.painter(),
                                 runtime,
                                 &tc,
-                                page_sub(28.0, 178.0, 170.0, 24.0),
+                                page_sub(28.0, 344.0, 170.0, 22.0),
                                 &prefix_lbl,
                                 "Default",
                                 TextAlignment::West,
@@ -1076,7 +1078,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_prefix",
-                                page_sub(220.0, 178.0, 176.0, 24.0),
+                                page_sub(220.0, 344.0, 176.0, 22.0),
                                 &mut self.bot_prefix_buf,
                                 false,
                                 false,
@@ -1090,9 +1092,13 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_after_player",
-                                page_sub(21.0, 206.0, 340.0, 24.0),
+                                page_sub(21.0, 250.0, 340.0, 22.0),
                                 &mut self.bot_join_after_player,
-                                "Bots join after a player joins",
+                                &loc_or(
+                                    loc_ref,
+                                    "#CStrike_Bot_JoinAfterPlayer",
+                                    "Bots join after a player joins",
+                                ),
                                 enabled,
                             ) {
                                 bot_cvars_dirty = true;
@@ -1104,7 +1110,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_defer",
-                                page_sub(21.0, 230.0, 200.0, 24.0),
+                                page_sub(21.0, 272.0, 340.0, 22.0),
                                 &mut self.bot_defer_to_human,
                                 &defer_lbl,
                                 enabled,
@@ -1118,7 +1124,7 @@ impl MainMenuUi {
                                 runtime,
                                 &tc,
                                 "ng_bot_rogues",
-                                page_sub(230.0, 230.0, 190.0, 24.0),
+                                page_sub(21.0, 120.0, 340.0, 22.0),
                                 &mut self.bot_allow_rogues,
                                 &rogue_lbl,
                                 enabled,
@@ -1126,32 +1132,31 @@ impl MainMenuUi {
                                 bot_cvars_dirty = true;
                             }
 
-                            let div_w = page_sub(28.0, 258.0, 380.0, 2.0);
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(div_w.min, Vec2::new(div_w.width(), 1.0)),
-                                0.0,
-                                tc.palette.border_dark,
+                            let allow_lbl = loc_or(loc_ref, "#CStrike_Bot_AllowWeapon", "Bots can use");
+                            paint_tracker_label_rect(
+                                ui.painter(),
+                                runtime,
+                                &tc,
+                                page_sub(28.0, 146.0, 200.0, 18.0),
+                                &allow_lbl,
+                                "DefaultBold",
+                                TextAlignment::West,
+                                txt_col,
+                                false,
+                                true,
                             );
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(div_w.left(), div_w.top() + 1.0),
-                                    Vec2::new(div_w.width(), 1.0),
-                                ),
-                                0.0,
-                                tc.palette.border_bright,
-                            );
-                            // The eight `bot_allow_*` weapon-class checks, two columns of four.
-                            for (idx, (cvar, lbl)) in BOT_WEAPON_CLASSES.iter().enumerate() {
+                            for (idx, (cvar, token, fallback)) in BOT_WEAPON_CLASSES.iter().enumerate() {
+                                let lbl = loc_or(loc_ref, token, fallback);
                                 let col_x = if idx % 2 == 0 { 21.0 } else { 230.0 };
-                                let row_y = 266.0 + (idx / 2) as f32 * 22.0;
+                                let row_y = 166.0 + (idx / 2) as f32 * 20.0;
                                 if draw_tracker_check_button_rect(
                                     ui,
                                     runtime,
                                     &tc,
                                     &format!("ng_{cvar}"),
-                                    page_sub(col_x, row_y, 200.0, 22.0),
+                                    page_sub(col_x, row_y, 200.0, 20.0),
                                     &mut self.bot_allow_weapons[idx],
-                                    lbl,
+                                    &lbl,
                                     enabled,
                                 ) {
                                     bot_cvars_dirty = true;
@@ -1278,7 +1283,7 @@ impl MainMenuUi {
         let b = |v: bool| if v { "1" } else { "0" };
         set_or_register(cvars, "bot_defer_to_human", b(self.bot_defer_to_human));
         set_or_register(cvars, "bot_allow_rogues", b(self.bot_allow_rogues));
-        for (on, (name, _)) in self.bot_allow_weapons.iter().zip(BOT_WEAPON_CLASSES) {
+        for (on, (name, _, _)) in self.bot_allow_weapons.iter().zip(BOT_WEAPON_CLASSES) {
             set_or_register(cvars, name, b(*on));
         }
     }
@@ -1297,7 +1302,7 @@ fn load_extra_bot_cvars(
     let flag = |name: &str| cvars.get(name).is_none_or(|v| v.as_bool());
     *defer_to_human = flag("bot_defer_to_human");
     *allow_rogues = flag("bot_allow_rogues");
-    for (slot, (name, _)) in allow_weapons.iter_mut().zip(BOT_WEAPON_CLASSES) {
+    for (slot, (name, _, _)) in allow_weapons.iter_mut().zip(BOT_WEAPON_CLASSES) {
         *slot = flag(name);
     }
 }
@@ -1808,18 +1813,20 @@ mod tests {
         let mut cvars = CVarRegistry::new_with_defaults();
         new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
         assert!(ui.bot_allow_weapons.iter().all(|w| *w));
-        // Sniper rifles: weapon index 4 -> left column, 3rd row (y 266 + 2 * 22).
-        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 316.0);
+        // Sniper Rifles: weapon index 6 -> left column, 4th row (y 166 + 3 * 20).
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 236.0);
         assert_eq!(cvars.get_str("bot_allow_snipers"), "0");
         assert_eq!(cvars.get_str("bot_allow_pistols"), "1");
-        // Machine guns: index 5 -> right column, 3rd row.
-        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 240.0, 316.0);
+        // Machine guns: index 4 -> left column, 3rd row.
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 216.0);
         assert_eq!(cvars.get_str("bot_allow_machine_guns"), "0");
-        // Bots defer goals to humans (21, 230) and Bots can go rogue (230, 230).
-        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 240.0);
-        assert_eq!(cvars.get_str("bot_defer_to_human"), "0");
-        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 240.0, 240.0);
+        // Bots can go rogue (21, 120); weapon checks follow; join-after (21, 250) and defer (21, 272) come after them.
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 130.0);
         assert_eq!(cvars.get_str("bot_allow_rogues"), "0");
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 282.0);
+        assert_eq!(cvars.get_str("bot_defer_to_human"), "0");
+        click_page(&ctx, &mut ui, &mut rt, &mut cvars, 30.0, 260.0);
+        assert_eq!(cvars.get_str("bot_join_after_player"), "0");
     }
 
     #[test]

@@ -847,6 +847,8 @@ impl Cs16App {
         let collision = Arc::new(WorldCollision::from_bsp(&map));
         if let Some(rt) = &mut self.runtime {
             rt.renderer.load_map(&map, &sky);
+            rt.renderer
+                .set_detail_textures(&cs_assets::detail::load_detail_textures(vfs, map_name));
             if let Some(win) = &rt.window {
                 win.set_title("Counter-Strike");
             }
@@ -4561,6 +4563,10 @@ impl Cs16App {
         let wave_height = movevars_wave_height
             .max(rt.renderer.map_wave_height())
             .max(gl_wateramp);
+        rt.renderer.set_detail_textures_enabled(
+            self.cvars.get_bool("r_detailtextures")
+                && self.cvars.get_bool("r_detailtexturessupported"),
+        );
         let settings = RenderSettings {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
@@ -4758,6 +4764,17 @@ impl Cs16App {
             self.options_ui.open = false;
             self.console_ui.open = false;
             self.chat_ui.open = false;
+        }
+        let want_addons = self.cvars.get_bool("_cl_addons_folder");
+        if let Some(vfs) = &mut self.vfs
+            && vfs.addons_folder() != want_addons
+        {
+            vfs.set_addons_folder(want_addons);
+            self.available_maps = vfs.list_maps();
+            self.cvars.info(format!(
+                "_cl_addons_folder = {} (addons folders re-indexed)",
+                i32::from(want_addons)
+            ));
         }
         if self.options_ui.hd_models_changed {
             self.options_ui.hd_models_changed = false;
