@@ -4,10 +4,9 @@
 use std::collections::BTreeSet;
 
 use cs_cvar::CVarRegistry;
-use cs_engine::consts::FL_KILLME;
 use cs_engine::{
-    EdictId, EngineApi, FullPackCtx, GameDll, MsgDest, PrecacheError, Server, ServerConfig,
-    ServerMap, consts,
+    consts,
+    EdictId, EngineApi, FullPackCtx, GameDll, MsgDest, PrecacheError, Server, ServerConfig, ServerMap,
 };
 use cs_probe::{ProbeClient, ProbeConfig};
 use cs_proto48::bitbuf::MsgWriter;
@@ -19,6 +18,7 @@ use cs_proto48::messages::{svc, write_svc_print, write_svc_updateuserinfo};
 use cs_proto48::netchan::MAX_MSGLEN;
 use cs_proto48::usermsg::UserMsgRegistry;
 use cs_transport::{LoopbackEndpoint, LoopbackHub, PacketTransport, PeerAddr, TransportError};
+use cs_engine::consts::FL_KILLME;
 use glam::Vec3;
 
 /// Seconds of one harness frame.
@@ -684,8 +684,7 @@ impl GameDll for TestGame {
     }
 
     fn post_usercmd(&mut self, eng: &mut EngineApi<'_>, _slot: u8, _cmd: &GoldSrcUserCmd) {
-        self.post_usercmd_marks
-            .push((eng.time(), self.touch_log.len()));
+        self.post_usercmd_marks.push((eng.time(), self.touch_log.len()));
     }
 
     fn start_frame(&mut self, eng: &mut EngineApi<'_>, _frametime: f32) {
