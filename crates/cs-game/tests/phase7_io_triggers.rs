@@ -291,7 +291,92 @@ fn trigger_teleport_and_info_destinations() {
 
         let p0 = eng.client_edict(0);
         game.touch(eng, tp, p0);
-        assert!((eng.ent(p0).unwrap().origin - Vec3::new(400.0, 200.0, 65.0)).length() < 0.01);
+        // Retail `TeleportTouch`: a player's feet (origin.z - mins.z, 36 standing) go to the
+        // destination, plus 1.
+        assert!((eng.ent(p0).unwrap().origin - Vec3::new(400.0, 200.0, 101.0)).length() < 0.01);
+    });
+}
+
+fn teleport_bench(trigger_flags: Option<&str>) -> Bench {
+    let mut trig = vec![
+        ("classname", "trigger_teleport"),
+        ("targetname", "tp_trig"),
+        ("target", "tp_dest"),
+        ("origin", "100 0 0"),
+    ];
+    if let Some(f) = trigger_flags {
+        trig.push(("spawnflags", f));
+    }
+    setup_bench(
+        vec![
+            entity(&[
+                ("classname", "info_teleport_destination"),
+                ("targetname", "tp_dest"),
+                ("origin", "400 200 64"),
+                ("angles", "10 90 0"),
+            ]),
+            entity(&trig),
+        ],
+        1,
+    )
+}
+
+#[test]
+fn gap_258_teleport_puts_feet_on_destination_and_clears_onground() {
+    use cs_engine::consts::FL_ONGROUND;
+    let mut b = teleport_bench(None);
+    b.run(|game, eng| {
+        let tp = eng.find_by_classname(None, "trigger_teleport").unwrap();
+        eng.set_size(tp, Vec3::splat(-32.0), Vec3::splat(32.0));
+        eng.set_origin(tp, Vec3::new(100.0, 0.0, 0.0));
+        let p0 = eng.client_edict(0);
+
+        // Standing: mins.z = -36 -> origin.z = 64 + 36 + 1.
+        eng.ent_mut(p0).unwrap().flags |= FL_ONGROUND;
+        eng.ent_mut(p0).unwrap().mins.z = -36.0;
+        game.touch(eng, tp, p0);
+        let v = eng.ent(p0).unwrap();
+        assert_eq!(v.origin.z, 101.0);
+        assert_eq!(v.flags & FL_ONGROUND, 0, "FL_ONGROUND must be cleared");
+        assert_eq!(v.angles, Vec3::new(10.0, 90.0, 0.0));
+        assert_eq!(v.v_angle, Vec3::new(10.0, 90.0, 0.0));
+        assert_eq!(v.fixangle, 1);
+
+        // Ducking: mins.z = -18 -> origin.z = 64 + 18 + 1.
+        eng.ent_mut(p0).unwrap().mins.z = -18.0;
+        eng.set_origin(p0, Vec3::new(100.0, 0.0, 0.0));
+        game.touch(eng, tp, p0);
+        assert_eq!(eng.ent(p0).unwrap().origin.z, 83.0);
+    });
+}
+
+#[test]
+fn gap_258_teleport_filters_toucher_like_retail() {
+    use cs_engine::consts::{FL_CLIENT, FL_MONSTER};
+    // The trigger's own flag NOCLIENTS (2) refuses a player; a plain entity (no FL_CLIENT /
+    // FL_MONSTER) is never teleported; a monster needs ALLOWMONSTERS (1).
+    let mut b = teleport_bench(Some("2"));
+    b.run(|game, eng| {
+        let tp = eng.find_by_classname(None, "trigger_teleport").unwrap();
+        eng.set_size(tp, Vec3::splat(-32.0), Vec3::splat(32.0));
+        eng.set_origin(tp, Vec3::new(100.0, 0.0, 0.0));
+        let p0 = eng.client_edict(0);
+        eng.set_origin(p0, Vec3::new(100.0, 0.0, 0.0));
+        game.touch(eng, tp, p0);
+        assert_eq!(eng.ent(p0).unwrap().origin, Vec3::new(100.0, 0.0, 0.0), "NOCLIENTS");
+    });
+    let mut b = teleport_bench(None);
+    b.run(|game, eng| {
+        let tp = eng.find_by_classname(None, "trigger_teleport").unwrap();
+        eng.set_size(tp, Vec3::splat(-32.0), Vec3::splat(32.0));
+        eng.set_origin(tp, Vec3::new(100.0, 0.0, 0.0));
+        let p0 = eng.client_edict(0);
+        // Strip FL_CLIENT: a toucher that is neither client nor monster is ignored.
+        let flags = eng.ent(p0).unwrap().flags;
+        eng.ent_mut(p0).unwrap().flags = flags & !(FL_CLIENT | FL_MONSTER);
+        eng.set_origin(p0, Vec3::new(100.0, 0.0, 0.0));
+        game.touch(eng, tp, p0);
+        assert_eq!(eng.ent(p0).unwrap().origin, Vec3::new(100.0, 0.0, 0.0), "class filter");
     });
 }
 

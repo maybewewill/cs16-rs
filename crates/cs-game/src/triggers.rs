@@ -2,7 +2,7 @@
 //! ported from ReGameDLL_CS (`triggers.cpp`, `effects.cpp`, `subs.cpp`).
 
 use cs_engine::consts::{
-    EF_NODRAW, FL_BASEVELOCITY, FL_KILLME, MOVETYPE_NONE, SOLID_NOT, SOLID_TRIGGER,
+    EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, MOVETYPE_NONE, SOLID_NOT, SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi};
 use cs_proto48::tempent;
@@ -578,10 +578,29 @@ impl GameEntity for TriggerTeleport {
         spawn_brush_trigger(eng, id)
     }
 
+    /// `CBaseTrigger::TeleportTouch` (retail mp.dll `0x100b5285`): only clients and monsters,
+    /// the master, the trigger's `ALLOWMONSTERS`/`NOCLIENTS` flags, then the toucher is put at
+    /// the destination with `origin.z - mins.z + 1` for a player (feet on the floor, standing or
+    /// ducking), `FL_ONGROUND` cleared, the destination's angles (`v_angle` too for a player),
+    /// `fixangle` 1 and no velocity.
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if !can_touch_trigger(g, eng, id, other)
-            || !is_master_triggered(g, eng, &self.master, Some(other))
-        {
+        let Some(tv_flags) = eng.ent(id).map(|v| v.spawnflags) else {
+            return;
+        };
+        let Some(other_flags) = eng.ent(other).map(|v| v.flags) else {
+            return;
+        };
+        if other_flags & (FL_CLIENT | FL_MONSTER) == 0 {
+            return;
+        }
+        if !is_master_triggered(g, eng, &self.master, Some(other)) {
+            return;
+        }
+        let is_player = player_slot(g, eng, other).is_some();
+        if tv_flags & SF_TRIGGER_ALLOWMONSTERS == 0 && other_flags & FL_MONSTER != 0 {
+            return;
+        }
+        if tv_flags & SF_TRIGGER_NOCLIENTS != 0 && is_player {
             return;
         }
         let target = eng.ent(id).map(|v| v.target.clone()).unwrap_or_default();
@@ -591,16 +610,27 @@ impl GameEntity for TriggerTeleport {
         let Some((dest_origin, dest_angles)) = eng.ent(dest).map(|v| (v.origin, v.angles)) else {
             return;
         };
+        let mut spot = dest_origin;
+        if is_player && let Some(ov) = eng.ent(other) {
+            // Origin adjustment: feet (not the origin) go to the destination.
+            spot.z -= ov.mins.z;
+        }
+        spot.z += 1.0;
         let keep_vel = eng.cvar_f32("sv_kz_keep_teleport_vel") != 0.0;
         crate::kz::on_player_teleport(g, eng, other);
-        eng.set_origin(other, dest_origin + Vec3::new(0.0, 0.0, 1.0));
+        if let Some(ov) = eng.ent_mut(other) {
+            ov.flags &= !FL_ONGROUND;
+        }
+        eng.set_origin(other, spot);
         if let Some(ov) = eng.ent_mut(other) {
             if !keep_vel {
                 ov.velocity = Vec3::ZERO;
                 ov.basevelocity = Vec3::ZERO;
             }
             ov.angles = dest_angles;
-            ov.v_angle = dest_angles;
+            if is_player {
+                ov.v_angle = dest_angles;
+            }
             ov.fixangle = 1;
         }
     }

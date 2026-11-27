@@ -245,6 +245,9 @@ struct BotSlot {
     ladder_look: Option<(f32, f32)>,
     spawn_yaw: Option<f32>,
     crouch_jump_until: f64,
+    /// True from a ground jump until landing: the duck key stays held for the whole
+    /// airtime so the feet clear crate lips (GAP-092).
+    crouch_jump_airborne: bool,
     wiggle_until: f64,
     wiggle_sign: f32,
     next_full_think: f64,
@@ -293,6 +296,7 @@ impl BotSlot {
             ladder_look: None,
             spawn_yaw: None,
             crouch_jump_until: 0.0,
+            crouch_jump_airborne: false,
             wiggle_until: 0.0,
             wiggle_sign: 1.0,
             next_full_think: now,
@@ -3602,13 +3606,14 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             if ladder_active {
                 jump = false;
                 b.crouch_jump_until = 0.0;
+                b.crouch_jump_airborne = false;
             } else {
                 if jump && on_ground {
                     b.crouch_jump_until = b.crouch_jump_until.max(now + 0.45);
                 } else if now < b.crouch_jump_until && on_ground && b.stuck_ticks >= 3 {
                     jump = true;
                 }
-                if !on_ground && now < b.crouch_jump_until {
+                if crouch_jump_hold(&mut b.crouch_jump_airborne, jump, on_ground) {
                     duck = true;
                 }
             }
@@ -3740,6 +3745,7 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
             b.ladder_look = None;
             b.spawn_yaw = None;
             b.crouch_jump_until = 0.0;
+            b.crouch_jump_airborne = false;
             b.wiggle_until = 0.0;
             b.wiggle_sign = 1.0;
             b.next_feeler_time = 0.0;
@@ -4497,5 +4503,41 @@ pub(crate) fn server_command(
         )),
         c if c.starts_with("bot_nav_") => handle_nav_command(g, eng, c, argv),
         _ => None,
+    }
+}
+
+/// Crouch-jump duck latch: a jump issued from the ground arms the latch and the duck
+/// key is held for the entire airtime (jump airtime is ~0.8 s, far longer than a fixed
+/// timer) until the bot lands again. Returns true while duck must be held.
+fn crouch_jump_hold(airborne: &mut bool, jump_requested: bool, on_ground: bool) -> bool {
+    if on_ground {
+        // Landed (or leaving the ground this very tick): re-arm only on a jump.
+        *airborne = jump_requested;
+        false
+    } else {
+        *airborne
+    }
+}
+
+#[cfg(test)]
+mod gap_092_tests {
+    use super::crouch_jump_hold;
+
+    #[test]
+    fn gap_092_duck_held_for_whole_jump_airtime_until_landing() {
+        let mut latch = false;
+        // Tick of the jump command: still on ground, no duck yet.
+        assert!(!crouch_jump_hold(&mut latch, true, true));
+        // 0.8 s of airtime at 100 Hz: duck stays held well past the old 0.45 s window.
+        for tick in 0..80 {
+            assert!(
+                crouch_jump_hold(&mut latch, false, false),
+                "duck released mid-air at tick {tick}"
+            );
+        }
+        // Landing releases the latch and the duck.
+        assert!(!crouch_jump_hold(&mut latch, false, true));
+        // A fall off a ledge (no jump) must not crouch.
+        assert!(!crouch_jump_hold(&mut latch, false, false));
     }
 }
