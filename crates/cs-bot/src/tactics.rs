@@ -33,9 +33,20 @@ pub enum BotChatterMode {
     Normal,
 }
 
-/// Seconds without seeing, hearing or being told of an enemy (`m_safeTime`) before the bot runs
-/// with the knife out.
-pub const SAFE_TIME_SECS: f32 = 5.0;
+/// Base of a bot's `m_safeTime` window, in seconds from the start of the round
+/// (`CCSBot::Initialize`: `15 + 5 * skill`).
+pub const SAFE_TIME_BASE_SECS: f32 = 15.0;
+/// Skill multiplier of the `m_safeTime` window (`15 + 5 * skill`).
+pub const SAFE_TIME_SKILL_SECS: f32 = 5.0;
+/// `IsWellPastSafe`: the round is older than `m_safeTime * 1.25`.
+pub const WELL_PAST_SAFE_FACTOR: f32 = 1.25;
+/// A bot only pulls the knife out at the start of a round when its skill is above this.
+pub const KNIFE_ROLLOUT_MIN_SKILL: f32 = 0.33;
+
+/// A bot's initial `m_safeTime` for the given `skill` (`0..=1`).
+pub fn initial_safe_time(skill: f32) -> f32 {
+    skill * SAFE_TIME_SKILL_SECS + SAFE_TIME_BASE_SECS
+}
 
 /// Seconds before a running defuse completes in which the defuser ignores even a visible enemy.
 pub const DEFUSE_COMMIT_SECS: f32 = 2.0;
@@ -493,6 +504,8 @@ pub struct TacticalContext<'a> {
     pub self_id: u32,
     pub team: BotTeam,
     pub now: f32,
+    /// Seconds since the round clock started (`time - m_roundStart`; negative while frozen).
+    pub round_elapsed: f32,
     pub dt: f32,
     pub pos: Vec3,
     pub eye: Vec3,
@@ -580,9 +593,10 @@ pub struct BotTacticalBrain {
     pub ordered_by_human: bool,
     pub noise_pos: Option<Vec3>,
     pub noise_time: f32,
-    /// `m_safeTime`: the last moment the bot stopped being safe (an enemy seen, an enemy noise
-    /// heard or an enemy radioed). The knife is only out while `SAFE_TIME_SECS` have passed.
-    pub safe_time: f32,
+    /// `m_safeTime`: how many seconds into the round the bot still counts as safe. `None` until
+    /// the first think, then `15 + 5 * skill`; seeing an enemy while it is still larger than the
+    /// round's age pulls it back to `age - 2`. Like retail it survives round resets.
+    pub safe_time: Option<f32>,
     pub last_enemy_pos: Option<Vec3>,
     pub last_enemy_time: f32,
     /// Frozen last known enemy position captured *before* flashbang blindness began.
@@ -617,7 +631,7 @@ impl Default for BotTacticalBrain {
             ordered_by_human: false,
             noise_pos: None,
             noise_time: -100.0,
-            safe_time: -100.0,
+            safe_time: None,
             last_enemy_pos: None,
             last_enemy_time: -100.0,
             last_seen_pos_before_blind: None,
@@ -641,10 +655,38 @@ impl Default for BotTacticalBrain {
 impl BotTacticalBrain {
     /// Resets per-round state while keeping personality identity.
     pub fn on_round_reset(&mut self, profile: &BotProfile, settings: &BotSettings, seed: u64) {
+        let safe_time = self.safe_time;
         *self = Self::default();
+        self.safe_time = safe_time;
         self.is_rogue = settings.weapon_restrictions.allow_rogues
             && profile.teamwork < 0.45
             && mix64(seed ^ 0x5061).is_multiple_of(4);
+    }
+
+    /// `m_safeTime` of this bot (`15 + 5 * skill` until an enemy shrinks it).
+    pub fn safe_time_secs(&self, profile: &BotProfile) -> f32 {
+        self.safe_time
+            .unwrap_or_else(|| initial_safe_time(profile.skill))
+    }
+
+    /// `CCSBot::IsSafe`: the round is still younger than `m_safeTime`.
+    pub fn is_safe(&self, ctx: &TacticalContext<'_>) -> bool {
+        self.safe_time_secs(ctx.profile) > ctx.round_elapsed
+    }
+
+    /// `CCSBot::IsWellPastSafe`: the round is older than `m_safeTime * 1.25`.
+    pub fn is_well_past_safe(&self, ctx: &TacticalContext<'_>) -> bool {
+        ctx.round_elapsed > self.safe_time_secs(ctx.profile) * WELL_PAST_SAFE_FACTOR
+    }
+
+    /// Seeing an enemy while the window still runs cuts it to two seconds before now.
+    fn shrink_safe_time(&mut self, ctx: &TacticalContext<'_>) {
+        let safe = self.safe_time_secs(ctx.profile);
+        self.safe_time = Some(if safe > ctx.round_elapsed {
+            ctx.round_elapsed - 2.0
+        } else {
+            safe
+        });
     }
 
     /// Queues an `EnemyDown` chatter/radio call when this bot eliminates an enemy.
@@ -840,7 +882,6 @@ impl BotTacticalBrain {
                 if self.last_enemy_pos.is_none() || radio.time - self.last_enemy_time > 2.5 {
                     self.last_enemy_pos = Some(radio.sender_pos);
                     self.last_enemy_time = radio.time;
-                    self.safe_time = radio.time;
                     if matches!(self.state, BotTacticalState::Idle | BotTacticalState::Hunt) {
                         self.move_goal = Some(radio.sender_pos);
                     }
@@ -995,7 +1036,7 @@ impl BotTacticalBrain {
             self.last_enemy_pos = Some(first_vis.pos);
             self.last_seen_pos_before_blind = Some(first_vis.pos);
             self.last_enemy_time = ctx.now;
-            self.safe_time = ctx.now;
+            self.shrink_safe_time(ctx);
             if !had_recent && ctx.now >= self.next_spot_radio_time {
                 self.next_spot_radio_time = ctx.now + 7.0;
                 self.queue_radio(
@@ -1012,7 +1053,6 @@ impl BotTacticalBrain {
         if !is_blind && let Some((sound_pos, kind)) = heard {
             self.noise_pos = Some(sound_pos);
             self.noise_time = ctx.now;
-            self.safe_time = ctx.now;
             if matches!(kind, SoundKind::BombBeep | SoundKind::BombPlanting)
                 && ctx.team == BotTeam::CounterTerrorist
             {
@@ -1091,6 +1131,14 @@ impl BotTacticalBrain {
                     )
                 || (self.state == BotTacticalState::InvestigateNoise && ctx.profile.skill >= 0.5))
             || ctx.settings.bot_walk;
+        // Retail `MoveTo` enter: a bot holding the knife walks once the round is well past its
+        // safe time, unless it is hurrying (bomb planted).
+        let walk = walk
+            || (!ctx.knife_only_arena
+                && visible.is_empty()
+                && ctx.inventory.active_weapon == Some(BotWeapon::Knife)
+                && self.is_well_past_safe(ctx)
+                && ctx.planted_bomb_pos.is_none());
 
         // 6. Authentic CS 1.6 knife-out spawn rollout (`250 u/s`), strictly wallhack-free
         // (uses only `visible`, heard sounds, and remembered sightings — never `enemy_candidates`).
@@ -1106,7 +1154,7 @@ impl BotTacticalBrain {
             &combat_out,
             self.last_enemy_pos,
             self.last_enemy_time,
-            self.safe_time,
+            self.is_safe(ctx),
         ) {
             combat_out.desired_weapon = Some(BotWeapon::Knife);
         }
@@ -1724,7 +1772,7 @@ fn should_use_knife_rollout(
     combat_out: &CombatOutput,
     last_enemy_pos: Option<Vec3>,
     last_enemy_time: f32,
-    safe_time: f32,
+    is_safe: bool,
 ) -> bool {
     if !ctx.inventory.has_knife
         || ctx.knife_only_arena
@@ -1736,7 +1784,8 @@ fn should_use_knife_rollout(
         || combat_out.reload
         || combat_out.primary_attack
         || combat_out.secondary_attack
-        || ctx.now - safe_time < SAFE_TIME_SECS
+        || !is_safe
+        || ctx.profile.skill <= KNIFE_ROLLOUT_MIN_SKILL
     {
         return false;
     }
@@ -2110,6 +2159,7 @@ mod tests {
             self_id: 1,
             team,
             now: 10.0,
+            round_elapsed: 10.0,
             dt: 0.1,
             pos: Vec3::ZERO,
             eye: Vec3::new(0.0, 0.0, 64.0),
@@ -2773,11 +2823,43 @@ mod tests {
         assert_eq!(d.state, BotTacticalState::EscapeFromBomb);
     }
 
+    fn rollout_ctx<'a>(
+        prof: &'a BotProfile,
+        settings: &'a BotSettings,
+        waypoints: &'a [Vec3],
+    ) -> TacticalContext<'a> {
+        let mut ctx = base_ctx(prof, settings, BotTeam::CounterTerrorist);
+        ctx.patrol_waypoints = waypoints;
+        ctx.round_elapsed = 3.0;
+        ctx
+    }
+
     #[test]
-    fn gap_098_knife_rollout_waits_for_the_safe_time_window() {
-        let prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+    fn gap_098_safe_time_is_fifteen_plus_five_times_skill_from_round_start() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
         let settings = BotSettings::default();
-        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        for (skill, secs) in [(0.0_f32, 15.0_f32), (0.5, 17.5), (1.0, 20.0)] {
+            prof.skill = skill;
+            let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+            let brain = BotTacticalBrain::default();
+            assert_eq!(brain.safe_time_secs(&prof), secs);
+            ctx.round_elapsed = secs - 0.01;
+            assert!(brain.is_safe(&ctx));
+            ctx.round_elapsed = secs + 0.01;
+            assert!(!brain.is_safe(&ctx));
+            // Well past safe only beyond 1.25x the window.
+            ctx.round_elapsed = secs * 1.25 - 0.01;
+            assert!(!brain.is_well_past_safe(&ctx));
+            ctx.round_elapsed = secs * 1.25 + 0.01;
+            assert!(brain.is_well_past_safe(&ctx));
+        }
+    }
+
+    #[test]
+    fn gap_098_seeing_an_enemy_pulls_the_safe_time_to_two_seconds_ago() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.6;
+        let settings = BotSettings::default();
         let seen = [PerceivedEnemyCandidate {
             id: 5,
             pos: Vec3::new(-1100.0, 0.0, 0.0),
@@ -2789,22 +2871,70 @@ mod tests {
         }];
         let mut brain = BotTacticalBrain::default();
         let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
-        ctx.patrol_waypoints = &waypoints;
         ctx.enemy_candidates = &seen;
         ctx.yaw_deg = 180.0;
+        ctx.round_elapsed = 8.0;
         let _ = brain.step(&ctx);
-        ctx.yaw_deg = 0.0;
-        assert_eq!(brain.safe_time, ctx.now, "seeing an enemy breaks the safe time");
+        assert_eq!(brain.safe_time, Some(6.0));
+        assert!(!brain.is_safe(&ctx));
 
-        // Enemy gone; the waypoint is far away. Inside the window: no knife.
-        ctx.enemy_candidates = &[];
-        ctx.now += SAFE_TIME_SECS - 0.5;
-        let d = brain.step(&ctx);
+        // Already past the window: seeing someone changes nothing.
+        let mut late = BotTacticalBrain::default();
+        ctx.round_elapsed = 30.0;
+        let _ = late.step(&ctx);
+        assert_eq!(late.safe_time, Some(initial_safe_time(0.6)));
+
+        // Retail keeps m_safeTime across rounds.
+        brain.on_round_reset(&prof, &settings, 1);
+        assert_eq!(brain.safe_time, Some(6.0));
+    }
+
+    #[test]
+    fn gap_098_knife_rollout_only_while_the_round_is_safe_and_the_bot_skilled() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.5;
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let mut ctx = rollout_ctx(&prof, &settings, &waypoints);
+
+        let d = BotTacticalBrain::default().step(&ctx);
+        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::Knife));
+
+        // Past 15 + 5 * 0.5 seconds the round is no longer safe: the knife stays holstered.
+        ctx.round_elapsed = 17.6;
+        let d = BotTacticalBrain::default().step(&ctx);
         assert_ne!(d.combat.desired_weapon, Some(BotWeapon::Knife));
 
-        // Past the window: the knife comes out.
-        ctx.now += 1.0;
-        let d = brain.step(&ctx);
-        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::Knife));
+        // A bot at or under 0.33 skill never pulls it out.
+        let mut dull = prof.clone();
+        dull.skill = 0.33;
+        let ctx = rollout_ctx(&dull, &settings, &waypoints);
+        let d = BotTacticalBrain::default().step(&ctx);
+        assert_ne!(d.combat.desired_weapon, Some(BotWeapon::Knife));
+    }
+
+    #[test]
+    fn gap_098_a_knife_in_hand_walks_only_once_well_past_safe_and_not_hurrying() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.5; // window 17.5 s, well past at 21.875 s
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let mut ctx = rollout_ctx(&prof, &settings, &waypoints);
+        ctx.inventory.active_weapon = Some(BotWeapon::Knife);
+
+        ctx.round_elapsed = 21.0;
+        assert!(!BotTacticalBrain::default().step(&ctx).walk, "still inside 1.25x");
+        ctx.round_elapsed = 22.0;
+        assert!(BotTacticalBrain::default().step(&ctx).walk, "well past safe");
+
+        // Hurrying (bomb planted) keeps the bot running.
+        let bomb = Vec3::new(500.0, 0.0, 0.0);
+        ctx.planted_bomb_pos = Some(bomb);
+        assert!(!BotTacticalBrain::default().step(&ctx).walk);
+
+        // Without the knife in hand nothing changes.
+        ctx.planted_bomb_pos = None;
+        ctx.inventory.active_weapon = Some(BotWeapon::Usp);
+        assert!(!BotTacticalBrain::default().step(&ctx).walk);
     }
 }

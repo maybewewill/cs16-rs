@@ -3,7 +3,6 @@
 //! `func_breakable`, `func_wall_toggle`, `func_friction`, `func_rotating`,
 //! `func_pendulum`, `func_grencatch`, `func_weaponcheck`, and `func_guntarget`.
 
-use std::f32::consts::TAU;
 
 use cs_engine::consts::{
     FL_CLIENT, FL_ONGROUND, FL_WORLDBRUSH, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_TRIGGER,
@@ -37,8 +36,8 @@ const SF_ROTATING_NOTSOLID: u32 = 1 << 6;
 const SF_PENDULUM_START_ON: u32 = 1 << 0;
 const SF_PENDULUM_PASSABLE: u32 = 1 << 3;
 const SF_PENDULUM_AUTO_RETURN: u32 = 1 << 4;
-const SF_PENDULUM_X_AXIS: u32 = 1 << 6;
-const SF_PENDULUM_Z_AXIS: u32 = 1 << 7;
+const SF_PENDULUM_Z_AXIS: u32 = 1 << 6;
+const SF_PENDULUM_X_AXIS: u32 = 1 << 7;
 
 const SF_GUNTARGET_START_ON: u32 = 1 << 0;
 
@@ -1007,35 +1006,156 @@ impl GameEntity for FuncRotating {
     }
 }
 
-/// Swinging pendulum brush (`func_pendulum`, `CPendulum`).
+/// Which `m_pfnThink` a pendulum has (`SUB_CallUseToggle`, `Swing`, `Stop`, or none).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendulumThink {
+    None,
+    UseToggle,
+    Swing,
+    Stop,
+}
+
+/// Swinging pendulum brush (`func_pendulum`, `CPendulum`, mp.dll `Spawn` 0x1005a1d0,
+/// `PendulumUse` 0x10059690, `Swing` 0x1005a6e0, `Stop` 0x1005a690, `Touch` 0x1005a8b0,
+/// `Blocked` 0x100591a0).
+///
+/// The brush swings under a constant acceleration `speed^2 / (2 |distance|)` towards the
+/// centre `start + distance / 2` (on the axis picked by the spawn flags) and its angular speed
+/// is capped at `speed`. `CPendulum::RopeTouch` (`SF_PENDULUM_SWING`) is set with `SetTouch`, but
+/// the class also overrides the virtual `Touch` (the damage touch), so the function pointer is
+/// never reached: nothing here implements it.
 pub(crate) struct FuncPendulum {
-    start_angles: Vec3,
-    axis: Vec3,
+    /// `m_accel`.
+    accel: f32,
+    /// `m_distance`.
     distance: f32,
-    speed: f32,
+    /// `m_time`: when the swing last stepped (or was blocked).
+    time: f64,
+    /// `m_damp`.
     damp: f32,
-    damp_scale: f32,
-    damage: f32,
-    phase: f32,
-    start_on: bool,
-    auto_return: bool,
-    active: bool,
+    /// `m_maxSpeed`.
+    max_speed: f32,
+    /// `m_dampSpeed`.
+    damp_speed: f32,
+    /// `m_center`.
+    center: Vec3,
+    /// `m_start`.
+    start: Vec3,
+    think: PendulumThink,
+    /// `SetUse(PendulumUse)` happened (a pendulum with no `distance` has no use function).
+    armed: bool,
 }
 
 impl Default for FuncPendulum {
     fn default() -> Self {
         Self {
-            start_angles: Vec3::ZERO,
-            axis: Vec3::X,
-            distance: 30.0,
-            speed: 100.0,
+            accel: 0.0,
+            distance: 0.0,
+            time: 0.0,
             damp: 0.0,
-            damp_scale: 1.0,
-            damage: 0.0,
-            phase: 0.0,
-            start_on: false,
-            auto_return: false,
-            active: false,
+            max_speed: 0.0,
+            damp_speed: 0.0,
+            center: Vec3::ZERO,
+            start: Vec3::ZERO,
+            think: PendulumThink::None,
+            armed: false,
+        }
+    }
+}
+
+/// `CBaseToggle::AxisDir`: the swing axis picked by the spawn flags (`SF_DOOR_ROTATE_Z` 64,
+/// `SF_DOOR_ROTATE_X` 128, otherwise Y).
+fn pendulum_axis_dir(spawnflags: u32) -> Vec3 {
+    if spawnflags & SF_PENDULUM_Z_AXIS != 0 {
+        Vec3::Z
+    } else if spawnflags & SF_PENDULUM_X_AXIS != 0 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    }
+}
+
+/// `CBaseToggle::AxisDelta`: `a - b` on the axis of the spawn flags.
+fn pendulum_axis_delta(spawnflags: u32, a: Vec3, b: Vec3) -> f32 {
+    if spawnflags & SF_PENDULUM_Z_AXIS != 0 {
+        a.z - b.z
+    } else if spawnflags & SF_PENDULUM_X_AXIS != 0 {
+        a.x - b.x
+    } else {
+        a.y - b.y
+    }
+}
+
+impl FuncPendulum {
+    /// `CPendulum::PendulumUse`: the use type is ignored, the use toggles the swing.
+    fn pendulum_use(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let now = eng.time();
+        let Some(v) = eng.ent_mut(id) else {
+            return;
+        };
+        if v.speed == 0.0 {
+            // Start: swing from the current angles.
+            v.nextthink = v.ltime + 0.1;
+            self.time = now;
+            self.think = PendulumThink::Swing;
+            self.damp_speed = self.max_speed;
+        } else if v.spawnflags & SF_PENDULUM_AUTO_RETURN != 0 {
+            // Return to the start angles at full speed, then `Stop`.
+            let delta = pendulum_axis_delta(v.spawnflags, v.angles, self.start);
+            v.avelocity = v.movedir * self.max_speed;
+            v.nextthink = v.ltime + f64::from(delta / self.max_speed);
+            self.think = PendulumThink::Stop;
+        } else {
+            v.speed = 0.0;
+            self.think = PendulumThink::None;
+            v.avelocity = Vec3::ZERO;
+        }
+    }
+
+    /// `CPendulum::Stop`.
+    fn stop(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let start = self.start;
+        if let Some(v) = eng.ent_mut(id) {
+            v.angles = start;
+            v.speed = 0.0;
+            v.avelocity = Vec3::ZERO;
+        }
+        self.think = PendulumThink::None;
+    }
+
+    /// `CPendulum::Swing`.
+    fn swing(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let now = eng.time();
+        let dt = (now - self.time) as f32;
+        self.time = now;
+        let Some(v) = eng.ent_mut(id) else {
+            return;
+        };
+        let delta = pendulum_axis_delta(v.spawnflags, v.angles, self.center);
+        if delta > 0.0 && self.accel > 0.0 {
+            v.speed -= self.accel * dt;
+        } else {
+            v.speed += dt * self.accel;
+        }
+        if v.speed > self.max_speed {
+            v.speed = self.max_speed;
+        } else if -self.max_speed > v.speed {
+            v.speed = -self.max_speed;
+        }
+        v.avelocity = v.movedir * v.speed;
+        v.nextthink = v.ltime + 0.1;
+        if self.damp != 0.0 {
+            self.damp_speed -= self.damp * self.damp_speed * dt;
+            if self.damp_speed < 30.0 {
+                v.angles = self.center;
+                v.speed = 0.0;
+                v.avelocity = Vec3::ZERO;
+                self.think = PendulumThink::None;
+            } else if v.speed > self.damp_speed {
+                v.speed = self.damp_speed;
+            } else if -self.damp_speed > v.speed {
+                v.speed = -self.damp_speed;
+            }
         }
     }
 }
@@ -1052,31 +1172,32 @@ impl GameEntity for FuncPendulum {
         let Some(solid) = brush_solid_or_bbox(eng, id, passable) else {
             return false;
         };
-        self.distance = key_str(keys, "distance").map(atof).unwrap_or(30.0);
-        let speed = key_str(keys, "speed").map(atof).unwrap_or(100.0);
-        self.speed = if speed > 0.0 { speed } else { 100.0 };
-        self.damp = (key_str(keys, "damp").map(atof).unwrap_or(0.0) * 0.001).clamp(0.0, 0.99);
-        self.damp_scale = 1.0;
-        self.damage = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
+        // `CPendulum::KeyValue`.
+        self.distance = key_str(keys, "distance").map_or(0.0, atof);
+        self.damp = key_str(keys, "damp").map_or(0.0, |d| atof(d) * 0.001);
+        let now = eng.time();
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
-        self.axis = if v.spawnflags & SF_PENDULUM_X_AXIS != 0 {
-            Vec3::Z
-        } else if v.spawnflags & SF_PENDULUM_Z_AXIS != 0 {
-            Vec3::Y
-        } else {
-            Vec3::X
-        };
+        v.movedir = pendulum_axis_dir(v.spawnflags);
         v.solid = solid;
         v.movetype = MOVETYPE_PUSH;
-        self.start_angles = v.angles;
-        self.start_on = v.spawnflags & SF_PENDULUM_START_ON != 0;
-        self.auto_return = v.spawnflags & SF_PENDULUM_AUTO_RETURN != 0;
-        self.active = self.start_on;
-        self.phase = 0.0;
-        if self.active {
-            v.nextthink = v.ltime + 0.05;
+        self.think = PendulumThink::None;
+        self.armed = false;
+        if self.distance != 0.0 {
+            if v.speed == 0.0 {
+                v.speed = 100.0;
+            }
+            self.accel = (v.speed * v.speed) / (2.0 * self.distance.abs());
+            self.max_speed = v.speed;
+            self.start = v.angles;
+            self.center = v.angles + v.movedir * (self.distance * 0.5);
+            if v.spawnflags & SF_PENDULUM_START_ON != 0 {
+                self.think = PendulumThink::UseToggle;
+                v.nextthink = now + 0.1;
+            }
+            v.speed = 0.0;
+            self.armed = true;
         }
         eng.link_entity(id, false);
         true
@@ -1089,84 +1210,62 @@ impl GameEntity for FuncPendulum {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        use_type: UseType,
+        _use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
-            UseType::On => true,
-            UseType::Off => false,
-            UseType::Toggle | UseType::Set => !self.active,
-        };
-        if self.active {
-            self.damp_scale = 1.0;
-        }
-        if let Some(v) = eng.ent_mut(id) {
-            if self.active {
-                v.nextthink = v.ltime + 0.05;
-            } else {
-                v.avelocity = Vec3::ZERO;
-                if self.auto_return {
-                    v.angles = self.start_angles;
-                }
-                v.nextthink = 0.0;
-            }
+        if self.armed {
+            self.pendulum_use(eng, id);
         }
     }
 
     fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active {
+        match self.think {
+            PendulumThink::None => {}
+            PendulumThink::UseToggle => self.pendulum_use(eng, id),
+            PendulumThink::Swing => self.swing(eng, id),
+            PendulumThink::Stop => self.stop(eng, id),
+        }
+    }
+
+    /// `CPendulum::Touch`: hurts and flings whatever the swinging brush runs into, by
+    /// `dmg * speed * 0.01`.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        let Some((dmg_value, speed, center)) = eng
+            .ent(id)
+            .map(|v| (v.dmg, v.speed, v.absmin + v.size * 0.5))
+        else {
+            return;
+        };
+        if dmg_value <= 0.0 {
             return;
         }
-        let step_dt = 0.05_f32;
-        if self.damp > 0.0 {
-            self.damp_scale *= (1.0 - self.damp).clamp(0.0, 1.0);
-            if self.damp_scale < 0.02 {
-                self.active = false;
-                if let Some(v) = eng.ent_mut(id) {
-                    v.avelocity = Vec3::ZERO;
-                    if self.auto_return {
-                        v.angles = self.start_angles;
-                    }
-                    v.nextthink = 0.0;
-                }
-                return;
-            }
+        let takes_damage =
+            player_slot(g, eng, other).is_some() || crate::entity::entity_takes_damage(eng, other);
+        if !takes_damage {
+            return;
         }
-        self.phase += step_dt * (self.speed / self.distance.abs().max(1.0));
-        let target = self.start_angles
-            + self.axis * (self.distance * self.damp_scale * (self.phase * TAU * 0.25).sin());
-        if let Some(v) = eng.ent_mut(id) {
-            v.avelocity = (target - v.angles) / step_dt;
-            v.nextthink = v.ltime + f64::from(step_dt);
+        let damage = (dmg_value * speed * 0.01).abs();
+        crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), damage, dmg::CRUSH);
+        if let Some(o) = eng.ent_mut(other) {
+            let away = o.origin - center;
+            let len = away.length();
+            o.velocity = if len == 0.0 {
+                Vec3::new(0.0, 0.0, damage)
+            } else {
+                away / len * damage
+            };
         }
     }
 
-    fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if self.damage > 0.0
-            && let Some(slot) = player_slot(g, eng, other)
-        {
-            player::take_damage(
-                g,
-                eng,
-                slot as u8,
-                Some(id),
-                Some(id),
-                self.damage,
-                dmg::CRUSH,
-            );
-        }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.active = self.start_on;
-        self.phase = 0.0;
-        self.damp_scale = 1.0;
-        let reset = self.start_angles;
-        if let Some(v) = eng.ent_mut(id) {
-            v.angles = reset;
-            v.avelocity = Vec3::ZERO;
-            v.nextthink = if self.active { v.ltime + 0.05 } else { 0.0 };
-        }
+    /// `CPendulum::Blocked`.
+    fn blocked(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        _other: EdictId,
+    ) {
+        self.time = eng.time();
     }
 }
 
