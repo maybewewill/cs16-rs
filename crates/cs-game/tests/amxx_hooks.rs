@@ -1,6 +1,5 @@
 //! Integration test verifying `AmxxGame<CsGame>` (`AmxxCsHooks` impl on real `CsGame`).
 
-use std::collections::HashMap;
 
 use cs_assets::bsp::Entity;
 use cs_amxx::AmxxGame;
@@ -94,19 +93,19 @@ fn spawn_map() -> ServerMap {
         "de_dust2",
         vec![
             Entity {
-                properties: HashMap::from([("classname".to_string(), "worldspawn".to_string())]),
+                properties: vec![("classname".to_string(), "worldspawn".to_string())],
             },
             Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".to_string(), "info_player_start".to_string()),
                     ("origin".to_string(), "128 0 0".to_string()),
-                ]),
+                ],
             },
             Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".to_string(), "info_player_deathmatch".to_string()),
                     ("origin".to_string(), "-128 0 0".to_string()),
-                ]),
+                ],
             },
         ],
     )

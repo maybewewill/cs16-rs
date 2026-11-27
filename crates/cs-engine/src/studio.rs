@@ -12,8 +12,10 @@
 //! Choices, all of them named where they are made:
 //! - the `REHLDS_FIXES` branches are taken, as in `physics.rs` (the `long double` arithmetic of
 //!   `R_StudioCalcBonePosition`, shield hitbox 20);
-//! - animations of another sequence group (`seqgroup != 0`, a `*01.mdl` file) are not read, the
-//!   model is then traced as a box (the CS player models keep theirs in the file);
+//! - animations of another sequence group (`seqgroup != 0`) come from that group's `IDSQ` file
+//!   (`R_GetAnim` loads `mstudioseqgroup_t::name`); they are attached when the model is
+//!   precached (`Precache::load_studio`), and a model whose group file is missing is traced
+//!   as a box;
 //! - the cache (32 poses, inline `[StudioHull; 24]` per entry) persists on `WorldLinks` across
 //!   traces and frames, keyed on full pose state (including `origin`, `angles`, `frame`,
 //!   `sequence`, `controller`, `blending`, `size`, `model`, `model_ptr`, `skip_shield`) so
@@ -24,7 +26,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use cs_assets::bsp::Plane;
-use cs_assets::mdl::{RawBone, RawSequence, STUDIO_TRACE_HITBOX, StudioPoseData};
+use cs_assets::mdl::{PoseGroup, RawBone, RawSequence, STUDIO_TRACE_HITBOX, StudioPoseData};
 use glam::Vec3;
 
 use crate::collision::BoxHull;
@@ -477,7 +479,7 @@ fn calc_bone_adj(model: &StudioPoseData, controller: [u8; 4]) -> [f32; 8] {
 }
 
 /// The animation value `n` entries after `pos`.
-fn value_at(model: &StudioPoseData, pos: usize, n: i32) -> Option<f32> {
+fn value_at(model: &PoseGroup<'_>, pos: usize, n: i32) -> Option<f32> {
     let at = pos.checked_add(usize::try_from(n).ok()?.checked_mul(2)?)?;
     model.anim_value(at).map(|(_, _, v)| f32::from(v))
 }
@@ -487,7 +489,7 @@ fn value_at(model: &StudioPoseData, pos: usize, n: i32) -> Option<f32> {
 /// `None` when the data ends first, or at a run of no frames (a real run has at least one):
 /// every step then takes a frame off `frame` or is refused, so the walk is bounded by the
 /// frame number and the sizes of the runs, not by the file.
-fn find_run(model: &StudioPoseData, start: usize, frame: i32) -> Option<(usize, i32, i32, i32)> {
+fn find_run(model: &PoseGroup<'_>, start: usize, frame: i32) -> Option<(usize, i32, i32, i32)> {
     let mut pos = start;
     let mut k = frame;
     loop {
@@ -506,7 +508,7 @@ fn find_run(model: &StudioPoseData, start: usize, frame: i32) -> Option<(usize, 
 
 /// `R_StudioCalcBoneQuaterion`. `None` when the animation data runs out.
 fn calc_bone_quaternion(
-    model: &StudioPoseData,
+    model: &PoseGroup<'_>,
     frame: i32,
     s: f32,
     bone: &RawBone,
@@ -565,7 +567,7 @@ fn calc_bone_quaternion(
 
 /// `R_StudioCalcBonePosition` (the `REHLDS_FIXES` branches: `long double` is taken as `f64`).
 fn calc_bone_position(
-    model: &StudioPoseData,
+    model: &PoseGroup<'_>,
     frame: i32,
     s: f32,
     bone: &RawBone,
@@ -619,9 +621,12 @@ fn setup_bones_into(
         .filter(|&s| s < model.sequences.len())
         .unwrap_or(0);
     let seq = model.sequences.get(sequence)?;
-    if seq.seqgroup != 0 || !frame.is_finite() {
+    if !frame.is_finite() {
         return None;
     }
+    // The animations of the sequence's group: the model file, or its `IDSQ` file (`None` when
+    // that was not supplied, which leaves the model to be traced as a box).
+    let group = model.pose_group(seq.seqgroup)?;
     let num_bones = model.bones.len();
 
     let f = if seq.numframes > 1 {
@@ -641,9 +646,9 @@ fn setup_bones_into(
     cache.pos1.clear();
     cache.pos1.resize(num_bones, [0.0f32; 3]);
     for (bone, raw) in model.bones.iter().enumerate() {
-        let anim = model.anim_entry(seq.animindex, bone)?;
-        cache.q1[bone] = calc_bone_quaternion(model, whole, s, raw, anim, &adj)?;
-        cache.pos1[bone] = calc_bone_position(model, whole, s, raw, anim, &adj)?;
+        let anim = group.anim_entry(seq.animindex, bone)?;
+        cache.q1[bone] = calc_bone_quaternion(&group, whole, s, raw, anim, &adj)?;
+        cache.pos1[bone] = calc_bone_position(&group, whole, s, raw, anim, &adj)?;
     }
 
     if seq.numblends > 1 {
@@ -653,9 +658,9 @@ fn setup_bones_into(
         cache.pos2.clear();
         cache.pos2.resize(num_bones, [0.0f32; 3]);
         for (bone, raw) in model.bones.iter().enumerate() {
-            let anim = model.anim_entry(second, bone)?;
-            cache.q2[bone] = calc_bone_quaternion(model, whole, s, raw, anim, &adj)?;
-            cache.pos2[bone] = calc_bone_position(model, whole, s, raw, anim, &adj)?;
+            let anim = group.anim_entry(second, bone)?;
+            cache.q2[bone] = calc_bone_quaternion(&group, whole, s, raw, anim, &adj)?;
+            cache.pos2[bone] = calc_bone_position(&group, whole, s, raw, anim, &adj)?;
         }
         // `R_StudioSlerpBones` with `*pblending / 255.0f`.
         let w = (f32::from(blending[0]) / 255.0).clamp(0.0, 1.0);

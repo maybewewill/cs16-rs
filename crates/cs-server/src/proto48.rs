@@ -2965,23 +2965,23 @@ def on_hang(player, args):
         // 3. Boot Server<ModdedGame<CsGame>> with 2 players (EN + RU) and admin RCON password.
         let ents = vec![
             Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".into(), "info_player_start".into()),
                     ("origin".into(), "0 0 64".into()),
-                ]),
+                ],
             },
             Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".into(), "info_player_deathmatch".into()),
                     ("origin".into(), "128 0 64".into()),
-                ]),
+                ],
             },
             Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".into(), "func_buyzone".into()),
                     ("team".into(), "0".into()),
                     ("origin".into(), "0 0 64".into()),
-                ]),
+                ],
             },
         ];
         let map = ServerMap::stub_with_entities("de_dust2", ents);

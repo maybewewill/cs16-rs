@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::collections::HashMap;
 
 use common::{Harness, TestGame};
 use cs_assets::bsp::Entity;
@@ -18,7 +17,7 @@ fn ent(pairs: &[(&str, &str)]) -> Entity {
         properties: pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect::<HashMap<_, _>>(),
+            .collect::<Vec<_>>(),
     }
 }
 
@@ -345,7 +344,8 @@ fn hostile_entity_lump_is_bounded() {
             );
         }
     }
-    // The monster entry got the cap exactly, with its class first.
+    // The monster entry got the cap exactly; its class pair came after the cap in the file, so it
+    // takes the last place instead of being dropped.
     let monster = h
         .server
         .game()
@@ -354,7 +354,8 @@ fn hostile_entity_lump_is_bounded() {
         .find(|(_, keys)| keys.iter().any(|(k, _)| k == "key0000"))
         .unwrap();
     assert_eq!(monster.1.len(), MAX_ENTITY_KEYS);
-    assert_eq!(monster.1[0].0, "classname");
+    assert_eq!(monster.1.last().unwrap().0, "classname");
+    assert_eq!(monster.1[0].0, "key0000");
     assert!(monster.1.iter().all(|(k, _)| k != "model_extra"));
 
     for (_, edict) in h.server.edicts().iter_live() {
@@ -508,4 +509,45 @@ fn the_world_has_its_model_a_baseline_and_is_never_sent() {
     assert!(probe.baselines().contains_key(&0), "{:?}", probe.baselines().keys());
     assert!(!h.server.game().add_to_full_pack_ents.contains(&0));
     assert!(!probe.entities().contains_key(&0));
+}
+
+#[test]
+fn gap_087_spawn_passes_duplicate_pairs_in_file_order_and_sets_standard_vars() {
+    let h = harness_on(
+        4,
+        vec![
+            world(),
+            ent(&[
+                ("weapon_ak47", "1"),
+                ("classname", "test_keep"),
+                ("speed", "300"),
+                ("health", "40"),
+                ("dmg", "7"),
+                ("weapon_ak47", "2"),
+                ("message", "hello"),
+                ("sounds", "4"),
+                ("gravity", "0.25"),
+                ("weapon_ak47", "3"),
+            ]),
+        ],
+        TestGame::default(),
+    );
+    let game = h.server.game();
+    let keys = &game.spawned[1].1;
+    let ak: Vec<&str> = keys
+        .iter()
+        .filter(|(k, _)| k == "weapon_ak47")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(ak, ["1", "2", "3"], "every repeat reaches the game, in order");
+    assert_eq!(keys[0].0, "weapon_ak47", "file order, not sorted or classname first");
+    assert!(keys.contains(&("message".into(), "hello".into())));
+    assert!(keys.contains(&("sounds".into(), "4".into())));
+
+    let kept = live_with_class(&h, "test_keep");
+    let (_, vars) = &kept[0];
+    assert_eq!(vars.speed, 300.0);
+    assert_eq!(vars.health, 40.0);
+    assert_eq!(vars.dmg, 7.0);
+    assert_eq!(vars.gravity, 0.25);
 }

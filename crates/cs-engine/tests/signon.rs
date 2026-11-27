@@ -671,8 +671,7 @@ fn signon_baseline_sizes_are_reported() {
         // The test game keeps the entities it knows by class: give the brush entities that.
         for e in &mut map.entities {
             if e.get("model").is_some_and(|m| m.starts_with('*')) {
-                e.properties
-                    .insert("classname".to_string(), "test_keep_brush".to_string());
+                e.set("classname", "test_keep_brush");
             }
         }
         let cfg = ServerConfig {

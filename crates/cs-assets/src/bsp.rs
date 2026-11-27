@@ -116,21 +116,55 @@ pub struct BspModel {
     pub num_faces: i32,
 }
 
-#[derive(Debug, Clone)]
+/// One entry of the entity lump: its `"key" "value"` pairs in file order, duplicates included
+/// (`game_player_equip` repeats `weapon_*` keys; the engine hands every pair to the game, in
+/// order, and a later pair for a variable overrides an earlier one).
+#[derive(Debug, Clone, Default)]
 pub struct Entity {
-    pub properties: HashMap<String, String>,
+    pub properties: Vec<(String, String)>,
 }
 
 impl Entity {
-    pub fn classname(&self) -> &str {
-        self.properties
-            .get("classname")
-            .map(String::as_str)
-            .unwrap_or("")
+    /// An entry made of `pairs`, in the order given.
+    pub fn from_pairs<K: Into<String>, V: Into<String>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        Self {
+            properties: pairs
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        }
     }
 
+    pub fn classname(&self) -> &str {
+        self.get("classname").unwrap_or("")
+    }
+
+    /// The value of `key`; the last pair wins when it appears more than once.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.properties.get(key).map(String::as_str)
+        self.properties
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every value of `key`, in file order.
+    pub fn get_all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.properties
+            .iter()
+            .filter(move |(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Sets `key` to `value`: the last existing pair is replaced, or a pair is appended.
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        let value = value.into();
+        match self.properties.iter_mut().rev().find(|(k, _)| k == key) {
+            Some(pair) => pair.1 = value,
+            None => self.properties.push((key.to_string(), value)),
+        }
     }
 
     pub fn get_vec3(&self, key: &str) -> Option<Vec3> {
@@ -2707,19 +2741,19 @@ fn extract_brush_entities(entities: &[Entity], models: &[BspModel]) -> Vec<Brush
 /// Parse BSP `LUMP_ENTITIES` blocks (`{ "key" "value" ... }`).
 pub fn parse_entities(input: &str) -> Vec<Entity> {
     let mut entities = Vec::new();
-    let mut current: Option<HashMap<String, String>> = None;
+    let mut current: Option<Vec<(String, String)>> = None;
     let mut chars = input.chars().peekable();
 
     while let Some(&ch) = chars.peek() {
         match ch {
             '{' => {
                 chars.next();
-                current = Some(HashMap::new());
+                current = Some(Vec::new());
             }
             '}' => {
                 chars.next();
-                if let Some(map) = current.take() {
-                    entities.push(Entity { properties: map });
+                if let Some(pairs) = current.take() {
+                    entities.push(Entity { properties: pairs });
                 }
             }
             '"' => {
@@ -2727,8 +2761,8 @@ pub fn parse_entities(input: &str) -> Vec<Entity> {
                 skip_ws(&mut chars);
                 if chars.peek() == Some(&'"') {
                     let val = read_quoted(&mut chars);
-                    if let Some(ref mut map) = current {
-                        map.insert(key.to_ascii_lowercase(), val);
+                    if let Some(ref mut pairs) = current {
+                        pairs.push((key.to_ascii_lowercase(), val));
                     }
                 }
             }
@@ -2994,6 +3028,25 @@ fn read_f32(bytes: &[u8], offset: usize) -> Result<f32, BspError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gap_087_entity_lump_keeps_repeated_keys_in_file_order() {
+        let ents = super::parse_entities(
+            "{ \"classname\" \"game_player_equip\" \"weapon_ak47\" \"1\" \"Weapon_AK47\" \"2\" \"origin\" \"1 2 3\" }
+{ \"classname\" \"worldspawn\" }",
+        );
+        assert_eq!(ents.len(), 2);
+        let keys: Vec<&str> = ents[0].properties.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["classname", "weapon_ak47", "weapon_ak47", "origin"]);
+        assert_eq!(ents[0].get_all("weapon_ak47").collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!(ents[0].get("weapon_ak47"), Some("2"), "the last pair wins for `get`");
+        assert_eq!(ents[0].classname(), "game_player_equip");
+        let mut e = ents[0].clone();
+        e.set("weapon_ak47", "9");
+        assert_eq!(e.get_all("weapon_ak47").collect::<Vec<_>>(), ["1", "9"]);
+        e.set("new_key", "x");
+        assert_eq!(e.get("new_key"), Some("x"));
+    }
+
     use super::*;
 
     #[test]
@@ -3025,7 +3078,7 @@ mod tests {
 
     fn gap_127_fixture(classes: &[(&str, &str)]) -> (Vec<BspVertex>, Vec<RenderBatch>, usize) {
         let mut entities = vec![Entity {
-            properties: HashMap::from([("classname".to_string(), "worldspawn".to_string())]),
+            properties: vec![("classname".to_string(), "worldspawn".to_string())],
         }];
         let mut models = Vec::new();
         let mut faces = Vec::new();
@@ -3052,11 +3105,11 @@ mod tests {
         }
         for (i, (cls, origin)) in classes.iter().enumerate() {
             entities.push(Entity {
-                properties: HashMap::from([
+                properties: vec![
                     ("classname".to_string(), cls.to_string()),
                     ("model".to_string(), format!("*{}", i + 1)),
                     ("origin".to_string(), origin.to_string()),
-                ]),
+                ],
             });
         }
         let planes = vec![Plane {
