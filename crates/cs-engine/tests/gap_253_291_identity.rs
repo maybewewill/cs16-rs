@@ -57,7 +57,7 @@ fn print_text(pkt: &[u8]) -> Option<String> {
 #[test]
 fn gap_253_auth_id_ignores_client_supplied_identity_and_is_port_independent() {
     use cs_engine::bans::derive_auth_id;
-    let id = |p: PeerAddr, userid, lan, hltv| derive_auth_id(&p, userid, lan, hltv);
+    let id = |p: PeerAddr, userid, lan, _hltv: bool| derive_auth_id(&p, userid, lan);
     let a = id(udp([203, 0, 113, 7], 27005), 1, false, false);
     let b = id(udp([203, 0, 113, 7], 40111), 9, false, false);
     let c = id(udp([203, 0, 113, 8], 27005), 1, false, false);
@@ -73,7 +73,11 @@ fn gap_253_auth_id_ignores_client_supplied_identity_and_is_port_independent() {
     assert_eq!(id(PeerAddr::Loopback(3), 5, false, false), "VALVE_ID_LOOPBACK");
     assert_eq!(id(PeerAddr::Loopback(3), 5, true, false), "VALVE_ID_LOOPBACK");
     assert_eq!(id(udp([203, 0, 113, 7], 1), 1, true, false), "VALVE_ID_LAN");
-    assert_eq!(id(udp([203, 0, 113, 7], 1), 1, false, true), "HLTV");
+    // No client-chosen flag (such as an HLTV proxy connect) changes the derived id.
+    assert_eq!(
+        id(udp([203, 0, 113, 7], 1), 1, false, true),
+        id(udp([203, 0, 113, 7], 1), 1, false, false)
+    );
     // A UDP client on 127.0.0.1 is an ordinary IP client (retail: NA_IP, not NA_LOOPBACK).
     assert!(id(udp([127, 0, 0, 1], 27005), 1, false, false).starts_with("VALVE_0:"));
     // Browser peers: the reusable peer number never decides the id, the unique userid does.

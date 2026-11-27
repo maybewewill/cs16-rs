@@ -236,8 +236,6 @@ pub const BOT_AUTH_ID: &str = "BOT";
 /// The uniqueid of a peer on the LAN server (`sv_lan 1`): retail hands every client the same
 /// string, so only the IP ban list can tell them apart (hw.dll `SV_GetIDString`, 0x1020afe0).
 pub const LAN_AUTH_ID: &str = "VALVE_ID_LAN";
-/// The uniqueid of an HLTV proxy.
-pub const HLTV_AUTH_ID: &str = "HLTV";
 
 /// Derives the uniqueid of a connecting peer in the formats retail prints
 /// (`SV_GetIDString`, hw.dll 0x1020afe0 / 0x1020aef0), from what the SERVER observes of it.
@@ -245,7 +243,8 @@ pub const HLTV_AUTH_ID: &str = "HLTV";
 /// * in-process (loopback) peer: `VALVE_ID_LOOPBACK`. Only the in-process transport counts: a
 ///   UDP client on `127.0.0.1` is an ordinary IP client in retail too.
 /// * `sv_lan 1`: `VALVE_ID_LAN` for every client.
-/// * HLTV proxy: `HLTV`.
+/// * an HLTV proxy gets the id of its address like everyone else (retail prints `HLTV` for it
+///   in `status`, see the console), so a banned address or id can never reconnect as a proxy.
 /// * otherwise `VALVE_%u:%u:%u` (universe 0, low bit, id >> 1) with the 32-bit account number
 ///   taken from the MD5 of the peer's base IP address (no port). The id is stable across
 ///   reconnects, so `banid` holds, and no client-sent byte takes part: not the `*sid` /
@@ -255,7 +254,7 @@ pub const HLTV_AUTH_ID: &str = "HLTV";
 ///   one NAT address share one id, as WON-era retail servers did.
 /// * browser / WebTransport peers (no observable IP): the same format, from the connection's
 ///   unique `userid`, never from the reusable peer number.
-pub fn derive_auth_id(from: &PeerAddr, userid: i32, sv_lan: bool, hltv: bool) -> String {
+pub fn derive_auth_id(from: &PeerAddr, userid: i32, sv_lan: bool) -> String {
     let account = |text: String| {
         let digest = cs_proto48::crypto::md5_hex(text.as_bytes());
         // 8 hex digits = 32 bits; zero would read as "pending" in retail, so never 0.
@@ -264,9 +263,6 @@ pub fn derive_auth_id(from: &PeerAddr, userid: i32, sv_lan: bool, hltv: bool) ->
     };
     if matches!(from, PeerAddr::Loopback(_)) {
         return LOOPBACK_AUTH_ID.to_string();
-    }
-    if hltv {
-        return HLTV_AUTH_ID.to_string();
     }
     if sv_lan {
         return LAN_AUTH_ID.to_string();

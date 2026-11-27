@@ -1250,6 +1250,8 @@ impl<G: GameDll> Server<G> {
                     ClcMessage::StringCmd(line) => {
                         self.handle_stringcmd(slot, &line, &mut stage_done);
                     }
+                    // An HLTV proxy never plays: `SV_ParseMove` returns at once for it.
+                    ClcMessage::Move { .. } if self.is_proxy(slot) => {}
                     ClcMessage::Move {
                         num_backup, cmds, ..
                     } => {
@@ -1388,6 +1390,14 @@ impl<G: GameDll> Server<G> {
         }
     }
 
+    /// Whether `slot` connected as an HLTV proxy (`*hltv` in the connect userinfo; a `*` key
+    /// cannot be set by the client afterwards).
+    pub(crate) fn is_proxy(&self, slot: u8) -> bool {
+        self.views
+            .get(usize::from(slot))
+            .is_some_and(|v| v.userinfo.get("*hltv").is_some())
+    }
+
     /// Runs one string command. A sign-on stage command is honoured only in the stage that
     /// expects it and only while `stage_done` is clear; honouring one sets `stage_done`. Any
     /// other command needs a token from the client's string command bucket, and a `setinfo` one
@@ -1462,6 +1472,9 @@ impl<G: GameDll> Server<G> {
                     }
                 }
             }
+            // An HLTV proxy cannot reach the game's commands (`jointeam`, `joinclass`, `buy`,
+            // `say`, ...): it is an observer that only takes part in the protocol.
+            _ if self.is_proxy(slot) => {}
             _ => self.with_game(|game, eng| game.client_command(eng, slot, &argv)),
         }
         *stage_done |= is_stage_cmd;
@@ -1595,6 +1608,12 @@ impl<G: GameDll> Server<G> {
             // `sv_player->v.colormap = NUM_FOR_EDICT(sv_player)` (ReHLDS `sv_main.cpp`,
             // `SV_WriteSpawn`, read 2026-11-22): the entity state carries it to every client.
             edict.vars.colormap = player.index;
+        }
+        // `SV_Spawn_f` marks a proxy's edict `FL_PROXY` before the game's `ClientPutInServer`.
+        if self.is_proxy(slot)
+            && let Some(edict) = self.edicts.get_mut(player)
+        {
+            edict.vars.flags |= crate::world::consts::FL_PROXY;
         }
         self.outbox.discard_direct = Some(index);
         self.with_game(|game, eng| game.client_put_in_server(eng, slot));

@@ -212,13 +212,10 @@ impl<G: GameDll> Server<G> {
             return cs_proto48::handshake::encode_s2c_badpassword();
         }
         // The id comes from the address the server observed, never from anything the client
-        // sent (see `derive_auth_id`).
-        let auth_id = crate::bans::derive_auth_id(
-            &from,
-            self.next_userid,
-            self.cvars.get_bool("sv_lan"),
-            request.userinfo.get("*hltv").is_some(),
-        );
+        // sent (see `derive_auth_id`). It is derived and ban-checked for EVERY connect, an HLTV
+        // proxy (`*hltv`) included: no userinfo key can pick a different id or skip a ban
+        // (the IP and `sv_filterban` checks above and in `handle_datagram` apply as well).
+        let auth_id = crate::bans::derive_auth_id(&from, self.next_userid, self.cvars.get_bool("sv_lan"));
         if self.bans.is_id_banned(&auth_id, self.real_time) {
             return encode_s2c_reject("STEAM UserID is banned.\n");
         }
