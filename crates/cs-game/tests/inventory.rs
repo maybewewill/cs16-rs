@@ -819,3 +819,68 @@ fn armoury_racks_restart_by_the_share_of_the_terrorists() {
     assert!(carried(&b).contains(&WeaponId::Ak47));
     assert!(hidden(&mut b), "the count after the second restart was 1");
 }
+
+fn set_shield(b: &mut Bench, owns: bool) {
+    b.server.game_mut().game.state_mut().players[0]
+        .as_mut()
+        .unwrap()
+        .owns_shield = owns;
+}
+
+#[test]
+fn gap_049_shield_owner_cannot_take_guns_from_a_weapon_box() {
+    // Retail `CWeaponBox::Touch` (mp.dll 0x100c1270): with a shield, the primary weapons of the
+    // box stay in it, and a box holding the Elites ends the whole touch.
+    let mut b = team_bench(1);
+    set_money(&mut b, 16000);
+    say(&mut b, "ak47");
+    command(&mut b, 0, "drop");
+    let found = boxes(&mut b);
+    assert_eq!(found.len(), 1);
+    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife]);
+    // Away from the thrower's drop guard.
+    let first = found[0];
+    b.run(move |_, eng| {
+        let away = eng.ent(first).unwrap().origin + glam::Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(first, away);
+    });
+    b.step(70);
+
+    set_shield(&mut b, true);
+    touch(&mut b, found[0]);
+    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife], "AK47 refused");
+    assert_eq!(boxes(&mut b), found, "the box keeps the rifle");
+
+    set_shield(&mut b, false);
+    touch(&mut b, found[0]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife],
+        "without the shield the same box is taken"
+    );
+    assert!(boxes(&mut b).is_empty());
+
+    // The Elites: a shield owner's touch is a no-op. Free the pistol slot first (the Glock and
+    // the rifle go to the ground), so that without the shield the Elites would be taken.
+    command(&mut b, 0, "drop");
+    command(&mut b, 0, "drop");
+    assert_eq!(carried(&b), [WeaponId::Knife]);
+    assert!(b.run(|game, eng| game.test_give_named_item(eng, 0, "weapon_elite")));
+    let elite_box = b
+        .run(|game, eng| game.drop_weapon_with_life(eng, 0, WeaponId::Elite, 30.0))
+        .expect("a box");
+    assert_eq!(carried(&b), [WeaponId::Knife]);
+    b.run(move |_, eng| {
+        let away = eng.ent(elite_box).unwrap().origin + glam::Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(elite_box, away);
+    });
+    b.step(70);
+    assert!(!carried(&b).contains(&WeaponId::Elite));
+    set_shield(&mut b, true);
+    touch(&mut b, elite_box);
+    assert!(!carried(&b).contains(&WeaponId::Elite), "Elites refused");
+    assert!(boxes(&mut b).contains(&elite_box));
+    set_shield(&mut b, false);
+    touch(&mut b, elite_box);
+    assert!(carried(&b).contains(&WeaponId::Elite));
+}

@@ -1732,6 +1732,12 @@ impl GameEntity for WeaponBox {
             let mut at = 0;
             while at < self.items[i].len() {
                 let item_id = self.items[i][at].weapon.id;
+                // Retail mp.dll (`0x100c1270`): a shield owner does not touch a box that holds
+                // the dual Elites at all (the whole `Touch` returns here).
+                if item_id == WeaponId::Elite && player_ref(g, slot).is_some_and(|p| p.owns_shield)
+                {
+                    return;
+                }
                 if item_id == WeaponId::C4 {
                     // Vanilla (`!REGAMEDLL_FIXES`): only living terrorists pick up the bomb.
                     let is_living_t = player_ref(g, slot)
@@ -1805,6 +1811,9 @@ impl GameEntity for WeaponBox {
                         self.items[i].remove(at);
                         continue;
                     }
+                } else if i == PRIMARY_WEAPON_SLOT && player_ref(g, slot).is_some_and(|p| p.owns_shield)
+                {
+                    // A shield owner cannot take a primary weapon: it stays in the box.
                 } else {
                     let item = self.items[i].remove(at);
                     if add_player_item(g, eng, slot, item) {
