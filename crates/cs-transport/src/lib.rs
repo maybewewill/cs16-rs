@@ -7,6 +7,7 @@ use std::fmt;
 mod channel;
 mod loopback;
 mod multi;
+pub mod split;
 #[cfg(not(target_arch = "wasm32"))]
 mod udp;
 #[cfg(not(target_arch = "wasm32"))]

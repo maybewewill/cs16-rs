@@ -3,6 +3,37 @@
 // and falls back transparently to RFC 6455 WebSocket if unavailable or rejected.
 export const MAX_WEBTRANSPORT_PACKET_BYTES = 4010;
 
+// GoldSrc `-2` split packets (`0xFFFFFFFE`, i32 id, `index << 4 | total`, payload). Browsers carry
+// WebTransport datagrams of only ~1150 bytes (`datagrams.maxDatagramSize`) while the netchan emits
+// packets of up to ~1400, so anything larger leaves as split pieces; the server reassembles.
+export const SPLIT_HEADER_BYTES = 9;
+export const MAX_SPLIT_PIECES = 15;
+
+export function splitDatagram(bytes, splitSeq, maxDatagram) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!Number.isFinite(maxDatagram) || maxDatagram <= 0 || u8.byteLength <= maxDatagram) {
+    return [u8];
+  }
+  const chunk = maxDatagram - SPLIT_HEADER_BYTES;
+  if (chunk <= 0) return null;
+  const total = Math.ceil(u8.byteLength / chunk);
+  if (total > MAX_SPLIT_PIECES) return null;
+  const pieces = [];
+  for (let index = 0; index < total; index++) {
+    const body = u8.subarray(index * chunk, Math.min(u8.byteLength, (index + 1) * chunk));
+    const piece = new Uint8Array(SPLIT_HEADER_BYTES + body.byteLength);
+    piece[0] = 0xfe;
+    piece[1] = 0xff;
+    piece[2] = 0xff;
+    piece[3] = 0xff;
+    new DataView(piece.buffer).setInt32(4, splitSeq | 0, true);
+    piece[8] = (index << 4) | total;
+    piece.set(body, SPLIT_HEADER_BYTES);
+    pieces.push(piece);
+  }
+  return pieces;
+}
+
 export function decodeCertSha256(value) {
   if (!value) return null;
   if (value instanceof Uint8Array) {
@@ -103,6 +134,7 @@ export class WebGameTransport {
     } = {}
   ) {
     this.url = url;
+    this._splitSeq = 0;
     this.onPacket = onPacket || (() => {});
     this.onStateChange = onStateChange || (() => {});
     this.webTransportUrl = webTransportUrl;
@@ -254,7 +286,12 @@ export class WebGameTransport {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (u8.byteLength === 0 || u8.byteLength > MAX_WEBTRANSPORT_PACKET_BYTES) return;
     if (this.kind === 'webtransport' && this.wtWriter) {
-      this.wtWriter.write(u8).catch(() => {});
+      const pieces = splitDatagram(u8, this._splitSeq, this.wt?.datagrams?.maxDatagramSize);
+      if (!pieces) return;
+      if (pieces.length > 1) this._splitSeq = (this._splitSeq + 1) | 0;
+      for (const piece of pieces) {
+        this.wtWriter.write(piece).catch(() => {});
+      }
     } else if (this.kind === 'websocket' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(u8);
     }
