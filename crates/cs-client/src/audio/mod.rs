@@ -5,6 +5,7 @@
 pub mod dsp;
 pub mod impacts;
 pub mod mixer;
+pub mod mouth;
 pub mod music;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -15,7 +16,10 @@ pub mod voice;
 pub mod wav;
 
 pub use dsp::{NUM_ROOM_TYPES, ROOM_PRESETS, RoomDsp, RoomPreset};
-pub use impacts::{build_impact_sounds, material_impact_sound, reload_sound_path, ricochet_sound};
+pub use impacts::{
+    build_impact_sounds, material_impact_sound, reload_sound_path, retail_ricochet_sound,
+    retail_texture_sound, ricochet_sound,
+};
 pub use mixer::{
     GoldSrcMixer, ListenerState, MAX_DYNAMIC_CHANNELS, MAX_STATIC_CHANNELS, MIX_SAMPLE_RATE,
     SOUND_NOMINAL_CLIP_DIST, SoundFadeState, normalize_sound_path, snd_spatialize,
