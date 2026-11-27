@@ -1336,7 +1336,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 spec.delta_seq = None;
                 let snap = self.delay.snapshot_at(now);
                 if let Some(bytes) =
-                    snap.encode_new_stage(Some(spec.slot), Some(&self.config.hostname))
+                    snap.encode_new_stage(None, Some(&self.config.hostname))
                 {
                     spec.chan.write_reliable(&bytes);
                     spec.stage = SpectatorStage::AwaitSendRes;
@@ -1423,7 +1423,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
             if spec.pending_new
                 && spec.stage == SpectatorStage::AwaitNew
                 && let Some(bytes) =
-                    snap.encode_new_stage(Some(spec.slot), Some(&self.config.hostname))
+                    snap.encode_new_stage(None, Some(&self.config.hostname))
             {
                 spec.chan.write_reliable(&bytes);
                 spec.stage = SpectatorStage::AwaitSendRes;

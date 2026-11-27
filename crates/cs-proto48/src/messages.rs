@@ -839,6 +839,13 @@ fn parse_one_svc(
             com_unmunge3(&mut map_crc_bytes, (-1 - (player_slot as i32)) & 0xFF);
             let map_crc = u32::from_le_bytes(map_crc_bytes);
             ctx.max_clients = max_clients;
+            // A new `svc_serverinfo` starts a fresh signon: nothing from the previous map's
+            // baselines or delta history may leak into it.
+            ctx.baselines.clear();
+            ctx.instance_baselines.clear();
+            ctx.entity_frames.clear();
+            ctx.clientdata_history.clear();
+            ctx.weapondata_history.clear();
 
             Ok(SvcMessage::ServerInfo(Box::new(ServerInfoMsg {
                 protocol,
@@ -1061,8 +1068,16 @@ fn parse_one_svc(
             }
             r.end_bit_reading()?;
 
-            ctx.baselines = baselines.clone();
-            ctx.instance_baselines = instance_baselines.clone();
+            // A real server splits the baseline set over several `svc_spawnbaseline` packets (each
+            // bounded by the reliable-buffer size): merge instead of replacing, so the player
+            // baselines `1..=max_clients` from packet #1 survive packet #2. The instanced
+            // baselines ride on the last packet only; keep the previous list if a packet has none.
+            for (entnum, entry) in &baselines {
+                ctx.baselines.insert(*entnum, entry.clone());
+            }
+            if !instance_baselines.is_empty() {
+                ctx.instance_baselines = instance_baselines.clone();
+            }
             Ok(SvcMessage::SpawnBaseline {
                 baselines,
                 instance_baselines,
@@ -3213,6 +3228,80 @@ mod tests {
             other => panic!("unexpected clc: {other:?}"),
         }
         assert_eq!(clc_msgs[2], ClcMessage::StringCmd("jointeam 2".to_string()));
+    }
+
+    fn gap_018_server_info(max_clients: u8) -> ServerInfoMsg {
+        ServerInfoMsg {
+            protocol: 48,
+            spawn_count: 1,
+            map_crc: 0x1234_5678,
+            client_dll_md5: [0; 16],
+            max_clients,
+            player_slot: 0,
+            is_deathmatch: true,
+            game_dir: "cstrike".to_string(),
+            hostname: "t".to_string(),
+            map_path: "maps/de_dust2.bsp".to_string(),
+            map_cycle: String::new(),
+            vac_secure: false,
+        }
+    }
+
+    #[test]
+    fn gap_018_multi_packet_spawnbaseline_merges_and_serverinfo_resets() {
+        let reg = DeltaRegistry::cs16_default();
+        let mut ctx = SvcParseContext::new();
+        let mut w = MsgWriter::new();
+        write_svc_serverinfo(&mut w, &gap_018_server_info(16));
+        parse_svc_stream(w.as_slice(), &mut ctx).unwrap();
+        assert_eq!(ctx.max_clients, 16);
+
+        // Packet #1 carries the player baseline, packet #2 a map entity.
+        let player = GoldSrcEntityState {
+            number: 1,
+            entity_type: ENTITY_NORMAL,
+            modelindex: 3,
+            ..Default::default()
+        };
+        let prop = GoldSrcEntityState {
+            number: 40,
+            entity_type: ENTITY_NORMAL,
+            modelindex: 9,
+            ..Default::default()
+        };
+        let mut p1 = MsgWriter::new();
+        write_svc_spawnbaseline(&mut p1, &reg, 16, &[(1, player)], 1.0);
+        let mut p2 = MsgWriter::new();
+        write_svc_spawnbaseline(&mut p2, &reg, 16, &[(40, prop)], 1.0);
+        let m1 = parse_svc_stream(p1.as_slice(), &mut ctx).unwrap();
+        let m2 = parse_svc_stream(p2.as_slice(), &mut ctx).unwrap();
+        // Each parsed message still reports only its own packet's baselines.
+        match (&m1[0], &m2[0]) {
+            (
+                SvcMessage::SpawnBaseline { baselines: a, .. },
+                SvcMessage::SpawnBaseline { baselines: b, .. },
+            ) => {
+                assert_eq!(a.keys().copied().collect::<Vec<_>>(), vec![1]);
+                assert_eq!(b.keys().copied().collect::<Vec<_>>(), vec![40]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            ctx.baselines.keys().copied().collect::<Vec<_>>(),
+            vec![1, 40],
+            "packet #2 must not wipe the player baseline from packet #1"
+        );
+
+        // Leftover delta history must not survive into the next signon.
+        ctx.entity_frames.insert(3, ctx.baselines.clone());
+        ctx.instance_baselines.push(DeltaRecord::default());
+        let mut w = MsgWriter::new();
+        write_svc_serverinfo(&mut w, &gap_018_server_info(8));
+        parse_svc_stream(w.as_slice(), &mut ctx).unwrap();
+        assert!(ctx.baselines.is_empty());
+        assert!(ctx.instance_baselines.is_empty());
+        assert!(ctx.entity_frames.is_empty());
+        assert_eq!(ctx.max_clients, 8);
     }
 
     /// Entity records keyed by number, as the parser keeps frames and baselines.
