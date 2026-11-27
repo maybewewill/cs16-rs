@@ -6325,4 +6325,76 @@ mod tests {
         assert_eq!(physical_key_to_goldsrc(KeyCode::F2), Some("f2"));
         assert_eq!(physical_key_to_goldsrc(KeyCode::ArrowUp), Some("uparrow"));
     }
+
+    #[test]
+    fn gap_029_console_rcon_sends_the_command_with_the_password_to_the_server() {
+        use std::net::UdpSocket;
+        use std::time::{Duration, Instant};
+
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let mut app = Cs16App::new(LaunchConfig::default());
+        app.cvars.set("rcon_password", "hunter2");
+        app.cvars.set("rcon_address", server_addr.to_string());
+
+        // The console turns `rcon status` into RconCommand, which the shell dispatches.
+        let actions = app.cvars.execute_script("rcon status");
+        let [cs_cvar::EngineAction::RconCommand(cmd)] = actions.as_slice() else {
+            panic!("expected one RconCommand, got {actions:?}");
+        };
+        app.issue_rcon_command(std::slice::from_ref(cmd));
+
+        // 1) `challenge rcon` goes out; answer it like a server.
+        let mut buf = [0u8; 2048];
+        let (n, from) = server.recv_from(&mut buf).expect("challenge request");
+        assert!(buf[..n].ends_with(b"challenge rcon
+ ") || buf[..n].windows(14).any(|w| w == b"challenge rcon"));
+        server
+            .send_to(&cs_proto48::handshake::encode_s2c_challenge_rcon(777), from)
+            .unwrap();
+        // 2) the client answers with `rcon <challenge> "<password>" <command>`.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = None;
+        while Instant::now() < deadline {
+            app.poll_rcon();
+            if let Ok((n, _)) = server.recv_from(&mut buf) {
+                got = Some(String::from_utf8_lossy(&buf[..n]).to_string());
+                break;
+            }
+        }
+        let got = got.expect("authenticated rcon packet");
+        assert!(got.contains("rcon 777 \"hunter2\" status"), "{got:?}");
+        // The password never reaches the console log.
+        assert!(
+            !app.cvars.log_lines().iter().any(|l| l.text.contains("hunter2")),
+            "password echoed locally"
+        );
+    }
+
+    #[test]
+    fn gap_029_rcon_without_password_or_target_prints_the_retail_messages() {
+        let mut app = Cs16App::new(LaunchConfig::default());
+        app.issue_rcon_command(&["status".to_string()]);
+        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        assert!(
+            lines.iter().any(|l| l == "issuing an rcon command."),
+            "{lines:?}"
+        );
+        app.cvars.set("rcon_password", "pw");
+        app.issue_rcon_command(&["status".to_string()]);
+        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        assert!(
+            lines.iter().any(|l| l == "to issue rcon commands"),
+            "{lines:?}"
+        );
+        app.issue_rcon_command(&[]);
+        assert!(
+            app.cvars
+                .log_lines()
+                .iter()
+                .any(|l| l.text == "Usage: rcon <command>")
+        );
+    }
 }
