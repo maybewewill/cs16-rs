@@ -242,7 +242,7 @@ impl GameInfoDialogState {
         if self.pending.is_some() {
             return;
         }
-        let slot = Arc::new(Mutex::new(None));
+        let slot: Arc<Mutex<Option<GameInfoFetch>>> = Arc::new(Mutex::new(None));
         let worker_slot = Arc::clone(&slot);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -682,7 +682,7 @@ impl ServerBrowserUi {
             RefreshTarget::Spectate => self.spectate.clear(),
         }
         self.sync_rows();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<RefreshMsg>();
         let stop = Arc::new(AtomicBool::new(false));
         #[cfg(not(target_arch = "wasm32"))]
         {
