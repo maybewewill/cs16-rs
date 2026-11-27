@@ -374,7 +374,11 @@ impl BuyClassTeamMenuUi {
                                 }
                                 cancel_cmd = Some(n.command.clone());
                             }
-                            buttons.push(n.clone());
+                            let mut node = n.clone();
+                            if map_disables_buy_button(&node, b.map_name) {
+                                node.enabled = false;
+                            }
+                            buttons.push(node);
                         }
                         _ => {}
                     }
@@ -983,6 +987,15 @@ fn is_hidden_cz_class_button(vfs: Option<&Vfs>, field_name: &str) -> bool {
     !vfs.is_some_and(|v| v.exists(model))
 }
 
+/// Retail `CBuyButton::ApplyAttributes`/`UpdateState` (client.dll `0x10027800`): a button flagged
+/// `as_restrict` is disabled when the level is `maps/as_*`, one flagged `de_useonly` is disabled
+/// on every level that is not `maps/de_*`.
+pub fn map_disables_buy_button(node: &VguiLayoutNode, map_name: &str) -> bool {
+    let lower = map_name.to_ascii_lowercase();
+    let base = lower.strip_prefix("maps/").unwrap_or(&lower);
+    (node.as_restrict && base.starts_with("as_")) || (node.de_useonly && !base.starts_with("de_"))
+}
+
 /// Filter TeamMenu buttons by server `allowed_keys` bitmask or `vipbutton` on non-`as_` maps.
 fn is_hidden_team_button(node: &VguiLayoutNode, allowed_keys: u16, map_name: &str) -> bool {
     if node.field_name.eq_ignore_ascii_case("vipbutton") {
@@ -1124,6 +1137,18 @@ mod tests {
         is_ct: bool,
         money: i32,
     ) -> Option<String> {
+        press_key_on_map(ui, rt, vfs, key, is_ct, money, "de_dust2")
+    }
+
+    fn press_key_on_map(
+        ui: &mut BuyClassTeamMenuUi,
+        rt: &mut VguiRuntime,
+        vfs: Option<&Vfs>,
+        key: Key,
+        is_ct: bool,
+        money: i32,
+        map_name: &str,
+    ) -> Option<String> {
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
@@ -1144,7 +1169,7 @@ mod tests {
                 &BuyMenuRenderCtx {
                     vfs,
                     loc: None,
-                    map_name: "de_dust2",
+                    map_name,
                     is_ct,
                     allowed_keys: 0x3FF,
                     can_cancel: true,
@@ -1224,5 +1249,64 @@ mod tests {
         );
         assert_eq!(menu.handle_command("vguicancel", true, None), None);
         assert!(!menu.is_open());
+    }
+
+    const BUY_EQUIP_CT_RES: &str = r#"
+    "Resource/UI/BuyEquipment_CT.res"
+    {
+        "kevlar"  { "ControlName" "MouseOverPanelButton" "fieldName" "kevlar"  "xpos" "76" "ypos" "116" "wide" "148" "tall" "20" "visible" "1" "enabled" "1" "labelText" "&1 KEVLAR"  "command" "vest" "cost" "650" }
+        "defuser" { "ControlName" "MouseOverPanelButton" "fieldName" "defuser" "xpos" "76" "ypos" "148" "wide" "148" "tall" "20" "visible" "1" "enabled" "1" "labelText" "&2 DEFUSER" "command" "defuser" "cost" "200" "de_useonly" "1" }
+        "awp"     { "ControlName" "MouseOverPanelButton" "fieldName" "awp"     "xpos" "76" "ypos" "180" "wide" "148" "tall" "20" "visible" "1" "enabled" "1" "labelText" "&3 AWP"     "command" "awp" "cost" "4750" "as_restrict" "1" }
+        "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "76" "ypos" "380" "wide" "148" "tall" "20" "visible" "1" "enabled" "1" "labelText" "&0 CANCEL" "command" "vguicancel" }
+    }
+    "#;
+
+    fn buy_on_map(map: &str, key: Key) -> Option<String> {
+        let vfs = Vfs::from_memory([
+            (
+                "resource/UI/BuyEquipment_CT.res".to_string(),
+                BUY_EQUIP_CT_RES.as_bytes().to_vec(),
+            ),
+        ]);
+        let mut rt = VguiRuntime::new();
+        rt.insert_res("resource/UI/BuyEquipment_CT.res", BUY_EQUIP_CT_RES);
+        let mut menu = BuyClassTeamMenuUi::default();
+        menu.open_kind(VguiMenuKind::Buy, true);
+        assert_eq!(menu.handle_command("buyequip", true, None), None);
+        press_key_on_map(&mut menu, &mut rt, Some(&vfs), key, true, 16000, map)
+    }
+
+    #[test]
+    fn gap_174_defuser_is_disabled_off_de_maps_and_enabled_on_de_maps() {
+        assert_eq!(buy_on_map("de_dust2", Key::Num2).as_deref(), Some("defuser"));
+        assert_eq!(buy_on_map("maps/de_dust2.bsp", Key::Num2).as_deref(), Some("defuser"));
+        assert_eq!(buy_on_map("cs_office", Key::Num2), None);
+        assert_eq!(buy_on_map("as_oilrig", Key::Num2), None);
+        // Unrestricted buttons are unaffected.
+        assert_eq!(buy_on_map("cs_office", Key::Num1).as_deref(), Some("vest"));
+    }
+
+    #[test]
+    fn gap_174_as_restrict_weapons_are_disabled_only_on_as_maps() {
+        assert_eq!(buy_on_map("as_oilrig", Key::Num3), None);
+        assert_eq!(buy_on_map("as_oilrig", Key::Num1).as_deref(), Some("vest"));
+        assert_eq!(buy_on_map("de_dust2", Key::Num3).as_deref(), Some("awp"));
+        assert_eq!(buy_on_map("cs_italy", Key::Num3).as_deref(), Some("awp"));
+    }
+
+    #[test]
+    fn gap_174_res_parser_reads_restriction_attributes() {
+        let mut rt = VguiRuntime::new();
+        rt.insert_res("resource/UI/BuyEquipment_CT.res", BUY_EQUIP_CT_RES);
+        let nodes = rt.compute_layout_mode(
+            "resource/UI/BuyEquipment_CT.res",
+            [0.0, 0.0, 640.0, 480.0],
+            VguiCoordMode::Proportional640,
+            None,
+        );
+        let find = |f: &str| nodes.iter().find(|n| n.field_name == f).unwrap();
+        assert!(find("defuser").de_useonly && !find("defuser").as_restrict);
+        assert!(find("awp").as_restrict && !find("awp").de_useonly);
+        assert!(!find("kevlar").as_restrict && !find("kevlar").de_useonly);
     }
 }
