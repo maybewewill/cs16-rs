@@ -130,7 +130,10 @@ pub fn measure_spec(ctx: &egui::Context, text: &str, font: FontSpec) -> Vec2 {
         m
     } else {
         // No usable TrueType face on this machine: a coarse monospace estimate keeps layout sane.
-        Vec2::new(text.chars().count() as f32 * font.size * 0.55, font.size * 1.2)
+        Vec2::new(
+            text.chars().count() as f32 * font.size * 0.55,
+            font.size * 1.2,
+        )
     }
 }
 
@@ -239,7 +242,15 @@ impl HintedText for egui::Painter {
         font: FontSpec,
         color: Color32,
     ) -> Rect {
-        paint_spec(self, self.ctx(), anchor, pos, &text.to_string(), font, color)
+        paint_spec(
+            self,
+            self.ctx(),
+            anchor,
+            pos,
+            &text.to_string(),
+            font,
+            color,
+        )
     }
 }
 
