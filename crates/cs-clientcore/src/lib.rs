@@ -10,6 +10,7 @@
 pub mod commands;
 pub mod connection;
 pub mod cvars;
+pub mod cz_hud;
 pub mod demo;
 pub mod entities;
 pub mod events;
