@@ -343,13 +343,14 @@ vendored source); `crates/cs-client/src/audio/{speex_codec,opus_pure}.rs` are th
   `crates/cs-client/tests/fixtures/voice_speex/` (fixture bytes only; no libspeex code is in
   this repository).
 - **`opus-pure` 0.2.5** (https://crates.io/crates/opus-pure, BSD-3-Clause, derived from libopus
-  and Xiph/Skype/CSIRO sources) - Opus encoder/decoder used on `wasm32` (`cs-web`). On `wasm32`
-  no `unsafe` code of the crate is compiled: its only `unsafe` blocks are arch-specific SIMD
-  (aarch64 NEON, x86_64 AVX2/SSE2) behind `cfg(target_arch)`. Our own code keeps
+  and Xiph/Skype/CSIRO sources) - Opus encoder/decoder used on `wasm32` (`cs-web`). The crate
+  contains arch-specific `unsafe` SIMD (aarch64 NEON, x86_64 AVX2/SSE2); none of it is
+  compiled for `wasm32` (verified 2026-11-28 by building the crate for `wasm32-unknown-unknown`
+  with `#![forbid(unsafe_code)]` added, which succeeds). Our own code keeps
   `unsafe_code = "forbid"`. Native builds keep using `libopus` through the `opus` crate.
 - **Reference behaviour of Valve's `voice_speex.dll`** (headerless fixed-size frames, quality
   byte to Speex quality / frame-size map, 8 kHz, enhancer on) was read from ReVoice
-  (https://github.com/s1lentq/revoice, `revoice/src/VoiceEncoder_Speex.cpp`, GPL-3.0, read
+  (https://github.com/s1lentq/revoice, `revoice/src/VoiceEncoder_Speex.cpp` and `voice_codec_frame.cpp`, GPL-3.0, read
   2026-11-28) and cross-checked against Build 10210 `hw.dll` (the engine forwards codec output
   unmodified); only the behaviour was taken, no code.
 

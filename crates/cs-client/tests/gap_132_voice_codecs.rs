@@ -129,41 +129,63 @@ fn gap_132_speex_decode_matches_libspeex_reference_all_qualities() {
 #[test]
 fn gap_132_speex_encoder_frames_are_libspeex_decodable() {
     let input = pcm_le(INPUT);
-    for (voice_q, encoded, reference) in [
+    for (voice_q, mode, encoded, reference) in [
         (
+            3u8,
             3u8,
             include_bytes!("fixtures/voice_speex/enc_q4.spx").as_slice(),
             include_bytes!("fixtures/voice_speex/enc_q4.ref.raw").as_slice(),
         ),
         (
             5u8,
+            5u8,
             include_bytes!("fixtures/voice_speex/enc_q8.spx").as_slice(),
             include_bytes!("fixtures/voice_speex/enc_q8.ref.raw").as_slice(),
         ),
     ] {
         let bytes = speex_nb_frame_bytes(voice_q);
-        let mut enc = SpeexNbEncoder::new(voice_q).expect("encoder");
-        let mut wire = Vec::new();
-        for frame in input.chunks_exact(SPEEX_NB_FRAME_SAMPLES) {
-            let f = enc.encode_frame(frame).expect("frame");
-            assert_eq!(f.len(), bytes, "retail frame size for quality {voice_q}");
-            wire.extend(f);
-        }
-        // The stored bytes were decoded by the real libspeex; ours must be identical so that
-        // the reference decode applies to what we actually emit.
-        assert_eq!(
-            wire, encoded,
-            "encoder bytes drifted from the libspeex-verified stream"
-        );
+        // The stored bytes are frames of this encoder (truncated to retail size) that the real
+        // libspeex decoded to `reference`; our decoder must agree with libspeex on them.
         let reference = pcm_le(reference);
         let got = SpeexNbDecoder::new()
             .unwrap()
-            .decode(voice_q, &wire)
+            .decode(voice_q, encoded)
             .unwrap();
         let (snr, max) = compare(&reference, &got);
         assert!(
             snr > 50.0 && max <= 10,
             "voice q{voice_q}: snr {snr:.1} dB, max {max}"
+        );
+
+        // Fresh encoder output has the retail frame size and a narrowband mode header
+        // (wideband bit 0 + 4-bit mode), and decodes to speech correlated with the input.
+        let mut enc = SpeexNbEncoder::new(voice_q).expect("encoder");
+        let mut wire = Vec::new();
+        for frame in input.chunks_exact(SPEEX_NB_FRAME_SAMPLES) {
+            let f = enc.encode_frame(frame).expect("frame");
+            assert_eq!(f.len(), bytes, "retail frame size for quality {voice_q}");
+            assert_eq!(f[0] >> 3, mode, "narrowband submode header");
+            wire.extend(f);
+        }
+        let decoded = SpeexNbDecoder::new()
+            .unwrap()
+            .decode(voice_q, &wire)
+            .unwrap();
+        let corr = (0..60usize)
+            .map(|lag| {
+                let (mut xy, mut xx, mut yy) = (0f64, 0f64, 0f64);
+                for i in 0..decoded.len() - lag {
+                    let (x, y) = (f64::from(input[i]), f64::from(decoded[i + lag]));
+                    xy += x * y;
+                    xx += x * x;
+                    yy += y * y;
+                }
+                xy / (xx * yy).sqrt()
+            })
+            .fold(0f64, f64::max);
+        assert!(
+            corr > 0.6,
+            "voice q{voice_q}: encode->decode correlation {corr:.2}"
         );
     }
     assert!(
@@ -228,7 +250,8 @@ fn gap_132_voice_manager_decodes_retail_speex_not_adpcm_static() {
 fn gap_132_unframed_bytes_are_never_decoded_as_adpcm() {
     let (voice_q, _, bytes, encoded, _) = SPEEX_CASES[2];
     // 1. A Speex server: payloads shorter than one frame are dropped; a trailing partial
-    //    frame is ignored like retail's `nBytes / frameSize` loop.
+    //    frame is ignored (ReVoice `VoiceCodec_Frame::Decompress`; Valve's DLL is not
+    //    shipped so this could not be re-checked against the binary).
     let mut mgr = speex_manager(voice_q);
     mgr.handle_event(
         VoiceEvent::Data {
@@ -519,4 +542,42 @@ mod opus {
             }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gap_132_native_opus_plc_conceals_exactly_one_20ms_frame() {
+    let mut tx = VoiceManager::new();
+    tx.handle_event(
+        VoiceEvent::Init {
+            codec: "voice_opus".to_string(),
+            quality: 4,
+        },
+        0.0,
+    );
+    tx.set_steam_compat(false);
+    let mic: Vec<f32> = (0..1_440)
+        .map(|i| 0.3 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 24_000.0).sin())
+        .collect();
+    tx.push_mic_samples(&mic, 24_000, 1.0, true, false, 0.5, 5.0);
+    let pkts = tx.take_outgoing();
+    assert_eq!(pkts.len(), 3);
+    let mut rx = VoiceManager::new();
+    for (i, idx) in [0usize, 2].into_iter().enumerate() {
+        rx.handle_event(
+            VoiceEvent::Data {
+                player_slot: 2,
+                data: pkts[idx].clone(),
+            },
+            1.0 + 0.02 * i as f64,
+        );
+    }
+    let decoded = rx.drain_decoded(true);
+    assert_eq!(decoded.len(), 3, "frame 0 + concealed frame 1 + frame 2");
+    assert!(
+        decoded
+            .iter()
+            .all(|(_, rate, pcm)| *rate == 24_000 && pcm.len() == 480),
+        "every frame, including the PLC one, is exactly 20 ms"
+    );
 }

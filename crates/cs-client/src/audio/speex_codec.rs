@@ -17,7 +17,11 @@
 //! `speex_encode()` call on 160 samples (VBR/DTX off, perceptual-enhancer postfilter enabled
 //! on the decoder). The engine adds no framing around it (`hw.dll` forwards the codec output
 //! unchanged), and the receiver decodes `len / frame_bytes` whole frames, ignoring a trailing
-//! partial frame.
+//! partial frame. The sender buffers samples until 160 are available and, when the user stops
+//! talking (`bFinal`), flushes the remainder zero-padded to one last frame. Those frame-codec
+//! rules and the quality map come from the ReVoice re-implementation of Valve's codec DLL
+//! (`VoiceEncoder_Speex.cpp`, `voice_codec_frame.cpp`); `voice_speex.dll` itself is not shipped
+//! with Build 10210, so they could not be re-checked against Valve's binary.
 //!
 //! The codec core is the pure-safe-Rust `oxideav-speex` crate (MIT), validated here against
 //! libspeex 1.2.1 (float build) reference streams — see `tests/gap_132_voice_codecs.rs`.

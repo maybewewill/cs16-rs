@@ -161,7 +161,7 @@ Recorded: 2026-11-28.
 
 Both are GPL-3.0-or-later compatible, contain no C code and build for
 `wasm32-unknown-unknown`. `opus-pure` contains arch-specific `unsafe` SIMD (NEON/AVX2/SSE2)
-that is not compiled for `wasm32`; first-party code stays `#![forbid(unsafe_code)]`. The
+that is not compiled for `wasm32` (verified with `#![forbid(unsafe_code)]`); first-party code stays `#![forbid(unsafe_code)]`. The
 libspeex 1.2.1 (BSD-3-Clause) reference implementation was built outside the repository solely
 to generate fixture streams. ReVoice (GPL-3.0) was read for the retail `voice_speex` frame-size
 and quality map; no code was copied. Notices are in `THIRD-PARTY-NOTICES.md`.
