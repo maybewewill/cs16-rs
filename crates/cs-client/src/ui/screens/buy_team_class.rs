@@ -183,6 +183,21 @@ impl BuyClassTeamMenuUi {
         self.map_scroll_y = 0.0;
     }
 
+    /// Retail `BuyClose` user message handler (client.dll 0x10051760) calls
+    /// `HideVGUIMenu(MENU_BUY = 28)`: only the buy menu (main page or any sub page) goes away,
+    /// never the team/class screens. Consumes the latched `HudState::buy_closed` flag.
+    /// Returns `true` when an open buy menu was closed.
+    pub fn apply_buy_close(&mut self, hud: &mut cs_clientcore::hud::HudState) -> bool {
+        if !std::mem::take(&mut hud.buy_closed) {
+            return false;
+        }
+        if self.is_buy_menu() {
+            self.close();
+            return true;
+        }
+        false
+    }
+
     pub fn close(&mut self) {
         self.active_res = None;
         self.hovered_class = None;
@@ -1037,6 +1052,48 @@ fn wrap_preview_lines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gap_172_buy_close_message_closes_only_the_buy_menu_and_clears_the_flag() {
+        use cs_clientcore::hud::HudState;
+        use cs_proto48::messages::SvcMessage;
+        use cs_proto48::usermsg::CsUserMsg;
+        let mut hud = HudState::default();
+        let close = |hud: &mut HudState| {
+            hud.handle(
+                &SvcMessage::UserMsg {
+                    id: 99,
+                    name: "BuyClose".into(),
+                    decoded: CsUserMsg::BuyClose,
+                },
+                1.0,
+            )
+        };
+        let mut ui = BuyClassTeamMenuUi::default();
+
+        // Buy main page, then a sub page: both are closed by BuyClose.
+        for kind in [VguiMenuKind::Buy, VguiMenuKind::BuyRifles] {
+            ui.open_kind_fresh(kind, true);
+            assert!(ui.is_open());
+            close(&mut hud);
+            assert!(hud.buy_closed);
+            assert!(ui.apply_buy_close(&mut hud));
+            assert!(!ui.is_open());
+            assert!(!hud.buy_closed, "flag must be consumed");
+        }
+
+        // Team menu stays open, but the flag is still consumed.
+        ui.open_kind_fresh(VguiMenuKind::Team, true);
+        close(&mut hud);
+        assert!(!ui.apply_buy_close(&mut hud));
+        assert!(ui.is_open());
+        assert!(!hud.buy_closed);
+
+        // Nothing pending: no-op.
+        ui.open_kind_fresh(VguiMenuKind::Buy, false);
+        assert!(!ui.apply_buy_close(&mut hud));
+        assert!(ui.is_open());
+    }
+
     use super::*;
 
     const MAIN_BUY_RES: &str = r#"

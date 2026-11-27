@@ -139,6 +139,8 @@ pub enum EngineAction {
     LoadMap(String),
     Disconnect,
     Quit,
+    /// `quit prompt`: ask for confirmation (GameUI `QuitConfirmation`) before quitting.
+    QuitPrompt,
     ExecFile(String),
     WriteConfig,
     ToggleConsole,
@@ -398,6 +400,12 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("lastinv", "Switch to previously held weapon"),
     ("invnext", "Select next weapon in inventory"),
     ("invprev", "Select previous weapon in inventory"),
+    ("drawradar", "Show the radar"),
+    ("hideradar", "Hide the radar"),
+    ("+nvgadjust", "Brighten the night vision overlay by 10 (max 220)"),
+    ("-nvgadjust", "Dim the night vision overlay by 10 (min 30)"),
+    ("sizeup", "Increase the view size by 10"),
+    ("sizedown", "Decrease the view size by 10"),
     ("slot1", "Select weapon slot 1"),
     ("slot2", "Select weapon slot 2"),
     ("slot3", "Select weapon slot 3"),
@@ -657,7 +665,16 @@ pub struct CVarRegistry {
     server_dirty: BTreeSet<String>,
     wait_frames: u32,
     wait_queue: VecDeque<(Vec<String>, usize)>,
+    /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
+    /// `-nvgadjust`; zero until the first adjustment, like the retail `.bss` value.
+    nvg_adjust: i32,
+    /// `CHudRadar` enable byte (client.dll `this+128`, set by `drawradar` / `hideradar`); the radar
+    /// is only drawn while it is `1`, and `1` after `Init`.
+    radar_visible: bool,
 }
+
+/// `CHudNightVision` overlay alpha after `Init` / `Reset` (client.dll `this+24 = 110`).
+pub const NVG_ALPHA_DEFAULT: i32 = 110;
 
 impl Default for CVarRegistry {
     fn default() -> Self {
@@ -679,7 +696,24 @@ impl CVarRegistry {
             server_dirty: BTreeSet::new(),
             wait_frames: 0,
             wait_queue: VecDeque::new(),
+            nvg_adjust: NVG_ALPHA_DEFAULT,
+            radar_visible: true,
         }
+    }
+
+    /// Alpha (`30..=220`, default 110) of the green night-vision overlay (`FillRGBA 50,225,50`).
+    pub fn nvg_adjust(&self) -> i32 {
+        self.nvg_adjust
+    }
+
+    /// `CHudNightVision::Reset` (every `ResetHUD`): the overlay alpha goes back to 110.
+    pub fn reset_nvg_adjust(&mut self) {
+        self.nvg_adjust = NVG_ALPHA_DEFAULT;
+    }
+
+    /// Whether the radar is enabled (`drawradar` / `hideradar`).
+    pub fn radar_visible(&self) -> bool {
+        self.radar_visible
     }
 
     /// While set, a command nobody knows becomes [`EngineAction::Forward`] instead of an
@@ -1097,6 +1131,18 @@ impl CVarRegistry {
             return None;
         }
 
+        // `+nvgadjust` / `-nvgadjust` (client.dll 0x1005cf60 / 0x1005cf40): the overlay alpha
+        // (`CHudNightVision` `this+24`) +10 up to 220 / -10 down to 30 per invocation; plain
+        // commands, not held inputs.
+        if cmd == "+nvgadjust" {
+            self.nvg_adjust = (self.nvg_adjust + 10).min(220);
+            return None;
+        }
+        if cmd == "-nvgadjust" {
+            self.nvg_adjust = (self.nvg_adjust - 10).max(30);
+            return None;
+        }
+
         // `+action` / `-action` input commands
         if let Some(rest) = cmd.strip_prefix('+') {
             actions.push(EngineAction::ActionInput {
@@ -1401,7 +1447,21 @@ impl CVarRegistry {
             "mcache" => actions.push(EngineAction::MCache),
             "delta_stats" => actions.push(EngineAction::DeltaStats),
             "delta_clear" => actions.push(EngineAction::DeltaClear),
+            // `quit prompt` (F10 in retail config.cfg) asks first; plain `quit` exits at once.
+            "quit" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("prompt")) => {
+                actions.push(EngineAction::QuitPrompt)
+            }
             "quit" | "exit" => actions.push(EngineAction::Quit),
+            // client.dll 0x1004fdd0 / 0x1004fde0 write the `CHudRadar` enable byte that
+            // `CHudRadar::Redraw` (0x1004d9e0) tests before drawing.
+            "drawradar" => self.radar_visible = true,
+            "hideradar" => self.radar_visible = false,
+            "sizeup" | "sizedown" => {
+                // `SCR_SizeUp_f` / `SCR_SizeDown_f`: viewsize +/- 10, clamped to 30..=120.
+                let step = if cmd == "sizeup" { 10.0 } else { -10.0 };
+                let v = (self.get_f32("viewsize") + step).clamp(30.0, 120.0);
+                self.set("viewsize", format!("{v}"));
+            }
             "status" => actions.push(EngineAction::Status),
             "force_centerview" | "centerview" => actions.push(EngineAction::ForceCenterView),
             "noclip" => actions.push(EngineAction::ToggleNoclip),
@@ -2016,6 +2076,105 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gap_032_default_binds_cover_every_retail_config_cfg_bind() {
+        // Retail Build 10210 `cstrike/config.cfg` (`bind "KEY" "cmd"`), key names lowercased.
+        let retail: &[(&str, &str)] = &[
+            ("tab", "+showscores"), ("enter", "+attack"), ("escape", "cancelselect"),
+            ("space", "+jump"), ("'", "+moveup"), ("+", "sizeup"), (",", "buyammo1"),
+            ("-", "sizedown"), (".", "buyammo2"), ("/", "+movedown"), ("0", "slot10"),
+            ("1", "slot1"), ("2", "slot2"), ("3", "slot3"), ("4", "slot4"), ("5", "slot5"),
+            ("6", "slot6"), ("7", "slot7"), ("8", "slot8"), ("9", "slot9"), (";", "+mlook"),
+            ("=", "sizeup"), ("[", "invprev"), ("]", "invnext"), ("`", "toggleconsole"),
+            ("a", "+moveleft"), ("b", "buy"), ("c", "radio3"), ("d", "+moveright"),
+            ("e", "+use"), ("f", "impulse 100"), ("g", "drop"), ("h", "+commandmenu"),
+            ("i", "showbriefing"), ("k", "+voicerecord"), ("m", "chooseteam"),
+            ("n", "nightvision"), ("o", "buyequip"), ("q", "lastinv"), ("r", "+reload"),
+            ("s", "+back"), ("t", "impulse 201"), ("u", "messagemode2"), ("w", "+forward"),
+            ("x", "radio2"), ("y", "messagemode"), ("z", "radio1"),
+            ("uparrow", "+forward"), ("downarrow", "+back"), ("leftarrow", "+left"),
+            ("rightarrow", "+right"), ("alt", "+strafe"), ("ctrl", "+duck"),
+            ("shift", "+speed"), ("f1", "autobuy"), ("f2", "rebuy"), ("f5", "snapshot"),
+            ("f10", "quit prompt"), ("ins", "+klook"), ("pgdn", "+lookdown"),
+            ("pgup", "+lookup"), ("end", "force_centerview"), ("mwheeldown", "invnext"),
+            ("mwheelup", "invprev"), ("mouse1", "+attack"), ("mouse2", "+attack2"),
+            ("pause", "pause"),
+        ];
+        let reg = CVarRegistry::new_with_defaults();
+        for (key, cmd) in retail {
+            assert_eq!(reg.bind_for_key(key), Some(*cmd), "bind {key}");
+        }
+        // `~` is the same physical key as backquote and normalizes onto it.
+        assert_eq!(reg.bind_for_key("~"), Some("toggleconsole"));
+    }
+
+    #[test]
+    fn gap_219_nvgadjust_commands_step_the_overlay_alpha_like_client_dll() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set_forward_unknown(true);
+        assert_eq!(reg.nvg_adjust(), 110, "CHudNightVision init alpha");
+        // Not held inputs: no ActionInput, not forwarded.
+        assert!(reg.execute_script("+nvgadjust").is_empty());
+        assert_eq!(reg.nvg_adjust(), 120);
+        for _ in 0..30 {
+            reg.execute_script("+nvgadjust");
+        }
+        assert_eq!(reg.nvg_adjust(), 220, "capped");
+        assert!(reg.execute_script("-nvgadjust").is_empty());
+        assert_eq!(reg.nvg_adjust(), 210);
+        for _ in 0..30 {
+            reg.execute_script("-nvgadjust");
+        }
+        assert_eq!(reg.nvg_adjust(), 30, "floored");
+        // ResetHUD puts the alpha back to 110.
+        reg.reset_nvg_adjust();
+        assert_eq!(reg.nvg_adjust(), 110);
+        // A key bound to +nvgadjust: press steps up, release (-nvgadjust) steps back down.
+        reg.bind("j", "+nvgadjust");
+        reg.handle_key_bind("j", true);
+        assert_eq!(reg.nvg_adjust(), 120);
+        reg.handle_key_bind("j", false);
+        assert_eq!(reg.nvg_adjust(), 110);
+    }
+
+    #[test]
+    fn gap_179_drawradar_and_hideradar_toggle_the_radar_enable_byte() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set_forward_unknown(true);
+        assert!(reg.radar_visible(), "CHudRadar::Init sets the byte to 1");
+        assert!(reg.execute_script("hideradar").is_empty(), "not forwarded");
+        assert!(!reg.radar_visible());
+        assert!(reg.execute_script("drawradar").is_empty());
+        assert!(reg.radar_visible());
+        for cmd in ["drawradar", "hideradar"] {
+            assert!(
+                CVarRegistry::known_command_names().any(|n| n == cmd),
+                "{cmd} must be completable"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_032_sizeup_sizedown_step_viewsize_by_ten_within_30_to_120() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set("viewsize", "100");
+        reg.execute_script("sizeup");
+        assert_eq!(reg.get_f32("viewsize"), 110.0);
+        reg.execute_script("sizeup");
+        reg.execute_script("sizeup");
+        assert_eq!(reg.get_f32("viewsize"), 120.0, "clamped at full screen");
+        reg.execute_script("sizedown");
+        assert_eq!(reg.get_f32("viewsize"), 110.0);
+        for _ in 0..20 {
+            reg.execute_script("sizedown");
+        }
+        assert_eq!(reg.get_f32("viewsize"), 30.0, "clamped at the minimum");
+        // F10 in retail config.cfg is `quit prompt`: asks, plain `quit` does not.
+        assert_eq!(reg.execute_script("quit prompt"), vec![EngineAction::QuitPrompt]);
+        assert_eq!(reg.execute_script("quit"), vec![EngineAction::Quit]);
+    }
+
 
     #[test]
     fn executes_cvars_binds_aliases_and_roundtrips_config() {

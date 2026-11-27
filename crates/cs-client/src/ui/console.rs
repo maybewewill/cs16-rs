@@ -38,6 +38,45 @@ pub fn console_default_rect(screen: Rect) -> Rect {
     )
 }
 
+/// Thumb `(top, length)` of a VGUI2 `ScrollBar` slider inside the track between its two arrow
+/// buttons: length is `visible / total` of the track (never below `min_len`), position follows
+/// `offset / (total - visible)`. `None` when everything fits (nothing to scroll).
+pub(crate) fn scrollbar_thumb(
+    track_top: f32,
+    track_len: f32,
+    view_h: f32,
+    content_h: f32,
+    offset: f32,
+    min_len: f32,
+) -> Option<(f32, f32)> {
+    if !(content_h > view_h && view_h > 0.0 && track_len > 0.0) {
+        return None;
+    }
+    let len = (track_len * view_h / content_h)
+        .max(min_len.min(track_len))
+        .min(track_len);
+    let range = content_h - view_h;
+    let frac = (offset / range).clamp(0.0, 1.0);
+    Some((track_top + (track_len - len) * frac, len))
+}
+
+/// Scroll offset after dragging the thumb by `dy` pixels (inverse of [`scrollbar_thumb`]).
+pub(crate) fn scrollbar_drag_to_offset(
+    offset: f32,
+    dy: f32,
+    track_len: f32,
+    thumb_len: f32,
+    view_h: f32,
+    content_h: f32,
+) -> f32 {
+    let travel = track_len - thumb_len;
+    let range = (content_h - view_h).max(0.0);
+    if travel <= 0.0 || range <= 0.0 {
+        return offset.clamp(0.0, range);
+    }
+    (offset + dy * range / travel).clamp(0.0, range)
+}
+
 #[derive(Default)]
 pub struct ConsoleUi {
     pub open: bool,
@@ -49,6 +88,10 @@ pub struct ConsoleUi {
     drag_offset: Vec2,
     size_delta: Vec2,
     scroll_y: f32,
+    /// Content/viewport heights of the log `ScrollArea` from the previous frame (drives the
+    /// proportional scrollbar thumb).
+    sb_content_h: f32,
+    sb_view_h: f32,
     /// Original query prefix preserved while cycling `Tab` / `Shift+Tab` through popup items.
     tab_prefix: Option<String>,
     /// Currently highlighted row inside the `m_pCompletionList` popup.
@@ -327,6 +370,75 @@ impl ConsoleUi {
                     self.scroll_to_bottom = false;
                 }
 
+                // Proportional thumb between the arrow buttons: drag it, or click the track to
+                // page (wheel scrolling is handled by the `ScrollArea` below).
+                let track_top = up_btn.bottom();
+                let track_len = (dn_btn.top() - up_btn.bottom()).max(0.0);
+                let eff_offset = if self.scroll_to_bottom {
+                    (self.sb_content_h - self.sb_view_h).max(0.0)
+                } else {
+                    self.scroll_y
+                };
+                if let Some((thumb_top, thumb_len)) = scrollbar_thumb(
+                    track_top,
+                    track_len,
+                    self.sb_view_h,
+                    self.sb_content_h,
+                    eff_offset,
+                    sb_w,
+                ) {
+                    let track_rect = Rect::from_min_size(
+                        Pos2::new(sb_rect.left(), track_top),
+                        Vec2::new(sb_w, track_len),
+                    );
+                    let track_resp = ui.interact(
+                        track_rect,
+                        ui.make_persistent_id("cs16_con_sb_track"),
+                        Sense::click(),
+                    );
+                    let thumb_rect = Rect::from_min_size(
+                        Pos2::new(sb_rect.left(), thumb_top),
+                        Vec2::new(sb_w, thumb_len),
+                    );
+                    let thumb_resp = ui.interact(
+                        thumb_rect,
+                        ui.make_persistent_id("cs16_con_sb_thumb"),
+                        Sense::click_and_drag(),
+                    );
+                    let held = thumb_resp.dragged();
+                    ui.painter().rect_filled(
+                        thumb_rect,
+                        0.0,
+                        if held {
+                            palette.window_bg
+                        } else if thumb_resp.hovered() {
+                            palette.control_dark_bg
+                        } else {
+                            palette.control_bg
+                        },
+                    );
+                    paint_vgui_bevel(ui.painter(), thumb_rect, !held, palette);
+                    if thumb_resp.dragged() {
+                        self.scroll_y = scrollbar_drag_to_offset(
+                            eff_offset,
+                            thumb_resp.drag_delta().y,
+                            track_len,
+                            thumb_len,
+                            self.sb_view_h,
+                            self.sb_content_h,
+                        );
+                        self.scroll_to_bottom = false;
+                    } else if track_resp.clicked()
+                        && !thumb_resp.clicked()
+                        && let Some(pos) = track_resp.interact_pointer_pos()
+                    {
+                        let dir = if pos.y < thumb_top { -1.0 } else { 1.0 };
+                        let max = (self.sb_content_h - self.sb_view_h).max(0.0);
+                        self.scroll_y = (eff_offset + dir * self.sb_view_h).clamp(0.0, max);
+                        self.scroll_to_bottom = false;
+                    }
+                }
+
                 let inner_log = Rect::from_min_max(
                     Pos2::new(
                         log_rect.left() + (6.0 * s).round(),
@@ -407,6 +519,8 @@ impl ConsoleUi {
                         })
                     });
                 self.scroll_y = scroll_out.inner.state.clamped_offset().y;
+                self.sb_content_h = scroll_out.inner.content_size.y;
+                self.sb_view_h = scroll_out.inner.inner_rect.height();
                 self.scroll_to_bottom = false;
 
                 // Bottom TextEntry (`7*s .. w - 85*s`, `h - 30*s .. h - 8*s`) + Submit button
@@ -921,4 +1035,49 @@ fn draw_tracker_sb_arrow(ui: &mut egui::Ui, rect: Rect, palette: VguiPalette, up
         Stroke::NONE,
     ));
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_168_scrollbar_thumb_is_proportional_and_tracks_the_offset() {
+        // Nothing to scroll -> no thumb.
+        assert_eq!(scrollbar_thumb(10.0, 200.0, 100.0, 100.0, 0.0, 18.0), None);
+        // Half of the log visible -> half-length thumb at the top / bottom / middle.
+        let (top, len) = scrollbar_thumb(10.0, 200.0, 100.0, 200.0, 0.0, 18.0).unwrap();
+        assert_eq!((top, len), (10.0, 100.0));
+        let (top, _) = scrollbar_thumb(10.0, 200.0, 100.0, 200.0, 100.0, 18.0).unwrap();
+        assert_eq!(top, 110.0);
+        let (top, _) = scrollbar_thumb(10.0, 200.0, 100.0, 200.0, 50.0, 18.0).unwrap();
+        assert_eq!(top, 60.0);
+        // Huge scrollback: thumb never shrinks below the minimum, stays inside the track.
+        let (top, len) = scrollbar_thumb(10.0, 200.0, 100.0, 100_000.0, 99_900.0, 18.0).unwrap();
+        assert_eq!(len, 18.0);
+        assert!((top + len - 210.0).abs() < 1e-3);
+        // Offsets past the end clamp.
+        let (top, len) = scrollbar_thumb(10.0, 200.0, 100.0, 200.0, 9_999.0, 18.0).unwrap();
+        assert_eq!(top + len, 210.0);
+    }
+
+    #[test]
+    fn gap_168_dragging_the_thumb_moves_the_log_by_the_inverse_ratio() {
+        // 200px track, 100px thumb, 400px of log in a 100px view: 300px range over 100px travel.
+        let off = scrollbar_drag_to_offset(0.0, 10.0, 200.0, 100.0, 100.0, 400.0);
+        assert!((off - 30.0).abs() < 1e-4);
+        // Drag past either end clamps to the valid range.
+        assert_eq!(
+            scrollbar_drag_to_offset(290.0, 500.0, 200.0, 100.0, 100.0, 400.0),
+            300.0
+        );
+        assert_eq!(
+            scrollbar_drag_to_offset(5.0, -500.0, 200.0, 100.0, 100.0, 400.0),
+            0.0
+        );
+        // Thumb drag then re-projection lands on the same offset.
+        let off = scrollbar_drag_to_offset(120.0, 25.0, 200.0, 100.0, 100.0, 400.0);
+        let (top, len) = scrollbar_thumb(0.0, 200.0, 100.0, 400.0, off, 18.0).unwrap();
+        assert!((top - (200.0 - len) * off / 300.0).abs() < 1e-3);
+    }
 }

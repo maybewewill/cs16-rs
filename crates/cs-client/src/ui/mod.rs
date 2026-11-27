@@ -977,8 +977,9 @@ pub fn draw_top_left_console_overlays(
         y += 18.0;
     }
     if show_notify {
-        let con_col = crate::ui::hud::HudExtrasContext::default().con_color;
-        let _ = con_col;
+        let con = crate::ui::hud::parse_con_color(cvars.get_str("con_color"))
+            .unwrap_or(crate::ui::hud::HudExtrasContext::default().con_color);
+        let con_col = Color32::from_rgb(con[0], con[1], con[2]);
         for (line, _ts) in notify_lines
             .iter()
             .filter(|(_, ts)| now_sec - *ts <= notify_time)
@@ -1010,7 +1011,7 @@ pub fn draw_top_left_console_overlays(
                 egui::Align2::LEFT_TOP,
                 clean,
                 font.clone(),
-                Color32::from_rgb(255, 195, 65),
+                con_col,
             );
             y += 15.0;
         }
@@ -1028,6 +1029,102 @@ pub fn parse_rgb(s: &str) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notify_text_colors(cvars: &CVarRegistry) -> Vec<Color32> {
+        let ctx = egui::Context::default();
+        let lines = vec![("hello console".to_string(), 10.0)];
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        });
+        draw_top_left_console_overlays(&ctx, cvars, 100.0, &lines, 11.0, false);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.fallback_color),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gap_190_crosshair_draw_path_never_draws_autoaim_sprites_for_any_curweapon_state() {
+        // Retail picks `autoaim` / `zoom_autoaim` weapon sprites only for `CurWeapon` state > 1
+        // (never sent by the CS server) and has no `autoaim_c` lookup. Drive the real wire decode
+        // -> HudState -> crosshair draw path for states 0, 1 and 2: the stock crosshair is the same
+        // four procedural bars every time and no textured (sprite) shape is ever emitted.
+        use cs_clientcore::hud::HudState;
+        use cs_proto48::messages::SvcMessage;
+        use cs_proto48::usermsg::decode_cs_usermsg;
+        let cvars = CVarRegistry::new_with_defaults();
+        let mut shape_sets = Vec::new();
+        for state in [0u8, 1, 2] {
+            let mut hud = HudState::default();
+            let msg = decode_cs_usermsg("CurWeapon", &[state, 28, 30]).unwrap();
+            hud.handle(
+                &SvcMessage::UserMsg {
+                    id: 71,
+                    name: "CurWeapon".into(),
+                    decoded: msg,
+                },
+                1.0,
+            );
+            let weapon_id = hud.current_weapon.map_or(28, |w| w.weapon_id);
+            let inputs = CrosshairInputs {
+                weapon_id,
+                on_ground: true,
+                dynamic: true,
+                ..CrosshairInputs::default()
+            };
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1024.0, 768.0),
+                )),
+                ..Default::default()
+            });
+            let mut st = CrosshairState::default();
+            draw_crosshair_vgui(&ctx, &cvars, &mut st, &inputs);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let rects: Vec<_> = out
+                .shapes
+                .iter()
+                .map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => (r.rect, r.fill),
+                    other => panic!("state {state}: non-rect crosshair shape {other:?}"),
+                })
+                .collect();
+            assert_eq!(rects.len(), 4, "state {state}: four bars, no sprite");
+            shape_sets.push(rects);
+        }
+        assert_eq!(shape_sets[0], shape_sets[1]);
+        assert_eq!(shape_sets[1], shape_sets[2]);
+    }
+
+    #[test]
+    fn gap_168_notify_overlay_text_uses_the_con_color_cvar() {
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("developer", "1");
+        cvars.set("con_notifytime", "8");
+        // Retail default `con_color "255 180 30"`.
+        assert!(notify_text_colors(&cvars).contains(&Color32::from_rgb(255, 180, 30)));
+        cvars.set("con_color", "10 200 90");
+        let cols = notify_text_colors(&cvars);
+        assert!(cols.contains(&Color32::from_rgb(10, 200, 90)), "{cols:?}");
+        assert!(!cols.contains(&Color32::from_rgb(255, 180, 30)));
+        // Garbage keeps the default instead of painting black.
+        cvars.set("con_color", "red");
+        assert!(notify_text_colors(&cvars).contains(&Color32::from_rgb(255, 180, 30)));
+        assert_eq!(crate::ui::hud::parse_con_color("1 2 3"), Some([1, 2, 3]));
+        assert_eq!(crate::ui::hud::parse_con_color("1 2"), None);
+    }
 
     #[test]
     fn nvg_crosshair_honors_cl_crosshair_translucent_and_alpha() {
