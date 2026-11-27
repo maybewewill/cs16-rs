@@ -7,6 +7,8 @@ use std::sync::Arc;
 pub struct DecodedWav {
     pub sample_rate: u32,
     pub channels: u16,
+    /// Bits per sample of the file (8, 16 or 32 for float); retail lip-sync only reads 8.
+    pub bits_per_sample: u16,
     /// Interleaved normalized samples in `[-1.0, 1.0]`.
     pub samples: Arc<[f32]>,
     /// Optional loop start frame (not sample scalar index).
@@ -207,6 +209,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedWav, WavError> {
     Ok(DecodedWav {
         sample_rate,
         channels,
+        bits_per_sample,
         samples: Arc::from(samples),
         loop_start,
         loop_end,
