@@ -601,3 +601,45 @@ fn bullet_impact_effects_emit_blood_sparks_helmet_and_knife_streak() {
         temp_entities(&b)
     );
 }
+
+#[test]
+fn gap_047_shield_cone_is_independent_of_the_entity_pitch_sign() {
+    use cs_proto48::messages::SvcMessage;
+    use cs_proto48::tempent::te;
+
+    let temp_entities = |b: &Bench| -> Vec<u8> {
+        b.probe
+            .messages()
+            .iter()
+            .filter_map(|m| match m {
+                SvcMessage::TempEntity { te_type, .. } => Some(*te_type),
+                _ => None,
+            })
+            .collect()
+    };
+    // Retail passes the raw `pev->angles` to `UTIL_MakeVectors` (mp.dll 0x100958e0, 0x1009e6b0)
+    // and the shield test only uses the horizontal part of the forward vector, so a shield
+    // owner looking up or down (model pitch -v/3, either sign) blocks a frontal bullet alike.
+    for pitch in [-30.0_f32, 0.0, 30.0] {
+        let mut b = arena();
+        b.run(move |game, eng| {
+            put(eng, 0, Vec3::ZERO);
+            put(eng, 1, Vec3::new(150.0, 0.0, 0.0));
+            let v1 = eng.client_edict(1);
+            let ent1 = eng.ent_mut(v1).unwrap();
+            ent1.angles = Vec3::new(pitch / 3.0, 180.0, 0.0);
+            ent1.v_angle = Vec3::new(-pitch, 180.0, 0.0);
+            let p = game.state_mut().players[1].as_mut().unwrap();
+            p.owns_shield = true;
+            p.shield_drawn = true;
+            p.armor = 0.0;
+        });
+        b.probe.clear_messages();
+        b.run(|game, eng| {
+            game.test_trace_attack(eng, 1, 0, Some(WeaponId::Ak47), 36.0, CHEST);
+        });
+        b.step(6);
+        assert!(temp_entities(&b).contains(&te::SPARKS), "pitch {pitch}");
+        assert_eq!(health(&mut b, 1), 100.0, "pitch {pitch}: shield blocks the shot");
+    }
+}

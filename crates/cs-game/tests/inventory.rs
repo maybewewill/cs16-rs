@@ -884,3 +884,41 @@ fn gap_049_shield_owner_cannot_take_guns_from_a_weapon_box() {
     touch(&mut b, elite_box);
     assert!(carried(&b).contains(&WeaponId::Elite));
 }
+
+#[test]
+fn gap_047_drop_throws_along_the_raw_model_angles_like_retail() {
+    // Retail `DropPlayerItem` (mp.dll 0x100958e0): `UTIL_MakeVectors(pev->angles)` with the raw
+    // entity angles (`angles.x` is `-pitch / 3`), the box at `origin + v_forward * 10` with the
+    // velocity `v_forward * 400`. A player looking down has a negative `angles.x`: forward.z is
+    // positive, the box is thrown up; looking up it is thrown down.
+    for angles_x in [-10.0_f32, 0.0, 10.0] {
+        let mut b = team_bench(1);
+        set_money(&mut b, 16000);
+        say(&mut b, "ak47");
+        let (velocity, origin, me_origin) = b.run(move |game, eng| {
+            let me = eng.client_edict(0);
+            eng.ent_mut(me).unwrap().angles = glam::Vec3::new(angles_x, 90.0, 0.0);
+            game.client_command(eng, 0, &["drop".to_string()]);
+            let weapon_box = eng
+                .find_by_classname(None, "weaponbox")
+                .expect("the dropped weapon box");
+            (
+                eng.ent(weapon_box).unwrap().velocity,
+                eng.ent(weapon_box).unwrap().origin,
+                eng.ent(me).unwrap().origin,
+            )
+        });
+        let (forward, ..) =
+            cs_sim::pm::math::angle_vectors(glam::Vec3::new(angles_x, 90.0, 0.0));
+        assert!(
+            (velocity - forward * 400.0).length() < 0.5,
+            "angles.x {angles_x}: velocity {velocity:?}"
+        );
+        assert!((origin - (me_origin + forward * 10.0)).length() < 0.5);
+        if angles_x < 0.0 {
+            assert!(velocity.z > 50.0, "looking down throws the box up");
+        } else if angles_x > 0.0 {
+            assert!(velocity.z < -50.0, "looking up throws the box down");
+        }
+    }
+}

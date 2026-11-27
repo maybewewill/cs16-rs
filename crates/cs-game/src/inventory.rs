@@ -1088,11 +1088,12 @@ pub(crate) fn drop_player_item(
         p.weapons &= !id.bit();
     }
     get_next_best_weapon(g, eng, slot, id);
-    // `UTIL_MakeVectors(pev->angles)` negates `angles.x` relative to `v_angle`.
+    // `UTIL_MakeVectors(pev->angles)`: the raw model angles (`angles.x` is `-pitch / 3`), as
+    // retail mp.dll does (`0x100958e0` pushes `&pev->angles` straight into `MAKE_VECTORS`).
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
     if item_slot(id) == PRIMARY_WEAPON_SLOT
         && let Some(p) = player_mut(g, slot)
     {
@@ -1231,7 +1232,7 @@ pub(crate) fn drop_shield(
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(Vec3::new(-angles.x, angles.y, angles.z));
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
     remove_shield(g, eng, slot);
     if !deploy && let Some(p) = player_mut(g, slot) {
         p.rebuy_record.shield = false;
