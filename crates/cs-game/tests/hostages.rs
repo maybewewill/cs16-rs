@@ -909,3 +909,42 @@ fn gap_051_hostage_damage_and_spawn_match_retail_mp_dll() {
     assert_eq!(hit(&mut b, hostages[0], HITGROUP_HEAD), 100.0 - 75.0);
     assert_eq!(hit(&mut b, hostages[1], HITGROUP_CHEST), 100.0 - 22.5);
 }
+
+#[test]
+fn gap_046_restart_round_stops_restarting_hostages_after_the_2000_cap_like_retail() {
+    // Retail `RestartRound` (mp.dll 0x1008b0e3: `cmp ebx, 7D0h; jge`) leaves the hostage loop
+    // once the survivors bonus reaches $2000 (14 live hostages at $150), before the next
+    // hostage is repositioned. The audit's "skips hostages 15+" is that retail behaviour.
+    let mut entities = vec![
+        entity(&[("classname", "worldspawn")]),
+        entity(&[("classname", "info_player_start"), ("origin", "100 0 36")]),
+        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
+    ];
+    for n in 0..16 {
+        let origin = format!("{} 300 10", n * 40);
+        entities.push(entity(&[("classname", "hostage_entity"), ("origin", origin.as_str())]));
+    }
+    let mut b = Bench::on(floor_bsp(entities, &[]));
+    spawn_and_ready(&mut b, 0, 2, 1);
+    let hostages = find_hostage_edicts(&mut b);
+    assert_eq!(hostages.len(), 16);
+    let away = Vec3::new(5000.0, 5000.0, 100.0);
+    let ids = hostages.clone();
+    let spawn: Vec<Vec3> = b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
+    let ids = hostages.clone();
+    b.run(move |_, eng| {
+        for &h in &ids {
+            eng.set_origin(h, away);
+        }
+    });
+    b.run(|game, eng| game.restart_round_now(eng));
+    let ids = hostages.clone();
+    let after: Vec<Vec3> = b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
+    for (n, (o, s)) in after.iter().zip(&spawn).enumerate() {
+        if n < 14 {
+            assert!((*o - *s).length() < 1.0, "hostage {n} must be repositioned: {o:?}");
+        } else {
+            assert!((*o - away).length() < 1.0, "hostage {n} is past the cap and stays: {o:?}");
+        }
+    }
+}

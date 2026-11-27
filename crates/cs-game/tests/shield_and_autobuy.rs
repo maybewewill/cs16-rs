@@ -458,3 +458,45 @@ fn game_player_equip_gives_configured_weapons_on_spawn_and_use() {
         assert!(p.has_defuser);
     });
 }
+
+fn ct_in_zone(b: &mut Bench) {
+    b.run(|game, eng| {
+        game.test_set_not_killed(0, false);
+        assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        game.place_player(eng, 0, Vec3::new(200.0, 0.0, 0.0));
+        game.state_mut().players[0].as_mut().unwrap().money = 16000;
+    });
+    settle_zone(b);
+}
+
+#[test]
+fn gap_056_cl_autobuy_ignores_its_arguments_like_retail() {
+    // Retail mp.dll (0x100610e0, "cl_autobuy" -> 0x100941f0) runs `AutoBuy()` without looking at
+    // the command's arguments: the list from `cl_setautobuy` decides what is bought.
+    let mut b = setup_bench(zone_map(), 2);
+    command_argv(&mut b, 0, &["cl_setautobuy", "usp", "deagle", "glock", "famas"]);
+    ct_in_zone(&mut b);
+    command_argv(&mut b, 0, &["cl_autobuy", "ak47", "awp"]);
+    b.run(|game, _| {
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(cs_game::inventory::has_player_item(p, WeaponId::Famas), "list wins");
+        assert!(!cs_game::inventory::has_player_item(p, WeaponId::Awp), "arguments ignored");
+    });
+}
+
+#[test]
+fn gap_056_autobuy_is_refused_after_the_buy_time_like_can_player_buy() {
+    // Retail `CanPlayerBuy` (mp.dll 0x10094720): `time - round start > mp_buytime * 60` refuses,
+    // no exemption of any period.
+    let mut b = setup_bench(zone_map(), 2);
+    b.run(|_, eng| eng.set_cvar("mp_buytime", "0.25"));
+    b.run(|game, eng| game.restart_round_now(eng));
+    ct_in_zone(&mut b);
+    b.step(1700);
+    command(&mut b, 0, "autobuy");
+    b.run(|game, _| {
+        let p = game.state().players[0].as_ref().unwrap();
+        assert!(!cs_game::inventory::has_player_item(p, WeaponId::M4a1));
+        assert_eq!(p.money, 16000, "nothing was bought");
+    });
+}

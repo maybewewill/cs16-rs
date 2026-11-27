@@ -112,6 +112,15 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
         let _ = mod_hooks::set_player_armor(self.0, eng, slot, armor, kind);
     }
 
+    fn set_user_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        // AMXX `set_user_health` / `set_pev(pev_health)`: a living player with 0 HP or less dies.
+        mod_hooks::set_player_health(self.0, eng, slot, hp)
+    }
+
+    fn set_user_maxspeed(&mut self, slot: u8, eng: &mut EngineApi<'_>, speed: f32) -> bool {
+        mod_hooks::set_player_maxspeed(self.0, eng, slot, speed)
+    }
+
     fn round_respawn(&mut self, slot: u8, eng: &mut EngineApi<'_>) -> bool {
         mod_hooks::respawn_player(self.0, eng, slot)
     }
@@ -326,6 +335,14 @@ impl AmxxCsHooks for CsGame {
         armor_type: i32,
     ) {
         GameStateAmxxHooks(&mut self.state).set_user_armor(slot, eng, armor, armor_type);
+    }
+
+    fn set_user_health(&mut self, slot: u8, eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        GameStateAmxxHooks(&mut self.state).set_user_health(slot, eng, hp)
+    }
+
+    fn set_user_maxspeed(&mut self, slot: u8, eng: &mut EngineApi<'_>, speed: f32) -> bool {
+        GameStateAmxxHooks(&mut self.state).set_user_maxspeed(slot, eng, speed)
     }
 
     fn round_respawn(&mut self, slot: u8, eng: &mut EngineApi<'_>) -> bool {

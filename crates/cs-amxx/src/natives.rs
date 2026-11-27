@@ -315,6 +315,18 @@ pub trait AmxxCsHooks {
     fn get_user_armor(&self, slot: u8, eng: &EngineApi<'_>) -> i32;
     fn set_user_armor(&mut self, slot: u8, eng: &mut EngineApi<'_>, armor: i32, armor_type: i32);
 
+    /// `set_user_health` / `set_pev(pev_health)` of a player: the game keeps its own copy of the
+    /// health, so the write goes through it (0 HP or less kills). `false`: not handled, the
+    /// caller writes the entity variable.
+    fn set_user_health(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _hp: f32) -> bool {
+        false
+    }
+    /// `set_user_maxspeed` / `set_pev(pev_maxspeed)` of a player (a value `<= 0` restores the
+    /// game's speed). `false`: not handled.
+    fn set_user_maxspeed(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _speed: f32) -> bool {
+        false
+    }
+
     // --- Phase 15 ReAPI / Hamsandwich / Weapon Extensions ---
     fn round_respawn(&mut self, _slot: u8, _eng: &mut EngineApi<'_>) -> bool {
         false
@@ -1426,6 +1438,11 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
             "set_user_health" => {
                 let id = vm.param(params_addr, 1)?;
                 let hp = vm.param(params_addr, 2)?;
+                if let Some(slot) = self.valid_slot(id)
+                    && self.hooks.set_user_health(slot, self.eng, hp as f32)
+                {
+                    return Ok(1);
+                }
                 if let Some(edict) = self.slot_edict(id)
                     && let Some(vars) = self.eng.ent_mut(edict)
                 {
@@ -1460,6 +1477,11 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
                 } else {
                     -1.0
                 };
+                if let Some(slot) = self.valid_slot(id)
+                    && self.hooks.set_user_maxspeed(slot, self.eng, speed)
+                {
+                    return Ok(1);
+                }
                 if let Some(edict) = self.slot_edict(id)
                     && let Some(vars) = self.eng.ent_mut(edict)
                 {
@@ -3158,6 +3180,20 @@ impl AmxxNativeDispatch<'_, '_> {
             return Ok(i32::from(write_pev_string(vars, field, &s)));
         }
 
+        // A player's health and max speed live in the game's player state too.
+        if matches!(field, pev_const::PEV_HEALTH | pev_const::PEV_MAXSPEED)
+            && let Some(slot) = self.valid_slot(i32::from(eid.index))
+        {
+            let val = f32::from_bits(arg3 as u32);
+            let handled = if field == pev_const::PEV_HEALTH {
+                self.hooks.set_user_health(slot, self.eng, val)
+            } else {
+                self.hooks.set_user_maxspeed(slot, self.eng, val)
+            };
+            if handled {
+                return Ok(1);
+            }
+        }
         let Some(vars) = self.eng.ent_mut(eid) else {
             return Ok(0);
         };

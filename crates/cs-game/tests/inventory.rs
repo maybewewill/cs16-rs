@@ -886,11 +886,11 @@ fn gap_049_shield_owner_cannot_take_guns_from_a_weapon_box() {
 }
 
 #[test]
-fn gap_047_drop_throws_along_the_raw_model_angles_like_retail() {
-    // Retail `DropPlayerItem` (mp.dll 0x100958e0): `UTIL_MakeVectors(pev->angles)` with the raw
-    // entity angles (`angles.x` is `-pitch / 3`), the box at `origin + v_forward * 10` with the
-    // velocity `v_forward * 400`. A player looking down has a negative `angles.x`: forward.z is
-    // positive, the box is thrown up; looking up it is thrown down.
+fn gap_047_drop_throws_along_the_view_pitch_like_retail() {
+    // Retail `DropPlayerItem` (mp.dll 0x100958e0): `UTIL_MakeVectors(pev->angles)`, the box at
+    // `origin + v_forward * 10` with the velocity `v_forward * 400`. Here `angles.x` is stored as
+    // `-pitch / 3`, so the pitch is negated back: a player looking down (angles.x < 0) throws the
+    // box down, one looking up throws it up.
     for angles_x in [-10.0_f32, 0.0, 10.0] {
         let mut b = team_bench(1);
         set_money(&mut b, 16000);
@@ -909,16 +909,16 @@ fn gap_047_drop_throws_along_the_raw_model_angles_like_retail() {
             )
         });
         let (forward, ..) =
-            cs_sim::pm::math::angle_vectors(glam::Vec3::new(angles_x, 90.0, 0.0));
+            cs_sim::pm::math::angle_vectors(glam::Vec3::new(-angles_x, 90.0, 0.0));
         assert!(
             (velocity - forward * 400.0).length() < 0.5,
             "angles.x {angles_x}: velocity {velocity:?}"
         );
         assert!((origin - (me_origin + forward * 10.0)).length() < 0.5);
         if angles_x < 0.0 {
-            assert!(velocity.z > 50.0, "looking down throws the box up");
+            assert!(velocity.z < -50.0, "looking down throws the box down");
         } else if angles_x > 0.0 {
-            assert!(velocity.z < -50.0, "looking up throws the box down");
+            assert!(velocity.z > 50.0, "looking up throws the box up");
         }
     }
 }

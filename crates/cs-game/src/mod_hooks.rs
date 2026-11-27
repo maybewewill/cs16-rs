@@ -803,6 +803,11 @@ pub fn set_player_health(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, h
     let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
         return false;
     };
+    // A living player set to 0 HP or less dies (`CBasePlayer::Killed`), it does not stay
+    // alive with no health.
+    if hp <= 0.0 && p.alive {
+        return player::kill(g, eng, slot);
+    }
     p.health = clamped;
     let id = eng.client_edict(slot);
     if let Some(v) = eng.ent_mut(id) {
@@ -926,6 +931,31 @@ pub fn set_player_team(
         TeamKind::Ct => Team::Ct,
         TeamKind::Spectator => Team::Spectator,
     };
+    let (had_c4, had_defuser, was_vip) = {
+        let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+            return false;
+        };
+        (p.has_c4, p.has_defuser, p.is_vip)
+    };
+    // What only one team may carry goes away with the team change: the bomb (terrorists), the
+    // defuse kit and the VIP role (counter-terrorists).
+    if had_c4 && new_team != Team::Terrorist {
+        let _ = crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
+        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            p.has_c4 = false;
+        }
+    }
+    if had_defuser && new_team != Team::Ct {
+        player::remove_defuser(g, eng, slot);
+    }
+    if was_vip && new_team != Team::Ct {
+        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            p.is_vip = false;
+        }
+        if g.rules.vip_slot == Some(slot) {
+            g.rules.vip_slot = None;
+        }
+    }
     let class = {
         let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
             return false;

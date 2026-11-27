@@ -1088,12 +1088,13 @@ pub(crate) fn drop_player_item(
         p.weapons &= !id.bit();
     }
     get_next_best_weapon(g, eng, slot, id);
-    // `UTIL_MakeVectors(pev->angles)`: the raw model angles (`angles.x` is `-pitch / 3`), as
-    // retail mp.dll does (`0x100958e0` pushes `&pev->angles` straight into `MAKE_VECTORS`).
+    // `UTIL_MakeVectors(pev->angles)`: retail passes the entity angles straight to
+    // `MAKE_VECTORS`; here `angles.x` is stored as `-pitch / 3` (see `pmove.rs`), so the pitch is
+    // negated back to the sign the retail forward vector has (looking down throws the box down).
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(model_angles_to_view(angles));
     if item_slot(id) == PRIMARY_WEAPON_SLOT
         && let Some(p) = player_mut(g, slot)
     {
@@ -1232,7 +1233,7 @@ pub(crate) fn drop_shield(
     let ent = eng.client_edict(slot);
     let v = eng.ent(ent)?;
     let (origin, angles) = (v.origin, v.angles);
-    let (forward, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (forward, ..) = cs_sim::pm::math::angle_vectors(model_angles_to_view(angles));
     remove_shield(g, eng, slot);
     if !deploy && let Some(p) = player_mut(g, slot) {
         p.rebuy_record.shield = false;
@@ -2443,4 +2444,10 @@ impl GameEntity for GamePlayerEquip {
             }
         }
     }
+}
+
+/// `pev->angles` of a player as `UTIL_MakeVectors` sees it in retail: this port stores the model
+/// pitch as `-pitch / 3`, so `angles.x` is negated before [`angle_vectors`](cs_sim::pm::math).
+pub(crate) fn model_angles_to_view(angles: Vec3) -> Vec3 {
+    Vec3::new(-angles.x, angles.y, angles.z)
 }

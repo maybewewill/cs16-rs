@@ -2554,7 +2554,7 @@ pub(crate) fn is_hitting_shield(
     let angles = eng
         .ent(eng.client_edict(slot as u8))
         .map_or(Vec3::ZERO, |v| v.angles);
-    let (fwd, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (fwd, ..) = cs_sim::pm::math::angle_vectors(crate::inventory::model_angles_to_view(angles));
     let f_len = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
     let d_len = (dir.x * dir.x + dir.y * dir.y).sqrt();
     if f_len <= 1e-4 || d_len <= 1e-4 {
@@ -3544,7 +3544,9 @@ fn throw_corpse(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, attacker: 
         .filter(|&a| player_slot(g, eng, a).is_some())
         .and_then(|a| eng.ent(a))
         .map(|a| a.angles);
-    let forward = |angles: Vec3| cs_sim::pm::math::angle_vectors(angles).0;
+    let forward = |angles: Vec3| {
+        cs_sim::pm::math::angle_vectors(crate::inventory::model_angles_to_view(angles)).0
+    };
     match direction {
         THROW_FORWARD => {
             let f = forward(angles);
