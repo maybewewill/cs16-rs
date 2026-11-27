@@ -162,6 +162,8 @@ pub struct Vfs {
     /// this `Vfs`, so what the network code stores is what the renderer and the audio loader
     /// read, and kept across [`Vfs::rebuild_index`].
     downloads: Arc<RwLock<DownloadLayer>>,
+    /// Retail `addons_folder` (`_setaddons_folder 1`): mount `<gamedir>_addon` directories.
+    addons_folder: bool,
 }
 
 /// Most bytes of downloaded files a [`Vfs`] without a disk root keeps in memory.
@@ -209,6 +211,7 @@ impl Vfs {
             backend: None,
             in_memory: false,
             downloads: Arc::default(),
+            addons_folder: false,
         };
         vfs.rebuild_index();
         Ok(vfs)
@@ -231,6 +234,7 @@ impl Vfs {
             backend: None,
             in_memory: true,
             downloads: Arc::default(),
+            addons_folder: false,
         }
     }
 
@@ -266,6 +270,7 @@ impl Vfs {
             backend: None,
             in_memory: true,
             downloads: Arc::default(),
+            addons_folder: false,
         }
     }
 
@@ -285,6 +290,7 @@ impl Vfs {
             backend: Some(backend),
             in_memory: true,
             downloads: Arc::default(),
+            addons_folder: false,
         }
     }
 
@@ -336,6 +342,21 @@ impl Vfs {
         }
     }
 
+    /// Whether the `<gamedir>_addon` directories are mounted.
+    pub fn addons_folder(&self) -> bool {
+        self.addons_folder
+    }
+
+    /// Retail `_setaddons_folder`: mount (or unmount) `cstrike_addon` / `valve_addon` and
+    /// re-index. The addon directories sit directly below their game directory, so they add
+    /// content without overriding the stock files.
+    pub fn set_addons_folder(&mut self, enabled: bool) {
+        if self.addons_folder != enabled {
+            self.addons_folder = enabled;
+            self.rebuild_index();
+        }
+    }
+
     /// Re-scan the disk layers. Does nothing for an in-memory VFS.
     pub fn rebuild_index(&mut self) {
         if self.in_memory {
@@ -352,7 +373,13 @@ impl Vfs {
             layer_names.push("cstrike_hd");
         }
         layer_names.push("cstrike");
+        if self.addons_folder {
+            layer_names.push("cstrike_addon");
+        }
         layer_names.push("valve");
+        if self.addons_folder {
+            layer_names.push("valve_addon");
+        }
         layer_names.push("platform");
 
         for name in layer_names {
@@ -1024,5 +1051,32 @@ mod tests {
             ]
         );
         assert!(candidate_user_config_paths_with(&env, "../escape.cfg").is_empty());
+    }
+
+    #[test]
+    fn gap_169_addons_folder_mounts_the_addon_directories_below_their_game_dirs() {
+        let root = std::env::temp_dir().join(format!("cs16_gap169_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (dir, file, body) in [
+            ("cstrike", "sound/shared.wav", "stock"),
+            ("cstrike_addon", "sound/shared.wav", "addon-shadow"),
+            ("cstrike_addon", "sound/extra.wav", "addon-cs"),
+            ("valve_addon", "models/vextra.mdl", "addon-valve"),
+            ("valve", "models/v.mdl", "valve"),
+        ] {
+            let path = root.join(dir).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let mut vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
+        assert!(!vfs.addons_folder());
+        assert!(!vfs.exists("sound/extra.wav"));
+        vfs.set_addons_folder(true);
+        assert_eq!(vfs.read_bytes("sound/extra.wav").unwrap(), b"addon-cs");
+        assert_eq!(vfs.read_bytes("models/vextra.mdl").unwrap(), b"addon-valve");
+        assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"stock");
+        vfs.set_addons_folder(false);
+        assert!(!vfs.exists("sound/extra.wav"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

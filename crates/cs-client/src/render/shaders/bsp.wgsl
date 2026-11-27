@@ -218,3 +218,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(final_rgb, albedo.a * in.alpha);
 }
+
+// Retail detail-texture pass (`r_detailtextures`, `<map>_detail.txt`): drawn over the lit base
+// surface with `glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR)` (result = 2 * dst * src), the detail
+// image tiled `hscale` x `vscale` times per base-texture repeat.
+@group(1) @binding(2)
+var<uniform> detail_scale: vec4<f32>;
+
+@fragment
+fn fs_detail(in: VsOut) -> @location(0) vec4<f32> {
+    let d = textureSample(t_diffuse, s_diffuse, in.uv * detail_scale.xy);
+    return vec4<f32>(d.rgb, 1.0);
+}
