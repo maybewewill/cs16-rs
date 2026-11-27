@@ -855,6 +855,17 @@ impl Renderer {
         true
     }
 
+    /// Binds the map's `<map>_detail.txt` detail textures (retail `r_detailtextures`).
+    pub fn set_detail_textures(&mut self, details: &[cs_assets::detail::DetailTexture]) {
+        self.bsp
+            .set_detail_textures(&self.device, &self.queue, details);
+    }
+
+    /// `r_detailtextures` (gated by `r_detailtexturessupported` in the Options menu).
+    pub fn set_detail_textures_enabled(&mut self, enabled: bool) {
+        self.bsp.set_detail_enabled(enabled);
+    }
+
     pub fn load_map(&mut self, map: &BspMap, sky: &SkyboxTextures) {
         self.bsp.upload_map(&self.device, &self.queue, map);
         self.skybox.upload_skybox(&self.device, &self.queue, sky);
