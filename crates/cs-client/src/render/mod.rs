@@ -1990,7 +1990,8 @@ impl Renderer {
                             frame_stats.triangles += s.triangles;
                         }
                         ScenePass::WorldDecals => {
-                            frame_stats.decal_draw_calls += self.decals.draw_world_counted(&mut pass);
+                            frame_stats.decal_draw_calls +=
+                                self.decals.draw_world_counted(&mut pass);
                         }
                         ScenePass::SolidBrushEntities => {
                             frame_stats.bsp_draw_calls += self.bsp.draw_entities_counted(
@@ -2002,7 +2003,8 @@ impl Renderer {
                                 self.decals.draw_solid_entities_counted(&mut pass);
                         }
                         ScenePass::OpaqueStudio => {
-                            frame_stats.mdl_draw_calls += self.mdl_scene.draw_shadows_counted(&mut pass);
+                            frame_stats.mdl_draw_calls +=
+                                self.mdl_scene.draw_shadows_counted(&mut pass);
                             if let Some(ref studio) = prepared_scene_studio {
                                 frame_stats.mdl_draw_calls +=
                                     self.mdl_scene.draw_opaque_counted(&mut pass, studio);
@@ -2593,6 +2595,169 @@ mod tests {
         assert!(at(ScenePass::WorldOpaque) < at(ScenePass::WorldTranslucent));
         assert!(at(ScenePass::WorldTranslucent) < at(ScenePass::TransStudio));
         assert!(at(ScenePass::WorldTranslucent) < at(ScenePass::Sprites));
+    }
+
+    /// GAP-139: point dlights (gunshots, the flashlight's wall bounce keyed `3000 + entity`) reach
+    /// the world through the CPU lightmap path (`R_AddDynamicLights`); `bsp.wgsl` adds only the
+    /// flashlight cone on top, so a dlight is never applied twice. This drives the real chain:
+    /// `DLightPool` -> `pack_uniform` -> `lights_to_bsp_dlights` -> `rebuild_with_dlights`.
+    #[test]
+    fn gap_139_pool_dlights_brighten_lightmap_texels_through_the_uniform() {
+        use crate::render::lighting::{DLightPool, FLASHLIGHT_BOUNCE_KEY_BASE};
+        use cs_clientcore::tempents::DynamicLight;
+        use cs_assets::bsp::{
+            BspModel, Face, LIGHTMAP_ATLAS_SIZE, LightmapAtlas, Plane, TexInfo,
+        };
+        use cs_assets::gamma::GammaTables;
+
+        let quad = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(64.0, 0.0, 0.0),
+            Vec3::new(64.0, 64.0, 0.0),
+            Vec3::new(0.0, 64.0, 0.0),
+        ];
+        let map = BspMap {
+            name: "dlight".into(),
+            skyname: String::new(),
+            entities: Vec::new(),
+            spawns: Vec::new(),
+            hostage_spawns: Vec::new(),
+            brush_entities: Vec::new(),
+            planes: vec![Plane {
+                normal: Vec3::Z,
+                dist: 0.0,
+                plane_type: 2,
+            }],
+            vertices_raw: quad.to_vec(),
+            visibility: Vec::new(),
+            nodes: Vec::new(),
+            texinfos: vec![TexInfo {
+                s_vec: Vec3::X,
+                s_shift: 0.0,
+                t_vec: Vec3::Y,
+                t_shift: 0.0,
+                miptex: 0,
+                flags: 0,
+            }],
+            faces: vec![Face {
+                plane: 0,
+                plane_side: 0,
+                first_edge: 0,
+                num_edges: 4,
+                texinfo: 0,
+                styles: [0, 255, 255, 255],
+                lightmap_offset: 0,
+            }],
+            // 5x5 luxels of dim light, one style page.
+            lighting: vec![30; 5 * 5 * 3],
+            clipnodes: Vec::new(),
+            leafs: Vec::new(),
+            mark_surfaces: Vec::new(),
+            edges: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+            surf_edges: vec![0, 1, 2, 3],
+            models: vec![BspModel {
+                mins: Vec3::ZERO,
+                maxs: Vec3::new(64.0, 64.0, 1.0),
+                origin: Vec3::ZERO,
+                head_nodes: [0; 4],
+                vis_leafs: 0,
+                first_face: 0,
+                num_faces: 1,
+            }],
+            textures: vec![cs_assets::wad::DecodedTexture {
+                name: "wall".into(),
+                width: 16,
+                height: 16,
+                rgba: vec![255; 16 * 16 * 4],
+                alpha_test: false,
+            }],
+            lightmap_atlas: LightmapAtlas {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+                packed_faces: 0,
+            },
+            render_vertices: Vec::new(),
+            render_indices: Vec::new(),
+            batches: Vec::new(),
+        };
+        let infos = map.build_face_dlight_infos();
+        assert_eq!(infos.len(), 1, "the wall face has a lightmap rect");
+        let rect = infos[0].rect;
+        let mut atlas = LightmapAtlas {
+            width: LIGHTMAP_ATLAS_SIZE,
+            height: LIGHTMAP_ATLAS_SIZE,
+            rgba: vec![0; (LIGHTMAP_ATLAS_SIZE * LIGHTMAP_ATLAS_SIZE * 4) as usize],
+            packed_faces: 0,
+        };
+        let tables = GammaTables::default();
+        let styles = [1.0f32; 64];
+        let texel = |a: &LightmapAtlas| {
+            let (x, y) = (rect.atlas_x + rect.width / 2, rect.atlas_y + rect.height / 2);
+            let i = ((y * a.width + x) * 4) as usize;
+            u32::from(a.rgba[i]) + u32::from(a.rgba[i + 1]) + u32::from(a.rgba[i + 2])
+        };
+        let mut prev = Vec::new();
+        atlas.rebuild_with_dlights(
+            &map.lighting,
+            &infos,
+            &styles,
+            &styles,
+            &[],
+            &mut prev,
+            &tables,
+            false,
+            true,
+        );
+        let base = texel(&atlas);
+        assert!(base > 0, "baseline lightmap was written");
+
+        // A bounce light keyed 3000 + entity 5, 40 units above the wall centre, through the
+        // exact uniform the renderer receives.
+        let mut pool = DLightPool::default();
+        pool.add_light(DynamicLight {
+            key: FLASHLIGHT_BOUNCE_KEY_BASE + 5,
+            entity_light: false,
+            origin: Vec3::new(32.0, 32.0, 40.0),
+            radius: 128.0,
+            color: [255, 255, 255],
+            die: 10.0,
+            decay: 0.0,
+        });
+        let uniform = pool.pack_uniform(Vec3::new(0.0, 0.0, 100.0), &[]);
+        let (dl_buf, dl_count) = lights_to_bsp_dlights(&uniform);
+        assert_eq!(dl_count, 1);
+        assert_eq!(dl_buf[0].origin, Vec3::new(32.0, 32.0, 40.0));
+        let dirty = atlas.rebuild_with_dlights(
+            &map.lighting,
+            &infos,
+            &styles,
+            &styles,
+            &dl_buf[..dl_count],
+            &mut prev,
+            &tables,
+            false,
+            false,
+        );
+        assert!(!dirty.is_empty(), "the dlight dirties the face's lightmap rect");
+        assert!(
+            texel(&atlas) > base,
+            "dlight must brighten the lit texel: {base} -> {}",
+            texel(&atlas)
+        );
+        // Out of range: the same wall stays at its baseline once the light is gone.
+        atlas.rebuild_with_dlights(
+            &map.lighting,
+            &infos,
+            &styles,
+            &styles,
+            &[],
+            &mut prev,
+            &tables,
+            false,
+            false,
+        );
+        assert_eq!(texel(&atlas), base, "light removal restores the lightmap");
     }
 
     #[test]

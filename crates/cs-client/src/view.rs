@@ -176,7 +176,11 @@ impl FxWorld for MapFxWorld {
 /// a model drawn while holding a shield is never mirrored. Only the model is mirrored (a Y flip of
 /// the bone matrices); the idle/bob/view angles are the same for both hands (`V_CalcGunAngle` and
 /// `V_AddIdle` never read `cl_righthand`).
-pub fn viewmodel_is_mirrored(cl_righthand: bool, holding_knife: bool, holding_shield: bool) -> bool {
+pub fn viewmodel_is_mirrored(
+    cl_righthand: bool,
+    holding_knife: bool,
+    holding_shield: bool,
+) -> bool {
     let effective = if holding_knife {
         !cl_righthand
     } else {
@@ -2454,9 +2458,11 @@ impl ViewBuilder {
             inputs,
             viewmodel_is_mirrored(
                 inputs.right_hand,
-                prediction
-                    .is_some_and(|p| p.weapon_id == cs_clientcore::weapons_predict::weapon_id::KNIFE),
-                prediction.is_some_and(|p| p.holding_shield) || cd.is_some_and(|c| c.holding_shield),
+                prediction.is_some_and(|p| {
+                    p.weapon_id == cs_clientcore::weapons_predict::weapon_id::KNIFE
+                }),
+                prediction.is_some_and(|p| p.holding_shield)
+                    || cd.is_some_and(|c| c.holding_shield),
             ),
         );
         if let Some(ref vm) = out.viewmodel {

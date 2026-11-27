@@ -223,13 +223,26 @@ fn gap_136_sky_roof_occludes_pvs_geometry_behind_it() {
         return;
     };
     // Control: without a sky face the red wall is what the camera sees.
-    let open = render(&device, &queue, &fixture(false, [255, 0, 0]), Default::default());
+    let open = render(
+        &device,
+        &queue,
+        &fixture(false, [255, 0, 0]),
+        Default::default(),
+    );
     let [r, g, b, _] = pixel(&open, W / 2, H / 2);
-    assert!(r > 200 && g < 60 && b < 60, "control should show the wall: {r},{g},{b}");
+    assert!(
+        r > 200 && g < 60 && b < 60,
+        "control should show the wall: {r},{g},{b}"
+    );
 
     // With a sky roof between camera and wall, the wall fails the depth test and the green
     // skybox is visible through the roof.
-    let roofed = render(&device, &queue, &fixture(true, [255, 0, 0]), Default::default());
+    let roofed = render(
+        &device,
+        &queue,
+        &fixture(true, [255, 0, 0]),
+        Default::default(),
+    );
     let [r, g, b, _] = pixel(&roofed, W / 2, H / 2);
     assert!(
         g > 200 && r < 60 && b < 60,
@@ -238,7 +251,10 @@ fn gap_136_sky_roof_occludes_pvs_geometry_behind_it() {
     // Outside the roof's angular extent (a corner pixel sees past the 60-unit roof) the wall is
     // still there.
     let [r, g, _, _] = pixel(&roofed, 1, 1);
-    assert!(r > 200 && g < 60, "wall beside the roof must stay visible: {r},{g}");
+    assert!(
+        r > 200 && g < 60,
+        "wall beside the roof must stay visible: {r},{g}"
+    );
 }
 
 #[test]
@@ -257,7 +273,9 @@ fn gap_139_flashlight_cone_in_lights_uniform_lights_the_world() {
         &[SpotLight {
             origin: Vec3::ZERO,
             dir: Vec3::X,
-            radius: 400.0,
+            // As `compute_flashlight_spot_for_entity` builds it: the beam length is the trace
+            // distance to the wall, so the lit wall sits exactly at `radius`.
+            radius: 200.0,
             cos_half_angle: 12.0f32.to_radians().cos(),
             color: [0.95, 0.93, 0.85],
         }],
@@ -271,6 +289,23 @@ fn gap_139_flashlight_cone_in_lights_uniform_lights_the_world() {
     assert!(
         centre_lit > centre_dark + centre_dark / 8,
         "cone centre must be brighter: {centre_dark} -> {centre_lit}"
+    );
+    // A beam that stops short of the wall (blocked at 100 units) does not light it.
+    let short = pool.pack_uniform(
+        Vec3::ZERO,
+        &[SpotLight {
+            origin: Vec3::ZERO,
+            dir: Vec3::X,
+            radius: 100.0,
+            cos_half_angle: 12.0f32.to_radians().cos(),
+            color: [0.95, 0.93, 0.85],
+        }],
+    );
+    let blocked = render(&device, &queue, &map, short);
+    assert_eq!(
+        luma(pixel(&blocked, W / 2, H / 2)),
+        centre_dark,
+        "light must not pass the point where the beam was blocked"
     );
     // The far corner is ~45 degrees off the axis, well outside a 12 degree half-angle cone.
     let corner_dark = luma(pixel(&dark, 2, 2));

@@ -759,6 +759,13 @@ impl DecalSpatialIndex {
         let mut overflow_faces = Vec::new();
 
         for brush in &draw_models {
+            // A renderamt-0 brush entity (kept as geometry so env_render can reveal it) must not
+            // collect decals while it is invisible.
+            if matches!(brush.render_mode, RenderMode::Transparent | RenderMode::Additive)
+                && brush.alpha <= 0.002
+            {
+                continue;
+            }
             let model = &map.models[brush.model_index];
             let offset = brush.origin + model.origin;
             let first = model.first_face.max(0) as usize;
@@ -3190,38 +3197,22 @@ mod tests {
             ("func_wall", "500 0 0"),
             ("func_friction", "300 0 0"),
         ]);
-        // Dynamic models 1..=3 get their own batches, un-offset (the entity transform adds origin).
-        for dyn_model in 1..=3usize {
+        // GAP-135: every brush entity (func_wall included) gets its own batches, un-offset (the
+        // entity transform adds the origin); func_friction is a volume and is never drawn.
+        for model in 1..=4usize {
             assert!(
-                batches.iter().any(|b| b.model_index == dyn_model),
-                "model {dyn_model} must be a separate dynamic batch"
+                batches.iter().any(|b| b.model_index == model),
+                "model {model} must be a separate dynamic batch"
             );
         }
         assert!(
-            !batches
-                .iter()
-                .any(|b| b.model_index == 4 || b.model_index == 5),
-            "static func_wall is baked into model 0 and func_friction is never drawn"
+            !batches.iter().any(|b| b.model_index == 5),
+            "func_friction is never drawn"
         );
         let xs: Vec<f32> = verts.iter().map(|v| v.position[0]).collect();
-        // 3 dynamic faces at raw coordinates (max x 16), the world face, and func_wall at +500.
-        assert!(
-            xs.iter().all(|x| *x <= 16.0 || (500.0..=516.0).contains(x)),
-            "{xs:?}"
-        );
-        assert!(
-            xs.iter().any(|x| (500.0..=516.0).contains(x)),
-            "func_wall keeps its origin"
-        );
-        assert!(
-            !xs.iter().any(|x| (300.0..=316.0).contains(x)),
-            "func_friction is skipped"
-        );
-        assert_eq!(
-            xs.len(),
-            3 * 5,
-            "world + 3 dynamic + func_wall, no func_friction"
-        );
+        // World face + four brush entity faces, all at raw coordinates (max x 16).
+        assert!(xs.iter().all(|x| *x <= 16.0), "origin key baked in: {xs:?}");
+        assert_eq!(xs.len(), 3 * 5, "world + 4 brush entities, no func_friction");
     }
 
     #[test]
@@ -3572,6 +3563,28 @@ mod tests {
         assert_eq!(by_model[&2][0].render_mode, RenderMode::Transparent);
         // Additive func_illusionary keeps its mode.
         assert_eq!(by_model[&3][0].render_mode, RenderMode::Additive);
+    }
+
+    #[test]
+    fn gap_135_invisible_brush_entities_collect_no_decals_but_visible_ones_do() {
+        let map = brush_fixture(BRUSH_ENTS);
+        let index = DecalSpatialIndex::build(&map);
+        // Quad k spans x in [k*200, k*200+64] at z = 0; probe 2 units above its centre.
+        let probe = |k: f32| {
+            index
+                .query_sphere(Vec3::new(k * 200.0 + 32.0, 32.0, 2.0), 8.0)
+                .len()
+        };
+        assert!(probe(0.0) > 0, "world wall takes decals");
+        // func_wall's `origin "100 0 0"` is part of where the decal faces stand.
+        assert!(
+            !index
+                .query_sphere(Vec3::new(532.0, 32.0, 2.0), 8.0)
+                .is_empty(),
+            "func_wall (model 1, quad 2 + origin) takes decals"
+        );
+        assert_eq!(probe(3.0), 0, "renderamt 0 func_wall (model 2, quad 3) is invisible");
+        assert!(probe(4.0) > 0, "additive func_illusionary (model 3, quad 4) is visible");
     }
 
     #[test]
