@@ -348,8 +348,8 @@ impl Vfs {
     }
 
     /// Retail `_setaddons_folder`: mount (or unmount) `cstrike_addon` / `valve_addon` and
-    /// re-index. The addon directories sit directly below their game directory, so they add
-    /// content without overriding the stock files.
+    /// re-index. As in hw.dll the addon directories sit above their game directory, so
+    /// their files override the stock ones.
     pub fn set_addons_folder(&mut self, enabled: bool) {
         if self.addons_folder != enabled {
             self.addons_folder = enabled;
@@ -369,17 +369,19 @@ impl Vfs {
         if self.config.enable_downloads {
             layer_names.push("cstrike_downloads");
         }
+        // hw.dll search-path order: `<game>_addon` comes before `<game>_hd` and `<game>`, so
+        // addon content overrides stock files; `valve_addon` sits above `valve`.
+        if self.addons_folder {
+            layer_names.push("cstrike_addon");
+        }
         if self.config.enable_hd_models {
             layer_names.push("cstrike_hd");
         }
         layer_names.push("cstrike");
         if self.addons_folder {
-            layer_names.push("cstrike_addon");
-        }
-        layer_names.push("valve");
-        if self.addons_folder {
             layer_names.push("valve_addon");
         }
+        layer_names.push("valve");
         layer_names.push("platform");
 
         for name in layer_names {
@@ -1054,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_169_addons_folder_mounts_the_addon_directories_below_their_game_dirs() {
+    fn gap_169_addons_folder_mounts_the_addon_directories_above_their_game_dirs() {
         let root = std::env::temp_dir().join(format!("cs16_gap169_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (dir, file, body) in [
@@ -1074,9 +1076,10 @@ mod tests {
         vfs.set_addons_folder(true);
         assert_eq!(vfs.read_bytes("sound/extra.wav").unwrap(), b"addon-cs");
         assert_eq!(vfs.read_bytes("models/vextra.mdl").unwrap(), b"addon-valve");
-        assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"stock");
+        assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"addon-shadow");
         vfs.set_addons_folder(false);
         assert!(!vfs.exists("sound/extra.wav"));
+        assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"stock");
         let _ = fs::remove_dir_all(&root);
     }
 }
