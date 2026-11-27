@@ -4970,10 +4970,10 @@ mod tests {
             num_faces: 0,
         };
         let spawn = |classname: &str, x: f32, y: f32| -> Entity {
-            let mut properties = std::collections::HashMap::new();
-            properties.insert("classname".to_string(), classname.to_string());
-            properties.insert("origin".to_string(), format!("{x} {y} 48"));
-            Entity { properties }
+            Entity::from_pairs([
+                ("classname", classname.to_string()),
+                ("origin", format!("{x} {y} 48")),
+            ])
         };
         let entities = vec![
             spawn("info_player_start", 0.0, 0.0),

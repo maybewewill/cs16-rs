@@ -2,10 +2,11 @@
 //! an edict per entry, fills the variables it understands from the entry's keys and hands the
 //! entry to [`GameDll::spawn_entity`], which accepts or refuses it.
 //!
-//! HLDS passes the keys to the game in file order. [`ServerMap::entities`] holds parsed
-//! `Entity` values whose keys sit in a `HashMap`, so the file order is gone; the keys are passed
-//! in a deterministic order instead (see [`MAX_ENTITY_KEYS`]). This is a known deviation caused
-//! by the parsed type.
+//! HLDS passes the keys to the game in file order, duplicates included (`game_player_equip`
+//! repeats `weapon_*` keys), and the game applies each to the entity's variables through its
+//! `EntvarsKeyvalue` table; a later pair for a variable overrides an earlier one. [`Entity`]
+//! keeps its pairs in file order for that reason, and [`apply_keys`] writes every standard
+//! variable of that table into [`EntVars`] before the game's own `KeyValue` runs.
 
 use cs_assets::bsp::Entity;
 use glam::Vec3;
@@ -27,38 +28,43 @@ pub const MAX_VALUE_BYTES: usize = 1024;
 /// A lump entry reduced to what the engine applies and the game receives.
 struct PreparedEntry {
     classname: String,
-    /// `classname` first, then the other kept pairs sorted by key.
+    /// The kept pairs in file order, duplicates included.
     keys: Vec<(String, String)>,
 }
 
-/// The pairs of `entity` that are handed on: pairs whose key exceeds [`MAX_KEY_BYTES`] or whose
-/// value exceeds [`MAX_VALUE_BYTES`] are dropped, `classname` is always kept (first), and the
-/// rest, sorted by key bytes, fill the list up to [`MAX_ENTITY_KEYS`]. `None` when the entry has
-/// no usable `classname` (missing, empty or over the limits): such an entry is skipped.
+/// The pairs of `entity` that are handed on, in file order: pairs whose key exceeds
+/// [`MAX_KEY_BYTES`] or whose value exceeds [`MAX_VALUE_BYTES`] are dropped and the first
+/// [`MAX_ENTITY_KEYS`] of the rest are kept; the pair that names the class is always kept (it
+/// takes the last place when the entry has more pairs than fit before it). `None` when the entry
+/// has no usable `classname` (missing, empty or over the limits): such an entry is skipped.
 fn prepare_entry(entity: &Entity) -> Option<PreparedEntry> {
     let fits =
         |key: &str, value: &str| key.len() <= MAX_KEY_BYTES && value.len() <= MAX_VALUE_BYTES;
-    let classname = entity.properties.get("classname")?;
-    if classname.is_empty() || !fits("classname", classname) {
-        return None;
-    }
-    let mut rest: Vec<(&String, &String)> = entity
+    let class_at = entity
         .properties
         .iter()
-        .filter(|(key, value)| key.as_str() != "classname" && fits(key, value))
-        .collect();
-    rest.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let keys = std::iter::once(("classname".to_string(), classname.clone()))
-        .chain(
-            rest.into_iter()
-                .take(MAX_ENTITY_KEYS - 1)
-                .map(|(k, v)| (k.clone(), v.clone())),
-        )
-        .collect();
-    Some(PreparedEntry {
-        classname: classname.clone(),
-        keys,
-    })
+        .rposition(|(k, v)| k == "classname" && fits(k, v))?;
+    let classname = entity.properties[class_at].1.clone();
+    if classname.is_empty() {
+        return None;
+    }
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let mut class_kept = false;
+    for (at, (key, value)) in entity.properties.iter().enumerate() {
+        if !fits(key, value) {
+            continue;
+        }
+        if keys.len() == MAX_ENTITY_KEYS {
+            break;
+        }
+        class_kept |= at == class_at;
+        keys.push((key.clone(), value.clone()));
+    }
+    if !class_kept {
+        keys.pop();
+        keys.push(("classname".to_string(), classname.clone()));
+    }
+    Some(PreparedEntry { classname, keys })
 }
 
 /// The first three whitespace-separated numbers of `value`; `None` with fewer than three or
@@ -83,11 +89,72 @@ fn parse_byte(value: &str) -> Option<u8> {
     parse_number(value).map(|n| n.clamp(0.0, 255.0) as u8)
 }
 
+/// C `atof`: the longest numeric prefix of `value` after white space (`"12abc"` is 12, `"abc"`
+/// is 0), which is how the game's `EntvarsKeyvalue` reads a `FIELD_FLOAT` / `FIELD_TIME`. A
+/// result that is not finite (`inf`, `nan`, an overflowing exponent) is `None`.
+fn atof(value: &str) -> Option<f32> {
+    let s = value.trim_start();
+    let b = s.as_bytes();
+    let mut end = 0;
+    if matches!(b.first(), Some(b'+' | b'-')) {
+        end = 1;
+    }
+    let digits_from = end;
+    while b.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if b.get(end) == Some(&b'.') {
+        end += 1;
+        while b.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+    }
+    if !b[digits_from..end].iter().any(u8::is_ascii_digit) {
+        return Some(0.0);
+    }
+    if matches!(b.get(end), Some(b'e' | b'E')) {
+        let mut e = end + 1;
+        if matches!(b.get(e), Some(b'+' | b'-')) {
+            e += 1;
+        }
+        if b.get(e).is_some_and(u8::is_ascii_digit) {
+            while b.get(e).is_some_and(u8::is_ascii_digit) {
+                e += 1;
+            }
+            end = e;
+        }
+    }
+    s[..end].parse::<f32>().ok().filter(|n| n.is_finite())
+}
+
+/// C `atoi`: the integer prefix of `value` after white space (`"7x"` is 7, `"abc"` is 0),
+/// saturating at the `i32` range, as the game's `FIELD_INTEGER` keys are read.
+fn atoi(value: &str) -> i32 {
+    let s = value.trim_start();
+    let (negative, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |acc, d| {
+            acc.saturating_mul(10).saturating_add(i64::from(d - b'0'))
+        });
+    let n = if negative { -magnitude } else { magnitude };
+    n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// Writes the keys the engine understands into `vars`; a value that does not parse leaves its
-/// field at the default.
+/// field at the default. Pairs are read as the game's `EntvarsKeyvalue` table does for the
+/// variables [`EntVars`] has: numbers like `atof` / `atoi`, vectors as three numbers. A key that
+/// appears more than once takes its last value. Keys with no [`EntVars`] field (`message`,
+/// `sounds`, `style`, `netname`, `noise*`, ...) are the game's own and reach it in the key list.
 pub(crate) fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
     let get = |name: &str| {
         keys.iter()
+            .rev()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     };
@@ -139,6 +206,96 @@ pub(crate) fn apply_keys(vars: &mut EntVars, keys: &[(String, String)]) {
     if let Some(body) = get("body").and_then(parse_byte) {
         vars.body = body;
     }
+    apply_standard_keys(vars, &get);
+}
+
+/// The rest of the `EntvarsKeyvalue` table that [`EntVars`] has a field for.
+fn apply_standard_keys<'a>(vars: &mut EntVars, get: &impl Fn(&str) -> Option<&'a str>) {
+    macro_rules! floats {
+        ($($key:literal => $field:ident),+ $(,)?) => {$(
+            if let Some(v) = get($key).and_then(atof) {
+                vars.$field = v;
+            }
+        )+};
+    }
+    macro_rules! ints {
+        ($($key:literal => $field:ident),+ $(,)?) => {$(
+            if let Some(v) = get($key) {
+                vars.$field = atoi(v);
+            }
+        )+};
+    }
+    macro_rules! vectors {
+        ($($key:literal => $field:ident),+ $(,)?) => {$(
+            if let Some(v) = get($key).and_then(parse_vec3) {
+                vars.$field = v;
+            }
+        )+};
+    }
+    floats! {
+        "speed" => speed, "health" => health, "dmg" => dmg, "gravity" => gravity,
+        "friction" => friction, "scale" => scale, "framerate" => framerate, "frame" => frame,
+        "animtime" => animtime, "air_finished" => air_finished,
+        "pain_finished" => pain_finished, "dmgtime" => dmgtime,
+        "radsuit_finished" => radsuit_finished, "teleport_time" => teleport_time,
+        "ideal_yaw" => ideal_yaw, "maxspeed" => max_speed, "fov" => fov,
+        "fuser1" => fuser1, "fuser2" => fuser2, "fuser3" => fuser3, "fuser4" => fuser4,
+        "flfallvelocity" => fl_fall_velocity,
+    }
+    if let Some(v) = get("ltime").and_then(atof) {
+        vars.ltime = f64::from(v);
+    }
+    if let Some(v) = get("nextthink").and_then(atof) {
+        vars.nextthink = f64::from(v);
+    }
+    ints! {
+        "weaponanim" => weaponanim, "impulse" => impulse, "button" => button,
+        "oldbuttons" => oldbuttons, "waterlevel" => waterlevel, "watertype" => watertype,
+        "deadflag" => deadflag, "fixangle" => fixangle, "gamestate" => gamestate,
+        "pushmsec" => pushmsec, "iuser1" => iuser1, "iuser2" => iuser2, "iuser3" => iuser3,
+        "iuser4" => iuser4, "flducktime" => fl_duck_time,
+        "fltimestepsound" => fl_time_step_sound, "flswimtime" => fl_swim_time,
+        "istepleft" => i_step_left,
+    }
+    if let Some(v) = get("binduck") {
+        vars.b_in_duck = atoi(v) != 0;
+    }
+    for (key, field) in [
+        ("modelindex", &mut vars.modelindex),
+        ("weaponmodel", &mut vars.weaponmodel),
+        ("viewmodel", &mut vars.viewmodel),
+        ("colormap", &mut vars.colormap),
+    ] {
+        if let Some(v) = get(key) {
+            *field = atoi(v).clamp(0, i32::from(u16::MAX)) as u16;
+        }
+    }
+    for (key, field) in [
+        ("sequence", &mut vars.sequence),
+        ("gaitsequence", &mut vars.gaitsequence),
+    ] {
+        if let Some(v) = get(key) {
+            *field = atoi(v).clamp(0, i32::from(u16::MAX)) as u16;
+        }
+    }
+    for (key, field) in [("effects", &mut vars.effects), ("flags", &mut vars.flags)] {
+        if let Some(v) = get(key) {
+            // The 32-bit pattern, so `-1` sets every bit.
+            *field = atoi(v) as u32;
+        }
+    }
+    for (key, field) in [("solid", &mut vars.solid), ("movetype", &mut vars.movetype)] {
+        if let Some(v) = get(key) {
+            *field = atoi(v).clamp(0, 255) as u8;
+        }
+    }
+    vectors! {
+        "velocity" => velocity, "basevelocity" => basevelocity, "avelocity" => avelocity,
+        "punchangle" => punchangle, "v_angle" => v_angle, "view_ofs" => view_ofs,
+        "mins" => mins, "maxs" => maxs, "size" => size, "absmin" => absmin,
+        "absmax" => absmax, "movedir" => movedir,
+        "vuser1" => vuser1, "vuser2" => vuser2, "vuser3" => vuser3, "vuser4" => vuser4,
+    }
 }
 
 impl<G: GameDll> Server<G> {
@@ -188,6 +345,7 @@ impl<G: GameDll> Server<G> {
             let model = entry
                 .keys
                 .iter()
+                .rev()
                 .find(|(k, _)| k == "model")
                 .map(|(_, v)| v.as_str());
             let accepted = self.with_game(|game, eng| {
@@ -214,7 +372,6 @@ impl<G: GameDll> Server<G> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use super::*;
 
@@ -223,7 +380,7 @@ mod tests {
             properties: pairs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<HashMap<_, _>>(),
+                .collect::<Vec<_>>(),
         }
     }
 
@@ -350,12 +507,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(entry.keys.len(), MAX_ENTITY_KEYS);
-        assert_eq!(entry.keys[0].0, "classname");
-        assert_eq!(entry.keys[1].0, "a_exact");
-        assert_eq!(entry.keys[2].0, "k0000");
+        // File order, first keys first; the class pair (400th in the file) still gets in and
+        // takes the last place.
+        assert_eq!(entry.keys[0].0, "k0000");
+        assert_eq!(entry.keys[1].0, "k0001");
+        assert_eq!(entry.keys[MAX_ENTITY_KEYS - 2].0, "k0254");
+        assert_eq!(
+            entry.keys[MAX_ENTITY_KEYS - 1],
+            ("classname".to_string(), "x".to_string())
+        );
         assert!(entry.keys.iter().all(|(k, _)| k != "big"));
         assert!(entry.keys.iter().all(|(k, _)| k.len() <= MAX_KEY_BYTES));
-        // A key of exactly the limit is kept (it sorts after the `k` keys, so check separately).
+        // A key of exactly the limit is kept.
         let exact = prepare_entry(&entity(&[
             ("classname", "x"),
             (&"m".repeat(MAX_KEY_BYTES), "v"),
@@ -364,6 +527,111 @@ mod tests {
         .unwrap();
         assert_eq!(exact.keys.len(), 2);
         assert_eq!(exact.keys[1].0.len(), MAX_KEY_BYTES);
-        assert!(entry.keys.windows(2).skip(1).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn gap_087_duplicate_keys_reach_the_game_in_file_order() {
+        // `game_player_equip` lists one `weapon_*` key per item, and may repeat one.
+        let entry = prepare_entry(&entity(&[
+            ("classname", "game_player_equip"),
+            ("weapon_ak47", "1"),
+            ("ammo_762nato", "90"),
+            ("weapon_ak47", "2"),
+            ("origin", "1 2 3"),
+            ("origin", "4 5 6"),
+        ]))
+        .unwrap();
+        let keys: Vec<(&str, &str)> = entry
+            .keys
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("classname", "game_player_equip"),
+                ("weapon_ak47", "1"),
+                ("ammo_762nato", "90"),
+                ("weapon_ak47", "2"),
+                ("origin", "1 2 3"),
+                ("origin", "4 5 6"),
+            ]
+        );
+        // The later of two pairs for one variable overrides the earlier one.
+        let mut vars = EntVars::default();
+        apply_keys(&mut vars, &entry.keys);
+        assert_eq!(vars.origin, Vec3::new(4.0, 5.0, 6.0));
+    }
+
+    #[test]
+    fn gap_087_standard_entvars_keys_are_applied() {
+        let v = vars_from(&[
+            ("speed", "120.5"),
+            ("health", "75"),
+            ("dmg", "30"),
+            ("gravity", "0.5"),
+            ("friction", "0.25"),
+            ("scale", "2"),
+            ("framerate", "1.5"),
+            ("frame", "3"),
+            ("sequence", "4"),
+            ("effects", "8"),
+            ("solid", "3"),
+            ("movetype", "7"),
+            ("flags", "4096"),
+            ("velocity", "1 2 3"),
+            ("mins", "-8 -8 -8"),
+            ("maxs", "8 8 8"),
+            ("movedir", "0 0 1"),
+            ("iuser2", "-5"),
+            ("fuser3", "0.75"),
+            ("vuser1", "7 8 9"),
+            ("nextthink", "12.5"),
+            ("maxspeed", "250"),
+            ("modelindex", "70000"),
+            ("fixangle", "2"),
+            ("deadflag", "1"),
+        ]);
+        assert_eq!(v.speed, 120.5);
+        assert_eq!(v.health, 75.0);
+        assert_eq!(v.dmg, 30.0);
+        assert_eq!(v.gravity, 0.5);
+        assert_eq!(v.friction, 0.25);
+        assert_eq!(v.scale, 2.0);
+        assert_eq!(v.framerate, 1.5);
+        assert_eq!(v.frame, 3.0);
+        assert_eq!(v.sequence, 4);
+        assert_eq!(v.effects, 8);
+        assert_eq!((v.solid, v.movetype), (3, 7));
+        assert_eq!(v.flags, 4096);
+        assert_eq!(v.velocity, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!((v.mins, v.maxs), (Vec3::splat(-8.0), Vec3::splat(8.0)));
+        assert_eq!(v.movedir, Vec3::Z);
+        assert_eq!(v.iuser2, -5);
+        assert_eq!(v.fuser3, 0.75);
+        assert_eq!(v.vuser1, Vec3::new(7.0, 8.0, 9.0));
+        assert_eq!(v.nextthink, 12.5);
+        assert_eq!(v.max_speed, 250.0);
+        assert_eq!(v.modelindex, u16::MAX, "clamped to the 16-bit field");
+        assert_eq!((v.fixangle, v.deadflag), (2, 1));
+        // `message`, `sounds` and `style` are not entvars: no field is touched.
+        assert_eq!(
+            vars_from(&[("message", "hi"), ("sounds", "3"), ("style", "9")]),
+            EntVars::default()
+        );
+    }
+
+    #[test]
+    fn gap_087_numbers_are_read_like_atof_and_atoi() {
+        assert_eq!(vars_from(&[("speed", "12abc")]).speed, 12.0);
+        assert_eq!(vars_from(&[("speed", "  -3.5e1x")]).speed, -35.0);
+        assert_eq!(vars_from(&[("speed", "abc")]).speed, 0.0);
+        assert_eq!(vars_from(&[("speed", "1e999")]).speed, 0.0, "not finite: ignored");
+        assert_eq!(vars_from(&[("iuser1", "7x")]).iuser1, 7);
+        assert_eq!(vars_from(&[("iuser1", "x7")]).iuser1, 0);
+        assert_eq!(vars_from(&[("iuser1", "99999999999")]).iuser1, i32::MAX);
+        assert_eq!(vars_from(&[("flags", "-1")]).flags, u32::MAX);
+        // A later pair wins.
+        assert_eq!(vars_from(&[("health", "10"), ("health", "20")]).health, 20.0);
     }
 }
