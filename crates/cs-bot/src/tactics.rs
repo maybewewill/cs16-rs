@@ -33,6 +33,10 @@ pub enum BotChatterMode {
     Normal,
 }
 
+/// Seconds without seeing, hearing or being told of an enemy (`m_safeTime`) before the bot runs
+/// with the knife out.
+pub const SAFE_TIME_SECS: f32 = 5.0;
+
 /// Seconds before a running defuse completes in which the defuser ignores even a visible enemy.
 pub const DEFUSE_COMMIT_SECS: f32 = 2.0;
 
@@ -576,6 +580,9 @@ pub struct BotTacticalBrain {
     pub ordered_by_human: bool,
     pub noise_pos: Option<Vec3>,
     pub noise_time: f32,
+    /// `m_safeTime`: the last moment the bot stopped being safe (an enemy seen, an enemy noise
+    /// heard or an enemy radioed). The knife is only out while `SAFE_TIME_SECS` have passed.
+    pub safe_time: f32,
     pub last_enemy_pos: Option<Vec3>,
     pub last_enemy_time: f32,
     /// Frozen last known enemy position captured *before* flashbang blindness began.
@@ -610,6 +617,7 @@ impl Default for BotTacticalBrain {
             ordered_by_human: false,
             noise_pos: None,
             noise_time: -100.0,
+            safe_time: -100.0,
             last_enemy_pos: None,
             last_enemy_time: -100.0,
             last_seen_pos_before_blind: None,
@@ -832,6 +840,7 @@ impl BotTacticalBrain {
                 if self.last_enemy_pos.is_none() || radio.time - self.last_enemy_time > 2.5 {
                     self.last_enemy_pos = Some(radio.sender_pos);
                     self.last_enemy_time = radio.time;
+                    self.safe_time = radio.time;
                     if matches!(self.state, BotTacticalState::Idle | BotTacticalState::Hunt) {
                         self.move_goal = Some(radio.sender_pos);
                     }
@@ -986,6 +995,7 @@ impl BotTacticalBrain {
             self.last_enemy_pos = Some(first_vis.pos);
             self.last_seen_pos_before_blind = Some(first_vis.pos);
             self.last_enemy_time = ctx.now;
+            self.safe_time = ctx.now;
             if !had_recent && ctx.now >= self.next_spot_radio_time {
                 self.next_spot_radio_time = ctx.now + 7.0;
                 self.queue_radio(
@@ -1002,6 +1012,7 @@ impl BotTacticalBrain {
         if !is_blind && let Some((sound_pos, kind)) = heard {
             self.noise_pos = Some(sound_pos);
             self.noise_time = ctx.now;
+            self.safe_time = ctx.now;
             if matches!(kind, SoundKind::BombBeep | SoundKind::BombPlanting)
                 && ctx.team == BotTeam::CounterTerrorist
             {
@@ -1095,7 +1106,7 @@ impl BotTacticalBrain {
             &combat_out,
             self.last_enemy_pos,
             self.last_enemy_time,
-            self.noise_time,
+            self.safe_time,
         ) {
             combat_out.desired_weapon = Some(BotWeapon::Knife);
         }
@@ -1713,7 +1724,7 @@ fn should_use_knife_rollout(
     combat_out: &CombatOutput,
     last_enemy_pos: Option<Vec3>,
     last_enemy_time: f32,
-    noise_time: f32,
+    safe_time: f32,
 ) -> bool {
     if !ctx.inventory.has_knife
         || ctx.knife_only_arena
@@ -1725,8 +1736,7 @@ fn should_use_knife_rollout(
         || combat_out.reload
         || combat_out.primary_attack
         || combat_out.secondary_attack
-        || ctx.now - last_enemy_time <= 4.0
-        || ctx.now - noise_time <= 3.0
+        || ctx.now - safe_time < SAFE_TIME_SECS
     {
         return false;
     }
@@ -2761,5 +2771,40 @@ mod tests {
         let mut b = BotTacticalBrain::default();
         let d = b.step(&ctx);
         assert_eq!(d.state, BotTacticalState::EscapeFromBomb);
+    }
+
+    #[test]
+    fn gap_098_knife_rollout_waits_for_the_safe_time_window() {
+        let prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let seen = [PerceivedEnemyCandidate {
+            id: 5,
+            pos: Vec3::new(-1100.0, 0.0, 0.0),
+            eye: Vec3::new(-1100.0, 0.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: true,
+            has_primary: true,
+            is_vip: false,
+        }];
+        let mut brain = BotTacticalBrain::default();
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.patrol_waypoints = &waypoints;
+        ctx.enemy_candidates = &seen;
+        ctx.yaw_deg = 180.0;
+        let _ = brain.step(&ctx);
+        ctx.yaw_deg = 0.0;
+        assert_eq!(brain.safe_time, ctx.now, "seeing an enemy breaks the safe time");
+
+        // Enemy gone; the waypoint is far away. Inside the window: no knife.
+        ctx.enemy_candidates = &[];
+        ctx.now += SAFE_TIME_SECS - 0.5;
+        let d = brain.step(&ctx);
+        assert_ne!(d.combat.desired_weapon, Some(BotWeapon::Knife));
+
+        // Past the window: the knife comes out.
+        ctx.now += 1.0;
+        let d = brain.step(&ctx);
+        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::Knife));
     }
 }
