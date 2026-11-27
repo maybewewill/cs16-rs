@@ -5384,6 +5384,104 @@ mod tests {
         assert_eq!(beyond.mouth, 0, "entities past the table are closed, not a panic");
     }
 
+    /// GAP-154 (`INVALID`): retail has no client `V_CalcDamage`. `v_dmg_pitch/roll/time` and
+    /// `v_kick*` do not exist in `hw.dll` / `client.dll`; the damage kick is the server's
+    /// `punchangle`, which reaches the camera verbatim through client data. Taking damage (lower
+    /// health) must therefore change nothing on the client by itself.
+    #[test]
+    fn gap_154_damage_view_kick_is_only_the_server_punchangle() {
+        use cs_clientcore::interp::EmitResult;
+        use cs_proto48::delta::GoldSrcClientData;
+
+        let cvars = ClientCvars::new();
+        for name in [
+            "v_dmg_pitch",
+            "v_dmg_roll",
+            "v_dmg_time",
+            "v_kickpitch",
+            "v_kickroll",
+            "v_kicktime",
+        ] {
+            assert!(cvars.find(name).is_none(), "retail has no `{name}` cvar");
+        }
+
+        let frame_with = |health: f32, punch: Vec3| {
+            let mut builder = ViewBuilder::new();
+            let precache = PrecacheTables::default();
+            let mut fx = ClientEffects::default();
+            let cd = GoldSrcClientData {
+                health,
+                fov: 90.0,
+                view_ofs: Vec3::new(0.0, 0.0, 17.0),
+                punchangle: punch,
+                ..Default::default()
+            };
+            builder
+                .build_parts(
+                    &precache,
+                    &mut fx,
+                    &BTreeMap::new(),
+                    Some(cd),
+                    Some(0),
+                    None,
+                    EmitResult::default(),
+                    Vec::new(),
+                    Vec3::new(10.0, 20.0, 0.0),
+                    &inputs(1.0),
+                )
+                .0
+        };
+        let kick = Vec3::new(-4.0, 0.0, 3.5);
+        let healthy = frame_with(100.0, Vec3::ZERO);
+        let hurt_no_punch = frame_with(20.0, Vec3::ZERO);
+        let hurt_punched = frame_with(20.0, kick);
+        // Health alone adds no client-side kick (no `V_CalcDamage`)...
+        assert_eq!(healthy.punch, hurt_no_punch.punch);
+        assert_eq!(healthy.roll_deg, hurt_no_punch.roll_deg);
+        assert_eq!(healthy.scene.view.forward, hurt_no_punch.scene.view.forward);
+        // ...while the server `punchangle` is applied as sent.
+        assert_eq!(hurt_punched.punch, kick);
+        assert_ne!(hurt_punched.scene.view.forward, hurt_no_punch.scene.view.forward);
+    }
+
+    /// Retail ground truth for GAP-154: the strings are absent from the retail binaries (with a
+    /// positive control that does exist). Skips without a retail install; `CS16_REQUIRE_RETAIL=1`
+    /// makes missing assets a failure.
+    #[test]
+    fn gap_154_retail_binaries_have_no_v_dmg_or_v_kick_strings() {
+        let require = std::env::var_os("CS16_REQUIRE_RETAIL").is_some_and(|v| v == "1");
+        let Some(root) = std::env::var_os("CS16_GAMEDIR") else {
+            assert!(!require, "CS16_REQUIRE_RETAIL=1 but CS16_GAMEDIR is unset");
+            eprintln!("SKIPPED gap_154 retail binary check: CS16_GAMEDIR not set");
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let mut found_any = false;
+        for (rel, control) in [
+            (root.join("cl_dlls").join("client.dll"), &b"v_ipitch_level"[..]),
+            (
+                root.parent()
+                    .map(|p| p.join("hw.dll"))
+                    .unwrap_or_default(),
+                &b"cl_updaterate"[..],
+            ),
+        ] {
+            let Ok(bytes) = std::fs::read(&rel) else {
+                continue;
+            };
+            found_any = true;
+            let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+            assert!(has(control), "positive control {control:?} missing in {rel:?}");
+            for needle in [&b"v_dmg_pitch"[..], b"v_dmg_roll", b"v_dmg_time", b"v_kick"] {
+                assert!(!has(needle), "{rel:?} unexpectedly contains {needle:?}");
+            }
+        }
+        if !found_any {
+            assert!(!require, "CS16_REQUIRE_RETAIL=1 but retail binaries are missing");
+            eprintln!("SKIPPED gap_154 retail binary check: no client.dll/hw.dll under CS16_GAMEDIR");
+        }
+    }
+
     #[test]
     fn cl_lw_retriggers_consecutive_identical_sequences_and_ignores_server_echo() {
         use cs_clientcore::PrecacheEntry;
