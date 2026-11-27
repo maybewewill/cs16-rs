@@ -623,6 +623,36 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "item_kevlar" => Box::new(crate::items::ItemArmor::new(false)),
         "item_assaultsuit" => Box::new(crate::items::ItemArmor::new(true)),
         "item_generic" => Box::new(crate::items::ItemGeneric),
+        "item_healthkit" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::HealthKit,
+        )),
+        "item_battery" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::Battery,
+        )),
+        "item_suit" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::Suit,
+        )),
+        "item_antidote" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::Antidote,
+        )),
+        "item_security" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::Security,
+        )),
+        "item_longjump" => Box::new(crate::hl_items::HlItem::new(
+            crate::hl_items::HlItemKind::LongJump,
+        )),
+        "world_items" => Box::new(crate::hl_items::WorldItems::default()),
+        "func_healthcharger" => Box::new(crate::hl_items::Charger::new(false)),
+        "func_recharge" => Box::new(crate::hl_items::Charger::new(true)),
+        "func_monsterclip" => Box::new(StaticBrush::new("func_monsterclip", BrushKind::Solid)),
+        "info_landmark" => Box::new(crate::zones::PointMarker("info_landmark")),
+        "trigger_autosave" => Box::new(crate::triggers::RemovedInMultiplayer("trigger_autosave")),
+        "trigger_endsection" => {
+            Box::new(crate::triggers::RemovedInMultiplayer("trigger_endsection"))
+        }
+        "trigger_monsterjump" => Box::new(crate::triggers::TriggerMonsterJump),
+        "trigger_transition" => Box::new(crate::triggers::TriggerTransition),
+        "trigger_changelevel" => Box::new(crate::triggers::TriggerChangeLevel::default()),
         other => {
             if let Some(ammo) = crate::items::AmmoPickupEntity::for_class(other) {
                 Box::new(ammo)

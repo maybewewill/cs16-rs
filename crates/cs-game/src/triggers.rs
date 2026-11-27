@@ -1080,3 +1080,132 @@ impl GameEntity for InfoDecal {
         }
     }
 }
+
+/// `trigger_autosave` and `trigger_endsection` (`CTriggerSave`, `CTriggerEndSection`): single
+/// player triggers that remove themselves on spawn when the game rules are multiplayer (retail
+/// mp.dll 0x100b5110 and 0x100b4ea0 `REMOVE_ENTITY`; CS is always multiplayer).
+pub(crate) struct RemovedInMultiplayer(pub(crate) &'static str);
+
+impl GameEntity for RemovedInMultiplayer {
+    fn classname(&self) -> &'static str {
+        self.0
+    }
+
+    fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, _keys: &[(String, String)]) -> bool {
+        false
+    }
+}
+
+/// `trigger_transition` (`CTriggerVolume` as retail mp.dll 0x100b5170 spawns it): not solid, not
+/// moving, and it drops its model once the model has set its size. It does nothing else.
+pub(crate) struct TriggerTransition;
+
+impl GameEntity for TriggerTransition {
+    fn classname(&self) -> &'static str {
+        "trigger_transition"
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+        let Some(model) = eng.ent_mut(id).map(|v| {
+            v.solid = SOLID_NOT;
+            v.movetype = MOVETYPE_NONE;
+            v.model.clone()
+        }) else {
+            return false;
+        };
+        if !model.is_empty() {
+            eng.set_model(id, &model);
+        }
+        if let Some(v) = eng.ent_mut(id) {
+            v.model.clear();
+            v.modelindex = 0;
+        }
+        true
+    }
+}
+
+/// `trigger_changelevel` (`CChangeLevel`, retail mp.dll 0x100b4ae0): an ordinary trigger whose
+/// touch by a player (and use, when it has a targetname) calls `ChangeLevelNow`, which returns at
+/// once under multiplayer rules (`IsMultiplayer`), so in this game it changes nothing.
+#[derive(Default)]
+pub(crate) struct TriggerChangeLevel {
+    map_name: String,
+    landmark: String,
+}
+
+impl GameEntity for TriggerChangeLevel {
+    fn classname(&self) -> &'static str {
+        "trigger_changelevel"
+    }
+
+    fn is_delay(&self) -> bool {
+        true
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        self.map_name = key_str(keys, "map").unwrap_or("").to_string();
+        self.landmark = key_str(keys, "landmark").unwrap_or("").to_string();
+        spawn_brush_trigger(eng, id)
+    }
+}
+
+/// `trigger_monsterjump` (`CTriggerMonsterJump`, retail mp.dll 0x100b4fb0): a trigger that only
+/// monsters touch; with a targetname it starts off and `Use` toggles it.
+#[derive(Default)]
+pub(crate) struct TriggerMonsterJump;
+
+impl GameEntity for TriggerMonsterJump {
+    fn classname(&self) -> &'static str {
+        "trigger_monsterjump"
+    }
+
+    fn is_delay(&self) -> bool {
+        true
+    }
+
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+        if let Some(v) = eng.ent_mut(id) {
+            set_movedir(v);
+        }
+        if !spawn_brush_trigger(eng, id) {
+            return false;
+        }
+        let named = eng.ent_mut(id).is_some_and(|v| {
+            v.nextthink = 0.0;
+            v.speed = 200.0;
+            !v.targetname.is_empty()
+        });
+        if named {
+            if let Some(v) = eng.ent_mut(id) {
+                v.solid = SOLID_NOT;
+            }
+            eng.link_entity(id, false);
+        }
+        true
+    }
+
+    /// `CBaseTrigger::ToggleUse` (only a trigger with a targetname has it).
+    fn use_(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        _activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: UseType,
+        _value: f32,
+    ) {
+        let Some(v) = eng.ent_mut(id) else {
+            return;
+        };
+        if v.targetname.is_empty() {
+            return;
+        }
+        v.solid = if v.solid == SOLID_NOT {
+            SOLID_TRIGGER
+        } else {
+            SOLID_NOT
+        };
+        eng.link_entity(id, false);
+    }
+}

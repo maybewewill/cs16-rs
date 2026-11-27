@@ -31,6 +31,7 @@ pub mod hud_misc;
 pub mod intro;
 pub mod inventory;
 pub mod io;
+pub mod hl_items;
 pub mod items;
 pub mod kz;
 pub mod mapcycle;
@@ -941,6 +942,39 @@ impl CsGame {
                 0.0,
             );
         });
+    }
+
+    /// Gives or takes the suit bit of `slot` (`pev->weapons & (1 << WEAPON_SUIT)`) and tells
+    /// whether the player carries the long-jump module. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_suit(&mut self, slot: u8, suit: bool) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            if suit {
+                p.weapons |= 1 << weapons::WEAPON_SUIT;
+            } else {
+                p.weapons &= !(1 << weapons::WEAPON_SUIT);
+            }
+        }
+    }
+
+    /// Whether `slot` has the suit bit, the long-jump module and the counters of the antidote
+    /// and security items. For tests only (cargo feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_hl_items(&self, slot: u8) -> Option<(bool, bool, [i32; 4])> {
+        let p = self.state.players.get(usize::from(slot))?.as_ref()?;
+        Some((
+            p.weapons & (1 << weapons::WEAPON_SUIT) != 0,
+            p.long_jump,
+            p.rg_items,
+        ))
     }
 
     /// `GiveNamedItem` for `slot`. For tests only (cargo feature `test-hooks`).
