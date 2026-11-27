@@ -358,6 +358,20 @@ pub trait GameEntity: Send + 'static {
         false
     }
 
+    /// One partner piece of `CBaseDoor::Blocked` (`mp.dll` `0x1006d880`): the door that was
+    /// blocked passes its origin/angles/velocity/avelocity; a `func_door` /
+    /// `func_door_rotating` with `wait >= 0` realigns itself when it moves in step with it and
+    /// is then reversed. Returns whether the piece took part. Default: not a door.
+    fn door_block_partner(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        _src: &DoorBlockSource,
+    ) -> bool {
+        false
+    }
+
     /// `CBaseEntity::IsTriggered(pActivator)`: whether this entity is currently active for
     /// master gating (`multisource`, `game_team_master`). Defaults to `true`.
     fn is_triggered(
@@ -369,6 +383,16 @@ pub trait GameEntity: Send + 'static {
     ) -> bool {
         true
     }
+}
+
+/// What a blocked door tells its same-`targetname` pieces (see
+/// [`GameEntity::door_block_partner`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DoorBlockSource {
+    pub origin: Vec3,
+    pub angles: Vec3,
+    pub velocity: Vec3,
+    pub avelocity: Vec3,
 }
 
 /// `UTIL_Remove(pEntity)` (`util.cpp:1450`, read 2026-11-22, vanilla): the entity is not freed
