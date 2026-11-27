@@ -3601,6 +3601,39 @@ impl Cs16App {
                         &names,
                     );
                 }
+                // `spec_pip`: the overview map in the `inset` rect of overviews/<map>.txt while a
+                // 3D camera mode is active (retail swaps the roles in the map modes).
+                if !alive
+                    && observer_mode != 0
+                    && self.cvars.get_i32("spec_pip") != 0
+                    && !matches!(
+                        self.spectator_ui.mode,
+                        SpectatorMode::MapOverviewFree | SpectatorMode::MapOverviewChase
+                    )
+                    && let Some(ov) = &self.overview_tex
+                {
+                    let screen = rt.egui_ctx.content_rect();
+                    let [l, t, w, hgt] = ov.spec.inset_rect(screen.width());
+                    let pip_rect = egui::Rect::from_min_size(
+                        screen.min + egui::vec2(l, t),
+                        egui::vec2(w, hgt),
+                    );
+                    let pip_painter = rt.egui_ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Middle,
+                        egui::Id::unique("cs16_spectator_pip"),
+                    ));
+                    draw_overview_map(
+                        &pip_painter,
+                        pip_rect,
+                        ov,
+                        h,
+                        v.eye,
+                        self.camera.yaw_deg,
+                        self.cvars.get_bool("spec_drawcone"),
+                        false,
+                        &names,
+                    );
+                }
             });
             let _ = hud_state;
             draw_voice_speakers(&rt.egui_ctx, &names, &voice_speakers, voice_local_talking);
@@ -3652,6 +3685,8 @@ impl Cs16App {
                 let spec_ctx = SpectatorRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
+                    titles: Some(&self.titles),
+                    map_name: &map_name,
                     ct_score,
                     t_score,
                     round_timer_secs: round_secs_left,
