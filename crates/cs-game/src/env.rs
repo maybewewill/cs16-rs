@@ -895,6 +895,38 @@ impl GameEntity for EnvFade {
 pub(crate) struct EnvExplosion {
     magnitude: f32,
     spent: bool,
+    /// Made by [`explosion_create`]: it goes off at its first think (`SUB_CallUseToggle`).
+    fire_on_think: bool,
+}
+
+/// `ExplosionCreate(center, angles, owner, magnitude, doDamage = TRUE)`: an `env_explosion` of
+/// `magnitude` owned by `owner` that goes off 0.1 s later, damage credited to the owner.
+pub(crate) fn explosion_create(
+    eng: &mut EngineApi<'_>,
+    center: Vec3,
+    angles: Vec3,
+    owner: EdictId,
+    magnitude: f32,
+) -> Option<EdictId> {
+    let id = eng.create_entity("env_explosion")?;
+    if let Some(v) = eng.ent_mut(id) {
+        v.origin = center;
+        v.angles = angles;
+        v.owner = Some(owner);
+    }
+    let mut ent = EnvExplosion::default();
+    let keys = [("iMagnitude".to_string(), format!("{magnitude}"))];
+    if !ent.spawn(eng, id, &keys) {
+        eng.remove_entity(id);
+        return None;
+    }
+    ent.fire_on_think = true;
+    let now = eng.time();
+    if let Some(v) = eng.ent_mut(id) {
+        v.nextthink = now + 0.1;
+    }
+    crate::entity::attach(eng, id, Box::new(ent));
+    Some(id)
 }
 
 impl GameEntity for EnvExplosion {
@@ -914,6 +946,20 @@ impl GameEntity for EnvExplosion {
         true
     }
 
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.fire_on_think {
+            self.fire_on_think = false;
+            self.use_(g, eng, id, None, None, UseType::Toggle, 0.0);
+            // `SetThink(&CBaseEntity::SUB_Remove)` a moment after the blast.
+            let now = eng.time();
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = now + 0.3;
+            }
+        } else if self.spent {
+            eng.remove_entity(id);
+        }
+    }
+
     fn use_(
         &mut self,
         g: &mut GameState,
@@ -924,7 +970,8 @@ impl GameEntity for EnvExplosion {
         _use_type: UseType,
         _value: f32,
     ) {
-        let Some((origin, sf)) = eng.ent(id).map(|v| (v.origin, v.spawnflags)) else {
+        let Some((origin, sf, owner)) = eng.ent(id).map(|v| (v.origin, v.spawnflags, v.owner))
+        else {
             return;
         };
         if self.spent && sf & SF_EXPL_REPEATABLE == 0 {
@@ -950,7 +997,7 @@ impl GameEntity for EnvExplosion {
                 origin,
                 Some(id),
                 None,
-                activator,
+                owner.or(activator),
                 self.magnitude,
                 self.magnitude * 2.5,
                 dmg::BLAST,

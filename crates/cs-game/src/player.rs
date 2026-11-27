@@ -89,6 +89,11 @@ pub mod dmg {
     pub const GENERIC: u32 = 0;
     pub const CRUSH: u32 = 1 << 0;
     pub const BULLET: u32 = 1 << 1;
+    pub const SLASH: u32 = 1 << 2;
+    /// `DMG_CLUB`.
+    pub const CLUB: u32 = 1 << 7;
+    /// `DMG_POISON`.
+    pub const POISON: u32 = 1 << 17;
     pub const FALL: u32 = 1 << 5;
     pub const BLAST: u32 = 1 << 6;
     pub const DROWN: u32 = 1 << 14;
