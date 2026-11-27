@@ -169,6 +169,7 @@ pub struct MenuCommands {
 
 impl MainMenuUi {
     /// Runs one `GameMenu.res` row command (see [`run_game_menu_command`]).
+    #[cfg(test)]
     fn dispatch_game_menu_command(
         &mut self,
         command: &str,

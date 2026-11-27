@@ -4095,10 +4095,11 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        for ev in [egui::Event::PointerMoved(pos), btn(true), btn(false)] {
+        let none = Vec::<egui::Event>::new();
+        for evs in [none, vec![egui::Event::PointerMoved(pos)], vec![btn(true)], vec![btn(false)]] {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
-                events: vec![ev],
+                events: evs,
                 ..Default::default()
             };
             let mut out = ctx.run_ui(raw, |ui| {
