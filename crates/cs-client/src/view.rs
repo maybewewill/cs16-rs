@@ -170,6 +170,21 @@ impl FxWorld for MapFxWorld {
     }
 }
 
+/// Whether the first-person weapon model is drawn mirrored (retail client.dll
+/// `StudioDrawModel` + `StudioSetupBones` for the viewmodel, `cstrike`): the knife inverts the
+/// `cl_righthand` setting for the draw (its `v_knife.mdl` is authored the other way round), and
+/// a model drawn while holding a shield is never mirrored. Only the model is mirrored (a Y flip of
+/// the bone matrices); the idle/bob/view angles are the same for both hands (`V_CalcGunAngle` and
+/// `V_AddIdle` never read `cl_righthand`).
+pub fn viewmodel_is_mirrored(cl_righthand: bool, holding_knife: bool, holding_shield: bool) -> bool {
+    let effective = if holding_knife {
+        !cl_righthand
+    } else {
+        cl_righthand
+    };
+    effective && !holding_shield
+}
+
 /// What the shell knows that the connection does not.
 #[derive(Debug, Clone)]
 pub struct ViewInputs {
@@ -946,6 +961,8 @@ struct ClientDataSnapshot {
     dead: bool,
     observer_mode: i32,
     observed_target: u8,
+    /// `PLAYER_HOLDING_SHIELD` in `iuser3`.
+    holding_shield: bool,
 }
 
 impl ClientDataSnapshot {
@@ -962,6 +979,8 @@ impl ClientDataSnapshot {
             dead: cd.deadflag != 0 || cd.health <= 0.0,
             observer_mode: cd.iuser1,
             observed_target: u8::try_from(cd.iuser2.max(0)).unwrap_or(0),
+            holding_shield: (cd.iuser3 & cs_clientcore::weapons_predict::PLAYER_HOLDING_SHIELD)
+                != 0,
         }
     }
 }
@@ -980,6 +999,8 @@ struct PredictionSnapshot {
     weapon_fov: f32,
     weapon_anim: i32,
     weapon_viewmodel: i32,
+    weapon_id: i32,
+    holding_shield: bool,
     standing_on: Option<u16>,
 }
 
@@ -998,6 +1019,8 @@ impl PredictionSnapshot {
             weapon_fov: p.weapon.fov,
             weapon_anim: p.weapon.weaponanim,
             weapon_viewmodel: p.weapon.viewmodel,
+            weapon_id: p.weapon.weapon_id,
+            holding_shield: p.holding_shield,
             standing_on: p.standing_on(),
         }
     }
@@ -2429,6 +2452,12 @@ impl ViewBuilder {
             fov,
             viewmodel_index,
             inputs,
+            viewmodel_is_mirrored(
+                inputs.right_hand,
+                prediction
+                    .is_some_and(|p| p.weapon_id == cs_clientcore::weapons_predict::weapon_id::KNIFE),
+                prediction.is_some_and(|p| p.holding_shield) || cd.is_some_and(|c| c.holding_shield),
+            ),
         );
         if let Some(ref vm) = out.viewmodel {
             self.sample_viewmodel_events_into(
@@ -4017,6 +4046,7 @@ impl ViewBuilder {
         fov: f32,
         viewmodel_index: i32,
         inputs: &ViewInputs,
+        mirrored: bool,
     ) {
         // Hide the viewmodel at sniper scope zoom tiers (<= 40 deg), keeping AUG/SG552 (55 deg).
         if !alive
@@ -4042,14 +4072,14 @@ impl ViewBuilder {
             existing.sequence = anim.sequence;
             existing.body = anim.body;
             existing.animtime = anim.started;
-            existing.right_hand = inputs.right_hand;
+            existing.right_hand = mirrored;
         } else {
             *out = Some(ViewmodelView {
                 path: self.vm_path_scratch.clone(),
                 sequence: anim.sequence,
                 body: anim.body,
                 animtime: anim.started,
-                right_hand: inputs.right_hand,
+                right_hand: mirrored,
             });
         }
     }
@@ -4547,6 +4577,41 @@ mod tests {
                 }),
             }),
         }
+    }
+
+    #[test]
+    fn gap_139_flashlight_bounce_light_is_keyed_3000_plus_entity_and_feeds_the_lightmap_path() {
+        use crate::render::lighting::{DLightPool, FLASHLIGHT_BOUNCE_KEY_BASE};
+        let coll = WorldCollision::from_bsp(&slab_bsp(300.0, 400.0));
+        let mut pool = DLightPool::default();
+        let mut spots = Vec::new();
+        for (frame, entity) in [(0u16, 7u16), (1, 7), (2, 9)] {
+            let now = f64::from(frame) * 0.1;
+            let (spot, bounce) = crate::render::lighting::compute_flashlight_spot_for_entity(
+                entity,
+                Vec3::new(0.0, 0.0, 64.0),
+                Vec3::X,
+                Some(&coll),
+                now,
+            );
+            // The cone stops at the wall 300 units ahead.
+            assert!((spot.radius - 300.0).abs() < 2.0, "reach {}", spot.radius);
+            spots.push(spot);
+            let b = bounce.expect("wall hit makes a bounce light");
+            assert_eq!(b.key, FLASHLIGHT_BOUNCE_KEY_BASE + entity);
+            assert!(b.origin.x < 300.0 && b.origin.x > 290.0, "{:?}", b.origin);
+            pool.add_light(b);
+        }
+        // Entity 7's second frame updated in place; entity 9 got its own light.
+        assert_eq!(pool.dlights.len(), 2);
+        let mut keys: Vec<u16> = pool.dlights.iter().map(|l| l.key).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec![3007, 3009]);
+        // Both the cone and the bounce reach the GPU uniform the BSP shader reads.
+        let uniform = pool.pack_uniform(Vec3::ZERO, &spots[..1]);
+        assert_eq!(uniform.counts[0], 2, "bounce dlights -> lightmap path");
+        assert_eq!(uniform.counts[1], 1, "flashlight cone -> bsp.wgsl spot_light_rgb");
+        assert_eq!(uniform.spot_dir_cos[0][..3], [1.0, 0.0, 0.0]);
     }
 
     fn slab_builder(near: f32, far: f32) -> ViewBuilder {
@@ -5070,6 +5135,86 @@ mod tests {
         let origins: Vec<Vec3> = draw_lists.sprites.iter().map(|s| s.origin).collect();
         assert!(origins.contains(&Vec3::new(40.0, -40.0, 0.0)));
         assert!(origins.contains(&Vec3::new(50.0, 0.0, 0.0)));
+    }
+
+    /// GAP-145 (retail client.dll `StudioDrawModel`/`StudioSetupBones`): the viewmodel mirror is
+    /// `cl_righthand`, inverted for the knife, and absent while holding a shield; the idle/bob
+    /// angles do not depend on the hand (`calc_viewmodel_angles` takes no handedness).
+    #[test]
+    fn gap_145_viewmodel_mirror_follows_righthand_knife_inversion_and_shield() {
+        use cs_clientcore::interp::EmitResult;
+        use cs_clientcore::weapons_predict::weapon_id;
+        use cs_clientcore::{PrecacheEntry, Prediction, WeaponState};
+        use cs_proto48::delta::GoldSrcClientData;
+
+        let truth = [
+            // (righthand, knife, shield) -> mirrored
+            ((true, false, false), true),
+            ((false, false, false), false),
+            ((true, true, false), false),
+            ((false, true, false), true),
+            ((true, false, true), false),
+            ((true, true, true), false),
+        ];
+        for ((rh, knife, shield), want) in truth {
+            assert_eq!(viewmodel_is_mirrored(rh, knife, shield), want, "{rh} {knife} {shield}");
+        }
+
+        let mut precache = PrecacheTables::default();
+        for (idx, name) in [(10u16, "models/v_ak47.mdl"), (11u16, "models/v_knife.mdl")] {
+            precache.models.insert(
+                idx,
+                PrecacheEntry {
+                    name: name.to_string(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+        }
+        let frame = |right_hand: bool, vm: i32, id: i32, shield: bool| {
+            let mut builder = ViewBuilder::new();
+            let mut fx = ClientEffects::default();
+            let cd = GoldSrcClientData {
+                health: 100.0,
+                weapons: 1 << 31,
+                fov: 90.0,
+                viewmodel: vm,
+                ..Default::default()
+            };
+            let pred = Prediction {
+                predicted: true,
+                viewmodel: vm,
+                holding_shield: shield,
+                weapon: WeaponState {
+                    fov: 90.0,
+                    viewmodel: vm,
+                    weapon_id: id,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut ins = inputs(1.0);
+            ins.right_hand = right_hand;
+            let (fv, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                Some(cd),
+                Some(0),
+                Some(&pred),
+                EmitResult::default(),
+                Vec::new(),
+                Vec3::ZERO,
+                &ins,
+            );
+            fv.viewmodel.expect("viewmodel visible").right_hand
+        };
+        let ak = weapon_id::AK47;
+        assert!(frame(true, 10, ak, false), "ak47 + cl_righthand 1 is mirrored");
+        assert!(!frame(false, 10, ak, false), "cl_righthand 0 leaves the model as authored");
+        assert!(!frame(true, 11, weapon_id::KNIFE, false), "knife inverts cl_righthand");
+        assert!(frame(false, 11, weapon_id::KNIFE, false));
+        assert!(!frame(true, 10, ak, true), "a held shield is never mirrored");
     }
 
     #[test]
