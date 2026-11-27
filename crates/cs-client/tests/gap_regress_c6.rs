@@ -539,14 +539,8 @@ fn gap_220_menu_music_plays_gamestartup_ignores_bgmvolume_and_stops_on_map_join(
     let stop_cmds = mc.step(0.01);
     assert!(stop_cmds.contains(&MusicCommand::Stop));
     assert!(mc.current_path().is_none());
-
-    // Drive `AudioEngine::sync_menu_music` offline with VFS containing `media/gamestartup.mp3`.
-    let mut mem = std::collections::HashMap::new();
-    mem.insert("media/gamestartup.mp3".to_string(), vec![0u8; 4]);
-    let vfs = Vfs::from_memory(mem);
-    let (mut engine, _mixer) = AudioEngine::new_offline();
-    engine.sync_menu_music(Some(&vfs), true, 0.8, false, 2.0, 0.01);
-    engine.sync_menu_music(Some(&vfs), false, 0.8, false, 2.0, 0.01);
+    // End-to-end `AudioEngine::sync_menu_music` state assertions live in
+    // `crates/cs-client/src/audio/gap_regress_c6_audio.rs`.
 }
 
 #[test]

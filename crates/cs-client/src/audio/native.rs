@@ -1412,3 +1412,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "gap_regress_c6_audio.rs"]
+mod gap_regress_c6_audio;

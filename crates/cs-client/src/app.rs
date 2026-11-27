@@ -6150,3 +6150,7 @@ mod tests {
         assert_eq!(physical_key_to_goldsrc(KeyCode::ArrowUp), Some("uparrow"));
     }
 }
+
+#[cfg(test)]
+#[path = "gap_regress_c6_app.rs"]
+mod gap_regress_c6_app;
