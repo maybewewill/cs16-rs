@@ -10,6 +10,7 @@ use cs_proto48::delta::{
 use cs_proto48::info::InfoString;
 use cs_proto48::messages::{ENTITY_BEAM, ENTITY_NORMAL};
 use cs_proto48::usermsg::UserMsgRegistry;
+use cs_transport::PeerAddr;
 use glam::Vec3;
 
 use crate::client::ClientState;
@@ -226,6 +227,19 @@ pub(crate) struct ClientView {
     pub(crate) fake: bool,
     /// `client_t::pViewEntity`: custom view entity set by `EngineApi::set_view` (`None` = own edict).
     pub(crate) view_entity: Option<EdictId>,
+    /// The uniqueid the SERVER derived for the slot at connect (`VALVE_...`, `BOT`,
+    /// `VALVE_ID_LOOPBACK`); empty for a free slot. Mods and admin checks read identity here,
+    /// never from the client-writable userinfo.
+    pub(crate) auth_id: String,
+    /// The transport address the slot's datagrams come from; `None` for a bot or a free slot.
+    pub(crate) addr: Option<PeerAddr>,
+    /// `client_t::userid`; 0 for a free slot.
+    pub(crate) userid: i32,
+    /// Average round trip in milliseconds, refreshed before every call into the game.
+    pub(crate) ping: u16,
+    /// Percentage (0..=100) of the client's packets the server saw dropped, refreshed before
+    /// every call into the game.
+    pub(crate) loss: u8,
 }
 
 /// Engine services available to the game during one call. Everything the game does to the
@@ -307,6 +321,53 @@ impl EngineApi<'_> {
         self.clients.get(usize::from(slot))?.userinfo.get(key)
     }
 
+    /// The uniqueid the server derived for `slot` at connect (`""` for a free slot). Unlike
+    /// the `*sid` / `steamid` userinfo keys it cannot be chosen by the client.
+    pub fn client_auth_id(&self, slot: u8) -> &str {
+        self.clients
+            .get(usize::from(slot))
+            .map_or("", |c| c.auth_id.as_str())
+    }
+
+    /// The address `slot`'s datagrams arrive from (`None` for a bot or a free slot).
+    pub fn client_addr(&self, slot: u8) -> Option<PeerAddr> {
+        self.clients.get(usize::from(slot))?.addr
+    }
+
+    /// The IP address of `slot` without the port (`"127.0.0.1"` for an in-process peer, `""`
+    /// when none is known), as AMXX `get_user_ip(.., without_port = 1)` returns it.
+    pub fn client_ip(&self, slot: u8) -> String {
+        match self.client_addr(slot) {
+            Some(PeerAddr::Udp(sa)) => sa.ip().to_string(),
+            Some(PeerAddr::Loopback(_)) => "127.0.0.1".to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The address of `slot` with the port (`ip:port`), `""` when none is known.
+    pub fn client_ip_port(&self, slot: u8) -> String {
+        match self.client_addr(slot) {
+            Some(PeerAddr::Udp(sa)) => sa.to_string(),
+            Some(PeerAddr::Loopback(_)) => "127.0.0.1:0".to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// `client_t::userid` of `slot` (0 for a free slot).
+    pub fn client_userid(&self, slot: u8) -> i32 {
+        self.clients.get(usize::from(slot)).map_or(0, |c| c.userid)
+    }
+
+    /// Average round trip of `slot` in milliseconds.
+    pub fn client_ping(&self, slot: u8) -> u16 {
+        self.clients.get(usize::from(slot)).map_or(0, |c| c.ping)
+    }
+
+    /// Percentage of `slot`'s packets the server saw dropped.
+    pub fn client_loss(&self, slot: u8) -> u8 {
+        self.clients.get(usize::from(slot)).map_or(0, |c| c.loss)
+    }
+
     /// Sets a userinfo key and marks the slot's userinfo for broadcast; a free slot is left
     /// alone.
     pub fn set_client_key(&mut self, slot: u8, key: &str, value: &str) {
@@ -375,6 +436,7 @@ impl EngineApi<'_> {
             state: ClientState::Active,
             userinfo_dirty: true,
             fake: true,
+            auth_id: crate::bans::BOT_AUTH_ID.to_string(),
             ..ClientView::default()
         };
         self.outbox.fake_created.push(slot_u8);

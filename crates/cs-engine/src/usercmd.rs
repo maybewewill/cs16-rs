@@ -493,7 +493,15 @@ impl<G: GameDll> Server<G> {
         };
         let value = argv.get(2).map_or("", String::as_str);
         let forbidden = |s: &str| s.contains(['\\', '"']);
-        if key.is_empty() || key.starts_with('*') || forbidden(key) || forbidden(value) {
+        // `steamid` and `ip` are identity keys: the server owns them (see `ClientView::auth_id`),
+        // and a client must not be able to set a value for a mod or an admin check to find.
+        if key.is_empty()
+            || key.starts_with('*')
+            || key.eq_ignore_ascii_case("steamid")
+            || key.eq_ignore_ascii_case("ip")
+            || forbidden(key)
+            || forbidden(value)
+        {
             return;
         }
         let is_name = key.eq_ignore_ascii_case("name");

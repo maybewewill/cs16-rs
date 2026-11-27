@@ -927,6 +927,9 @@ impl<G: GameDll> Server<G> {
         self.adopt_fake_clients();
         for (view, client) in self.views.iter_mut().zip(&self.clients) {
             view.state = client.state;
+            // Identity and link quality, so the game and the mods read them from one place.
+            view.ping = if client.fake { 0 } else { client.pings.ping_ms() };
+            view.loss = client.loss_percent();
         }
     }
 
@@ -1159,6 +1162,18 @@ impl<G: GameDll> Server<G> {
     }
 
     fn handle_datagram(&mut self, net: &mut dyn PacketTransport, from: PeerAddr, data: &[u8]) {
+        // `SV_ReadPackets` runs `SV_FilterPacket` on EVERY datagram (hw.dll 0x1020cd90): a
+        // filtered address gets the ban text and nothing else is processed, so a banned IP can
+        // neither query, send rcon, nor keep talking on an existing connection.
+        let filterban = self.cvars.get_bool("sv_filterban");
+        if self.bans.filter_packet(&from, filterban, self.real_time) {
+            if self.oob_budget.try_take() {
+                let reply = cs_proto48::handshake::encode_a2a_print("You have been banned from this server.\n");
+                self.net_stats.send(net, from, &reply);
+            }
+            self.net_stats.oob_denied += 1;
+            return;
+        }
         if data.starts_with(&[0xFF; 4]) {
             self.handle_connectionless(net, from, data);
         } else if let Some(slot) = self.slot_of(&from) {
@@ -1169,7 +1184,10 @@ impl<G: GameDll> Server<G> {
     fn handle_netchan(&mut self, slot: u8, data: &[u8]) {
         let index = usize::from(slot);
         let incoming = match self.clients[index].chan.process_packet(data) {
-            Ok(Some(incoming)) => incoming,
+            Ok(Some(incoming)) => {
+                self.clients[index].note_packet_loss(incoming.dropped);
+                incoming
+            }
             // A duplicate or out-of-order datagram.
             Ok(None) => {
                 self.net_stats.datagrams_rejected += 1;

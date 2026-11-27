@@ -72,11 +72,15 @@ impl BanList {
             return Err("Usage: addip <minutes> <ipaddress>".into());
         }
         let ipv4_net = parse_ip_pattern(pat);
-        if ipv4_net.is_none()
-            && !pat.starts_with("loopback:")
-            && !pat.starts_with("web:")
-        {
-            return Err(format!("Invalid IP address: {pat}"));
+        // Only an IPv4 address / CIDR, or an in-process / browser peer label (`loopback:3`),
+        // is a pattern: the text is written to `listip.cfg` and printed back, so it must not
+        // carry whitespace, quotes or `;`.
+        let peer_label = ["loopback:", "web:", "wt:"].iter().any(|p| {
+            pat.strip_prefix(p)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if ipv4_net.is_none() && !peer_label {
+            return Err(format!("Invalid IP address: {}", pat.escape_default()));
         }
         let expires_at = if minutes > 0.0 && minutes.is_finite() {
             Some(now + minutes * 60.0)
@@ -153,6 +157,9 @@ impl BanList {
         if id.is_empty() {
             return Err("Usage: banid <minutes> <#userid | uniqueid> [kick]".into());
         }
+        if !is_valid_auth_id(id) {
+            return Err("Invalid uniqueid".into());
+        }
         let expires_at = if minutes > 0.0 && minutes.is_finite() {
             Some(now + minutes * 60.0)
         } else {
@@ -220,19 +227,76 @@ impl BanList {
     }
 }
 
-/// Derives a stable GoldSrc-style SteamID/uniqueid string from the client's connect info.
-pub fn derive_auth_id(protinfo_raw: &str, userinfo_sid: Option<&str>, from: &PeerAddr) -> String {
-    if let Some(sid) = userinfo_sid.filter(|s| !s.is_empty()) {
-        return sid.to_string();
+/// The uniqueid `HLDS` prints for the in-process (listen server host) peer
+/// (hw.dll `SV_GetIDString`, 0x1020aef0).
+pub const LOOPBACK_AUTH_ID: &str = "VALVE_ID_LOOPBACK";
+/// The uniqueid of a bot made by `create_fake_client`.
+pub const BOT_AUTH_ID: &str = "BOT";
+
+/// Derives the uniqueid of a connecting peer from what the SERVER observes of it.
+///
+/// Nothing the client sends takes part: not `*sid`/`steamid` userinfo, not the `STEAM_` text
+/// of the protinfo and not the SteamID inside the auth ticket (this server has no Steam
+/// backend to validate any of them, so each is as forgeable as the next and would let a
+/// player claim an admin's or a banned player's identity).
+///
+/// * UDP peer: `VALVE_` + 12 hex digits of the MD5 of the peer's IP address WITHOUT the port,
+///   so the id is stable across reconnects (bans hold) and does not depend on the ephemeral
+///   source port.
+/// * In-process peer: `VALVE_ID_LOOPBACK`, as in retail.
+/// * Browser / WebTransport peers (no observable IP): an id derived from the connection's
+///   unique `userid`, never from the reusable peer number, so a later peer cannot inherit an
+///   earlier peer's id.
+pub fn derive_auth_id(from: &PeerAddr, userid: i32) -> String {
+    let digest = |text: String| {
+        format!(
+            "VALVE_{}",
+            cs_proto48::crypto::md5_hex(text.as_bytes())[..12].to_ascii_uppercase()
+        )
+    };
+    match from {
+        PeerAddr::Udp(sa) => digest(sa.ip().to_string()),
+        PeerAddr::Loopback(_) => LOOPBACK_AUTH_ID.to_string(),
+        PeerAddr::Web(_) => digest(format!("web-session:{userid}")),
+        PeerAddr::WebTransport(_) => digest(format!("wt-session:{userid}")),
     }
-    if let Some(idx) = protinfo_raw.find("STEAM_") {
-        let rest = &protinfo_raw[idx..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-            .unwrap_or(rest.len());
-        return rest[..end].to_string();
+}
+
+/// The address without its port (`NET_CompareBaseAdr`): what challenges, failure counters and
+/// ban lists are keyed by, so changing the source port does not give a fresh allowance.
+pub fn base_peer(addr: &PeerAddr) -> PeerAddr {
+    match addr {
+        PeerAddr::Udp(sa) => {
+            let mut base = *sa;
+            base.set_port(0);
+            PeerAddr::Udp(base)
+        }
+        other => *other,
     }
-    format!("VALVE_{}", cs_proto48::crypto::md5_hex(from.to_string().as_bytes())[..12].to_ascii_uppercase())
+}
+
+/// Whether `id` is a plausible uniqueid: a short token of `A-Z a-z 0-9 _ : - .`. Anything else
+/// (spaces, quotes, `;`, newlines) could split a console line or a `banned.cfg` line.
+pub fn is_valid_auth_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+}
+
+/// Whether a peer must be turned away by `SV_FilterPacket` (hw.dll 0x1020a310): with
+/// `sv_filterban` non-zero a peer on the ip list is blocked; with `sv_filterban 0` the list is
+/// an allow list and a peer NOT on it is blocked. In-process and browser peers have no IP and
+/// are never filtered.
+impl BanList {
+    pub fn filter_packet(&mut self, addr: &PeerAddr, filterban: bool, now: f64) -> bool {
+        if !matches!(addr, PeerAddr::Udp(_)) {
+            return false;
+        }
+        let listed = self.is_ip_banned(addr, now);
+        if filterban { listed } else { !listed }
+    }
 }
 
 #[cfg(test)]
