@@ -7,11 +7,17 @@ use cs_vfs::Vfs;
 use glam::{Mat4, Quat, Vec3};
 use thiserror::Error;
 
+use crate::bounds::{self, DecodeBudget};
 use crate::wad::read_cstr;
 
 pub const MDL_MAGIC: &[u8; 4] = b"IDST";
 pub const IDSQ_MAGIC: &[u8; 4] = b"IDSQ";
 pub const MDL_VERSION: i32 = 10;
+
+/// Most bones / sequences [`StudioModel::parse`] accepts. The engine's own arrays hold 128 and
+/// 2048 ([`MAXSTUDIOBONES`], the `StudioPoseData` limit); these leave room above them.
+const MAX_PARSED_BONES: usize = 512;
+const MAX_PARSED_SEQUENCES: usize = 4096;
 
 pub const STUDIO_NF_FLATSHADE: i32 = 0x0001;
 pub const STUDIO_NF_CHROME: i32 = 0x0002;
@@ -72,6 +78,8 @@ pub enum MdlError {
     InvalidHeader,
     #[error("truncated MDL data: {0}")]
     Truncated(&'static str),
+    #[error("MDL exceeds a decoder limit: {0}")]
+    TooLarge(&'static str),
     #[error("VFS error: {0}")]
     Vfs(#[from] cs_vfs::VfsError),
 }
@@ -333,6 +341,26 @@ impl StudioModel {
         let num_attachments = read_i32(data, 212)?.max(0) as usize;
         let attachment_index = read_i32(data, 216)?.max(0) as usize;
 
+        // Header counts come from a downloaded file: every table must lie inside it before any
+        // capacity is reserved or any offset is computed (GAP-293; `wasm32` has a 32-bit usize).
+        if num_bones > MAX_PARSED_BONES || num_seq > MAX_PARSED_SEQUENCES {
+            return Err(MdlError::TooLarge("bone or sequence count"));
+        }
+        let len = data.len();
+        for (index, count, stride, need, what) in [
+            (bone_index, num_bones, 112, 112, "bones"),
+            (controller_index, num_controllers, 24, 24, "bonecontrollers"),
+            (attachment_index, num_attachments, 88, 52, "attachments"),
+            (hitbox_index, num_hitboxes, 32, 32, "hitboxes"),
+            (seq_index, num_seq, 176, 176, "sequences"),
+            (bodypart_index, num_bodyparts, 76, 76, "bodyparts"),
+        ] {
+            if !bounds::elems_fit(len, index, count, stride, need) {
+                return Err(MdlError::Truncated(what));
+            }
+        }
+        let mut budget = DecodeBudget::default();
+
         // 1. Bones & Bone Controllers
         let mut bones = Vec::with_capacity(num_bones);
         for i in 0..num_bones {
@@ -443,11 +471,12 @@ impl StudioModel {
             num_skinref,
             num_skinfamilies,
             skin_index,
+            &mut budget,
         )?;
         let skin_table = skin_families.first().map(Vec::as_slice).unwrap_or(&[]);
 
         // Sequence groups
-        let mut seq_groups = Vec::with_capacity(num_seqgroups);
+        let mut seq_groups = Vec::with_capacity(bounds::capacity(len, num_seqgroups, 104));
         for i in 0..num_seqgroups {
             let base = seqgroup_index + i * 104;
             if base + 96 > data.len() {
@@ -504,7 +533,7 @@ impl StudioModel {
                 bbmax,
             });
 
-            let mut events = Vec::with_capacity(num_events);
+            let mut events = Vec::with_capacity(bounds::capacity(len, num_events, 76));
             for e in 0..num_events {
                 let eb = event_index + e * 76;
                 if eb + 76 > data.len() {
@@ -519,7 +548,14 @@ impl StudioModel {
             }
 
             let blends = if seqgroup == 0 && anim_index > 0 {
-                decode_sequence_blends(data, anim_index, num_bones, num_frames, num_blends)
+                decode_sequence_blends_budgeted(
+                    data,
+                    anim_index,
+                    num_bones,
+                    num_frames,
+                    num_blends,
+                    &mut budget,
+                )?
             } else {
                 Vec::new()
             };
@@ -553,6 +589,9 @@ impl StudioModel {
             let num_models = read_i32(data, bp_base + 64)?.max(0) as usize;
             let model_index = read_i32(data, bp_base + 72)?.max(0) as usize;
 
+            if !bounds::elems_fit(len, model_index, num_models, 112, 112) {
+                return Err(MdlError::Truncated("submodel"));
+            }
             let mut submodels = Vec::with_capacity(num_models);
             for m in 0..num_models {
                 let m_base = model_index + m * 112;
@@ -569,6 +608,15 @@ impl StudioModel {
                 let norm_info_idx = read_i32(data, m_base + 96)?.max(0) as usize;
                 let norm_idx = read_i32(data, m_base + 100)?.max(0) as usize;
 
+                if !bounds::elems_fit(len, vert_idx, num_verts, 12, 12) {
+                    return Err(MdlError::Truncated("model vertices"));
+                }
+                if !bounds::elems_fit(len, norm_idx, num_norms, 12, 12) {
+                    return Err(MdlError::Truncated("model normals"));
+                }
+                if !bounds::elems_fit(len, mesh_index, num_mesh, 20, 20) {
+                    return Err(MdlError::Truncated("mesh header"));
+                }
                 let mut verts = Vec::with_capacity(num_verts);
                 for v in 0..num_verts {
                     let off = vert_idx + v * 12;
@@ -619,6 +667,9 @@ impl StudioModel {
                         .map(|t| (1.0 / t.width.max(1) as f32, 1.0 / t.height.max(1) as f32))
                         .unwrap_or((1.0 / 64.0, 1.0 / 64.0));
 
+                    if !budget.take_mesh() {
+                        return Err(MdlError::TooLarge("mesh count"));
+                    }
                     let tri_verts = decode_mesh_tristrips(
                         data,
                         tri_index,
@@ -628,7 +679,8 @@ impl StudioModel {
                         &norm_bones,
                         inv_w,
                         inv_h,
-                    );
+                        &mut budget,
+                    )?;
                     meshes.push(MdlMesh {
                         texture_index: tex_idx,
                         skinref,
@@ -691,6 +743,7 @@ impl StudioModel {
             num_skinref,
             num_skinfamilies,
             skin_index,
+            &mut DecodeBudget::default(),
         )
     }
 
@@ -1208,13 +1261,46 @@ fn decode_sequence_blends(
     num_frames: usize,
     num_blends: usize,
 ) -> Vec<Vec<MdlBoneAnim>> {
-    let blend_stride = num_bones * 12;
-    let mut blends = Vec::with_capacity(num_blends);
-    for bl in 0..num_blends {
+    decode_sequence_blends_budgeted(
+        data,
+        anim_index,
+        num_bones,
+        num_frames,
+        num_blends,
+        &mut DecodeBudget::default(),
+    )
+    .unwrap_or_default()
+}
+
+/// Expands the run-length animation of every blend of a sequence into per-frame values. The
+/// expansion (`bones * blends * frames` entries of 24 bytes) is charged to `budget` before
+/// anything is allocated: all three factors are header values of a downloaded file.
+fn decode_sequence_blends_budgeted(
+    data: &[u8],
+    anim_index: usize,
+    num_bones: usize,
+    num_frames: usize,
+    num_blends: usize,
+    budget: &mut DecodeBudget,
+) -> Result<Vec<Vec<MdlBoneAnim>>, MdlError> {
+    if num_bones == 0 {
+        return Ok(Vec::new());
+    }
+    let blend_stride = num_bones
+        .checked_mul(12)
+        .ok_or(MdlError::TooLarge("animation table"))?;
+    // Blends whose table lies outside the file are dropped, as before.
+    let present = if anim_index <= data.len() {
+        ((data.len() - anim_index) / blend_stride).min(num_blends)
+    } else {
+        0
+    };
+    if !budget.take_anim(num_bones, present, num_frames) {
+        return Err(MdlError::TooLarge("animation frame expansion"));
+    }
+    let mut blends = Vec::with_capacity(present);
+    for bl in 0..present {
         let base_off = anim_index + bl * blend_stride;
-        if base_off + blend_stride > data.len() {
-            break;
-        }
         let mut bone_anims = Vec::with_capacity(num_bones);
         for b in 0..num_bones {
             let anim_base = base_off + b * 12;
@@ -1234,7 +1320,7 @@ fn decode_sequence_blends(
         }
         blends.push(bone_anims);
     }
-    blends
+    Ok(blends)
 }
 
 fn parse_textures_and_skins(
@@ -1244,7 +1330,11 @@ fn parse_textures_and_skins(
     num_skinref: usize,
     num_skinfamilies: usize,
     skin_index: usize,
+    budget: &mut DecodeBudget,
 ) -> Result<(Vec<MdlTexture>, Vec<Vec<usize>>), MdlError> {
+    if !bounds::elems_fit(data.len(), texture_index, num_textures, 80, 80) {
+        return Err(MdlError::Truncated("texture headers"));
+    }
     let mut textures = Vec::with_capacity(num_textures);
     for i in 0..num_textures {
         let base = texture_index + i * 80;
@@ -1253,15 +1343,20 @@ fn parse_textures_and_skins(
         }
         let name = read_cstr(&data[base..base + 64]);
         let flags = read_i32(data, base + 64)?;
-        let width = read_i32(data, base + 68)?.max(1) as u32;
-        let height = read_i32(data, base + 72)?.max(1) as u32;
+        let width = read_i32(data, base + 68)?.max(1) as usize;
+        let height = read_i32(data, base + 72)?.max(1) as usize;
         let pix_off = read_i32(data, base + 76)?.max(0) as usize;
 
-        let pix_count = (width as usize) * (height as usize);
-        let pal_off = pix_off + pix_count;
-        if pal_off + 256 * 3 > data.len() {
-            return Err(MdlError::Truncated("texture pixels/palette"));
+        let pix_count = bounds::image_pixels(width, height)
+            .ok_or(MdlError::TooLarge("texture dimensions above 4096"))?;
+        let pal_off = pix_off
+            .checked_add(pix_count)
+            .filter(|&off| bounds::elems_fit(data.len(), off, 256, 3, 3))
+            .ok_or(MdlError::Truncated("texture pixels/palette"))?;
+        if !budget.take_pixels(pix_count) {
+            return Err(MdlError::TooLarge("texture pixel total"));
         }
+        let (width, height) = (width as u32, height as u32);
         let indices = &data[pix_off..pal_off];
         let palette = &data[pal_off..pal_off + 256 * 3];
         let masked = (flags & STUDIO_NF_MASKED) != 0;
@@ -1285,6 +1380,16 @@ fn parse_textures_and_skins(
         });
     }
 
+    // The skin table is read as far as the file goes. Both counts are header values, so they
+    // are clamped to the 16-bit entries the file can still hold (rows past the end are empty
+    // and are not kept, so clamping changes nothing a valid file can observe).
+    let max_entries = data.len().saturating_sub(skin_index) / 2;
+    let num_skinref = num_skinref.min(max_entries);
+    let num_skinfamilies = if num_skinref == 0 {
+        0
+    } else {
+        num_skinfamilies.min(max_entries.div_ceil(num_skinref))
+    };
     let mut skin_families = Vec::with_capacity(num_skinfamilies);
     for fam in 0..num_skinfamilies {
         let mut row = Vec::with_capacity(num_skinref);
@@ -1367,7 +1472,8 @@ fn decode_mesh_tristrips(
     norm_bones: &[u8],
     inv_w: f32,
     inv_h: f32,
-) -> Vec<MdlVertexRef> {
+    budget: &mut DecodeBudget,
+) -> Result<Vec<MdlVertexRef>, MdlError> {
     let mut out = Vec::new();
 
     while offset + 2 <= data.len() {
@@ -1380,6 +1486,10 @@ fn decode_mesh_tristrips(
         let count = cmd.unsigned_abs() as usize;
         if count < 3 || offset + count * 8 > data.len() {
             break;
+        }
+        // Each strip or fan of `count` vertices emits `3 * (count - 2)` triangle vertices.
+        if !budget.take_vertices(3 * (count - 2)) {
+            return Err(MdlError::TooLarge("triangle vertex total"));
         }
 
         let mut strip = Vec::with_capacity(count);
@@ -1422,7 +1532,7 @@ fn decode_mesh_tristrips(
         }
     }
 
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1741,6 +1851,10 @@ pub fn studio_bounds(data: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     let num_bodyparts = usize::try_from(read_i32(data, 204).ok()?).ok()?;
     let bodypart_index = usize::try_from(read_i32(data, 208).ok()?).ok()?;
 
+    // The per-sequence loop below walks bones x sequences x frames; keep it to model sizes.
+    if num_bones > MAX_PARSED_BONES || num_seq > MAX_PARSED_SEQUENCES {
+        return None;
+    }
     if bone_index.checked_add(num_bones.checked_mul(112)?)? > data.len() {
         return None;
     }

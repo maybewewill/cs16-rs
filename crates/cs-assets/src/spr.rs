@@ -4,6 +4,8 @@
 use cs_vfs::Vfs;
 use thiserror::Error;
 
+use crate::bounds;
+
 pub const SPR_MAGIC: &[u8; 4] = b"IDSP";
 pub const SPR_VERSION: i32 = 2;
 
@@ -47,6 +49,8 @@ pub enum SprError {
     InvalidHeader,
     #[error("truncated SPR data: {0}")]
     Truncated(&'static str),
+    #[error("SPR exceeds a decoder limit: {0}")]
+    TooLarge(&'static str),
     #[error("VFS error: {0}")]
     Vfs(#[from] cs_vfs::VfsError),
 }
@@ -101,10 +105,13 @@ impl GoldSrcSprite {
         if pal_end > data.len() {
             return Err(SprError::Truncated("palette"));
         }
+        // Every frame takes at least its 4-byte group word, so a header that announces more
+        // frames than the remaining bytes could hold is not trusted as an allocation size.
+        let mut pixel_budget = bounds::MAX_SPRITE_PIXELS;
         let palette = &data[pal_start..pal_end];
 
         let mut offset = pal_end;
-        let mut frames = Vec::with_capacity(num_frames);
+        let mut frames = Vec::with_capacity(bounds::capacity(data.len() - pal_end, num_frames, 20));
 
         for _ in 0..num_frames {
             if offset + 4 > data.len() {
@@ -113,16 +120,32 @@ impl GoldSrcSprite {
             let group = read_i32(data, offset)?;
             offset += 4;
             if group == 0 {
-                let (frame, next) =
-                    read_single_frame(data, offset, palette, pal_colors, tex_format)?;
+                let (frame, next) = read_single_frame(
+                    data,
+                    offset,
+                    palette,
+                    pal_colors,
+                    tex_format,
+                    &mut pixel_budget,
+                )?;
                 frames.push(frame);
                 offset = next;
             } else {
                 let count = read_i32(data, offset)?.max(0) as usize;
-                offset += 4 + count * 4; // skip interval floats
+                // Skip the interval floats: `count` of them after the count word itself.
+                if !bounds::elems_fit(data.len(), offset + 4, count, 4, 4) {
+                    return Err(SprError::Truncated("group intervals"));
+                }
+                offset += 4 + count * 4;
                 for _ in 0..count {
-                    let (frame, next) =
-                        read_single_frame(data, offset, palette, pal_colors, tex_format)?;
+                    let (frame, next) = read_single_frame(
+                        data,
+                        offset,
+                        palette,
+                        pal_colors,
+                        tex_format,
+                        &mut pixel_budget,
+                    )?;
                     frames.push(frame);
                     offset = next;
                 }
@@ -145,20 +168,28 @@ fn read_single_frame(
     palette: &[u8],
     pal_colors: usize,
     tex_format: SpriteTexFormat,
+    pixel_budget: &mut usize,
 ) -> Result<(SpriteFrame, usize), SprError> {
-    if offset + 16 > data.len() {
+    if !bounds::elems_fit(data.len(), offset, 1, 16, 16) {
         return Err(SprError::Truncated("frame header"));
     }
     let origin_x = read_i32(data, offset)?;
     let origin_y = read_i32(data, offset + 4)?;
-    let width = read_i32(data, offset + 8)?.max(1) as u32;
-    let height = read_i32(data, offset + 12)?.max(1) as u32;
+    let width = read_i32(data, offset + 8)?.max(1) as usize;
+    let height = read_i32(data, offset + 12)?.max(1) as usize;
+    let pix_count = bounds::image_pixels(width, height)
+        .ok_or(SprError::TooLarge("frame dimensions above 4096"))?;
     let pix_start = offset + 16;
-    let pix_count = (width as usize) * (height as usize);
-    let pix_end = pix_start + pix_count;
-    if pix_end > data.len() {
-        return Err(SprError::Truncated("frame pixels"));
-    }
+    let pix_end = pix_start
+        .checked_add(pix_count)
+        .filter(|&end| end <= data.len())
+        .ok_or(SprError::Truncated("frame pixels"))?;
+    // Frames of a group are read one after another, so the file bounds their total already;
+    // the budget also stops a sprite from claiming more pixels than a texture could hold.
+    *pixel_budget = pixel_budget
+        .checked_sub(pix_count)
+        .ok_or(SprError::TooLarge("sprite pixel total"))?;
+    let (width, height) = (width as u32, height as u32);
 
     let mut rgba = Vec::with_capacity(pix_count * 4);
     let last_color_off = pal_colors.saturating_sub(1) * 3;
