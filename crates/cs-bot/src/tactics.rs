@@ -33,6 +33,13 @@ pub enum BotChatterMode {
     Normal,
 }
 
+/// Seconds without seeing, hearing or being told of an enemy (`m_safeTime`) before the bot runs
+/// with the knife out.
+pub const SAFE_TIME_SECS: f32 = 5.0;
+
+/// Seconds before a running defuse completes in which the defuser ignores even a visible enemy.
+pub const DEFUSE_COMMIT_SECS: f32 = 2.0;
+
 /// Complete ZBot configuration holding all CS 1.6 `bot_*` console variables.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BotSettings {
@@ -520,6 +527,11 @@ pub struct TacticalContext<'a> {
     pub dropped_bomb_pos: Option<Vec3>,
     pub planted_bomb_pos: Option<Vec3>,
     pub bomb_time_remaining: Option<f32>,
+    /// The one player (human or bot) currently defusing the planted bomb (`CCSBotManager`'s
+    /// bomb defuser): every other CT guards it instead of piling on.
+    pub active_defuser_id: Option<u32>,
+    /// Seconds until the running defuse completes (only while `active_defuser_id` is set).
+    pub defuse_remaining: Option<f32>,
     pub hostages: &'a [TacticalHostage],
     pub rescue_zones: &'a [Vec3],
     pub is_vip: bool,
@@ -568,6 +580,9 @@ pub struct BotTacticalBrain {
     pub ordered_by_human: bool,
     pub noise_pos: Option<Vec3>,
     pub noise_time: f32,
+    /// `m_safeTime`: the last moment the bot stopped being safe (an enemy seen, an enemy noise
+    /// heard or an enemy radioed). The knife is only out while `SAFE_TIME_SECS` have passed.
+    pub safe_time: f32,
     pub last_enemy_pos: Option<Vec3>,
     pub last_enemy_time: f32,
     /// Frozen last known enemy position captured *before* flashbang blindness began.
@@ -602,6 +617,7 @@ impl Default for BotTacticalBrain {
             ordered_by_human: false,
             noise_pos: None,
             noise_time: -100.0,
+            safe_time: -100.0,
             last_enemy_pos: None,
             last_enemy_time: -100.0,
             last_seen_pos_before_blind: None,
@@ -824,6 +840,7 @@ impl BotTacticalBrain {
                 if self.last_enemy_pos.is_none() || radio.time - self.last_enemy_time > 2.5 {
                     self.last_enemy_pos = Some(radio.sender_pos);
                     self.last_enemy_time = radio.time;
+                    self.safe_time = radio.time;
                     if matches!(self.state, BotTacticalState::Idle | BotTacticalState::Hunt) {
                         self.move_goal = Some(radio.sender_pos);
                     }
@@ -978,6 +995,7 @@ impl BotTacticalBrain {
             self.last_enemy_pos = Some(first_vis.pos);
             self.last_seen_pos_before_blind = Some(first_vis.pos);
             self.last_enemy_time = ctx.now;
+            self.safe_time = ctx.now;
             if !had_recent && ctx.now >= self.next_spot_radio_time {
                 self.next_spot_radio_time = ctx.now + 7.0;
                 self.queue_radio(
@@ -994,6 +1012,7 @@ impl BotTacticalBrain {
         if !is_blind && let Some((sound_pos, kind)) = heard {
             self.noise_pos = Some(sound_pos);
             self.noise_time = ctx.now;
+            self.safe_time = ctx.now;
             if matches!(kind, SoundKind::BombBeep | SoundKind::BombPlanting)
                 && ctx.team == BotTeam::CounterTerrorist
             {
@@ -1087,7 +1106,7 @@ impl BotTacticalBrain {
             &combat_out,
             self.last_enemy_pos,
             self.last_enemy_time,
-            self.noise_time,
+            self.safe_time,
         ) {
             combat_out.desired_weapon = Some(BotWeapon::Knife);
         }
@@ -1119,6 +1138,24 @@ impl BotTacticalBrain {
         use_key: &mut bool,
         want_c4: &mut bool,
     ) {
+        // The elected defuser finishes the job: a running defuse that completes before the
+        // blast is never abandoned for a site peek, a noise or the blast escape, and within the
+        // last `DEFUSE_COMMIT_SECS` not even for a visible enemy.
+        if ctx.team == BotTeam::CounterTerrorist
+            && let Some(bomb_pos) = ctx.planted_bomb_pos
+            && ctx.active_defuser_id == Some(ctx.self_id)
+            && let Some(left) = ctx.defuse_remaining
+            && ctx.bomb_time_remaining.is_none_or(|t| left < t - 0.25)
+            && ctx.pos.distance(bomb_pos) < 110.0
+            && (visible.is_empty() || left <= DEFUSE_COMMIT_SECS)
+        {
+            self.state = BotTacticalState::DefuseBomb;
+            self.move_goal = Some(bomb_pos);
+            *use_key = true;
+            *duck = true;
+            return;
+        }
+
         // Priority 1: Escape imminent C4 blast.
         if let Some(bomb_pos) = ctx.planted_bomb_pos
             && ctx.bomb_time_remaining.is_some_and(|t| t <= 5.5)
@@ -1241,6 +1278,21 @@ impl BotTacticalBrain {
                             ctx.settings.bot_chatter,
                         );
                     }
+                    // One defuser at a time (`CCSBotManager::GetBombDefuser`): while another
+                    // player is defusing every other CT guards the defuser (`GUARD_BOMB_DEFUSER`),
+                    // and with a live human teammate the bots leave the defuse to the human
+                    // (`bot_defer_to_human`, `WaitingForHumanToDefuseBomb`) and guard the site.
+                    let other_defusing = ctx.active_defuser_id.is_some_and(|d| d != ctx.self_id);
+                    let defer_to_human = ctx.active_defuser_id.is_none()
+                        && ctx.settings.bot_defer_to_human
+                        && ctx.human_teammate_alive;
+                    if other_defusing || defer_to_human {
+                        self.state = BotTacticalState::GuardBomb;
+                        let guard_pt =
+                            best_guard_spot(bomb_pos, ctx.cover_spots).unwrap_or(bomb_pos);
+                        self.move_goal = Some(guard_pt);
+                        return;
+                    }
                     self.state = BotTacticalState::DefuseBomb;
                     // Smart C4 site clearing before sticking the defuse when timer allows.
                     let safe_defuse_margin = if ctx.has_defuser { 8.0 } else { 13.0 };
@@ -1248,6 +1300,7 @@ impl BotTacticalBrain {
                         .bomb_time_remaining
                         .is_none_or(|rem| rem > safe_defuse_margin);
                     let close_site_threat = time_comfortable
+                        && ctx.active_defuser_id != Some(ctx.self_id)
                         && ctx.pos.distance(bomb_pos) < 160.0
                         && (heard.is_some_and(|(sp, kind)| {
                             matches!(
@@ -1671,7 +1724,7 @@ fn should_use_knife_rollout(
     combat_out: &CombatOutput,
     last_enemy_pos: Option<Vec3>,
     last_enemy_time: f32,
-    noise_time: f32,
+    safe_time: f32,
 ) -> bool {
     if !ctx.inventory.has_knife
         || ctx.knife_only_arena
@@ -1683,8 +1736,7 @@ fn should_use_knife_rollout(
         || combat_out.reload
         || combat_out.primary_attack
         || combat_out.secondary_attack
-        || ctx.now - last_enemy_time <= 4.0
-        || ctx.now - noise_time <= 3.0
+        || ctx.now - safe_time < SAFE_TIME_SECS
     {
         return false;
     }
@@ -2095,6 +2147,8 @@ mod tests {
             dropped_bomb_pos: None,
             planted_bomb_pos: None,
             bomb_time_remaining: None,
+            active_defuser_id: None,
+            defuse_remaining: None,
             hostages: &[],
             rescue_zones: &[],
             is_vip: false,
@@ -2602,5 +2656,155 @@ mod tests {
         let d_backup = rad_brain.step(&r_ctx);
         assert_eq!(d_backup.state, BotTacticalState::MoveTo);
         assert_eq!(d_backup.move_goal, Some(Vec3::new(600.0, 100.0, 0.0)));
+    }
+
+    fn defuse_fixture() -> (BotProfile, BotSettings, Vec3) {
+        (
+            BotProfile::fallback("Cliffe", BotDifficulty::Hard),
+            BotSettings::default(),
+            Vec3::new(500.0, 0.0, 0.0),
+        )
+    }
+
+    #[test]
+    fn gap_094_only_the_active_defuser_defuses_the_others_guard_the_bomb() {
+        let (prof, settings, bomb) = defuse_fixture();
+        let spots = [TacticalSpot {
+            pos: bomb + Vec3::new(300.0, 0.0, 0.0),
+            look_at: bomb,
+            is_sniper_spot: false,
+            is_cover: true,
+        }];
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.planted_bomb_pos = Some(bomb);
+        ctx.bomb_time_remaining = Some(30.0);
+        ctx.cover_spots = &spots;
+        ctx.pos = bomb + Vec3::new(25.0, 0.0, 0.0);
+
+        // Bot 7 is defusing: bot 1 (also at the bomb) must not press use or crouch on it.
+        ctx.active_defuser_id = Some(7);
+        let mut guard = BotTacticalBrain::default();
+        let d = guard.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::GuardBomb);
+        assert!(!d.use_key, "a non-elected CT must not hold use on the C4");
+        assert_eq!(d.move_goal, Some(spots[0].pos));
+
+        // The same bot is the defuser itself: it defuses.
+        ctx.active_defuser_id = Some(ctx.self_id);
+        ctx.defuse_remaining = Some(6.0);
+        let mut me = BotTacticalBrain::default();
+        let d = me.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::DefuseBomb);
+        assert!(d.use_key && d.duck);
+
+        // Nobody defusing yet: it goes defuse (the first one to start becomes the defuser).
+        ctx.active_defuser_id = None;
+        ctx.defuse_remaining = None;
+        let mut first = BotTacticalBrain::default();
+        let d = first.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::DefuseBomb);
+        assert!(d.use_key);
+    }
+
+    #[test]
+    fn gap_094_bot_defer_to_human_guards_instead_of_defusing() {
+        let (prof, mut settings, bomb) = defuse_fixture();
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.planted_bomb_pos = Some(bomb);
+        ctx.bomb_time_remaining = Some(30.0);
+        ctx.pos = bomb + Vec3::new(25.0, 0.0, 0.0);
+        ctx.human_teammate_alive = true;
+        let mut b = BotTacticalBrain::default();
+        let d = b.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::GuardBomb);
+        assert!(!d.use_key);
+
+        // The human defuses: still guard. Cvar off: the bot defuses even with a human around.
+        settings.bot_defer_to_human = false;
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.planted_bomb_pos = Some(bomb);
+        ctx.bomb_time_remaining = Some(30.0);
+        ctx.pos = bomb + Vec3::new(25.0, 0.0, 0.0);
+        ctx.human_teammate_alive = true;
+        let mut b = BotTacticalBrain::default();
+        let d = b.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::DefuseBomb);
+        assert!(d.use_key);
+    }
+
+    #[test]
+    fn gap_094_defuser_does_not_abort_near_completion() {
+        let (prof, settings, bomb) = defuse_fixture();
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.planted_bomb_pos = Some(bomb);
+        ctx.pos = bomb + Vec3::new(25.0, 0.0, 0.0);
+        ctx.active_defuser_id = Some(ctx.self_id);
+        ctx.has_defuser = true;
+        // Gunfire near the site 20 s before the blast used to send the defuser away to clear it.
+        let sound = [SoundEvent {
+            source_id: Some(99),
+            team: Some(BotTeam::Terrorist),
+            pos: bomb + Vec3::new(200.0, 0.0, 0.0),
+            kind: SoundKind::Gunfire,
+            radius: 1000.0,
+            time: ctx.now,
+        }];
+        ctx.sounds = &sound;
+        ctx.bomb_time_remaining = Some(20.0);
+        ctx.defuse_remaining = Some(0.2);
+        let mut b = BotTacticalBrain::default();
+        let d = b.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::DefuseBomb);
+        assert!(d.use_key, "must keep holding use with 0.2 s to go");
+
+        // 4.9 s on the fuse, 0.4 s of defuse left: finish it instead of running from the blast.
+        ctx.bomb_time_remaining = Some(4.9);
+        ctx.defuse_remaining = Some(0.4);
+        let mut b = BotTacticalBrain::default();
+        let d = b.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::DefuseBomb);
+        assert!(d.use_key);
+
+        // A defuse that cannot finish in time is not committed to: escape.
+        ctx.bomb_time_remaining = Some(4.9);
+        ctx.defuse_remaining = Some(5.0);
+        let mut b = BotTacticalBrain::default();
+        let d = b.step(&ctx);
+        assert_eq!(d.state, BotTacticalState::EscapeFromBomb);
+    }
+
+    #[test]
+    fn gap_098_knife_rollout_waits_for_the_safe_time_window() {
+        let prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let seen = [PerceivedEnemyCandidate {
+            id: 5,
+            pos: Vec3::new(-1100.0, 0.0, 0.0),
+            eye: Vec3::new(-1100.0, 0.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: true,
+            has_primary: true,
+            is_vip: false,
+        }];
+        let mut brain = BotTacticalBrain::default();
+        let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+        ctx.patrol_waypoints = &waypoints;
+        ctx.enemy_candidates = &seen;
+        ctx.yaw_deg = 180.0;
+        let _ = brain.step(&ctx);
+        ctx.yaw_deg = 0.0;
+        assert_eq!(brain.safe_time, ctx.now, "seeing an enemy breaks the safe time");
+
+        // Enemy gone; the waypoint is far away. Inside the window: no knife.
+        ctx.enemy_candidates = &[];
+        ctx.now += SAFE_TIME_SECS - 0.5;
+        let d = brain.step(&ctx);
+        assert_ne!(d.combat.desired_weapon, Some(BotWeapon::Knife));
+
+        // Past the window: the knife comes out.
+        ctx.now += 1.0;
+        let d = brain.step(&ctx);
+        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::Knife));
     }
 }

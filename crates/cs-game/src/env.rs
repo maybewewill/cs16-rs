@@ -895,6 +895,38 @@ impl GameEntity for EnvFade {
 pub(crate) struct EnvExplosion {
     magnitude: f32,
     spent: bool,
+    /// Made by [`explosion_create`]: it goes off at its first think (`SUB_CallUseToggle`).
+    fire_on_think: bool,
+}
+
+/// `ExplosionCreate(center, angles, owner, magnitude, doDamage = TRUE)`: an `env_explosion` of
+/// `magnitude` owned by `owner` that goes off 0.1 s later, damage credited to the owner.
+pub(crate) fn explosion_create(
+    eng: &mut EngineApi<'_>,
+    center: Vec3,
+    angles: Vec3,
+    owner: EdictId,
+    magnitude: f32,
+) -> Option<EdictId> {
+    let id = eng.create_entity("env_explosion")?;
+    if let Some(v) = eng.ent_mut(id) {
+        v.origin = center;
+        v.angles = angles;
+        v.owner = Some(owner);
+    }
+    let mut ent = EnvExplosion::default();
+    let keys = [("iMagnitude".to_string(), format!("{magnitude}"))];
+    if !ent.spawn(eng, id, &keys) {
+        eng.remove_entity(id);
+        return None;
+    }
+    ent.fire_on_think = true;
+    let now = eng.time();
+    if let Some(v) = eng.ent_mut(id) {
+        v.nextthink = now + 0.1;
+    }
+    crate::entity::attach(eng, id, Box::new(ent));
+    Some(id)
 }
 
 impl GameEntity for EnvExplosion {
@@ -914,6 +946,20 @@ impl GameEntity for EnvExplosion {
         true
     }
 
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.fire_on_think {
+            self.fire_on_think = false;
+            self.use_(g, eng, id, None, None, UseType::Toggle, 0.0);
+            // `SetThink(&CBaseEntity::SUB_Remove)` a moment after the blast.
+            let now = eng.time();
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = now + 0.3;
+            }
+        } else if self.spent {
+            eng.remove_entity(id);
+        }
+    }
+
     fn use_(
         &mut self,
         g: &mut GameState,
@@ -924,7 +970,8 @@ impl GameEntity for EnvExplosion {
         _use_type: UseType,
         _value: f32,
     ) {
-        let Some((origin, sf)) = eng.ent(id).map(|v| (v.origin, v.spawnflags)) else {
+        let Some((origin, sf, owner)) = eng.ent(id).map(|v| (v.origin, v.spawnflags, v.owner))
+        else {
             return;
         };
         if self.spent && sf & SF_EXPL_REPEATABLE == 0 {
@@ -950,7 +997,7 @@ impl GameEntity for EnvExplosion {
                 origin,
                 Some(id),
                 None,
-                activator,
+                owner.or(activator),
                 self.magnitude,
                 self.magnitude * 2.5,
                 dmg::BLAST,
@@ -1743,6 +1790,7 @@ impl GameEntity for FuncMortarField {
         let pitch = g.random_range(95, 124) as u8;
         eng.emit_sound(id, 2, "weapons/mortar.wav", 1.0, 0.0, pitch);
         let mut delay = 2.5_f32;
+        let mut first_shell = true;
         for _ in 0..self.count.max(0) {
             let sx = start_x + random_float(g, -self.spread, self.spread);
             let sy = start_y + random_float(g, -self.spread, self.spread);
@@ -1764,6 +1812,12 @@ impl GameEntity for FuncMortarField {
                 if let Some(v) = eng.ent_mut(shell) {
                     v.nextthink = due;
                 }
+            }
+            // The first shell warns of where it will land (`bits_SOUND_DANGER`, 400, 0.3 s).
+            if first_shell {
+                first_shell = false;
+                let now = eng.time();
+                insert_sound(g, now, BITS_SOUND_DANGER, tr.trace.end_pos, 400, 0.3);
             }
             delay += random_float(g, 0.2, 0.5);
         }
@@ -2200,6 +2254,28 @@ impl GameEntity for Speaker {
     }
 }
 
+/// `bits_SOUND_DANGER` (`soundent.h`): something that will hurt is about to land there.
+pub(crate) const BITS_SOUND_DANGER: i32 = 1 << 5;
+/// `CSoundEnt::MAX_WORLD_SOUNDS`-sized pool of live sounds.
+const MAX_WORLD_SOUNDS: usize = 64;
+
+/// `CSoundEnt::InsertSound(iType, vecOrigin, iVolume, flDuration)`: a sound the world lists until
+/// `duration` seconds have passed (a full pool drops it, as the original's empty free list does).
+pub(crate) fn insert_sound(
+    g: &mut GameState,
+    now: f64,
+    kind: i32,
+    origin: Vec3,
+    volume: i32,
+    duration: f32,
+) {
+    if g.world_sounds.len() >= MAX_WORLD_SOUNDS {
+        return;
+    }
+    g.world_sounds
+        .push((origin, kind, now + f64::from(duration), volume));
+}
+
 /// World sound queue manager (`soundent`, `CSoundEnt`).
 pub(crate) struct SoundEnt;
 
@@ -2221,7 +2297,7 @@ impl GameEntity for SoundEnt {
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         let now = eng.time();
-        g.world_sounds.retain(|&(_, _, expiry)| expiry > now);
+        g.world_sounds.retain(|&(_, _, expiry, _)| expiry > now);
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = now + 0.3;
         }

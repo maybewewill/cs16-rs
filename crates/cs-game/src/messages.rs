@@ -368,6 +368,18 @@ fn team_score(eng: &mut EngineApi<'_>, slot: u8, team: Team, wins: i32) {
     );
 }
 
+/// `gmsgLocation` (`WRITE_BYTE(index); WRITE_STRING(location)`): the place of the player of edict
+/// index `index`, `""` for none.
+pub(crate) fn location(eng: &mut EngineApi<'_>, dest: MsgDest, index: u8, location: &str) {
+    eng.send_usermsg(
+        dest,
+        &CsUserMsg::Location {
+            player: index,
+            location: location.to_string(),
+        },
+    );
+}
+
 /// `gmsgTeamInfo` to `dest_slot`: the team of the player of edict index `index`.
 fn team_info(eng: &mut EngineApi<'_>, dest_slot: u8, index: u8, team: Team) {
     eng.send_usermsg(

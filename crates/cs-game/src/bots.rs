@@ -1240,6 +1240,24 @@ fn find_planted_c4(eng: &EngineApi<'_>, now_f32: f32) -> (Option<Vec3>, Option<f
     (None, None)
 }
 
+/// The player currently defusing the planted C4 (`m_pBombDefuser`) and the seconds until that
+/// defuse completes.
+fn planted_c4_defuse(eng: &EngineApi<'_>, now_f32: f32) -> (Option<u32>, Option<f32>) {
+    let mut cursor = None;
+    while let Some(id) = eng.find_by_classname(cursor, "grenade") {
+        if let Some(ent) = eng.private::<Box<dyn GameEntity>>(id)
+            && ent.is_planted_live_c4()
+        {
+            return (
+                ent.c4_defuser().map(u32::from),
+                ent.c4_defuse_end().map(|end| (end - now_f32).max(0.0)),
+            );
+        }
+        cursor = Some(id);
+    }
+    (None, None)
+}
+
 fn find_dropped_c4(eng: &EngineApi<'_>) -> Option<Vec3> {
     for id in eng.entity_ids() {
         if let Some(ent) = eng.private::<Box<dyn GameEntity>>(id)
@@ -2713,6 +2731,8 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
         bomb_sites,
         planted_pos,
         bomb_rem,
+        active_defuser_id,
+        defuse_remaining,
         dropped_bomb_pos,
         hostages,
         rescue_zones,
@@ -2729,6 +2749,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     ) = if any_full_due || any_needs_buy {
         let bomb_sites = collect_entities_floor(eng, "func_bomb_target", Some("info_bomb_target"));
         let (planted_pos, bomb_rem) = find_planted_c4(eng, now_f32);
+        let (active_defuser_id, defuse_remaining) = planted_c4_defuse(eng, now_f32);
         let dropped_bomb_pos = if planted_pos.is_none() {
             find_dropped_c4(eng)
         } else {
@@ -2786,6 +2807,8 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             bomb_sites,
             planted_pos,
             bomb_rem,
+            active_defuser_id,
+            defuse_remaining,
             dropped_bomb_pos,
             hostages,
             rescue_zones,
@@ -2803,6 +2826,8 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     } else {
         (
             Vec::new(),
+            None,
+            None,
             None,
             None,
             None,
@@ -3018,6 +3043,8 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
                     dropped_bomb_pos,
                     planted_bomb_pos: planted_pos,
                     bomb_time_remaining: bomb_rem,
+                    active_defuser_id,
+                    defuse_remaining,
                     hostages: &hostages,
                     rescue_zones: &rescue_zones,
                     is_vip: p.is_vip,
