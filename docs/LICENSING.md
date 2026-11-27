@@ -149,3 +149,19 @@ acceptable under GPL-3.0-or-later is an open question for the owner.
 
 No Valve assets are stored in this repository. Game assets are mounted read-only from an
 existing Steam installation at run time.
+
+## Voice codec dependencies (GAP-132)
+
+Recorded: 2026-11-28.
+
+| Crate | Licence | Used for |
+|---|---|---|
+| `oxideav-speex` 0.0.12 (+ `oxideav-core` 0.1.43) | MIT | `voice_speex` narrowband decode/encode (`cs-client`, all targets incl. `wasm32`) |
+| `opus-pure` 0.2.5 | BSD-3-Clause (Xiph.Org / Skype / CSIRO / Mozilla notices) | Opus encode/decode on `wasm32` (`cs-web`) |
+
+Both are GPL-3.0-or-later compatible, contain no C code and build for
+`wasm32-unknown-unknown`. `opus-pure` contains arch-specific `unsafe` SIMD (NEON/AVX2/SSE2)
+that is not compiled for `wasm32` (verified with `#![forbid(unsafe_code)]`); first-party code stays `#![forbid(unsafe_code)]`. The
+libspeex 1.2.1 (BSD-3-Clause) reference implementation was built outside the repository solely
+to generate fixture streams. ReVoice (GPL-3.0) was read for the retail `voice_speex` frame-size
+and quality map; no code was copied. Notices are in `THIRD-PARTY-NOTICES.md`.

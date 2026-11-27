@@ -8,7 +8,9 @@ pub mod mixer;
 pub mod music;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+pub mod opus_pure;
 pub mod sentences;
+pub mod speex_codec;
 pub mod voice;
 pub mod wav;
 
@@ -26,8 +28,12 @@ pub use voice::{
     DEFAULT_STEAM_VOICE_ID, SniffedVoicePacket, SteamVoiceChunk, SteamVoicePacket,
     VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE, VoiceAgc, VoiceCodecKind, VoiceJitterBuffer,
     VoiceManager, decode_ima_adpcm, decode_steam_opus_plc, encode_ima_adpcm, encode_steam_opus_plc,
-    encode_steam_opus_plc_reset, encode_steam_voice_packet, frame_speex_nb_packet,
-    parse_csvo_packet, parse_speex_nb_packet, parse_steam_voice_packet, sniff_voice_packet,
-    speex_nb_frame_bytes,
+    encode_steam_opus_plc_reset, encode_steam_voice_packet, parse_csvo_packet,
+    parse_steam_voice_packet, sniff_voice_packet,
+};
+pub use opus_pure::PureOpusCodec;
+pub use speex_codec::{
+    SPEEX_NB_FRAME_SAMPLES, SPEEX_NB_SAMPLE_RATE, SpeexNbDecoder, SpeexNbEncoder,
+    speex_nb_frame_bytes, speex_nb_frame_count, speex_quality_for_voice_quality,
 };
 pub use wav::{DecodedWav, WavError, decode_wav, encode_test_wav_pcm16, parse_wav_loop_points};
