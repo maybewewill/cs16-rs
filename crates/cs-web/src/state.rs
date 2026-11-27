@@ -26,6 +26,7 @@ use cs_client::input::{
 };
 use cs_client::render::bsp_renderer::BspRenderStats;
 use cs_client::render::scene::ModelRegistry;
+use cs_client::resource_files::VfsResourceFiles;
 use cs_client::ui::chat::ChatInputUi;
 use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
 use cs_client::ui::hud::{
@@ -63,7 +64,7 @@ use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
 use cs_clientcore::hud::{DeathNotice, HudState, RADIO_FLASH_DURATION_SECS, VguiMenuState};
 use cs_clientcore::sound::{PITCH_NORM, SoundStart};
 use cs_clientcore::{
-    ConnState, Connection, ConnectionConfig, ResourceFiles, SoundCommand, ViewAngleUpdate,
+    ConnState, Connection, ConnectionConfig, SoundCommand, ViewAngleUpdate,
     VoiceEvent,
 };
 use cs_cvar::{CVarRegistry, EngineAction};
@@ -76,7 +77,7 @@ use cs_mod_host::{ClientModHost, ClientModTransfer};
 use cs_platform::{ConfigStorage, MemoryStorage};
 use cs_pm::collision::{Hull, WorldCollision};
 use cs_pm::ljstats::{JumpFrameInput, JumpStats, JumpTracker};
-use cs_proto48::crypto::{md5_digest, md5_hex};
+use cs_proto48::crypto::md5_hex;
 use cs_proto48::info::InfoString;
 use cs_transport::{ChannelHandle, ChannelTransport, PeerAddr};
 use cs_vfs::{Vfs, VfsConfig};
@@ -226,25 +227,6 @@ pub struct WebUiRenderCtx<'a> {
     pub gpu_backend: &'a str,
     pub rtx_supported: bool,
     pub rtx_unavailable_reason: Option<&'a str>,
-}
-
-struct VfsResourceFiles(Vfs);
-
-impl ResourceFiles for VfsResourceFiles {
-    fn exists(&self, path: &str) -> bool {
-        self.0.exists(path)
-    }
-
-    fn md5(&self, path: &str) -> Option<[u8; 16]> {
-        self.0.read_bytes(path).ok().map(|b| md5_digest(&b))
-    }
-
-    fn studio_bounds(&self, path: &str) -> Option<([f32; 3], [f32; 3])> {
-        self.0
-            .read_bytes(path)
-            .ok()
-            .and_then(|b| cs_assets::mdl::studio_bounds(&b))
-    }
 }
 
 pub enum SessionMode {
@@ -819,7 +801,8 @@ impl WebClientState {
         let cfg = ConnectionConfig::new(name, steam_id, &md5_hex(b"cs16-rs web"));
         let mut conn = Connection::new(transport, PeerAddr::Web(0), cfg);
         if let Some(vfs) = &self.vfs {
-            conn.set_files(Box::new(VfsResourceFiles(vfs.clone())));
+            conn.set_files(Box::new(VfsResourceFiles::new(vfs.clone())));
+            conn.set_http_fetcher(Box::new(crate::http_fetch::WebHttpFetcher::new()));
             if let Ok(wad) = vfs.read_bytes("tempdecal.wad")
                 && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
             {

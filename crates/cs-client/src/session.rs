@@ -10,7 +10,7 @@ use std::sync::Arc;
 use cs_clientcore::events::FiredEvent;
 use cs_clientcore::hud::HudState;
 use cs_clientcore::{
-    ConnState, Connection, ConnectionConfig, ConsoleCommand, DemoPlayer, ResourceFiles,
+    ConnState, Connection, ConnectionConfig, ConsoleCommand, DemoPlayer,
     SoundCommand, ViewAngleUpdate, VoiceEvent,
 };
 use cs_local::{FRAME_SECS, LocalGame, LocalOptions};
@@ -22,6 +22,7 @@ use cs_transport::{PeerAddr, UdpTransport};
 use cs_vfs::Vfs;
 use glam::Vec3;
 
+use cs_client::resource_files::VfsResourceFiles;
 use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
 
 /// The port a server listens on when the address has none.
@@ -93,28 +94,6 @@ macro_rules! with_conn_mut {
     };
 }
 
-struct VfsResourceFiles(Vfs);
-
-impl ResourceFiles for VfsResourceFiles {
-    fn exists(&self, path: &str) -> bool {
-        self.0.exists(path)
-    }
-
-    fn md5(&self, path: &str) -> Option<[u8; 16]> {
-        self.0
-            .read_bytes(path)
-            .ok()
-            .map(|b| cs_proto48::crypto::md5_digest(&b))
-    }
-
-    fn studio_bounds(&self, path: &str) -> Option<([f32; 3], [f32; 3])> {
-        self.0
-            .read_bytes(path)
-            .ok()
-            .and_then(|b| cs_assets::mdl::studio_bounds(&b))
-    }
-}
-
 /// A session and the things the shell keeps for it.
 pub struct Session {
     kind: Kind,
@@ -172,7 +151,7 @@ impl Session {
         let mut conn = Connection::new(transport, PeerAddr::Udp(peer), cfg);
         conn.set_http_fetcher(Box::new(cs_client::http_dl::NativeHttpFetcher::new()));
         if let Some(v) = vfs {
-            conn.set_files(Box::new(VfsResourceFiles(v.clone())));
+            conn.set_files(Box::new(VfsResourceFiles::new(v.clone())));
             if let Ok(wad) = v.read_bytes("tempdecal.wad")
                 && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
             {

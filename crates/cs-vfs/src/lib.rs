@@ -158,6 +158,32 @@ pub struct Vfs {
     backend: Option<Arc<dyn VfsBackend>>,
     /// True when files were supplied in memory or via backend; never re-walks disk.
     in_memory: bool,
+    /// Files stored while the game runs ([`Vfs::store_download`]). Shared by every clone of
+    /// this `Vfs`, so what the network code stores is what the renderer and the audio loader
+    /// read, and kept across [`Vfs::rebuild_index`].
+    downloads: Arc<RwLock<DownloadLayer>>,
+}
+
+/// Most bytes of downloaded files a [`Vfs`] without a disk root keeps in memory.
+pub const MAX_MEMORY_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+/// Largest single downloaded file [`Vfs::store_download`] keeps (`MAX_NETCHAN_DECOMPRESSED_SIZE`).
+pub const MAX_DOWNLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// Directory (under the game root) downloads are written to, `%s/%s_downloads` in `hw.dll`.
+pub const DOWNLOAD_DIR: &str = "cstrike_downloads";
+
+/// Where a stored download's bytes are.
+#[derive(Debug, Clone)]
+enum DownloadEntry {
+    /// A file written under `<root>/cstrike_downloads`.
+    Disk(PathBuf),
+    /// Held in memory (a `Vfs` with no disk root, such as the browser's).
+    Memory(Arc<[u8]>),
+}
+
+#[derive(Debug, Default)]
+struct DownloadLayer {
+    files: HashMap<String, DownloadEntry>,
+    memory_bytes: usize,
 }
 
 impl Vfs {
@@ -178,6 +204,7 @@ impl Vfs {
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: false,
+            downloads: Arc::default(),
         };
         vfs.rebuild_index();
         Ok(vfs)
@@ -199,6 +226,7 @@ impl Vfs {
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: true,
+            downloads: Arc::default(),
         }
     }
 
@@ -233,6 +261,7 @@ impl Vfs {
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: true,
+            downloads: Arc::default(),
         }
     }
 
@@ -251,6 +280,7 @@ impl Vfs {
             mod_overlays: Vec::new(),
             backend: Some(backend),
             in_memory: true,
+            downloads: Arc::default(),
         }
     }
 
@@ -466,6 +496,80 @@ impl Vfs {
         added
     }
 
+    /// Keeps a file the server sent (`dlfile` or HTTP FastDL) where every holder of this `Vfs`
+    /// or a clone of it can read it. Returns `false`, storing nothing, when
+    ///
+    /// - the name is not a plain relative path (no `..`, drive letters, streams, Windows 8.3
+    ///   `~` short names or reserved device names);
+    /// - the file exists already in any layer, a backend or an earlier download: a download
+    ///   fills a gap and never replaces or shadows a game file;
+    /// - it is empty or above [`MAX_DOWNLOAD_FILE_BYTES`];
+    /// - the disk write failed, or (without a disk root) memory is above
+    ///   [`MAX_MEMORY_DOWNLOAD_BYTES`].
+    ///
+    /// With a game root the file is written to `<root>/cstrike_downloads/<path>` (created, never
+    /// truncated) and survives the session; every game layer on disk is asked as well, so the
+    /// operating system's own case and short-name rules cannot be used to reach a file the index
+    /// does not know. Otherwise (the browser's in-memory `Vfs`) it is held in memory.
+    pub fn store_download(&self, rel_path: &str, data: &[u8]) -> bool {
+        let key = Self::normalize(rel_path);
+        if data.is_empty()
+            || data.len() > MAX_DOWNLOAD_FILE_BYTES
+            || !Self::is_safe_download_path(&key)
+            || self.exists(&key)
+        {
+            return false;
+        }
+        let Ok(mut layer) = self.downloads.write() else {
+            return false;
+        };
+        if layer.files.contains_key(&key) {
+            return false;
+        }
+        let entry = if self.in_memory || !self.config.enable_downloads || !self.root.is_dir() {
+            if layer.memory_bytes.saturating_add(data.len()) > MAX_MEMORY_DOWNLOAD_BYTES {
+                return false;
+            }
+            layer.memory_bytes += data.len();
+            DownloadEntry::Memory(Arc::from(data))
+        } else {
+            match write_download_file(&self.root, &key, data) {
+                Some(path) => DownloadEntry::Disk(path),
+                None => return false,
+            }
+        };
+        debug!(path = %key, bytes = data.len(), "stored download");
+        layer.files.insert(key, entry);
+        true
+    }
+
+    /// Whether `key` (already [`normalize`](Self::normalize)d) is a name a download may take.
+    fn is_safe_download_path(key: &str) -> bool {
+        if key.is_empty() || key.len() > 260 || key.contains('\0') {
+            return false;
+        }
+        key.split('/').all(|seg| {
+            let stem = seg.split('.').next().unwrap_or("");
+            let reserved = matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+                || ((stem.starts_with("com") || stem.starts_with("lpt"))
+                    && stem.len() == 4
+                    && stem.as_bytes()[3].is_ascii_digit());
+            !seg.is_empty()
+                && seg != "."
+                && seg != ".."
+                && !reserved
+                && !seg.ends_with('.')
+                && !seg.ends_with(' ')
+                && !seg
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|' | '~'))
+        })
+    }
+
+    fn download_entry(&self, key: &str) -> Option<DownloadEntry> {
+        self.downloads.read().ok()?.files.get(key).cloned()
+    }
+
     /// Real filesystem path of a disk-backed file; `None` if absent or held in memory/backend.
     pub fn resolve(&self, rel_path: &str) -> Option<&Path> {
         match self.lookup_source(&Self::normalize(rel_path))? {
@@ -478,6 +582,7 @@ impl Vfs {
         let key = Self::normalize(rel_path);
         self.lookup_source(&key).is_some()
             || self.backend.as_ref().is_some_and(|b| b.contains(&key))
+            || self.download_entry(&key).is_some()
     }
 
     pub fn read_bytes(&self, rel_path: &str) -> Result<Vec<u8>, VfsError> {
@@ -489,7 +594,16 @@ impl Vfs {
                 {
                     return backend.read_bytes(&key);
                 }
-                Err(VfsError::NotFound(rel_path.to_string()))
+                match self.download_entry(&key) {
+                    Some(DownloadEntry::Memory(bytes)) => Ok(bytes.to_vec()),
+                    Some(DownloadEntry::Disk(real_path)) => {
+                        fs::read(&real_path).map_err(|source| VfsError::Io {
+                            path: real_path,
+                            source,
+                        })
+                    }
+                    None => Err(VfsError::NotFound(rel_path.to_string())),
+                }
             }
             Some(Source::Memory(bytes)) => Ok(bytes.clone()),
             Some(Source::Disk(real_path)) => fs::read(real_path).map_err(|source| VfsError::Io {
@@ -517,10 +631,16 @@ impl Vfs {
         let ext_lower = ext.map(|e| format!(".{}", e.trim_start_matches('.').to_ascii_lowercase()));
 
         let mut results = BTreeSet::new();
+        let downloaded: Vec<String> = self
+            .downloads
+            .read()
+            .map(|layer| layer.files.keys().cloned().collect())
+            .unwrap_or_default();
         for key in self
             .index
             .keys()
             .chain(self.mod_overlays.iter().flat_map(|(_, m)| m.keys()))
+            .chain(downloaded.iter())
         {
             let Some(rest) = key.strip_prefix(&prefix_slash) else {
                 continue;
@@ -545,6 +665,43 @@ impl Vfs {
             .filter_map(|name| name.strip_suffix(".bsp").map(str::to_string))
             .collect()
     }
+}
+
+/// Writes a download to `<root>/cstrike_downloads/<key>`. `None` when the same name exists in a
+/// game directory on disk (asked of the operating system, which resolves case and short names
+/// the index cannot), when the path would leave the downloads directory, or on an I/O error.
+fn write_download_file(root: &Path, key: &str, data: &[u8]) -> Option<PathBuf> {
+    use std::io::Write;
+
+    for layer in [DOWNLOAD_DIR, "cstrike_hd", "cstrike", "valve", "platform"] {
+        if root.join(layer).join(key).exists() {
+            return None;
+        }
+    }
+    let base = root.join(DOWNLOAD_DIR);
+    let target = base.join(key);
+    let parent = target.parent()?;
+    fs::create_dir_all(parent).ok()?;
+    let inside = fs::canonicalize(parent)
+        .ok()?
+        .starts_with(fs::canonicalize(&base).ok()?);
+    if !inside {
+        return None;
+    }
+    // `create_new` refuses an existing file (and a symbolic link in its place).
+    let written = {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .ok()?;
+        file.write_all(data).and_then(|()| file.flush())
+    };
+    if written.is_err() {
+        let _ = fs::remove_file(&target);
+        return None;
+    }
+    Some(target)
 }
 
 fn split_goldsrc_layer(raw_path: &str, config: &VfsConfig) -> Option<(u8, String)> {
