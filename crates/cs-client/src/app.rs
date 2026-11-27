@@ -4390,6 +4390,9 @@ impl Cs16App {
             self.pending_screenshot.take()
         };
 
+        rt.renderer
+            .decals
+            .set_local_spray_player(self.session.local_slot().map(|s| s.saturating_add(1)));
         let render_result = rt.renderer.render_frame(
             &render_cam,
             &settings,
