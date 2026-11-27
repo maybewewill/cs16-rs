@@ -245,6 +245,8 @@ pub struct Cs16App {
     quit_prompt_open: bool,
     /// `voice_ban.dt` was read into [`PlayerListDialogUi::muted_ids`].
     voice_ban_loaded: bool,
+    /// `ServerBrowser.vdf` favourites were read into the Server Browser.
+    favorites_loaded: bool,
     /// `HudState::hud_resets` already applied to the night-vision alpha (`CHudNightVision::Reset`).
     nvg_resets_seen: u32,
     weapon_buckets: WeaponBucketState,
@@ -473,6 +475,7 @@ impl Cs16App {
             disconnect_err_ui: DisconnectErrorDialog::default(),
             quit_prompt_open: false,
             voice_ban_loaded: false,
+            favorites_loaded: false,
             nvg_resets_seen: 0,
             weapon_buckets: WeaponBucketState::default(),
             titles,
@@ -1138,6 +1141,34 @@ impl Cs16App {
     /// `voice_ban.dt` lives next to the config file (retail: in the game directory).
     fn voice_ban_path(&self) -> PathBuf {
         self.config_path.with_file_name("voice_ban.dt")
+    }
+
+    /// `ServerBrowser.vdf` (favourites) lives next to the config file.
+    fn favorites_path(&self) -> PathBuf {
+        self.config_path.with_file_name("ServerBrowser.vdf")
+    }
+
+    /// Loads the favourites once, persists them after every change, and opens
+    /// `DialogServerPassword` for a password-protected server picked in the Server Browser.
+    fn service_server_browser(&mut self) {
+        if !self.favorites_loaded {
+            self.favorites_loaded = true;
+            if let Ok(text) = std::fs::read_to_string(self.favorites_path()) {
+                self.menu_ui.server_browser.load_favorites_vdf(&text);
+            }
+        }
+        if self.menu_ui.server_browser.take_favorites_dirty() {
+            let text = self.menu_ui.server_browser.favorites_vdf();
+            if let Err(err) = std::fs::write(self.favorites_path(), text) {
+                self.cvars
+                    .error(format!("Failed to write ServerBrowser.vdf: {err}"));
+            }
+        }
+        if let Some(addr) = self.menu_ui.server_browser.take_password_request() {
+            self.password_ui.target_addr = addr;
+            self.password_ui.password.clear();
+            self.password_ui.open = true;
+        }
     }
 
     fn save_config(&mut self) {
@@ -4752,6 +4783,7 @@ impl Cs16App {
             }
             self.forward_to_server(&vban);
         }
+        self.service_server_browser();
         if let Some((addr, pw)) = pw_submit {
             self.cvars.set("password", &pw);
             self.connect_remote(&addr);

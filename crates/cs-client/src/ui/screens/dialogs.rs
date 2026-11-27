@@ -797,6 +797,23 @@ pub struct ServerPasswordUi {
     pub password: String,
 }
 
+const SERVER_PASSWORD_RES: &str = "servers/DialogServerPassword.res";
+
+/// A control's `(x, y, w, h)` in the frame's pixel space from a loaded `.res` (absolute coords).
+fn res_abs_rect(runtime: &VguiRuntime, field: &str, fallback: [f32; 4]) -> [f32; 4] {
+    use cs_assets::vgui_res::VguiCoord;
+    let Some(spec) = runtime.doc(SERVER_PASSWORD_RES).and_then(|d| d.find(field)) else {
+        return fallback;
+    };
+    let abs = |c: VguiCoord, fb: f32| if let VguiCoord::Abs(v) = c { v } else { fb };
+    [
+        abs(spec.xpos, fallback[0]),
+        abs(spec.ypos, fallback[1]),
+        abs(spec.wide, fallback[2]),
+        abs(spec.tall, fallback[3]),
+    ]
+}
+
 impl ServerPasswordUi {
     pub fn show(
         &mut self,
@@ -808,8 +825,26 @@ impl ServerPasswordUi {
             return None;
         }
         if let Some(v) = d.vfs {
-            runtime.load_res(v, "servers/DialogServerPassword.res");
+            runtime.load_res(v, SERVER_PASSWORD_RES);
         }
+        let lbl = |rt: &VguiRuntime, field: &str, token: &str, fb: &str| -> String {
+            rt.doc_label(SERVER_PASSWORD_RES, field, d.loc)
+                .or_else(|| {
+                    d.loc
+                        .map(|l| l.resolve(token).to_string())
+                        .filter(|t| !t.is_empty() && !t.starts_with('#'))
+                })
+                .unwrap_or_else(|| fb.to_string())
+        };
+        let title = d
+            .loc
+            .map(|l| {
+                l.resolve("#ServerBrowser_ServerRequiresPasswordTitle")
+                    .to_string()
+            })
+            .filter(|t| !t.is_empty() && !t.starts_with('#'))
+            .unwrap_or_else(|| "Server Requires Password".to_string());
+        let frame = runtime.doc_window_size(SERVER_PASSWORD_RES, [290.0, 176.0]);
         let mut open = self.open;
         let mut submit = None;
         let mut close_now = false;
@@ -822,10 +857,10 @@ impl ServerPasswordUi {
             &mut open,
             &TrackerWindowCfg {
                 id: "cs16_vgui_server_password",
-                title: "Server Password",
+                title: &title,
                 default_pos: Pos2::new(260.0, 210.0),
-                default_size: Vec2::new(330.0, 145.0),
-                min_size: Vec2::new(300.0, 130.0),
+                default_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                min_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
                 resizable: false,
                 palette: d.palette,
                 steam_icon: d.steam_icon,
@@ -833,20 +868,75 @@ impl ServerPasswordUi {
             },
             |ui, rt| {
                 let tc = dialog_tracker_ctx(ctx, d);
-                let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(290.0, 20.0), Sense::hover());
+                // `.res` coordinates are relative to the frame; the window content starts one
+                // 8px frame margin inside it.
+                let origin = ui.min_rect().min - Vec2::splat(8.0);
+                let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
+                    let r = res_abs_rect(rt, field, fb);
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + r[0], origin.y + r[1]),
+                        Vec2::new(r[2], r[3]),
+                    )
+                };
+                let game_r = place(rt, "GameLabel", [20.0, 42.0, 252.0, 24.0]);
+                let info_r = place(rt, "InfoLabel", [20.0, 68.0, 252.0, 24.0]);
+                let pwl_r = place(rt, "PasswordLabel", [20.0, 95.0, 66.0, 24.0]);
+                let ed_r = place(rt, "PasswordEntry", [86.0, 96.0, 186.0, 24.0]);
+                let con_r = place(rt, "ConnectButton", [116.0, 136.0, 74.0, 24.0]);
+                let can_r = place(rt, "CancelButton", [198.0, 136.0, 74.0, 24.0]);
+                ui.allocate_rect(
+                    Rect::from_min_size(origin, Vec2::new(frame[0], frame[1])),
+                    Sense::hover(),
+                );
+                // `GameLabel` is `dulltext`: the server being joined.
                 paint_tracker_label_rect(
                     ui.painter(),
                     rt,
                     &tc,
-                    lbl_r,
-                    &format!("Enter password for {}:", self.target_addr),
+                    game_r,
+                    &self.target_addr,
                     "Default",
-                    TextAlignment::West,
+                    TextAlignment::NorthWest,
+                    d.palette.dim_text,
+                    false,
+                    true,
+                );
+                let info_txt = lbl(
+                    rt,
+                    "InfoLabel",
+                    "#ServerBrowser_PasswordRequired",
+                    "This server requires a password to join.",
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    info_r,
+                    &info_txt,
+                    "Default",
+                    TextAlignment::NorthWest,
                     d.palette.base_text,
                     false,
                     true,
                 );
-                let (ed_r, _) = ui.allocate_exact_size(Vec2::new(280.0, 24.0), Sense::hover());
+                let pw_txt = lbl(
+                    rt,
+                    "PasswordLabel",
+                    "#ServerBrowser_PasswordLabel",
+                    "Password",
+                );
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    pwl_r,
+                    &pw_txt,
+                    "Default",
+                    TextAlignment::East,
+                    d.palette.base_text,
+                    false,
+                    true,
+                );
                 draw_tracker_text_entry_rect(
                     ui,
                     rt,
@@ -858,45 +948,40 @@ impl ServerPasswordUi {
                     false,
                     true,
                 );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if rt
-                        .draw_tracker_button(
-                            ui,
-                            d.vfs,
-                            d.palette,
-                            &TrackerButtonCfg {
-                                id: "dlg_pw_connect",
-                                label: "Connect",
-                                min_size: Vec2::new(78.0, 24.0),
-                                default_btn: true,
-                                enabled: true,
-                            },
-                        )
-                        .clicked()
-                        || enter_pressed
-                    {
-                        submit = Some((self.target_addr.clone(), self.password.clone()));
-                        close_now = true;
-                    }
-                    if rt
-                        .draw_tracker_button(
-                            ui,
-                            d.vfs,
-                            d.palette,
-                            &TrackerButtonCfg {
-                                id: "dlg_pw_cancel",
-                                label: "Cancel",
-                                min_size: Vec2::new(72.0, 24.0),
-                                default_btn: false,
-                                enabled: true,
-                            },
-                        )
-                        .clicked()
-                    {
-                        close_now = true;
-                    }
-                });
+                let con_txt = lbl(rt, "ConnectButton", "#ServerBrowser_Connect", "Connect");
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_pw_connect",
+                    con_r,
+                    &con_txt,
+                    TextAlignment::West,
+                    true,
+                    true,
+                )
+                .clicked()
+                    || enter_pressed
+                {
+                    submit = Some((self.target_addr.clone(), self.password.clone()));
+                    close_now = true;
+                }
+                let can_txt = lbl(rt, "CancelButton", "#ServerBrowser_Cancel", "Cancel");
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_pw_cancel",
+                    can_r,
+                    &can_txt,
+                    TextAlignment::West,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    close_now = true;
+                }
             },
         );
         if !open || close_now || esc_pressed {

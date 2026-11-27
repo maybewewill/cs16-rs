@@ -6,6 +6,9 @@
 use std::collections::{BTreeSet, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -17,8 +20,8 @@ use cs_proto48::CONNECTIONLESS_HEADER;
 use cs_proto48::bitbuf::MsgReader;
 #[cfg(not(target_arch = "wasm32"))]
 use cs_proto48::query::{
-    S2A_PLAYERS, S2C_CHALLENGE_QUERY, discover_goldsrc_lan_servers, encode_a2s_player_request,
-    query_server_info,
+    S2A_PLAYERS, S2C_CHALLENGE_QUERY, ServerQueryInfo, discover_goldsrc_lan_servers,
+    encode_a2s_player_request, query_server_info,
 };
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
@@ -189,6 +192,17 @@ pub struct GameInfoDialogState {
     pub status_message: String,
     drag_offset: Vec2,
     last_retry_time: f64,
+    /// Result slot of the in-flight background `A2S_INFO`/`A2S_PLAYER` fetch (never blocks the
+    /// UI thread; see [`GameInfoDialogState::refresh_now`]).
+    pending: Option<Arc<Mutex<Option<GameInfoFetch>>>>,
+}
+
+/// What a background `CDialogGameInfo` refresh learned about the server.
+#[derive(Debug, Clone, Default)]
+pub struct GameInfoFetch {
+    /// `None` when the server did not answer `A2S_INFO`.
+    pub info: Option<ServerBrowserEntry>,
+    pub players: Option<Vec<GameInfoPlayer>>,
 }
 
 impl GameInfoDialogState {
@@ -203,33 +217,83 @@ impl GameInfoDialogState {
             status_message: String::new(),
             drag_offset: Vec2::ZERO,
             last_retry_time: 0.0,
+            pending: None,
         }
     }
 
+    /// Starts a server query on a worker thread; the UI thread never waits on UDP. The answer is
+    /// applied by [`poll_fetch`](Self::poll_fetch). A refresh already in flight is not doubled.
     pub fn refresh_now(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Ok(sock_addr) = self.entry.addr.parse::<SocketAddr>() {
-            if let Ok(q) = query_server_info(sock_addr, Duration::from_millis(250)) {
-                self.entry.name = q.name;
-                self.entry.game = if q.game.is_empty() {
-                    "Counter-Strike".to_string()
-                } else {
-                    q.game
-                };
-                self.entry.map = q.map;
-                self.entry.players = q.players;
-                self.entry.max_players = q.max_players;
-                self.entry.ping_ms = q.ping_ms;
-                self.entry.password = q.password_protected;
-                self.entry.vac = q.vac_secure;
-                self.status_message.clear();
-            } else {
-                self.status_message = "Server is not responding.".to_string();
-            }
-            if let Ok(players) = query_server_players(sock_addr, Duration::from_millis(250)) {
-                self.players = players;
+            let base = self.entry.clone();
+            self.refresh_with(move || {
+                let info = query_server_info(sock_addr, Duration::from_millis(250))
+                    .ok()
+                    .map(|q| entry_from_query(q, base.spectate_port).0);
+                let players = query_server_players(sock_addr, Duration::from_millis(250)).ok();
+                GameInfoFetch { info, players }
+            });
+        }
+    }
+
+    /// Runs `work` on a background thread and parks its result for [`poll_fetch`](Self::poll_fetch).
+    pub fn refresh_with(&mut self, work: impl FnOnce() -> GameInfoFetch + Send + 'static) {
+        if self.pending.is_some() {
+            return;
+        }
+        let slot = Arc::new(Mutex::new(None));
+        let worker_slot = Arc::clone(&slot);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let spawned = std::thread::Builder::new()
+                .name("sb-gameinfo".into())
+                .spawn(move || {
+                    let fetched = work();
+                    if let Ok(mut g) = worker_slot.lock() {
+                        *g = Some(fetched);
+                    }
+                });
+            if spawned.is_ok() {
+                self.pending = Some(slot);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (work, worker_slot, slot);
+    }
+
+    /// True while a background fetch is in flight.
+    pub fn is_fetching(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Applies a finished background fetch (if any). Returns whether state changed.
+    pub fn poll_fetch(&mut self) -> bool {
+        let Some(slot) = &self.pending else {
+            return false;
+        };
+        let Some(fetched) = slot.lock().ok().and_then(|mut g| g.take()) else {
+            return false;
+        };
+        self.pending = None;
+        match fetched.info {
+            Some(info) => {
+                self.entry.name = info.name;
+                self.entry.game = info.game;
+                self.entry.map = info.map;
+                self.entry.players = info.players;
+                self.entry.max_players = info.max_players;
+                self.entry.ping_ms = info.ping_ms;
+                self.entry.password = info.password;
+                self.entry.vac = info.vac;
+                self.status_message.clear();
+            }
+            None => self.status_message = "Server is not responding.".to_string(),
+        }
+        if let Some(players) = fetched.players {
+            self.players = players;
+        }
+        true
     }
 
     /// Evaluate `AutoRetry` against the current player/max count (`ServerBrowser.dll` `CDialogGameInfo`).
@@ -250,6 +314,31 @@ impl GameInfoDialogState {
         }
         None
     }
+}
+
+/// Which list a background refresh fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshTarget {
+    Lan,
+    Internet,
+    Spectate,
+}
+
+/// A row (or the end of the run) a background refresh worker reports.
+#[derive(Debug, Clone)]
+pub enum RefreshMsg {
+    Server {
+        entry: ServerBrowserEntry,
+        bots: u8,
+        steam_account: bool,
+    },
+    Done,
+}
+
+struct RefreshJob {
+    target: RefreshTarget,
+    rx: mpsc::Receiver<RefreshMsg>,
+    stop: Arc<AtomicBool>,
 }
 
 pub struct ServerBrowserUi {
@@ -277,6 +366,12 @@ pub struct ServerBrowserUi {
     custom_size: Option<Vec2>,
     sort_col: Option<usize>,
     sort_asc: bool,
+    refresh: Option<RefreshJob>,
+    /// Address of a password-protected server the user asked to join: the host opens
+    /// `DialogServerPassword` for it before connecting (`take_password_request`).
+    password_request: Option<String>,
+    /// Set when the favourites list changed so the host persists it.
+    favorites_dirty: bool,
 }
 
 impl Default for ServerBrowserUi {
@@ -330,8 +425,35 @@ impl Default for ServerBrowserUi {
             custom_size: None,
             sort_col: None,
             sort_asc: true,
+            refresh: None,
+            password_request: None,
+            favorites_dirty: false,
         }
     }
+}
+
+/// A `ServerQueryInfo` as a list row plus its `(bots, steam account)` side data.
+#[cfg(not(target_arch = "wasm32"))]
+fn entry_from_query(q: ServerQueryInfo, spectate: bool) -> (ServerBrowserEntry, u8, bool) {
+    let bots = q.bots;
+    let steam = q.protocol >= 48 || q.vac_secure;
+    let entry = ServerBrowserEntry {
+        addr: q.addr,
+        name: q.name,
+        game: if q.game.is_empty() {
+            "Counter-Strike".to_string()
+        } else {
+            q.game
+        },
+        map: q.map,
+        players: q.players,
+        max_players: q.max_players,
+        ping_ms: q.ping_ms,
+        password: q.password_protected,
+        vac: q.vac_secure,
+        spectate_port: spectate || q.server_type == b'p',
+    };
+    (entry, bots, steam)
 }
 
 impl ServerBrowserUi {
@@ -379,7 +501,113 @@ impl ServerBrowserUi {
     pub fn add_favorite(&mut self, entry: ServerBrowserEntry) {
         if !self.favorites.iter().any(|s| s.addr == entry.addr) {
             self.favorites.push(entry);
+            self.favorites_dirty = true;
+            self.sync_rows();
         }
+    }
+
+    /// `RemoveFromFavorites` (`#ServerBrowser_RemoveServerFromFavorites`): drops the server from
+    /// the Favorites list. Returns whether it was there.
+    pub fn remove_favorite(&mut self, addr: &str) -> bool {
+        let before = self.favorites.len();
+        self.favorites.retain(|s| s.addr != addr);
+        let removed = self.favorites.len() != before;
+        if removed {
+            self.favorites_dirty = true;
+            self.list_state.selected_row = None;
+            self.sync_rows();
+        }
+        removed
+    }
+
+    /// True once after the favourites changed; the host then persists [`favorites_vdf`](Self::favorites_vdf).
+    pub fn take_favorites_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.favorites_dirty)
+    }
+
+    /// The favourites as a KeyValues `"Favorites"` block (`ServerBrowser.vdf` style).
+    pub fn favorites_vdf(&self) -> String {
+        let q = |v: &str| v.replace('"', "'");
+        let mut out = String::from("\"Favorites\"\n{\n");
+        for (i, f) in self.favorites.iter().enumerate() {
+            out.push_str(&format!(
+                "\t\"{i}\"\n\t{{\n\t\t\"address\"\t\"{}\"\n\t\t\"name\"\t\"{}\"\n\t\t\"game\"\t\"{}\"\n\t\t\"map\"\t\"{}\"\n\t\t\"password\"\t\"{}\"\n\t}}\n",
+                q(&f.addr),
+                q(&f.name),
+                q(&f.game),
+                q(&f.map),
+                u8::from(f.password)
+            ));
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// Replaces the favourites with those of a [`favorites_vdf`](Self::favorites_vdf) text.
+    pub fn load_favorites_vdf(&mut self, text: &str) {
+        let mut list = Vec::new();
+        let mut cur: Option<ServerBrowserEntry> = None;
+        for line in text.lines() {
+            let toks: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            match toks.as_slice() {
+                [idx] if idx.chars().all(|c| c.is_ascii_digit()) && !idx.is_empty() => {
+                    cur = Some(ServerBrowserEntry {
+                        addr: String::new(),
+                        name: String::new(),
+                        game: "Counter-Strike".into(),
+                        map: String::new(),
+                        players: 0,
+                        max_players: 0,
+                        ping_ms: 0,
+                        password: false,
+                        vac: false,
+                        spectate_port: false,
+                    });
+                }
+                [k, v] => {
+                    if let Some(e) = cur.as_mut() {
+                        match *k {
+                            "address" => e.addr = (*v).to_string(),
+                            "name" => e.name = (*v).to_string(),
+                            "game" => e.game = (*v).to_string(),
+                            "map" => e.map = (*v).to_string(),
+                            "password" => e.password = *v == "1",
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {
+                    if line.trim() == "}"
+                        && let Some(e) = cur.take()
+                        && !e.addr.is_empty()
+                        && !list.iter().any(|x: &ServerBrowserEntry| x.addr == e.addr)
+                    {
+                        list.push(e);
+                    }
+                }
+            }
+        }
+        self.favorites = list;
+        self.favorites_dirty = false;
+        self.sync_rows();
+    }
+
+    /// The address the host should join for `srv`, or `None` when the server needs a password:
+    /// then `DialogServerPassword` is requested instead (`JoinServerWithPassword`), and the host
+    /// connects with the typed password via [`take_password_request`](Self::take_password_request).
+    pub fn begin_join(&mut self, srv: &ServerBrowserEntry) -> Option<String> {
+        if srv.password {
+            self.password_request = Some(srv.addr.clone());
+            None
+        } else {
+            self.record_history(srv.clone());
+            Some(srv.addr.clone())
+        }
+    }
+
+    /// Takes the pending password-dialog request raised by [`begin_join`](Self::begin_join).
+    pub fn take_password_request(&mut self) -> Option<String> {
+        self.password_request.take()
     }
 
     pub fn record_history(&mut self, entry: ServerBrowserEntry) {
@@ -426,41 +654,138 @@ impl ServerBrowserUi {
         self.list_state.rows = rows;
     }
 
-    pub fn refresh_lan(&mut self) {
+    /// True while a background refresh is running (`StopRefresh` is then offered).
+    pub fn is_refreshing(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    /// `StopRefresh`: tells the worker to stop; servers found so far stay listed.
+    pub fn stop_refresh(&mut self) {
+        if let Some(job) = self.refresh.take() {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Starts a refresh of `target` on a worker thread. `work` reports each server through the
+    /// sender as it answers and should return soon after `stop` becomes true. The target list is
+    /// cleared first (retail clears on refresh); rows then appear incrementally via
+    /// [`poll_refresh`](Self::poll_refresh). The UI thread never waits on the network.
+    pub fn start_refresh_job(
+        &mut self,
+        target: RefreshTarget,
+        work: impl FnOnce(&mpsc::Sender<RefreshMsg>, &AtomicBool) + Send + 'static,
+    ) {
+        self.stop_refresh();
+        match target {
+            RefreshTarget::Lan => self.lan.clear(),
+            RefreshTarget::Internet => self.internet.clear(),
+            RefreshTarget::Spectate => self.spectate.clear(),
+        }
+        self.sync_rows();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let discovered = discover_goldsrc_lan_servers(Duration::from_millis(300));
-            let mut entries = Vec::with_capacity(discovered.len());
-            for q in discovered {
-                self.bots_by_addr.insert(q.addr.clone(), q.bots);
+            let worker_stop = Arc::clone(&stop);
+            let spawned = std::thread::Builder::new()
+                .name("sb-refresh".into())
+                .spawn(move || {
+                    work(&tx, &worker_stop);
+                    let _ = tx.send(RefreshMsg::Done);
+                });
+            if spawned.is_err() {
+                return;
+            }
+            self.refresh = Some(RefreshJob { target, rx, stop });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (work, tx, rx, stop);
+    }
+
+    /// Drains the rows the refresh worker has found so far into the list. Returns whether the
+    /// list changed. Call once per frame.
+    pub fn poll_refresh(&mut self) -> bool {
+        let Some(job) = &self.refresh else {
+            return false;
+        };
+        let target = job.target;
+        let mut found = Vec::new();
+        let mut finished = false;
+        loop {
+            match job.rx.try_recv() {
+                Ok(RefreshMsg::Done) => {
+                    finished = true;
+                    break;
+                }
+                Ok(msg) => found.push(msg),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        let changed = !found.is_empty();
+        for msg in found {
+            if let RefreshMsg::Server {
+                entry,
+                bots,
+                steam_account,
+            } = msg
+            {
+                self.bots_by_addr.insert(entry.addr.clone(), bots);
                 self.steam_account_by_addr
-                    .insert(q.addr.clone(), q.protocol >= 48 || q.vac_secure);
-                entries.push(ServerBrowserEntry {
-                    addr: q.addr,
-                    name: q.name,
-                    game: if q.game.is_empty() {
-                        "Counter-Strike".to_string()
-                    } else {
-                        q.game
-                    },
-                    map: q.map,
-                    players: q.players,
-                    max_players: q.max_players,
-                    ping_ms: q.ping_ms,
-                    password: q.password_protected,
-                    vac: q.vac_secure,
-                    spectate_port: q.server_type == b'p',
+                    .insert(entry.addr.clone(), steam_account);
+                let list = match target {
+                    RefreshTarget::Lan => &mut self.lan,
+                    RefreshTarget::Internet => &mut self.internet,
+                    RefreshTarget::Spectate => &mut self.spectate,
+                };
+                if let Some(slot) = list.iter_mut().find(|e| e.addr == entry.addr) {
+                    *slot = entry;
+                } else {
+                    list.push(entry);
+                }
+            }
+        }
+        if finished {
+            self.refresh = None;
+        }
+        if changed {
+            self.sync_rows();
+        }
+        changed
+    }
+
+    pub fn refresh_lan(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start_refresh_job(RefreshTarget::Lan, |tx, stop| {
+            for q in discover_goldsrc_lan_servers(Duration::from_millis(300)) {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let (entry, bots, steam_account) = entry_from_query(q, false);
+                let _ = tx.send(RefreshMsg::Server {
+                    entry,
+                    bots,
+                    steam_account,
                 });
             }
-            self.lan = entries;
-        }
+        });
+        #[cfg(target_arch = "wasm32")]
         self.sync_rows();
     }
 
     pub fn refresh_from_master(&mut self, spectate_only: bool) {
+        let target = if spectate_only {
+            RefreshTarget::Spectate
+        } else {
+            RefreshTarget::Internet
+        };
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Ok(master) = self.master_addr.parse::<SocketAddr>() else {
+                self.stop_refresh();
                 if spectate_only {
                     self.spectate.clear();
                 } else {
@@ -474,67 +799,60 @@ impl ServerBrowserUi {
             } else {
                 "\\gamedir\\cstrike"
             };
-            let mut entries = Vec::new();
-            if let Ok(addrs) = cs_master::client::query_master_servers(
-                master,
-                0xFF,
-                filter,
-                Duration::from_millis(500),
-            ) {
+            self.start_refresh_job(target, move |tx, stop| {
+                let Ok(addrs) = cs_master::client::query_master_servers(
+                    master,
+                    0xFF,
+                    filter,
+                    Duration::from_millis(500),
+                ) else {
+                    return;
+                };
                 for v4 in addrs.into_iter().take(64) {
-                    let entry =
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (entry, bots, steam_account) =
                         match query_server_info(SocketAddr::V4(v4), Duration::from_millis(200)) {
-                            Ok(q) => {
-                                self.bots_by_addr.insert(q.addr.clone(), q.bots);
-                                self.steam_account_by_addr
-                                    .insert(q.addr.clone(), q.protocol >= 48 || q.vac_secure);
-                                ServerBrowserEntry {
-                                    addr: q.addr,
-                                    name: q.name,
-                                    game: if q.game.is_empty() {
-                                        "Counter-Strike".to_string()
-                                    } else {
-                                        q.game
-                                    },
-                                    map: q.map,
-                                    players: q.players,
-                                    max_players: q.max_players,
-                                    ping_ms: q.ping_ms,
-                                    password: q.password_protected,
-                                    vac: q.vac_secure,
-                                    spectate_port: spectate_only || q.server_type == b'p',
-                                }
-                            }
+                            Ok(q) => entry_from_query(q, spectate_only),
                             Err(_) => {
-                                let addr_str = v4.to_string();
-                                self.bots_by_addr.insert(addr_str.clone(), 0);
-                                self.steam_account_by_addr.insert(addr_str.clone(), true);
-                                ServerBrowserEntry {
-                                    addr: addr_str.clone(),
-                                    name: addr_str,
-                                    game: "Counter-Strike".to_string(),
-                                    map: String::new(),
-                                    players: 0,
-                                    max_players: 0,
-                                    ping_ms: 0,
-                                    password: false,
-                                    vac: false,
-                                    spectate_port: spectate_only,
-                                }
+                                let addr = v4.to_string();
+                                (
+                                    ServerBrowserEntry {
+                                        addr: addr.clone(),
+                                        name: addr,
+                                        game: "Counter-Strike".to_string(),
+                                        map: String::new(),
+                                        players: 0,
+                                        max_players: 0,
+                                        ping_ms: 0,
+                                        password: false,
+                                        vac: false,
+                                        spectate_port: spectate_only,
+                                    },
+                                    0,
+                                    true,
+                                )
                             }
                         };
-                    entries.push(entry);
+                    if tx
+                        .send(RefreshMsg::Server {
+                            entry,
+                            bots,
+                            steam_account,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
-            }
-            if spectate_only {
-                self.spectate = entries;
-            } else {
-                self.internet = entries;
-            }
+            });
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = spectate_only;
-        self.sync_rows();
+        {
+            let _ = target;
+            self.sync_rows();
+        }
     }
 
     pub fn refresh_active_tab(&mut self) {
@@ -553,7 +871,12 @@ impl ServerBrowserUi {
         s: &ServerBrowserRenderCtx<'_>,
     ) -> Option<String> {
         if !self.open {
+            self.stop_refresh();
             return None;
+        }
+        self.poll_refresh();
+        if self.is_refreshing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if let Some(v) = s.vfs {
             runtime.load_res(v, "servers/DialogServerBrowser.res");
@@ -861,6 +1184,7 @@ impl ServerBrowserUi {
                     &entries,
                     &self.bots_by_addr,
                     self.show_ip_column,
+                    self.tab == ServerBrowserTab::Favorites,
                     &mut self.list_state.selected_row,
                 );
                 if let Some(col) = list_act.clicked_col {
@@ -880,9 +1204,14 @@ impl ServerBrowserUi {
                     if srv.max_players > 0 && srv.players >= srv.max_players {
                         self.open_game_info(srv.clone());
                     } else {
-                        self.record_history(srv.clone());
-                        connect_to = Some(srv.addr.clone());
+                        connect_to = self.begin_join(&srv.clone());
                     }
+                }
+                if let Some(row_idx) = list_act.remove_fav_row
+                    && let Some(srv) = entries.get(row_idx)
+                {
+                    let addr = srv.addr.clone();
+                    self.remove_favorite(&addr);
                 }
                 if let Some(row_idx) = list_act.info_row
                     && let Some(srv) = entries.get(row_idx)
@@ -1214,13 +1543,17 @@ impl ServerBrowserUi {
                 .clicked()
                     && let Some(srv) = sel
                 {
-                    self.record_history(srv.clone());
-                    connect_to = Some(srv.addr);
+                    connect_to = self.begin_join(&srv);
                 }
 
                 let ref_w = (95.0 * s_chrome).round();
                 rx -= btn_gap + ref_w;
-                let ref_lbl = loc_or(s.loc, "#ServerBrowser_RefreshAll", "Refresh all");
+                let refreshing = self.is_refreshing();
+                let ref_lbl = if refreshing {
+                    loc_or(s.loc, "#ServerBrowser_StopRefreshingList", "Stop refresh")
+                } else {
+                    loc_or(s.loc, "#ServerBrowser_RefreshAll", "Refresh all")
+                };
                 if draw_tracker_button_rect(
                     ui,
                     runtime,
@@ -1234,7 +1567,11 @@ impl ServerBrowserUi {
                 )
                 .clicked()
                 {
-                    self.refresh_active_tab();
+                    if refreshing {
+                        self.stop_refresh();
+                    } else {
+                        self.refresh_active_tab();
+                    }
                 }
 
                 if self.tab == ServerBrowserTab::Favorites {
@@ -1322,10 +1659,12 @@ impl ServerBrowserUi {
                 // Bottom status bar below sheet + bottom-right 3x3 resize grip
                 let status = if entries.is_empty() {
                     match self.tab {
+                        _ if self.is_refreshing() => "Refreshing server list...",
                         ServerBrowserTab::Lan => {
                             "There are no servers running on your local network."
                         }
-                        _ => "Refreshing server list...",
+                        ServerBrowserTab::Favorites => "You currently have no favorite servers selected.",
+                        _ => "No servers responded.",
                     }
                     .to_string()
                 } else {
@@ -1565,8 +1904,8 @@ impl ServerBrowserUi {
             if let Some(addr) =
                 draw_game_info_dialog(ctx, runtime, &tc, s.loc, &mut info_state, &mut keep_open)
             {
-                self.record_history(info_state.entry.clone());
-                connect_to = Some(addr);
+                let joined = info_state.entry.clone();
+                connect_to = self.begin_join(&joined).map(|_| addr);
                 keep_open = false;
             }
             if keep_open {
@@ -1586,6 +1925,7 @@ struct ServerListActions {
     connect_row: Option<usize>,
     info_row: Option<usize>,
     fav_row: Option<usize>,
+    remove_fav_row: Option<usize>,
     toggle_ip_col: bool,
 }
 
@@ -1616,12 +1956,16 @@ fn draw_game_info_dialog(
     let mut join_addr: Option<String> = None;
 
     let now = ctx.input(|i| i.time);
+    state.poll_fetch();
+    if state.is_fetching() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     if state.auto_retry && (now - state.last_retry_time) >= 2.0 {
         state.last_retry_time = now;
         state.refresh_now();
-        if let Some(addr) = state.evaluate_auto_retry() {
-            return Some(addr);
-        }
+    }
+    if let Some(addr) = state.evaluate_auto_retry() {
+        return Some(addr);
     }
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         *keep_open = false;
@@ -2054,6 +2398,7 @@ fn draw_server_browser_list(
     entries: &[ServerBrowserEntry],
     bots_by_addr: &HashMap<String, u8>,
     show_ip_column: bool,
+    favorites_tab: bool,
     selected_row: &mut Option<usize>,
 ) -> ServerListActions {
     let r = Rect::from_min_max(
@@ -2289,6 +2634,7 @@ fn draw_server_browser_list(
     let mut double_clicked = None;
     let mut info_row = None;
     let mut fav_row = None;
+    let mut remove_fav_row = None;
     let list_id = ui.make_persistent_id("cs16_sb_gamelist");
     let scroll_id = list_id.with("scroll_off");
     let visible_rows = ((body_rect.height() / row_h).floor() as usize).max(1);
@@ -2473,11 +2819,19 @@ fn draw_server_browser_list(
                 let items = [
                     loc_or(loc, "#ServerBrowser_ConnectToServer", "Connect to server"),
                     loc_or(loc, "#ServerBrowser_ViewServerInfo", "View server info"),
-                    loc_or(
-                        loc,
-                        "#ServerBrowser_AddServerToFavorites",
-                        "Add server to favorites",
-                    ),
+                    if favorites_tab {
+                        loc_or(
+                            loc,
+                            "#ServerBrowser_RemoveServerFromFavorites",
+                            "Remove server from favorites",
+                        )
+                    } else {
+                        loc_or(
+                            loc,
+                            "#ServerBrowser_AddServerToFavorites",
+                            "Add server to favorites",
+                        )
+                    },
                 ];
                 let box_r =
                     Rect::from_min_size(menu_pos, Vec2::new(w, item_h * items.len() as f32));
@@ -2509,6 +2863,7 @@ fn draw_server_browser_list(
                         match idx {
                             0 => double_clicked = Some(menu_row),
                             1 => info_row = Some(menu_row),
+                            _ if favorites_tab => remove_fav_row = Some(menu_row),
                             _ => fav_row = Some(menu_row),
                         }
                         close_menu = true;
@@ -2589,11 +2944,21 @@ fn draw_server_browser_list(
     }
     tc.ctx.data_mut(|d| d.insert_temp(scroll_id, scroll_off));
 
+    if favorites_tab
+        && remove_fav_row.is_none()
+        && let Some(sel) = *selected_row
+        && sel < entries.len()
+        && tc.ctx.input(|i| i.key_pressed(Key::Delete))
+    {
+        remove_fav_row = Some(sel);
+    }
+
     ServerListActions {
         clicked_col,
         connect_row: double_clicked,
         info_row,
         fav_row,
+        remove_fav_row,
         toggle_ip_col,
     }
 }
@@ -2746,5 +3111,172 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(!out.shapes.is_empty());
+    }
+
+    fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn gap_170_refresh_never_blocks_the_ui_thread_and_streams_rows() {
+        let mut sb = ServerBrowserUi::default();
+        let started = std::time::Instant::now();
+        sb.start_refresh_job(RefreshTarget::Internet, |tx, _stop| {
+            for i in 0..3u8 {
+                // A slow A2S round trip per server.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let _ = tx.send(RefreshMsg::Server {
+                    entry: sample_entry(&format!("10.0.0.{i}:27015"), "Counter-Strike", "de_dust2", 10, false),
+                    bots: i,
+                    steam_account: true,
+                });
+            }
+        });
+        // Returned long before the first server could answer (250ms) -- no main-thread freeze.
+        assert!(started.elapsed() < std::time::Duration::from_millis(150));
+        assert!(sb.is_refreshing());
+        assert!(sb.internet.is_empty());
+
+        // The first row shows up while the refresh is still running (incremental rows).
+        assert!(wait_until(|| {
+            sb.poll_refresh();
+            !sb.internet.is_empty()
+        }));
+        assert!(sb.is_refreshing(), "refresh still in progress after first row");
+        assert_eq!(sb.list_state.rows.len(), sb.internet.len());
+        // ... and finishes with all rows and the side data.
+        assert!(wait_until(|| {
+            sb.poll_refresh();
+            !sb.is_refreshing()
+        }));
+        assert_eq!(sb.internet.len(), 3);
+        assert_eq!(sb.server_bots("10.0.0.2:27015"), 2);
+    }
+
+    #[test]
+    fn gap_170_stop_refresh_halts_the_worker_and_keeps_found_servers() {
+        let exited = Arc::new(AtomicBool::new(false));
+        let worker_exited = Arc::clone(&exited);
+        let mut sb = ServerBrowserUi::default();
+        sb.start_refresh_job(RefreshTarget::Lan, move |tx, stop| {
+            let mut i = 0u8;
+            while !stop.load(Ordering::Relaxed) {
+                let _ = tx.send(RefreshMsg::Server {
+                    entry: sample_entry(&format!("192.168.0.{i}:27015"), "Counter-Strike", "de_dust2", 5, false),
+                    bots: 0,
+                    steam_account: false,
+                });
+                i = i.wrapping_add(1);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            worker_exited.store(true, Ordering::Relaxed);
+        });
+        assert!(wait_until(|| {
+            sb.poll_refresh();
+            !sb.lan.is_empty()
+        }));
+        sb.stop_refresh();
+        assert!(!sb.is_refreshing());
+        assert!(
+            wait_until(|| exited.load(Ordering::Relaxed)),
+            "worker honours StopRefresh"
+        );
+        let kept = sb.lan.len();
+        assert!(kept >= 1, "servers found before the stop stay listed");
+        sb.poll_refresh();
+        assert_eq!(sb.lan.len(), kept, "nothing is added after the stop");
+    }
+
+    #[test]
+    fn gap_170_password_server_asks_for_password_before_connecting() {
+        let mut sb = ServerBrowserUi::default();
+        let mut locked = sample_entry("10.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false);
+        locked.password = true;
+        assert_eq!(sb.begin_join(&locked), None, "no connect before the password");
+        assert_eq!(sb.take_password_request().as_deref(), Some("10.1.1.1:27015"));
+        assert!(sb.take_password_request().is_none());
+        assert!(sb.history.is_empty());
+
+        let open = sample_entry("10.1.1.2:27015", "Counter-Strike", "de_dust2", 3, false);
+        assert_eq!(sb.begin_join(&open).as_deref(), Some("10.1.1.2:27015"));
+        assert!(sb.take_password_request().is_none());
+        assert_eq!(sb.history[0].addr, "10.1.1.2:27015");
+    }
+
+    #[test]
+    fn gap_170_favorites_can_be_removed_and_survive_a_vdf_roundtrip() {
+        let mut sb = ServerBrowserUi {
+            tab: ServerBrowserTab::Favorites,
+            ..Default::default()
+        };
+        let a = sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false);
+        let mut b = sample_entry("2.2.2.2:27016", "Counter-Strike", "cs_italy", 3, false);
+        b.password = true;
+        sb.add_favorite(a);
+        sb.add_favorite(b);
+        assert!(sb.take_favorites_dirty());
+        assert_eq!(sb.list_state.rows.len(), 2);
+
+        let vdf = sb.favorites_vdf();
+        let mut loaded = ServerBrowserUi::default();
+        loaded.load_favorites_vdf(&vdf);
+        assert_eq!(loaded.favorites.len(), 2);
+        assert_eq!(loaded.favorites[1].addr, "2.2.2.2:27016");
+        assert!(loaded.favorites[1].password);
+        assert_eq!(loaded.favorites[1].map, "cs_italy");
+
+        assert!(sb.remove_favorite("1.1.1.1:27015"));
+        assert!(!sb.remove_favorite("1.1.1.1:27015"));
+        assert!(sb.take_favorites_dirty());
+        assert_eq!(sb.favorites.len(), 1);
+        assert_eq!(sb.list_state.rows.len(), 1, "the list drops the row immediately");
+        let mut reloaded = ServerBrowserUi::default();
+        reloaded.load_favorites_vdf(&sb.favorites_vdf());
+        assert_eq!(reloaded.favorites.len(), 1);
+        assert_eq!(reloaded.favorites[0].addr, "2.2.2.2:27016");
+    }
+
+    #[test]
+    fn gap_170_game_info_query_runs_off_thread_and_feeds_auto_retry() {
+        let mut full = sample_entry("3.3.3.3:27015", "Counter-Strike", "de_nuke", 18, false);
+        full.players = 16;
+        full.max_players = 16;
+        let mut gi = GameInfoDialogState::new(full.clone());
+        assert!(gi.auto_retry);
+        gi.retry_mode = AutoRetryMode::Join;
+
+        let started = std::time::Instant::now();
+        let mut now_open = full.clone();
+        now_open.players = 12;
+        gi.refresh_with(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            GameInfoFetch {
+                info: Some(now_open),
+                players: Some(vec![GameInfoPlayer {
+                    name: "p".into(),
+                    score: 3,
+                    duration_secs: 1.0,
+                }]),
+            }
+        });
+        assert!(started.elapsed() < std::time::Duration::from_millis(150));
+        assert!(gi.is_fetching());
+        assert_eq!(gi.entry.players, 16, "nothing applied before the answer arrives");
+        assert!(wait_until(|| gi.poll_fetch()));
+        assert_eq!(gi.entry.players, 12);
+        assert_eq!(gi.players.len(), 1);
+        assert_eq!(gi.evaluate_auto_retry().as_deref(), Some("3.3.3.3:27015"));
+
+        let mut dead = GameInfoDialogState::new(full);
+        dead.refresh_with(|| GameInfoFetch::default());
+        assert!(wait_until(|| dead.poll_fetch()));
+        assert_eq!(dead.status_message, "Server is not responding.");
     }
 }
