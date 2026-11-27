@@ -329,6 +329,7 @@ fn all_28_weapons_emit_predicted_view_anims_only_on_first_prediction() {
 #[test]
 fn m3_shotgun_reload_consecutive_inserts_auto_pump_empty_attack_and_mid_reload_abort() {
     let mut state = LocalState::default();
+    state.vuser[3] = glam::Vec3::new(1.0, 90.0, 0.0);
     state.iuser[2] = PLAYER_CAN_SHOOT;
     let mut extras = BTreeMap::new();
     let mut anims = Vec::new();
@@ -616,6 +617,7 @@ fn grenade_c4_sg552_and_knife_prediction_parity() {
 
     // SG552: zoomed maxspeed = 200.0; reload resets FOV = 90.0 and maxspeed = 235.0.
     let mut sg = LocalState::default();
+    sg.vuser[3] = glam::Vec3::new(1.0, 90.0, 0.0);
     sg.iuser[2] = PLAYER_CAN_SHOOT;
     sg.weapon.weapons.insert(
         weapon_id::SG552 as u8,
