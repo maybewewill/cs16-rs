@@ -37,7 +37,7 @@ use winit::window::Window;
 
 use crate::camera::Camera;
 use crate::render::bsp_renderer::{
-    BspDrawParams, BspRenderStats, BspRenderer, PreparedBrushEntity,
+    BspDrawParams, BspRenderStats, BspRenderer, PreparedBrushEntity, WorldPassKind,
 };
 use crate::render::decal_renderer::{DecalRenderer, DecalSpawn};
 use crate::render::fsr::{FsrConfig, FsrQuality, FsrRenderer};
@@ -273,6 +273,45 @@ impl Default for RenderSettings<'static> {
         }
     }
 }
+
+/// One step of the main 3D scene pass, in the order [`SCENE_PASS_ORDER`] runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScenePass {
+    /// Skybox cube: paints the whole background before anything else.
+    Skybox,
+    /// Depth-only `sky` faces: geometry behind a sky roof fails the depth test (GAP-136).
+    SkyDepthMask,
+    /// World surfaces that are opaque / alpha-tested.
+    WorldOpaque,
+    WorldDecals,
+    SolidBrushEntities,
+    /// Planar shadows and the opaque studio models.
+    OpaqueStudio,
+    /// World water / additive / blended surfaces: after the opaque models and the sky so a
+    /// wading player is seen through the surface rather than painted over by it (GAP-136).
+    WorldTranslucent,
+    Fx,
+    TransBrushEntities,
+    TransStudio,
+    Sprites,
+    XrayStudio,
+}
+
+/// Draw order of the main 3D scene pass.
+pub const SCENE_PASS_ORDER: [ScenePass; 12] = [
+    ScenePass::Skybox,
+    ScenePass::SkyDepthMask,
+    ScenePass::WorldOpaque,
+    ScenePass::WorldDecals,
+    ScenePass::SolidBrushEntities,
+    ScenePass::OpaqueStudio,
+    ScenePass::WorldTranslucent,
+    ScenePass::Fx,
+    ScenePass::TransBrushEntities,
+    ScenePass::TransStudio,
+    ScenePass::Sprites,
+    ScenePass::XrayStudio,
+];
 
 const MAX_BSP_DLIGHTS: usize = 32;
 
@@ -1905,54 +1944,103 @@ impl Renderer {
                     r_vis: settings.r_vis,
                     lights: scene.lights,
                 };
-                stats = self.bsp.draw(&self.queue, &mut pass, &bsp_params, &[]);
-                frame_stats.bsp_draw_calls += stats.draw_calls;
-                frame_stats.triangles += stats.triangles;
-                frame_stats.decal_draw_calls += self.decals.draw_world_counted(&mut pass);
-
-                frame_stats.bsp_draw_calls += self.bsp.draw_entities_counted(
-                    &mut pass,
-                    &self.scratch_solid_brushes,
-                    settings.time_sec,
-                );
-                frame_stats.decal_draw_calls += self.decals.draw_solid_entities_counted(&mut pass);
-                frame_stats.mdl_draw_calls += self.mdl_scene.draw_shadows_counted(&mut pass);
-                if let Some(ref studio) = prepared_scene_studio {
-                    frame_stats.mdl_draw_calls +=
-                        self.mdl_scene.draw_opaque_counted(&mut pass, studio);
-                }
-
-                let (sky_calls, sky_bytes) = self.skybox.draw_counted(
-                    &self.queue,
-                    &mut pass,
-                    world_sky_view_proj,
-                    settings.gamma,
-                    settings.texgamma,
-                    settings.brightness,
-                    settings.software_mode,
-                    settings.fog,
-                );
-                frame_stats.sky_draw_calls += sky_calls;
-                sky_upload_bytes += sky_bytes;
-
-                frame_stats.fx_draw_calls += self.fx.draw_counted(&mut pass);
-
-                frame_stats.bsp_draw_calls += self.bsp.draw_entities_counted(
-                    &mut pass,
-                    &self.scratch_trans_brushes,
-                    settings.time_sec,
-                );
-                frame_stats.decal_draw_calls += self.decals.draw_trans_entities_counted(&mut pass);
-                if let Some(ref studio) = prepared_scene_studio {
-                    frame_stats.mdl_draw_calls +=
-                        self.mdl_scene.draw_translucent_counted(&mut pass, studio);
-                }
-                if let Some(ref spr) = prepared_sprites {
-                    frame_stats.sprite_draw_calls += self.sprites.draw_counted(&mut pass, spr);
-                }
-                if let Some(ref studio) = prepared_scene_studio {
-                    frame_stats.mdl_draw_calls +=
-                        self.mdl_scene.draw_xray_counted(&mut pass, studio);
+                for step in SCENE_PASS_ORDER {
+                    match step {
+                        ScenePass::Skybox => {
+                            let (sky_calls, sky_bytes) = self.skybox.draw_counted(
+                                &self.queue,
+                                &mut pass,
+                                world_sky_view_proj,
+                                settings.gamma,
+                                settings.texgamma,
+                                settings.brightness,
+                                settings.software_mode,
+                                settings.fog,
+                            );
+                            frame_stats.sky_draw_calls += sky_calls;
+                            sky_upload_bytes += sky_bytes;
+                        }
+                        ScenePass::SkyDepthMask => {
+                            let s = self.bsp.draw_sky_mask(&self.queue, &mut pass, &bsp_params);
+                            stats.draw_calls += s.draw_calls;
+                            frame_stats.bsp_draw_calls += s.draw_calls;
+                        }
+                        ScenePass::WorldOpaque => {
+                            let s = self.bsp.draw_world(
+                                &self.queue,
+                                &mut pass,
+                                &bsp_params,
+                                &[],
+                                WorldPassKind::Opaque,
+                            );
+                            stats.draw_calls += s.draw_calls;
+                            stats.triangles += s.triangles;
+                            frame_stats.bsp_draw_calls += s.draw_calls;
+                            frame_stats.triangles += s.triangles;
+                        }
+                        ScenePass::WorldDecals => {
+                            frame_stats.decal_draw_calls += self.decals.draw_world_counted(&mut pass);
+                        }
+                        ScenePass::SolidBrushEntities => {
+                            frame_stats.bsp_draw_calls += self.bsp.draw_entities_counted(
+                                &mut pass,
+                                &self.scratch_solid_brushes,
+                                settings.time_sec,
+                            );
+                            frame_stats.decal_draw_calls +=
+                                self.decals.draw_solid_entities_counted(&mut pass);
+                        }
+                        ScenePass::OpaqueStudio => {
+                            frame_stats.mdl_draw_calls += self.mdl_scene.draw_shadows_counted(&mut pass);
+                            if let Some(ref studio) = prepared_scene_studio {
+                                frame_stats.mdl_draw_calls +=
+                                    self.mdl_scene.draw_opaque_counted(&mut pass, studio);
+                            }
+                        }
+                        ScenePass::WorldTranslucent => {
+                            let s = self.bsp.draw_world(
+                                &self.queue,
+                                &mut pass,
+                                &bsp_params,
+                                &[],
+                                WorldPassKind::Translucent,
+                            );
+                            stats.draw_calls += s.draw_calls;
+                            stats.triangles += s.triangles;
+                            frame_stats.bsp_draw_calls += s.draw_calls;
+                            frame_stats.triangles += s.triangles;
+                        }
+                        ScenePass::Fx => {
+                            frame_stats.fx_draw_calls += self.fx.draw_counted(&mut pass);
+                        }
+                        ScenePass::TransBrushEntities => {
+                            frame_stats.bsp_draw_calls += self.bsp.draw_entities_counted(
+                                &mut pass,
+                                &self.scratch_trans_brushes,
+                                settings.time_sec,
+                            );
+                            frame_stats.decal_draw_calls +=
+                                self.decals.draw_trans_entities_counted(&mut pass);
+                        }
+                        ScenePass::TransStudio => {
+                            if let Some(ref studio) = prepared_scene_studio {
+                                frame_stats.mdl_draw_calls +=
+                                    self.mdl_scene.draw_translucent_counted(&mut pass, studio);
+                            }
+                        }
+                        ScenePass::Sprites => {
+                            if let Some(ref spr) = prepared_sprites {
+                                frame_stats.sprite_draw_calls +=
+                                    self.sprites.draw_counted(&mut pass, spr);
+                            }
+                        }
+                        ScenePass::XrayStudio => {
+                            if let Some(ref studio) = prepared_scene_studio {
+                                frame_stats.mdl_draw_calls +=
+                                    self.mdl_scene.draw_xray_counted(&mut pass, studio);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2313,6 +2401,23 @@ pub fn render_offscreen_rgba(
     height: u32,
     params: &BspDrawParams,
 ) -> BspRenderStats {
+    render_offscreen_pixels(device, queue, map, sky, camera, width, height, params).0
+}
+
+/// [`render_offscreen_rgba`] that also reads the finished frame back: tightly packed RGBA8,
+/// `width * height * 4` bytes, top row first.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn render_offscreen_pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    map: &BspMap,
+    sky: &SkyboxTextures,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    params: &BspDrawParams,
+) -> (BspRenderStats, Vec<u8>) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let w = width.max(1);
     let h = height.max(1);
@@ -2385,7 +2490,7 @@ pub fn render_offscreen_rgba(
             }),
             ..Default::default()
         });
-        let s = bsp.draw(queue, &mut pass, params, &[]);
+        // Same order as the main scene pass: sky, sky depth mask, opaque then translucent world.
         skybox.draw(
             queue,
             &mut pass,
@@ -2396,15 +2501,88 @@ pub fn render_offscreen_rgba(
             params.software_mode,
             params.fog,
         );
-        s
+        bsp.draw_sky_mask(queue, &mut pass, params);
+        bsp.draw(queue, &mut pass, params, &[])
     };
+    let unpadded_bpr = w * 4;
+    let padded_bpr = unpadded_bpr.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("offscreen_readback"),
+        size: u64::from(padded_bpr) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &color_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bpr),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
     queue.submit(Some(encoder.finish()));
-    stats
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    if let Ok(Ok(())) = rx.recv()
+        && let Ok(mapped) = slice.get_mapped_range()
+    {
+        for y in 0..h {
+            let start = (y * padded_bpr) as usize;
+            rgba.extend_from_slice(&mapped[start..start + unpadded_bpr as usize]);
+        }
+    }
+    (stats, rgba)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GAP-136: the scene pass runs [`SCENE_PASS_ORDER`] verbatim, so these are the real
+    /// draw-order guarantees.
+    #[test]
+    fn gap_136_scene_pass_order_sky_first_translucent_world_after_opaque_models() {
+        let at = |p: ScenePass| {
+            SCENE_PASS_ORDER
+                .iter()
+                .position(|&x| x == p)
+                .unwrap_or_else(|| panic!("{p:?} missing from the scene pass order"))
+        };
+        // Every pass runs exactly once.
+        for p in SCENE_PASS_ORDER {
+            assert_eq!(SCENE_PASS_ORDER.iter().filter(|&&x| x == p).count(), 1);
+        }
+        // Sky paints first, the sky depth mask follows it and precedes every world surface.
+        assert_eq!(at(ScenePass::Skybox), 0);
+        assert_eq!(at(ScenePass::SkyDepthMask), 1);
+        assert!(at(ScenePass::SkyDepthMask) < at(ScenePass::WorldOpaque));
+        // Translucent world surfaces (water/additive) come after the opaque studio models,
+        // the opaque brush entities and the sky, and before translucent entities/sprites.
+        assert!(at(ScenePass::OpaqueStudio) < at(ScenePass::WorldTranslucent));
+        assert!(at(ScenePass::SolidBrushEntities) < at(ScenePass::WorldTranslucent));
+        assert!(at(ScenePass::WorldOpaque) < at(ScenePass::WorldTranslucent));
+        assert!(at(ScenePass::WorldTranslucent) < at(ScenePass::TransStudio));
+        assert!(at(ScenePass::WorldTranslucent) < at(ScenePass::Sprites));
+    }
 
     #[test]
     fn webgl2_limits_fit_lightmap_atlas() {

@@ -239,6 +239,55 @@ pub struct BspRenderStats {
     pub triangles: usize,
 }
 
+/// Which half of the world geometry a draw call covers. Opaque world surfaces draw before the
+/// opaque studio models; the translucent ones (water, additive/blended brush faces) draw after
+/// them so a model wading in water is seen through the surface instead of being painted over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldPassKind {
+    Opaque,
+    Translucent,
+}
+
+/// The pass a world batch of `mode` belongs to.
+pub fn world_pass_of(mode: RenderMode) -> WorldPassKind {
+    match mode {
+        RenderMode::Normal | RenderMode::AlphaTest => WorldPassKind::Opaque,
+        RenderMode::Transparent | RenderMode::Additive => WorldPassKind::Translucent,
+    }
+}
+
+/// `(mode, texture, first_index, index_count)` of the PVS-culled world batches that belong to
+/// `kind`, in their original (opaque rank, then texture) order.
+pub(crate) fn select_pvs_batches(
+    pvs: &[(RenderMode, usize, u32, u32)],
+    kind: WorldPassKind,
+) -> Vec<(RenderMode, usize, u32, u32)> {
+    pvs.iter()
+        .copied()
+        .filter(|b| world_pass_of(b.0) == kind)
+        .collect()
+}
+
+/// Indices into `batches` of the non-PVS world draw of `kind`: model 0 always, brush submodels
+/// only while the baked-in fallback is active (`skip_submodels == false`) and not hidden.
+pub(crate) fn select_world_batches(
+    batches: &[RenderBatch],
+    skip_submodels: bool,
+    hidden_models: &[usize],
+    kind: WorldPassKind,
+) -> Vec<usize> {
+    batches
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            world_pass_of(b.render_mode) == kind
+                && (b.model_index == 0
+                    || !(skip_submodels || hidden_models.contains(&b.model_index)))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// Metrics captured on each dynamic lightmap upload pass (for zero-hitch frame pacing assertions).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LightmapUploadMetrics {
@@ -383,7 +432,6 @@ struct UploadedMap {
     tex_anim: TextureAnimTable,
     tex_views: Vec<wgpu::TextureView>,
     tex_bgs: Vec<wgpu::BindGroup>,
-    total_triangles: usize,
     model_batches: Vec<Vec<usize>>,
     submodel_wave_heights: Vec<f32>,
     pvs_data: BspPvsData,
@@ -394,7 +442,9 @@ struct UploadedMap {
     pvs_ibuf_cap: usize,
     pvs_cached_leaf: usize,
     pvs_batches: Vec<(RenderMode, usize, u32, u32)>,
-    pvs_triangles: usize,
+    sky_vbuf: wgpu::Buffer,
+    sky_ibuf: wgpu::Buffer,
+    sky_index_count: u32,
     pvs_scratch_pvs: Vec<bool>,
     pvs_scratch_mask: Vec<bool>,
     pvs_scratch_grouped: Vec<(u8, usize, RenderMode, u32, u32)>,
@@ -409,6 +459,7 @@ pub struct BspRenderer {
     transparent_pipeline: wgpu::RenderPipeline,
     additive_pipeline: wgpu::RenderPipeline,
     add_one_pipeline: wgpu::RenderPipeline,
+    sky_mask_pipeline: wgpu::RenderPipeline,
     color_format: wgpu::TextureFormat,
     msaa_samples: u32,
     ent_bgl: wgpu::BindGroupLayout,
@@ -536,6 +587,8 @@ impl BspRenderer {
             additive_pipeline,
             add_one_pipeline,
         ) = build_all_pipelines(device, &layout, &shader, color_format, msaa_samples);
+        let sky_mask_pipeline =
+            build_sky_mask_pipeline(device, &layout, &shader, color_format, msaa_samples);
 
         let ent_cap = 64;
         let (ent_buf, ent_bg) = create_entity_buffer(device, &ent_bgl, ent_cap, ent_stride);
@@ -579,6 +632,7 @@ impl BspRenderer {
             transparent_pipeline,
             additive_pipeline,
             add_one_pipeline,
+            sky_mask_pipeline,
             color_format,
             msaa_samples,
             ent_bgl,
@@ -641,6 +695,13 @@ impl BspRenderer {
         self.transparent_pipeline = t;
         self.additive_pipeline = add;
         self.add_one_pipeline = add_one;
+        self.sky_mask_pipeline = build_sky_mask_pipeline(
+            device,
+            &self.layout,
+            &self.shader,
+            self.color_format,
+            samples,
+        );
     }
 
     pub fn set_texture_filter(
@@ -850,6 +911,38 @@ impl BspRenderer {
             }
         }
 
+        let (sky_verts, sky_indices) = map.build_sky_face_mesh();
+        let gpu_sky: Vec<GpuBspVertex> = sky_verts
+            .iter()
+            .map(|v| GpuBspVertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                lm_uv: v.lm_uv,
+                alpha: v.alpha,
+                flags: v.flags,
+            })
+            .collect();
+        let sky_index_count = sky_indices.len() as u32;
+        let sky_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("bsp_sky_mask_vbuf"),
+            contents: if gpu_sky.is_empty() {
+                bytemuck::bytes_of(&fallback_vert)
+            } else {
+                bytemuck::cast_slice(&gpu_sky)
+            },
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let sky_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("bsp_sky_mask_ibuf"),
+            contents: if sky_indices.is_empty() {
+                bytemuck::bytes_of(&0u32)
+            } else {
+                bytemuck::cast_slice(&sky_indices)
+            },
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
         let dlight_infos = map.build_face_dlight_infos();
         self.uploaded = Some(UploadedMap {
             vertex_buf,
@@ -870,7 +963,6 @@ impl BspRenderer {
             tex_anim: map.build_texture_anim_table(),
             tex_views,
             tex_bgs,
-            total_triangles: map.render_indices.len() / 3,
             model_batches: group_batches_by_model(&map.batches),
             submodel_wave_heights,
             pvs_data: BspPvsData::from_map(map),
@@ -881,7 +973,9 @@ impl BspRenderer {
             pvs_ibuf_cap,
             pvs_cached_leaf: usize::MAX,
             pvs_batches: Vec::new(),
-            pvs_triangles: 0,
+            sky_vbuf,
+            sky_ibuf,
+            sky_index_count,
             pvs_scratch_pvs: Vec::new(),
             pvs_scratch_mask: Vec::new(),
             pvs_scratch_grouped: Vec::new(),
@@ -1222,7 +1316,6 @@ impl BspRenderer {
         }
         map.pvs_cached_leaf = leaf;
         map.pvs_batches.clear();
-        map.pvs_triangles = 0;
 
         if !map.pvs_data.visible_faces_into(
             leaf,
@@ -1292,23 +1385,10 @@ impl BspRenderer {
             self.frame_upload_bytes +=
                 (map.pvs_scratch_indices.len() * std::mem::size_of::<u32>()) as u64;
         }
-        map.pvs_triangles = map.pvs_scratch_indices.len() / 3;
     }
 
-    pub fn draw<'a>(
-        &'a self,
-        queue: &wgpu::Queue,
-        pass: &mut wgpu::RenderPass<'a>,
-        params: &BspDrawParams,
-        hidden_models: &[usize],
-    ) -> BspRenderStats {
-        let Some(map) = &self.uploaded else {
-            return BspRenderStats {
-                draw_calls: 0,
-                triangles: 0,
-            };
-        };
-
+    /// Writes the per-frame uniform buffers (view/fog/gamma terms and the packed lights).
+    fn write_frame_uniforms(&self, queue: &wgpu::Queue, params: &BspDrawParams) {
         let (fog_rgb, fog_density) = params.fog.unwrap_or(([0.0, 0.0, 0.0], 0.0));
         let uniforms = BspUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
@@ -1329,6 +1409,84 @@ impl BspRenderer {
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&params.lights));
+    }
+
+    /// Whole world in one go (opaque, then translucent). The scene renderer calls the two halves
+    /// separately so opaque studio models land between them; this is for single-pass callers.
+    pub fn draw<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'a>,
+        params: &BspDrawParams,
+        hidden_models: &[usize],
+    ) -> BspRenderStats {
+        let opaque = self.draw_world(queue, pass, params, hidden_models, WorldPassKind::Opaque);
+        let translucent = self.draw_world(
+            queue,
+            pass,
+            params,
+            hidden_models,
+            WorldPassKind::Translucent,
+        );
+        BspRenderStats {
+            draw_calls: opaque.draw_calls + translucent.draw_calls,
+            triangles: opaque.triangles + translucent.triangles,
+        }
+    }
+
+    /// Depth-only draw of the world's `sky` faces (CONTENTS_SKY brush faces). Issued before the
+    /// world so geometry the PVS keeps visible behind a sky roof fails the depth test and the
+    /// skybox drawn first stays visible there (GAP-136). Writes no colour.
+    pub fn draw_sky_mask<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'a>,
+        params: &BspDrawParams,
+    ) -> BspRenderStats {
+        let none = BspRenderStats {
+            draw_calls: 0,
+            triangles: 0,
+        };
+        let Some(map) = &self.uploaded else {
+            return none;
+        };
+        let Some(tex_bg) = map.tex_bgs.first() else {
+            return none;
+        };
+        if map.sky_index_count == 0 {
+            return none;
+        }
+        self.write_frame_uniforms(queue, params);
+        pass.set_pipeline(&self.sky_mask_pipeline);
+        pass.set_bind_group(0, &map.global_bg, &[]);
+        pass.set_bind_group(1, tex_bg, &[]);
+        pass.set_bind_group(2, &self.ent_bg, &[0]);
+        pass.set_vertex_buffer(0, map.sky_vbuf.slice(..));
+        pass.set_index_buffer(map.sky_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..map.sky_index_count, 0, 0..1);
+        BspRenderStats {
+            draw_calls: 1,
+            triangles: (map.sky_index_count / 3) as usize,
+        }
+    }
+
+    /// Draws the opaque or the translucent half of the world geometry.
+    pub fn draw_world<'a>(
+        &'a self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'a>,
+        params: &BspDrawParams,
+        hidden_models: &[usize],
+        kind: WorldPassKind,
+    ) -> BspRenderStats {
+        let Some(map) = &self.uploaded else {
+            return BspRenderStats {
+                draw_calls: 0,
+                triangles: 0,
+            };
+        };
+
+        self.write_frame_uniforms(queue, params);
 
         pass.set_bind_group(0, &map.global_bg, &[]);
         pass.set_bind_group(2, &self.ent_bg, &[0]);
@@ -1338,7 +1496,8 @@ impl BspRenderer {
             pass.set_index_buffer(map.pvs_ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let mut last_mode: Option<RenderMode> = None;
             let mut calls = 0usize;
-            for &(mode, tex_idx, first, count) in &map.pvs_batches {
+            let mut indices = 0usize;
+            for (mode, tex_idx, first, count) in select_pvs_batches(&map.pvs_batches, kind) {
                 if last_mode != Some(mode) {
                     pass.set_pipeline(self.pipeline_for(mode));
                     last_mode = Some(mode);
@@ -1348,11 +1507,12 @@ impl BspRenderer {
                     pass.set_bind_group(1, bg, &[]);
                     pass.draw_indexed(first..first + count, 0, 0..1);
                     calls += 1;
+                    indices += count as usize;
                 }
             }
             return BspRenderStats {
                 draw_calls: calls,
-                triangles: map.pvs_triangles,
+                triangles: indices / 3,
             };
         }
 
@@ -1361,12 +1521,9 @@ impl BspRenderer {
 
         let mut last_mode: Option<RenderMode> = None;
         let mut calls = 0usize;
-        for batch in &map.batches {
-            if batch.model_index != 0
-                && (self.skip_submodels || hidden_models.contains(&batch.model_index))
-            {
-                continue;
-            }
+        let mut indices = 0usize;
+        for bi in select_world_batches(&map.batches, self.skip_submodels, hidden_models, kind) {
+            let batch = &map.batches[bi];
             if last_mode != Some(batch.render_mode) {
                 pass.set_pipeline(self.pipeline_for(batch.render_mode));
                 last_mode = Some(batch.render_mode);
@@ -1382,12 +1539,13 @@ impl BspRenderer {
                     0..1,
                 );
                 calls += 1;
+                indices += batch.index_count as usize;
             }
         }
 
         BspRenderStats {
             draw_calls: calls,
-            triangles: map.total_triangles,
+            triangles: indices / 3,
         }
     }
 
@@ -1490,6 +1648,69 @@ fn build_all_pipelines(
         additive_pipeline,
         add_one_pipeline,
     )
+}
+
+/// Depth-only pipeline for the world's sky faces: no colour output, writes depth so everything
+/// the PVS keeps visible behind a sky roof is rejected (GAP-136). Two-sided: the roof can be
+/// seen from either side of its brush.
+fn build_sky_mask_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bsp_sky_mask"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GpuBspVertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32x3,
+                    2 => Float32x2,
+                    3 => Float32x2,
+                    4 => Float32,
+                    5 => Uint32,
+                ],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_depth_only"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1708,6 +1929,56 @@ mod tests {
             first_index: 0,
             index_count: 3,
         }
+    }
+
+    fn batch_mode(model_index: usize, mode: RenderMode, first: u32) -> RenderBatch {
+        RenderBatch {
+            render_mode: mode,
+            first_index: first,
+            ..batch(model_index)
+        }
+    }
+
+    #[test]
+    fn gap_136_world_batches_split_into_opaque_then_translucent_halves() {
+        let batches = vec![
+            batch_mode(0, RenderMode::Normal, 0),
+            batch_mode(0, RenderMode::Transparent, 3), // water
+            batch_mode(0, RenderMode::AlphaTest, 6),
+            batch_mode(0, RenderMode::Additive, 9),
+            batch_mode(2, RenderMode::Normal, 12), // brush submodel
+            batch_mode(3, RenderMode::Transparent, 15),
+        ];
+        // Entity-driven frame (`skip_submodels`): submodels belong to `draw_entities`.
+        let opaque = select_world_batches(&batches, true, &[], WorldPassKind::Opaque);
+        let translucent = select_world_batches(&batches, true, &[], WorldPassKind::Translucent);
+        assert_eq!(opaque, vec![0, 2]);
+        assert_eq!(translucent, vec![1, 3]);
+        // Together they cover every model-0 batch exactly once.
+        let mut all: Vec<usize> = opaque.iter().chain(&translucent).copied().collect();
+        all.sort_unstable();
+        assert_eq!(all, vec![0, 1, 2, 3]);
+        // Baked-in fallback (no entity scene): visible submodels join, hidden ones do not.
+        let opaque = select_world_batches(&batches, false, &[3], WorldPassKind::Opaque);
+        let translucent = select_world_batches(&batches, false, &[3], WorldPassKind::Translucent);
+        assert_eq!(opaque, vec![0, 2, 4]);
+        assert_eq!(translucent, vec![1, 3]);
+    }
+
+    #[test]
+    fn gap_136_pvs_batches_keep_order_inside_each_half() {
+        let pvs = vec![
+            (RenderMode::Normal, 4, 0, 6),
+            (RenderMode::AlphaTest, 5, 6, 6),
+            (RenderMode::Transparent, 7, 12, 3),
+            (RenderMode::Additive, 8, 15, 3),
+        ];
+        let opaque = select_pvs_batches(&pvs, WorldPassKind::Opaque);
+        let translucent = select_pvs_batches(&pvs, WorldPassKind::Translucent);
+        assert_eq!(opaque, pvs[..2].to_vec());
+        assert_eq!(translucent, pvs[2..].to_vec());
+        assert_eq!(world_pass_of(RenderMode::AlphaTest), WorldPassKind::Opaque);
+        assert_eq!(world_pass_of(RenderMode::Additive), WorldPassKind::Translucent);
     }
 
     #[test]
