@@ -1074,7 +1074,15 @@ fn sample_channel(
         return (0.0, 0.0);
     }
 
-    let i0 = ch.phase.floor() as usize;
+    // `hisound 0`: sample-and-hold decimation to 11025 Hz at the source's native playback speed.
+    let hold = hisound_hold_ratio(wav.sample_rate, hisound);
+    let read_phase = if hold > 1.0 {
+        (ch.phase / hold).floor() * hold
+    } else {
+        ch.phase
+    };
+    let lerping = lerping && hold <= 1.0;
+    let i0 = read_phase.floor() as usize;
     if i0 >= nframes {
         if advance_vox_or_pause(ch) {
             return (0.0, 0.0);
@@ -1083,7 +1091,7 @@ fn sample_channel(
     }
 
     let frac = if lerping {
-        (ch.phase - (i0 as f64)) as f32
+        (read_phase - (i0 as f64)) as f32
     } else {
         0.0
     };
@@ -1125,11 +1133,8 @@ fn sample_channel(
     // Retail `hw.dll:FUN_10202bf0`: `(timescale + 1.0) * 0.5` pitch scaling (exact `1.0` at normal
     // timescale, zero random duplicate pitch drift).
     let timescale_pitch = (f64::from(timescale) + 1.0) * 0.5;
-    let effective_src_rate = if hisound {
-        f64::from(wav.sample_rate)
-    } else {
-        f64::from(wav.sample_rate.min(11025))
-    };
+    // Playback speed always follows the native rate; `hisound 0` only coarsens the read position.
+    let effective_src_rate = f64::from(wav.sample_rate);
     let step = (effective_src_rate / f64::from(MIX_SAMPLE_RATE)) * pitch_ratio * timescale_pitch;
     ch.phase += step;
 
@@ -1144,6 +1149,15 @@ fn sample_channel(
     }
 
     (l, r)
+}
+
+/// Sample-and-hold run length (in source frames) for `hisound 0`; `1.0` means no decimation.
+fn hisound_hold_ratio(sample_rate: u32, hisound: bool) -> f64 {
+    if hisound || sample_rate <= 11025 {
+        1.0
+    } else {
+        f64::from(sample_rate) / 11025.0
+    }
 }
 
 fn advance_vox_or_pause(ch: &mut ChannelSlot) -> bool {
@@ -1303,6 +1317,47 @@ mod tests {
             tail_peak, 0.0,
             "default room_type=0 must be 100% dry with zero tail"
         );
+    }
+
+    #[test]
+    fn gap_131_hisound_0_decimates_at_native_speed() {
+        // 44.1 kHz ramp: sample i has value i / 10000. hold ratio at hisound 0 is 4.
+        let n = 8_000usize;
+        let pcm: Vec<i16> = (0..n).map(|i| (i as i32 * 3) as i16).collect();
+        let wav = Arc::new(
+            crate::audio::wav::decode_wav(&encode_test_wav_pcm16(44_100, 1, &pcm, None, None))
+                .expect("decode"),
+        );
+        let mut ch = ChannelSlot {
+            active: true,
+            wav: Some(wav.clone()),
+            ..ChannelSlot::default()
+        };
+        let mut lo = Vec::new();
+        for _ in 0..400 {
+            lo.push(sample_channel(&mut ch, 1.0, false, false).0);
+        }
+        // Native speed: after 400 output frames the read head is at source frame ~400, not 100.
+        assert!((ch.phase - 400.0).abs() < 1.0, "phase {}", ch.phase);
+        // Sample-and-hold: runs of 4 identical values, advancing with the source ramp.
+        for (k, run) in lo.chunks(4).enumerate() {
+            assert!(run.iter().all(|v| (*v - run[0]).abs() < 1e-9), "run {k}");
+            let want = wav.samples[k * 4];
+            assert!(
+                (run[0] - want).abs() < 1e-6,
+                "run {k}: {} vs {want}",
+                run[0]
+            );
+        }
+        // hisound 1 keeps every source frame distinct.
+        let mut ch2 = ChannelSlot {
+            active: true,
+            wav: Some(wav),
+            ..ChannelSlot::default()
+        };
+        let a = sample_channel(&mut ch2, 1.0, false, true).0;
+        let b = sample_channel(&mut ch2, 1.0, false, true).0;
+        assert!(b > a);
     }
 
     #[test]

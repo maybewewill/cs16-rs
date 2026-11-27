@@ -784,6 +784,8 @@ fn step4_silencers_and_scopes() {
 
     // 1. M4A1 silencer attach (`MOUSE2`) + wait 3.1s -> silenced idle (seq 0), fire (1..=3), reload (4).
     game.connection_mut().execute_local("m4a1");
+    // A reload needs reserve ammo (`clientdata.vuser4.y`): buy a magazine's worth.
+    game.connection_mut().execute_local("primammo");
     for _ in 0..110 {
         let _ = step_with_view(
             &mut game,

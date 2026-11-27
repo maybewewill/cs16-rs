@@ -1091,6 +1091,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         fog,
     };
 
+    let local_spray_player = g.state.local_slot().map(|s| s.saturating_add(1));
     let vm_light_rgb = g.state.sample_light_point(cam.position, &lightstyles);
     let WebRuntime {
         state, renderer, ..
@@ -1135,6 +1136,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             lights,
             elights: &elights,
         };
+        r.decals.set_local_spray_player(local_spray_player);
         if let Some(stats) = r.render_frame(
             &cam,
             &settings,

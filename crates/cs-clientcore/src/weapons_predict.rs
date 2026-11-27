@@ -1722,6 +1722,8 @@ pub fn predict_weapon_step_ex(
         extra.c4_arm_elapsed += dt;
         state.maxspeed = 1.0;
     }
+    // Reserve ammo of the weapon in hand: `clientdata.vuser4.y` (`.x` is the ammo type).
+    let reserve = state.vuser[3].y as i32;
     let w = state.weapon.weapons.entry(wid_u8).or_default();
     if w.m_i_id == 0 {
         w.m_i_id = wid;
@@ -1792,7 +1794,10 @@ pub fn predict_weapon_step_ex(
 
     // Complete pending magazine reload when next_attack reaches <= 0.
     if w.m_f_in_reload != 0 && state.weapon.next_attack <= 0.0 && spec.max_clip > 0 {
-        w.m_i_clip = spec.max_clip;
+        // `ItemPostFrame`: `j = min(iMaxClip - m_iClip, m_rgAmmo[primary])`.
+        let j = (spec.max_clip - w.m_i_clip).min(reserve).max(0);
+        w.m_i_clip += j;
+        state.vuser[3].y = (state.vuser[3].y - j as f32).max(0.0);
         w.m_f_in_reload = 0;
         extra.accuracy = spec.reload_accuracy();
         extra.shots_fired = 0;
@@ -1953,9 +1958,9 @@ pub fn predict_weapon_step_ex(
                 // `v_knife.mdl`: seq 5 = `stab_miss` (server overrides to 4 = `stab` on hit);
                 // `CKnife::Stab` miss waits 1.0s on both primary and secondary timers.
                 let stab_seq = 5;
+                // `CKnife::Stab` leaves `m_flTimeWeaponIdle` alone (vanilla).
                 w.m_fl_next_primary_attack = 1.0;
                 w.m_fl_next_secondary_attack = 1.0;
-                w.m_fl_time_weapon_idle = 2.0;
                 emit_view_anim(state, stab_seq, 0, emit_fx, out_view_anims);
                 if emit_fx {
                     out_events.push(PredictedWeaponEvent {
@@ -1977,6 +1982,25 @@ pub fn predict_weapon_step_ex(
     }
 
     let shield_drawn = w.m_i_weapon_state & WPNSTATE_SHIELD_DRAWN != 0;
+
+    // `ItemPostFrame`: a `NOFIREUNDERWATER` weapon only clicks when fully submerged.
+    if can_shoot
+        && pressed_attack
+        && !shield_drawn
+        && w.m_fl_next_primary_attack <= 0.0
+        && state.waterlevel == 3
+        && no_fire_underwater(wid)
+    {
+        w.m_fl_next_primary_attack = 0.15;
+        if emit_fx && extra.play_empty_sound {
+            out_sounds.push(dryfire_sound(false));
+            if matches!(spec.kind, WeaponKind::Shotgun { .. }) {
+                // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
+                extra.play_empty_sound = false;
+            }
+        }
+        return;
+    }
 
     // Primary attack.
     if can_shoot && pressed_attack && !shield_drawn && w.m_fl_next_primary_attack <= 0.0 {
@@ -2068,7 +2092,7 @@ pub fn predict_weapon_step_ex(
                     // `shotguns.rs:empty_primary`: start special reload on empty `+attack`, play
                     // dryfire click once, and wait 1.0s before next empty primary attempt.
                     w.m_fl_next_primary_attack = 1.0;
-                    if w.m_f_in_special_reload == 0 {
+                    if w.m_f_in_special_reload == 0 && reserve > 0 {
                         w.m_f_in_special_reload = 1;
                         state.weapon.next_attack = spec.reload_time;
                         w.m_fl_next_secondary_attack = spec.reload_time;
@@ -2104,19 +2128,18 @@ pub fn predict_weapon_step_ex(
                 state.punchangle.x -=
                     shared_random_long(random_seed.wrapping_add(1), lo, hi) as f32;
                 if emit_fx {
-                    let spread = if wid == weapon_id::M3 { 0.0675 } else { 0.0725 };
-                    let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
                     // Shotguns have `aim_div == 0.0` in `events.rs`, so pass full `2.0 * pre_punch`.
+                    // What the server's own `PLAYBACK_EVENT_FULL` carries: the M3 nothing, the
+                    // XM1014 `m_vVecAiming` (never set: zero), `7`, `0` and "clip empty".
+                    let xm1014 = wid == weapon_id::XM1014;
                     out_events.push(PredictedWeaponEvent {
                         event_name: spec.event_name,
                         args: EventArgs {
                             origin: state.origin,
                             angles: cmd.viewangles + pre_punch * 2.0,
                             ducking: i32::from(ducking),
-                            fparam1: dx,
-                            fparam2: dy,
-                            iparam1: 0,
-                            iparam2: 0,
+                            iparam1: if xm1014 { 7 } else { 0 },
+                            bparam1: i32::from(xm1014 && w.m_i_clip == 0),
                             ..Default::default()
                         },
                     });
@@ -2186,7 +2209,7 @@ pub fn predict_weapon_step_ex(
                 w.m_fl_next_primary_attack = eff_cycle;
                 w.m_fl_next_secondary_attack = eff_cycle;
                 w.m_i_clip -= 1;
-                w.m_fl_time_weapon_idle = 2.0;
+                w.m_fl_time_weapon_idle = fire_idle_time(wid);
 
                 let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
                 let mut event_name = spec.event_name;
@@ -2228,7 +2251,12 @@ pub fn predict_weapon_step_ex(
                             fparam1: dx,
                             fparam2: dy,
                             iparam1: (pre_punch.x * 100.0) as i32,
-                            iparam2: (pre_punch.y * 100.0) as i32,
+                            // `CUSP::USPFire` sends 0 here (the other pistols send punch.y).
+                            iparam2: if wid == weapon_id::USP {
+                                0
+                            } else {
+                                (pre_punch.y * 100.0) as i32
+                            },
                             bparam1: clip_empty,
                             bparam2: silenced,
                             ..Default::default()
@@ -2337,7 +2365,7 @@ pub fn predict_weapon_step_ex(
                 };
                 w.m_fl_next_primary_attack = effective_cycle;
                 w.m_fl_next_secondary_attack = effective_cycle;
-                w.m_fl_time_weapon_idle = 1.9;
+                w.m_fl_time_weapon_idle = fire_idle_time(wid);
 
                 let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
                 let silenced = i32::from(is_silenced);
@@ -2484,7 +2512,7 @@ pub fn predict_weapon_step_ex(
                 w.m_i_clip -= 1;
                 w.m_fl_next_primary_attack = cycle_time;
                 w.m_fl_next_secondary_attack = cycle_time;
-                w.m_fl_time_weapon_idle = 2.0;
+                w.m_fl_time_weapon_idle = fire_idle_time(wid);
 
                 let (dx, dy) = fire_bullets3_spread_offset(spread, random_seed);
                 let (fp1, fp2) = if wid == weapon_id::SCOUT {
@@ -2552,7 +2580,15 @@ pub fn predict_weapon_step_ex(
     }
 
     // Reload (`IN_RELOAD`).
-    if pressed_reload && spec.max_clip > 0 && w.m_i_clip < spec.max_clip && w.m_f_in_reload == 0 {
+    // `ItemPostFrame` refuses to reload mid-burst, and `DefaultReload`/`DefaultShotgunReload` with
+    // no reserve ammo (`clientdata.vuser4.y`): no fake reloads at 0 reserve.
+    if pressed_reload
+        && spec.max_clip > 0
+        && w.m_i_clip < spec.max_clip
+        && w.m_f_in_reload == 0
+        && reserve > 0
+        && extra.burst_shots_fired == 0
+    {
         match spec.kind {
             WeaponKind::Shotgun {
                 reload_step_anim, ..
@@ -2595,6 +2631,7 @@ pub fn predict_weapon_step_ex(
                 if w.m_i_clip == 0
                     && w.m_f_in_special_reload == 0
                     && w.m_fl_next_primary_attack <= 0.0
+                    && reserve > 0
                 {
                     w.m_f_in_special_reload = 1;
                     state.weapon.next_attack = spec.reload_time;
@@ -2603,25 +2640,27 @@ pub fn predict_weapon_step_ex(
                     w.m_fl_time_weapon_idle = spec.reload_time;
                     emit_view_anim(state, reload_step_anim, 0, emit_fx, out_view_anims);
                 } else if w.m_f_in_special_reload == 1 {
-                    if w.m_i_clip < spec.max_clip {
+                    if w.m_i_clip < spec.max_clip && reserve > 0 {
                         // Stage 1 -> 2: insert shell tracked in `m_fl_time_weapon_idle` (NOT
                         // `next_attack`!), so `+attack` mid-reload immediately aborts and fires.
                         w.m_f_in_special_reload = 2;
                         w.m_fl_time_weapon_idle = insert_time;
                         emit_view_anim(state, 3, 0, emit_fx, out_view_anims);
                         if emit_fx && wid == weapon_id::XM1014 {
-                            let sample = if shared_random_long(random_seed, 0, 1) == 0 {
+                            // `DefaultShotgunReload`: `RANDOM_LONG(0, 1) ? sound1 : sound2` on
+                            // `CHAN_ITEM`, volume 1, `ATTN_NORM`, pitch `85 + RANDOM_LONG(0, 31)`.
+                            let sample = if shared_random_long(random_seed, 0, 1) != 0 {
                                 "weapons/reload1.wav"
                             } else {
                                 "weapons/reload3.wav"
                             };
                             out_sounds.push(PredictedSound {
-                                channel: 6,
+                                channel: 3,
                                 sample: sample.to_string(),
-                                volume: 0.8,
+                                volume: 1.0,
                                 attenuation: 0.8,
                                 flags: 0,
-                                pitch: 100,
+                                pitch: 85 + shared_random_long(random_seed.wrapping_add(1), 0, 31),
                             });
                         }
                     } else {
@@ -2631,6 +2670,7 @@ pub fn predict_weapon_step_ex(
                     }
                 } else if w.m_f_in_special_reload == 2 {
                     w.m_i_clip = (w.m_i_clip + 1).min(spec.max_clip);
+                    state.vuser[3].y = (state.vuser[3].y - 1.0).max(0.0);
                     if w.m_i_clip < spec.max_clip {
                         w.m_f_in_special_reload = 1;
                     } else {
@@ -2711,6 +2751,29 @@ pub fn predict_weapon_step_ex(
     }
 }
 
+/// `m_flTimeWeaponIdle` a shot leaves (the last assignment of each `wpn_*.cpp` fire function).
+fn fire_idle_time(wid: i32) -> f32 {
+    match wid {
+        weapon_id::GALIL => 1.28,
+        weapon_id::FAMAS => 1.1,
+        weapon_id::AK47 | weapon_id::AUG => 1.9,
+        weapon_id::M4A1 => 1.5,
+        weapon_id::M249 => 1.6,
+        weapon_id::GLOCK18 => 2.5,
+        weapon_id::DEAGLE | weapon_id::AWP | weapon_id::G3SG1 | weapon_id::SG550 => 1.8,
+        _ => 2.0,
+    }
+}
+
+/// Weapons carrying `ITEM_FLAG_NOFIREUNDERWATER` (`weapons/info.rs`): they only click when the
+/// player is fully submerged.
+fn no_fire_underwater(wid: i32) -> bool {
+    matches!(
+        wid,
+        weapon_id::GALIL | weapon_id::FAMAS | weapon_id::M3 | weapon_id::XM1014
+    )
+}
+
 fn apply_kick_back(
     state: &mut LocalState,
     extra: &mut PredictWeaponExtras,
@@ -2748,7 +2811,8 @@ fn apply_kick_back(
 
 fn dryfire_sound(is_pistol: bool) -> PredictedSound {
     PredictedSound {
-        channel: 3,
+        // `EMIT_SOUND(.., CHAN_WEAPON, "weapons/dryfire_*.wav", 0.8, ATTN_NORM)`.
+        channel: 1,
         sample: if is_pistol {
             "weapons/dryfire_pistol.wav".to_string()
         } else {
@@ -2809,6 +2873,8 @@ mod tests {
         } else {
             state.iuser[2] = PLAYER_CAN_SHOOT;
         }
+        // `clientdata.vuser4`: (ammo type, reserve rounds) as the server sends them.
+        state.vuser[3] = glam::Vec3::new(1.0, 90.0, 0.0);
         let mut extras = BTreeMap::new();
         state.weapon.weapons.insert(
             wid as u8,
@@ -2826,6 +2892,215 @@ mod tests {
             w.m_fl_time_weapon_idle = 0.0;
         }
         (state, extras)
+    }
+
+    fn gap_114_fire_once(
+        wid: i32,
+        clip: i32,
+        setup: impl FnOnce(&mut LocalState),
+    ) -> (LocalState, Vec<PredictedWeaponEvent>, Vec<PredictedSound>) {
+        let (mut state, mut extras) = init_weapon_state(wid, clip, false);
+        setup(&mut state);
+        let (ev, snd) = step_cmd(&mut state, &mut extras, IN_ATTACK, 0, 10, 7);
+        (state, ev, snd)
+    }
+
+    #[test]
+    fn gap_114_underwater_nofireunderwater_weapons_only_click() {
+        for wid in [
+            weapon_id::FAMAS,
+            weapon_id::GALIL,
+            weapon_id::M3,
+            weapon_id::XM1014,
+        ] {
+            let (state, ev, snd) = gap_114_fire_once(wid, 10, |s| s.waterlevel = 3);
+            let w = &state.weapon.weapons[&(wid as u8)];
+            assert!(ev.is_empty(), "wid {wid} must not fire fully submerged");
+            assert_eq!(w.m_i_clip, 10, "wid {wid} keeps its round");
+            assert!(w.m_fl_next_primary_attack > 0.1, "wid {wid} waits 0.15s");
+            assert_eq!(snd.len(), 1, "wid {wid} clicks");
+            assert!(snd[0].sample.contains("dryfire"));
+            assert_eq!(snd[0].channel, 1, "dryfire plays on CHAN_WEAPON");
+
+            let (state, ev, _) = gap_114_fire_once(wid, 10, |s| s.waterlevel = 2);
+            assert_eq!(ev.len(), 1, "wid {wid} fires when only waist deep");
+            assert_eq!(state.weapon.weapons[&(wid as u8)].m_i_clip, 9);
+        }
+        // The AK-47 carries no such flag: it fires under water.
+        let (_, ev, _) = gap_114_fire_once(weapon_id::AK47, 30, |s| s.waterlevel = 3);
+        assert_eq!(ev.len(), 1);
+    }
+
+    #[test]
+    fn gap_114_reload_needs_reserve_ammo_and_takes_only_what_is_there() {
+        // No reserve: +reload does nothing (no fake reload, no animation).
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AK47, 10, false);
+        state.vuser[3].y = 0.0;
+        let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
+        assert_eq!(state.weapon.weapons[&28].m_f_in_reload, 0);
+        assert!(state.weapon.next_attack <= 0.0, "no reload timer armed");
+
+        // 5 rounds in reserve: the magazine tops up by 5 and the reserve is spent.
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AK47, 10, false);
+        state.vuser[3].y = 5.0;
+        let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
+        assert_eq!(state.weapon.weapons[&28].m_f_in_reload, 1);
+        for i in 0..400 {
+            let _ = step_cmd(&mut state, &mut extras, 0, 0, 10, 2 + i);
+        }
+        assert_eq!(state.weapon.weapons[&28].m_i_clip, 15);
+        assert_eq!(state.vuser[3].y, 0.0);
+    }
+
+    #[test]
+    fn gap_114_shotgun_reload_needs_reserve_and_spends_it_per_shell() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::M3, 5, false);
+        state.vuser[3].y = 0.0;
+        let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
+        assert_eq!(state.weapon.weapons[&21].m_f_in_special_reload, 0);
+
+        let (mut state, mut extras) = init_weapon_state(weapon_id::M3, 5, false);
+        state.vuser[3].y = 2.0;
+        let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
+        for i in 0..600 {
+            let _ = step_cmd(&mut state, &mut extras, 0, 0, 10, 2 + i);
+        }
+        assert_eq!(
+            state.weapon.weapons[&21].m_i_clip, 7,
+            "only 2 shells were available"
+        );
+        assert_eq!(state.vuser[3].y, 0.0);
+        assert_eq!(state.weapon.weapons[&21].m_f_in_special_reload, 0);
+    }
+
+    #[test]
+    fn gap_114_empty_shotgun_attack_does_not_start_reload_without_reserve() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::XM1014, 0, false);
+        state.vuser[3].y = 0.0;
+        let _ = step_cmd(&mut state, &mut extras, IN_ATTACK, 0, 10, 1);
+        assert_eq!(state.weapon.weapons[&5].m_f_in_special_reload, 0);
+        let (mut state, mut extras) = init_weapon_state(weapon_id::XM1014, 0, false);
+        let _ = step_cmd(&mut state, &mut extras, IN_ATTACK, 0, 10, 1);
+        assert_eq!(state.weapon.weapons[&5].m_f_in_special_reload, 1);
+    }
+
+    #[test]
+    fn gap_114_burst_in_flight_blocks_reload() {
+        for wid in [weapon_id::FAMAS, weapon_id::GLOCK18] {
+            let bit = if wid == weapon_id::FAMAS {
+                WPNSTATE_FAMAS_BURST_MODE
+            } else {
+                WPNSTATE_GLOCK18_BURST_MODE
+            };
+            let (mut state, mut extras) = init_weapon_state(wid, 10, false);
+            state
+                .weapon
+                .weapons
+                .get_mut(&(wid as u8))
+                .unwrap()
+                .m_i_weapon_state |= bit;
+            let (ev, _) = step_cmd(&mut state, &mut extras, IN_ATTACK, 0, 10, 1);
+            assert_eq!(ev.len(), 1, "wid {wid} first burst shot");
+            assert!(extras[&wid].burst_shots_fired > 0);
+            let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 2);
+            assert_eq!(
+                state.weapon.weapons[&(wid as u8)].m_f_in_reload,
+                0,
+                "wid {wid} cannot reload mid-burst"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_114_each_weapon_leaves_its_own_fire_idle_time() {
+        let table = [
+            (weapon_id::AK47, 1.9),
+            (weapon_id::M4A1, 1.5),
+            (weapon_id::GALIL, 1.28),
+            (weapon_id::FAMAS, 1.1),
+            (weapon_id::AUG, 1.9),
+            (weapon_id::SG552, 2.0),
+            (weapon_id::M249, 1.6),
+            (weapon_id::MP5N, 2.0),
+            (weapon_id::DEAGLE, 1.8),
+            (weapon_id::GLOCK18, 2.5),
+            (weapon_id::USP, 2.0),
+            (weapon_id::P228, 2.0),
+            (weapon_id::AWP, 1.8),
+            (weapon_id::SCOUT, 2.0),
+            (weapon_id::G3SG1, 1.8),
+            (weapon_id::SG550, 1.8),
+        ];
+        for (wid, want) in table {
+            let (state, ev, _) = gap_114_fire_once(wid, 20, |_| {});
+            assert!(!ev.is_empty(), "wid {wid} must fire");
+            let idle = state.weapon.weapons[&(wid as u8)].m_fl_time_weapon_idle;
+            assert!(
+                (idle - (want - 0.01)).abs() < 1e-3,
+                "wid {wid}: idle {idle}, want {want} less one 10 ms command"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_114_knife_stab_leaves_idle_timer_alone() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::KNIFE, -1, false);
+        let _ = step_cmd(&mut state, &mut extras, IN_ATTACK2, 0, 10, 1);
+        let w = &state.weapon.weapons[&29];
+        assert!(w.m_fl_next_primary_attack > 0.9, "stab miss waits 1.0 s");
+        assert!(
+            w.m_fl_time_weapon_idle <= 0.0,
+            "Stab does not set the idle time"
+        );
+    }
+
+    #[test]
+    fn gap_114_usp_and_shotgun_event_args_match_the_server() {
+        let (_, ev, _) = gap_114_fire_once(weapon_id::USP, 12, |s| {
+            s.punchangle = glam::Vec3::new(1.0, 2.0, 0.0);
+        });
+        assert_eq!(ev[0].args.iparam1, 100);
+        assert_eq!(ev[0].args.iparam2, 0, "USPFire sends 0, not punch.y * 100");
+        let (_, ev, _) = gap_114_fire_once(weapon_id::XM1014, 1, |_| {});
+        let a = &ev[0].args;
+        assert_eq!((a.iparam1, a.iparam2, a.bparam1), (7, 0, 1));
+        assert_eq!((a.fparam1, a.fparam2), (0.0, 0.0));
+        let (_, ev, _) = gap_114_fire_once(weapon_id::M3, 5, |_| {});
+        let a = &ev[0].args;
+        assert_eq!((a.iparam1, a.iparam2, a.bparam1, a.fparam1), (0, 0, 0, 0.0));
+    }
+
+    #[test]
+    fn gap_114_xm1014_shell_insert_plays_the_item_channel_reload_sound() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::XM1014, 3, false);
+        let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
+        let mut found = None;
+        for i in 0..200 {
+            let (_, snd) = step_cmd(&mut state, &mut extras, 0, 0, 10, 100 + i);
+            if let Some(s) = snd
+                .into_iter()
+                .find(|s| s.sample.starts_with("weapons/reload"))
+            {
+                found = Some(s);
+                break;
+            }
+        }
+        let s = found.expect("XM1014 shell insert sound");
+        assert_eq!(s.channel, 3, "CHAN_ITEM");
+        assert_eq!(s.volume, 1.0);
+        assert!((85..=116).contains(&s.pitch), "pitch {}", s.pitch);
+    }
+
+    #[test]
+    fn gap_114_releasing_the_trigger_keeps_the_accuracy() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AK47, 30, false);
+        for i in 0..80 {
+            let _ = step_cmd(&mut state, &mut extras, IN_ATTACK, IN_ATTACK, 10, i);
+        }
+        let fired = extras[&weapon_id::AK47].accuracy;
+        assert!(fired > 0.2, "sustained fire spoils accuracy ({fired})");
+        let _ = step_cmd(&mut state, &mut extras, 0, IN_ATTACK, 10, 99);
+        assert_eq!(extras[&weapon_id::AK47].accuracy, fired);
     }
 
     #[test]

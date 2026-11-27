@@ -26,6 +26,8 @@ fn setup_weapon_state(wid: i32, clip: i32) -> (LocalState, BTreeMap<i32, Predict
     state.weapon.weapon_id = wid;
     state.weapon.fov = DEFAULT_FOV;
     state.maxspeed = 250.0;
+    // `clientdata.vuser4`: (ammo type, reserve rounds) as the server sends them.
+    state.vuser[3] = glam::Vec3::new(1.0, 90.0, 0.0);
     state.weapon.weapons.insert(
         wid as u8,
         GoldSrcWeaponData {

@@ -96,6 +96,10 @@ impl ClientCvars {
             ("team", "", userinfo | CVAR_FILTERABLE),
             ("skin", "", userinfo | CVAR_FILTERABLE),
             ("cl_nointerp", "0", 0),
+            // `hw.dll` / `client.dll`: all default to 1.
+            ("r_bmodelinterp", "1", 0),
+            ("cl_fixmodelinterpolationartifacts", "1", 0),
+            ("cl_gaitestimation", "1", 0),
             // Task 5 (prediction.rs): `cl_nopred`, `cl_nosmooth`, `cl_smoothtime` (cl_pmove.c).
             ("cl_nopred", "0", 0),
             ("cl_nosmooth", "0", CVAR_ARCHIVE),

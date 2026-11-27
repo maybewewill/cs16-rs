@@ -52,7 +52,7 @@ pub struct InterpSettings {
     pub interp: f32,
     /// `cl_nointerp`.
     pub nointerp: bool,
-    /// `cl_bmodelinterp` (default 1).
+    /// `r_bmodelinterp` (default 1).
     pub bmodel_interp: bool,
     /// `cl_fixmodelinterpolationartifacts` (default 1).
     pub fix_model_interp_artifacts: bool,
@@ -118,6 +118,8 @@ impl InterpSettings {
             interp
         };
         self.nointerp = cvars.float("cl_nointerp") > 0.0;
+        self.bmodel_interp = cvars.float("r_bmodelinterp") != 0.0;
+        self.fix_model_interp_artifacts = cvars.float("cl_fixmodelinterpolationartifacts") != 0.0;
     }
 }
 
@@ -773,9 +775,38 @@ pub(crate) fn emit_entities(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cvars::ClientCvars;
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).abs().max_element() < 0.05
+    }
+
+    #[test]
+    fn gap_109_apply_cvars_reads_bmodel_and_artifact_fix_cvars() {
+        let mut cvars = ClientCvars::new();
+        let mut settings = InterpSettings::default();
+        settings.apply_cvars(&cvars);
+        assert!(settings.bmodel_interp && settings.fix_model_interp_artifacts);
+        cvars.set("r_bmodelinterp", "0");
+        cvars.set("cl_fixmodelinterpolationartifacts", "0");
+        settings.apply_cvars(&cvars);
+        assert!(!settings.bmodel_interp);
+        assert!(!settings.fix_model_interp_artifacts);
+        assert_eq!(cvars.float("cl_gaitestimation"), 1.0);
+    }
+
+    #[test]
+    fn gap_109_bmodel_interp_off_draws_brush_at_newest_state() {
+        let mut ent = ClientEntity::new(7);
+        ent.model = Some(ModelKind::Brush);
+        ent.curstate.origin = Vec3::new(100.0, 0.0, 0.0);
+        ent.curstate.animtime = 2.0;
+        let settings = InterpSettings {
+            bmodel_interp: false,
+            ..InterpSettings::default()
+        };
+        assert!(interpolate_model(&mut ent, 2.05, 8, &settings, None));
+        assert_eq!(ent.origin, Vec3::new(100.0, 0.0, 0.0));
     }
 
     #[test]

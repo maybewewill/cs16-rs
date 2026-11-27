@@ -40,6 +40,22 @@ struct DecalUniforms {
     gamma_params: [f32; 4],
 }
 
+/// First decal of the local `tempdecal.wad` / `pldecal.wad`, but only for the local player.
+fn local_spray_fallback(
+    player: u8,
+    local: Option<u8>,
+    tempdecal: Option<&WadArchive>,
+    pldecal: Option<&WadArchive>,
+) -> Option<cs_assets::wad::DecodedTexture> {
+    if local != Some(player) {
+        return None;
+    }
+    [tempdecal, pldecal].into_iter().flatten().find_map(|wad| {
+        let first = *wad.entry_names().first()?;
+        wad.decode_decal(first).ok().flatten()
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct DecalSpawn {
     pub origin: Vec3,
@@ -452,6 +468,8 @@ pub struct DecalRenderer {
     tempdecal_wad: Option<Option<WadArchive>>,
     pldecal_wad: Option<Option<WadArchive>>,
     player_spray_wads: HashMap<u8, WadArchive>,
+    /// Client index (`1..=32`) of the local player, whose sprays may come from the local WADs.
+    local_spray_player: Option<u8>,
     md5_spray_wads: HashMap<[u8; 16], WadArchive>,
     cached_decal_index: Option<Arc<DecalSpatialIndex>>,
     textures: Vec<CachedDecalTex>,
@@ -661,6 +679,7 @@ impl DecalRenderer {
             tempdecal_wad: None,
             pldecal_wad: None,
             player_spray_wads: HashMap::new(),
+            local_spray_player: None,
             md5_spray_wads: HashMap::new(),
             cached_decal_index: None,
             textures: Vec::new(),
@@ -702,6 +721,14 @@ impl DecalRenderer {
     /// Number of decal textures currently cached on the GPU.
     pub fn cached_texture_count(&self) -> usize {
         self.textures.len()
+    }
+
+    /// Sets the local player's client index (`1..=32`) for `TE_PLAYERDECAL` sprays.
+    pub fn set_local_spray_player(&mut self, player: Option<u8>) {
+        if self.local_spray_player != player {
+            self.local_spray_player = player;
+            self.tex_name_to_id.retain(|k, _| !k.starts_with("spray:"));
+        }
     }
 
     /// Register or replace a per-player custom `tempdecal.wad` spray archive (`TE_PLAYERDECAL`).
@@ -888,20 +915,15 @@ impl DecalRenderer {
                     decoded = Some(d);
                 }
             }
-            // 3. Fallback to local `tempdecal.wad` / `pldecal.wad`.
+            // 3. The local player's own `tempdecal.wad` / `pldecal.wad`, only for the local
+            //    player: a remote player's spray waits for its `svc_customization`.
             if decoded.is_none() {
-                for wad in [&self.tempdecal_wad, &self.pldecal_wad]
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    if let Some(&first) = wad.entry_names().first()
-                        && let Ok(Some(d)) = wad.decode_decal(first)
-                    {
-                        decoded = Some(d);
-                        break;
-                    }
-                }
+                decoded = local_spray_fallback(
+                    p,
+                    self.local_spray_player,
+                    self.tempdecal_wad.as_ref().and_then(Option::as_ref),
+                    self.pldecal_wad.as_ref().and_then(Option::as_ref),
+                );
             }
         }
         if decoded.is_none()
@@ -1408,6 +1430,53 @@ impl DecalRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gap_153_spray_wad(name: &[u8; 6]) -> cs_assets::wad::WadArchive {
+        let (width, height) = (16u32, 16u32);
+        let mip0 = (width * height) as usize;
+        let mip1 = ((width / 2) * (height / 2)) as usize;
+        let mip2 = ((width / 4) * (height / 4)) as usize;
+        let mip3 = ((width / 8) * (height / 8)) as usize;
+        let mut miptex = vec![0u8; 40 + mip0 + mip1 + mip2 + mip3 + 2 + 256 * 3];
+        miptex[0..6].copy_from_slice(name);
+        miptex[16..20].copy_from_slice(&width.to_le_bytes());
+        miptex[20..24].copy_from_slice(&height.to_le_bytes());
+        let off0 = 40u32;
+        let off3 = off0 + (mip0 + mip1 + mip2) as u32;
+        miptex[24..28].copy_from_slice(&off0.to_le_bytes());
+        miptex[36..40].copy_from_slice(&off3.to_le_bytes());
+        let pal_hdr = off3 as usize + mip3;
+        miptex[pal_hdr..pal_hdr + 2].copy_from_slice(&256u16.to_le_bytes());
+        let last = pal_hdr + 2 + 255 * 3;
+        miptex[last..last + 3].copy_from_slice(&[0, 0, 255]);
+        let dir_off = 12 + miptex.len();
+        let mut wad = Vec::new();
+        wad.extend_from_slice(b"WAD3");
+        wad.extend_from_slice(&1u32.to_le_bytes());
+        wad.extend_from_slice(&(dir_off as u32).to_le_bytes());
+        wad.extend_from_slice(&miptex);
+        let mut dir = [0u8; 32];
+        dir[0..4].copy_from_slice(&12u32.to_le_bytes());
+        dir[4..8].copy_from_slice(&(miptex.len() as u32).to_le_bytes());
+        dir[8..12].copy_from_slice(&(miptex.len() as u32).to_le_bytes());
+        dir[12] = cs_assets::wad::DECAL_MIPTEX_TYPE;
+        dir[16..22].copy_from_slice(name);
+        wad.extend_from_slice(&dir);
+        WadArchive::parse(wad).expect("synthetic spray wad")
+    }
+
+    #[test]
+    fn gap_153_local_wad_spray_never_clobbers_remote_players() {
+        let temp = gap_153_spray_wad(b"{mine ");
+        let pl = gap_153_spray_wad(b"{pl00 ");
+        // The local player (client 3) uses its own WAD, tempdecal first then pldecal.
+        let mine = local_spray_fallback(3, Some(3), Some(&temp), Some(&pl)).expect("local spray");
+        assert_eq!((mine.width, mine.height), (16, 16));
+        assert!(local_spray_fallback(3, Some(3), None, Some(&pl)).is_some());
+        // A remote player with no customization yet gets nothing from the local files.
+        assert!(local_spray_fallback(5, Some(3), Some(&temp), Some(&pl)).is_none());
+        assert!(local_spray_fallback(5, None, Some(&temp), Some(&pl)).is_none());
+    }
 
     #[test]
     fn polygon_clip_bounds_uvs_to_unit_square() {

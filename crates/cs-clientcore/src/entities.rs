@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use cs_proto48::delta::GoldSrcEntityState;
+use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
 use cs_proto48::messages::ENTITY_NORMAL;
 use glam::Vec3;
 
@@ -150,7 +150,7 @@ pub struct ClientEntity {
 }
 
 impl ClientEntity {
-    fn new(index: u16) -> Self {
+    pub(crate) fn new(index: u16) -> Self {
         Self {
             index,
             player: false,
@@ -363,13 +363,20 @@ impl EntityStore {
 
     /// `CL_ProcessPacket`: applies a frame to the entities it names.
     ///
-    /// Not ported here: `pfnTxferLocalOverrides` (the local player's state takes the
-    /// `clientdata` origin and velocity: prediction, task 5) and `CL_CheckPredictionError`.
+    /// The local player's new state goes through `pfnTxferLocalOverrides` (`clientdata` origin
+    /// and `iuser4`). `CL_CheckPredictionError` lives with the prediction.
     pub fn process_packet(&mut self, frame: &Frame, cx: &ProcessContext<'_>) {
+        let local_number = u16::from(self.playernum) + 1;
         for fe in &frame.entities {
             let number = fe.state.number;
             if number >= MAX_ENTITIES {
                 continue;
+            }
+            let mut new_state = fe.state.clone();
+            if number == local_number
+                && let Some(cd) = frame.clientdata.as_ref()
+            {
+                txfer_local_overrides(&mut new_state, cd);
             }
             // `CL_ProcessEntityUpdate` reads the origin of the entity this one follows.
             let aiment_origin = (fe.state.movetype == movetype::FOLLOW
@@ -385,7 +392,7 @@ impl EntityStore {
             ent.player = player;
 
             // Shuffle the states.
-            ent.prevstate = std::mem::replace(&mut ent.curstate, fe.state.clone());
+            ent.prevstate = std::mem::replace(&mut ent.curstate, new_state);
             ent.prev_msg_time = ent.cur_msg_time;
             ent.cur_msg_time = cx.mtime as f32;
             ent.messagenum = cx.parsecount;
@@ -396,6 +403,13 @@ impl EntityStore {
             }
         }
     }
+}
+
+/// `HUD_TxferLocalOverrides`: the local player's entity state takes what the server sent in
+/// `clientdata` (full-precision origin, and the `iuser4` fire-prevention flag).
+pub fn txfer_local_overrides(state: &mut GoldSrcEntityState, client: &GoldSrcClientData) {
+    state.origin = client.origin;
+    state.iuser4 = client.iuser4;
 }
 
 /// `CL_ProcessEntityUpdate`: changes since a new frame arrived.
@@ -477,6 +491,62 @@ fn normalize_angles(angles: &mut Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_109_local_player_state_takes_clientdata_origin() {
+        let mut store = EntityStore {
+            max_clients: 8,
+            playernum: 2, // entity number 3
+            ..EntityStore::default()
+        };
+        let local = GoldSrcEntityState {
+            number: 3,
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            ..GoldSrcEntityState::default()
+        };
+        let other = GoldSrcEntityState {
+            number: 4,
+            ..local.clone()
+        };
+        let cd = GoldSrcClientData {
+            origin: Vec3::new(10.25, 20.5, 30.75),
+            iuser4: 5,
+            ..GoldSrcClientData::default()
+        };
+        let frame = Frame {
+            valid: true,
+            entities: vec![
+                crate::frames::FrameEntity {
+                    state: local,
+                    is_new: true,
+                },
+                crate::frames::FrameEntity {
+                    state: other,
+                    is_new: true,
+                },
+            ],
+            clientdata: Some(cd.clone()),
+            ..Frame::default()
+        };
+        let models = PrecacheTables::default();
+        let settings = InterpSettings::default();
+        let cx = ProcessContext {
+            parsecount: 1,
+            mtime: 1.0,
+            time: 1.0,
+            models: &models,
+            settings: &settings,
+        };
+        store.process_packet(&frame, &cx);
+        let me = store.ents.get(&3).expect("local");
+        assert_eq!(me.curstate.origin, cd.origin);
+        assert_eq!(me.curstate.iuser4, 5);
+        // Another player keeps its own wire origin.
+        assert_eq!(
+            store.ents.get(&4).unwrap().curstate.origin,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+    }
 
     #[test]
     fn model_kind_follows_the_name() {
