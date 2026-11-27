@@ -1,5 +1,5 @@
 //! Texture filtering modes (`gl_texturemode` + `gl_ansio`), POT mipmap generation, dynamic
-//! light pool (`TE_DLIGHT`, `TE_ELIGHT`, muzzleflashes), and flashlight spotlight raycasts.
+//! light pool (`TE_DLIGHT`, `TE_ELIGHT`, muzzleflashes), and the retail flashlight dlights.
 
 use bytemuck::{Pod, Zeroable};
 use cs_assets::gamma::GammaTables;
@@ -508,16 +508,6 @@ pub fn upload_rgba_texture_mipmapped(
     )
 }
 
-/// Flashlight or directional cone light (`EF_DIMLIGHT` / `impulse 100`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpotLight {
-    pub origin: Vec3,
-    pub dir: Vec3,
-    pub radius: f32,
-    pub cos_half_angle: f32,
-    pub color: [f32; 3],
-}
-
 /// Compact uniform buffer holding active world dynamic lights and spotlights (720 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -603,7 +593,7 @@ impl DLightPool {
         add
     }
 
-    pub fn pack_uniform(&self, cam_pos: Vec3, spotlights: &[SpotLight]) -> GpuLightsUniform {
+    pub fn pack_uniform(&self, cam_pos: Vec3) -> GpuLightsUniform {
         let mut out = GpuLightsUniform::default();
         let mut sorted: Vec<&DynamicLight> =
             self.dlights.iter().filter(|l| l.radius > 1.0).collect();
@@ -622,66 +612,64 @@ impl DLightPool {
                 1.0,
             ];
         }
-        let ns = spotlights.len().min(MAX_GPU_SPOTLIGHTS);
-        for (i, s) in spotlights.iter().take(ns).enumerate() {
-            let dir = s.dir.normalize_or_zero();
-            out.spot_pos_rad[i] = [s.origin.x, s.origin.y, s.origin.z, s.radius];
-            out.spot_dir_cos[i] = [dir.x, dir.y, dir.z, s.cos_half_angle];
-            out.spot_col[i] = [s.color[0], s.color[1], s.color[2], 1.0];
-        }
-        out.counts = [nd as u32, ns as u32, 0, 0];
+        out.counts = [nd as u32, 0, 0, 0];
         out
     }
 }
 
-/// Base deterministic dlight key for flashlight wall-bounce lights (`3000 + entity_num`),
-/// ensuring [`DLightPool::add_light`] updates in place rather than stacking duplicate dlights.
-pub const FLASHLIGHT_BOUNCE_KEY_BASE: u16 = 3000;
-
-/// Trace a GoldSrc flashlight ray from `origin` along `forward` for `entity_num`, returning a
-/// spotlight plus a soft bounce point light with deterministic key `3000 + entity_num`.
-pub fn compute_flashlight_spot_for_entity(
-    entity_num: u16,
-    origin: Vec3,
+/// Retail `EF_DIMLIGHT` on the local player (hw.dll flashlight): a point dlight at the end of a
+/// 2000-unit trace from the eye along the view angles, key 1, radius 80, grey
+/// `(min(1, 500 / dist))^2 * 255`, dying 0.2 s after `now`.
+pub fn local_flashlight_dlight(
+    eye: Vec3,
     forward: Vec3,
     collision: Option<&WorldCollision>,
     now: f64,
-) -> (SpotLight, Option<DynamicLight>) {
+) -> DynamicLight {
+    const REACH: f32 = 2000.0;
     let dir = forward.normalize_or_zero();
-    let max_dist = 2048.0f32;
-    let end = origin + dir * max_dist;
-    let hit_dist = collision
-        .map(|c| c.trace_world(origin, end, Hull::Point).fraction * max_dist)
-        .unwrap_or(max_dist);
-    let spot = SpotLight {
-        origin,
-        dir,
-        radius: hit_dist.clamp(64.0, 1200.0),
-        cos_half_angle: 22.0f32.to_radians().cos(),
-        color: [0.95, 0.93, 0.85],
-    };
-    let bounce = (hit_dist < max_dist).then(|| DynamicLight {
-        key: FLASHLIGHT_BOUNCE_KEY_BASE.saturating_add(entity_num),
+    let end = eye + dir * REACH;
+    let fraction = collision.map_or(1.0, |c| c.trace_world(eye, end, Hull::Point).fraction);
+    let dist = fraction * REACH;
+    let k = if dist > 0.0 { (500.0 / dist).min(1.0) } else { 1.0 };
+    let grey = (k * k * 255.0).clamp(0.0, 255.0) as u8;
+    DynamicLight {
+        key: 1,
         entity_light: false,
-        origin: origin + dir * (hit_dist - 4.0).max(0.0),
-        radius: (128.0 - hit_dist * 0.05).clamp(48.0, 128.0),
-        color: [220, 215, 195],
-        die: now + 0.05,
+        origin: eye + dir * dist,
+        radius: 80.0,
+        color: [grey; 3],
+        die: now + 0.2,
         decay: 0.0,
-    });
-    (spot, bounce)
+    }
 }
 
-/// Trace a GoldSrc flashlight ray from `origin` along `forward`, returning a spotlight plus a
-/// soft bounce point light near the wall hit point (keyed deterministically at `3000` for the
-/// local player; use [`compute_flashlight_spot_for_entity`] for remote players).
-pub fn compute_flashlight_spot(
-    origin: Vec3,
-    forward: Vec3,
-    collision: Option<&WorldCollision>,
-    now: f64,
-) -> (SpotLight, Option<DynamicLight>) {
-    compute_flashlight_spot_for_entity(0, origin, forward, collision, now)
+/// Retail `EF_BRIGHTLIGHT`: a point dlight 16 units above the origin, radius 500, colour 250.
+pub fn brightlight_dlight(entity_key: u16, origin: Vec3, now: f64) -> DynamicLight {
+    DynamicLight {
+        key: entity_key,
+        entity_light: false,
+        origin: origin + Vec3::new(0.0, 0.0, 16.0),
+        radius: 500.0,
+        color: [250, 250, 250],
+        die: now + 0.2,
+        decay: 0.0,
+    }
+}
+
+/// Retail `EF_DIMLIGHT` on any other entity: a point dlight at the entity origin, radius
+/// `200 + jitter` (`jitter` in `0..32`, retail `rand() & 31`), colour 100, dying 0.001 s after
+/// `now`, keyed by the entity index.
+pub fn entity_dimlight_dlight(entity_key: u16, origin: Vec3, jitter: u8, now: f64) -> DynamicLight {
+    DynamicLight {
+        key: entity_key,
+        entity_light: false,
+        origin,
+        radius: 200.0 + f32::from(jitter & 31),
+        color: [100, 100, 100],
+        die: now + 0.001,
+        decay: 0.0,
+    }
 }
 
 #[cfg(test)]
@@ -744,16 +732,14 @@ mod tests {
         pool.step(2.0, 1.0);
         assert!((pool.dlights[0].radius - 130.0).abs() < 1e-4);
 
-        let (spot, bounce) = compute_flashlight_spot(Vec3::ZERO, Vec3::X, None, 2.0);
-        assert!(bounce.is_none());
-        let u = pool.pack_uniform(Vec3::ZERO, &[spot]);
+        let u = pool.pack_uniform(Vec3::ZERO);
         assert_eq!(u.counts[0], 1);
-        assert_eq!(u.counts[1], 1);
+        assert_eq!(u.counts[1], 0, "no spotlights: retail has only point dlights");
         assert!(u.dlight_col[0][0] > 0.9);
     }
 
     #[test]
-    fn flashlight_bounce_key_is_deterministic_and_alpha_weighted_mips_avoid_dark_fringe() {
+    fn alpha_weighted_mips_avoid_dark_fringe() {
         // Alpha-weighted mipmaps keep opaque texel RGB un-darkened next to transparent black texels.
         let src = [
             240u8, 220, 40, 255, 0, 0, 0, 0, //
@@ -776,21 +762,5 @@ mod tests {
         assert_eq!(mips[1].2[2], 40);
         assert_eq!(mips[1].2[3], 63);
 
-        // Deterministic bounce key `3000 + entity_num` updates in place in DLightPool.
-        let mut pool = DLightPool::default();
-        for frame in 0..5 {
-            pool.add_light(DynamicLight {
-                key: FLASHLIGHT_BOUNCE_KEY_BASE + 1,
-                entity_light: false,
-                origin: Vec3::new(100.0 + frame as f32, 0.0, 0.0),
-                radius: 96.0,
-                color: [220, 215, 195],
-                die: 10.0,
-                decay: 0.0,
-            });
-        }
-        assert_eq!(pool.dlights.len(), 1);
-        assert_eq!(pool.dlights[0].key, 3001);
-        assert_ne!(FLASHLIGHT_BOUNCE_KEY_BASE, 0);
     }
 }

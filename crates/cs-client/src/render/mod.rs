@@ -2597,13 +2597,13 @@ mod tests {
         assert!(at(ScenePass::WorldTranslucent) < at(ScenePass::Sprites));
     }
 
-    /// GAP-139: point dlights (gunshots, the flashlight's wall bounce keyed `3000 + entity`) reach
+    /// GAP-139: point dlights (gunshots, the flashlight's trace-end light keyed 1) reach
     /// the world through the CPU lightmap path (`R_AddDynamicLights`); `bsp.wgsl` adds only the
     /// flashlight cone on top, so a dlight is never applied twice. This drives the real chain:
     /// `DLightPool` -> `pack_uniform` -> `lights_to_bsp_dlights` -> `rebuild_with_dlights`.
     #[test]
     fn gap_139_pool_dlights_brighten_lightmap_texels_through_the_uniform() {
-        use crate::render::lighting::{DLightPool, FLASHLIGHT_BOUNCE_KEY_BASE};
+        use crate::render::lighting::DLightPool;
         use cs_clientcore::tempents::DynamicLight;
         use cs_assets::bsp::{
             BspModel, Face, LIGHTMAP_ATLAS_SIZE, LightmapAtlas, Plane, TexInfo,
@@ -2716,7 +2716,7 @@ mod tests {
         // exact uniform the renderer receives.
         let mut pool = DLightPool::default();
         pool.add_light(DynamicLight {
-            key: FLASHLIGHT_BOUNCE_KEY_BASE + 5,
+            key: 1,
             entity_light: false,
             origin: Vec3::new(32.0, 32.0, 40.0),
             radius: 128.0,
@@ -2724,7 +2724,7 @@ mod tests {
             die: 10.0,
             decay: 0.0,
         });
-        let uniform = pool.pack_uniform(Vec3::new(0.0, 0.0, 100.0), &[]);
+        let uniform = pool.pack_uniform(Vec3::new(0.0, 0.0, 100.0));
         let (dl_buf, dl_count) = lights_to_bsp_dlights(&uniform);
         assert_eq!(dl_count, 1);
         assert_eq!(dl_buf[0].origin, Vec3::new(32.0, 32.0, 40.0));
