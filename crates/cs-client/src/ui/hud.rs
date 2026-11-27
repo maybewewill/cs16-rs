@@ -1238,13 +1238,19 @@ impl HudExtrasContext<'_> {
         if ct.is_finite() && ct > 0.0 {
             self.scr_centertime = ct;
         }
-        let mut nums = cvars
-            .get_str("con_color")
-            .split_whitespace()
-            .filter_map(|p| p.parse::<u8>().ok());
-        if let (Some(r), Some(g), Some(b)) = (nums.next(), nums.next(), nums.next()) {
-            self.con_color = [r, g, b];
+        if let Some(c) = parse_con_color(&cvars.get_str("con_color")) {
+            self.con_color = c;
         }
+    }
+}
+
+/// `con_color` cvar (`"R G B"`, 0..255 each) as used by the engine for console/notify text;
+/// `None` for anything that is not three bytes.
+pub fn parse_con_color(s: &str) -> Option<[u8; 3]> {
+    let mut nums = s.split_whitespace().filter_map(|p| p.parse::<u8>().ok());
+    match (nums.next(), nums.next(), nums.next()) {
+        (Some(r), Some(g), Some(b)) => Some([r, g, b]),
+        _ => None,
     }
 }
 
