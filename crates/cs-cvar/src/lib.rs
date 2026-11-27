@@ -139,6 +139,8 @@ pub enum EngineAction {
     LoadMap(String),
     Disconnect,
     Quit,
+    /// `quit prompt`: ask for confirmation (GameUI `QuitConfirmation`) before quitting.
+    QuitPrompt,
     ExecFile(String),
     WriteConfig,
     ToggleConsole,
@@ -398,6 +400,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("lastinv", "Switch to previously held weapon"),
     ("invnext", "Select next weapon in inventory"),
     ("invprev", "Select previous weapon in inventory"),
+    ("sizeup", "Increase the view size by 10"),
+    ("sizedown", "Decrease the view size by 10"),
     ("slot1", "Select weapon slot 1"),
     ("slot2", "Select weapon slot 2"),
     ("slot3", "Select weapon slot 3"),
@@ -1401,7 +1405,17 @@ impl CVarRegistry {
             "mcache" => actions.push(EngineAction::MCache),
             "delta_stats" => actions.push(EngineAction::DeltaStats),
             "delta_clear" => actions.push(EngineAction::DeltaClear),
+            // `quit prompt` (F10 in retail config.cfg) asks first; plain `quit` exits at once.
+            "quit" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("prompt")) => {
+                actions.push(EngineAction::QuitPrompt)
+            }
             "quit" | "exit" => actions.push(EngineAction::Quit),
+            "sizeup" | "sizedown" => {
+                // `SCR_SizeUp_f` / `SCR_SizeDown_f`: viewsize +/- 10, clamped to 30..=120.
+                let step = if cmd == "sizeup" { 10.0 } else { -10.0 };
+                let v = (self.get_f32("viewsize") + step).clamp(30.0, 120.0);
+                self.set("viewsize", format!("{v}"));
+            }
             "status" => actions.push(EngineAction::Status),
             "force_centerview" | "centerview" => actions.push(EngineAction::ForceCenterView),
             "noclip" => actions.push(EngineAction::ToggleNoclip),
@@ -2016,6 +2030,59 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gap_032_default_binds_cover_every_retail_config_cfg_bind() {
+        // Retail Build 10210 `cstrike/config.cfg` (`bind "KEY" "cmd"`), key names lowercased.
+        let retail: &[(&str, &str)] = &[
+            ("tab", "+showscores"), ("enter", "+attack"), ("escape", "cancelselect"),
+            ("space", "+jump"), ("'", "+moveup"), ("+", "sizeup"), (",", "buyammo1"),
+            ("-", "sizedown"), (".", "buyammo2"), ("/", "+movedown"), ("0", "slot10"),
+            ("1", "slot1"), ("2", "slot2"), ("3", "slot3"), ("4", "slot4"), ("5", "slot5"),
+            ("6", "slot6"), ("7", "slot7"), ("8", "slot8"), ("9", "slot9"), (";", "+mlook"),
+            ("=", "sizeup"), ("[", "invprev"), ("]", "invnext"), ("`", "toggleconsole"),
+            ("a", "+moveleft"), ("b", "buy"), ("c", "radio3"), ("d", "+moveright"),
+            ("e", "+use"), ("f", "impulse 100"), ("g", "drop"), ("h", "+commandmenu"),
+            ("i", "showbriefing"), ("k", "+voicerecord"), ("m", "chooseteam"),
+            ("n", "nightvision"), ("o", "buyequip"), ("q", "lastinv"), ("r", "+reload"),
+            ("s", "+back"), ("t", "impulse 201"), ("u", "messagemode2"), ("w", "+forward"),
+            ("x", "radio2"), ("y", "messagemode"), ("z", "radio1"),
+            ("uparrow", "+forward"), ("downarrow", "+back"), ("leftarrow", "+left"),
+            ("rightarrow", "+right"), ("alt", "+strafe"), ("ctrl", "+duck"),
+            ("shift", "+speed"), ("f1", "autobuy"), ("f2", "rebuy"), ("f5", "snapshot"),
+            ("f10", "quit prompt"), ("ins", "+klook"), ("pgdn", "+lookdown"),
+            ("pgup", "+lookup"), ("end", "force_centerview"), ("mwheeldown", "invnext"),
+            ("mwheelup", "invprev"), ("mouse1", "+attack"), ("mouse2", "+attack2"),
+            ("pause", "pause"),
+        ];
+        let reg = CVarRegistry::new_with_defaults();
+        for (key, cmd) in retail {
+            assert_eq!(reg.bind_for_key(key), Some(*cmd), "bind {key}");
+        }
+        // `~` is the same physical key as backquote and normalizes onto it.
+        assert_eq!(reg.bind_for_key("~"), Some("toggleconsole"));
+    }
+
+    #[test]
+    fn gap_032_sizeup_sizedown_step_viewsize_by_ten_within_30_to_120() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        reg.set("viewsize", "100");
+        reg.execute_script("sizeup");
+        assert_eq!(reg.get_f32("viewsize"), 110.0);
+        reg.execute_script("sizeup");
+        reg.execute_script("sizeup");
+        assert_eq!(reg.get_f32("viewsize"), 120.0, "clamped at full screen");
+        reg.execute_script("sizedown");
+        assert_eq!(reg.get_f32("viewsize"), 110.0);
+        for _ in 0..20 {
+            reg.execute_script("sizedown");
+        }
+        assert_eq!(reg.get_f32("viewsize"), 30.0, "clamped at the minimum");
+        // F10 in retail config.cfg is `quit prompt`: asks, plain `quit` does not.
+        assert_eq!(reg.execute_script("quit prompt"), vec![EngineAction::QuitPrompt]);
+        assert_eq!(reg.execute_script("quit"), vec![EngineAction::Quit]);
+    }
+
 
     #[test]
     fn executes_cvars_binds_aliases_and_roundtrips_config() {

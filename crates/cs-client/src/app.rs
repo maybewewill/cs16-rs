@@ -240,6 +240,8 @@ pub struct Cs16App {
     demo_player_ui: DemoPlayerUi,
     password_ui: ServerPasswordUi,
     disconnect_err_ui: DisconnectErrorDialog,
+    /// `quit prompt` confirmation (GameUI `QuitConfirmation`).
+    quit_prompt_open: bool,
     weapon_buckets: WeaponBucketState,
     titles: TitlesTable,
     overview_tex: Option<OverviewMapTex>,
@@ -464,6 +466,7 @@ impl Cs16App {
             demo_player_ui: DemoPlayerUi::default(),
             password_ui: ServerPasswordUi::default(),
             disconnect_err_ui: DisconnectErrorDialog::default(),
+            quit_prompt_open: false,
             weapon_buckets: WeaponBucketState::default(),
             titles,
             overview_tex: None,
@@ -693,6 +696,7 @@ impl Cs16App {
             || self.demo_player_ui.open
             || self.password_ui.open
             || self.disconnect_err_ui.open
+            || self.quit_prompt_open
             || !self.mod_transfer.pending_approvals().is_empty()
     }
 
@@ -1339,6 +1343,9 @@ impl Cs16App {
                         self.end_session();
                         self.cvars.info("Disconnected to main menu.");
                     }
+                    EngineAction::QuitPrompt => {
+                        self.quit_prompt_open = true;
+                    }
                     EngineAction::Quit => {
                         if self.cvars.is_dirty() {
                             self.save_config();
@@ -1384,6 +1391,8 @@ impl Cs16App {
                             self.demo_player_ui.open = false;
                         } else if self.password_ui.open {
                             self.password_ui.open = false;
+                        } else if self.quit_prompt_open {
+                            self.quit_prompt_open = false;
                         } else if self.disconnect_err_ui.open {
                             self.disconnect_err_ui.open = false;
                         } else if self.chat_ui.open {
@@ -3988,6 +3997,18 @@ impl Cs16App {
             .show(&rt.egui_ctx, &mut self.vgui_rt, &dlg_ctx);
         self.disconnect_err_ui
             .show(&rt.egui_ctx, &mut self.vgui_rt, &dlg_ctx);
+        let mut quit_from_prompt = false;
+        if self.quit_prompt_open {
+            let (title, text) = quit_prompt_texts(self.loc.as_ref());
+            match draw_quit_prompt(&rt.egui_ctx, &title, &text) {
+                Some(true) => {
+                    self.quit_prompt_open = false;
+                    quit_from_prompt = true;
+                }
+                Some(false) => self.quit_prompt_open = false,
+                None => {}
+            }
+        }
         let mod_decisions = draw_mod_approval_prompt(&rt.egui_ctx, &pending_mod_approvals);
         let mut mount_path_requested: Option<PathBuf> = None;
         let mut launch_demo_from_setup = false;
@@ -4473,7 +4494,7 @@ impl Cs16App {
         if open_console_from_setup {
             self.console_ui.open();
         }
-        if quit_from_setup {
+        if quit_from_setup || quit_from_prompt {
             pending_actions.push(EngineAction::Quit);
         }
         self.apply_demo_ui_actions(demo_actions);
@@ -5403,6 +5424,48 @@ fn should_use_100hz_cmd_grid(
         return false;
     }
     effective_fps_limit(fps_max, fps_override, active, max_clients).is_none_or(|f| f > 105.0)
+}
+
+/// Title and body of the `quit prompt` confirmation (`#GameUI_QuitConfirmation*`).
+fn quit_prompt_texts(loc: Option<&LocalizationTable>) -> (String, String) {
+    let get = |token: &str, fb: &str| {
+        loc.map(|l| l.resolve(token))
+            .filter(|r| !r.is_empty() && !r.starts_with('#'))
+            .unwrap_or(fb)
+            .to_string()
+    };
+    (
+        get("#GameUI_QuitConfirmationTitle", "Quit game"),
+        get(
+            "#GameUI_QuitConfirmationText",
+            "Do you wish to stop playing now?",
+        ),
+    )
+}
+
+/// Modal Yes/No quit confirmation: `Some(true)` = quit, `Some(false)` = stay, `None` = undecided.
+fn draw_quit_prompt(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
+    let mut decision = None;
+    egui::Window::new(title)
+        .id(egui::Id::new("cs16_quit_prompt"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(text);
+            ui.horizontal(|ui| {
+                if ui.button("Yes").clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("No").clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        decision = Some(false);
+    }
+    decision
 }
 
 /// Converts 1-based `HudState.players` entity keys to 0-based `ScoreRow.slot` and `names` keys.
