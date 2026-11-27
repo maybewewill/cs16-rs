@@ -318,6 +318,46 @@ impl OfflineAudioMixer {
     }
 }
 
+/// Down-mix interleaved device frames of any cpal sample type to normalized mono `f32`.
+fn downmix_to_mono<T: cpal::SizedSample>(data: &[T], channels: usize) -> Vec<f32>
+where
+    f32: cpal::FromSample<T>,
+{
+    let channels = channels.max(1);
+    data.chunks(channels)
+        .map(|frame| {
+            let sum: f32 = frame
+                .iter()
+                .map(|&s| cpal::Sample::to_sample::<f32>(s))
+                .sum();
+            sum / (frame.len() as f32)
+        })
+        .collect()
+}
+
+fn build_mic_stream<T>(
+    device: &cpal::Device,
+    cfg: cpal::StreamConfig,
+    channels: usize,
+    tx: mpsc::SyncSender<Vec<f32>>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: cpal::SizedSample + Send + 'static,
+    f32: cpal::FromSample<T>,
+{
+    device.build_input_stream(
+        cfg,
+        move |data: &[T], _| {
+            let mono = downmix_to_mono(data, channels);
+            if !mono.is_empty() {
+                let _ = tx.try_send(mono);
+            }
+        },
+        |err| warn!(%err, "voice mic input stream error"),
+        None,
+    )
+}
+
 struct MicCapture {
     _stream: cpal::Stream,
     sample_rate: u32,
@@ -334,62 +374,29 @@ impl MicCapture {
         let sample_format = config.sample_format();
         let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
         let stream_cfg: cpal::StreamConfig = config.into();
-        let err_fn = |err| warn!(%err, "voice mic input stream error");
         let stream = match sample_format {
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                stream_cfg,
-                move |data: &[f32], _| {
-                    let mut mono_buf = Vec::with_capacity(data.len() / channels);
-                    for frame in data.chunks(channels) {
-                        let mono = frame.iter().sum::<f32>() / (frame.len() as f32);
-                        mono_buf.push(mono);
-                    }
-                    if !mono_buf.is_empty() {
-                        let _ = tx.try_send(mono_buf);
-                    }
-                },
-                err_fn,
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                stream_cfg,
-                move |data: &[i16], _| {
-                    let mut mono_buf = Vec::with_capacity(data.len() / channels);
-                    for frame in data.chunks(channels) {
-                        let sum: f32 = frame.iter().map(|&s| f32::from(s) / 32768.0).sum();
-                        mono_buf.push(sum / (frame.len() as f32));
-                    }
-                    if !mono_buf.is_empty() {
-                        let _ = tx.try_send(mono_buf);
-                    }
-                },
-                err_fn,
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_input_stream(
-                stream_cfg,
-                move |data: &[u16], _| {
-                    let mut mono_buf = Vec::with_capacity(data.len() / channels);
-                    for frame in data.chunks(channels) {
-                        let sum: f32 = frame
-                            .iter()
-                            .map(|&s| (f32::from(s) - 32768.0) / 32768.0)
-                            .sum();
-                        mono_buf.push(sum / (frame.len() as f32));
-                    }
-                    if !mono_buf.is_empty() {
-                        let _ = tx.try_send(mono_buf);
-                    }
-                },
-                err_fn,
-                None,
-            ),
+            cpal::SampleFormat::F32 => build_mic_stream::<f32>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::F64 => build_mic_stream::<f64>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::I8 => build_mic_stream::<i8>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::I16 => build_mic_stream::<i16>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::I24 => {
+                build_mic_stream::<cpal::I24>(&device, stream_cfg, channels, tx)
+            }
+            cpal::SampleFormat::I32 => build_mic_stream::<i32>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::I64 => build_mic_stream::<i64>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::U8 => build_mic_stream::<u8>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::U16 => build_mic_stream::<u16>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::U24 => {
+                build_mic_stream::<cpal::U24>(&device, stream_cfg, channels, tx)
+            }
+            cpal::SampleFormat::U32 => build_mic_stream::<u32>(&device, stream_cfg, channels, tx),
+            cpal::SampleFormat::U64 => build_mic_stream::<u64>(&device, stream_cfg, channels, tx),
             other => {
                 warn!(format = ?other, "unsupported microphone sample format");
                 return None;
             }
-        }
-        .ok()?;
+        };
+        let stream = stream.ok()?;
         stream.play().ok()?;
         Some(Self {
             _stream: stream,
@@ -1154,6 +1161,21 @@ mod tests {
             })
             .collect();
         encode_test_wav_pcm16(22_050, 1, &pcm, None, None)
+    }
+
+    #[test]
+    fn gap_133_mic_downmix_handles_i32_u8_i24_and_f64() {
+        let i32_mono = downmix_to_mono::<i32>(&[i32::MAX / 2, i32::MIN / 2], 1);
+        assert!((i32_mono[0] - 0.5).abs() < 1e-3 && (i32_mono[1] + 0.5).abs() < 1e-3);
+        // u8 origin is 128; stereo frame (255, 1) averages to ~0.
+        let u8_mono = downmix_to_mono::<u8>(&[255, 1, 128, 128], 2);
+        assert_eq!(u8_mono.len(), 2);
+        assert!(u8_mono[0].abs() < 0.02 && u8_mono[1].abs() < 1e-6);
+        let f64_mono = downmix_to_mono::<f64>(&[0.5, -0.25, 1.0], 3);
+        assert!((f64_mono[0] - 0.416_667).abs() < 1e-4);
+        let i24 = cpal::I24::new(1 << 22).expect("i24");
+        let i24_mono = downmix_to_mono::<cpal::I24>(&[i24], 1);
+        assert!((i24_mono[0] - 0.5).abs() < 1e-3);
     }
 
     fn rms(samples: &[f32]) -> f32 {
