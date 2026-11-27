@@ -2713,12 +2713,18 @@ impl ViewBuilder {
                 } else {
                     0
                 };
-                let tex = self.surface_char_at(
-                    tr.pos,
-                    tr.normal,
-                    tr.brush.map(|i| &targets[i].collider),
-                );
-                sounds.push(crate::audio::retail_texture_sound(tex, tr.pos, &mut rng));
+                // `sub_100029F0` (`EV_HLDM_CheckTexture`): a hit on an entity has texture type 0
+                // (flesh for a player), only the world is looked up. Buckshot (type 4) never
+                // calls it at all: no texture sound, and the previous (initially zero) type.
+                let buckshot = matches!(fire.bullet, BulletType::Buckshot);
+                let tex = if buckshot || tr.brush.is_some() {
+                    0
+                } else {
+                    self.surface_char_at(tr.pos, tr.normal, None)
+                };
+                if !buckshot {
+                    sounds.push(crate::audio::retail_texture_sound(tex, tr.pos, &mut rng));
+                }
                 let factor = match tex {
                     b'C' => {
                         style.rgb = [65, 65, 65];
@@ -4382,6 +4388,11 @@ mod tests {
 
     /// A BSP with one wall slab spanning `x in [near, far]` (solid) in an otherwise empty world.
     fn slab_bsp(near: f32, far: f32) -> cs_assets::bsp::BspMap {
+        slabs_bsp(&[(near, far)])
+    }
+
+    /// Like [`slab_bsp`] with several slabs, `[(near, far)]` in increasing `x`.
+    fn slabs_bsp(slabs: &[(f32, f32)]) -> cs_assets::bsp::BspMap {
         use cs_assets::bsp::{BspMap, BspModel, Leaf, LightmapAtlas, Node, Plane};
         use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID};
         let big = 16384i16;
@@ -4401,39 +4412,38 @@ mod tests {
             spawns: Vec::new(),
             hostage_spawns: Vec::new(),
             brush_entities: Vec::new(),
-            planes: vec![
-                Plane {
+            planes: slabs
+                .iter()
+                .flat_map(|&(near, far)| [near, far])
+                .map(|dist| Plane {
                     normal: Vec3::X,
-                    dist: near,
+                    dist,
                     plane_type: 0,
-                },
-                Plane {
-                    normal: Vec3::X,
-                    dist: far,
-                    plane_type: 0,
-                },
-            ],
+                })
+                .collect(),
             vertices_raw: Vec::new(),
             visibility: Vec::new(),
-            // x > near -> second plane; x < near -> empty. x > far -> empty; else solid.
-            nodes: vec![
-                Node {
-                    plane: 0,
-                    children: [1, -2],
-                    mins: [-big; 3],
-                    maxs: [big; 3],
-                    first_face: 0,
-                    num_faces: 0,
-                },
-                Node {
-                    plane: 1,
-                    children: [-2, -1],
-                    mins: [-big; 3],
-                    maxs: [big; 3],
-                    first_face: 0,
-                    num_faces: 0,
-                },
-            ],
+            // Node `2k` is the near face of slab `k` (behind it: empty), node `2k + 1` its far
+            // face (behind it: solid, in front: the next slab or empty).
+            nodes: (0..slabs.len() * 2)
+                .map(|i| {
+                    let children = if i % 2 == 0 {
+                        [i as i16 + 1, -2]
+                    } else if i + 1 < slabs.len() * 2 {
+                        [i as i16 + 1, -1]
+                    } else {
+                        [-2, -1]
+                    };
+                    Node {
+                        plane: i as u32,
+                        children,
+                        mins: [-big; 3],
+                        maxs: [big; 3],
+                        first_face: 0,
+                        num_faces: 0,
+                    }
+                })
+                .collect(),
             texinfos: Vec::new(),
             faces: Vec::new(),
             lighting: Vec::new(),
@@ -4544,7 +4554,7 @@ mod tests {
             entry_puff.vel
         );
         assert_eq!(entry_puff.rgb, [65, 65, 65], "concrete smoke colour");
-        // One texture sound at the entry (`EV_HLDM_PlayTextureSound`); the exit has none.
+        // One texture sound at the entry (`EV_HLDM_CheckTexture`); the exit has none.
         let tex = sounds
             .iter()
             .filter(|s| format!("{s:?}").contains("player/pl_step"))
@@ -4564,6 +4574,22 @@ mod tests {
         let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 0, 7)];
         let sounds = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
         assert!(builder.pending_decals.is_empty() && sounds.is_empty());
+    }
+
+    #[test]
+    fn gap_117_bullet_stuck_in_a_thick_wall_carries_on_to_the_next_wall() {
+        // `client.dll` only stops a pass whose trace has fraction 0 (all solid). After 19 units
+        // the bullet sits inside the 100-unit slab; the next trace leaves it and meets the
+        // second wall, which gets its decal (penetration 2 allows the second pass).
+        let mut builder = ViewBuilder::new();
+        let bsp = slabs_bsp(&[(128.0, 228.0), (600.0, 608.0)]);
+        builder.set_world_context(Some(Arc::new(WorldCollision::from_bsp(&bsp))), None);
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 2, 7)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 1.0, false);
+        let xs: Vec<f32> = builder.pending_decals.iter().map(|d| d.origin.x).collect();
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        assert!((xs[0] - 128.0).abs() < 0.1, "{xs:?}");
+        assert!((xs[1] - 600.0).abs() < 0.1, "second wall front face: {xs:?}");
     }
 
     #[test]
@@ -4602,12 +4628,45 @@ mod tests {
         };
         let a = hits(42, 1.0);
         assert_eq!(a.len(), 8);
+        // `EV_HLDM_FireBullets` never looks up a texture for buckshot: no texture sound.
+        let mut b = slab_builder(256.0, 4096.0);
+        let fired = [bullet_event(BulletType::Buckshot, 8, [0.2, 0.2], 2048.0, 1, 42)];
+        let sounds = b.collect_bullet_impacts(&fired, &[], 1.0, false);
+        assert!(
+            !sounds.iter().any(|s| format!("{s:?}").contains("player/pl_step")),
+            "{sounds:?}"
+        );
         assert_eq!(a, hits(42, 123.456), "the wall clock must not move the pellets");
         assert_ne!(a, hits(43, 1.0), "another event seed gives another pattern");
         // The sum of two draws per axis is within +-1 and the pair inside the unit disc.
         let bound = 256.0 * 0.2 * 1.0001;
         assert!(a.iter().all(|&(y, z)| y.abs() <= bound && z.abs() <= bound));
         assert!(a.iter().any(|&(y, z)| y != 0.0 || z != 0.0));
+    }
+
+    #[test]
+    fn gap_117_wall_puffs_reach_the_scene_as_additive_sprites() {
+        let mut builder = slab_builder(128.0, 228.0);
+        for sprite in WALL_PUFF_SPRITES {
+            let _ = register_client_model_slot(&mut builder.client_models, sprite);
+        }
+        builder.ensure_registry(&PrecacheTables::default());
+        let fired = [bullet_event(BulletType::Mm762, 1, [0.0, 0.0], 4096.0, 1, 5)];
+        let _ = builder.collect_bullet_impacts(&fired, &[], 10.0, false);
+        let mut out = FrameView::default();
+        builder.emit_wall_puffs(&mut out, 10.1, 10.1);
+        assert_eq!(out.scene.entities.len(), 1);
+        let r = &out.scene.entities[0];
+        assert_eq!(r.rendermode, EntRenderMode::TransAdd);
+        assert_eq!(r.renderamt, 150);
+        assert_eq!(r.rendercolor, [65, 65, 65]);
+        assert!((r.frame - 3.5).abs() < 1e-3, "0.1 s at 35 fps: {}", r.frame);
+        assert!(r.scale >= 0.4 && r.scale <= 0.6, "{}", r.scale);
+        assert_eq!(out.stats.sprites, 1);
+        // Gone once the 30 frames have played.
+        let mut out = FrameView::default();
+        builder.emit_wall_puffs(&mut out, 11.0, 11.0);
+        assert!(out.scene.entities.is_empty());
     }
 
     #[test]
