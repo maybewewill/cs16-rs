@@ -170,6 +170,8 @@ const MANAGED_OPTION_CVARS: &[&str] = &[
     "violence_ablood",
     "violence_hgibs",
     "violence_agibs",
+    "r_detailtextures",
+    "_cl_addons_folder",
 ];
 
 fn ensure_cvar(cvars: &mut CVarRegistry, name: &str, default: &str, desc: &str) {
@@ -2778,7 +2780,7 @@ impl OptionsUi {
         }
 
         let (ad_lbl, _, _, _) = label_or("AddonsFolder", "#GameUI_AddonsFolder");
-        let mut addons = cvars.get_bool("cl_allowdownload");
+        let mut addons = cvars.get_bool("_cl_addons_folder");
         if draw_tracker_check_button_rect(
             ui,
             rt,
@@ -2789,7 +2791,27 @@ impl OptionsUi {
             &ad_lbl,
             true,
         ) {
-            cvars.set("cl_allowdownload", if addons { "1" } else { "0" });
+            // Retail GameUI issues `_setaddons_folder %d`.
+            cvars.execute_script(&format!("_setaddons_folder {}", i32::from(addons)));
+        }
+
+        // `DetailTextures` (OptionsSubAdvanced.res): enabled only where the renderer reports
+        // `r_detailtexturessupported`.
+        let (dt_lbl, _, _, _) = label_or("DetailTextures", "#GameUI_DetailTextures");
+        let mut detail = cvars.get_bool("r_detailtextures");
+        let detail_supported = cvars.get_bool("r_detailtexturessupported");
+        if draw_tracker_check_button_rect(
+            ui,
+            rt,
+            tc,
+            "opt_c_detail_textures",
+            rect_or("DetailTextures", 40.0, 88.0, 280.0, 24.0),
+            &mut detail,
+            &dt_lbl,
+            detail_supported,
+        ) && detail_supported
+        {
+            cvars.set("r_detailtextures", if detail { "1" } else { "0" });
         }
 
         let (cl_lbl, _, _, cl_align) = label_or("ContentLockButton", "#GameUI_ContentLock");
@@ -4055,5 +4077,85 @@ mod tests {
         opts.set_rtx_capability(false, Some("WebGL2 storage buffers unavailable"));
         assert!(!opts.rtx_supported());
         assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
+    }
+
+    fn click_lock_tab(
+        ctx: &egui::Context,
+        opts: &mut OptionsUi,
+        rt: &mut VguiRuntime,
+        cvars: &mut CVarRegistry,
+        x: f32,
+        y: f32,
+    ) {
+        // 1280x720 => dialog (379,138), sheet (384,193).
+        let pos = Pos2::new(384.0 + x, 193.0 + y);
+        let btn = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for ev in [egui::Event::PointerMoved(pos), btn(true), btn(false)] {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events: vec![ev],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                opts.show(
+                    ui.ctx(),
+                    rt,
+                    cvars,
+                    &OptionsRenderCtx {
+                        vfs: None,
+                        loc: None,
+                        palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+                        steam_icon: None,
+                    },
+                );
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn gap_169_detail_textures_and_addons_folder_checks_drive_their_cvars_and_cancel_reverts() {
+        let mut opts = OptionsUi {
+            open: true,
+            tab: OptionsTab::Lock,
+            ..OptionsUi::default()
+        };
+        let mut rt = VguiRuntime::new();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        assert!(!cvars.get_bool("r_detailtextures"));
+        assert!(!cvars.get_bool("_cl_addons_folder"));
+        let ctx = egui::Context::default();
+        assert!(run_options_frame(&mut opts, &mut cvars, &mut rt) > 0);
+        click_lock_tab(&ctx, &mut opts, &mut rt, &mut cvars, 50.0, 100.0);
+        assert!(cvars.get_bool("r_detailtextures"));
+        click_lock_tab(&ctx, &mut opts, &mut rt, &mut cvars, 50.0, 76.0);
+        assert!(cvars.get_bool("_cl_addons_folder"));
+        assert!(cvars.get_bool("cl_allowdownload"), "addons check must not touch cl_allowdownload");
+        opts.cancel_and_close(&mut cvars);
+        assert!(!cvars.get_bool("r_detailtextures"));
+        assert!(!cvars.get_bool("_cl_addons_folder"));
+    }
+
+    #[test]
+    fn gap_169_advanced_cancel_reverts_user_scr_cvars_and_loopback_resets() {
+        let mut opts = OptionsUi::default();
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("cl_righthand", "1");
+        opts.adv_snapshot = Some(opts.capture_advanced_snapshot(&cvars));
+        cvars.set("cl_righthand", "0");
+        cvars.set("voice_loopback", "1");
+        if let Some(saved) = opts.adv_snapshot.take() {
+            for (k, v) in saved {
+                cvars.set(&k, v);
+            }
+        }
+        assert_eq!(cvars.get_str("cl_righthand"), "1");
+        opts.cancel_and_close(&mut cvars);
+        assert!(!cvars.get_bool("voice_loopback"));
     }
 }
