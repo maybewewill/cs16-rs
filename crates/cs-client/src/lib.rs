@@ -8,6 +8,7 @@ pub mod http_dl;
 pub mod hudtext;
 pub mod input;
 pub mod render;
+pub mod spectator_inset;
 pub mod ui;
 pub mod view;
 pub mod view_effects;

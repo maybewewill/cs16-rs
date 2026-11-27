@@ -1908,12 +1908,40 @@ impl WebClientState {
                         self.demo_player_ui.open = true;
                         self.input.clear_held();
                     }
-                    EngineAction::SpecMode(mode) => {
-                        let next = SpectatorMode::from_i32(mode);
-                        self.spectator_ui.mode = next;
-                        if self.is_in_game() {
-                            self.send_stringcmd(&format!("specmode {}", next as i32));
+                    EngineAction::SpecMode(args) => {
+                        use cs_client::spectator_inset::{
+                            INVALID_MODE_MSG, SPEC_MODE_USAGE, SpecModeRequest, SpecState,
+                            parse_spec_mode, set_modes,
+                        };
+                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                        let pip = self.cvars.get_i32("spec_pip");
+                        match parse_spec_mode(&refs, pip) {
+                            SpecModeRequest::Usage => self.cvars.info(SPEC_MODE_USAGE),
+                            SpecModeRequest::Ignored => {}
+                            SpecModeRequest::Set { main, inset } => {
+                                let st = SpecState {
+                                    main_mode: self.spectator_ui.mode as i32,
+                                    pip,
+                                    intermission: false,
+                                };
+                                let out = set_modes(st, main, inset);
+                                self.cvars.set("spec_pip", out.pip.to_string());
+                                if out.invalid {
+                                    self.cvars.info(INVALID_MODE_MSG);
+                                } else if let Some(mode) = out.new_main {
+                                    self.spectator_ui.mode = SpectatorMode::from_i32(mode);
+                                    if self.is_in_game() {
+                                        self.send_stringcmd(&format!("specmode {mode}"));
+                                    }
+                                }
+                            }
                         }
+                    }
+                    EngineAction::SpecToggleInset => {
+                        let main_mode = self.spectator_ui.mode as i32;
+                        let pip = self.cvars.get_i32("spec_pip");
+                        let next = cs_client::spectator_inset::toggle_inset(main_mode, pip);
+                        self.cvars.set("spec_pip", next.to_string());
                     }
                     EngineAction::SpecMenu(visible) => {
                         self.spectator_ui.menu_visible = visible != 0;
@@ -2265,6 +2293,7 @@ impl WebClientState {
             sv_showimpacts: self.cvars.get_i32("sv_showimpacts"),
             sv_showhitboxes: self.cvars.get_bool("sv_showhitboxes"),
             spec_xray: self.cvars.get_bool("spec_xray"),
+            spec_pip: self.cvars.get_i32("spec_pip"),
             cl_time: None,
             view_entity,
             predicted_view_anims,

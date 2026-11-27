@@ -799,7 +799,7 @@ impl SpectatorVguiUi {
                                 {
                                     self.mode = m;
                                     self.view_popup = false;
-                                    actions.push(EngineAction::SpecMode(m as i32));
+                                    actions.push(EngineAction::SpecMode(vec![(m as i32).to_string()]));
                                 }
                             }
                         });
