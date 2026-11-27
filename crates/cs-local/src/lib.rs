@@ -15,7 +15,8 @@ use cs_assets::bsp::BspMap;
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
 use cs_cvar::CVarRegistry;
 use cs_engine::{
-    ConsoleOutcome, GameDll, Server, ServerConfig, ServerMap, decal_names_from_wads, wad_lump_names,
+    ConsoleOutcome, GameDll, Server, ServerConfig, ServerFileProvider, ServerMap, decal_names_from_wads,
+    wad_lump_names,
 };
 use cs_game::CsGame;
 use cs_mod_host::{ModdedGame, ServerModHost};
@@ -374,6 +375,26 @@ pub fn new_server<G: GameDll>(cfg: ServerConfig, map: ServerMap, game: G, vfs: &
     new_server_with(cfg, map, game, Some(vfs), &[])
 }
 
+/// The game directory as the engine's `dlfile` / consistency file source (`SV_Customization`
+/// aside, every file a client may fetch or be hashed against comes through the [`Vfs`]).
+struct VfsFileProvider(Vfs);
+
+impl ServerFileProvider for VfsFileProvider {
+    fn read_file(&self, rel_path: &str) -> Option<Vec<u8>> {
+        // The engine's `is_safe_server_download` gate runs before `dlfile`; a traversal that
+        // slipped through (consistency hashing takes mod-supplied names) is refused here too.
+        if rel_path.is_empty()
+            || rel_path.starts_with('/')
+            || rel_path.contains('\\')
+            || rel_path.contains(':')
+            || rel_path.split('/').any(|part| part == "..")
+        {
+            return None;
+        }
+        self.0.read_bytes(rel_path).ok()
+    }
+}
+
 fn new_server_with<G: GameDll>(
     cfg: ServerConfig,
     map: ServerMap,
@@ -392,6 +413,7 @@ fn new_server_with<G: GameDll>(
         server.set_decals(load_decal_names(vfs));
         let model_vfs = vfs.clone();
         server.set_model_loader(Arc::new(move |name| model_vfs.read_bytes(name).ok()));
+        server.set_file_provider(Box::new(VfsFileProvider(vfs.clone())));
     }
     server
 }
@@ -1326,5 +1348,25 @@ mod tests {
             any_damage_or_kill,
             "expected ZBots to engage in combat (damage/frags) on dm_rusthouse"
         );
+    }
+
+    #[test]
+    fn gap_035_servers_serve_dlfile_assets_from_the_vfs() {
+        let vfs = Vfs::from_memory([
+            ("models/test.mdl".to_string(), b"IDST-data".to_vec()),
+            ("server.cfg".to_string(), b"rcon_password x".to_vec()),
+        ]);
+        let server = new_server(
+            ServerConfig::default(),
+            ServerMap::stub("de_dust2"),
+            CsGame::new(),
+            &vfs,
+        );
+        let provider = server.file_provider().expect("a file provider is installed");
+        assert_eq!(provider.read_file("models/test.mdl").unwrap(), b"IDST-data");
+        assert_eq!(provider.read_file("Models/Test.MDL").unwrap(), b"IDST-data");
+        assert!(provider.read_file("models/missing.mdl").is_none());
+        assert!(provider.read_file("../models/test.mdl").is_none());
+        assert!(provider.md5("models/test.mdl").is_some());
     }
 }

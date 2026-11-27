@@ -354,6 +354,11 @@ pub const MAX_CUSTOM_SPRAY_BYTES: usize = 65536;
 pub const MAX_SERVER_DLFILE_BYTES: usize = 64 * 1024 * 1024;
 
 impl<G: GameDll> Server<G> {
+    /// The installed file provider, if any.
+    pub fn file_provider(&self) -> Option<&dyn ServerFileProvider> {
+        self.file_provider.as_deref()
+    }
+
     /// Installs the server-side file provider used for `dlfile` transfers and consistency checks.
     pub fn set_file_provider(&mut self, provider: Box<dyn ServerFileProvider>) {
         self.file_provider = Some(provider);
