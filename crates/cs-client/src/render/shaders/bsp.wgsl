@@ -31,7 +31,7 @@ var s_diffuse: sampler;
 
 // Per-entity data (dynamic offset). Slot 0 is identity/mode 0, used by the world pass.
 // params.x modes: 0 world, 1 TransColor, 2 TransAdd (blend ONE,ONE), 3 TransAlpha, 4 alpha blend.
-// params.y: UV U-scroll offset (used by conveyor / scrolling textures).
+// params.y: conveyor travel in texels (speed * time) for `scroll*` textures.
 // color.rgb = rendercolor, color.a = entity blend.
 struct EntityUniforms {
     model: mat4x4<f32>,
@@ -154,7 +154,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var uv = in.uv;
     let t = u.misc_params.x;
     if (in.flags & FLAG_SCROLL) != 0u {
-        let scroll = select(-t * 0.4, ent.params.y, abs(ent.params.y) > 0.0001);
+        // params.y = conveyor texels travelled (speed * time); retail offsets S by
+        // `time * cos(angle) * |speed| / tex_width` with angle 180 deg for a positive speed.
+        let tex_w = max(f32(textureDimensions(t_diffuse).x), 1.0);
+        let scroll = select(-t * 0.4, -fract(ent.params.y / tex_w), abs(ent.params.y) > 0.0001);
         uv.x = uv.x + scroll;
     }
     if (in.flags & FLAG_WATER) != 0u {

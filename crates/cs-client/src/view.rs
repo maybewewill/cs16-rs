@@ -244,6 +244,15 @@ pub struct ViewmodelView {
     pub right_hand: bool,
 }
 
+/// Retail conveyor encoding (`CFuncConveyor::UpdateSpeed`, read by the engine's `SURF_CONVEYOR`
+/// path): `rendercolor` = (negate flag, speed*16 high byte, speed*16 low byte). Returns the signed
+/// belt speed in texels per second (positive scrolls the texture toward -S).
+pub(crate) fn conveyor_scroll_speed(rendercolor: [u8; 3]) -> f32 {
+    let code = (u32::from(rendercolor[1]) << 8) | u32::from(rendercolor[2]);
+    let speed = code as f32 / 16.0;
+    if rendercolor[0] != 0 { -speed } else { speed }
+}
+
 /// Counts of what a frame holds, for the net graph and the tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewStats {
@@ -538,6 +547,11 @@ pub struct PlayerGaitState {
     pub prev_gait_origin: Vec3,
     pub yaw_modifier: f32,
     pub last_gait_seq: i32,
+    /// `cl_gaitestimation`: estimate movement from origin deltas (`true`) or take it from the
+    /// entity velocity (`false`).
+    pub estimate_from_origin: bool,
+    /// `curstate.velocity` for the `cl_gaitestimation 0` path.
+    pub entity_velocity: Vec3,
 }
 
 impl PlayerGaitState {
@@ -549,6 +563,8 @@ impl PlayerGaitState {
             prev_gait_origin: origin,
             yaw_modifier: 0.05,
             last_gait_seq: gait_seq,
+            estimate_from_origin: true,
+            entity_velocity: Vec3::ZERO,
         }
     }
 }
@@ -587,14 +603,23 @@ pub fn studio_estimate_gait(st: &mut PlayerGaitState, origin: Vec3, angles_y: f3
         st.gait_movement = 0.0;
         return;
     }
-    let mut est_vel = origin - st.prev_gait_origin;
-    st.prev_gait_origin = origin;
-    est_vel.z = 0.0;
-    st.gait_movement = est_vel.length();
-    if st.gait_movement / dt < 5.0 {
-        st.gait_movement = 0.0;
-        est_vel.x = 0.0;
-        est_vel.y = 0.0;
+    let mut est_vel;
+    if st.estimate_from_origin {
+        est_vel = origin - st.prev_gait_origin;
+        st.prev_gait_origin = origin;
+        est_vel.z = 0.0;
+        st.gait_movement = est_vel.length();
+        if st.gait_movement / dt < 5.0 {
+            st.gait_movement = 0.0;
+            est_vel.x = 0.0;
+            est_vel.y = 0.0;
+        }
+    } else {
+        // HLSDK `StudioEstimateGait`, `cl_gaitestimation 0`: `curstate.velocity * dt`.
+        est_vel = st.entity_velocity;
+        st.prev_gait_origin = origin;
+        est_vel.z = 0.0;
+        st.gait_movement = est_vel.length() * dt;
     }
     if est_vel.x == 0.0 && est_vel.y == 0.0 {
         let mut yaw_diff = wrap_angle_180(angles_y - st.gait_yaw);
@@ -786,6 +811,8 @@ pub struct ViewBuilder {
     vm_path_scratch: String,
     vm_key_scratch: String,
     pmodel_short_cache: HashMap<ModelHandle, Option<String>>,
+    /// `cl_gaitestimation`, refreshed each frame from the console variables.
+    gait_estimation: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1178,6 +1205,7 @@ impl ViewBuilder {
             vm_path_scratch: String::new(),
             vm_key_scratch: String::new(),
             pmodel_short_cache: HashMap::new(),
+            gait_estimation: true,
         }
     }
 
@@ -1770,6 +1798,7 @@ impl ViewBuilder {
         let cd_snap = cd.as_ref().map(ClientDataSnapshot::from_cd);
         let pred_snap = prediction.map(PredictionSnapshot::from_prediction);
         let cvar_snap = ViewCvarSnapshot::from_cvars(cvars);
+        self.gait_estimation = cvars.is_none_or(|c| c.float("cl_gaitestimation") != 0.0);
         let (_, _, _, _, _, _, viewmodel_index) = resolve_eye_and_vm(cd_snap, pred_snap);
         let mut registry_changed = self.resolve_player_model_handles(
             userinfos,
@@ -3225,7 +3254,7 @@ impl ViewBuilder {
         r.solid = s.solid as i32;
         r.controllers = s.controller;
         r.blending = s.blending;
-        r.scroll_speed = 0.0;
+        r.scroll_speed = conveyor_scroll_speed(e.rendercolor);
 
         let lower_model = self
             .models
@@ -3295,6 +3324,9 @@ impl ViewBuilder {
                 let gait_state = self.player_gaits.entry(e.number).or_insert_with(|| {
                     PlayerGaitState::new(e.origin, e.angles.y, e.latched.gaitframe, gait_seq)
                 });
+                gait_state.estimate_from_origin = self.gait_estimation;
+                // `entity_state_t` carries no velocity on the wire: `curstate.velocity` is zero.
+                gait_state.entity_velocity = Vec3::ZERO;
                 let (gait_yaw, blending, controllers, gait_frame) = studio_process_gait_for_blends(
                     gait_state,
                     e.origin,
@@ -5850,5 +5882,37 @@ mod tests {
             fv_cam.scene.entities.iter().all(|e| e.index != 42),
             "camera entity itself must not render inside the lens"
         );
+    }
+}
+
+#[cfg(test)]
+mod gap_141_conveyor_tests {
+    use super::{PlayerGaitState, conveyor_scroll_speed, studio_estimate_gait};
+    use glam::Vec3;
+
+    #[test]
+    fn gap_109_gait_estimation_cvar_switches_between_origin_delta_and_velocity() {
+        let mut on = PlayerGaitState::new(Vec3::ZERO, 0.0, 0.0, 1);
+        studio_estimate_gait(&mut on, Vec3::new(10.0, 0.0, 0.0), 0.0, 0.05);
+        assert!(on.gait_movement > 9.0, "origin delta drives movement");
+
+        let mut off = PlayerGaitState::new(Vec3::ZERO, 0.0, 0.0, 1);
+        off.estimate_from_origin = false;
+        studio_estimate_gait(&mut off, Vec3::new(10.0, 0.0, 0.0), 0.0, 0.05);
+        assert_eq!(
+            off.gait_movement, 0.0,
+            "cl_gaitestimation 0 ignores origin deltas"
+        );
+        off.entity_velocity = Vec3::new(200.0, 0.0, 50.0);
+        studio_estimate_gait(&mut off, Vec3::new(20.0, 0.0, 0.0), 0.0, 0.05);
+        assert!((off.gait_movement - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_141_conveyor_rendercolor_decodes_signed_speed() {
+        assert_eq!(conveyor_scroll_speed([0, 0x07, 0x80]), 120.0);
+        assert_eq!(conveyor_scroll_speed([1, 0x07, 0x80]), -120.0);
+        assert_eq!(conveyor_scroll_speed([0, 0, 0]), 0.0);
+        assert_eq!(conveyor_scroll_speed([0, 0, 8]), 0.5);
     }
 }

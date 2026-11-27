@@ -24,6 +24,7 @@ use crate::targets::{find_by_targetname, use_targets};
 use crate::world::{atof, breakable_precache, brush_model_number, set_movedir};
 
 const SF_PUSH_BREAKABLE: u32 = 1 << 7;
+const SF_CONVEYOR_VISUAL: u32 = 1;
 const SF_CONVEYOR_NOTSOLID: u32 = 2;
 const SF_PLAT_TOGGLE: u32 = 1;
 const SF_CORNER_WAITFORTRIG: u32 = 1;
@@ -427,7 +428,11 @@ impl GameEntity for FuncConveyor {
             solid
         };
         v.speed = self.speed;
-        v.flags |= FL_CONVEYOR;
+        // Retail `CFuncConveyor::Spawn`: the visual-only flag skips `FL_CONVEYOR` (no ground push).
+        if v.spawnflags & SF_CONVEYOR_VISUAL == 0 {
+            v.flags |= FL_CONVEYOR;
+        }
+        conveyor_update_speed(v, self.speed);
         eng.link_entity(id, false);
         true
     }
@@ -444,8 +449,21 @@ impl GameEntity for FuncConveyor {
     ) {
         if let Some(v) = eng.ent_mut(id) {
             v.speed = -v.speed;
+            let speed = v.speed;
+            conveyor_update_speed(v, speed);
         }
     }
+}
+
+/// `CFuncConveyor::UpdateSpeed`: the client scrolls `scroll*` textures from `rendercolor`
+/// = (negative flag, `|speed| * 16` high byte, low byte).
+fn conveyor_update_speed(v: &mut cs_engine::edict::EntVars, speed: f32) {
+    let code = (speed.abs() * 16.0) as i32;
+    v.rendercolor = [
+        u8::from(speed < 0.0),
+        ((code >> 8) & 0xFF) as u8,
+        (code & 0xFF) as u8,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

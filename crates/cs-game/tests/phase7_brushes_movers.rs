@@ -617,3 +617,37 @@ fn func_tracktrain_and_vehicle_controls_drive_and_send_train_hud() {
         assert_eq!(eng.ent(veh_id).unwrap().velocity, Vec3::ZERO);
     });
 }
+
+#[test]
+fn gap_141_func_conveyor_encodes_speed_in_rendercolor_and_visual_flag_skips_push() {
+    let mut b = setup_bench(vec![], 1);
+    b.run(|game, eng| {
+        let conv = spawn_box(
+            game,
+            eng,
+            "func_conveyor",
+            Vec3::new(0.0, 400.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(64.0, 64.0, 16.0),
+            0,
+            &[("speed", "120")],
+        );
+        // 120 * 16 = 1920 = 0x0780, positive direction.
+        assert_eq!(eng.ent(conv).unwrap().rendercolor, [0, 0x07, 0x80]);
+        game.test_use_entity(eng, conv);
+        assert_eq!(eng.ent(conv).unwrap().rendercolor, [1, 0x07, 0x80]);
+
+        let visual = spawn_box(
+            game,
+            eng,
+            "func_conveyor",
+            Vec3::new(0.0, 500.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(64.0, 64.0, 16.0),
+            1,
+            &[("speed", "50")],
+        );
+        assert_eq!(eng.ent(visual).unwrap().flags & FL_CONVEYOR, 0);
+        assert_eq!(eng.ent(visual).unwrap().rendercolor, [0, 0x03, 0x20]);
+    });
+}

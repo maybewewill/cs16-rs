@@ -582,7 +582,7 @@ impl TextureAnimTable {
         Self { entries }
     }
 
-    /// Resolve active animated/toggleable texture index at `time_sec` (5 Hz) and `entity_frame`.
+    /// Resolve active animated/toggleable texture index at `time_sec` (10 Hz) and `entity_frame`.
     pub fn resolve(&self, tex_idx: usize, time_sec: f32, entity_frame: f32) -> usize {
         let Some(entry) = self.entries.get(tex_idx) else {
             return tex_idx;
@@ -596,7 +596,7 @@ impl TextureAnimTable {
         } else {
             return tex_idx;
         };
-        let step = (time_sec.max(0.0) * 5.0).floor() as usize;
+        let step = (time_sec.max(0.0) * 10.0).floor() as usize;
         chain[step % chain.len()]
     }
 }
@@ -2958,7 +2958,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn texture_anim_table_resolves_primary_and_alt_chains() {
+    fn gap_141_texture_anim_steps_at_10hz() {
         let tex = |name: &str| DecodedTexture {
             name: name.to_string(),
             width: 16,
@@ -2973,12 +2973,13 @@ mod tests {
             tex("+bbutton"),
             tex("wall"),
         ]);
-        // At 5 Hz, 0.0s -> frame 0 (+0button), 0.2s -> frame 1 (+1button)
+        // GoldSrc steps `(int)(time * 10)`: 0.0s -> +0button, 0.15s -> +1button
         assert_eq!(table.resolve(0, 0.0, 0.0), 0);
-        assert_eq!(table.resolve(0, 0.25, 0.0), 1);
+        assert_eq!(table.resolve(0, 0.15, 0.0), 1);
+        assert_eq!(table.resolve(0, 0.25, 0.0), 0);
         // Non-zero entity frame switches to +A/+B chain
         assert_eq!(table.resolve(0, 0.0, 1.0), 2);
-        assert_eq!(table.resolve(0, 0.25, 1.0), 3);
+        assert_eq!(table.resolve(0, 0.15, 1.0), 3);
         // Plain texture unchanged
         assert_eq!(table.resolve(4, 0.5, 1.0), 4);
     }
