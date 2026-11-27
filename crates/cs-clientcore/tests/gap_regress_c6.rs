@@ -468,6 +468,165 @@ fn gap_113_c4_arming_freezes_speed_plays_anims_and_cancels_on_release_or_zone_ex
 }
 
 #[test]
+fn gap_113_c4_plant_completion_cancel_before_drop_idle_and_zone_refusal() {
+    let mut c4 = LocalState::default();
+    c4.iuser[2] = PLAYER_CAN_SHOOT; // NOT in bomb zone initially
+    c4.maxspeed = 250.0;
+    let mut ex = BTreeMap::new();
+    let mut anims = Vec::new();
+    let mut events = Vec::new();
+    let mut sounds = Vec::new();
+    apply_weapon_deploy_ex(&mut c4, &mut ex, weapon_id::C4, true, true, &mut anims);
+    c4.weapon.next_attack = 0.0;
+    for w in c4.weapon.weapons.values_mut() {
+        w.m_fl_next_primary_attack = 0.0;
+        w.m_fl_time_weapon_idle = 10.0;
+    }
+    anims.clear();
+
+    let mut step = |s: &mut LocalState,
+                    extra: &mut BTreeMap<_, _>,
+                    btns: u16,
+                    old: u16,
+                    ms: u8,
+                    on_ground: bool,
+                    an: &mut Vec<_>| {
+        let cmd = GoldSrcUserCmd {
+            msec: ms,
+            buttons: btns,
+            ..Default::default()
+        };
+        predict_weapon_step_ex(
+            s,
+            extra,
+            &cmd,
+            old,
+            1,
+            on_ground,
+            false,
+            true,
+            true,
+            &mut events,
+            &mut sounds,
+            an,
+        );
+        s.weapon.post_run_cmd(ms);
+    };
+
+    // 1. Refusal to plant outside bomb zone (even on ground).
+    let c4_key = weapon_id::C4 as u8;
+    step(&mut c4, &mut ex, IN_ATTACK, 0, 50, true, &mut anims);
+    assert_eq!(
+        c4.maxspeed, 250.0,
+        "outside bomb zone must not freeze speed"
+    );
+    assert!(
+        anims.is_empty(),
+        "outside bomb zone must not emit arming anim"
+    );
+    assert!(
+        !ex.get(&weapon_id::C4).is_some_and(|e| e.c4_arming),
+        "outside bomb zone must not enter c4_arming"
+    );
+    assert!(
+        c4.weapon.weapons[&c4_key].m_fl_next_primary_attack > 0.9,
+        "refusal must set 1.0s primary attack cooldown"
+    );
+
+    // 2. Refusal to plant when airborne inside bomb zone.
+    c4.iuser[2] = PLAYER_CAN_SHOOT | PLAYER_IN_BOMB_ZONE;
+    c4.weapon
+        .weapons
+        .get_mut(&c4_key)
+        .unwrap()
+        .m_fl_next_primary_attack = 0.0;
+    step(&mut c4, &mut ex, IN_ATTACK, 0, 50, false, &mut anims);
+    assert_eq!(c4.maxspeed, 250.0, "airborne must not freeze speed");
+    assert!(anims.is_empty(), "airborne must not emit arming anim");
+    assert!(!ex.get(&weapon_id::C4).is_some_and(|e| e.c4_arming));
+
+    // 3. Cancel BEFORE drop (`c4_arm_elapsed < 2.25s`, `c4_drop_anim_sent == false`) returns to seq 0.
+    c4.weapon
+        .weapons
+        .get_mut(&c4_key)
+        .unwrap()
+        .m_fl_next_primary_attack = 0.0;
+    step(&mut c4, &mut ex, IN_ATTACK, 0, 50, true, &mut anims);
+    assert_eq!(c4.maxspeed, 1.0);
+    assert_eq!(anims, vec![PredictedViewAnim { seq: 3, body: 0 }]);
+    anims.clear();
+    for _ in 0..16 {
+        // 0.8s < 2.25s: drop anim has NOT been sent yet.
+        step(&mut c4, &mut ex, IN_ATTACK, IN_ATTACK, 50, true, &mut anims);
+    }
+    assert!(anims.is_empty(), "drop anim must not fire before 2.25s");
+    step(&mut c4, &mut ex, 0, IN_ATTACK, 50, true, &mut anims);
+    assert_eq!(
+        c4.maxspeed, 250.0,
+        "cancel-before-drop must restore maxspeed"
+    );
+    assert_eq!(
+        anims,
+        vec![PredictedViewAnim { seq: 0, body: 0 }],
+        "cancel-before-drop must return to seq 0 (not seq 1)"
+    );
+
+    // 4. C4 idle sequence (`!c4_arming && m_fl_time_weapon_idle <= 0.0`) emits seq 0 and resets 20s timer.
+    anims.clear();
+    c4.weapon
+        .weapons
+        .get_mut(&c4_key)
+        .unwrap()
+        .m_fl_time_weapon_idle = 0.0;
+    step(&mut c4, &mut ex, 0, 0, 50, true, &mut anims);
+    assert_eq!(
+        anims,
+        vec![PredictedViewAnim { seq: 0, body: 0 }],
+        "C4 idle must emit seq 0"
+    );
+    let idle_after = c4.weapon.weapons[&c4_key].m_fl_time_weapon_idle;
+    assert!(
+        (idle_after - 19.95).abs() < 0.05,
+        "C4 idle must reset m_fl_time_weapon_idle to 20.0s (got {idle_after})"
+    );
+
+    // 5. Drive C4 arming all the way past 3.0s to plant completion -> restores maxspeed = 250.0.
+    c4.weapon
+        .weapons
+        .get_mut(&c4_key)
+        .unwrap()
+        .m_fl_next_primary_attack = 0.0;
+    anims.clear();
+    step(&mut c4, &mut ex, IN_ATTACK, 0, 50, true, &mut anims);
+    assert_eq!(c4.maxspeed, 1.0);
+    assert_eq!(anims, vec![PredictedViewAnim { seq: 3, body: 0 }]);
+
+    anims.clear();
+    let mut completed_at_ms = None;
+    for tick in 1..=80 {
+        step(&mut c4, &mut ex, IN_ATTACK, IN_ATTACK, 50, true, &mut anims);
+        if !ex[&weapon_id::C4].c4_arming {
+            completed_at_ms = Some(tick * 50);
+            break;
+        }
+    }
+    let done_ms = completed_at_ms.expect("C4 arming must complete once c4_arm_elapsed >= 3.0s");
+    assert!(
+        (3000..=3600).contains(&done_ms),
+        "C4 plant completion expected around 3.0s..3.3s, completed at {done_ms}ms"
+    );
+    assert_eq!(
+        c4.maxspeed, 250.0,
+        "C4 plant completion at >= 3.0s must restore maxspeed to 250.0"
+    );
+    assert!(
+        anims.contains(&PredictedViewAnim { seq: 2, body: 0 }),
+        "C4 must emit drop (seq 2) before 3.0s completion, got {anims:?}"
+    );
+    assert!(!ex[&weapon_id::C4].c4_drop_anim_sent);
+}
+
+#[test]
 fn gap_119_brass_usermsg_9_coord_decodes_models_velocities_and_righthand_flip() {
     let mut precache = PrecacheTables::default();
     precache.models.insert(

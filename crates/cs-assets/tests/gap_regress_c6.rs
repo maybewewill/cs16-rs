@@ -8,22 +8,15 @@ use glam::{Mat4, Vec3};
 const STUDIO_LOOPING: i32 = 0x0001;
 
 fn open_retail_vfs() -> Option<Vfs> {
-    let root = std::path::Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
-    if root.join("cstrike").is_dir()
-        && let Ok(vfs) = Vfs::discover(Some(root), VfsConfig::default())
-    {
+    if let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) {
         return Some(vfs);
     }
     if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
         panic!(
-            "CS16_REQUIRE_RETAIL=1 set but retail assets absent at {}",
-            root.display()
+            "CS16_REQUIRE_RETAIL=1 set but Half-Life/cstrike retail assets could not be discovered"
         );
     }
-    eprintln!(
-        "skipping retail check: Half-Life/cstrike absent at {}",
-        root.display()
-    );
+    eprintln!("skipping retail check: Half-Life/cstrike retail assets not discovered");
     None
 }
 
