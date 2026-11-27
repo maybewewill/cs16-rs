@@ -3854,6 +3854,7 @@ impl WebClientState {
                     draw_overview_map(
                         &ov_painter,
                         ov_rect,
+                        screen.width() / screen.height().max(1.0),
                         ov,
                         h,
                         fv.eye,

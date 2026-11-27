@@ -1200,6 +1200,10 @@ pub struct HudExtrasContext<'a> {
     pub scr_centertime: f32,
     /// Local player team (`"CT"` / `"TERRORIST"`) used to filter radar allies and hide bomb from CTs.
     pub local_team: Option<&'a str>,
+    /// `drawradar` / `hideradar`: the `CHudRadar` enable byte (client.dll `this+128`).
+    pub radar_visible: bool,
+    /// Night-vision overlay alpha (`CHudNightVision` `this+24`: 110, `+/-nvgadjust` 30..=220).
+    pub nvg_alpha: u8,
 }
 
 impl Default for HudExtrasContext<'_> {
@@ -1226,6 +1230,8 @@ impl Default for HudExtrasContext<'_> {
             con_color: [255, 180, 30],
             scr_centertime: 2.0,
             local_team: None,
+            radar_visible: true,
+            nvg_alpha: 110,
         }
     }
 }
@@ -1247,6 +1253,8 @@ impl HudExtrasContext<'_> {
         }
         self.hud_fastswitch = cvars.get_bool("hud_fastswitch");
         self.cl_radartype = cvars.get_bool("cl_radartype");
+        self.radar_visible = cvars.radar_visible();
+        self.nvg_alpha = cvars.nvg_adjust().clamp(0, 255) as u8;
         let ct = cvars.get_f32("scr_centertime");
         if ct.is_finite() && ct > 0.0 {
             self.scr_centertime = ct;
@@ -1329,20 +1337,13 @@ fn draw_cs16_hud_impl(
     // 1. Night vision overlay and the sniper scope mask (also active in `OBS_IN_EYE == 4`).
     let first_person_view = hud.alive || extras.observer_mode == 4;
     if first_person_view && state.night_vision {
+        // `CHudNightVision::Draw` (client.dll 0x1005ce50): one full-screen `FillRGBA(50,225,50,alpha)`
+        // with the `nvgadjust` alpha (110 by default); no scanlines.
         painter.rect_filled(
             screen,
             0.0,
-            Color32::from_rgba_unmultiplied(20, 215, 45, 78),
+            Color32::from_rgba_unmultiplied(50, 225, 50, extras.nvg_alpha),
         );
-        let mut sy = screen.top();
-        let line_col = Color32::from_rgba_unmultiplied(0, 30, 0, 55);
-        while sy < screen.bottom() {
-            painter.line_segment(
-                [Pos2::new(screen.left(), sy), Pos2::new(screen.right(), sy)],
-                Stroke::new(1.0, line_col),
-            );
-            sy += 3.0;
-        }
     }
     if first_person_view && hud.scoped {
         draw_sniper_scope(&painter, screen, sprites);
@@ -2063,7 +2064,7 @@ fn draw_cs16_hud_impl(
     }
 
     // 7. Top-left: the radar of the teammates the server reports (`Radar`) and the bomb.
-    if vis.radar {
+    if vis.radar && extras.radar_visible {
         draw_radar_with_extras(&painter, sprites, hud, extras, scale);
     }
 
@@ -3871,6 +3872,86 @@ mod tests {
         let ct_bomb = radar_fill_colors(&mut hud, "CT", Vec3::ZERO);
         let t_bomb = radar_fill_colors(&mut hud, "TERRORIST", Vec3::ZERO);
         assert!(t_bomb.len() > ct_bomb.len(), "the T radar draws an extra C4 blip");
+    }
+
+    #[test]
+    fn gap_179_hideradar_stops_the_radar_and_drawradar_restores_it() {
+        let mut cvars = cs_cvar::CVarRegistry::new_with_defaults();
+        let mut extras = HudExtrasContext::default();
+        extras.apply_cvars(&cvars);
+        assert!(extras.radar_visible);
+        cvars.execute_script("hideradar");
+        extras.apply_cvars(&cvars);
+        assert!(!extras.radar_visible);
+        cvars.execute_script("drawradar");
+        extras.apply_cvars(&cvars);
+        assert!(extras.radar_visible);
+    }
+
+    #[test]
+    fn gap_219_nvg_overlay_is_one_green_fill_with_the_nvgadjust_alpha() {
+        let nvg_fill = |extras: &HudExtrasContext<'_>| -> Vec<Color32> {
+            let hud = HudState {
+                night_vision: true,
+                ..HudState::default()
+            };
+            let names = BTreeMap::new();
+            let owned = HashSet::new();
+            let view = HudView {
+                hud: &hud,
+                now: 1.0,
+                time_sec: 1.0,
+                names: &names,
+                owned: &owned,
+                feed: &[],
+                chat: &[],
+                notify: &[],
+                center: None,
+                weapon_switch_timer: 0.0,
+                alive: true,
+                scoped: false,
+                eye: Vec3::ZERO,
+                yaw_deg: 0.0,
+                underwater_tint: None,
+            };
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            });
+            draw_cs16_hud_with_runtime(
+                &ctx,
+                None,
+                &view,
+                extras,
+                &mut crate::ui::vgui2::VguiRuntime::new(),
+                None,
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.rect == screen => Some(r.fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut extras = HudExtrasContext::default();
+        assert_eq!(
+            nvg_fill(&extras),
+            vec![Color32::from_rgba_unmultiplied(50, 225, 50, 110)]
+        );
+        let mut cvars = cs_cvar::CVarRegistry::new_with_defaults();
+        for _ in 0..3 {
+            cvars.execute_script("+nvgadjust");
+        }
+        extras.apply_cvars(&cvars);
+        assert_eq!(
+            nvg_fill(&extras),
+            vec![Color32::from_rgba_unmultiplied(50, 225, 50, 140)]
+        );
     }
 
     #[test]

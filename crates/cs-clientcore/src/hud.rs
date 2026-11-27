@@ -1133,6 +1133,8 @@ impl HudState {
             // the server sends again (health, money, ammo) stay until it does (assumption).
             CsUserMsg::ResetHud => {
                 self.hud_resets = self.hud_resets.saturating_add(1);
+                // `CHudNightVision::Reset` (client.dll 0x1005cf30): the overlay is switched off.
+                self.night_vision = false;
                 self.bar = None;
                 self.menu = None;
                 self.vgui_menu = None;
@@ -2423,7 +2425,10 @@ mod tests {
         );
         assert!(!h.radio_flashes.contains_key(&0));
 
+        h.handle(&um("NVGToggle", CsUserMsg::NvgToggle(true)), 11.0);
+        assert!(h.night_vision);
         h.handle(&um("ResetHUD", CsUserMsg::ResetHud), 12.0);
+        assert!(!h.night_vision, "CHudNightVision::Reset switches the overlay off (gap_219)");
         assert!(h.radio_flashes.is_empty());
     }
 

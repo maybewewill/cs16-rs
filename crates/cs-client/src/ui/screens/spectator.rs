@@ -113,7 +113,8 @@ pub fn cam_menu_modes(tree: &CommandMenuTree) -> Vec<(String, SpectatorMode)> {
         .collect()
 }
 
-/// `Spec_Map` extra-info text of the top bar: `"<Map>: <mapname>"` (`CSpectatorGUI::UpdateSpectatorGUI`).
+/// `extrainfo` text of the top bar (client.dll `CSpectatorGUI::Update`, 0x100b0da0): the localized
+/// `#Spec_Map` string (`"Map: %s1"` in `valve_english.txt`) constructed with the map name.
 pub fn spectator_map_label(
     loc: Option<&LocalizationTable>,
     titles: Option<&TitlesTable>,
@@ -122,24 +123,19 @@ pub fn spectator_map_label(
     if map_name.is_empty() {
         return String::new();
     }
-    let word = spec_loc(loc, titles, "#Spec_Map", "Map");
-    let word = word.split(':').next().unwrap_or("Map").trim().to_string();
-    let word = word.replace("%s1", "").trim().to_string();
-    format!("{word}: {map_name}")
+    let fmt = spec_loc(loc, titles, "#Spec_Map", "");
+    let fmt = if fmt.contains("%s1") {
+        fmt
+    } else {
+        "Map: %s1".to_string()
+    };
+    fmt.replace("%s1", map_name)
 }
 
-/// Bottom-bar text while the spectator menu is hidden: the observed player's name with health
-/// (`#Spec_PlayerItem_Health` = `%s1 (%s2)`), or the `#Spec_Duck` hint when nobody is observed.
-pub fn spectator_bottom_label(
-    loc: Option<&LocalizationTable>,
-    titles: Option<&TitlesTable>,
-    target: Option<(&str, Option<u8>)>,
-) -> String {
-    match target {
-        Some((name, Some(hp))) => format!("{name} ({hp})"),
-        Some((name, None)) => name.to_string(),
-        None => spec_loc(loc, titles, "#Spec_Duck", "Press DUCK for Spectator Menu"),
-    }
+/// Text of the bottom-bar `playerlabel` while the menu is hidden: the observed player's name
+/// (client.dll sets it from the player name when the target changes), empty without a target.
+pub fn spectator_bottom_label(target: Option<&str>) -> String {
+    target.unwrap_or_default().to_string()
 }
 
 /// One player card in the HLTV-style CT/T spectator sidebar (`spec_hud_bars 1`).
@@ -449,9 +445,8 @@ impl SpectatorVguiUi {
         // `extrainfo` (top right): `Map: <name>`, right-aligned to the 12-unit margin.
         let map_text = spectator_map_label(s.loc, s.titles, s.map_name);
         if !map_text.is_empty() {
-            let r = top_r(12.0, 12.0, 0.0, 15.0);
-            let w = (s.map_name.len() as f32 * 8.0 * sy + 48.0 * sy).round();
-            let rect = Rect::from_min_size(Pos2::new(r.left() - w, r.top()), Vec2::new(w, r.height()));
+            // `Spectator.res` `extrainfo`: `r56, 12, 44 x 15`, west aligned.
+            let rect = top_r(56.0, 12.0, 44.0, 15.0);
             runtime.font_atlas.paint_text(
                 &painter,
                 ctx,
@@ -464,7 +459,7 @@ impl SpectatorVguiUi {
                 &map_text,
                 amber,
                 VguiTextDrawOpts {
-                    align: TextAlignment::East,
+                    align: TextAlignment::West,
                     process_hotkey: false,
                     proportional_scale: false,
                 },
@@ -472,35 +467,25 @@ impl SpectatorVguiUi {
         }
 
         if !self.menu_visible {
-            // `bottombarblank` + `playerlabel` (`c-175`, 350 wide): observed player and health, or
-            // the `#Spec_Duck` hint, plus the current camera mode (`#OBS_*`).
+            // `bottombarblank`: the bar stays empty except for the `playerlabel` (`c-175`, 350 x 26)
+            // holding the observed player's name.
             let target = (!s.players.is_empty()).then(|| {
                 let idx = self.target_index.min(s.players.len() - 1);
-                let (slot, name) = &s.players[idx];
-                let hp = s
-                    .spec_health
-                    .filter(|(_, tgt)| *tgt == 0 || *tgt == *slot)
-                    .map(|(hp, _)| hp);
-                (name.as_str(), hp)
+                s.players[idx].1.as_str()
             });
-            let label = spectator_bottom_label(s.loc, s.titles, target);
-            let mode_text = loc_lbl(self.mode.obs_token(), self.mode.label());
-            let bar_painter = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Middle,
-                egui::Id::unique("cs16_spectator_bottom_text"),
-            ));
-            let lbl_rect = Rect::from_min_size(
-                Pos2::new(
-                    (bot_rect.center().x - 175.0 * sy).round(),
-                    bot_rect.top() + (12.0 * sy).round(),
-                ),
-                Vec2::new((350.0 * sy).round(), (26.0 * sy).round()),
-            );
-            let mode_rect = Rect::from_min_size(
-                Pos2::new(lbl_rect.left(), lbl_rect.bottom()),
-                Vec2::new(lbl_rect.width(), (16.0 * sy).round()),
-            );
-            for (rect, txt) in [(lbl_rect, label.as_str()), (mode_rect, mode_text.as_str())] {
+            let label = spectator_bottom_label(target);
+            if !label.is_empty() {
+                let bar_painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Middle,
+                    egui::Id::unique("cs16_spectator_bottom_text"),
+                ));
+                let lbl_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (bot_rect.center().x - 175.0 * sy).round(),
+                        bot_rect.top() + (12.0 * sy).round(),
+                    ),
+                    Vec2::new((350.0 * sy).round(), (26.0 * sy).round()),
+                );
                 runtime.font_atlas.paint_text(
                     &bar_painter,
                     ctx,
@@ -509,8 +494,8 @@ impl SpectatorVguiUi {
                     "client",
                     "DefaultSmall",
                     screen_h,
-                    rect,
-                    txt,
+                    lbl_rect,
+                    &label,
                     amber,
                     VguiTextDrawOpts {
                         align: TextAlignment::Center,
@@ -1152,24 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_177_extrainfo_shows_map_and_hidden_menu_bar_shows_target_and_hp() {
-        let loc = loc_from(
-            "\"lang\"
-{
-\"Tokens\"
-{
-\"Cstrike_TitlesTXT_Spec_Map\"	\"Map\"
- \"Cstrike_TitlesTXT_Spec_Duck\"	\"Press DUCK for Spectator Menu\"
-}
-}
-",
-        );
-        assert_eq!(
-            spectator_map_label(Some(&loc), None, "de_dust2"),
-            "Map: de_dust2"
-        );
-        assert_eq!(spectator_map_label(Some(&loc), None, ""), "");
-        // valve_english style "Map: %s1" token must not double the colon / leak the placeholder.
+    fn gap_177_extrainfo_constructs_spec_map_with_the_map_name_and_bar_shows_the_player_name() {
         let valve = loc_from(
             "\"lang\"
 {
@@ -1180,16 +1148,28 @@ mod tests {
 }
 ",
         );
-        assert_eq!(spectator_map_label(Some(&valve), None, "cs_italy"), "Map: cs_italy");
-
         assert_eq!(
-            spectator_bottom_label(Some(&loc), None, Some(("Alice", Some(87)))),
-            "Alice (87)"
+            spectator_map_label(Some(&valve), None, "de_dust2"),
+            "Map: de_dust2"
         );
-        assert_eq!(spectator_bottom_label(Some(&loc), None, Some(("Bob", None))), "Bob");
+        assert_eq!(spectator_map_label(Some(&valve), None, ""), "");
+        // Only the cstrike titles variant ("Map", no %s1) loaded: use the stock format.
+        let titles_only = loc_from(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"Cstrike_TitlesTXT_Spec_Map\"	\"Map\"
+}
+}
+",
+        );
         assert_eq!(
-            spectator_bottom_label(Some(&loc), None, None),
-            "Press DUCK for Spectator Menu"
+            spectator_map_label(Some(&titles_only), None, "cs_italy"),
+            "Map: cs_italy"
         );
+        assert_eq!(spectator_map_label(None, None, "de_aztec"), "Map: de_aztec");
+        assert_eq!(spectator_bottom_label(Some("Alice")), "Alice");
+        assert_eq!(spectator_bottom_label(None), "");
     }
 }

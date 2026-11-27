@@ -400,8 +400,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("lastinv", "Switch to previously held weapon"),
     ("invnext", "Select next weapon in inventory"),
     ("invprev", "Select previous weapon in inventory"),
-    ("drawradar", "Radar visibility toggle (no effect in Build 10210)"),
-    ("hideradar", "Radar visibility toggle (no effect in Build 10210)"),
+    ("drawradar", "Show the radar"),
+    ("hideradar", "Hide the radar"),
     ("+nvgadjust", "Brighten the night vision overlay by 10 (max 220)"),
     ("-nvgadjust", "Dim the night vision overlay by 10 (min 30)"),
     ("sizeup", "Increase the view size by 10"),
@@ -668,7 +668,13 @@ pub struct CVarRegistry {
     /// `CHudNightVision` brightness global (client.dll 0x1011bba8), moved by `+nvgadjust` /
     /// `-nvgadjust`; zero until the first adjustment, like the retail `.bss` value.
     nvg_adjust: i32,
+    /// `CHudRadar` enable byte (client.dll `this+128`, set by `drawradar` / `hideradar`); the radar
+    /// is only drawn while it is `1`, and `1` after `Init`.
+    radar_visible: bool,
 }
+
+/// `CHudNightVision` overlay alpha after `Init` / `Reset` (client.dll `this+24 = 110`).
+pub const NVG_ALPHA_DEFAULT: i32 = 110;
 
 impl Default for CVarRegistry {
     fn default() -> Self {
@@ -690,14 +696,24 @@ impl CVarRegistry {
             server_dirty: BTreeSet::new(),
             wait_frames: 0,
             wait_queue: VecDeque::new(),
-            nvg_adjust: 0,
+            nvg_adjust: NVG_ALPHA_DEFAULT,
+            radar_visible: true,
         }
     }
 
-    /// Current `nvgadjust` level (`30..=220` once adjusted; `0` before any `+/-nvgadjust`).
-    /// Build 10210's HUD never reads it back (no visual effect), but the commands keep the state.
+    /// Alpha (`30..=220`, default 110) of the green night-vision overlay (`FillRGBA 50,225,50`).
     pub fn nvg_adjust(&self) -> i32 {
         self.nvg_adjust
+    }
+
+    /// `CHudNightVision::Reset` (every `ResetHUD`): the overlay alpha goes back to 110.
+    pub fn reset_nvg_adjust(&mut self) {
+        self.nvg_adjust = NVG_ALPHA_DEFAULT;
+    }
+
+    /// Whether the radar is enabled (`drawradar` / `hideradar`).
+    pub fn radar_visible(&self) -> bool {
+        self.radar_visible
     }
 
     /// While set, a command nobody knows becomes [`EngineAction::Forward`] instead of an
@@ -1115,8 +1131,9 @@ impl CVarRegistry {
             return None;
         }
 
-        // `+nvgadjust` / `-nvgadjust` (client.dll 0x1005cf60 / 0x1005cf40): +10 up to 220 and
-        // -10 down to 30 on each invocation; they are plain commands, not held inputs.
+        // `+nvgadjust` / `-nvgadjust` (client.dll 0x1005cf60 / 0x1005cf40): the overlay alpha
+        // (`CHudNightVision` `this+24`) +10 up to 220 / -10 down to 30 per invocation; plain
+        // commands, not held inputs.
         if cmd == "+nvgadjust" {
             self.nvg_adjust = (self.nvg_adjust + 10).min(220);
             return None;
@@ -1435,9 +1452,10 @@ impl CVarRegistry {
                 actions.push(EngineAction::QuitPrompt)
             }
             "quit" | "exit" => actions.push(EngineAction::Quit),
-            // client.dll 0x1004fdd0/0x1004fde0 only store a flag byte that nothing reads in
-            // Build 10210 (the radar is gated by `cl_radartype`/death only): accepted, no effect.
-            "drawradar" | "hideradar" => {}
+            // client.dll 0x1004fdd0 / 0x1004fde0 write the `CHudRadar` enable byte that
+            // `CHudRadar::Redraw` (0x1004d9e0) tests before drawing.
+            "drawradar" => self.radar_visible = true,
+            "hideradar" => self.radar_visible = false,
             "sizeup" | "sizedown" => {
                 // `SCR_SizeUp_f` / `SCR_SizeDown_f`: viewsize +/- 10, clamped to 30..=120.
                 let step = if cmd == "sizeup" { 10.0 } else { -10.0 };
@@ -2092,13 +2110,13 @@ mod tests {
     }
 
     #[test]
-    fn gap_219_nvgadjust_commands_step_the_level_like_client_dll() {
+    fn gap_219_nvgadjust_commands_step_the_overlay_alpha_like_client_dll() {
         let mut reg = CVarRegistry::new_with_defaults();
         reg.set_forward_unknown(true);
-        assert_eq!(reg.nvg_adjust(), 0);
+        assert_eq!(reg.nvg_adjust(), 110, "CHudNightVision init alpha");
         // Not held inputs: no ActionInput, not forwarded.
         assert!(reg.execute_script("+nvgadjust").is_empty());
-        assert_eq!(reg.nvg_adjust(), 10);
+        assert_eq!(reg.nvg_adjust(), 120);
         for _ in 0..30 {
             reg.execute_script("+nvgadjust");
         }
@@ -2109,24 +2127,27 @@ mod tests {
             reg.execute_script("-nvgadjust");
         }
         assert_eq!(reg.nvg_adjust(), 30, "floored");
+        // ResetHUD puts the alpha back to 110.
+        reg.reset_nvg_adjust();
+        assert_eq!(reg.nvg_adjust(), 110);
         // A key bound to +nvgadjust: press steps up, release (-nvgadjust) steps back down.
         reg.bind("j", "+nvgadjust");
-        let before = reg.nvg_adjust();
         reg.handle_key_bind("j", true);
-        assert_eq!(reg.nvg_adjust(), before + 10);
+        assert_eq!(reg.nvg_adjust(), 120);
         reg.handle_key_bind("j", false);
-        assert_eq!(reg.nvg_adjust(), before);
+        assert_eq!(reg.nvg_adjust(), 110);
     }
 
     #[test]
-    fn gap_179_drawradar_and_hideradar_are_known_commands_without_side_effects() {
+    fn gap_179_drawradar_and_hideradar_toggle_the_radar_enable_byte() {
         let mut reg = CVarRegistry::new_with_defaults();
         reg.set_forward_unknown(true);
+        assert!(reg.radar_visible(), "CHudRadar::Init sets the byte to 1");
+        assert!(reg.execute_script("hideradar").is_empty(), "not forwarded");
+        assert!(!reg.radar_visible());
+        assert!(reg.execute_script("drawradar").is_empty());
+        assert!(reg.radar_visible());
         for cmd in ["drawradar", "hideradar"] {
-            assert!(
-                reg.execute_script(cmd).is_empty(),
-                "{cmd} must not be forwarded to the server or act"
-            );
             assert!(
                 CVarRegistry::known_command_names().any(|n| n == cmd),
                 "{cmd} must be completable"

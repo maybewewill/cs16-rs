@@ -1053,6 +1053,62 @@ mod tests {
     }
 
     #[test]
+    fn gap_190_crosshair_draw_path_never_draws_autoaim_sprites_for_any_curweapon_state() {
+        // Retail picks `autoaim` / `zoom_autoaim` weapon sprites only for `CurWeapon` state > 1
+        // (never sent by the CS server) and has no `autoaim_c` lookup. Drive the real wire decode
+        // -> HudState -> crosshair draw path for states 0, 1 and 2: the stock crosshair is the same
+        // four procedural bars every time and no textured (sprite) shape is ever emitted.
+        use cs_clientcore::hud::HudState;
+        use cs_proto48::messages::SvcMessage;
+        use cs_proto48::usermsg::decode_cs_usermsg;
+        let cvars = CVarRegistry::new_with_defaults();
+        let mut shape_sets = Vec::new();
+        for state in [0u8, 1, 2] {
+            let mut hud = HudState::default();
+            let msg = decode_cs_usermsg("CurWeapon", &[state, 28, 30]).unwrap();
+            hud.handle(
+                &SvcMessage::UserMsg {
+                    id: 71,
+                    name: "CurWeapon".into(),
+                    decoded: msg,
+                },
+                1.0,
+            );
+            let weapon_id = hud.current_weapon.map_or(28, |w| w.weapon_id);
+            let inputs = CrosshairInputs {
+                weapon_id,
+                on_ground: true,
+                dynamic: true,
+                ..CrosshairInputs::default()
+            };
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1024.0, 768.0),
+                )),
+                ..Default::default()
+            });
+            let mut st = CrosshairState::default();
+            draw_crosshair_vgui(&ctx, &cvars, &mut st, &inputs);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let rects: Vec<_> = out
+                .shapes
+                .iter()
+                .map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => (r.rect, r.fill),
+                    other => panic!("state {state}: non-rect crosshair shape {other:?}"),
+                })
+                .collect();
+            assert_eq!(rects.len(), 4, "state {state}: four bars, no sprite");
+            shape_sets.push(rects);
+        }
+        assert_eq!(shape_sets[0], shape_sets[1]);
+        assert_eq!(shape_sets[1], shape_sets[2]);
+    }
+
+    #[test]
     fn gap_168_notify_overlay_text_uses_the_con_color_cvar() {
         let mut cvars = CVarRegistry::new_with_defaults();
         cvars.set("developer", "1");

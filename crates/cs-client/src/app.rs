@@ -245,6 +245,8 @@ pub struct Cs16App {
     quit_prompt_open: bool,
     /// `voice_ban.dt` was read into [`PlayerListDialogUi::muted_ids`].
     voice_ban_loaded: bool,
+    /// `HudState::hud_resets` already applied to the night-vision alpha (`CHudNightVision::Reset`).
+    nvg_resets_seen: u32,
     weapon_buckets: WeaponBucketState,
     titles: TitlesTable,
     overview_tex: Option<OverviewMapTex>,
@@ -471,6 +473,7 @@ impl Cs16App {
             disconnect_err_ui: DisconnectErrorDialog::default(),
             quit_prompt_open: false,
             voice_ban_loaded: false,
+            nvg_resets_seen: 0,
             weapon_buckets: WeaponBucketState::default(),
             titles,
             overview_tex: None,
@@ -3259,6 +3262,11 @@ impl Cs16App {
         }
         // Players muted in the Current Players dialog (`vban`) are tracked by identity and also
         // silenced locally (P2P / listen-server voice never passes the server mask).
+        let hud_resets = self.session.with_hud(|h| h.hud_resets).unwrap_or(0);
+        if hud_resets != self.nvg_resets_seen {
+            self.nvg_resets_seen = hud_resets;
+            self.cvars.reset_nvg_adjust();
+        }
         if !self.voice_ban_loaded {
             self.voice_ban_loaded = true;
             if let Ok(bytes) = std::fs::read(self.voice_ban_path()) {
@@ -3629,6 +3637,7 @@ impl Cs16App {
                     draw_overview_map(
                         &ov_painter,
                         ov_rect,
+                        screen.width() / screen.height().max(1.0),
                         ov,
                         h,
                         v.eye,
@@ -3662,6 +3671,7 @@ impl Cs16App {
                     draw_overview_map(
                         &pip_painter,
                         pip_rect,
+                        screen.width() / screen.height().max(1.0),
                         ov,
                         h,
                         v.eye,
@@ -4027,8 +4037,8 @@ impl Cs16App {
             .show(&rt.egui_ctx, &mut self.vgui_rt, &dlg_ctx);
         let mut quit_from_prompt = false;
         if self.quit_prompt_open {
-            let (title, text) = quit_prompt_texts(self.loc.as_ref());
-            match draw_quit_prompt(&rt.egui_ctx, &title, &text) {
+            let labels = quit_prompt_texts(self.loc.as_ref());
+            match draw_quit_prompt(&rt.egui_ctx, &labels) {
                 Some(true) => {
                     self.quit_prompt_open = false;
                     quit_from_prompt = true;
@@ -5458,37 +5468,40 @@ fn should_use_100hz_cmd_grid(
     effective_fps_limit(fps_max, fps_override, active, max_clients).is_none_or(|f| f > 105.0)
 }
 
-/// Title and body of the `quit prompt` confirmation (`#GameUI_QuitConfirmation*`).
-fn quit_prompt_texts(loc: Option<&LocalizationTable>) -> (String, String) {
+/// Title, body and OK/Cancel labels of the `quit prompt` message box (`#GameUI_QuitConfirmation*`).
+fn quit_prompt_texts(loc: Option<&LocalizationTable>) -> [String; 4] {
     let get = |token: &str, fb: &str| {
         loc.map(|l| l.resolve(token))
             .filter(|r| !r.is_empty() && !r.starts_with('#'))
             .unwrap_or(fb)
             .to_string()
     };
-    (
+    [
         get("#GameUI_QuitConfirmationTitle", "Quit game"),
         get(
             "#GameUI_QuitConfirmationText",
             "Do you wish to stop playing now?",
         ),
-    )
+        get("#GameUI_OK", "OK"),
+        get("#GameUI_Cancel", "Cancel"),
+    ]
 }
 
-/// Modal Yes/No quit confirmation: `Some(true)` = quit, `Some(false)` = stay, `None` = undecided.
-fn draw_quit_prompt(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
+/// Modal OK/Cancel quit confirmation: `Some(true)` = quit, `Some(false)` = stay, `None` = undecided.
+fn draw_quit_prompt(ctx: &egui::Context, labels: &[String; 4]) -> Option<bool> {
+    let [title, text, ok, cancel] = labels;
     let mut decision = None;
-    egui::Window::new(title)
+    egui::Window::new(title.as_str())
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.label(text);
+            ui.label(text.as_str());
             ui.horizontal(|ui| {
-                if ui.button("Yes").clicked() {
+                if ui.button(ok.as_str()).clicked() {
                     decision = Some(true);
                 }
-                if ui.button("No").clicked() {
+                if ui.button(cancel.as_str()).clicked() {
                     decision = Some(false);
                 }
             });
@@ -5670,6 +5683,30 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].slot, 0);
         assert_eq!(rows[0].name, "Alpha");
+    }
+
+    #[test]
+    fn gap_032_quit_prompt_uses_gameui_quit_confirmation_strings_with_ok_cancel() {
+        let none = quit_prompt_texts(None);
+        assert_eq!(none[0], "Quit game");
+        assert_eq!(none[1], "Do you wish to stop playing now?");
+        assert_eq!((none[2].as_str(), none[3].as_str()), ("OK", "Cancel"));
+        let mut loc = LocalizationTable::default();
+        loc.insert_text(
+            "\"lang\"
+{
+\"Tokens\"
+{
+\"GameUI_QuitConfirmationTitle\"	\"Spiel beenden\"
+\"GameUI_OK\"	\"Okay\"
+}
+}
+",
+        );
+        let some = quit_prompt_texts(Some(&loc));
+        assert_eq!(some[0], "Spiel beenden");
+        assert_eq!(some[2], "Okay");
+        assert_eq!(some[3], "Cancel", "missing tokens fall back to English");
     }
 
     fn hud_with_players(rows: &[(u8, &str, u8, u16)]) -> HudState {
