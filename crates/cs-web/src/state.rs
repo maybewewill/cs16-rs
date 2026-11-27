@@ -3914,6 +3914,8 @@ impl WebClientState {
                 let spec_ctx = SpectatorRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
+                    titles: Some(&self.titles),
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     ct_score,
                     t_score,
                     round_timer_secs: round_secs_left,
@@ -4003,7 +4005,7 @@ impl WebClientState {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
                     hostname: &hostname,
-                    map_name: &map_name,
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     ct_score,
                     t_score,
                     players: &score_rows,
@@ -4059,7 +4061,7 @@ impl WebClientState {
                 let buy_ctx = BuyMenuRenderCtx {
                     vfs: self.vfs.as_ref(),
                     loc: self.loc.as_ref(),
-                    map_name: &map_name,
+                    map_name: self.loaded_map.as_deref().unwrap_or(""),
                     is_ct: local_is_ct,
                     allowed_keys: active_vgui_menu.as_ref().map_or(0, |v| v.keys),
                     can_cancel,
@@ -4392,6 +4394,11 @@ fn build_score_rows(
     local_slot: Option<u8>,
     local_ping_ms: u16,
 ) -> (Vec<ScoreRow>, i16, i16) {
+    let local = local_slot.and_then(|s| hud.players.get(&s.saturating_add(1)));
+    let (see_bomb, see_vip_kit) = cs_client::ui::scoreboard::score_status_visibility(
+        local.map(|p| p.team.as_str()),
+        local.is_some_and(|p| p.attrib & 1 != 0),
+    );
     let rows = hud
         .players
         .iter()
@@ -4405,7 +4412,10 @@ fn build_score_rows(
         })
         .filter_map(|(slot, p)| {
             let slot0 = slot.checked_sub(1)?;
-            let ping = if local_slot == Some(slot0) {
+            // `svc_pings` ping when the server sent one, else the measured local round trip.
+            let ping = if p.ping > 0 {
+                p.ping
+            } else if local_slot == Some(slot0) {
                 local_ping_ms
             } else {
                 0
@@ -4421,8 +4431,10 @@ fn build_score_rows(
                 ping,
                 team: p.team.clone(),
                 dead: p.attrib & 1 != 0,
-                bomb: p.attrib & 2 != 0,
-                vip: p.attrib & 4 != 0,
+                bomb: p.attrib & 2 != 0 && see_bomb,
+                vip: p.attrib & 4 != 0 && see_vip_kit,
+                defuser: p.attrib & 8 != 0 && see_vip_kit,
+                bot: false,
             })
         })
         .collect();

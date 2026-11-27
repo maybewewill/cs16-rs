@@ -207,10 +207,8 @@ pub fn decode_voice_ban_file(bytes: &[u8]) -> std::collections::BTreeSet<[u8; 16
     if u32::from_le_bytes(*ver) != VOICE_BAN_FILE_VERSION {
         return ids;
     }
-    for chunk in rest.chunks_exact(16) {
-        let mut id = [0u8; 16];
-        id.copy_from_slice(chunk);
-        ids.insert(id);
+    for chunk in rest.as_chunks::<16>().0 {
+        ids.insert(*chunk);
     }
     ids
 }

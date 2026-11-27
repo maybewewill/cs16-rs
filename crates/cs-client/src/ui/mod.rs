@@ -977,7 +977,7 @@ pub fn draw_top_left_console_overlays(
         y += 18.0;
     }
     if show_notify {
-        let con = crate::ui::hud::parse_con_color(&cvars.get_str("con_color"))
+        let con = crate::ui::hud::parse_con_color(cvars.get_str("con_color"))
             .unwrap_or(crate::ui::hud::HudExtrasContext::default().con_color);
         let con_col = Color32::from_rgb(con[0], con[1], con[2]);
         for (line, _ts) in notify_lines

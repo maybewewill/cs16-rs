@@ -5479,7 +5479,6 @@ fn quit_prompt_texts(loc: Option<&LocalizationTable>) -> (String, String) {
 fn draw_quit_prompt(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
     let mut decision = None;
     egui::Window::new(title)
-        .id(egui::Id::new("cs16_quit_prompt"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -5513,16 +5512,10 @@ fn build_score_rows(
     local_slot: Option<u8>,
 ) -> (Vec<ScoreRow>, i16, i16) {
     let local = local_slot.and_then(|s| hud.players.get(&(s.saturating_add(1))));
-    // `g_iTeamNumber`: 0 unassigned, 1 Terrorist, 2 CT, 3 spectator.
-    let viewer_team = match local.map(|p| p.team.as_str()) {
-        Some("TERRORIST") => 1,
-        Some("CT") => 2,
-        Some("SPECTATOR") => 3,
-        _ => 0,
-    };
-    let viewer_dead = local.is_some_and(|p| p.attrib & 1 != 0);
-    let see_bomb = viewer_team < 2 || viewer_dead;
-    let see_vip_kit = viewer_team == 2 || viewer_team == 0 || viewer_dead;
+    let (see_bomb, see_vip_kit) = cs_client::ui::scoreboard::score_status_visibility(
+        local.map(|p| p.team.as_str()),
+        local.is_some_and(|p| p.attrib & 1 != 0),
+    );
     let rows = hud
         .players
         .iter()

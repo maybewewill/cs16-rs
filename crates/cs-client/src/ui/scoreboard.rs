@@ -31,6 +31,21 @@ pub struct ScoreRow {
     pub bot: bool,
 }
 
+/// Which status labels the viewer may see in the Class column (retail
+/// `GetPlayerScoreInfo`, client.dll 0x10032070): `(bomb, vip_and_defuse_kit)`.
+/// The bomb carrier shows to unassigned/Terrorist viewers (`g_iTeamNumber < 2`), the VIP and kit to
+/// unassigned/CT viewers (`0` or `2`); any dead viewer sees all of them.
+pub fn score_status_visibility(local_team: Option<&str>, local_dead: bool) -> (bool, bool) {
+    // `g_iTeamNumber`: 0 unassigned, 1 Terrorist, 2 CT, 3 spectator.
+    let team = match local_team {
+        Some("TERRORIST") => 1,
+        Some("CT") => 2,
+        Some("SPECTATOR") => 3,
+        _ => 0,
+    };
+    (team < 2 || local_dead, team == 2 || team == 0 || local_dead)
+}
+
 impl ScoreRow {
     /// The Latency cell of retail `CClientScoreBoardDialog::GetPlayerScoreInfo`
     /// (client.dll 0x10032070): the ping when it is at least 1, `BOT` for a bot, else blank.

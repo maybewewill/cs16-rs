@@ -1251,7 +1251,7 @@ impl HudExtrasContext<'_> {
         if ct.is_finite() && ct > 0.0 {
             self.scr_centertime = ct;
         }
-        if let Some(c) = parse_con_color(&cvars.get_str("con_color")) {
+        if let Some(c) = parse_con_color(cvars.get_str("con_color")) {
             self.con_color = c;
         }
     }
