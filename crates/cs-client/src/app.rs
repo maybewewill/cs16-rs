@@ -60,7 +60,8 @@ use cs_client::ui::screens::{
     BuyClassTeamMenuUi, BuyMenuRenderCtx, CommandMenuUi, DemoPlayerUi, DemoUiAction,
     DialogRenderCtx, DisconnectErrorDialog, LoadingDialogUi, MotdRenderCtx, MotdVguiUi,
     PlayerListDialogUi, ServerPasswordUi, SpecSidebarPlayer, SpectatorMode, SpectatorRenderCtx,
-    SpectatorVguiUi, VguiMenuKind, collect_spec_sidebar_players,
+    SpectatorVguiUi, VguiMenuKind, collect_spec_sidebar_players, decode_voice_ban_file,
+    encode_voice_ban_file,
 };
 use cs_client::ui::server_menu::{
     draw_styled_text_menu_vgui, draw_text_menu_vgui, menu_key_enabled,
@@ -242,6 +243,8 @@ pub struct Cs16App {
     disconnect_err_ui: DisconnectErrorDialog,
     /// `quit prompt` confirmation (GameUI `QuitConfirmation`).
     quit_prompt_open: bool,
+    /// `voice_ban.dt` was read into [`PlayerListDialogUi::muted_ids`].
+    voice_ban_loaded: bool,
     weapon_buckets: WeaponBucketState,
     titles: TitlesTable,
     overview_tex: Option<OverviewMapTex>,
@@ -467,6 +470,7 @@ impl Cs16App {
             password_ui: ServerPasswordUi::default(),
             disconnect_err_ui: DisconnectErrorDialog::default(),
             quit_prompt_open: false,
+            voice_ban_loaded: false,
             weapon_buckets: WeaponBucketState::default(),
             titles,
             overview_tex: None,
@@ -1023,6 +1027,11 @@ impl Cs16App {
         self.mod_host = ClientModHost::new();
         self.cvars.set_forward_unknown(false);
         self.sync_cursor_capture();
+    }
+
+    /// `voice_ban.dt` lives next to the config file (retail: in the game directory).
+    fn voice_ban_path(&self) -> PathBuf {
+        self.config_path.with_file_name("voice_ban.dt")
     }
 
     fn save_config(&mut self) {
@@ -3248,7 +3257,26 @@ impl Cs16App {
         for ve in self.session.take_voice_events() {
             self.audio.push_voice_event(ve, sess_now_voice);
         }
-        let mut muted_mask = 0u32;
+        // Players muted in the Current Players dialog (`vban`) are tracked by identity and also
+        // silenced locally (P2P / listen-server voice never passes the server mask).
+        if !self.voice_ban_loaded {
+            self.voice_ban_loaded = true;
+            if let Ok(bytes) = std::fs::read(self.voice_ban_path()) {
+                self.player_list_ui.muted_ids = decode_voice_ban_file(&bytes);
+            }
+        }
+        let voice_names = self.session.player_names();
+        self.player_list_ui.identities = self.session.player_identities();
+        let local_slot_now = self.session.local_slot();
+        if self
+            .player_list_ui
+            .refresh_mask(&voice_names, local_slot_now)
+            && self.session.is_active()
+        {
+            let cmd = self.player_list_ui.vban_command();
+            self.forward_to_server(&cmd);
+        }
+        let mut muted_mask = self.player_list_ui.muted_mask;
         if self.cvars.get_bool("cl_mute_enemy_team")
             && let Some(local_slot1) = self.session.local_slot().map(|s| s + 1)
         {
@@ -4526,6 +4554,10 @@ impl Cs16App {
             pending_actions.extend(self.cvars.execute_script(&cmd));
         }
         if let Some(vban) = vban_cmd {
+            let bytes = encode_voice_ban_file(&self.player_list_ui.muted_ids);
+            if let Err(err) = std::fs::write(self.voice_ban_path(), bytes) {
+                self.cvars.error(format!("Failed to write voice_ban.dt: {err}"));
+            }
             self.forward_to_server(&vban);
         }
         if let Some((addr, pw)) = pw_submit {

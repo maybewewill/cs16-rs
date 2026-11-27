@@ -11,7 +11,8 @@ pub use buy_team_class::{BuyClassTeamMenuUi, BuyMenuRenderCtx, VguiMenuKind};
 pub use command_menu::CommandMenuUi;
 pub use dialogs::{
     DemoPlayerUi, DemoTransportState, DemoUiAction, DialogRenderCtx, DisconnectErrorDialog,
-    LoadingDialogUi, PlayerListDialogUi, ServerPasswordUi,
+    LoadingDialogUi, PlayerListDialogUi, ServerPasswordUi, decode_voice_ban_file,
+    encode_voice_ban_file, player_voice_id,
 };
 pub use motd::{MotdRenderCtx, MotdVguiUi};
 pub use server_browser::{

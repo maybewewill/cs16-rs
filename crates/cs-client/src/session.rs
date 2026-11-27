@@ -474,6 +474,24 @@ impl Session {
             .collect()
     }
 
+    /// Stable per-slot identity (`*sid` userinfo) used for the voice ban list.
+    pub fn player_identities(&self) -> BTreeMap<u8, String> {
+        let pick = |map: &BTreeMap<u8, String>| -> BTreeMap<u8, String> {
+            map.iter()
+                .filter_map(|(slot, raw)| {
+                    InfoString::parse(raw)
+                        .get("*sid")
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (*slot, s.to_string()))
+                })
+                .collect()
+        };
+        match &self.kind {
+            Kind::Demo { player, .. } => pick(player.userinfos()),
+            _ => with_conn!(self, c => pick(c.userinfos()), else BTreeMap::new()),
+        }
+    }
+
     /// Slots whose userinfo carries `*bot` > 0 (the scoreboard shows `BOT` instead of a ping).
     pub fn bot_slots(&self) -> BTreeSet<u8> {
         let is_bot = |raw: &str| {

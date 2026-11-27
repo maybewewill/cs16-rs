@@ -169,12 +169,66 @@ impl LoadingDialogUi {
 }
 
 /// Player list mute dialog (`PlayerListDialog.res` / `CPlayerListDialog`, `FUN_1003a8d0`).
+/// `voice_ban.dt` file version (`CVoiceBanMgr`, `BANMGR_FILEVERSION`).
+const VOICE_BAN_FILE_VERSION: u32 = 1;
+
+/// Stable 16-byte identity of a player for the voice ban list (`CVoiceBanMgr` keys bans by the
+/// 16-byte player id, not by slot). 128 bits of two seeded FNV-1a passes over the identity
+/// string (`*sid` userinfo, else the player name).
+pub fn player_voice_id(identity: &str) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (half, seed) in [0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15].into_iter().enumerate() {
+        let mut h = seed;
+        for b in identity.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out[half * 8..half * 8 + 8].copy_from_slice(&h.to_le_bytes());
+    }
+    out
+}
+
+/// Serialize a ban list in the retail `voice_ban.dt` layout: `u32` version then 16-byte ids.
+pub fn encode_voice_ban_file(ids: &std::collections::BTreeSet<[u8; 16]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + ids.len() * 16);
+    out.extend_from_slice(&VOICE_BAN_FILE_VERSION.to_le_bytes());
+    for id in ids {
+        out.extend_from_slice(id);
+    }
+    out
+}
+
+/// Parse a retail `voice_ban.dt`; a wrong version or a short file yields an empty list.
+pub fn decode_voice_ban_file(bytes: &[u8]) -> std::collections::BTreeSet<[u8; 16]> {
+    let mut ids = std::collections::BTreeSet::new();
+    let Some((ver, rest)) = bytes.split_first_chunk::<4>() else {
+        return ids;
+    };
+    if u32::from_le_bytes(*ver) != VOICE_BAN_FILE_VERSION {
+        return ids;
+    }
+    for chunk in rest.chunks_exact(16) {
+        let mut id = [0u8; 16];
+        id.copy_from_slice(chunk);
+        ids.insert(id);
+    }
+    ids
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayerListDialogUi {
     pub open: bool,
+    /// Slot bitmask (bit = 0-based slot) of the players muted right now, derived from
+    /// [`Self::muted_ids`] and the current slot -> identity mapping.
     pub muted_mask: u32,
+    /// Muted players by identity (survives disconnects, reconnects with another slot and map
+    /// changes; persisted as `voice_ban.dt`).
+    pub muted_ids: std::collections::BTreeSet<[u8; 16]>,
+    /// `*sid` userinfo per slot (identity source; the player name is the fallback).
+    pub identities: BTreeMap<u8, String>,
     pub list: VguiListPanelState,
     slot_order: Vec<u8>,
+    names_snapshot: BTreeMap<u8, String>,
     drag_offset: Vec2,
 }
 
@@ -183,6 +237,8 @@ impl Default for PlayerListDialogUi {
         Self {
             open: false,
             muted_mask: 0,
+            muted_ids: Default::default(),
+            identities: BTreeMap::new(),
             list: VguiListPanelState {
                 columns: vec![
                     ListColumn {
@@ -197,13 +253,44 @@ impl Default for PlayerListDialogUi {
                 ..Default::default()
             },
             slot_order: Vec::new(),
+            names_snapshot: BTreeMap::new(),
             drag_offset: Vec2::ZERO,
         }
     }
 }
 
 impl PlayerListDialogUi {
+    fn id_for_slot(&self, slot: u8, names: &BTreeMap<u8, String>) -> Option<[u8; 16]> {
+        let ident = self
+            .identities
+            .get(&slot)
+            .filter(|s| !s.is_empty())
+            .or_else(|| names.get(&slot))?;
+        Some(player_voice_id(ident))
+    }
+
+    /// Recompute [`Self::muted_mask`] from the identity ban list for the players now in the game.
+    /// Returns `true` when the mask changed (the server `vban` must be re-sent).
+    pub fn refresh_mask(&mut self, names: &BTreeMap<u8, String>, local_slot: Option<u8>) -> bool {
+        let mut mask = 0u32;
+        for &slot in names.keys() {
+            if slot < 32
+                && Some(slot) != local_slot
+                && self
+                    .id_for_slot(slot, names)
+                    .is_some_and(|id| self.muted_ids.contains(&id))
+            {
+                mask |= 1u32 << slot;
+            }
+        }
+        let changed = mask != self.muted_mask;
+        self.muted_mask = mask;
+        changed
+    }
+
     pub fn sync_players(&mut self, names: &BTreeMap<u8, String>, local_slot: Option<u8>) {
+        self.refresh_mask(names, local_slot);
+        self.names_snapshot = names.clone();
         self.slot_order.clear();
         self.list.rows.clear();
         for (&slot, name) in names {
@@ -227,6 +314,10 @@ impl PlayerListDialogUi {
         let row = self.list.selected_row?;
         let &slot = self.slot_order.get(row)?;
         if slot < 32 {
+            let id = self.id_for_slot(slot, &self.names_snapshot)?;
+            if !self.muted_ids.remove(&id) {
+                self.muted_ids.insert(id);
+            }
             self.muted_mask ^= 1u32 << slot;
             Some(self.vban_command())
         } else {
@@ -903,5 +994,66 @@ impl DisconnectErrorDialog {
         if !still_open || close {
             self.open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(pairs: &[(u8, &str)]) -> BTreeMap<u8, String> {
+        pairs.iter().map(|(s, n)| (*s, n.to_string())).collect()
+    }
+
+    #[test]
+    fn gap_281_mute_follows_the_player_identity_across_slot_changes() {
+        let mut dlg = PlayerListDialogUi::default();
+        let mut ids = BTreeMap::new();
+        ids.insert(3u8, "STEAM_0:1:777".to_string());
+        ids.insert(5u8, "STEAM_0:0:42".to_string());
+        dlg.identities = ids;
+        let n = names(&[(0, "Me"), (3, "Loud"), (5, "Quiet")]);
+        dlg.sync_players(&n, Some(0));
+        dlg.list.selected_row = Some(0); // slot 3
+        assert_eq!(dlg.toggle_mute_selected().as_deref(), Some("vban 8"));
+        assert_eq!(dlg.muted_mask, 1 << 3);
+
+        // Loud disconnects, then rejoins on slot 7 after a map change: still muted.
+        let n2 = names(&[(0, "Me"), (5, "Quiet")]);
+        dlg.identities.remove(&3);
+        assert!(dlg.refresh_mask(&n2, Some(0)));
+        assert_eq!(dlg.muted_mask, 0, "nobody muted while the player is gone");
+        dlg.identities.insert(7, "STEAM_0:1:777".to_string());
+        let n3 = names(&[(0, "Me"), (5, "Quiet"), (7, "loud-renamed")]);
+        assert!(dlg.refresh_mask(&n3, Some(0)));
+        assert_eq!(dlg.muted_mask, 1 << 7);
+        // Another player taking the old slot 3 is NOT muted.
+        dlg.identities.insert(3, "STEAM_0:1:9999".to_string());
+        let n4 = names(&[(0, "Me"), (3, "Stranger"), (7, "x")]);
+        dlg.refresh_mask(&n4, Some(0));
+        assert_eq!(dlg.muted_mask, 1 << 7);
+        // Unmuting by identity.
+        dlg.sync_players(&n4, Some(0));
+        dlg.list.selected_row = dlg.slot_order.iter().position(|&s| s == 7);
+        assert_eq!(dlg.toggle_mute_selected().as_deref(), Some("vban 0"));
+        assert!(dlg.muted_ids.is_empty());
+    }
+
+    #[test]
+    fn gap_281_voice_ban_file_round_trips_in_the_retail_layout() {
+        let mut ids = std::collections::BTreeSet::new();
+        ids.insert(player_voice_id("STEAM_0:1:777"));
+        ids.insert(player_voice_id("Loud"));
+        let bytes = encode_voice_ban_file(&ids);
+        assert_eq!(&bytes[..4], &1u32.to_le_bytes());
+        assert_eq!(bytes.len(), 4 + 2 * 16);
+        assert_eq!(decode_voice_ban_file(&bytes), ids);
+        // Wrong version / truncated trailing id / empty input never panic and never half-load.
+        let mut bad = bytes.clone();
+        bad[0] = 9;
+        assert!(decode_voice_ban_file(&bad).is_empty());
+        assert_eq!(decode_voice_ban_file(&bytes[..bytes.len() - 3]).len(), 1);
+        assert!(decode_voice_ban_file(&[]).is_empty());
+        assert_ne!(player_voice_id("a"), player_voice_id("b"));
     }
 }
