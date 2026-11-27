@@ -843,12 +843,13 @@ impl GameEntity for StaticBrush {
 
     /// Every brush class but `func_wall` (a plain `CBaseEntity`) is a `CBaseToggle`.
     fn is_delay(&self) -> bool {
-        self.class != "func_wall"
+        self.class != "func_wall" && self.class != "func_monsterclip"
     }
 
     /// An entry without a `*N` brush model is refused: there is nothing to collide with.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         let (class, kind) = (self.class, self.kind);
+        let showtriggers = eng.cvar_f32("showtriggers") != 0.0;
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
@@ -860,7 +861,7 @@ impl GameEntity for StaticBrush {
             BrushKind::Solid => {
                 v.movetype = MOVETYPE_PUSH;
                 v.solid = SOLID_BSP;
-                if class == "func_wall" {
+                if class == "func_wall" || class == "func_monsterclip" {
                     // "If it can't move/go away, it's really part of the world".
                     v.angles = Vec3::ZERO;
                     v.flags |= FL_WORLDBRUSH;
@@ -885,6 +886,14 @@ impl GameEntity for StaticBrush {
         self.spawn_rendercolor = v.rendercolor;
         self.spawn_frame = v.frame;
         self.spawn_solid = v.solid;
+        if class == "func_monsterclip" {
+            // `CFuncMonsterClip::Spawn`: invisible unless `showtriggers`, and a wall only
+            // monsters (and hostages) cannot walk through.
+            v.flags |= cs_engine::consts::FL_MONSTERCLIP;
+            if !showtriggers {
+                v.effects |= EF_NODRAW;
+            }
+        }
         // The engine linked the entity when it set the model, which was before it became
         // solid: link it again for the traces to see it.
         eng.link_entity(id, false);
@@ -907,6 +916,7 @@ impl GameEntity for StaticBrush {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let showtriggers = eng.cvar_f32("showtriggers") != 0.0;
         if let Some(v) = eng.ent_mut(id) {
             v.rendermode = self.spawn_rendermode;
             v.renderamt = self.spawn_renderamt;
@@ -915,6 +925,9 @@ impl GameEntity for StaticBrush {
             v.frame = self.spawn_frame;
             v.solid = self.spawn_solid;
             v.effects &= !EF_NODRAW;
+            if self.class == "func_monsterclip" && !showtriggers {
+                v.effects |= EF_NODRAW;
+            }
         }
         eng.link_entity(id, false);
     }

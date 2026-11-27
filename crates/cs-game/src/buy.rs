@@ -75,7 +75,7 @@ use crate::player::{
 };
 use crate::weapons::{
     AmmoType, FLASHBANG_PRICE, HEGRENADE_PRICE, SMOKEGRENADE_PRICE, WeaponId, ammo_info_by_name,
-    is_primary_weapon, is_secondary_weapon, max_ammo_carry_for_weapon, weapon_info,
+    is_primary_weapon, max_ammo_carry_for_weapon, weapon_info,
 };
 
 /// `SIGNAL_BUY` (`unisignals.h`): the player stands in a buy zone.
@@ -1833,8 +1833,63 @@ fn parse_buy_script_tokens(args: &[String], g: &mut GameState, slot: u8, is_auto
     }
 }
 
-/// `AutoBuy` (`client.cpp`): iterates `p.autobuy_list`, skipping opposite-team items and duplicate
-/// primary/secondary weapons once filled, buying the first affordable items from the list.
+/// `ParseAutoBuy` class bits of the autobuy table (mp.dll 0x100f7000): a primary weapon, a
+/// secondary weapon, and ammo (`primammo` is primary + ammo, `secammo` secondary + ammo).
+const AUTOBUY_PRIMARY: u32 = 0x1;
+const AUTOBUY_SECONDARY: u32 = 0x2;
+const AUTOBUY_AMMO: u32 = 0x4;
+/// The shield entry (`ParseAutoBuy` counts it as the bought primary while the primary slot is
+/// empty).
+const AUTOBUY_SHIELD: u32 = 0x2000;
+
+/// The autobuy table of retail mp.dll (`g_autoBuyInfo`, 34 entries at 0x100f7000, read
+/// 2026-11-28): the class bits and the alias a token must equal (without case). A token that is
+/// not in it does nothing.
+static AUTOBUY_TABLE: [(u32, &str); 34] = [
+    (0x81, "galil"),
+    (0x81, "ak47"),
+    (0x101, "scout"),
+    (0x81, "sg552"),
+    (0x101, "awp"),
+    (0x101, "g3sg1"),
+    (0x81, "famas"),
+    (0x81, "m4a1"),
+    (0x81, "aug"),
+    (0x101, "sg550"),
+    (0x22, "glock"),
+    (0x22, "usp"),
+    (0x22, "p228"),
+    (0x22, "deagle"),
+    (0x22, "elites"),
+    (0x22, "fn57"),
+    (0x201, "m3"),
+    (0x201, "xm1014"),
+    (0x41, "mac10"),
+    (0x41, "tmp"),
+    (0x41, "mp5"),
+    (0x41, "ump45"),
+    (0x41, "p90"),
+    (0x401, "m249"),
+    (AUTOBUY_PRIMARY | AUTOBUY_AMMO, "primammo"),
+    (AUTOBUY_SECONDARY | AUTOBUY_AMMO, "secammo"),
+    (0x8, "vest"),
+    (0x8, "vesthelm"),
+    (0x800, "flash"),
+    (0x800, "hegren"),
+    (0x800, "sgren"),
+    (0x1000, "nvgs"),
+    (0x10, "defuser"),
+    (AUTOBUY_PRIMARY | AUTOBUY_SHIELD, "shield"),
+];
+
+/// `AutoBuy` (mp.dll 0x100941f0): `ParseAutoBuy` (0x1009aa30) over the player's autobuy string.
+/// Each token that is in the table is run as a buy command; once a primary (secondary) weapon
+/// counts as bought, the later primary (secondary) weapons are skipped. A weapon counts as
+/// bought when, after the command, the head of its slot is that weapon (so a weapon the
+/// player already holds counts too, and a held primary does not stop the first primary of the
+/// list from replacing it). The career-task pickers around it (0x1009ac30, 0x1009aca0,
+/// 0x1009b070) walk `TheCareerTasks`, which only the CZ `career_add_task` command fills, so in
+/// this game they add nothing.
 fn handle_autobuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     if !can_player_buy(g, eng, slot, true) {
         return;
@@ -1847,66 +1902,67 @@ fn handle_autobuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     else {
         return;
     };
-    let assassination = g.rules.map_has_vip_safety_zone();
+    let mut bought_primary = false;
     let mut bought_secondary = false;
     for token in &list {
+        let Some(&(flags, alias)) = AUTOBUY_TABLE
+            .iter()
+            .find(|(_, a)| a.eq_ignore_ascii_case(token))
+        else {
+            continue;
+        };
+        if (bought_primary && flags & (AUTOBUY_PRIMARY | AUTOBUY_AMMO) == AUTOBUY_PRIMARY)
+            || (bought_secondary && flags & (AUTOBUY_SECONDARY | AUTOBUY_AMMO) == AUTOBUY_SECONDARY)
+        {
+            continue;
+        }
+        autobuy_command(g, eng, slot, alias);
         let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
             return;
         };
-        let team = p.team;
-        let has_primary = p.has_primary || p.owns_shield;
-        let lower = token.to_ascii_lowercase();
-        if let Some(id) = crate::weapons::buy_alias_to_weapon_id(&lower) {
-            if !can_buy_weapon_by_maptype(team, id, assassination) {
-                continue;
-            }
-            if (is_primary_weapon(id) || id == WeaponId::ShieldGun) && has_primary {
-                continue;
-            }
-            if is_secondary_weapon(id) {
-                if bought_secondary
-                    || p.items[PISTOL_SLOT]
-                        .first()
-                        .is_some_and(|i| i.weapon.id == id)
-                {
+        let entry = crate::weapons::buy_alias_to_weapon_id(alias);
+        let head = |n_slot: usize| p.items[n_slot].first().map(|i| i.weapon.id);
+        match head(PRIMARY_WEAPON_SLOT) {
+            Some(held) => {
+                if entry == Some(held) {
+                    bought_primary = true;
                     continue;
                 }
-                buy_weapon_by_id(g, eng, slot, id);
-                if g.players
-                    .get(usize::from(slot))
-                    .and_then(Option::as_ref)
-                    .is_some_and(|p| {
-                        p.items[PISTOL_SLOT]
-                            .first()
-                            .is_some_and(|i| i.weapon.id == id)
-                    })
-                {
-                    bought_secondary = true;
+            }
+            None => {
+                if flags & AUTOBUY_SHIELD != 0 && p.owns_shield {
+                    bought_primary = true;
+                    continue;
                 }
-                continue;
             }
+        }
+        if entry.is_some() && head(PISTOL_SLOT) == entry {
+            bought_secondary = true;
+        }
+    }
+}
+
+/// The buy command an autobuy token stands for (the alias commands, with the HUD prints off).
+fn autobuy_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, alias: &str) {
+    let team = team_of(g, slot);
+    if let Some(id) = crate::weapons::buy_alias_to_weapon_id(alias) {
+        if can_buy_weapon_by_maptype(team, id, g.rules.map_has_vip_safety_zone()) {
             buy_weapon_by_id(g, eng, slot, id);
-            continue;
         }
-        match lower.as_str() {
-            "primammo" | "primaryammo" => {
-                buy_ammo_all(g, eng, slot, PRIMARY_WEAPON_SLOT);
-            }
-            "secammo" | "secondaryammo" => {
-                buy_ammo_all(g, eng, slot, PISTOL_SLOT);
-            }
-            "vest" => buy_item(g, eng, slot, SLOT_ITEM_VEST),
-            "vesthelm" => buy_item(g, eng, slot, SLOT_ITEM_VESTHELM),
-            "flash" | "flashbang" => buy_item(g, eng, slot, SLOT_ITEM_FLASHGREN),
-            "hegren" | "hegrenade" => buy_item(g, eng, slot, SLOT_ITEM_HEGREN),
-            "sgren" | "smokegrenade" => buy_item(g, eng, slot, SLOT_ITEM_SMOKEGREN),
-            "nvgs" | "nvg" | "nightvision" => buy_item(g, eng, slot, SLOT_ITEM_NVG),
-            "defuser" if team == Team::Ct => buy_item(g, eng, slot, SLOT_ITEM_DEFUSEKIT),
-            "shield" if team == Team::Ct && !has_primary => {
-                buy_item(g, eng, slot, SLOT_ITEM_SHIELD);
-            }
-            _ => {}
-        }
+        return;
+    }
+    match alias {
+        "primammo" => buy_ammo_all(g, eng, slot, PRIMARY_WEAPON_SLOT),
+        "secammo" => buy_ammo_all(g, eng, slot, PISTOL_SLOT),
+        "vest" => buy_item(g, eng, slot, SLOT_ITEM_VEST),
+        "vesthelm" => buy_item(g, eng, slot, SLOT_ITEM_VESTHELM),
+        "flash" => buy_item(g, eng, slot, SLOT_ITEM_FLASHGREN),
+        "hegren" => buy_item(g, eng, slot, SLOT_ITEM_HEGREN),
+        "sgren" => buy_item(g, eng, slot, SLOT_ITEM_SMOKEGREN),
+        "nvgs" => buy_item(g, eng, slot, SLOT_ITEM_NVG),
+        "defuser" if team == Team::Ct => buy_item(g, eng, slot, SLOT_ITEM_DEFUSEKIT),
+        "shield" if team == Team::Ct => buy_item(g, eng, slot, SLOT_ITEM_SHIELD),
+        _ => {}
     }
 }
 
@@ -1927,6 +1983,16 @@ fn handle_rebuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         let key = token.to_ascii_lowercase();
         match key.as_str() {
             "primaryweapon" => {
+                // Retail `Rebuy` (mp.dll 0x1009d440) buys the primary weapon only while the
+                // primary slot is empty.
+                let holds_primary = g
+                    .players
+                    .get(usize::from(slot))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| !p.items[PRIMARY_WEAPON_SLOT].is_empty());
+                if holds_primary {
+                    continue;
+                }
                 if record.shield && team == Team::Ct {
                     buy_item(g, eng, slot, SLOT_ITEM_SHIELD);
                 } else if let Some(id) = record.primary {

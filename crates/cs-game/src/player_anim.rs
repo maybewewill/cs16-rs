@@ -716,7 +716,8 @@ impl Anim<'_> {
             *anim_desired = self.lookup_sequence("crouch_die");
             self.st.throw_direction = THROW_BACKWARD;
         } else if self.st.killed_by_bomb || self.st.killed_by_grenade {
-            let (forward, _, _) = angle_vectors(self.pev.angles);
+            let (forward, _, _) =
+                angle_vectors(crate::inventory::model_angles_to_view(self.pev.angles));
             if forward.dot(self.blast_vector) > 0.0 {
                 *anim_desired = self.lookup_sequence("left");
             } else if self.random_long(0, 1) != 0 {

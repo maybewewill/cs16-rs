@@ -181,3 +181,76 @@ fn amxx_plugin_mutates_real_cs_game_player_via_hooks() {
     ));
     assert_eq!(server.game().inner().player_weapon_state(0).unwrap().2, None);
 }
+
+/// GAP-297: stock AMXX semantics through the real natives. Fakemeta `set_pev(id, pev_health, 0)`
+/// only writes the field (the player stays alive at 0 HP until the next damage), while fun
+/// `set_user_health(id, 0)` is a `ClientKill`.
+#[test]
+fn gap_297_set_pev_health_only_writes_and_set_user_health_zero_kills() {
+    let mut data = DataBuilder::new();
+    let s_pev = data.add_str("amx_pevhp") as i32;
+    let s_on_pev = data.add_str("on_pevhp") as i32;
+    let s_fun = data.add_str("amx_funhp") as i32;
+    let s_on_fun = data.add_str("on_funhp") as i32;
+
+    let mut code = CodeBuilder::new(&["register_srvcmd", "set_pev", "set_user_health"]);
+    code.begin_public("plugin_init");
+    code.call_native("register_srvcmd", &[s_pev, s_on_pev, -1, 0]);
+    code.call_native("register_srvcmd", &[s_fun, s_on_fun, -1, 0]);
+    code.ret_const(0);
+
+    code.begin_public("on_pevhp");
+    code.call_native("set_pev", &[1, cs_amxx::natives::pev_const::PEV_HEALTH, 0]);
+    code.ret_const(PLUGIN_HANDLED);
+
+    code.begin_public("on_funhp");
+    code.call_native("set_user_health", &[1, 0]);
+    code.ret_const(PLUGIN_HANDLED);
+
+    let bytes = code.build(&data);
+    let game = AmxxGame::new(CsGame::new(), vec![("gap297.amxx".to_string(), bytes)]);
+    let mut server = Server::new(
+        ServerConfig::default(),
+        spawn_map(),
+        game,
+        DeltaRegistry::cs16_default(),
+        CVarRegistry::new_with_defaults(),
+    );
+    let hub = LoopbackHub::new();
+    let mut transport = hub.connect();
+    server.frame(&mut transport, 0.1);
+    let _ = server.console_command("bot_add_ct TestBot");
+    for i in 1..=5 {
+        server.frame(&mut transport, 0.1 + f64::from(i) * 0.05);
+    }
+    {
+        let p = server.game().inner().state().players[0]
+            .as_ref()
+            .expect("bot in slot 0");
+        assert!(p.alive, "the bot starts alive");
+    }
+
+    assert!(matches!(
+        server.console_command("amx_pevhp"),
+        ConsoleOutcome::Output(_)
+    ));
+    {
+        let p = server.game().inner().state().players[0].as_ref().unwrap();
+        assert!(p.alive, "set_pev(pev_health, 0) does not kill");
+        assert_eq!(p.health, 0.0, "the game's copy follows the field");
+    }
+    let edict = server.edicts().by_index(1).unwrap().1;
+    assert_eq!(edict.vars.health, 0.0);
+
+    assert!(matches!(
+        server.console_command("amx_funhp"),
+        ConsoleOutcome::Output(_)
+    ));
+    assert!(
+        !server.game().inner().state().players[0]
+            .as_ref()
+            .unwrap()
+            .alive,
+        "set_user_health(0) is a ClientKill"
+    );
+}

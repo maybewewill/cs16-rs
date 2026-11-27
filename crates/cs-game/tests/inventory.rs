@@ -819,3 +819,106 @@ fn armoury_racks_restart_by_the_share_of_the_terrorists() {
     assert!(carried(&b).contains(&WeaponId::Ak47));
     assert!(hidden(&mut b), "the count after the second restart was 1");
 }
+
+fn set_shield(b: &mut Bench, owns: bool) {
+    b.server.game_mut().game.state_mut().players[0]
+        .as_mut()
+        .unwrap()
+        .owns_shield = owns;
+}
+
+#[test]
+fn gap_049_shield_owner_cannot_take_guns_from_a_weapon_box() {
+    // Retail `CWeaponBox::Touch` (mp.dll 0x100c1270): with a shield, the primary weapons of the
+    // box stay in it, and a box holding the Elites ends the whole touch.
+    let mut b = team_bench(1);
+    set_money(&mut b, 16000);
+    say(&mut b, "ak47");
+    command(&mut b, 0, "drop");
+    let found = boxes(&mut b);
+    assert_eq!(found.len(), 1);
+    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife]);
+    // Away from the thrower's drop guard.
+    let first = found[0];
+    b.run(move |_, eng| {
+        let away = eng.ent(first).unwrap().origin + glam::Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(first, away);
+    });
+    b.step(70);
+
+    set_shield(&mut b, true);
+    touch(&mut b, found[0]);
+    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife], "AK47 refused");
+    assert_eq!(boxes(&mut b), found, "the box keeps the rifle");
+
+    set_shield(&mut b, false);
+    touch(&mut b, found[0]);
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Ak47, WeaponId::Glock18, WeaponId::Knife],
+        "without the shield the same box is taken"
+    );
+    assert!(boxes(&mut b).is_empty());
+
+    // The Elites: a shield owner's touch is a no-op. Free the pistol slot first (the Glock and
+    // the rifle go to the ground), so that without the shield the Elites would be taken.
+    command(&mut b, 0, "drop");
+    command(&mut b, 0, "drop");
+    assert_eq!(carried(&b), [WeaponId::Knife]);
+    assert!(b.run(|game, eng| game.test_give_named_item(eng, 0, "weapon_elite")));
+    let elite_box = b
+        .run(|game, eng| game.drop_weapon_with_life(eng, 0, WeaponId::Elite, 30.0))
+        .expect("a box");
+    assert_eq!(carried(&b), [WeaponId::Knife]);
+    b.run(move |_, eng| {
+        let away = eng.ent(elite_box).unwrap().origin + glam::Vec3::new(96.0, 0.0, 0.0);
+        eng.set_origin(elite_box, away);
+    });
+    b.step(70);
+    assert!(!carried(&b).contains(&WeaponId::Elite));
+    set_shield(&mut b, true);
+    touch(&mut b, elite_box);
+    assert!(!carried(&b).contains(&WeaponId::Elite), "Elites refused");
+    assert!(boxes(&mut b).contains(&elite_box));
+    set_shield(&mut b, false);
+    touch(&mut b, elite_box);
+    assert!(carried(&b).contains(&WeaponId::Elite));
+}
+
+#[test]
+fn gap_047_drop_throws_along_the_view_pitch_like_retail() {
+    // Retail `DropPlayerItem` (mp.dll 0x100958e0): `UTIL_MakeVectors(pev->angles)`, the box at
+    // `origin + v_forward * 10` with the velocity `v_forward * 400`. Here `angles.x` is stored as
+    // `-pitch / 3`, so the pitch is negated back: a player looking down (angles.x < 0) throws the
+    // box down, one looking up throws it up.
+    for angles_x in [-10.0_f32, 0.0, 10.0] {
+        let mut b = team_bench(1);
+        set_money(&mut b, 16000);
+        say(&mut b, "ak47");
+        let (velocity, origin, me_origin) = b.run(move |game, eng| {
+            let me = eng.client_edict(0);
+            eng.ent_mut(me).unwrap().angles = glam::Vec3::new(angles_x, 90.0, 0.0);
+            game.client_command(eng, 0, &["drop".to_string()]);
+            let weapon_box = eng
+                .find_by_classname(None, "weaponbox")
+                .expect("the dropped weapon box");
+            (
+                eng.ent(weapon_box).unwrap().velocity,
+                eng.ent(weapon_box).unwrap().origin,
+                eng.ent(me).unwrap().origin,
+            )
+        });
+        let (forward, ..) =
+            cs_sim::pm::math::angle_vectors(glam::Vec3::new(-angles_x, 90.0, 0.0));
+        assert!(
+            (velocity - forward * 400.0).length() < 0.5,
+            "angles.x {angles_x}: velocity {velocity:?}"
+        );
+        assert!((origin - (me_origin + forward * 10.0)).length() < 0.5);
+        if angles_x < 0.0 {
+            assert!(velocity.z < -50.0, "looking down throws the box down");
+        } else if angles_x > 0.0 {
+            assert!(velocity.z > 50.0, "looking up throws the box up");
+        }
+    }
+}

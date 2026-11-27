@@ -1561,12 +1561,12 @@ impl GameEntity for LightEnvironment {
     }
 }
 
-/// Soda can dispenser (`env_beverage`, `CEnvBeverage`).
+/// Soda can dispenser (`env_beverage`, `CEnvBeverage`, retail mp.dll `Spawn` 0x10072d40, `Use`
+/// 0x10074980). The map's `health` is the number of cans (10 when 0), `skin` the can skin (6:
+/// a random one of the first six). `frags` is the latch: a can is out until a player takes it.
 #[derive(Default)]
 pub(crate) struct EnvBeverage {
-    capacity: i32,
-    initial_capacity: i32,
-    skin: i16,
+    initial_health: f32,
     dispensed: Vec<EdictId>,
 }
 
@@ -1576,21 +1576,32 @@ impl GameEntity for EnvBeverage {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        // `Precache`.
         precache_nonempty_model(eng, "models/can.mdl");
-        self.initial_capacity = atoi(key_str(keys, "health").unwrap_or("10")).max(1);
-        self.capacity = self.initial_capacity;
-        self.skin = atoi(key_str(keys, "skin").unwrap_or("0")).clamp(0, 6) as i16;
-        self.dispensed.clear();
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = SOLID_NOT;
-            v.movetype = MOVETYPE_NONE;
+        precache_nonempty_sound(eng, "weapons/g_bounce3.wav");
+        let Some(v) = eng.ent_mut(id) else {
+            return false;
+        };
+        if let Some(health) = key_str(keys, "health") {
+            v.health = atof(health);
         }
+        if let Some(skin) = key_str(keys, "skin") {
+            v.skin = atoi(skin).clamp(0, i32::from(i16::MAX)) as i16;
+        }
+        v.solid = SOLID_NOT;
+        v.effects = EF_NODRAW;
+        v.frags = 0.0;
+        if v.health == 0.0 {
+            v.health = 10.0;
+        }
+        self.initial_health = v.health;
+        self.dispensed.clear();
         true
     }
 
     fn use_(
         &mut self,
-        _g: &mut GameState,
+        g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
         _activator: Option<EdictId>,
@@ -1598,39 +1609,56 @@ impl GameEntity for EnvBeverage {
         _use_type: UseType,
         _value: f32,
     ) {
-        if self.capacity <= 0 {
-            return;
-        }
-        let Some((origin, angles)) = eng.ent(id).map(|v| (v.origin, v.angles)) else {
+        let Some((origin, angles, skin, frags, health)) = eng
+            .ent(id)
+            .map(|v| (v.origin, v.angles, v.skin, v.frags, v.health))
+        else {
             return;
         };
-        self.capacity -= 1;
-        if let Some(can) = eng.create_entity("item_sodacan") {
-            eng.set_model(can, "models/can.mdl");
+        if frags != 0.0 || health <= 0.0 {
+            return;
+        }
+        if let Some(can) =
+            crate::hl_items::create_class_entity(eng, "item_sodacan", origin, angles, Some(id))
+        {
+            let can_skin = if skin == 6 {
+                g.random_range(0, 5) as i16
+            } else {
+                skin
+            };
             if let Some(cv) = eng.ent_mut(can) {
-                cv.origin = origin;
-                cv.angles = angles;
-                cv.skin = self.skin;
-                cv.solid = SOLID_BBOX;
-                cv.movetype = cs_engine::consts::MOVETYPE_TOSS;
+                cv.skin = can_skin;
             }
-            eng.set_size(can, Vec3::new(-4.0, -4.0, 0.0), Vec3::new(4.0, 4.0, 8.0));
-            eng.set_origin(can, origin);
             self.dispensed.push(can);
+        }
+        if let Some(v) = eng.ent_mut(id) {
+            v.frags = 1.0;
+            v.health -= 1.0;
         }
     }
 
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, _id: EdictId) {
-        self.capacity = self.initial_capacity;
+    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(v) = eng.ent_mut(id) {
+            v.health = self.initial_health;
+            v.frags = 0.0;
+        }
         for can in self.dispensed.drain(..) {
             eng.remove_entity(can);
         }
     }
 }
 
-/// Artillery strike trigger volume (`func_mortar_field`, `CFuncMortarField`).
+/// Artillery strike trigger volume (`func_mortar_field`, `CFuncMortarField`, retail mp.dll
+/// `KeyValue` 0x100847c0, `Spawn` 0x10084bd0, `FieldUse` 0x10084490). Used, it plays
+/// `weapons/mortar.wav` and makes `m_iCount` `monster_mortar` shells, each at the ground under
+/// a random point of the field (or under the activator, or where the two controllers point)
+/// spread by `m_flSpread`; the shells explode 2.5 s and later after the use. It does not fire
+/// its targets. (The danger sound the first shell raises for the monsters is not made: the
+/// game has no sound list for monsters.)
 #[derive(Default)]
 pub(crate) struct FuncMortarField {
+    x_controller: String,
+    y_controller: String,
     spread: f32,
     count: i32,
     control: i32,
@@ -1646,12 +1674,19 @@ impl GameEntity for FuncMortarField {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.spread = key_str(keys, "m_flSpread")
-            .map(atof)
-            .unwrap_or(64.0)
-            .max(0.0);
-        self.count = atoi(key_str(keys, "m_iCount").unwrap_or("1")).clamp(1, 16);
-        self.control = atoi(key_str(keys, "m_fControl").unwrap_or("0"));
+        self.x_controller = key_str(keys, "m_iszXController")
+            .unwrap_or("")
+            .to_string();
+        self.y_controller = key_str(keys, "m_iszYController")
+            .unwrap_or("")
+            .to_string();
+        self.spread = key_str(keys, "m_flSpread").map_or(0.0, atof);
+        self.count = key_str(keys, "m_iCount").map_or(0, atoi);
+        self.control = key_str(keys, "m_fControl").map_or(0, atoi);
+        // `Precache`.
+        precache_nonempty_sound(eng, "weapons/mortar.wav");
+        precache_nonempty_sound(eng, "weapons/mortarhit.wav");
+        precache_nonempty_model(eng, "sprites/lgtning.spr");
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_NOT;
             v.movetype = MOVETYPE_NONE;
@@ -1671,46 +1706,67 @@ impl GameEntity for FuncMortarField {
         _use_type: UseType,
         _value: f32,
     ) {
-        let Some((absmin, absmax)) = eng.ent(id).map(|v| (v.absmin, v.absmax)) else {
+        use crate::bullets::random_float;
+        let Some((mins, maxs)) = eng.ent(id).map(|v| (v.mins, v.maxs)) else {
             return;
         };
-        let base_xy = if self.control == 1
-            && let Some(act_org) = activator.and_then(|a| eng.ent(a)).map(|v| v.origin)
-        {
-            Vec3::new(act_org.x, act_org.y, absmax.z)
-        } else {
-            let mid = (absmin + absmax) * 0.5;
-            Vec3::new(mid.x, mid.y, absmax.z)
-        };
-        let spr = eng.model_index("sprites/fexplo.spr").unwrap_or(0);
-        for _ in 0..self.count {
-            let ox = (g.random_range(-100, 100) as f32 / 100.0) * self.spread;
-            let oy = (g.random_range(-100, 100) as f32 / 100.0) * self.spread;
-            let start = base_xy + Vec3::new(ox, oy, 0.0);
+        // The point over the field the strike starts from: a random spot in the box (the box
+        // of a brush entity is in world coordinates), `maxs.z` high.
+        let rand_x = random_float(g, mins.x, maxs.x);
+        let rand_y = random_float(g, mins.y, maxs.y);
+        let size = maxs - mins;
+        let (mut start_x, mut start_y) = (rand_x, rand_y);
+        match self.control {
+            // The strike follows the activator.
+            1 => {
+                if let Some(origin) = activator.and_then(|a| eng.ent(a)).map(|v| v.origin) {
+                    start_x = origin.x;
+                    start_y = origin.y;
+                }
+            }
+            // Two momentary controllers pick the spot: `ideal_yaw` is their 0..1 position.
+            2 => {
+                let ratio = |eng: &EngineApi<'_>, name: &str| {
+                    find_by_targetname(eng, None, name)
+                        .and_then(|c| eng.ent(c))
+                        .map(|c| c.ideal_yaw)
+                };
+                if let Some(r) = ratio(eng, &self.x_controller) {
+                    start_x = r * size.x + mins.x;
+                }
+                if let Some(r) = ratio(eng, &self.y_controller) {
+                    start_y = r * size.y + mins.y;
+                }
+            }
+            _ => {}
+        }
+        let pitch = g.random_range(95, 124) as u8;
+        eng.emit_sound(id, 2, "weapons/mortar.wav", 1.0, 0.0, pitch);
+        let mut delay = 2.5_f32;
+        for _ in 0..self.count.max(0) {
+            let sx = start_x + random_float(g, -self.spread, self.spread);
+            let sy = start_y + random_float(g, -self.spread, self.spread);
+            let from = Vec3::new(sx, sy, maxs.z);
             let tr = eng.trace_line(
-                start,
-                start - Vec3::new(0.0, 0.0, 4096.0),
+                from,
+                from - Vec3::new(0.0, 0.0, 4096.0),
                 MoveFilter::NoMonsters,
                 Some(id),
             );
-            let hit = tr.trace.end_pos;
-            eng.send_temp_entity(
-                MsgDest::Pvs(hit),
-                &tempent::explosion(hit, spr, 30, 15, explflag::NONE),
-            );
-            radius_damage(
-                g,
+            if let Some(shell) = crate::hl_items::create_class_entity(
                 eng,
-                hit,
-                Some(id),
-                None,
-                activator.or(Some(id)),
-                200.0,
-                200.0,
-                dmg::BLAST,
-            );
+                "monster_mortar",
+                tr.trace.end_pos,
+                Vec3::ZERO,
+                activator,
+            ) {
+                let due = eng.time() + f64::from(delay);
+                if let Some(v) = eng.ent_mut(shell) {
+                    v.nextthink = due;
+                }
+            }
+            delay += random_float(g, 0.2, 0.5);
         }
-        use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
     }
 }
 

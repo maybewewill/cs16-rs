@@ -446,6 +446,10 @@ pub struct Player {
     pub(crate) hide_hud: i32,
     /// `m_iClientHideHUD`: what the client was last told.
     pub(crate) client_hide_hud: i32,
+    /// `m_fLongJump`: the long-jump module (`item_longjump`) was taken.
+    pub(crate) long_jump: bool,
+    /// `m_rgItems`: the counters of the Half-Life items (`item_antidote`, `item_security`).
+    pub(crate) rg_items: [i32; 4],
     /// `m_iFOV`.
     pub(crate) fov: u8,
     /// `m_iClientFOV`.
@@ -636,6 +640,8 @@ impl Player {
             dmg_inflictor: None,
             hide_hud: 0,
             client_hide_hud: 0,
+            long_jump: false,
+            rg_items: [0; 4],
             fov: 90,
             client_fov: 0,
             train_new: true,
@@ -1198,6 +1204,7 @@ pub(crate) fn spawn(
     p.team = team;
     p.class = class;
     p.health = 100.0;
+    p.long_jump = false;
     set_physics_keys(eng, slot);
     // A player killed before starts with nothing (`Spawn`: armor, kevlar and the goggles).
     let lost_items = !p.not_killed;
@@ -2087,7 +2094,7 @@ fn water_move(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 /// `CBasePlayer::TakeHealth` (`CBaseMonster::TakeHealth` and `CBaseEntity::TakeHealth`,
 /// basemonster.cpp and cbase.cpp, read 2026-11-22) up to `max_health`, which is 100 for a player
 /// (assumption: the edict keeps none). Returns whether anything was given.
-fn take_health(
+pub(crate) fn take_health(
     g: &mut GameState,
     eng: &mut EngineApi<'_>,
     slot: u8,
@@ -2554,7 +2561,7 @@ pub(crate) fn is_hitting_shield(
     let angles = eng
         .ent(eng.client_edict(slot as u8))
         .map_or(Vec3::ZERO, |v| v.angles);
-    let (fwd, ..) = cs_sim::pm::math::angle_vectors(angles);
+    let (fwd, ..) = cs_sim::pm::math::angle_vectors(crate::inventory::model_angles_to_view(angles));
     let f_len = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
     let d_len = (dir.x * dir.x + dir.y * dir.y).sqrt();
     if f_len <= 1e-4 || d_len <= 1e-4 {
@@ -3204,24 +3211,34 @@ pub(crate) fn kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool
 /// player is dead (the engine's `SV_Kill_f` says "Can't suicide -- allready dead!") and for a
 /// second after the last suicide.
 pub(crate) fn client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let now = eng.time();
-    let Some(p) = g
-        .players
-        .get_mut(usize::from(slot))
-        .and_then(Option::as_mut)
-    else {
+    let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
         return;
     };
     if p.health <= 0.0 {
         eng.client_print(slot, "Can't suicide -- allready dead!\n");
         return;
     }
+    game_client_kill(g, eng, slot);
+}
+
+/// The game's own `ClientKill` (what a module's `MDLL_ClientKill` calls, without the engine's
+/// `kill` command checks): refused for a second after the last suicide, otherwise the player
+/// kills itself. `false` when nothing happened.
+pub(crate) fn game_client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool {
+    let now = eng.time();
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
+        return false;
+    };
     // Prevent suiciding too often.
     if p.next_suicide_time > now {
-        return;
+        return false;
     }
     p.next_suicide_time = now + SUICIDE_DELAY;
-    kill(g, eng, slot);
+    kill(g, eng, slot)
 }
 
 /// `CBasePlayer::Disappear` (ReGameDLL `player.cpp` 3902-3972, read 2026-11-23, vanilla): the
@@ -3544,7 +3561,9 @@ fn throw_corpse(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, attacker: 
         .filter(|&a| player_slot(g, eng, a).is_some())
         .and_then(|a| eng.ent(a))
         .map(|a| a.angles);
-    let forward = |angles: Vec3| cs_sim::pm::math::angle_vectors(angles).0;
+    let forward = |angles: Vec3| {
+        cs_sim::pm::math::angle_vectors(crate::inventory::model_angles_to_view(angles)).0
+    };
     match direction {
         THROW_FORWARD => {
             let f = forward(angles);
