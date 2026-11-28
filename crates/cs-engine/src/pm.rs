@@ -15,23 +15,27 @@ use crate::world::consts::{SOLID_BBOX, SOLID_BSP, SOLID_NOT};
 
 pub use cs_pm::physent::{
     CONTENTS_LADDER, MAX_MOVEENTS, MAX_PHYSENTS, PM_GLASS_IGNORE, PM_NORMAL, PM_PLAYER_MAXS,
-    PM_PLAYER_MINS, PM_STUDIO_BOX, PM_STUDIO_IGNORE, PM_WORLD_ONLY, PhysEntView, PmTraceResult,
+    PM_PLAYER_MINS, PM_STUDIO_BOX, PM_STUDIO_IGNORE, PM_TRACELINE_ANYVISIBLE,
+    PM_TRACELINE_PHYSENTSONLY, PM_WORLD_ONLY, PhysEntView, PmTraceResult,
 };
 pub(crate) use cs_pm::physent::{
     PhysEnt, PhysModel, ladder_contains, player_trace, point_contents, test_player_position,
-    trace_model, world_physent,
+    trace_line, trace_model, world_physent,
 };
 
 /// Reach, in units each way from the player's origin, of `SV_AddLinksToPM`.
 const PM_REACH: f32 = 256.0;
 
-/// `SV_AddLinksToPM` snapshot for one player's command: physents (world first) and moveents.
-/// The entries are `cs-pm`'s; this keeps the edict behind each physent next to them.
+/// `SV_AddLinksToPM` snapshot for one player's command: physents (world first), moveents, and
+/// visents (world first). The entries are `cs-pm`'s; this keeps the edict behind each physent
+/// and visent next to them.
 #[derive(Clone, Debug, Default)]
 pub struct PmPhysEnts {
     ents: cs_pm::physent::PmPhysEnts,
     /// The edict of each of `ents.physents`, in the same order.
     edicts: Vec<EdictId>,
+    /// The edict of each of `ents.visents`, in the same order.
+    visent_edicts: Vec<EdictId>,
 }
 
 impl PmPhysEnts {
@@ -45,6 +49,11 @@ impl PmPhysEnts {
         self.ents.num_moveents()
     }
 
+    /// `numvisent`.
+    pub fn num_visents(&self) -> usize {
+        self.ents.num_visents()
+    }
+
     /// Physent `index` (`physents[index]`), `None` when out of range.
     pub fn physent(&self, index: i32) -> Option<PhysEntView> {
         self.ents.physent(index)
@@ -55,10 +64,21 @@ impl PmPhysEnts {
         self.ents.moveent(index)
     }
 
+    /// Visent `index` (`visents[index]`), `None` when out of range.
+    pub fn visent(&self, index: i32) -> Option<PhysEntView> {
+        self.ents.visent(index)
+    }
+
     /// The edict behind `physents[index].info` (`EDICT_NUM(info)`), `None` for a bad index.
     pub fn edict_of(&self, index: i32) -> Option<EdictId> {
         let index = usize::try_from(index).ok()?;
         self.edicts.get(index).copied()
+    }
+
+    /// The edict behind `visents[index].info` (`EDICT_NUM(info)`), `None` for a bad index.
+    pub fn visent_edict_of(&self, index: i32) -> Option<EdictId> {
+        let index = usize::try_from(index).ok()?;
+        self.visent_edicts.get(index).copied()
     }
 
     /// Retains only physents where `pred(view, edict)` returns `true` (e.g. `PlayersShouldCollide` semiclip).
@@ -91,8 +111,17 @@ impl PmPhysEnts {
         self.ents.push_moveent(pe);
     }
 
+    pub(crate) fn push_visent(&mut self, pe: PhysEnt, edict: EdictId) {
+        self.ents.push_visent(pe);
+        self.visent_edicts.push(edict);
+    }
+
     pub(crate) fn physents_slice(&self) -> &[PhysEnt] {
         self.ents.physents_slice()
+    }
+
+    pub(crate) fn visents_slice(&self) -> &[PhysEnt] {
+        self.ents.visents_slice()
     }
 
     pub(crate) fn moveent_at(&self, index: usize) -> Option<&PhysEnt> {

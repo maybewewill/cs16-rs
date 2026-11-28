@@ -481,20 +481,23 @@ impl EngineApi<'_> {
         }
     }
 
-    /// `SV_AddLinksToPM` for `player` (ReHLDS `sv_user.cpp`, read 2026-11-22): the world first,
-    /// then the area-tree walk within 256 units of the player's origin. Ladders (`SOLID_NOT`
-    /// with `skin` `CONTENTS_LADDER`) go only into the moveents. Another player is met at its
-    /// true (not lag-rewound) origin and dead players are left out. Entities are taken in the
-    /// tree's order, not in edict order; at most `MAX_PHYSENTS` physents and `MAX_MOVEENTS`
-    /// moveents. A stale `player` gives an empty list (not even the world); a player whose
-    /// origin is outside the world gets the world alone. See `pm.rs` for what is left out.
+    /// `SV_AddLinksToPM` for `player` (`swds.dll:0x1021a12c..0x1021a522`; ReHLDS `sv_user.cpp`):
+    /// the world goes into both `physents[0]` and `visents[0]`, then the area-tree walk within
+    /// 256 units of the player's origin populates `visents` (every solid-tree edict passing
+    /// `owner != player` and `solid in {BSP, BBOX, SLIDEBOX, NOT}`, up to `MAX_PHYSENTS`),
+    /// `moveents` (ladders: `SOLID_NOT` with `skin == CONTENTS_LADDER`), and `physents`
+    /// (collidable entities within the reach box). Another player is met at its true (not
+    /// lag-rewound) origin and dead players are omitted from `physents`. A stale `player` gives
+    /// an empty list; a player whose origin is outside the world gets the world alone.
     pub fn pm_physents(&self, player: EdictId) -> PmPhysEnts {
         let mut out = PmPhysEnts::default();
         let Some(origin) = self.edicts.get(player).map(|e| e.vars.origin) else {
             return out;
         };
         let coll = self.map.collision();
-        out.push_physent(world_physent(coll), self.world());
+        let world_pe = world_physent(coll);
+        out.push_physent(world_pe.clone(), self.world());
+        out.push_visent(world_pe, self.world());
         if !in_world(origin) {
             return out;
         }
@@ -507,12 +510,25 @@ impl EngineApi<'_> {
             let Some(check) = self.edicts.get(id).map(|e| &e.vars) else {
                 continue;
             };
-            if !self.collidable_in_pm(id, player, mins, maxs) {
+            // `swds.dll:0x1021a26a..0x1021a2cb`: `SV_AddLinksToPM_` filters owner and solid kind
+            // before copying into `pmove->visents[pmove->numvisent++]`.
+            if check.owner.is_some_and(|o| o.index == player.index)
+                || !matches!(
+                    check.solid,
+                    SOLID_BSP | SOLID_BBOX | SOLID_SLIDEBOX | SOLID_NOT
+                )
+            {
                 continue;
             }
             let client_slot = (1..=max_clients).contains(&id.index);
             let true_origin = self.world.moved_player(id).map(|m| m.true_origin);
             let pe = physent_from_edict(id, check, client_slot, true_origin, coll);
+            if out.num_visents() < MAX_PHYSENTS {
+                out.push_visent(pe.clone(), id);
+            }
+            if !self.collidable_in_pm(id, player, mins, maxs) {
+                continue;
+            }
             // `check->v.solid || check->v.skin != -16`: only a ladder goes to the moveents.
             if check.solid != SOLID_NOT || i32::from(check.skin) != CONTENTS_LADDER {
                 if out.num_physents() >= MAX_PHYSENTS {
@@ -524,6 +540,33 @@ impl EngineApi<'_> {
             }
         }
         out
+    }
+
+    /// `PM_TraceLine` (`swds.dll:0x101dfe70`): traces `start -> end` with `usehull` against
+    /// `pe.visents` when `flags & PM_TRACELINE_ANYVISIBLE != 0` or `pe.physents` otherwise.
+    pub fn pm_trace_line(
+        &self,
+        pe: &PmPhysEnts,
+        start: Vec3,
+        end: Vec3,
+        flags: i32,
+        usehull: i32,
+        ignore_pe: i32,
+    ) -> PmTraceResult {
+        if !in_world(start) || !in_world(end) {
+            return PmTraceResult::miss(if in_world(end) { end } else { Vec3::ZERO });
+        }
+        let coll = self.map.collision().unwrap_or(&NO_COLLISION);
+        pm::trace_line(
+            coll,
+            pe.physents_slice(),
+            pe.visents_slice(),
+            start,
+            end,
+            flags,
+            usehull,
+            ignore_pe,
+        )
     }
 
     /// `_PM_PlayerTrace` (ReHLDS `pmovetst.cpp`, read 2026-11-22): the player's hull

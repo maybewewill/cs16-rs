@@ -20,3 +20,6 @@ cs-proto48.workspace = true
 cs-transport.workspace = true
 cs-vfs.workspace = true
 glam.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+opus = "0.4"

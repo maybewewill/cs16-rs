@@ -429,6 +429,7 @@ impl Cs16App {
         let vfs_cfg = VfsConfig {
             enable_hd_models: cvars.get_bool("cl_hd_models"),
             enable_downloads: true,
+            ..VfsConfig::default()
         };
 
         let initial_setup_dir = launch
@@ -677,6 +678,7 @@ impl Cs16App {
         let vfs_cfg = VfsConfig {
             enable_hd_models: self.cvars.get_bool("cl_hd_models"),
             enable_downloads: true,
+            ..VfsConfig::default()
         };
         let vfs = Vfs::discover(Some(dir), vfs_cfg).map_err(|e| format!("{e}"))?;
         let maps = vfs.list_maps();

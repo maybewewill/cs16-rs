@@ -225,3 +225,45 @@ fn trace_line_queries_physents_or_visents_by_flag() {
     assert_eq!(any_vis.ent, 1);
     assert!((any_vis.endpos.x - 184.0).abs() < 0.1, "{}", any_vis.endpos.x);
 }
+
+#[test]
+fn gap_012_trace_line_anyvisible_does_not_fall_back_to_physents_when_visents_empty() {
+    let coll = WorldCollision::from_bsp(&floor_bsp());
+    let mut all = PmPhysEnts::default();
+    all.push_physent(world_physent(Some(&coll)));
+    all.push_physent(box_ent(2, Vec3::new(200.0, 0.0, 100.0)));
+    assert_eq!(all.num_visents(), 0);
+
+    let start = Vec3::new(100.0, 0.0, 100.0);
+    let end = Vec3::new(300.0, 0.0, 100.0);
+
+    // PM_TRACELINE_PHYSENTSONLY hits the solid box in physents.
+    let phys_hit = trace_line(
+        &coll,
+        all.physents_slice(),
+        all.visents_slice(),
+        start,
+        end,
+        PM_TRACELINE_PHYSENTSONLY,
+        2,
+        -1,
+    );
+    assert_eq!(phys_hit.ent, 1);
+    assert!((phys_hit.endpos.x - 184.0).abs() < 0.1);
+
+    // PM_TRACELINE_ANYVISIBLE must select `visents` strictly (`swds.dll:0x101dfe89`),
+    // never falling back to `physents` when `visents` is empty.
+    let vis_miss = trace_line(
+        &coll,
+        all.physents_slice(),
+        all.visents_slice(),
+        start,
+        end,
+        PM_TRACELINE_ANYVISIBLE,
+        2,
+        -1,
+    );
+    assert_eq!(vis_miss.fraction, 1.0);
+    assert_eq!(vis_miss.ent, -1);
+    assert_eq!(vis_miss.endpos, end);
+}

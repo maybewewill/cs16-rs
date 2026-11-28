@@ -711,14 +711,23 @@ impl DeltaValue {
         }
     }
 
-    /// GoldSrc `DELTA_MarkSendFields` equality semantics (`delta.cpp:526-568`).
+    /// GoldSrc `DELTA_MarkSendFields` (`swds.dll:0x101c0070`) / `DELTA_TestDelta` (`0x101c1420`)
+    /// equality semantics:
+    /// - `DT_FLOAT` / `DT_ANGLE` / `DT_INTEGER`: raw 32-bit word compare (`0x101c0159`, so `-0.0 != +0.0`).
+    /// - `DT_TIMEWINDOW_8`: `(int)((double)f * 100.0)` compare (`0x101c00fd`).
+    /// - `DT_TIMEWINDOW_BIG`: `(int)((double)f * 1000.0)` compare (`0x101c0135`).
     fn equals_wire(&self, other: &Self, field: &DeltaFieldDesc) -> bool {
         match field.base_type() {
             DT_BYTE => (self.as_u32() as u8) == (other.as_u32() as u8),
             DT_SHORT => (self.as_u32() as u16) == (other.as_u32() as u16),
             DT_INTEGER => self.as_u32() == other.as_u32(),
-            DT_FLOAT | DT_ANGLE | DT_TIMEWINDOW_8 | DT_TIMEWINDOW_BIG => {
-                self.as_f32().to_bits() == other.as_f32().to_bits()
+            DT_FLOAT | DT_ANGLE => self.as_f32().to_bits() == other.as_f32().to_bits(),
+            DT_TIMEWINDOW_8 => {
+                ((self.as_f32() as f64) * 100.0) as i32 == ((other.as_f32() as f64) * 100.0) as i32
+            }
+            DT_TIMEWINDOW_BIG => {
+                ((self.as_f32() as f64) * 1000.0) as i32
+                    == ((other.as_f32() as f64) * 1000.0) as i32
             }
             DT_STRING => self.as_str().eq_ignore_ascii_case(other.as_str()),
             _ => true,
@@ -1157,8 +1166,13 @@ impl<'a> DeltaFieldRef<'a> {
             DT_BYTE => (self.as_u32() as u8) == (other.as_u32() as u8),
             DT_SHORT => (self.as_u32() as u16) == (other.as_u32() as u16),
             DT_INTEGER => self.as_u32() == other.as_u32(),
-            DT_FLOAT | DT_ANGLE | DT_TIMEWINDOW_8 | DT_TIMEWINDOW_BIG => {
-                self.as_f32().to_bits() == other.as_f32().to_bits()
+            DT_FLOAT | DT_ANGLE => self.as_f32().to_bits() == other.as_f32().to_bits(),
+            DT_TIMEWINDOW_8 => {
+                ((self.as_f32() as f64) * 100.0) as i32 == ((other.as_f32() as f64) * 100.0) as i32
+            }
+            DT_TIMEWINDOW_BIG => {
+                ((self.as_f32() as f64) * 1000.0) as i32
+                    == ((other.as_f32() as f64) * 1000.0) as i32
             }
             DT_STRING => self.as_str().eq_ignore_ascii_case(other.as_str()),
             _ => true,
@@ -1359,18 +1373,24 @@ fn read_wire_field(
         }
         DT_ANGLE => Some(DecodedField::Float(r.read_bit_angle(bits))),
         DT_TIMEWINDOW_8 => {
-            let addt = r.read_sbits(8) as f64;
-            let t = (time_base * 100.0 - addt) / 100.0;
-            Some(DecodedField::Float(t as f32))
+            // Retail `DELTA_ParseDelta` (`swds.dll:0x101c054c..0x101c0597`,
+            // `hw.dll:0x101c02ec..0x101c0337`): `cvttsd2si` truncates `time_base * 100.0` to `i32`
+            // before subtracting `addt` and dividing by `100.0f`.
+            let addt = r.read_sbits(8);
+            let base = (time_base * 100.0) as i32;
+            let t = (base as f32 - addt as f32) / 100.0f32;
+            Some(DecodedField::Float(t))
         }
         DT_TIMEWINDOW_BIG => {
-            let addt = r.read_sbits(bits) as f64;
-            let t = if !pre_is_unit && pre != 0.0 {
-                (time_base * pre - addt) / pre
-            } else {
-                time_base - addt
-            };
-            Some(DecodedField::Float(t as f32))
+            // Retail `DELTA_ParseDelta` (`swds.dll:0x101c059c..0x101c05f9`,
+            // `hw.dll:0x101c033c..0x101c0399`): `cvtpd2ps` converts `time_base * (double)pre` to
+            // `f32` without integer truncation before subtracting `(float)addt` and dividing by `pre`.
+            let addt = r.read_sbits(bits);
+            let mut t = (time_base * pre) as f32 - addt as f32;
+            if !pre_is_unit && pre != 0.0 {
+                t /= pre as f32;
+            }
+            Some(DecodedField::Float(t))
         }
         DT_STRING => Some(DecodedField::Str(r.read_bit_string())),
         _ => None,
@@ -3770,5 +3790,141 @@ mod tests {
                 assert!(ent.field_index(absent).is_none(), "{label}: {absent} is on the wire");
             }
         }
+    }
+
+    #[test]
+    fn gap_024_timewindow_8_truncates_timebase_and_equals_wire_matches_retail_swds() {
+        let reg = DeltaRegistry::cs16_default();
+        let ent_schema = reg.get("entity_state_t").unwrap();
+
+        // 1. Fractional time_base (12.349s -> (int)(12.349 * 100) = 1234): without int truncation
+        //    on decode, `animtime` (DT_TIMEWINDOW_8) drifted by +0.009s (12.109 instead of 12.10).
+        let time_base = 12.349f64;
+        let from = GoldSrcEntityState::default();
+        let to = GoldSrcEntityState {
+            animtime: 12.10,
+            ..GoldSrcEntityState::default()
+        };
+
+        // Test both record-based (`write_delta`/`read_delta`) and compiled struct paths.
+        let mut w = MsgWriter::new();
+        w.start_bit_writing();
+        assert!(write_struct_delta(&mut w, ent_schema, &from, &to, false, time_base));
+        w.end_bit_writing();
+
+        let mut r1 = MsgReader::new(w.as_slice());
+        r1.start_bit_reading();
+        let decoded_struct = read_struct_delta(&mut r1, ent_schema, &from, time_base).unwrap();
+        r1.end_bit_reading().unwrap();
+        assert!(
+            (decoded_struct.animtime - 12.10).abs() < 1e-5,
+            "DT_TIMEWINDOW_8 struct decode drifted: got {}",
+            decoded_struct.animtime
+        );
+
+        let from_rec = from.to_delta(ent_schema);
+        let mut r2 = MsgReader::new(w.as_slice());
+        r2.start_bit_reading();
+        let decoded_rec = read_delta(&mut r2, ent_schema, &from_rec, time_base).unwrap();
+        r2.end_bit_reading().unwrap();
+        let rec_animtime = decoded_rec.get_f32(ent_schema, "animtime");
+        assert!(
+            (rec_animtime - 12.10).abs() < 1e-5,
+            "DT_TIMEWINDOW_8 record decode drifted: got {rec_animtime}"
+        );
+
+        // 2. DT_TIMEWINDOW_BIG (`impacttime`, pre=100.0 in `entity_state_t`): retail
+        //    `swds.dll:0x101c05c4` / `hw.dll:0x101c0364` uses `cvtpd2ps` (no int truncation on
+        //    decode), while encode truncates `(int)(time_base * 100.0) - (int)(val * 100.0)`.
+        let mut b_from = ent_schema.zero_record();
+        let mut b_to = ent_schema.zero_record();
+        b_from.set_f32(ent_schema, "impacttime", 0.0);
+        b_to.set_f32(ent_schema, "impacttime", 12.10);
+        let mut wb = MsgWriter::new();
+        wb.start_bit_writing();
+        assert!(write_delta(&mut wb, ent_schema, &b_from, &b_to, false, time_base));
+        wb.end_bit_writing();
+        let mut rb = MsgReader::new(wb.as_slice());
+        rb.start_bit_reading();
+        let b_dec = read_delta(&mut rb, ent_schema, &b_from, time_base).unwrap();
+        rb.end_bit_reading().unwrap();
+        // addt = 1234 - 1210 = 24; retail decode = ((12.349 * 100.0) as f32 - 24.0) / 100.0 = 12.109
+        let expected_big = ((time_base * 100.0) as f32 - 24.0f32) / 100.0f32;
+        assert!(
+            (b_dec.get_f32(ent_schema, "impacttime") - expected_big).abs() < 1e-5,
+            "DT_TIMEWINDOW_BIG decode must match retail cvtpd2ps ({expected_big}), got {}",
+            b_dec.get_f32(ent_schema, "impacttime")
+        );
+
+        // 3. `DELTA_MarkSendFields` (`swds.dll:0x101c0070`):
+        //    - DT_FLOAT compares raw 32-bit dword (`0x101c0159`): -0.0 != +0.0 (audit claim INVALID).
+        let pos_zero = GoldSrcEntityState {
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            ..GoldSrcEntityState::default()
+        };
+        let neg_zero = GoldSrcEntityState {
+            origin: Vec3::new(-0.0, 0.0, 0.0),
+            ..GoldSrcEntityState::default()
+        };
+        assert_ne!(
+            struct_delta_mask(ent_schema, &pos_zero, &neg_zero),
+            0,
+            "retail swds.dll:0x101c0159 compares DT_FLOAT by 32-bit word (-0.0 != +0.0)"
+        );
+        assert_ne!(
+            delta_mask(ent_schema, &pos_zero.to_delta(ent_schema), &neg_zero.to_delta(ent_schema), None),
+            0
+        );
+
+        //    - DT_TIMEWINDOW_8 compares `(int)(f * 100.0)` (`swds.dll:0x101c00fd`).
+        let tw8_a = GoldSrcEntityState {
+            animtime: 1.001,
+            ..GoldSrcEntityState::default()
+        };
+        let tw8_b = GoldSrcEntityState {
+            animtime: 1.009,
+            ..GoldSrcEntityState::default()
+        };
+        assert_eq!(
+            struct_delta_mask(ent_schema, &tw8_a, &tw8_b),
+            0,
+            "DT_TIMEWINDOW_8 equal centiseconds must not mark dirty"
+        );
+        assert_eq!(
+            delta_mask(ent_schema, &tw8_a.to_delta(ent_schema), &tw8_b.to_delta(ent_schema), None),
+            0
+        );
+
+        //    - DT_TIMEWINDOW_BIG compares `(int)(f * 1000.0)` (`swds.dll:0x101c0135`).
+        let twb_a = GoldSrcEntityState {
+            impacttime: 2.0001,
+            ..GoldSrcEntityState::default()
+        };
+        let twb_b = GoldSrcEntityState {
+            impacttime: 2.0009,
+            ..GoldSrcEntityState::default()
+        };
+        assert_eq!(
+            struct_delta_mask(ent_schema, &twb_a, &twb_b),
+            0,
+            "DT_TIMEWINDOW_BIG equal milliseconds must not mark dirty"
+        );
+        assert_eq!(
+            delta_mask(ent_schema, &twb_a.to_delta(ent_schema), &twb_b.to_delta(ent_schema), None),
+            0
+        );
+        let twb_c = GoldSrcEntityState {
+            impacttime: 2.0015,
+            ..GoldSrcEntityState::default()
+        };
+        assert_ne!(
+            struct_delta_mask(ent_schema, &twb_a, &twb_c),
+            0,
+            "DT_TIMEWINDOW_BIG distinct milliseconds must mark dirty"
+        );
+        assert_ne!(
+            delta_mask(ent_schema, &twb_a.to_delta(ent_schema), &twb_c.to_delta(ent_schema), None),
+            0
+        );
     }
 }
