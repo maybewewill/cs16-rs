@@ -15,7 +15,7 @@ use cs_amxx::messages::{
 };
 use cs_amxx::{
     AmxxCsHooks, AmxxExternalRpc, AmxxMsgArg, AmxxRuntime, HAM_SUPERCEDE, HudMessageStyle,
-    MENU_EXIT, NoCsHooks, PLUGIN_HANDLED, PendingAmxxEvent,
+    MENU_EXIT, NoCsHooks, PLUGIN_HANDLED, PendingAmxxEvent, encode_weapon_ent,
 };
 use cs_engine::{
     EdictId, EngineApi, FullPackCtx, GameDll, MsgDest, UserMsgIntercept, UserMsgInterceptor,
@@ -4052,14 +4052,15 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
-        let ent = u16::from(ctx.slot) + 1;
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let player_ent = u16::from(ctx.slot) + 1;
         let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_item_attach_to_player(eng, hooks, ent, cls, ent, post)
+            amxx.dispatch_ham_item_attach_to_player(eng, hooks, wpn_ent, cls, player_ent, post)
         });
         if amxx_res.is_none() && post {
             push_amxx_post_hook_core(
                 &self.core,
-                PendingAmxxPostHook::ItemAttachToPlayer(ent, cls.to_string(), ent),
+                PendingAmxxPostHook::ItemAttachToPlayer(wpn_ent, cls.to_string(), player_ent),
             );
         }
         if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
@@ -4086,14 +4087,14 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
-        let ent = u16::from(ctx.slot) + 1;
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_item_deploy(eng, hooks, ent, cls, post)
+            amxx.dispatch_ham_item_deploy(eng, hooks, wpn_ent, cls, post)
         });
         if amxx_res.is_none() && post {
             push_amxx_post_hook_core(
                 &self.core,
-                PendingAmxxPostHook::ItemDeploy(ent, cls.to_string()),
+                PendingAmxxPostHook::ItemDeploy(wpn_ent, cls.to_string()),
             );
         }
         if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
@@ -4127,8 +4128,9 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_weapon_primary_attack(eng, hooks, u16::from(ctx.slot) + 1, cls, post)
+            amxx.dispatch_ham_weapon_primary_attack(eng, hooks, wpn_ent, cls, post)
         })
         .unwrap_or(0);
         if !post && amxx_ret >= HAM_SUPERCEDE {
@@ -4155,8 +4157,9 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_weapon_reload(eng, hooks, u16::from(ctx.slot) + 1, cls, post)
+            amxx.dispatch_ham_weapon_reload(eng, hooks, wpn_ent, cls, post)
         })
         .unwrap_or(0);
         if !post && amxx_ret >= HAM_SUPERCEDE {
@@ -4514,14 +4517,9 @@ impl CsHookSink for ServerModHostSink {
     ) -> HookAction {
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_weapon_secondary_attack(
-                eng,
-                hooks,
-                u16::from(ctx.slot) + 1,
-                cls,
-                post,
-            )
+            amxx.dispatch_ham_weapon_secondary_attack(eng, hooks, wpn_ent, cls, post)
         })
         .unwrap_or(0);
         if !post && ret >= HAM_SUPERCEDE {
@@ -4540,8 +4538,9 @@ impl CsHookSink for ServerModHostSink {
     ) -> HookAction {
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_weapon_idle(eng, hooks, u16::from(ctx.slot) + 1, cls, post)
+            amxx.dispatch_ham_weapon_idle(eng, hooks, wpn_ent, cls, post)
         })
         .unwrap_or(0);
         if !post && ret >= HAM_SUPERCEDE {
@@ -4560,14 +4559,14 @@ impl CsHookSink for ServerModHostSink {
     ) -> HookAction {
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
-        let ent = u16::from(ctx.slot) + 1;
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_item_holster(eng, hooks, ent, cls, post)
+            amxx.dispatch_ham_item_holster(eng, hooks, wpn_ent, cls, post)
         });
         if res.is_none() && post {
             push_amxx_post_hook_core(
                 &self.core,
-                PendingAmxxPostHook::ItemHolster(ent, cls.to_string()),
+                PendingAmxxPostHook::ItemHolster(wpn_ent, cls.to_string()),
             );
         }
         if !post && res.unwrap_or(0) >= HAM_SUPERCEDE {
@@ -4589,11 +4588,12 @@ impl CsHookSink for ServerModHostSink {
     ) -> HookAction {
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(weapon_id);
+        let wpn_ent = encode_weapon_ent(slot, weapon_id) as u16;
         let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
             amxx.dispatch_ham_weapon_send_anim(
                 eng,
                 hooks,
-                u16::from(slot) + 1,
+                wpn_ent,
                 cls,
                 anim,
                 i32::from(skiplocal),

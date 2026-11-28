@@ -22,9 +22,10 @@ pub use messages::{
     MSG_ONE_UNRELIABLE, MSG_PAS, MSG_PAS_R, MSG_PVS, MSG_PVS_R, MSG_SPEC, PendingAmxxEvent,
 };
 pub use natives::{
-    AmxxCsHooks, AmxxExternalRpc, CsxPlayerStats, HAM_HANDLED, HAM_IGNORED, HAM_LAST_ENTRY,
-    HAM_OVERRIDE, HAM_SUPERCEDE, HamFunction, HudMessageStyle, MENU_EXIT, NoCsHooks,
-    PLUGIN_CONTINUE, PLUGIN_HANDLED, reapi_member,
+    AmxxCsHooks, AmxxExternalRpc, CMD_CID_BASE, CsxPlayerStats, HAM_HANDLED, HAM_IGNORED,
+    HAM_LAST_ENTRY, HAM_OVERRIDE, HAM_SUPERCEDE, HamFunction, HudMessageStyle, MENU_EXIT,
+    NoCsHooks, PLUGIN_CONTINUE, PLUGIN_HANDLED, reapi_member,
 };
+pub use natives_modules::{WEAPON_ENT_BASE, decode_weapon_ent, encode_weapon_ent};
 pub use runtime::{AmxxGame, AmxxPlugin, AmxxPluginResmon, AmxxRuntime, PluginStatus};
 pub use vm::PawnVm;

@@ -14,10 +14,11 @@ use std::rc::Rc;
 use cs_amxx::amxxfile::build_test_amxx_plugin;
 use cs_amxx::fakemeta::{FMRES_IGNORED, dll_func, eng_func, fm_forward, tr_const};
 use cs_amxx::natives::{
-    HAM_IGNORED, HamFunction, NoCsHooks, PLUGIN_CONTINUE, PLUGIN_HANDLED, ev_const, pev_const,
+    CMD_CID_BASE, HAM_IGNORED, HamFunction, NoCsHooks, PLUGIN_CONTINUE, PLUGIN_HANDLED, ev_const,
+    pev_const,
 };
 use cs_amxx::vm::op::*;
-use cs_amxx::{AmxxGame, AmxxRuntime};
+use cs_amxx::{AmxxGame, AmxxRuntime, encode_weapon_ent};
 use cs_cvar::CVarRegistry;
 use cs_engine::{EdictId, EngineApi, FullPackCtx, GameDll, Server, ServerConfig, ServerMap};
 use cs_proto48::delta::{DeltaRegistry, GoldSrcClientData, GoldSrcEntityState, GoldSrcUserCmd};
@@ -698,7 +699,8 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
     let s_cb_srv = data.add_str("cb_srv");
     let s_fmt_kick = data.add_str("KICK:id=%d:lvl=%d:cid=%d:ok=%d:argc=%d:arg1=%s:args=%s:cmd=%s");
     let s_fmt_vip = data.add_str("VIP:id=%d:cid=%d:args=%s");
-    let s_fmt_srv = data.add_str("SRV:id=%d:cid=%d");
+    let s_fmt_srv = data.add_str("SRV:id=%d:cid=%d:n_all=%d:n_srv=%d:n_cl=%d");
+    let s_fmt_enum = data.add_str("ENUM:%d:%s");
     let s_fmt_flags = data.add_str("FLAGS:%d");
 
     let g_id = data.add_cell(0);
@@ -708,6 +710,10 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
     let g_argc = data.add_cell(0);
     let g_con_flags = data.add_cell(0);
     let g_cur_flags = data.add_cell(0);
+    let g_n_all = data.add_cell(0);
+    let g_n_srv = data.add_cell(0);
+    let g_n_cl = data.add_cell(0);
+    let g_enum_i = data.add_cell(0);
     let buf_arg1 = data.alloc_cells(32);
     let buf_args = data.alloc_cells(64);
     let buf_cmd = data.alloc_cells(32);
@@ -719,6 +725,7 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
         "register_srvcmd",
         "cmd_access",
         "get_concmd",
+        "get_concmdsnum",
         "read_argc",
         "read_argv",
         "read_args",
@@ -861,7 +868,7 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
     );
     code.ret_const(PLUGIN_HANDLED);
 
-    // cb_srv(id, level, cid)
+    // cb_srv(id, level, cid) — also verifies 0-based `get_concmd(0..N)` enumeration has zero cid collision
     code.begin_public("cb_srv");
     code.cells.push(OP_LOAD_S_PRI);
     code.cells.push(12);
@@ -869,21 +876,56 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
     code.cells.push(OP_LOAD_S_PRI);
     code.cells.push(20);
     code.store_pri(g_cid);
+    code.call_native("get_concmdsnum", &[Arg::Const(-1), Arg::Const(-1)]);
+    code.store_pri(g_n_all);
+    code.call_native("get_concmdsnum", &[Arg::Const(-1), Arg::Const(0)]);
+    code.store_pri(g_n_srv);
+    code.call_native("get_concmdsnum", &[Arg::Const(-1), Arg::Const(1)]);
+    code.store_pri(g_n_cl);
     code.call_native(
         "server_print",
         &[
             Arg::Const(s_fmt_srv as i32),
             Arg::Const(g_id as i32),
             Arg::Const(g_cid as i32),
+            Arg::Const(g_n_all as i32),
+            Arg::Const(g_n_srv as i32),
+            Arg::Const(g_n_cl as i32),
         ],
     );
+    for idx in 0..5i32 {
+        code.cells.push(OP_CONST_PRI);
+        code.cells.push(idx as u32);
+        code.store_pri(g_enum_i);
+        code.call_native(
+            "get_concmd",
+            &[
+                Arg::Const(idx),
+                Arg::Const(buf_cmd as i32),
+                Arg::Const(31),
+                Arg::Const(g_con_flags as i32),
+                Arg::Const(buf_info as i32),
+                Arg::Const(31),
+                Arg::Const(-1),
+                Arg::Const(-1),
+            ],
+        );
+        code.call_native(
+            "server_print",
+            &[
+                Arg::Const(s_fmt_enum as i32),
+                Arg::Const(g_enum_i as i32),
+                Arg::Const(buf_cmd as i32),
+            ],
+        );
+    }
     code.ret_const(PLUGIN_HANDLED);
 
     let mut h = StubHarness::new(code.build(&data));
     h.run(|game, eng| {
         let slot = eng.create_fake_client("AdminTester").expect("bot");
         game.client_put_in_server(eng, slot);
-        // 1. Non-admin calls `amx_kick bob` -> real cid (1), cmd_access returns 0!
+        // 1. Non-admin calls `amx_kick bob` -> real cid (CMD_CID_BASE), cmd_access returns 0!
         game.client_command(eng, slot, &["amx_kick".into(), "bob".into()]);
         // 2. Grant ADMIN_KICK via set_user_flags
         game.client_command(eng, slot, &["grant_kick".into()]);
@@ -894,18 +936,23 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
         // 5. Revoke ADMIN_KICK -> denied again
         game.client_command(eng, slot, &["revoke_kick".into()]);
         game.client_command(eng, slot, &["amx_kick".into(), "bob".into()]);
-        // 6. Chat command `say /vip gold` -> cb_vip fires with real cid = 2
+        // 6. Chat command `say /vip gold` -> cb_vip fires with real cid = CMD_CID_BASE + 1
         game.client_command(eng, slot, &["say".into(), "/vip gold".into()]);
-        // 7. Server command `srv_ping` -> cb_srv fires with id=0, cid=5
+        // 7. Server command `srv_ping` -> cb_srv fires with id=0, cid=CMD_CID_BASE + 4
         let _ = game.server_command(eng, &["srv_ping".into()]);
     });
 
+    let cid_kick = CMD_CID_BASE;
+    let cid_vip = CMD_CID_BASE + 1;
+    let cid_srv = CMD_CID_BASE + 4;
     let prints = h.prints();
     assert!(
-        prints
-            .iter()
-            .any(|p| p == "KICK:id=1:lvl=4:cid=1:ok=0:argc=2:arg1=bob:args=bob:cmd=amx_kick"),
-        "non-admin must be denied with real cid=1, prints={prints:?}"
+        prints.iter().any(|p| {
+            p == &format!(
+                "KICK:id=1:lvl=4:cid={cid_kick}:ok=0:argc=2:arg1=bob:args=bob:cmd=amx_kick"
+            )
+        }),
+        "non-admin must be denied with real cid={cid_kick}, prints={prints:?}"
     );
     assert!(
         prints
@@ -914,15 +961,17 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
         "set_user_flags should set ADMIN_KICK bit (4), prints={prints:?}"
     );
     assert!(
-        prints
-            .iter()
-            .any(|p| p == "KICK:id=1:lvl=4:cid=1:ok=0:argc=1:arg1=:args=:cmd=amx_kick"),
+        prints.iter().any(|p| {
+            p == &format!("KICK:id=1:lvl=4:cid={cid_kick}:ok=0:argc=1:arg1=:args=:cmd=amx_kick")
+        }),
         "insufficient args should fail cmd_access min_args check, prints={prints:?}"
     );
     assert!(
-        prints
-            .iter()
-            .any(|p| p == "KICK:id=1:lvl=4:cid=1:ok=1:argc=2:arg1=bob:args=bob:cmd=amx_kick"),
+        prints.iter().any(|p| {
+            p == &format!(
+                "KICK:id=1:lvl=4:cid={cid_kick}:ok=1:argc=2:arg1=bob:args=bob:cmd=amx_kick"
+            )
+        }),
         "admin with ADMIN_KICK + args must pass cmd_access, prints={prints:?}"
     );
     assert!(
@@ -932,12 +981,33 @@ fn gap_203_cmd_access_real_cid_chat_cmds_and_user_flags() {
         "remove_user_flags should clear ADMIN_KICK bit, prints={prints:?}"
     );
     assert!(
-        prints.iter().any(|p| p == "VIP:id=1:cid=2:args=/vip gold"),
-        "chat command `say /vip` should fire with real cid=2, prints={prints:?}"
+        prints
+            .iter()
+            .any(|p| p == &format!("VIP:id=1:cid={cid_vip}:args=/vip gold")),
+        "chat command `say /vip` should fire with real cid={cid_vip}, prints={prints:?}"
     );
     assert!(
-        prints.iter().any(|p| p == "SRV:id=0:cid=5"),
-        "srvcmd should fire with id=0 and real cid=5, prints={prints:?}"
+        prints
+            .iter()
+            .any(|p| p == &format!("SRV:id=0:cid={cid_srv}:n_all=5:n_srv=2:n_cl=4")),
+        "srvcmd should fire with id=0, cid={cid_srv}, and filtered concmd counts (5/2/4), prints={prints:?}"
+    );
+    let mut enumerated: Vec<String> = prints
+        .iter()
+        .filter_map(|p| p.strip_prefix("ENUM:"))
+        .map(|rest| rest.split_once(':').unwrap().1.to_string())
+        .collect();
+    enumerated.sort();
+    assert_eq!(
+        enumerated,
+        vec![
+            "amx_kick",
+            "grant_kick",
+            "revoke_kick",
+            "say /vip",
+            "srv_ping"
+        ],
+        "0-based get_concmd(0..N) loop must return all 5 registered commands without duplicates or skips, prints={prints:?}"
     );
 }
 
@@ -1115,7 +1185,9 @@ fn gap_203_classic_menus_and_fun_engine_natives() {
     let s_cb_menu = data.add_str("on_classic_key");
     let s_cmd = data.add_str("open_classic");
     let s_cb_cmd = data.add_str("cmd_open_classic");
+    let s_info_target = data.add_str("info_target");
     let s_fmt = data.add_str("CLASSIC:id=%d:key=%d:god=%d:noclip=%d:foot=%d:orig=%d,%d,%d:fx=%d");
+    let s_fmt_ev = data.add_str("EV_EDICT:own=%d:aim=%d:gnd=%d:wpn_own=%d:wpn_aim=%d:thk=%d,%d,%d");
 
     let g_id = data.add_cell(0);
     let g_key = data.add_cell(0);
@@ -1123,6 +1195,14 @@ fn gap_203_classic_menus_and_fun_engine_natives() {
     let g_noclip = data.add_cell(0);
     let g_foot = data.add_cell(0);
     let g_fx = data.add_cell(0);
+    let g_ev_own = data.add_cell(0);
+    let g_ev_aim = data.add_cell(0);
+    let g_ev_gnd = data.add_cell(0);
+    let g_wpn_own = data.add_cell(0);
+    let g_wpn_aim = data.add_cell(0);
+    let g_thk1 = data.add_cell(0);
+    let g_thk2 = data.add_cell(0);
+    let g_thk3 = data.add_cell(0);
     let g_orig_in = data.alloc_cells(3);
     let g_orig_out = data.alloc_cells(3);
 
@@ -1139,6 +1219,10 @@ fn gap_203_classic_menus_and_fun_engine_natives() {
         "get_user_footsteps",
         "set_user_rendering",
         "entity_get_int",
+        "entity_set_edict",
+        "entity_get_edict",
+        "register_think",
+        "unregister_think",
         "set_user_origin",
         "get_user_origin",
         "pev",
@@ -1240,6 +1324,81 @@ fn gap_203_classic_menus_and_fun_engine_natives() {
             Arg::Const(g_fx as i32),
         ],
     );
+    // Also verify canonical EV_ENT_* indices (EV_ENT_OWNER=4, EV_ENT_AIMENT=3, EV_ENT_GROUNDENTITY=5)
+    // and monotonic register_think handle allocation after unregister_think.
+    code.call_native(
+        "entity_set_edict",
+        &[
+            Arg::Param(0),
+            Arg::Const(ev_const::EV_ENT_OWNER),
+            Arg::Param(0),
+        ],
+    );
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Param(0), Arg::Const(ev_const::EV_ENT_OWNER)],
+    );
+    code.store_pri(g_ev_own);
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Param(0), Arg::Const(ev_const::EV_ENT_AIMENT)],
+    );
+    code.store_pri(g_ev_aim);
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Param(0), Arg::Const(ev_const::EV_ENT_GROUNDENTITY)],
+    );
+    code.store_pri(g_ev_gnd);
+    let wpn_ak = encode_weapon_ent(0, 28);
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Const(wpn_ak), Arg::Const(ev_const::EV_ENT_OWNER)],
+    );
+    code.store_pri(g_wpn_own);
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Const(wpn_ak), Arg::Const(ev_const::EV_ENT_AIMENT)],
+    );
+    code.store_pri(g_wpn_aim);
+    code.call_native(
+        "register_think",
+        &[
+            Arg::Const(s_info_target as i32),
+            Arg::Const(s_cb_menu as i32),
+        ],
+    );
+    code.store_pri(g_thk1);
+    code.call_native(
+        "register_think",
+        &[
+            Arg::Const(s_info_target as i32),
+            Arg::Const(s_cb_menu as i32),
+        ],
+    );
+    code.store_pri(g_thk2);
+    code.call_native("unregister_think", &[Arg::Mem(g_thk1)]);
+    code.call_native(
+        "register_think",
+        &[
+            Arg::Const(s_info_target as i32),
+            Arg::Const(s_cb_menu as i32),
+        ],
+    );
+    code.store_pri(g_thk3);
+    code.call_native(
+        "server_print",
+        &[
+            Arg::Const(s_fmt_ev as i32),
+            Arg::Const(g_ev_own as i32),
+            Arg::Const(g_ev_aim as i32),
+            Arg::Const(g_ev_gnd as i32),
+            Arg::Const(g_wpn_own as i32),
+            Arg::Const(g_wpn_aim as i32),
+            Arg::Const(g_thk1 as i32),
+            Arg::Const(g_thk2 as i32),
+            Arg::Const(g_thk3 as i32),
+        ],
+    );
     code.ret_const(PLUGIN_CONTINUE);
 
     let mut h = StubHarness::new(code.build(&data));
@@ -1256,5 +1415,11 @@ fn gap_203_classic_menus_and_fun_engine_natives() {
             .iter()
             .any(|p| p == "CLASSIC:id=1:key=0:god=1:noclip=1:foot=1:orig=10,20,30:fx=19"),
         "expected classic menu + fun/engine natives output, prints={prints:?}"
+    );
+    assert!(
+        prints
+            .iter()
+            .any(|p| p == "EV_EDICT:own=1:aim=0:gnd=0:wpn_own=1:wpn_aim=0:thk=1,2,3"),
+        "expected canonical EV_ENT_OWNER(4) and monotonic register_think handles (1,2,3), prints={prints:?}"
     );
 }

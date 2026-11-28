@@ -17,9 +17,9 @@ use crate::messages::{
     AmxxMsgArg, BLOCK_NOT, MessageBuilder,
 };
 use crate::natives::{
-    AmxxNativeDispatch, CS_ARMOR_KEVLAR, CS_ARMOR_NONE, ClassicMenuCmd, ClassicMenuId,
-    EngineThinkHook, EngineTouchHook, HudMessageStyle, format_amxx_float, parse_cvar_f32,
-    read_amx_vec3, write_amx_vec3,
+    AmxxNativeDispatch, CMD_CID_BASE, CS_ARMOR_KEVLAR, CS_ARMOR_NONE, ClassicMenuCmd,
+    ClassicMenuId, EngineThinkHook, EngineTouchHook, HudMessageStyle, ev_const, format_amxx_float,
+    parse_cvar_f32, read_amx_vec3, write_amx_vec3,
 };
 use crate::vm::{AmxError, PawnVm};
 
@@ -1201,7 +1201,7 @@ impl AmxxNativeDispatch<'_, '_> {
                 let ent = vm.param(params_addr, 1)?;
                 let key = vm.param(params_addr, 2)?;
                 if let Some((slot, _)) = decode_weapon_ent(ent)
-                    && key == 3
+                    && key == ev_const::EV_ENT_OWNER
                 {
                     return Ok(i32::from(slot) + 1);
                 }
@@ -1220,10 +1220,10 @@ impl AmxxNativeDispatch<'_, '_> {
                     });
                 };
                 let target = match key {
-                    1 => v.enemy,
-                    2 => v.aiment,
-                    3 => v.owner,
-                    4 => v.groundentity,
+                    ev_const::EV_ENT_ENEMY => v.enemy,
+                    ev_const::EV_ENT_AIMENT => v.aiment,
+                    ev_const::EV_ENT_OWNER => v.owner,
+                    ev_const::EV_ENT_GROUNDENTITY => v.groundentity,
                     _ => None,
                 };
                 Ok(target.map_or(
@@ -1251,10 +1251,10 @@ impl AmxxNativeDispatch<'_, '_> {
                     return Ok(0);
                 };
                 match key {
-                    1 => v.enemy = target,
-                    2 => v.aiment = target,
-                    3 => v.owner = target,
-                    4 => v.groundentity = target,
+                    ev_const::EV_ENT_ENEMY => v.enemy = target,
+                    ev_const::EV_ENT_AIMENT => v.aiment = target,
+                    ev_const::EV_ENT_OWNER => v.owner = target,
+                    ev_const::EV_ENT_GROUNDENTITY => v.groundentity = target,
                     _ => return Ok(0),
                 }
                 Ok(1)
@@ -1435,7 +1435,12 @@ impl AmxxNativeDispatch<'_, '_> {
             "register_think" => Some((|| {
                 let classname = vm.param_string(params_addr, 1)?;
                 let callback = vm.param_string(params_addr, 2)?;
-                let handle = (self.state.engine_thinks.len() + 1) as i32;
+                if self.state.next_think_hook_id <= 0 {
+                    self.state.next_think_hook_id = 1;
+                }
+                let handle = self.state.next_think_hook_id;
+                self.state.next_think_hook_id =
+                    self.state.next_think_hook_id.wrapping_add(1).max(1);
                 self.state.engine_thinks.push(EngineThinkHook {
                     handle,
                     plugin_idx: self.plugin_idx,
@@ -1454,7 +1459,12 @@ impl AmxxNativeDispatch<'_, '_> {
                 let touched = vm.param_string(params_addr, 1)?;
                 let toucher = vm.param_string(params_addr, 2)?;
                 let callback = vm.param_string(params_addr, 3)?;
-                let handle = (self.state.engine_touches.len() + 1) as i32;
+                if self.state.next_touch_hook_id <= 0 {
+                    self.state.next_touch_hook_id = 1;
+                }
+                let handle = self.state.next_touch_hook_id;
+                self.state.next_touch_hook_id =
+                    self.state.next_touch_hook_id.wrapping_add(1).max(1);
                 self.state.engine_touches.push(EngineTouchHook {
                     handle,
                     plugin_idx: self.plugin_idx,
@@ -1608,24 +1618,54 @@ impl AmxxNativeDispatch<'_, '_> {
         }
     }
 
+    fn matching_commands(&self, flag: i32, who: i32) -> Vec<&crate::natives::RegisteredCommand> {
+        let mut out = Vec::new();
+        let include_cl = who != 0;
+        let include_con = true;
+        let include_srv = who <= 0;
+        let matches_flag = |c: &crate::natives::RegisteredCommand| {
+            flag == -1 || c.flags == -1 || (flag == 0 && c.flags == 0) || (c.flags & flag) != 0
+        };
+        if include_cl {
+            out.extend(self.state.clcmds.iter().filter(|c| matches_flag(c)));
+        }
+        if include_con {
+            out.extend(self.state.concmds.iter().filter(|c| matches_flag(c)));
+        }
+        if include_srv {
+            out.extend(self.state.srvcmds.iter().filter(|c| matches_flag(c)));
+        }
+        out
+    }
+
     fn native_get_concmd(&self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
         let argc = vm.param_count(params_addr)?;
-        let cid = vm.param(params_addr, 1)?;
+        let index = vm.param(params_addr, 1)?;
         let cmd_addr = vm.param(params_addr, 2)?;
         let len1 = vm.param(params_addr, 3)?.max(0) as usize;
         let flags_addr = vm.param(params_addr, 4)?;
         let info_addr = vm.param(params_addr, 5)?;
         let len2 = vm.param(params_addr, 6)?.max(0) as usize;
+        let flag = if argc >= 7 {
+            vm.param(params_addr, 7)?
+        } else {
+            -1
+        };
+        let who = if argc >= 8 {
+            vm.param(params_addr, 8)?
+        } else {
+            -1
+        };
 
-        let entry = self
-            .state
-            .all_commands()
-            .find(|c| c.cid == cid)
-            .or_else(|| {
-                usize::try_from(cid)
-                    .ok()
-                    .and_then(|i| self.state.all_commands().nth(i))
-            });
+        let entry = if index >= CMD_CID_BASE {
+            self.state.all_commands().find(|c| c.cid == index)
+        } else if index >= 0 {
+            self.matching_commands(flag, who)
+                .into_iter()
+                .nth(index as usize)
+        } else {
+            None
+        };
         let Some(entry) = entry else {
             return Ok(0);
         };
@@ -1646,12 +1686,12 @@ impl AmxxNativeDispatch<'_, '_> {
         } else {
             -1
         };
-        let count = self
-            .state
-            .all_commands()
-            .filter(|c| flag == -1 || c.flags == -1 || (c.flags & flag) != 0)
-            .count();
-        Ok(count as i32)
+        let who = if argc >= 2 {
+            vm.param(params_addr, 2)?
+        } else {
+            -1
+        };
+        Ok(self.matching_commands(flag, who).len() as i32)
     }
 
     fn native_cmd_access(&mut self, vm: &PawnVm, params_addr: i32) -> Result<i32, AmxError> {

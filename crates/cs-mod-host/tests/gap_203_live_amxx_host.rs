@@ -13,11 +13,13 @@
 //!    `cs_get_user_weapon_entity`, `cs_get/set_user_defuse`, `cs_get/set_user_nvg`,
 //!    `cs_get/set_user_model`, `cs_reset_user_model`, `cs_user_spawn`).
 
-use cs_amxx::BLOCK_ONCE;
 use cs_amxx::amxxfile::build_test_amxx_plugin;
 use cs_amxx::fakemeta::eng_func;
-use cs_amxx::natives::{HAM_IGNORED, HamFunction, PLUGIN_CONTINUE, PLUGIN_HANDLED, pev_const};
+use cs_amxx::natives::{
+    HAM_IGNORED, HamFunction, PLUGIN_CONTINUE, PLUGIN_HANDLED, ev_const, pev_const,
+};
 use cs_amxx::vm::op::*;
+use cs_amxx::{BLOCK_ONCE, encode_weapon_ent};
 use cs_assets::bsp::Entity;
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
 use cs_cvar::CVarRegistry;
@@ -630,9 +632,38 @@ fn gap_203_live_register_message_modify_and_block() {
         "2nd SayText must be suppressed by PLUGIN_HANDLED, chat={:?}",
         c1.fx().hud.chat
     );
-    // Exercise set_msg_block(TextMsg, BLOCK_ONCE) cleanly
+    // Exercise set_msg_block(TextMsg, BLOCK_ONCE) end-to-end on the live wire:
+    // `ignoremsg` emits `#Ignore_Broadcast_Messages` (1st TextMsg -> DROPPED by BLOCK_ONCE),
+    // then a second `ignoremsg` emits `#Ignore_Broadcast_Team_Messages` (2nd TextMsg -> DELIVERED!).
     c0.send_stringcmd("block_text_once");
     pump_two(&mut srv, &mut hub, &mut c0, &mut c1, &mut now, 10);
+    c0.send_stringcmd("ignoremsg");
+    pump_two(&mut srv, &mut hub, &mut c0, &mut c1, &mut now, 15);
+    assert!(
+        !c0.fx()
+            .hud
+            .text
+            .iter()
+            .any(|l| l.message == "#Ignore_Broadcast_Messages"),
+        "1st TextMsg after set_msg_block(BLOCK_ONCE) must be dropped on wire, hud.text={:?}",
+        c0.fx().hud.text
+    );
+    c0.send_stringcmd("ignoremsg");
+    pump_two(&mut srv, &mut hub, &mut c0, &mut c1, &mut now, 15);
+    assert!(
+        c0.fx()
+            .hud
+            .text
+            .iter()
+            .any(|l| l.message == "#Ignore_Broadcast_Team_Messages"),
+        "2nd TextMsg after BLOCK_ONCE auto-cleared must arrive on wire, hud.text={:?}",
+        c0.fx().hud.text
+    );
+    assert_eq!(
+        c0.fx().hud.center_print.as_deref(),
+        Some("#Ignore_Broadcast_Team_Messages"),
+        "2nd TextMsg center_print must reflect delivered message"
+    );
 
     let prints = srv.game().host.amxx_server_prints();
     assert!(
@@ -834,6 +865,7 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
     let s_cb_spawn = data.add_str("on_ham_spawn");
     let s_cb_rr = data.add_str("on_ham_rr");
     let s_cb_speed = data.add_str("on_ham_speed");
+    let s_cb_attach = data.add_str("on_ham_attach");
     let s_cb_deploy = data.add_str("on_ham_deploy");
     let s_cb_atk = data.add_str("on_ham_atk");
     let s_cb_think = data.add_str("on_ham_think");
@@ -845,12 +877,23 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
 
     let s_fmt_cs = data.add_str("CS:bp=%d:wid=%d:clip=%d:def=%d:nvg=%d:mdl=%s");
     let s_fmt_ham = data.add_str("HAM:spawn=%d:rr=%d:spd=%d:dep=%d:atk=%d:thk=%d");
+    let s_fmt_wpn = data.add_str(
+        "HAM_WPN:att=%d:att_w=%d:att_p=%d:dep_w=%d:atk_w=%d:pev_own=%d:ev_own=%d:wid=%d:cls=%s",
+    );
 
     let g_spawn = data.add_cell(0);
     let g_rr = data.add_cell(0);
     let g_spd = data.add_cell(0);
+    let g_att = data.add_cell(0);
+    let g_att_w = data.add_cell(0);
+    let g_att_p = data.add_cell(0);
     let g_dep = data.add_cell(0);
+    let g_dep_w = data.add_cell(0);
+    let g_dep_pev_own = data.add_cell(0);
+    let g_dep_ev_own = data.add_cell(0);
+    let g_dep_wid = data.add_cell(0);
     let g_atk = data.add_cell(0);
+    let g_atk_w = data.add_cell(0);
     let g_thk = data.add_cell(0);
 
     let g_bp = data.add_cell(0);
@@ -861,6 +904,7 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
     let g_nvg = data.add_cell(0);
     let g_ent = data.add_cell(0);
     let buf_mdl = data.alloc_cells(32);
+    let buf_wpn_cls = data.alloc_cells(32);
 
     let mut code = CodeBuilder::new(&[
         "RegisterHam",
@@ -882,7 +926,10 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
         "cs_reset_user_model",
         "cs_user_spawn",
         "engfunc",
+        "pev",
         "set_pev",
+        "entity_get_edict",
+        "entity_get_string",
         "get_gametime",
         "server_print",
     ]);
@@ -912,6 +959,15 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
             Arg::Const(HamFunction::CsPlayerResetMaxSpeed as i32),
             Arg::Const(s_player as i32),
             Arg::Const(s_cb_speed as i32),
+            Arg::Const(1),
+        ],
+    );
+    code.call_native(
+        "RegisterHam",
+        &[
+            Arg::Const(HamFunction::ItemAttachToPlayer as i32),
+            Arg::Const(s_ak as i32),
+            Arg::Const(s_cb_attach as i32),
             Arg::Const(1),
         ],
     );
@@ -970,16 +1026,55 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
     code.store_pri(g_spd);
     code.ret_const(HAM_IGNORED);
 
+    // on_ham_attach(wpn_ent, player_ent)
+    code.begin_public("on_ham_attach");
+    code.load_pri(g_att);
+    code.add_const(1);
+    code.store_pri(g_att);
+    code.cells.push(OP_LOAD_S_PRI);
+    code.cells.push(12);
+    code.store_pri(g_att_w);
+    code.cells.push(OP_LOAD_S_PRI);
+    code.cells.push(16);
+    code.store_pri(g_att_p);
+    code.ret_const(HAM_IGNORED);
+
+    // on_ham_deploy(wpn_ent) — inspect weapon handle via pev_owner, EV_ENT_OWNER, cs_get_weapon_id, entity_get_string
     code.begin_public("on_ham_deploy");
     code.load_pri(g_dep);
     code.add_const(1);
     code.store_pri(g_dep);
+    code.cells.push(OP_LOAD_S_PRI);
+    code.cells.push(12);
+    code.store_pri(g_dep_w);
+    code.call_native("pev", &[Arg::Param(0), Arg::Const(pev_const::PEV_OWNER)]);
+    code.store_pri(g_dep_pev_own);
+    code.call_native(
+        "entity_get_edict",
+        &[Arg::Param(0), Arg::Const(ev_const::EV_ENT_OWNER)],
+    );
+    code.store_pri(g_dep_ev_own);
+    code.call_native("cs_get_weapon_id", &[Arg::Param(0)]);
+    code.store_pri(g_dep_wid);
+    code.call_native(
+        "entity_get_string",
+        &[
+            Arg::Param(0),
+            Arg::Const(ev_const::EV_SZ_CLASSNAME),
+            Arg::Const(buf_wpn_cls as i32),
+            Arg::Const(31),
+        ],
+    );
     code.ret_const(HAM_IGNORED);
 
+    // on_ham_atk(wpn_ent)
     code.begin_public("on_ham_atk");
     code.load_pri(g_atk);
     code.add_const(1);
     code.store_pri(g_atk);
+    code.cells.push(OP_LOAD_S_PRI);
+    code.cells.push(12);
+    code.store_pri(g_atk_w);
     code.ret_const(HAM_IGNORED);
 
     code.begin_public("on_ham_think");
@@ -1079,6 +1174,21 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
             Arg::Const(g_thk as i32),
         ],
     );
+    code.call_native(
+        "server_print",
+        &[
+            Arg::Const(s_fmt_wpn as i32),
+            Arg::Const(g_att as i32),
+            Arg::Const(g_att_w as i32),
+            Arg::Const(g_att_p as i32),
+            Arg::Const(g_dep_w as i32),
+            Arg::Const(g_atk_w as i32),
+            Arg::Const(g_dep_pev_own as i32),
+            Arg::Const(g_dep_ev_own as i32),
+            Arg::Const(g_dep_wid as i32),
+            Arg::Const(buf_wpn_cls as i32),
+        ],
+    );
     code.ret_const(PLUGIN_HANDLED);
 
     let mut srv = start_live_server(code.build(&data));
@@ -1156,5 +1266,16 @@ fn gap_203_live_ham_hooks_and_cstrike_natives() {
     assert!(
         counts.iter().all(|&c| c > 0),
         "expected every live Ham hook (spawn, rr, speed, deploy, primary_attack, think) > 0, got {ham_line}"
+    );
+    let expected_ak_ent = encode_weapon_ent(0, CSW_AK47 as u8);
+    let wpn_line = prints
+        .iter()
+        .find(|p| p.starts_with("HAM_WPN:"))
+        .expect("expected HAM_WPN summary line");
+    assert!(
+        wpn_line.ends_with(&format!(
+            ":att_w={expected_ak_ent}:att_p=1:dep_w={expected_ak_ent}:atk_w={expected_ak_ent}:pev_own=1:ev_own=1:wid=28:cls=weapon_ak47"
+        )) && !wpn_line.starts_with("HAM_WPN:att=0:"),
+        "weapon Ham hooks must pass synthetic weapon handle {expected_ak_ent} resolving owner=1 via pev_owner/EV_ENT_OWNER(4) and wid=28, got {wpn_line}"
     );
 }

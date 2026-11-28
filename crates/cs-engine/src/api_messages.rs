@@ -96,7 +96,7 @@ pub enum UserMsgIntercept {
     /// Suppress delivery completely (e.g. AMXX `PLUGIN_HANDLED` or `set_msg_block`).
     Block,
     /// Deliver a replacement typed [`CsUserMsg`].
-    ReplaceMsg(CsUserMsg),
+    ReplaceMsg(Box<CsUserMsg>),
     /// Deliver replacement raw wire payload bytes under the same user message name.
     ReplacePayload(Vec<u8>),
 }
@@ -301,13 +301,13 @@ impl EngineApi<'_> {
     /// Returns `false`, sending nothing, when the game did not register that name; `true`
     /// otherwise, even if `dest` has no one in it.
     pub fn send_usermsg(&mut self, dest: MsgDest, msg: &CsUserMsg) -> bool {
+        let mut w = MsgWriter::new();
         if let Some(mut interceptor) = self.outbox.usermsg_interceptor.take() {
             let outcome = interceptor.on_usermsg(self, dest, msg);
             self.outbox.usermsg_interceptor = Some(interceptor);
             match outcome {
                 UserMsgIntercept::Block => return true,
                 UserMsgIntercept::ReplaceMsg(replaced) => {
-                    let mut w = MsgWriter::new();
                     if !write_svc_usermsg(&mut w, self.usermsgs, &replaced) {
                         return false;
                     }
@@ -316,7 +316,6 @@ impl EngineApi<'_> {
                 }
                 UserMsgIntercept::ReplacePayload(payload) => {
                     let (name, _) = cs_proto48::usermsg::encode_cs_usermsg(msg);
-                    let mut w = MsgWriter::new();
                     if !cs_proto48::messages::write_svc_raw_usermsg(
                         &mut w,
                         self.usermsgs,
@@ -331,7 +330,6 @@ impl EngineApi<'_> {
                 UserMsgIntercept::Pass => {}
             }
         }
-        let mut w = MsgWriter::new();
         if !write_svc_usermsg(&mut w, self.usermsgs, msg) {
             return false;
         }
@@ -370,17 +368,7 @@ impl EngineApi<'_> {
                     return true;
                 }
                 UserMsgIntercept::ReplacePayload(new_payload) => {
-                    let mut w = MsgWriter::new();
-                    if !cs_proto48::messages::write_svc_raw_usermsg(
-                        &mut w,
-                        self.usermsgs,
-                        name,
-                        &new_payload,
-                    ) {
-                        return false;
-                    }
-                    self.send(dest, w.as_slice());
-                    return true;
+                    return self.send_raw_usermsg_unhooked(dest, name, &new_payload);
                 }
                 UserMsgIntercept::Pass => {}
             }

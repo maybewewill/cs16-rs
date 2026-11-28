@@ -32,6 +32,12 @@ pub const PLUGIN_CONTINUE: i32 = 0;
 pub const PLUGIN_HANDLED: i32 = 1;
 pub const PLUGIN_HANDLED_MAIN: i32 = 2;
 
+/// First unique command ID (`cid`) assigned by `register_clcmd` / `register_concmd` /
+/// `register_srvcmd`. Kept disjoint from 0-based `get_concmd(index, ...)` enumeration indices so
+/// direct `get_concmd(cid, ...)` lookups (e.g. `amxmisc.inc` `cmd_access`) never collide with
+/// `for (i = 0; i < get_concmdsnum(...); i++)` loops.
+pub const CMD_CID_BASE: i32 = 10_000;
+
 /// Hamsandwich forward return codes (`ham_const.inc`).
 pub const HAM_IGNORED: i32 = 1;
 pub const HAM_HANDLED: i32 = 2;
@@ -457,6 +463,13 @@ pub mod ev_const {
     pub const EV_SZ_MODEL: i32 = 2;
     pub const EV_SZ_TARGET: i32 = 3;
     pub const EV_SZ_TARGETNAME: i32 = 4;
+
+    pub const EV_ENT_CHAIN: i32 = 0;
+    pub const EV_ENT_DMG_INFLICTOR: i32 = 1;
+    pub const EV_ENT_ENEMY: i32 = 2;
+    pub const EV_ENT_AIMENT: i32 = 3;
+    pub const EV_ENT_OWNER: i32 = 4;
+    pub const EV_ENT_GROUNDENTITY: i32 = 5;
 }
 
 /// Style parameters captured by `set_hudmessage` / `set_dhudmessage`.
@@ -873,7 +886,9 @@ pub struct AmxxHostState {
     pub(crate) classic_menu_cmds: Vec<ClassicMenuCmd>,
     pub(crate) active_classic_menus: [Option<(i32, i32)>; 32],
     pub(crate) engine_thinks: Vec<EngineThinkHook>,
+    pub(crate) next_think_hook_id: i32,
     pub(crate) engine_touches: Vec<EngineTouchHook>,
+    pub(crate) next_touch_hook_id: i32,
     pub(crate) hud_style: HudMessageStyle,
     pub(crate) dhud_style: HudMessageStyle,
     pub(crate) csx_stats: BTreeMap<String, CsxPlayerStats>,
@@ -925,7 +940,7 @@ impl AmxxHostState {
             clcmds: Vec::new(),
             concmds: Vec::new(),
             srvcmds: Vec::new(),
-            next_cmd_id: 1,
+            next_cmd_id: CMD_CID_BASE,
             tasks: Vec::new(),
             next_task_handle: 1,
             events: Vec::new(),
@@ -947,7 +962,9 @@ impl AmxxHostState {
             classic_menu_cmds: Vec::new(),
             active_classic_menus: [None; 32],
             engine_thinks: Vec::new(),
+            next_think_hook_id: 1,
             engine_touches: Vec::new(),
+            next_touch_hook_id: 1,
             hud_style: HudMessageStyle::default(),
             dhud_style: HudMessageStyle {
                 dhud: true,
@@ -1991,6 +2008,13 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
                 let key = vm.param(params_addr, 2)?;
                 let out_addr = vm.param(params_addr, 3)?;
                 let max_len = vm.param(params_addr, 4)?.max(0) as usize;
+                if let Some((_, wid)) = decode_weapon_ent(ent_idx)
+                    && key == ev_const::EV_SZ_CLASSNAME
+                {
+                    let cls = csw_to_weapon_name(i32::from(wid)).unwrap_or("");
+                    let written = vm.set_amx_string(out_addr, cls, max_len)?;
+                    return Ok(written as i32);
+                }
                 let Some(eid) = self.resolve_edict(ent_idx) else {
                     return Ok(0);
                 };
@@ -2294,11 +2318,11 @@ impl AmxxNativeDispatch<'_, '_> {
             String::new()
         };
         let info_ml = argc >= 6 && vm.param(params_addr, 6)? != 0;
-        if self.state.next_cmd_id <= 0 {
-            self.state.next_cmd_id = 1;
+        if self.state.next_cmd_id < CMD_CID_BASE {
+            self.state.next_cmd_id = CMD_CID_BASE;
         }
         let cid = self.state.next_cmd_id;
-        self.state.next_cmd_id = self.state.next_cmd_id.wrapping_add(1).max(1);
+        self.state.next_cmd_id = self.state.next_cmd_id.wrapping_add(1).max(CMD_CID_BASE);
         let entry = RegisteredCommand {
             cid,
             plugin_idx: self.plugin_idx,
