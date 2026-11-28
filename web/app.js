@@ -769,11 +769,19 @@ async function main() {
   let wasSessionActive = false;
   let wasModalOpen = true;
   let lastFrameErrMs = -Infinity;
+  let lastPerfAttrMs = -Infinity;
   function frame(nowMs) {
     try {
       input.pollGamepadAndTouch();
       cs16Web.stepAndRender?.(nowMs);
       input.syncPointerLock(false);
+
+      if (nowMs - lastPerfAttrMs >= 500) {
+        lastPerfAttrMs = nowMs;
+        if (typeof cs16Web.perfStats === 'function' && canvas) {
+          canvas.dataset.perf = JSON.stringify(cs16Web.perfStats());
+        }
+      }
 
       const isSessionActive = Boolean(cs16Web.isSessionActive?.());
       const anyModalOpen = Boolean(cs16Web.anyModalOpen?.());

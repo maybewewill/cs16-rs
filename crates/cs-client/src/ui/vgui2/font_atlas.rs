@@ -305,16 +305,27 @@ impl VguiFontAtlas {
         let target = cs_assets::vgui_font::retail_font_metrics(&lower, bold)?;
         static EMBEDDED_FONT_DEFS: OnceLock<egui::FontDefinitions> = OnceLock::new();
         let defs = EMBEDDED_FONT_DEFS.get_or_init(egui::FontDefinitions::default);
-        let key = match lower.as_str() {
-            "courier" | "courier new" => "Hack",
-            _ => "Ubuntu-Light",
+        let is_mono = matches!(lower.as_str(), "courier" | "courier new");
+        let preferred_key = if is_mono { "Hack" } else { "Ubuntu-Light" };
+        let (resolved_key, fd) = if let Some(fd) = defs.font_data.get(preferred_key) {
+            (preferred_key, fd)
+        } else {
+            let egui_family = if is_mono {
+                egui::FontFamily::Monospace
+            } else {
+                egui::FontFamily::Proportional
+            };
+            let fallback_name = defs
+                .families
+                .get(&egui_family)
+                .and_then(|names| names.iter().find(|n| defs.font_data.contains_key(*n)))?;
+            (fallback_name.as_str(), defs.font_data.get(fallback_name)?)
         };
-        let fd = defs.font_data.get(key)?;
         let bytes: &[u8] = fd.font.as_ref().as_ref();
         let ttf = VguiTrueTypeFont::from_bytes(bytes.to_vec())
             .ok()?
             .with_target_metrics(target);
-        Some((ttf, format!("embedded:egui:{key}")))
+        Some((ttf, format!("embedded:egui:{resolved_key}")))
     }
 
     fn resolve_or_load_ttf(
@@ -1256,6 +1267,31 @@ mod tests {
         assert!(VguiFontAtlas::load_embedded_fallback_ttf("Marlett", false).is_none());
         assert!(VguiFontAtlas::load_embedded_fallback_ttf("Microsoft Sans Serif", false).is_none());
         assert!(VguiFontAtlas::load_embedded_fallback_ttf("Lucida Console", false).is_none());
+
+        // Embedded fallback resolves bundled egui TrueType faces for retail families and
+        // rasterizes non-empty alpha bitmaps (guards against missing `egui/default_fonts`).
+        for (fam, bold) in [("Tahoma", false), ("Verdana", true), ("Courier New", false)] {
+            let (ttf, src) = VguiFontAtlas::load_embedded_fallback_ttf(fam, bold)
+                .unwrap_or_else(|| panic!("embedded fallback missing for {fam} bold={bold}"));
+            assert!(src.starts_with("embedded:egui:"), "src={src}");
+            let opts = RasterizeOptions {
+                tall: 16.0,
+                synthetic_bold: bold && !ttf.is_native_bold(),
+                ..RasterizeOptions::default()
+            };
+            for ch in ['A', 'p'] {
+                let bmp = ttf
+                    .rasterize_glyph_rgba(ch, &opts)
+                    .unwrap_or_else(|| panic!("failed to rasterize '{ch}' for {fam}"));
+                let nonzero_alpha = bmp.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+                assert!(
+                    bmp.width > 0 && bmp.height > 0 && nonzero_alpha > 0,
+                    "{fam} '{ch}' produced empty bitmap ({}x{}, alpha_px={nonzero_alpha})",
+                    bmp.width,
+                    bmp.height
+                );
+            }
+        }
     }
 }
 

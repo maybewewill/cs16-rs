@@ -1026,11 +1026,18 @@ async function main() {
   });
 
   let lastFrameErrMs = -Infinity;
+  let lastPerfAttrMs = -Infinity;
   function frame(nowMs) {
     try {
       input.pollGamepadAndTouch();
       cs16Web.stepAndRender?.(nowMs);
       input.syncPointerLock(false);
+      if (nowMs - lastPerfAttrMs >= 500) {
+        lastPerfAttrMs = nowMs;
+        if (typeof cs16Web.perfStats === 'function' && canvas) {
+          canvas.dataset.perf = JSON.stringify(cs16Web.perfStats());
+        }
+      }
       const audioEvents = cs16Web.takeAudioEvents?.();
       if (audio && audioEvents && audioEvents.length > 0) {
         audio.processEvents(audioEvents);

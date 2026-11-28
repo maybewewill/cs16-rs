@@ -28,19 +28,39 @@ export class WebInputController {
     return true;
   }
 
+  async _tryPointerLock(options) {
+    if (
+      !this.canvas ||
+      this.canvas.isConnected === false ||
+      typeof this.canvas.requestPointerLock !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      const maybePromise = options
+        ? this.canvas.requestPointerLock(options)
+        : this.canvas.requestPointerLock();
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        await maybePromise;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async lockPointer() {
     this.onGesture();
-    if (!this.canvas || typeof this.canvas.requestPointerLock !== 'function') return;
+    if (
+      !this.canvas ||
+      this.canvas.isConnected === false ||
+      typeof this.canvas.requestPointerLock !== 'function'
+    ) {
+      return;
+    }
     if (!this._wantsCapture()) return;
-    try {
-      const maybePromise = this.canvas.requestPointerLock({ unadjustedMovement: true });
-      if (maybePromise && typeof maybePromise.catch === 'function') {
-        await maybePromise.catch(() => this.canvas.requestPointerLock());
-      }
-    } catch {
-      try {
-        this.canvas.requestPointerLock();
-      } catch {}
+    if (!(await this._tryPointerLock({ unadjustedMovement: true }))) {
+      await this._tryPointerLock();
     }
   }
 
