@@ -829,9 +829,9 @@ impl BotProfileDb {
     /// (`BotProfileManager::GetRandomProfile(difficulty, team)`, mp.dll `0x10032940`): the
     /// profiles of the difficulty, not in use and valid for the team
     /// ([`BotProfile::is_valid_for_team`]) are the candidates, one picked at random. Where the
-    /// original then reports "All bot profiles at this difficulty level are in use", this falls
-    /// back to the older choices (any team, then a name in use, then a synthesized profile) so
-    /// that a bot is still made.
+    /// original then reports "All bot profiles at this difficulty level are in use" and adds no
+    /// bot, this falls back (another difficulty, a name in use, any team, a synthesized profile)
+    /// so that a bot is still made; a profile of the other team is the last resort.
     pub fn select_profile_for_team(
         &self,
         difficulty: BotDifficulty,
@@ -841,16 +841,22 @@ impl BotProfileDb {
     ) -> BotProfile {
         let is_used = |name: &str| used_names.iter().any(|u| u.eq_ignore_ascii_case(name));
 
-        let team_candidates: Vec<&BotProfile> = self
-            .profiles
-            .iter()
-            .filter(|p| {
-                p.matches_difficulty(difficulty) && !is_used(&p.name) && p.is_valid_for_team(team)
-            })
-            .collect();
-        if !team_candidates.is_empty() {
-            let idx = (mix64(rng_seed) as usize) % team_candidates.len();
-            return team_candidates[idx].clone();
+        // The retail candidates first; then, where the original adds no bot, the older choices,
+        // still preferring a profile that suits the team.
+        for (any_difficulty, allow_used) in [(false, false), (true, false), (false, true), (true, true)] {
+            let tier: Vec<&BotProfile> = self
+                .profiles
+                .iter()
+                .filter(|p| {
+                    (any_difficulty || p.matches_difficulty(difficulty))
+                        && (allow_used || !is_used(&p.name))
+                        && p.is_valid_for_team(team)
+                })
+                .collect();
+            if !tier.is_empty() {
+                let idx = (mix64(rng_seed) as usize) % tier.len();
+                return tier[idx].clone();
+            }
         }
 
         let matching_unused: Vec<&BotProfile> = self
@@ -1181,18 +1187,14 @@ fn parse_attribute_line(
             Ok(Some(BlockPatch::VoiceBank(Some(val.to_string()))))
         }
     } else if key.eq_ignore_ascii_case("Team") {
-        if val.eq_ignore_ascii_case("t") || val.eq_ignore_ascii_case("terrorist") {
+        // mp.dll `0x10033641`: `T` is 0, `CT` is 1 and any other value is ANY (2); there is no
+        // error for the value (the long names `Terrorist` / `CounterTerrorist` are ANY too).
+        if val.eq_ignore_ascii_case("t") {
             Ok(Some(BlockPatch::Team(Some(BotTeam::Terrorist))))
-        } else if val.eq_ignore_ascii_case("ct") || val.eq_ignore_ascii_case("counterterrorist") {
+        } else if val.eq_ignore_ascii_case("ct") {
             Ok(Some(BlockPatch::Team(Some(BotTeam::CounterTerrorist))))
-        } else if val.eq_ignore_ascii_case("any") {
-            Ok(Some(BlockPatch::Team(None)))
         } else {
-            Err(ProfileParseError::InvalidValue {
-                key: key.to_string(),
-                value: val.to_string(),
-                line: line_no,
-            })
+            Ok(Some(BlockPatch::Team(None)))
         }
     } else if key.eq_ignore_ascii_case("LookAngleMaxAccelNormal") {
         Ok(Some(BlockPatch::LookMaxAccelNormal(parse_f32()?.max(1.0))))
@@ -1774,14 +1776,27 @@ End
             .map(|seed| db.select_profile_for_team(BotDifficulty::Normal, None, &[], seed).name)
             .collect();
         assert_eq!(any.len(), 3);
-        // With the names the team may use all in use, the fallback still makes a bot.
-        let last = db.select_profile_for_team(
-            BotDifficulty::Normal,
-            Some(BotTeam::CounterTerrorist),
-            &["Cathy", "Andy"],
-            1,
-        );
-        assert_eq!(last.name, "Terry");
+        // With every name the team may use in use, the fallback reuses one of them rather than
+        // taking the other team's profile.
+        for seed in 0..32 {
+            let last = db.select_profile_for_team(
+                BotDifficulty::Normal,
+                Some(BotTeam::CounterTerrorist),
+                &["Cathy", "Andy"],
+                seed,
+            );
+            assert_ne!(last.name, "Terry", "seed {seed}");
+        }
+        // `Team = <anything else>` is ANY (mp.dll `0x10033641`), not an error.
+        let odd = BotProfileDb::parse("Oddball
+ Team = Terrorist
+End
+After
+End
+");
+        assert_eq!(odd.parse_error, None);
+        assert_eq!(odd.find_by_name("Oddball").unwrap().team, None);
+        assert!(odd.find_by_name("After").is_some());
     }
 
     #[test]

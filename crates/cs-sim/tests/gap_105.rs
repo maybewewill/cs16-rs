@@ -322,3 +322,202 @@ fn gap_105_jump_stamina_lowers_the_next_jump_and_runs_down() {
     assert!((second - expected).abs() < 0.5, "tired jump {second}, expected {expected}");
     assert!(second < first + lost - 5.0);
 }
+
+// ------------------------------------------------------------------- match level (dust2)
+
+use cs_assets::bsp::SpawnTeam;
+use cs_sim::grenades::ActiveGrenade as Grenade;
+use cs_sim::pmove::snap_spawn_to_floor;
+use cs_sim::rules::{MatchConfig, MatchWorld, PlantedC4, PlayerInput, RoundPhase, TICK_DT};
+
+/// A live match on de_dust2 with one player per entry of `teams` on a clear patch of the CT
+/// spawn, at the same height, facing +x, `gap` units apart along x.
+fn live_match(vfs: &Vfs, friendly_fire: bool, teams: &[SpawnTeam], gap: f32) -> (MatchWorld, Vec<u32>) {
+    let map = BspMap::load(vfs, "de_dust2").expect("de_dust2");
+    let mats = MaterialTable::load(vfs);
+    let collision = BspCollision::from_map(&map, mats.clone());
+    let mut world = MatchWorld::new(
+        &map,
+        mats,
+        MatchConfig { freeze_time_sec: 0.0, friendly_fire, ..MatchConfig::default() },
+    );
+    let ids: Vec<u32> = teams
+        .iter()
+        .enumerate()
+        .map(|(i, t)| world.add_player(format!("p{i}"), *t, false))
+        .collect();
+    world.start_new_round();
+    assert_eq!(world.phase, RoundPhase::Live);
+    let spawn = map
+        .spawns
+        .iter()
+        .find(|s| s.team == SpawnTeam::CounterTerrorist)
+        .expect("CT spawn");
+    let base = snap_spawn_to_floor(spawn.position, &collision);
+    for (i, id) in ids.iter().enumerate() {
+        let p = world.player_mut(*id).unwrap();
+        p.mv.origin = base + Vec3::new(gap * i as f32, 0.0, 0.0);
+        p.mv.velocity = Vec3::ZERO;
+        p.yaw_deg = 0.0;
+        p.pitch_deg = 0.0;
+        p.attack_cooldown = 0.0;
+        p.reload_timer = 0.0;
+        p.draw_timer = 0.0;
+    }
+    (world, ids)
+}
+
+fn step_one(world: &mut MatchWorld, ids: &[u32], who: u32, attack: bool, attack2: bool) {
+    let inputs: Vec<(u32, PlayerInput)> = ids
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                PlayerInput {
+                    attack: id == who && attack,
+                    attack2: id == who && attack2,
+                    ..PlayerInput::default()
+                },
+            )
+        })
+        .collect();
+    world.step(&inputs, TICK_DT);
+}
+
+/// A match of a CT and two Ts (the second T keeps the round going when the first dies, so no
+/// round-end money is paid) at `gap` units, the CT holding the knife.
+fn knife_match(vfs: &Vfs, gap: f32) -> (MatchWorld, Vec<u32>) {
+    let (mut w, ids) = live_match(
+        vfs,
+        false,
+        &[SpawnTeam::CounterTerrorist, SpawnTeam::Terrorist, SpawnTeam::Terrorist],
+        gap,
+    );
+    assert!(w.player_mut(ids[0]).unwrap().select_weapon(WeaponId::Knife));
+    w.player_mut(ids[0]).unwrap().draw_timer = 0.0;
+    (w, ids)
+}
+
+/// The knife in a match: a swing does 15 and reaches 48 units, a stab does 65 and reaches 32,
+/// tripled when the stabber stands behind its victim (flat dot above 0.8); a miss waits less.
+#[test]
+fn gap_105_knife_in_a_match_follows_cs_game() {
+    let Some(vfs) = retail() else { return };
+    // Swing at 40 units: 15 damage; at 60 units: out of reach.
+    let (mut w, ids) = knife_match(&vfs, 40.0);
+    step_one(&mut w, &ids, ids[0], true, false);
+    assert_eq!(w.player(ids[1]).unwrap().health, 100 - 15, "a swing does 15");
+    let (mut w, ids) = knife_match(&vfs, 60.0);
+    step_one(&mut w, &ids, ids[0], true, false);
+    assert_eq!(w.player(ids[1]).unwrap().health, 100, "a swing reaches 48 units, not 60");
+    let cooldown = w.player(ids[0]).unwrap().attack_cooldown;
+    assert!(cooldown > 0.30 && cooldown < 0.36, "a miss waits 0.35 s: {cooldown}");
+    // Stab at 50 (the victim's hitbox starts about 8 units nearer): out of its 32 units.
+    let (mut w, ids) = knife_match(&vfs, 50.0);
+    step_one(&mut w, &ids, ids[0], false, true);
+    assert_eq!(w.player(ids[1]).unwrap().health, 100, "a stab reaches 32 units, not 50");
+    // Stab at 25 from behind: 65 x 3 kills, the stabber is paid.
+    let (mut w, ids) = knife_match(&vfs, 25.0);
+    let money = w.player(ids[0]).unwrap().money;
+    step_one(&mut w, &ids, ids[0], false, true);
+    assert!(!w.player(ids[1]).unwrap().alive, "a stab in the back does 195");
+    assert_eq!(w.player(ids[0]).unwrap().frags, 1);
+    assert_eq!(w.player(ids[0]).unwrap().money, money + 300);
+    // Face to face the same stab does 65 only.
+    let (mut w, ids) = knife_match(&vfs, 25.0);
+    w.player_mut(ids[1]).unwrap().yaw_deg = 180.0;
+    step_one(&mut w, &ids, ids[0], false, true);
+    assert_eq!(w.player(ids[1]).unwrap().health, 100 - 65);
+}
+
+fn live_he(w: &mut MatchWorld, owner: u32, at: Vec3) {
+    w.grenades.push(Grenade {
+        id: 900,
+        owner_id: owner,
+        kind: GrenadeKind::He,
+        position: at,
+        velocity: Vec3::ZERO,
+        fuse_remaining: 0.0,
+        on_ground: true,
+    });
+}
+
+/// An HE grenade in a match: with friendly fire off it hurts the thrower and the enemy but not
+/// the thrower's teammate; killing the enemy pays 300, the thrower killing itself loses a frag
+/// and gets no money.
+#[test]
+fn gap_105_he_in_a_match_spares_teammates_and_scores_like_player_killed() {
+    let Some(vfs) = retail() else { return };
+    // A fourth player (a T that survives) keeps the round going, so no round-end money is paid.
+    let (mut w, ids) = live_match(
+        &vfs,
+        false,
+        &[
+            SpawnTeam::CounterTerrorist,
+            SpawnTeam::CounterTerrorist,
+            SpawnTeam::Terrorist,
+            SpawnTeam::Terrorist,
+        ],
+        20.0,
+    );
+    let (owner, mate, enemy) = (ids[0], ids[1], ids[2]);
+    let at = w.player(mate).unwrap().mv.origin;
+    w.player_mut(enemy).unwrap().health = 1;
+    live_he(&mut w, owner, at);
+    let money = w.player(owner).unwrap().money;
+    step_one(&mut w, &ids, owner, false, false);
+    assert_eq!(w.player(mate).unwrap().health, 100, "a teammate is spared without friendly fire");
+    assert!(w.player(owner).unwrap().health < 100, "the thrower is hurt by its own grenade");
+    assert!(!w.player(enemy).unwrap().alive);
+    assert_eq!(w.player(owner).unwrap().frags, 1);
+    assert_eq!(w.player(owner).unwrap().money, money + 300);
+    // Its own grenade kills the thrower: -1 frag, no money.
+    let (mut w, ids) = live_match(
+        &vfs,
+        false,
+        &[SpawnTeam::CounterTerrorist, SpawnTeam::Terrorist, SpawnTeam::CounterTerrorist],
+        300.0,
+    );
+    let owner = ids[0];
+    w.player_mut(owner).unwrap().health = 1;
+    let at = w.player(owner).unwrap().mv.origin;
+    live_he(&mut w, owner, at);
+    let money = w.player(owner).unwrap().money;
+    step_one(&mut w, &ids, owner, false, false);
+    assert!(!w.player(owner).unwrap().alive);
+    assert_eq!(w.player(owner).unwrap().frags, -1);
+    assert_eq!(w.player(owner).unwrap().money, money);
+}
+
+/// The planted C4: its blast is the planter's. The T planter and the CT next to it both die
+/// (1 health each): with the planter known the CT pays it 300 (and the planter's own death costs
+/// a frag, the CT's a frag: net 0); with no planter left the blast is the world's and pays
+/// nothing. The round ends either way (terrorists win), which pays both runs alike.
+#[test]
+fn gap_105_c4_blast_blames_the_planter() {
+    let Some(vfs) = retail() else { return };
+    let mut results = Vec::new();
+    for planter_exists in [true, false] {
+        let (mut w, ids) = live_match(&vfs, false, &[SpawnTeam::Terrorist, SpawnTeam::CounterTerrorist], 40.0);
+        let (t, ct) = (ids[0], ids[1]);
+        let pos = w.player(t).unwrap().mv.origin;
+        w.player_mut(t).unwrap().health = 1;
+        w.player_mut(ct).unwrap().health = 1;
+        w.planted_c4 = Some(PlantedC4 {
+            position: pos,
+            timer: 0.005,
+            beep_accum: 0.0,
+            defuser_id: None,
+            planter_id: planter_exists.then_some(t),
+        });
+        w.phase = RoundPhase::BombPlanted;
+        step_one(&mut w, &ids, t, false, false);
+        assert!(!w.player(ct).unwrap().alive && !w.player(t).unwrap().alive);
+        results.push((w.player(t).unwrap().frags, w.player(t).unwrap().money));
+    }
+    let (with_planter, without) = (results[0], results[1]);
+    // Planter known: +1 (the enemy) -1 (itself) = 0 frags and 300 more than the world's blast.
+    assert_eq!(with_planter.0, 0);
+    assert_eq!(without.0, 0, "the world's blast changes no frags");
+    assert_eq!(with_planter.1, without.1 + 300, "only the planter is paid for the enemy it killed");
+}

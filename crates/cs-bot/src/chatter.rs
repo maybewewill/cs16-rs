@@ -430,8 +430,8 @@ impl BotChatterDb {
 }
 
 /// The radio event a `Radio` line names (`EVENT_RADIO_*` of mp.dll's `GameEventType` names,
-/// `0x100F7C80`): `Some(None)` for the `EVENT_START_RADIO_n` markers, `None` for a name that is
-/// no radio event.
+/// `0x100F7C80`): `Some(None)` for the `EVENT_START_RADIO_2` / `_3` markers, `None` for a name
+/// that is no radio event.
 impl RadioMessage {
     /// The retail `BotChatter.db` phrase a bot says for the reply (`Affirmative`, `Negative`,
     /// `EnemyDown`, `EnemySpotted`, `Clear`: names in mp.dll's phrase strings); the other radio
@@ -450,7 +450,8 @@ impl RadioMessage {
 
 fn radio_event(name: &str) -> Option<Option<RadioMessage>> {
     let upper = name.to_ascii_uppercase();
-    if matches!(upper.as_str(), "EVENT_START_RADIO_1" | "EVENT_START_RADIO_2" | "EVENT_START_RADIO_3") {
+    // Event numbers 65 to 87 are accepted (`0x1001B7D9`): `EVENT_START_RADIO_1` (64) is not.
+    if matches!(upper.as_str(), "EVENT_START_RADIO_2" | "EVENT_START_RADIO_3") {
         return Some(None);
     }
     let message = match upper.strip_prefix("EVENT_RADIO_")? {
@@ -691,6 +692,13 @@ mod tests {
         assert_eq!(
             db.load_bank("Chatter Clear\n a.wav\n", 0),
             Err(ChatterParseError::UnexpectedEnd)
+        );
+        // Radio event numbers 65 to 87 only (`0x1001B7D9`): the first start marker is outside.
+        let mut db = BotChatterDb::builtin();
+        assert!(db.load_bank("Chatter A\n Radio EVENT_START_RADIO_2\nEnd\n", 0).is_ok());
+        assert_eq!(
+            db.load_bank("Chatter B\n Radio EVENT_START_RADIO_1\nEnd\n", 0),
+            Err(ChatterParseError::InvalidRadioEvent("EVENT_START_RADIO_1".to_string()))
         );
     }
 

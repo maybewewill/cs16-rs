@@ -719,3 +719,35 @@ fn gap_088_clean_up_map_restarts_only_the_retail_classes_and_removes_twenty_gren
         assert!(eng.find_by_classname(None, "item_thighpack").is_none());
     });
 }
+
+/// `RemoveGuns` (mp.dll `0x1008A8F0`, run by `CleanUpMap`): every weaponbox is killed at once,
+/// every `weapon_shield` is removed by `SUB_Remove` 0.1 s later (not at the restart itself).
+#[test]
+fn gap_088_remove_guns_kills_boxes_and_removes_shields_a_tenth_of_a_second_later() {
+    let mut b = setup_bench(vec![], 1);
+    let shield = b.run(|game, eng| {
+        eng.create_entity("weaponbox").expect("free edict");
+        let shield = spawn_box(
+            game,
+            eng,
+            "weapon_shield",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(16.0, 16.0, 16.0),
+            0,
+            &[],
+        );
+        game.restart_round_now(eng);
+        assert!(eng.find_by_classname(None, "weaponbox").is_none(), "boxes are killed at once");
+        assert!(eng.ent(shield).is_some(), "the shield is still there at the restart");
+        // Its removal is scheduled for a tenth of a second from now.
+        let due = eng.ent(shield).unwrap().nextthink;
+        assert!((due - (eng.time() + 0.1)).abs() < 1e-3, "nextthink {due}");
+        shield
+    });
+    b.step(20);
+    assert!(
+        b.run(move |_, eng| eng.ent(shield).is_none()),
+        "the shield is removed 0.1 s after the restart"
+    );
+}

@@ -2196,8 +2196,11 @@ impl MatchWorld {
                 if dist < 1100.0 {
                     let dmg = (1.0 - dist / 1100.0) * 450.0;
                     // The blast is the planter's: it frags (or, against a teammate or itself,
-                    // costs) the planter; with no planter any more it is the world's.
-                    let attacker = planter.filter(|p| self.players.iter().any(|q| q.id == *p)).unwrap_or(vid);
+                    // costs) the planter; with no planter any more it is the world's, which
+                    // changes nobody's frags (no player has this id).
+                    let attacker = planter
+                        .filter(|p| self.players.iter().any(|q| q.id == *p))
+                        .unwrap_or(u32::MAX);
                     self.apply_damage(attacker, vid, dmg, 1.0, HitGroup::Chest, "c4", pos);
                 }
             }
