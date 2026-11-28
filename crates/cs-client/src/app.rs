@@ -4221,7 +4221,7 @@ impl Cs16App {
             let voice_hud_font_h = rt
                 .hud_sprites
                 .as_ref()
-                .and_then(|sp| sp.sprite_size("number_0", 1.0).map(|s| s.y));
+                .and_then(|sp| sp.font_height_for_width(rt.egui_ctx.content_rect().width()));
             let _ = hud_state;
             draw_voice_speakers_retail(
                 &rt.egui_ctx,

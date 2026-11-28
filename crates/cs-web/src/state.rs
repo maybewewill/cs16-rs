@@ -4011,7 +4011,7 @@ impl WebClientState {
                 });
             let voice_hud_font_h = r
                 .hud_sprites
-                .and_then(|sp| sp.sprite_size("number_0", 1.0).map(|s| s.y));
+                .and_then(|sp| sp.font_height_for_width(ctx.content_rect().width()));
             draw_voice_speakers_retail(
                 ctx,
                 &names,

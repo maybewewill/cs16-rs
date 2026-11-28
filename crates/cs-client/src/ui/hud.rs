@@ -267,6 +267,9 @@ pub struct HudSprites {
     /// only rows whose resolution is 640 when `ScreenWidth >= 640`, else 320; `GetSpriteIndex`
     /// indexes this list).
     sprite_order: HashMap<u32, Vec<String>>,
+    /// Per-resolution height of `"number_0"` from `sprites/hud.txt` (`CHud::VidInit`
+    /// `0x100512db..0x10051473`: `gHUD.m_iFontHeight = rc.bottom - rc.top`; `16` at 320, `25` at 640).
+    font_heights: HashMap<u32, f32>,
     weapon_cards: HashMap<String, HudSpriteEntry>,
     weapon_cards_selected: HashMap<String, HudSpriteEntry>,
     pain_frames: Vec<(TextureHandle, [f32; 2])>,
@@ -344,12 +347,16 @@ impl HudSprites {
         let mut sheet_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut entries: HashMap<String, HudSpriteEntry> = HashMap::new();
         let mut sprite_order: HashMap<u32, Vec<String>> = HashMap::new();
+        let mut font_heights: HashMap<u32, f32> = HashMap::new();
         if let Ok(list) = load_hud_txt(vfs) {
             for e in list {
                 sprite_order
                     .entry(e.resolution)
                     .or_default()
                     .push(e.name.clone());
+                if e.name == "number_0" && e.height > 0 {
+                    font_heights.insert(e.resolution, e.height as f32);
+                }
                 if !e.sprite_name.is_empty() {
                     sheet_names.insert(e.sprite_name.clone());
                 }
@@ -544,6 +551,7 @@ impl HudSprites {
             sheets,
             entries,
             sprite_order,
+            font_heights,
             weapon_cards,
             weapon_cards_selected,
             pain_frames,
@@ -660,6 +668,17 @@ impl HudSprites {
     /// Hud sprite names of one `hud.txt` resolution in file order (test/diagnostic access).
     pub fn sprite_order_for(&self, resolution: u32) -> &[String] {
         self.sprite_order.get(&resolution).map_or(&[], Vec::as_slice)
+    }
+
+    /// Retail `gHUD.m_iFontHeight` (`CHud::VidInit` `0x100512db..0x10051473`): height of
+    /// `"number_0"` in the active `hud.txt` resolution bucket (`320` for `screen_width < 640`,
+    /// `640` otherwise — `16.0` at 320 and `25.0` at 640 in retail `cstrike/sprites/hud.txt`).
+    pub fn font_height_for_width(&self, screen_width: f32) -> Option<f32> {
+        let res = if screen_width < 640.0 { 320 } else { 640 };
+        self.font_heights
+            .get(&res)
+            .copied()
+            .or_else(|| self.sprite_size("number_0", 1.0).map(|s| s.y))
     }
 
     pub fn sprite_size(&self, name: &str, scale: f32) -> Option<Vec2> {
@@ -3607,11 +3626,12 @@ pub const VOICE_LOCAL_RIGHT_MARGIN: f32 = 10.0;
 
 /// Retail `CCStrikeVoiceStatusHelper::GetAckIconHeight` (`client.dll 0x10050270`):
 /// `gHUD.m_iFontHeight * 3 + 6`, where `m_iFontHeight` is the height of `number_0` in
-/// `sprites/hud.txt` (`25` at `>= 640`, `20` at `< 640`).
+/// `sprites/hud.txt` (`25` -> `81` at `>= 640`, `16` -> `54` at `< 640`, `CHud::VidInit`
+/// `0x100512db..0x10051473`, `cstrike/sprites/hud.txt:18,110`).
 pub fn voice_ack_icon_height(screen_width: f32, hud_font_height: Option<f32>) -> f32 {
     let font_h = hud_font_height
         .filter(|h| *h > 0.0)
-        .unwrap_or(if screen_width < 640.0 { 20.0 } else { 25.0 });
+        .unwrap_or(if screen_width < 640.0 { 16.0 } else { 25.0 });
     font_h * 3.0 + 6.0
 }
 
@@ -4726,7 +4746,7 @@ mod tests {
         assert_eq!(local_r.min, Pos2::new(982.0, 655.0));
         assert_eq!(local_r.size(), Vec2::new(32.0, 32.0));
         assert_eq!(voice_ack_icon_height(640.0, None), 81.0);
-        assert_eq!(voice_ack_icon_height(320.0, None), 66.0);
+        assert_eq!(voice_ack_icon_height(320.0, None), 54.0);
     }
 
     #[test]
@@ -4752,6 +4772,12 @@ mod tests {
             .expect("retail VFS must load gfx/vgui/speaker4.tga");
         assert_eq!(speaker.size(), [16, 16], "retail speaker4.tga is 16x16");
 
+        // Retail `cstrike/sprites/hud.txt` `number_0` heights: `16` at `<640` (`16*3+6=54`),
+        // `25` at `>=640` (`25*3+6=81`).
+        let sprites = HudSprites::load(&ctx, &vfs);
+        assert_eq!(sprites.font_height_for_width(320.0), Some(16.0));
+        assert_eq!(sprites.font_height_for_width(640.0), Some(25.0));
+
         // Drive the full production `draw_voice_speakers_retail` path with retail VFS + VguiRuntime
         // (`ClientScheme.res` `"Default"` font + `speaker4.tga` + `icntlk_pl.tga`).
         let mut rt = VguiRuntime::new();
@@ -4773,7 +4799,7 @@ mod tests {
             true,
             Some(local),
             Some(speaker),
-            Some(25.0),
+            sprites.font_height_for_width(screen.width()),
             Some(&mut rt),
             Some(&vfs),
         );
@@ -4788,6 +4814,40 @@ mod tests {
             mesh_count >= 3,
             "retail voice HUD must emit textured quads for speaker4, ClientScheme text, and icntlk_pl; got {mesh_count}"
         );
+
+        // At `<640` (`320x240`), `font_height_for_width(320.0)` selects `320`'s `16px` (`54px` ack
+        // height), placing `icntlk_pl.tga` at `(320 - 32 - 10, 240 - 54 - 32) = (278, 154)`.
+        let low_screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(low_screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_retail(
+            &ctx,
+            &names,
+            &teams,
+            &[],
+            true,
+            Some(local),
+            Some(speaker),
+            sprites.font_height_for_width(low_screen.width()),
+            Some(&mut rt),
+            Some(&vfs),
+        );
+        let mut low_out = ctx.end_pass();
+        low_out.textures_delta.clear();
+        let low_local = low_out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id == local.id() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .expect("320x240 local talking must paint icntlk_pl.tga");
+        assert_eq!(low_local.min, Pos2::new(278.0, 154.0));
+        assert_eq!(low_local.size(), Vec2::new(32.0, 32.0));
     }
 }
 
