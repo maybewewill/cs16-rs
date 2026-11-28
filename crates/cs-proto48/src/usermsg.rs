@@ -386,10 +386,33 @@ pub enum CsUserMsg {
         life: u8,
         player_id: u8,
     },
-    /// `gmsgHudText` / `gmsgHudTextPro`: localized `titles.txt` message name or raw text.
+    /// `gmsgHudText`: localized `titles.txt` message name or raw text.
     HudText {
         text: String,
         style: u8,
+    },
+    /// `gmsgHudTextPro` (`client.dll` `0x10037bf0`): proportional-font `HudText` variant.
+    HudTextPro {
+        text: String,
+        style: u8,
+    },
+    /// `gmsgGeiger` (`mp.dll` `0x10099e3d`, size 1; `client.dll` `0x1004d610`): radiation range / 4.
+    Geiger(u8),
+    /// `gmsgTrain` (`mp.dll` `0x10099ea8`, size 1; `client.dll` `0x10069b60`): train speed indicator.
+    Train(u8),
+    /// `gmsgVoiceMask` (`mp.dll` `0x100bdab7`, size 8: two `i32` bitmasks; `client.dll` `0x1006ead0`
+    /// optionally reads a trailing `server_mod_enable` byte).
+    VoiceMask {
+        audible_mask: i32,
+        server_banned_mask: i32,
+        server_mod_enable: Option<bool>,
+    },
+    /// `gmsgBotProgress` (`mp.dll` `0x1009a384`, size -1; `client.dll` `0x10051650`):
+    /// `state = 0` draw (`percent`, `text`), `state = 1` start (`text`), `state = 2` hide.
+    BotProgress {
+        state: u8,
+        percent: u8,
+        text: String,
     },
     /// `gmsgHudTextArgs`: localized hint/tutor message with format arguments.
     HudTextArgs {
@@ -747,10 +770,65 @@ pub fn decode_cs_usermsg(name: &str, payload: &[u8]) -> Result<CsUserMsg, ProtoE
                 }
             }
         }
-        "HudText" | "HudTextPro" => CsUserMsg::HudText {
+        "HudText" => CsUserMsg::HudText {
             text: r.read_str()?,
             style: if r.remaining() > 0 { r.read_u8()? } else { 0 },
         },
+        "HudTextPro" => CsUserMsg::HudTextPro {
+            text: r.read_str()?,
+            style: if r.remaining() > 0 { r.read_u8()? } else { 0 },
+        },
+        "Geiger" => CsUserMsg::Geiger(r.read_u8()?),
+        "Train" => CsUserMsg::Train(r.read_u8()?),
+        "VoiceMask" => {
+            let audible_mask = r.read_i32()?;
+            let server_banned_mask = r.read_i32()?;
+            let server_mod_enable = if r.remaining() > 0 {
+                Some(r.read_u8()? != 0)
+            } else {
+                None
+            };
+            CsUserMsg::VoiceMask {
+                audible_mask,
+                server_banned_mask,
+                server_mod_enable,
+            }
+        }
+        "BotProgress" => {
+            let state = r.read_u8()?;
+            match state {
+                0 => {
+                    let percent = if r.remaining() > 0 { r.read_u8()? } else { 0 };
+                    let text = if r.remaining() > 0 {
+                        r.read_str()?
+                    } else {
+                        String::new()
+                    };
+                    CsUserMsg::BotProgress {
+                        state,
+                        percent,
+                        text,
+                    }
+                }
+                1 => {
+                    let text = if r.remaining() > 0 {
+                        r.read_str()?
+                    } else {
+                        String::new()
+                    };
+                    CsUserMsg::BotProgress {
+                        state,
+                        percent: 0,
+                        text,
+                    }
+                }
+                _ => CsUserMsg::BotProgress {
+                    state,
+                    percent: 0,
+                    text: String::new(),
+                },
+            }
+        }
         "HudTextArgs" => {
             let text = r.read_str()?;
             let style = if r.remaining() > 0 { r.read_u8()? } else { 0 };
@@ -823,7 +901,11 @@ pub fn decode_cs_usermsg(name: &str, payload: &[u8]) -> Result<CsUserMsg, ProtoE
 }
 
 /// Encode a `CsUserMsg` into `(name, raw_payload)`.
-pub fn encode_cs_usermsg(msg: &CsUserMsg) -> (&'static str, Vec<u8>) {
+///
+/// For `CsUserMsg::Unknown { name, payload }`, returns the carried `name` so
+/// [`crate::messages::write_svc_usermsg`] resolves registered custom/passthrough messages instead
+/// of looking up literal `"Unknown"`.
+pub fn encode_cs_usermsg(msg: &CsUserMsg) -> (&str, Vec<u8>) {
     let mut w = MsgWriter::with_capacity(64);
     let name = match msg {
         CsUserMsg::CurWeapon {
@@ -1236,6 +1318,49 @@ pub fn encode_cs_usermsg(msg: &CsUserMsg) -> (&'static str, Vec<u8>) {
             w.write_u8(*style);
             "HudText"
         }
+        CsUserMsg::HudTextPro { text, style } => {
+            w.write_str(text);
+            w.write_u8(*style);
+            "HudTextPro"
+        }
+        CsUserMsg::Geiger(range) => {
+            w.write_u8(*range);
+            "Geiger"
+        }
+        CsUserMsg::Train(pos) => {
+            w.write_u8(*pos);
+            "Train"
+        }
+        CsUserMsg::VoiceMask {
+            audible_mask,
+            server_banned_mask,
+            server_mod_enable,
+        } => {
+            w.write_i32(*audible_mask);
+            w.write_i32(*server_banned_mask);
+            if let Some(flag) = server_mod_enable {
+                w.write_u8(u8::from(*flag));
+            }
+            "VoiceMask"
+        }
+        CsUserMsg::BotProgress {
+            state,
+            percent,
+            text,
+        } => {
+            w.write_u8(*state);
+            match *state {
+                0 => {
+                    w.write_u8(*percent);
+                    w.write_str(text);
+                }
+                1 => {
+                    w.write_str(text);
+                }
+                _ => {}
+            }
+            "BotProgress"
+        }
         CsUserMsg::HudTextArgs { text, style, args } => {
             w.write_str(text);
             w.write_u8(*style);
@@ -1326,9 +1451,9 @@ pub fn encode_cs_usermsg(msg: &CsUserMsg) -> (&'static str, Vec<u8>) {
             "Account"
         }
         CsUserMsg::ReqState => "ReqState",
-        CsUserMsg::Unknown { payload, .. } => {
+        CsUserMsg::Unknown { name, payload } => {
             w.write_bytes(payload);
-            "Unknown"
+            name.as_str()
         }
     };
     (name, w.into_bytes())
@@ -1542,18 +1667,14 @@ mod tests {
             let decoded = decode_cs_usermsg(name, &raw).unwrap();
             assert_eq!(decoded, m);
         }
-        // `HudTextPro` shares the same wire format as `HudText`.
-        let (_, pro_raw) = encode_cs_usermsg(&CsUserMsg::HudText {
+        // `HudTextPro` stays distinct from `HudText` on both encode and decode.
+        let pro_msg = CsUserMsg::HudTextPro {
             text: "BONUS_MSG".to_string(),
             style: 3,
-        });
-        assert_eq!(
-            decode_cs_usermsg("HudTextPro", &pro_raw).unwrap(),
-            CsUserMsg::HudText {
-                text: "BONUS_MSG".to_string(),
-                style: 3,
-            }
-        );
+        };
+        let (pro_name, pro_raw) = encode_cs_usermsg(&pro_msg);
+        assert_eq!(pro_name, "HudTextPro");
+        assert_eq!(decode_cs_usermsg(pro_name, &pro_raw).unwrap(), pro_msg);
     }
 
     #[test]
@@ -1702,5 +1823,98 @@ mod tests {
         assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"1"));
         assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"12"));
         assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "NoSuchMsg", b""));
+    }
+
+    #[test]
+    fn gap_023_usermsg_unknown_hudtextpro_and_typed_variants_roundtrip_over_wire() {
+        use crate::messages::{SvcMessage, SvcParseContext, parse_svc_stream, write_svc_usermsg};
+
+        let mut reg = UserMsgRegistry::cs16_default();
+        let custom_id = reg.register_next(-1, "CustomModMsg").unwrap();
+
+        let cases = vec![
+            CsUserMsg::HudText {
+                text: "PLAIN_MSG".to_string(),
+                style: 0,
+            },
+            CsUserMsg::HudTextPro {
+                text: "PRO_MSG".to_string(),
+                style: 1,
+            },
+            CsUserMsg::Geiger(125),
+            CsUserMsg::Train(4),
+            CsUserMsg::VoiceMask {
+                audible_mask: 0x0000_000F,
+                server_banned_mask: 0x0000_0004,
+                server_mod_enable: None,
+            },
+            CsUserMsg::BotProgress {
+                state: 1,
+                percent: 0,
+                text: "Analyzing map".to_string(),
+            },
+            CsUserMsg::BotProgress {
+                state: 0,
+                percent: 65,
+                text: "Learning nav...".to_string(),
+            },
+            CsUserMsg::BotProgress {
+                state: 2,
+                percent: 0,
+                text: String::new(),
+            },
+            CsUserMsg::Unknown {
+                name: "CustomModMsg".to_string(),
+                payload: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            },
+        ];
+
+        let mut w = MsgWriter::new();
+        for msg in &cases {
+            assert!(
+                write_svc_usermsg(&mut w, &reg, msg),
+                "write_svc_usermsg failed for {msg:?}"
+            );
+        }
+
+        // Retail 8-byte VoiceMask slot rejects a 9-byte payload, while direct encode/decode
+        // preserves the optional 9th `server_mod_enable` flag.
+        let vm9 = CsUserMsg::VoiceMask {
+            audible_mask: 7,
+            server_banned_mask: 2,
+            server_mod_enable: Some(true),
+        };
+        let (vm9_name, vm9_raw) = encode_cs_usermsg(&vm9);
+        assert_eq!(vm9_name, "VoiceMask");
+        assert_eq!(vm9_raw.len(), 9);
+        assert_eq!(decode_cs_usermsg(vm9_name, &vm9_raw).unwrap(), vm9);
+        assert!(!write_svc_usermsg(&mut w, &reg, &vm9));
+
+        // Unregistered Unknown name still returns false cleanly.
+        let unreg = CsUserMsg::Unknown {
+            name: "NeverRegistered".to_string(),
+            payload: vec![1],
+        };
+        assert!(!write_svc_usermsg(&mut w, &reg, &unreg));
+
+        let mut ctx = SvcParseContext::new();
+        ctx.usermsgs = reg.clone();
+        let parsed = parse_svc_stream(w.as_slice(), &mut ctx).unwrap();
+        assert_eq!(parsed.len(), cases.len());
+        for (idx, (svc_msg, expected)) in parsed.iter().zip(&cases).enumerate() {
+            match svc_msg {
+                SvcMessage::UserMsg { id, name, decoded, .. } => {
+                    assert_eq!(decoded, expected, "case {idx}");
+                    if let CsUserMsg::HudTextPro { .. } = expected {
+                        assert_eq!(name, "HudTextPro");
+                    }
+                    if let CsUserMsg::Unknown { .. } = expected {
+                        assert_eq!(*id, custom_id);
+                        assert_eq!(name, "CustomModMsg");
+                    }
+                }
+                other => panic!("expected UserMsg for case {idx}, got {other:?}"),
+            }
+        }
     }
 }

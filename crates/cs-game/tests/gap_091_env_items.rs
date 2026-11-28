@@ -879,7 +879,7 @@ fn gap_091_trigger_hurt_radiation_drives_the_geiger_counter_by_box_distance() {
         .messages()
         .iter()
         .filter_map(|m| match m {
-            CsUserMsg::Unknown { name, payload } if name == "Geiger" => Some(payload[0]),
+            CsUserMsg::Geiger(range) => Some(*range),
             _ => None,
         })
         .collect();
@@ -892,10 +892,10 @@ fn gap_091_trigger_hurt_radiation_drives_the_geiger_counter_by_box_distance() {
     quiet.run(|game, _| game.test_set_suit(0, true));
     quiet.probe.clear_messages();
     quiet.step(600);
-    assert!(quiet.messages().iter().all(|m| !matches!(
-        m,
-        CsUserMsg::Unknown { name, payload } if name == "Geiger" && payload[0] != 250
-    )));
+    assert!(quiet
+        .messages()
+        .iter()
+        .all(|m| !matches!(m, CsUserMsg::Geiger(range) if *range != 250)));
 }
 
 #[test]
@@ -910,10 +910,9 @@ fn gap_091_trigger_hurt_radiation_touch_does_not_zero_the_geiger_range() {
     b.probe.clear_messages();
     b.step(400);
     assert!(
-        b.messages().iter().all(|m| !matches!(
-            m,
-            CsUserMsg::Unknown { name, payload } if name == "Geiger" && payload[0] == 0
-        )),
+        b.messages()
+            .iter()
+            .all(|m| !matches!(m, CsUserMsg::Geiger(0))),
         "no Geiger 0 from a touch"
     );
 }

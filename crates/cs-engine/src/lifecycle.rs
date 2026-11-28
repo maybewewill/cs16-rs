@@ -328,15 +328,26 @@ impl<G: GameDll> Server<G> {
 
     /// Builds the [`DISCONNECT_DATAGRAMS`] datagrams that tell the client in `index` why it is
     /// released, each a netchan packet with `svc_disconnect` in its unreliable part. The reason
-    /// is cut to [`MAX_DISCONNECT_REASON_BYTES`]. The client's pending reliable data is
-    /// discarded first, so no farewell carries it and each stays small.
+    /// is cut to [`MAX_DISCONNECT_REASON_BYTES`].
+    ///
+    /// Retail `swds.dll` `SV_DropClient` (`0x101d1e5a..0x101d1f2a`) transmits pending reliable
+    /// bytes (such as `Host_Kick_f`'s `SV_ClientPrintf("Kicked by Console\n")` at `0x102032be`)
+    /// ahead of `svc_disconnect` before `Netchan_Clear` (`0x101d1f78`). To keep farewells compact
+    /// even when a client had a multi-kilobyte reliable backlog, small pending `reliable_queue`
+    /// payloads (`<= MAX_FAREWELL_RELIABLE_BYTES`) are prepended directly ahead of
+    /// `svc_disconnect` while large backlogs are discarded.
     fn queue_farewell(&mut self, index: usize, reason: &str) {
+        const MAX_FAREWELL_RELIABLE_BYTES: usize = 240;
         let client = &mut self.clients[index];
         let Some(addr) = client.addr else {
             return;
         };
+        let pending_reliable = client.chan.take_reliable_queue();
         client.chan.clear();
         let mut w = MsgWriter::new();
+        if !pending_reliable.is_empty() && pending_reliable.len() <= MAX_FAREWELL_RELIABLE_BYTES {
+            w.write_bytes(&pending_reliable);
+        }
         write_svc_disconnect(&mut w, truncate_reason(reason));
         for _ in 0..DISCONNECT_DATAGRAMS {
             let packet = client.chan.build_packet(w.as_slice());

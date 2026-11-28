@@ -392,14 +392,22 @@ pub struct TitlesTable {
 
 impl TitlesTable {
     pub fn load(vfs: &Vfs) -> Self {
-        let Ok(bytes) = vfs.read_bytes("titles.txt") else {
-            return Self::default();
-        };
-        let text = decode_valve_text(&bytes);
-        Self::parse(&text)
+        let mut table = Self::default();
+        // Layer `valve/titles.txt` first, then `cstrike/titles.txt` and higher-priority overlays.
+        for bytes in vfs.read_all_layers("titles.txt") {
+            let text = decode_valve_text(&bytes);
+            table.parse_into(&text);
+        }
+        table
     }
 
     pub fn parse(text: &str) -> Self {
+        let mut table = Self::default();
+        table.parse_into(text);
+        table
+    }
+
+    pub fn parse_into(&mut self, text: &str) {
         let mut position = [-1.0f32, -1.0];
         let mut effect = 0u8;
         let mut color = [255u8, 180, 30, 255];
@@ -408,7 +416,6 @@ impl TitlesTable {
         let mut fadeout = 0.5f32;
         let mut holdtime = 3.0f32;
         let mut fxtime = 0.25f32;
-        let mut entries = HashMap::new();
 
         let lines: Vec<&str> = text.lines().collect();
         let mut i = 0usize;
@@ -468,7 +475,7 @@ impl TitlesTable {
                 }
                 i = j;
                 let name = line.trim_matches('"').to_string();
-                entries.insert(
+                self.entries.insert(
                     name.to_ascii_lowercase(),
                     TitleEntry {
                         name,
@@ -485,7 +492,6 @@ impl TitlesTable {
                 );
             }
         }
-        Self { entries }
     }
 
     pub fn get(&self, name: &str) -> Option<&TitleEntry> {
@@ -699,5 +705,60 @@ mod tests {
 
         let titles = TitlesTable::parse("$position -1 0.4\n$color 255 180 0\n\nGAMEOVER\n{\nMatch Finished\n}\n");
         assert_eq!(titles.get("GAMEOVER").unwrap().text, "Match Finished");
+    }
+
+    #[test]
+    fn gap_128_titles_table_layers_valve_and_cstrike_in_priority_order() {
+        let vfs = Vfs::from_layered_memory(
+            [
+                (
+                    "cstrike/titles.txt".to_string(),
+                    b"SHARED_TITLE\n{\nCstrike Override\n}\nCS_ONLY\n{\nBomb Planted\n}\n".to_vec(),
+                ),
+                (
+                    "valve/titles.txt".to_string(),
+                    b"SHARED_TITLE\n{\nValve Base\n}\nC0A0TITLE\n{\nBLACK MESA INBOUND\n}\n".to_vec(),
+                ),
+            ],
+            cs_vfs::VfsConfig::default(),
+        );
+        let titles = TitlesTable::load(&vfs);
+        assert_eq!(titles.get("C0A0TITLE").unwrap().text, "BLACK MESA INBOUND");
+        assert_eq!(titles.get("SHARED_TITLE").unwrap().text, "Cstrike Override");
+        assert_eq!(titles.get("CS_ONLY").unwrap().text, "Bomb Planted");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_128_retail_titles_and_materials_include_valve_and_cstrike_layers() {
+        let Ok(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            if std::env::var_os("CS16_REQUIRE_RETAIL").is_some() {
+                panic!("CS16_REQUIRE_RETAIL=1 but retail Half-Life assets were not found");
+            }
+            eprintln!("SKIPPED: no retail Half-Life directory found (set CS16_GAMEDIR)");
+            return;
+        };
+        let title_layers = vfs.read_all_layers("titles.txt");
+        assert!(
+            title_layers.len() >= 2,
+            "expected valve + cstrike titles.txt layers, got {}",
+            title_layers.len()
+        );
+        let titles = TitlesTable::load(&vfs);
+        // `C0A0TITLE` exists only in `valve/titles.txt`; `Game_Commencing` is in `cstrike/titles.txt`.
+        assert!(
+            titles.get("C0A0TITLE").is_some(),
+            "valve/titles.txt entry C0A0TITLE must survive layering"
+        );
+        assert!(
+            titles.get("Game_Commencing").is_some(),
+            "cstrike/titles.txt entry Game_Commencing must be present"
+        );
+        let sentence_layers = vfs.read_all_layers("sound/sentences.txt");
+        assert!(
+            sentence_layers.len() >= 2,
+            "expected valve + cstrike sentences.txt layers, got {}",
+            sentence_layers.len()
+        );
     }
 }

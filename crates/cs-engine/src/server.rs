@@ -471,6 +471,7 @@ impl<G: GameDll> Server<G> {
             self.handle_datagram(net, from, &data);
         }
         if !self.paused {
+            self.check_client_clockwindows();
             self.run_physics();
             // The physics pass is the frame's game work: deliver what is still queued, and start a
             // fresh touch budget, before the updates are built.

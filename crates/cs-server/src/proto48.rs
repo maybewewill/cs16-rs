@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,9 @@ use cs_engine::{
     WorldCollision,
 };
 use cs_game::CsGame;
-use cs_local::{load_server_map, new_server};
+#[cfg(test)]
+use cs_local::new_server;
+use cs_local::{load_server_map, new_server_with_cvars};
 use cs_platform::{Clock, NativeClock};
 use cs_proto48::messages::{SvcMessage, SvcParseContext, parse_svc_stream_partial};
 use cs_proto48::usermsg::CsUserMsg;
@@ -52,9 +54,11 @@ const DEFAULT_PORT: u16 = 27015;
 
 struct Options {
     gamedir: Option<PathBuf>,
+    game: Option<String>,
     demo: bool,
     map: String,
     map_explicit: bool,
+    ip: IpAddr,
     port: u16,
     max_players: u8,
     hostname: String,
@@ -70,6 +74,7 @@ struct Options {
     replay_rounds: usize,
     embed_web: bool,
     relay_allow: Vec<SocketAddr>,
+    relay_allow_rcon: bool,
     mods_dir: Option<PathBuf>,
     amxx_dir: Option<PathBuf>,
     plugins_toml: Option<PathBuf>,
@@ -77,14 +82,20 @@ struct Options {
     out_dir: Option<PathBuf>,
     masters: Vec<SocketAddr>,
     sys_ticrate: Option<f64>,
+    initial_cvars: Vec<(String, String)>,
+    insecure: bool,
+    nomaster: bool,
+    pingboost: Option<u8>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut opts = Options {
         gamedir: None,
+        game: None,
         demo: false,
         map: "de_dust2".to_string(),
         map_explicit: false,
+        ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         port: DEFAULT_PORT,
         max_players: 16,
         hostname: ServerConfig::default().hostname,
@@ -99,6 +110,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         replay_rounds: DEFAULT_MAX_REPLAY_ROUNDS,
         embed_web: false,
         relay_allow: Vec::new(),
+        relay_allow_rcon: true,
         mods_dir: None,
         amxx_dir: None,
         plugins_toml: None,
@@ -106,16 +118,23 @@ fn parse(args: &[String]) -> Result<Options, String> {
         out_dir: None,
         masters: Vec::new(),
         sys_ticrate: None,
+        initial_cvars: Vec::new(),
+        insecure: false,
+        nomaster: false,
+        pingboost: None,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
-            "--proto48" => {}
+            "--proto48" | "-console" => {}
             "--demo" => opts.demo = true,
             "--walk-game" => opts.walk_game = true,
             "--admin" => opts.admin = true,
             "--embed-web" => opts.embed_web = true,
+            "--relay-no-rcon" => opts.relay_allow_rcon = false,
+            "-insecure" => opts.insecure = true,
+            "-nomaster" => opts.nomaster = true,
             "--replay-rounds" => {
                 let v = value()?;
                 opts.replay_rounds = v
@@ -123,23 +142,53 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .map_err(|_| format!("{arg}: not a non-negative integer: {v}"))?;
             }
             "--gamedir" | "-g" => opts.gamedir = Some(PathBuf::from(value()?)),
-            "--map" | "-m" => {
+            "-game" => {
+                let v = value()?.trim();
+                let valid = !v.is_empty()
+                    && v.len() <= 64
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+                if !valid {
+                    return Err(format!("{arg}: invalid mod directory name `{v}`"));
+                }
+                opts.game = Some(v.to_string());
+            }
+            "--map" | "-m" | "+map" => {
                 opts.map = value()?.clone();
                 opts.map_explicit = true;
             }
-            "--port" | "-p" => {
+            "-ip" | "+ip" | "--ip" => {
+                let v = value()?;
+                opts.ip = v
+                    .parse()
+                    .map_err(|_| format!("{arg}: not an IP address: {v}"))?;
+            }
+            "--port" | "-p" | "-port" | "+port" => {
                 let v = value()?;
                 opts.port = v.parse().map_err(|_| format!("{arg}: not a port: {v}"))?;
             }
-            "--maxplayers" => {
+            "--maxplayers" | "-maxplayers" | "+maxplayers" => {
                 let v = value()?;
                 opts.max_players = v
                     .parse()
                     .ok()
                     .filter(|n| (1..=32).contains(n))
-                    .ok_or(format!("--maxplayers: not a number from 1 to 32: {v}"))?;
+                    .ok_or(format!("{arg}: not a number from 1 to 32: {v}"))?;
             }
-            "--hostname" => opts.hostname = value()?.clone(),
+            "--hostname" | "+hostname" => {
+                let v = value()?.clone();
+                opts.hostname = v.clone();
+                opts.initial_cvars.push(("hostname".to_string(), v));
+            }
+            "-pingboost" => {
+                let v = value()?;
+                let level: u8 = v
+                    .parse()
+                    .ok()
+                    .filter(|n: &u8| *n <= 3)
+                    .ok_or_else(|| format!("{arg}: not a level from 0 to 3: {v}"))?;
+                opts.pingboost = Some(level);
+            }
             "--bots" | "-b" => {
                 let v = value()?;
                 let count = v
@@ -185,7 +234,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .map_err(|e| format!("{arg}: invalid <ip:port> `{v}`: {e}"))?;
                 opts.relay_allow.push(addr);
             }
-            "-sys_ticrate" | "--sys-ticrate" => {
+            "-sys_ticrate" | "--sys-ticrate" | "+sys_ticrate" => {
                 let v = value()?;
                 let rate: f64 = v
                     .parse()
@@ -193,6 +242,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .filter(|r: &f64| r.is_finite() && *r > 0.0)
                     .ok_or_else(|| format!("{arg}: not a positive number: {v}"))?;
                 opts.sys_ticrate = Some(rate);
+            }
+            other if let Some(cvar) = other.strip_prefix('+') => {
+                let valid = !cvar.is_empty()
+                    && cvar
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                if !valid {
+                    return Err(format!("unknown argument `{other}`"));
+                }
+                let v = value()?.clone();
+                opts.initial_cvars.push((cvar.to_string(), v));
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -228,19 +288,32 @@ pub fn run(args: &[String]) -> ! {
     }
 }
 
-/// Carries out `changelevel <name>`: loads the map with `load_map` and switches the server to
-/// it. A failure is printed and the server keeps running on its current map.
-fn change_level<G: GameDll>(
+/// Carries out `changelevel <name>`: loads the map with `load_map`, switches the server to it,
+/// and resets `Phase13Runtime` match stats, map overview, and replay capture when present.
+/// A failure is printed and the server keeps running on its current map.
+fn apply_level_change<G: GameDll>(
     load_map: &mut dyn FnMut(&str) -> Result<ServerMap, String>,
     server: &mut Server<G>,
+    runtime: Option<&mut Phase13Runtime>,
+    now: f64,
     name: &str,
-) {
+) -> Result<(), String> {
     match load_map(name) {
         Ok(map) => {
+            let next_coll = map.collision_arc();
             println!("changing level to {name}");
             server.change_map(map);
+            if let Some(rt) = runtime {
+                rt.stats.reset_match(name);
+                rt.refresh_map_overview(next_coll, name);
+                rt.begin_round_recording(server, now);
+            }
+            Ok(())
         }
-        Err(msg) => println!("changelevel failed: {msg}"),
+        Err(msg) => {
+            println!("changelevel failed: {msg}");
+            Err(msg)
+        }
     }
 }
 
@@ -258,6 +331,8 @@ fn run_console<G: GameDll>(
     load_map: &mut dyn FnMut(&str) -> Result<ServerMap, String>,
     commands: &Receiver<String>,
     interrupted: &AtomicBool,
+    runtime: Option<&mut Phase13Runtime>,
+    now: f64,
 ) -> bool {
     let mut quit = interrupted.load(Ordering::SeqCst);
     while !quit {
@@ -271,7 +346,7 @@ fn run_console<G: GameDll>(
                 }
             }
             ConsoleOutcome::ChangeLevel(name) => {
-                change_level(load_map, server, &name);
+                let _ = apply_level_change(load_map, server, runtime, now, &name);
                 quit = interrupted.load(Ordering::SeqCst);
                 break;
             }
@@ -414,6 +489,12 @@ fn start(args: &[String]) -> Result<(), String> {
         Vfs::discover(opts.gamedir.as_deref(), VfsConfig::default())
             .map_err(|e| format!("cannot find the Half-Life / CS 1.6 directory: {e}"))?
     };
+    if let Some(ref game_dir) = opts.game
+        && !game_dir.eq_ignore_ascii_case(vfs.game_dir())
+    {
+        vfs.set_game_dir(game_dir)
+            .map_err(|e| format!("cannot select -game `{game_dir}`: {e}"))?;
+    }
     let map = load_server_map(&vfs, &opts.map)?;
     let plugins_toml = discover_plugins_toml(opts.plugins_toml.as_deref(), &vfs);
     let host = build_unified_mod_host(
@@ -513,7 +594,7 @@ fn embedded_web_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/manifest.webmanifest" => Some(("application/manifest+json; charset=utf-8", EMBEDDED_MANIFEST)),
         "/admin" | "/admin.html" => Some(("text/html; charset=utf-8", EMBEDDED_ADMIN_HTML)),
         "/admin.js" => Some(("text/javascript; charset=utf-8", EMBEDDED_ADMIN_JS)),
-        "/playground" | "/playground/" | "/playground/index.html" => {
+        "/playground/" | "/playground/index.html" => {
             Some(("text/html; charset=utf-8", EMBEDDED_PLAYGROUND_HTML))
         }
         "/playground/playground.js" => {
@@ -1278,9 +1359,10 @@ impl Phase13Runtime {
             None => "null".to_string(),
         };
         format!(
-            "[{{\"addr\":{},\"hostname\":{},\"gamedir\":\"cstrike\",\"map\":{},\"players\":{},\"max\":{},\"bots\":{},\"web_port\":{web_port_json}}}]",
+            "[{{\"addr\":{},\"hostname\":{},\"gamedir\":{},\"map\":{},\"players\":{},\"max\":{},\"bots\":{},\"web_port\":{web_port_json}}}]",
             escape_json_str(&addr),
             escape_json_str(&server.hostname()),
+            escape_json_str(&server.config().game_dir),
             escape_json_str(server.map_name()),
             players,
             server.config().max_clients,
@@ -1481,17 +1563,14 @@ impl<G: GameDll + 'static> AdminBackend for ServerAdminBridge<'_, G> {
         match self.server.console_command(command) {
             ConsoleOutcome::Output(text) => Ok(text),
             ConsoleOutcome::ChangeLevel(name) => {
-                match (self.load_map)(&name) {
-                    Ok(map) => {
-                        let coll = map.collision_arc();
-                        self.server.change_map(map);
-                        self.runtime.stats.reset_match(&name);
-                        self.runtime.refresh_map_overview(coll, &name);
-                        self.runtime.begin_round_recording(self.server, self.now);
-                        Ok(format!("changing level to {name}\n"))
-                    }
-                    Err(msg) => Err(msg),
-                }
+                apply_level_change(
+                    self.load_map,
+                    self.server,
+                    Some(self.runtime),
+                    self.now,
+                    &name,
+                )
+                .map(|()| format!("changing level to {name}\n"))
             }
             ConsoleOutcome::Quit => {
                 *self.quit_requested = true;
@@ -1827,6 +1906,20 @@ fn make_http_hook(
             return true;
         }
 
+        if (req.method == "GET" || req.method == "HEAD") && req.path == "/playground" {
+            let location = match req.query.as_deref().filter(|q| !q.is_empty()) {
+                Some(q) => format!("/playground/?{q}"),
+                None => "/playground/".to_string(),
+            };
+            let _ = cs_transport::ws_native::send_http_redirect(
+                stream,
+                "308 Permanent Redirect",
+                &location,
+                req.method == "HEAD",
+            );
+            return true;
+        }
+
         if (req.method == "GET" || req.method == "HEAD")
             && let Some((mime, bytes)) = embedded_web_asset(&req.path)
         {
@@ -1897,6 +1990,137 @@ fn process_pending_http<G: GameDll + 'static>(
     quit_requested
 }
 
+/// Monotonic server simulation clock decoupling `Server::frame` timestamps from live
+/// `sys_ticrate` edits so raising `sys_ticrate` never passes a backward timestamp.
+struct ServerTickClock {
+    last_real: f64,
+    sim_time: f64,
+}
+
+impl ServerTickClock {
+    fn new(start_now: f64, initial_ticrate: f64) -> Self {
+        let initial_dt = if initial_ticrate.is_finite() && initial_ticrate > 0.0 {
+            1.0 / initial_ticrate
+        } else {
+            0.01
+        };
+        Self {
+            last_real: start_now,
+            sim_time: initial_dt,
+        }
+    }
+
+    fn advance(&mut self, now: f64) -> f64 {
+        let dt = if now.is_finite() {
+            (now - self.last_real).max(0.0)
+        } else {
+            0.0
+        };
+        if now.is_finite() && now > self.last_real {
+            self.last_real = now;
+        }
+        self.sim_time += dt;
+        self.sim_time
+    }
+}
+
+/// Hybrid sleep + yield/spin deadline pacer maintaining 100+ Hz tick rates without `unsafe` FFI
+/// even when the OS sleep granularity is coarse (such as the default 15.625 ms Windows timer).
+struct FramePacer {
+    sleep_margin_secs: f64,
+    spin_tail_secs: f64,
+    spin_only: bool,
+}
+
+impl FramePacer {
+    fn probe(clock: &dyn Clock, pingboost: Option<u8>) -> Self {
+        if pingboost == Some(3) {
+            return Self {
+                sleep_margin_secs: f64::INFINITY,
+                spin_tail_secs: 0.0005,
+                spin_only: true,
+            };
+        }
+        // Two back-to-back 1 ms sleeps: the first aligns with an OS tick boundary so the second
+        // deterministically measures the true sleep quantum (15.6 ms on default Windows vs ~1 ms).
+        let mut worst = 0.001_f64;
+        for _ in 0..2 {
+            let t0 = clock.now();
+            std::thread::sleep(Duration::from_millis(1));
+            worst = worst.max(clock.now() - t0);
+        }
+        let base_margin = if worst > 0.003 {
+            (worst + 0.002).clamp(0.016, 0.020)
+        } else {
+            0.0025
+        };
+        let sleep_margin_secs = match pingboost {
+            Some(2) => (base_margin * 1.5).max(0.004),
+            Some(1) => base_margin.max(0.003),
+            _ => base_margin,
+        };
+        Self {
+            sleep_margin_secs,
+            spin_tail_secs: 0.0005,
+            spin_only: false,
+        }
+    }
+
+    fn sleep_until(&mut self, clock: &dyn Clock, deadline: f64) {
+        loop {
+            let now = clock.now();
+            let remaining = deadline - now;
+            if remaining <= 0.0 {
+                break;
+            }
+            if !self.spin_only && remaining > self.sleep_margin_secs + 0.001 {
+                let sleep_for = remaining - self.sleep_margin_secs;
+                let before = now;
+                std::thread::sleep(Duration::from_secs_f64(sleep_for));
+                let actual = clock.now() - before;
+                let overshoot = actual - sleep_for;
+                if overshoot > 0.0015 {
+                    self.sleep_margin_secs =
+                        self.sleep_margin_secs.max((overshoot + 0.002).min(0.020));
+                }
+            } else if remaining > self.spin_tail_secs {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+}
+
+fn current_ticrate<G: GameDll>(server: &Server<G>) -> f64 {
+    server
+        .cvar_str("sys_ticrate")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(100.0)
+}
+
+fn apply_cli_options<G: GameDll>(server: &mut Server<G>, opts: &Options) {
+    for (k, v) in &opts.initial_cvars {
+        server.set_cvar(k, v);
+    }
+    if let Some(ticrate) = opts.sys_ticrate {
+        server.set_cvar("sys_ticrate", &ticrate.to_string());
+    }
+    if let Some(n) = opts.bots {
+        let _ = server.console_command(&format!("bot_quota {n}"));
+    }
+    if opts.nomaster {
+        server.masters_mut().enabled = false;
+    } else {
+        for addr in &opts.masters {
+            let _ = server.console_command(&format!("setmaster add {addr}"));
+        }
+    }
+}
+
 /// Binds the socket (and optional HTTP/WebSocket host) and runs `game` on `map`.
 fn serve<G: GameDll + 'static>(
     opts: &Options,
@@ -1907,7 +2131,7 @@ fn serve<G: GameDll + 'static>(
 ) -> Result<(), String> {
     let (map_name, map_crc) = (map.name.clone(), map.crc);
 
-    let bind = format!("0.0.0.0:{}", opts.port);
+    let bind = SocketAddr::new(opts.ip, opts.port).to_string();
     let udp = UdpTransport::bind(&bind).map_err(|e| format!("cannot bind UDP {bind}: {e}"))?;
     let udp_addr = udp.local_addr();
     let effective_web_port = opts.web_port.or(opts.admin.then_some(27016));
@@ -1917,6 +2141,7 @@ fn serve<G: GameDll + 'static>(
         let upgrade_hook: Option<UpgradeHook> = if !opts.relay_allow.is_empty() {
             let policy = RelayPolicy {
                 allowlist: TargetAllowlist::from_addrs(opts.relay_allow.iter().copied()),
+                allow_rcon: opts.relay_allow_rcon,
                 ..RelayPolicy::default()
             };
             let relay = RelayHandle::new(policy);
@@ -1926,16 +2151,17 @@ fn serve<G: GameDll + 'static>(
         } else {
             None
         };
+        let ws_bind = SocketAddr::new(opts.ip, web_port).to_string();
         let http_hook = make_http_hook(http_tx, static_dir.clone(), opts.embed_web);
         let ws = WsServerTransport::bind(WsServerConfig {
-            bind_addr: format!("0.0.0.0:{web_port}"),
+            bind_addr: ws_bind.clone(),
             static_dir: static_dir.clone(),
             ws_path: "/ws".to_string(),
             max_clients: usize::from(opts.max_players) + 8,
             upgrade_hook,
             http_hook: Some(http_hook),
         })
-        .map_err(|e| format!("cannot bind WebSocket/HTTP on 0.0.0.0:{web_port}: {e}"))?;
+        .map_err(|e| format!("cannot bind WebSocket/HTTP on {ws_bind}: {e}"))?;
         let ws_addr = ws.local_addr();
         info!(
             http = %format!("http://127.0.0.1:{}", ws_addr.port()),
@@ -1952,15 +2178,16 @@ fn serve<G: GameDll + 'static>(
     };
 
     let (wt_srv, wt_info) = if let Some(wt_port) = opts.webtransport_port {
+        let wt_bind = SocketAddr::new(opts.ip, wt_port).to_string();
         let wt = WtServerTransport::bind(WtServerConfig {
-            bind_addr: format!("0.0.0.0:{wt_port}"),
+            bind_addr: wt_bind.clone(),
             wt_path: "/wt".to_string(),
             max_clients: usize::from(opts.max_players) + 8,
             cert_path: opts.wt_cert.clone(),
             key_path: opts.wt_key.clone(),
             ..WtServerConfig::default()
         })
-        .map_err(|e| format!("cannot bind WebTransport on 0.0.0.0:{wt_port}: {e}"))?;
+        .map_err(|e| format!("cannot bind WebTransport on {wt_bind}: {e}"))?;
         let wt_addr = wt.local_addr();
         let digest = wt.cert_sha256();
         let info_meta = WebTransportInfo {
@@ -2000,34 +2227,36 @@ fn serve<G: GameDll + 'static>(
     let cfg = ServerConfig {
         hostname: opts.hostname.clone(),
         max_clients: opts.max_players,
+        game_dir: opts
+            .game
+            .clone()
+            .unwrap_or_else(|| vfs.game_dir().to_string()),
         ..ServerConfig::default()
     };
-    let mut server = new_server(cfg, map, game, vfs);
+    let mut server = new_server_with_cvars(cfg, map, game, vfs, &opts.initial_cvars);
     server.set_voice_bridge(Box::new(crate::voice_bridge::ServerVoiceBridge::new()));
-    if let Some(ticrate) = opts.sys_ticrate {
-        server.set_cvar("sys_ticrate", &ticrate.to_string());
-    }
-    if let Some(n) = opts.bots {
-        let _ = server.console_command(&format!("bot_quota {n}"));
-    }
-    for addr in &opts.masters {
-        let _ = server.console_command(&format!("setmaster add {addr}"));
-    }
+    apply_cli_options(&mut server, opts);
     info!(
         addr = %udp_addr,
         map = %map_name,
         crc = format_args!("{map_crc:#010x}"),
         maxplayers = server.config().max_clients,
         hostname = %server.config().hostname,
+        gamedir = %server.config().game_dir,
         game = game_name,
+        insecure = opts.insecure,
+        nomaster = opts.nomaster,
+        pingboost = ?opts.pingboost,
         replay_rounds = opts.replay_rounds,
-        "cs-server (Protocol 48) listening at 100 Hz (type quit or press Ctrl+C to stop)"
+        "cs-server (Protocol 48) listening (type quit or press Ctrl+C to stop)"
     );
 
     let commands = console_io::spawn_line_reader(std::io::BufReader::new(std::io::stdin()));
     let interrupted = console_io::interrupt_flag();
     let clock = NativeClock::new();
+    let mut pacer = FramePacer::probe(&clock, opts.pingboost);
     let start_now = clock.now();
+    let mut tick_clock = ServerTickClock::new(start_now, current_ticrate(&server));
     let mut runtime = Phase13Runtime::new(
         &map_name,
         opts.replay_rounds,
@@ -2044,19 +2273,9 @@ fn serve<G: GameDll + 'static>(
     let mut next_frame = start_now;
     let mut load_map = |name: &str| load_server_map(vfs, name);
     loop {
-        let ticrate = server
-            .cvar_str("sys_ticrate")
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(100.0);
-        let frame_secs = 1.0 / ticrate;
         let now = clock.now();
-        // Server time starts at 0 with the server, so `clock.now()` (seconds since the clock
-        // was created, just before this loop) plus one frame makes the first `frametime` one
-        // frame long instead of about 0, and later frames get their real elapsed time.
-        server.frame(&mut net, now + frame_secs);
+        let sim_now = tick_clock.advance(now);
+        server.frame(&mut net, sim_now);
         runtime.step_from_server(&mut server, now);
         if server.is_shutting_down() {
             // A UDP `rcon quit`/`exit` (or any other path into `shutdown`) already sent every
@@ -2073,16 +2292,13 @@ fn serve<G: GameDll + 'static>(
         // A change leaves the console lines to the next frame, as a console `changelevel` does.
         let changed = match server.take_pending_change_level() {
             Some(name) => {
-                if let Ok(next_map) = load_map(&name) {
-                    let next_coll = next_map.collision_arc();
-                    println!("changing level to {name}");
-                    server.change_map(next_map);
-                    runtime.stats.reset_match(&name);
-                    runtime.refresh_map_overview(next_coll, &name);
-                    runtime.begin_round_recording(&mut server, now);
-                } else {
-                    change_level(&mut load_map, &mut server, &name);
-                }
+                let _ = apply_level_change(
+                    &mut load_map,
+                    &mut server,
+                    Some(&mut runtime),
+                    now,
+                    &name,
+                );
                 true
             }
             None => false,
@@ -2090,17 +2306,26 @@ fn serve<G: GameDll + 'static>(
         // `shutdown` has already sent every farewell, so there is nothing left to run a frame
         // for.
         if !changed
-            && run_console(&mut server, &mut net, &mut load_map, &commands, &interrupted)
+            && run_console(
+                &mut server,
+                &mut net,
+                &mut load_map,
+                &commands,
+                &interrupted,
+                Some(&mut runtime),
+                now,
+            )
         {
             return Ok(());
         }
-        next_frame += frame_secs;
-        let now = clock.now();
-        if next_frame > now {
-            std::thread::sleep(Duration::from_secs_f64(next_frame - now));
+        let frame_secs = 1.0 / current_ticrate(&server);
+        let after = clock.now();
+        next_frame = (next_frame + frame_secs).min(after + frame_secs);
+        if next_frame > after {
+            pacer.sleep_until(&clock, next_frame);
         } else {
             // Behind schedule: start counting again from now instead of catching up.
-            next_frame = now;
+            next_frame = after;
         }
     }
 }
@@ -2240,7 +2465,7 @@ mod tests {
                 Ok(ServerMap::stub(name))
             }
         };
-        let quit = run_console(server, &mut net, &mut load, &rest, interrupted);
+        let quit = run_console(server, &mut net, &mut load, &rest, interrupted, None, 0.0);
         Batch { quit, loaded, rest }
     }
 
@@ -2266,7 +2491,15 @@ mod tests {
         // The next frame picks up the second line.
         let mut net = cs_transport::LoopbackHub::new();
         let mut load = |name: &str| Ok(ServerMap::stub(name));
-        assert!(!run_console(&mut server, &mut net, &mut load, &b.rest, &flag));
+        assert!(!run_console(
+            &mut server,
+            &mut net,
+            &mut load,
+            &b.rest,
+            &flag,
+            None,
+            0.0,
+        ));
         assert_eq!(map_of(&mut server), "b");
     }
 
@@ -2301,7 +2534,15 @@ mod tests {
             flag.store(true, Ordering::SeqCst); // Ctrl+C arrives while the map loads.
             Ok(ServerMap::stub(name))
         };
-        assert!(run_console(&mut server, &mut net, &mut load, &rx, &flag));
+        assert!(run_console(
+            &mut server,
+            &mut net,
+            &mut load,
+            &rx,
+            &flag,
+            None,
+            0.0,
+        ));
         assert_eq!(map_of(&mut server), "a");
     }
 
@@ -3579,5 +3820,225 @@ def on_hang(player, args):
             parse(&to_args(&["--demo", "--map", "de_inferno"])).expect("parse --demo --map");
         assert!(demo_explicit.demo);
         assert_eq!(demo_explicit.map, "de_inferno");
+    }
+
+    #[test]
+    fn gap_268_playground_redirects_to_trailing_slash_in_embedded_and_static_modes() {
+        // Embedded asset table must not serve `/playground` directly (which breaks `./playground.js`).
+        assert!(embedded_web_asset("/playground").is_none());
+        assert!(embedded_web_asset("/playground/").is_some());
+
+        let (http_tx, _http_rx) = mpsc::channel::<PendingHttpRequest>();
+        let http_hook = make_http_hook(http_tx, None, true);
+        let ws_srv = WsServerTransport::bind(WsServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            static_dir: None,
+            ws_path: "/ws".into(),
+            max_clients: 4,
+            upgrade_hook: None,
+            http_hook: Some(http_hook),
+        })
+        .unwrap();
+        let addr = ws_srv.local_addr();
+
+        let redir = String::from_utf8(tcp_http_request(
+            addr,
+            "GET /playground HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(redir.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{redir}");
+        assert!(redir.contains("Location: /playground/\r\n"), "{redir}");
+
+        let redir_q = String::from_utf8(tcp_http_request(
+            addr,
+            "HEAD /playground?demo=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(redir_q.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{redir_q}");
+        assert!(redir_q.contains("Location: /playground/?demo=1\r\n"), "{redir_q}");
+
+        let ok = String::from_utf8(tcp_http_request(
+            addr,
+            "GET /playground/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"), "{ok}");
+        assert!(ok.contains("./playground.js"), "{ok}");
+    }
+
+    #[test]
+    fn gap_037_hlds_cli_flags_parse_and_apply_to_server() {
+        let o = parse(&args(&[
+            "-console",
+            "-game",
+            "cstrike",
+            "+map",
+            "de_nuke",
+            "-maxplayers",
+            "24",
+            "+port",
+            "27025",
+            "-ip",
+            "127.0.0.1",
+            "+rcon_password",
+            "hlds-pw",
+            "+sv_lan",
+            "1",
+            "+mp_timelimit",
+            "30",
+            "+hostname",
+            "HLDS Match",
+            "-insecure",
+            "-nomaster",
+            "-pingboost",
+            "2",
+        ]))
+        .unwrap();
+
+        assert_eq!(o.game.as_deref(), Some("cstrike"));
+        assert_eq!(o.map, "de_nuke");
+        assert!(o.map_explicit);
+        assert_eq!(o.max_players, 24);
+        assert_eq!(o.port, 27025);
+        assert_eq!(o.ip, "127.0.0.1".parse::<IpAddr>().unwrap());
+        assert_eq!(o.hostname, "HLDS Match");
+        assert!(o.insecure);
+        assert!(o.nomaster);
+        assert_eq!(o.pingboost, Some(2));
+        assert!(o.initial_cvars.iter().any(|(k, v)| k == "rcon_password" && v == "hlds-pw"));
+        assert!(o.initial_cvars.iter().any(|(k, v)| k == "sv_lan" && v == "1"));
+        assert!(o.initial_cvars.iter().any(|(k, v)| k == "mp_timelimit" && v == "30"));
+
+        // Invalid HLDS flag values fail cleanly.
+        for bad in [
+            &["-game", "../etc"][..],
+            &["-ip", "not-an-ip"],
+            &["-pingboost", "4"],
+            &["-maxplayers", "99"],
+            &["+port", "abc"],
+            &["+rcon_password"],
+            &["+"],
+        ] {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
+
+        // Applying parsed options configures Server CVars and disables master registration on -nomaster.
+        let mut server = stub_server();
+        apply_cli_options(&mut server, &o);
+        assert_eq!(server.rcon_password(), "hlds-pw");
+        assert_eq!(server.cvar_str("sv_lan"), "1");
+        assert_eq!(server.cvar_str("mp_timelimit"), "30");
+        assert_eq!(server.cvar_str("hostname"), "HLDS Match");
+        assert!(!server.masters().enabled, "-nomaster must disable master heartbeats");
+    }
+
+    #[test]
+    fn gap_039_hybrid_pacer_maintains_100hz_tickrate_above_windows_64hz_cap() {
+        let clock = NativeClock::new();
+        let mut pacer = FramePacer::probe(&clock, None);
+        let frame_secs = 0.010; // 100 Hz
+        let frames = 15;
+        let t0 = clock.now();
+        let mut next = t0;
+        for _ in 0..frames {
+            next += frame_secs;
+            pacer.sleep_until(&clock, next);
+        }
+        let elapsed = clock.now() - t0;
+        let avg_ms = (elapsed / f64::from(frames)) * 1000.0;
+        assert!(
+            (8.5..=12.5).contains(&avg_ms),
+            "100 Hz pacer averaged {avg_ms:.2} ms/frame (would be ~15.6 ms if capped at 64 Hz)"
+        );
+    }
+
+    #[test]
+    fn gap_039_live_sys_ticrate_change_keeps_server_clock_monotonic_with_zero_skipped_frames() {
+        let mut server = stub_server();
+        server.set_cvar("sys_ticrate", "20");
+        let mut net = cs_transport::LoopbackHub::new();
+
+        let mut real_now = 1.0;
+        let mut tick_clock = ServerTickClock::new(real_now, current_ticrate(&server));
+
+        // First frame at 20 Hz (frame_secs = 0.050).
+        let t1 = tick_clock.advance(real_now);
+        server.frame(&mut net, t1);
+        assert_eq!(server.net_stats().frames_skipped, 0);
+
+        // Live-raise sys_ticrate from 20 Hz to 1000 Hz (old `now + frame_secs` went backward!).
+        server.set_cvar("sys_ticrate", "1000");
+        real_now += 0.002;
+        let t2 = tick_clock.advance(real_now);
+        assert!(t2 > t1, "tick clock must stay strictly monotonic ({t2} vs {t1})");
+        server.frame(&mut net, t2);
+        assert_eq!(
+            server.net_stats().frames_skipped,
+            0,
+            "raising sys_ticrate live must never trigger backward-timestamp frame skips"
+        );
+
+        // Lower sys_ticrate again and verify continued monotonic progression.
+        server.set_cvar("sys_ticrate", "50");
+        real_now += 0.025;
+        let t3 = tick_clock.advance(real_now);
+        assert!(t3 > t2);
+        server.frame(&mut net, t3);
+        assert_eq!(server.net_stats().frames_skipped, 0);
+    }
+
+    #[test]
+    fn gap_039_stdin_changelevel_resets_phase13_runtime_stats_overview_and_replay() {
+        let mut server = stub_server();
+        let mut runtime = Phase13Runtime::new(
+            "start",
+            4,
+            0.0,
+            27015,
+            None,
+            vec!["start".into(), "de_inferno".into()],
+            None,
+        );
+        runtime.set_map_context(Vfs::from_memory([]), None, "start");
+        runtime.begin_round_recording(&mut server, 0.0);
+        runtime.stats.begin_round(1);
+        let _ = runtime
+            .stats
+            .end_round(RoundWinner::CounterTerrorist, "#CTs_Win", 15.0, None);
+        assert_eq!(runtime.stats.scores(), (1, 0));
+        assert_eq!(runtime.current_map_name, "start");
+
+        let (tx, rx) = mpsc::channel();
+        tx.send("changelevel de_inferno".to_string()).unwrap();
+        let flag = AtomicBool::new(false);
+        let mut net = cs_transport::LoopbackHub::new();
+        let mut load = |name: &str| Ok(ServerMap::stub(name));
+
+        let quit = run_console(
+            &mut server,
+            &mut net,
+            &mut load,
+            &rx,
+            &flag,
+            Some(&mut runtime),
+            42.0,
+        );
+        assert!(!quit);
+        assert_eq!(server.map_name(), "de_inferno");
+        assert_eq!(runtime.current_map_name, "de_inferno");
+        assert_eq!(
+            runtime.stats.scores(),
+            (0, 0),
+            "stdin changelevel must reset match stats"
+        );
+        assert_eq!(
+            runtime
+                .current_map_overview
+                .as_ref()
+                .map(|o| o.map.as_str()),
+            Some("de_inferno"),
+            "stdin changelevel must refresh map overview"
+        );
+        assert_eq!(runtime.round_started_at, 42.0);
     }
 }

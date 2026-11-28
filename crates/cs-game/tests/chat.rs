@@ -370,3 +370,18 @@ fn a_second_name_change_while_dead_replaces_the_pending_one() {
     b.step(2);
     assert_eq!(name_of(&mut b, 0), "two");
 }
+
+#[test]
+fn gap_232_initial_connect_name_filters_percent_ampersand_and_leading_hash() {
+    let mut b = bench();
+    // Simulate a client whose raw userinfo carries `%`, `&`, and leading `#` on initial
+    // entry (`put_in_server`) and on first `client_userinfo_changed` before any prior name.
+    b.run(|game, eng| {
+        let slot = eng.create_fake_client("#%s&Bot").expect("fake client");
+        // Engine `sanitize_name` already strips leading `#` / `%` / `&`; force a raw key to
+        // exercise `cs-game`'s own `put_in_server` + `name_changed` first-name defense.
+        eng.set_client_key(slot, "name", "#bad%n&name");
+        game.client_put_in_server(eng, slot);
+        assert_eq!(eng.client_key(slot, "name"), Some("*bad n name"));
+    });
+}

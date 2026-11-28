@@ -3133,4 +3133,34 @@ mod tests {
         let actions = reg.execute_script("+camin; +campitchup");
         assert_eq!(actions.len(), 2);
     }
+
+    #[test]
+    fn gap_016_missing_retail_build_10210_cvars_have_exact_defaults_and_flags() {
+        let reg = CVarRegistry::new_with_defaults();
+        for (name, expected_val, expect_server_flag) in [
+            ("sv_stats", "1", false),
+            ("sv_logblocks", "0", true),
+            ("fakelag", "0.0", false),
+            ("fakeloss", "0.0", false),
+            ("coop", "0", true),
+            ("deathmatch", "0", true),
+            ("skill", "1", false),
+            ("clockwindow", "0.5", false),
+            ("cl_solid_players", "1", false),
+            ("cl_resend", "6.0", false),
+            ("developer", "0", false),
+            ("cl_gaitestimation", "1", false),
+            ("gl_zmax", "4096", false),
+        ] {
+            let cv = reg
+                .get(name)
+                .unwrap_or_else(|| panic!("missing Build 10210 CVar `{name}`"));
+            assert_eq!(cv.value, expected_val, "{name} default mismatch");
+            assert_eq!(
+                cv.flags.contains(CVarFlags::SERVER),
+                expect_server_flag,
+                "{name} SERVER flag mismatch"
+            );
+        }
+    }
 }

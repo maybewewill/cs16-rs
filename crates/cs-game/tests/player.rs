@@ -642,7 +642,7 @@ fn a_dead_player_leaves_a_corpse() {
 }
 
 /// The names of the user messages `msgs` are, in order.
-fn names_of(msgs: &[CsUserMsg]) -> Vec<&'static str> {
+fn names_of(msgs: &[CsUserMsg]) -> Vec<&str> {
     msgs.iter()
         .map(|m| cs_proto48::usermsg::encode_cs_usermsg(m).0)
         .collect()
@@ -759,7 +759,8 @@ fn a_death_sends_its_messages_in_the_order_of_killed() {
     b.probe.clear_messages();
     b.run(|game, eng| game.damage_player(eng, 0, Some(1), 500.0, dmg::BULLET));
     b.step(3);
-    let names = names_of(&b.messages());
+    let msgs = b.messages();
+    let names = names_of(&msgs);
     assert_eq!(names[..3], ["NVGToggle", "ScreenFade", "ScoreAttrib"]);
     assert_eq!(names[3..6], ["Health", "CurWeapon", "SetFOV"]);
 }

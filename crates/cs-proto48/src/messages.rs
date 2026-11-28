@@ -2844,6 +2844,9 @@ pub fn write_svc_usermsg(w: &mut MsgWriter, reg: &UserMsgRegistry, msg: &CsUserM
     let Some(desc) = reg.get_by_id(id) else {
         return false;
     };
+    if desc.size >= 0 && payload.len() != desc.size as usize {
+        return false;
+    }
     w.write_u8(id);
     if desc.size < 0 {
         let len = payload.len().min(255);

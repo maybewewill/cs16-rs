@@ -258,12 +258,14 @@ fn gap_002_the_clients_are_told_their_voice_mask() {
         .iter()
         .filter_map(|m| match m {
             SvcMessage::UserMsg {
-                decoded: CsUserMsg::Unknown { name, payload },
+                decoded:
+                    CsUserMsg::VoiceMask {
+                        audible_mask,
+                        server_banned_mask,
+                        ..
+                    },
                 ..
-            } if name == "VoiceMask" && payload.len() == 8 => Some((
-                u32::from_le_bytes(payload[..4].try_into().unwrap()),
-                u32::from_le_bytes(payload[4..].try_into().unwrap()),
-            )),
+            } => Some((*audible_mask as u32, *server_banned_mask as u32)),
             _ => None,
         })
         .collect();

@@ -580,10 +580,13 @@ impl EngineApi<'_> {
         w.write_u16(ent.index);
         w.write_u8(pitch.clamp(0, 255) as u8);
         w.write_u8(flags as u8);
+        // Retail `swds.dll` `PF_ambientsound_I` (`0x101e3339`): `flags & SND_SPAWNING (0x100)`
+        // writes into `g_psv.signon` (`MsgDest::Init`); runtime updates (e.g. `ramp_think`)
+        // write into unreliable `g_psv.datagram` (`MsgDest::Broadcast`).
         let dest = if flags & SND_FL_SPAWNING != 0 {
             MsgDest::Init
         } else {
-            MsgDest::All
+            MsgDest::Broadcast
         };
         self.send(dest, w.as_slice());
         true
@@ -839,7 +842,83 @@ mod tests {
             ],
         ]
         .concat();
-        assert_eq!(outbox.reliable_all.as_slice(), &want[..]);
+        assert!(
+            outbox.reliable_all.as_slice().is_empty(),
+            "non-spawning emit_ambient_sound must use unreliable Broadcast, not reliable All"
+        );
+        assert_eq!(outbox.unreliable[0].as_slice(), &want[..]);
+    }
+
+    #[test]
+    fn gap_286_emit_ambient_sound_routes_spawning_to_init_and_runtime_to_unreliable_broadcast() {
+        let mut edicts = crate::edict::EdictPool::new(1, 16);
+        let mut precache = crate::precache::PrecacheTables::new("maps/de_dust2.bsp", 1);
+        let mut cvars = cs_cvar::CVarRegistry::new_with_defaults();
+        let usermsgs = UserMsgRegistry::cs16_default();
+        let map = crate::map::ServerMap::stub("de_dust2");
+        let mut world = crate::world::WorldLinks::new(map.world_bounds());
+        let mut outbox = crate::game::Outbox::new(1);
+        outbox.init_open = true;
+        let mut clients = vec![crate::game::ClientView {
+            in_use: true,
+            active: true,
+            state: ClientState::Active,
+            ..Default::default()
+        }];
+        assert_eq!(precache.precache_sound("ambience/hum.wav"), Ok(1));
+        let mut eng = EngineApi::new(
+            &mut edicts,
+            &mut precache,
+            &mut cvars,
+            &usermsgs,
+            &map,
+            &mut world,
+            1.0,
+            0.0,
+            &mut outbox,
+            &mut clients,
+        );
+        let ent = eng.client_edict(0);
+        // `SND_FL_SPAWNING` (0x100) goes to `MsgDest::Init` (signon buffer).
+        assert!(eng.emit_ambient_sound(
+            ent,
+            Vec3::ZERO,
+            "ambience/hum.wav",
+            1.0,
+            0.8,
+            SND_FL_SPAWNING as i32,
+            100,
+        ));
+        assert!(!outbox.init.as_slice().is_empty());
+        assert!(outbox.reliable_all.as_slice().is_empty());
+        assert!(outbox.unreliable[0].as_slice().is_empty());
+
+        // Runtime update (e.g. `SND_CHANGE_VOL` during `ramp_think`) goes to unreliable
+        // `MsgDest::Broadcast`, never reliable `MsgDest::All`.
+        outbox.init_open = false;
+        let mut eng = EngineApi::new(
+            &mut edicts,
+            &mut precache,
+            &mut cvars,
+            &usermsgs,
+            &map,
+            &mut world,
+            2.0,
+            0.0,
+            &mut outbox,
+            &mut clients,
+        );
+        assert!(eng.emit_ambient_sound(
+            ent,
+            Vec3::ZERO,
+            "ambience/hum.wav",
+            0.25,
+            0.8,
+            0x20,
+            100,
+        ));
+        assert!(outbox.reliable_all.as_slice().is_empty());
+        assert!(!outbox.unreliable[0].as_slice().is_empty());
     }
 
     #[test]

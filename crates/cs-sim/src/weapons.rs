@@ -1720,7 +1720,7 @@ pub fn penetration_effect(material: cs_assets::materials::SurfaceMaterial) -> (O
         M::Tile => (Some(0.65), Some(0.3)),
         M::Computer => (Some(0.4), Some(0.45)),
         M::Wood => (None, Some(0.6)),
-        M::Dirt | M::Slosh | M::Glass | M::Snow | M::Grass => (None, None),
+        M::Dirt | M::Slosh | M::Glass | M::Snow | M::Grass | M::Flesh => (None, None),
     }
 }
 

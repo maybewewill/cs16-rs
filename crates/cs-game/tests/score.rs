@@ -24,7 +24,17 @@ fn scoreboard(b: &Bench) -> Vec<(&'static str, Vec<u8>)> {
                     | CsUserMsg::TeamScore { .. }
             )
         })
-        .map(encode_cs_usermsg)
+        .map(|m| {
+            let (name, bytes) = encode_cs_usermsg(m);
+            let static_name = match name {
+                "DeathMsg" => "DeathMsg",
+                "ScoreInfo" => "ScoreInfo",
+                "ScoreAttrib" => "ScoreAttrib",
+                "TeamScore" => "TeamScore",
+                other => panic!("unexpected scoreboard usermsg `{other}`"),
+            };
+            (static_name, bytes)
+        })
         .collect()
 }
 

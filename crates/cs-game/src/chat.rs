@@ -98,11 +98,25 @@ pub struct ChatState {
     location_time: f64,
 }
 
+/// Applies `mp.dll` `ClientUserInfoChanged` (`0x10064ae1..0x10064b25`) player-name sanitization:
+/// truncates to `NAME_BUFFER - 1` (`31`) bytes, replaces `%` and `&` with spaces, and replaces a
+/// leading `#` with `*`.
+pub(crate) fn sanitize_player_name(raw: &str) -> String {
+    let mut name: String = truncate_bytes(raw, NAME_BUFFER - 1)
+        .chars()
+        .map(|c| if c == '%' || c == '&' { ' ' } else { c })
+        .collect();
+    if name.starts_with('#') {
+        name.replace_range(0..1, "*");
+    }
+    name
+}
+
 impl ChatState {
     /// A player that has just entered the server with `name`.
     pub(crate) fn entered(name: &str) -> Self {
         Self {
-            netname: name.to_string(),
+            netname: sanitize_player_name(name),
             ..Self::default()
         }
     }
@@ -619,20 +633,19 @@ pub(crate) fn name_changed(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8)
         return;
     };
     if p.chat.netname.is_empty() {
-        // The first name, set when the player came in: nothing to announce.
-        p.chat.netname = new_name;
+        // The first name, set when the player came in: filter `%`/`&`/`#` just like later changes,
+        // without broadcasting `#Cstrike_Name_Change`.
+        let name = sanitize_player_name(&new_name);
+        p.chat.netname = name.clone();
+        if name != new_name {
+            eng.set_client_key(slot, "name", &name);
+        }
         return;
     }
     if p.chat.netname == new_name {
         return;
     }
-    let mut name: String = truncate_bytes(&new_name, NAME_BUFFER - 1)
-        .chars()
-        .map(|c| if c == '%' || c == '&' { ' ' } else { c })
-        .collect();
-    if name.starts_with('#') {
-        name.replace_range(0..1, "*");
-    }
+    let name = sanitize_player_name(&new_name);
     let old = p.chat.netname.clone();
     if is_dead(eng, slot) {
         // `SetClientUserInfoName`: the name waits for the respawn.
