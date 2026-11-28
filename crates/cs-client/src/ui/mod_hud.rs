@@ -7,7 +7,9 @@
 
 use cs_mod_api::HudDrawCmd;
 use cs_mod_host::PendingModApproval;
-use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind};
+
+use crate::ui::vgui2::fallback_text::{self, ButtonStyle};
 
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 
@@ -54,9 +56,24 @@ pub fn draw_mod_hud(ctx: &egui::Context, cmds: &[HudDrawCmd]) {
                     (rect.top() + y * rect.height()).floor(),
                 );
                 let font_size = (size * (rect.height() / 768.0).clamp(0.75, 1.5)).max(10.0);
-                let font = egui::FontId::proportional(font_size);
-                painter.text(pos + egui::vec2(1.0, 1.0), egui::Align2::LEFT_TOP, text, font.clone(), shadow);
-                painter.text(pos, egui::Align2::LEFT_TOP, text, font, color(*rgba));
+                fallback_text::paint(
+                    &painter,
+                    ctx,
+                    egui::Align2::LEFT_TOP,
+                    pos + egui::vec2(1.0, 1.0),
+                    text,
+                    font_size,
+                    shadow,
+                );
+                fallback_text::paint(
+                    &painter,
+                    ctx,
+                    egui::Align2::LEFT_TOP,
+                    pos,
+                    text,
+                    font_size,
+                    color(*rgba),
+                );
             }
             HudDrawCmd::ProgressBar {
                 x,
@@ -103,9 +120,24 @@ pub fn draw_mod_hud(ctx: &egui::Context, cmds: &[HudDrawCmd]) {
                 );
                 if !title.is_empty() {
                     let pos = outer.min + egui::vec2(7.0, 5.0);
-                    let font = egui::FontId::proportional(13.0);
-                    painter.text(pos + egui::vec2(1.0, 1.0), egui::Align2::LEFT_TOP, title, font.clone(), shadow);
-                    painter.text(pos, egui::Align2::LEFT_TOP, title, font, HUD_CON_AMBER);
+                    fallback_text::paint(
+                        &painter,
+                        ctx,
+                        egui::Align2::LEFT_TOP,
+                        pos + egui::vec2(1.0, 1.0),
+                        title,
+                        13.0,
+                        shadow,
+                    );
+                    fallback_text::paint(
+                        &painter,
+                        ctx,
+                        egui::Align2::LEFT_TOP,
+                        pos,
+                        title,
+                        13.0,
+                        HUD_CON_AMBER,
+                    );
                 }
             }
         }
@@ -139,12 +171,7 @@ pub fn draw_mod_approval_prompt(
         )
         .show(ctx, |ui| {
             ui.set_min_width(340.0);
-            ui.label(
-                RichText::new("Server Mod Download")
-                    .color(palette.bright_control_text)
-                    .strong()
-                    .size(14.0),
-            );
+            fallback_text::label(ui, "Server Mod Download", 14.0, palette.bright_control_text);
             ui.add_space(4.0);
             egui::Frame::NONE
                 .fill(palette.window_bg)
@@ -152,52 +179,72 @@ pub fn draw_mod_approval_prompt(
                 .inner_margin(egui::Margin::same(8))
                 .stroke(Stroke::new(1.0, palette.border_dark))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!(
+                    fallback_text::label(
+                        ui,
+                        &format!(
                             "Mod \"{}\" v{} ({} bytes)",
                             first.entry.id, first.entry.version, first.entry.byte_len
-                        ))
-                        .color(palette.bright_text),
+                        ),
+                        13.0,
+                        palette.bright_text,
                     );
-                    ui.label(
-                        RichText::new(format!(
+                    fallback_text::label(
+                        ui,
+                        &format!(
                             "SHA-256: {}...",
                             &first.entry.sha256_hex[..first.entry.sha256_hex.len().min(16)]
-                        ))
-                        .monospace()
-                        .color(palette.base_text),
+                        ),
+                        13.0,
+                        palette.base_text,
                     );
                     let perms = if first.permission_names.is_empty() {
                         "none".to_string()
                     } else {
                         first.permission_names.join(", ")
                     };
-                    ui.label(
-                        RichText::new(format!("Permissions: {perms}")).color(palette.base_text),
+                    fallback_text::label(
+                        ui,
+                        &format!("Permissions: {perms}"),
+                        13.0,
+                        palette.base_text,
                     );
                     if pending.len() > 1 {
-                        ui.label(
-                            RichText::new(format!("(+{} more queued)", pending.len() - 1))
-                                .color(palette.dim_text),
+                        fallback_text::label(
+                            ui,
+                            &format!("(+{} more queued)", pending.len() - 1),
+                            13.0,
+                            palette.dim_text,
                         );
                     }
                 });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let allow_btn = egui::Button::new(
-                    RichText::new("Allow").color(palette.bright_control_text),
+                let style = |text: Color32| ButtonStyle {
+                    text,
+                    fill: palette.control_bg,
+                    fill_hover: palette.control_dark_bg,
+                    border: palette.border_bright,
+                };
+                if fallback_text::button(
+                    ui,
+                    "Allow",
+                    13.0,
+                    style(palette.bright_control_text),
+                    egui::vec2(60.0, 22.0),
                 )
-                .fill(palette.control_bg)
-                .corner_radius(CornerRadius::ZERO)
-                .stroke(Stroke::new(1.0, palette.border_bright));
-                if ui.add(allow_btn).clicked() {
+                .clicked()
+                {
                     decisions.push((first.entry.id.clone(), true));
                 }
-                let deny_btn = egui::Button::new(RichText::new("Deny").color(palette.base_text))
-                    .fill(palette.control_bg)
-                    .corner_radius(CornerRadius::ZERO)
-                    .stroke(Stroke::new(1.0, palette.border_bright));
-                if ui.add(deny_btn).clicked() {
+                if fallback_text::button(
+                    ui,
+                    "Deny",
+                    13.0,
+                    style(palette.base_text),
+                    egui::vec2(60.0, 22.0),
+                )
+                .clicked()
+                {
                     decisions.push((first.entry.id.clone(), false));
                 }
             });

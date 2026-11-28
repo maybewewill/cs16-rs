@@ -343,6 +343,32 @@ impl VguiFontAtlas {
         }
     }
 
+    /// The cell height (`Surface::GetFontTall`) the scheme font `font_name` has when rendered at
+    /// an em of `ppem` pixels, from the loaded face's own metrics. `None` when the face cannot
+    /// be resolved.
+    pub fn cell_height_for_ppem(
+        &mut self,
+        vfs: Option<&Vfs>,
+        scheme_fonts: &SchemeFontSet,
+        scheme_tag: &str,
+        font_name: &str,
+        screen_h: u32,
+        ppem: f32,
+    ) -> Option<f32> {
+        let effective_name = if font_name.trim().is_empty() {
+            "Default"
+        } else {
+            font_name
+        };
+        let variant = scheme_fonts
+            .resolve(effective_name, screen_h)
+            .or_else(|| scheme_fonts.resolve("Default", screen_h))
+            .cloned()
+            .unwrap_or_default();
+        self.resolve_or_load_ttf(vfs, scheme_fonts, scheme_tag, effective_name, &variant)
+            .map(|ttf| ttf.cell_height_at_ppem(ppem))
+    }
+
     fn ensure_tier_with_tall<'a>(
         &'a mut self,
         vfs: Option<&Vfs>,
