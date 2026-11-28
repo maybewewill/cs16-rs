@@ -955,13 +955,13 @@ impl Cs16App {
                 let _ = pending.socket.send_to(&reply_pkt, pending.target);
             }
         }
-        for line in pending.client.take_replies() {
-            for part in line.lines() {
-                self.cvars.info(part);
-            }
+        for line in pending.client.take_lines() {
+            self.cvars.info(line);
         }
         if std::time::Instant::now() < pending.deadline {
             self.pending_rcon = Some(pending);
+        } else if let Some(tail) = pending.client.flush_partial_line() {
+            self.cvars.info(tail);
         }
     }
 

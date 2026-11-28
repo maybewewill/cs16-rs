@@ -135,6 +135,86 @@ pub fn valid_map_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Splits a GoldSrc console buffer into individual commands (`Cbuf_Execute`):
+/// - `;`, `\n`, and `\r` outside `"..."` quotes separate commands;
+/// - `//` outside `"..."` quotes comments out the remainder of the current line;
+/// - `;` and `//` inside `"..."` quotes are kept verbatim as part of the argument.
+pub(crate) fn split_console_commands(line: &str) -> Vec<String> {
+    let bytes = line.as_bytes();
+    let mut cmds = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut in_quotes = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            in_quotes = !in_quotes;
+            i += 1;
+            continue;
+        }
+        if !in_quotes {
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let seg = line[start..i].trim();
+                if !seg.is_empty() {
+                    cmds.push(seg.to_string());
+                }
+                // Skip to the next newline (or end of input).
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+                while i < bytes.len() && (bytes[i] == b'\n' || bytes[i] == b'\r') {
+                    i += 1;
+                }
+                start = i;
+                continue;
+            }
+            if matches!(b, b';' | b'\n' | b'\r') {
+                let seg = line[start..i].trim();
+                if !seg.is_empty() {
+                    cmds.push(seg.to_string());
+                }
+                i += 1;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        let seg = line[start..].trim();
+        if !seg.is_empty() {
+            cmds.push(seg.to_string());
+        }
+    }
+    cmds
+}
+
+/// Validates and normalizes `bannedcfgfile` / `listipcfgfile` (`swds.dll` `SV_WriteID_f`
+/// `0x1020e643..0x1020e71c`): forbids path traversal, defaults extension to `.cfg`, and
+/// refuses non-`.cfg` extensions.
+fn resolve_ban_cfg_filename(raw: &str, fallback: &str) -> Result<String, String> {
+    let mut name = raw.trim().to_string();
+    if name.is_empty() {
+        name = fallback.to_string();
+    }
+    if name.starts_with('/') || name.contains(':') || name.contains("..") || name.contains('\\') {
+        return Err(format!("Couldn't open {name}\n"));
+    }
+    if !name.contains('.') {
+        name.push_str(".cfg");
+    }
+    let has_cfg_ext = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cfg"));
+    if !has_cfg_ext {
+        return Err(format!(
+            "Couldn't open {name} (wrong file extension, must be .cfg).\n"
+        ));
+    }
+    Ok(name)
+}
+
 fn console_changelevel(args: &[String]) -> ConsoleOutcome {
     match args {
         [map] if valid_map_name(map) => ConsoleOutcome::ChangeLevel(map.clone()),
@@ -172,7 +252,25 @@ impl<G: GameDll> Server<G> {
     ///   clients already in the game are sent it again with their next command
     ///   (`SV_RunCmd` checks per command, as ReHLDS does).
     pub fn console_command(&mut self, line: &str) -> ConsoleOutcome {
-        let argv = tokenize_goldsrc_line(clip_line(line));
+        let clipped = clip_line(line);
+        let parts = split_console_commands(clipped);
+        if parts.is_empty() {
+            return output("");
+        }
+        let mut combined = String::new();
+        for part in parts {
+            match self.console_command_single(&part) {
+                ConsoleOutcome::Output(text) => combined.push_str(&text),
+                outcome @ (ConsoleOutcome::ChangeLevel(_) | ConsoleOutcome::Quit) => {
+                    return outcome;
+                }
+            }
+        }
+        output(combined)
+    }
+
+    fn console_command_single(&mut self, line: &str) -> ConsoleOutcome {
+        let argv = tokenize_goldsrc_line(line);
         let Some(name) = argv.first() else {
             return output("");
         };
@@ -191,11 +289,11 @@ impl<G: GameDll> Server<G> {
             "banid" => return self.console_banid(&argv[1..]),
             "removeid" => return self.console_removeid(&argv[1..]),
             "listid" => return output(self.bans.list_id(self.real_time)),
-            "writeid" => return output(format!("Writing listid...\n{}", self.bans.write_id_cfg(self.real_time))),
+            "writeid" => return self.console_writeid(),
             "addip" => return self.console_addip(&argv[1..]),
             "removeip" => return self.console_removeip(&argv[1..]),
             "listip" => return output(self.bans.list_ip(self.real_time)),
-            "writeip" => return output(format!("Writing listip...\n{}", self.bans.write_ip_cfg(self.real_time))),
+            "writeip" => return self.console_writeip(),
             "log" => return self.console_log(&argv[1..]),
             "logaddress" => return self.console_logaddress(&argv[1..], false),
             "logaddress_add" => return self.console_logaddress(&argv[1..], true),
@@ -247,6 +345,10 @@ impl<G: GameDll> Server<G> {
                 )),
                 Some(value) => {
                     self.cvars.set(&cvar_name, value.clone());
+                    if cvar_name.eq_ignore_ascii_case("mp_logfile") {
+                        self.logger
+                            .set_file_enabled(self.cvars.get_f32("mp_logfile") != 0.0);
+                    }
                     output("")
                 }
             };
@@ -542,15 +644,81 @@ impl<G: GameDll> Server<G> {
         }
     }
 
+    fn console_writeid(&mut self) -> ConsoleOutcome {
+        let filename = match resolve_ban_cfg_filename(
+            self.cvars.get_str("bannedcfgfile"),
+            "banned.cfg",
+        ) {
+            Ok(name) => name,
+            Err(err) => return output(err),
+        };
+        let body = self.bans.write_id_cfg(self.real_time);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = self.customizations.hpk_dir() {
+            let full = dir.join(&filename);
+            return match std::fs::write(&full, &body) {
+                Ok(()) => output(format!("Writing {filename}.\n")),
+                Err(_) => output(format!("Couldn't open {filename}\n")),
+            };
+        }
+        output(format!("Writing {filename}.\n{body}"))
+    }
+
+    fn console_writeip(&mut self) -> ConsoleOutcome {
+        let filename = match resolve_ban_cfg_filename(
+            self.cvars.get_str("listipcfgfile"),
+            "listip.cfg",
+        ) {
+            Ok(name) => name,
+            Err(err) => return output(err),
+        };
+        let body = self.bans.write_ip_cfg(self.real_time);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = self.customizations.hpk_dir() {
+            let full = dir.join(&filename);
+            return match std::fs::write(&full, &body) {
+                Ok(()) => output(format!("Writing {filename}.\n")),
+                Err(_) => output(format!("Couldn't open {filename}\n")),
+            };
+        }
+        output(format!("Writing {filename}.\n{body}"))
+    }
+
     fn console_log(&mut self, args: &[String]) -> ConsoleOutcome {
         match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("on") => {
+                let mp_logfile = self.cvars.get_f32("mp_logfile") != 0.0;
+                let logsdir = self.cvars.get_str("logsdir").to_string();
+                let game_dir = self.cfg.game_dir.clone();
+                let build = self.cfg.build;
                 self.logger.enabled = true;
-                self.logger.log(self.real_time, "Log file started");
-                output("Server logging enabled.\n")
+                if let Some(rel) = self.logger.open_log_file(
+                    self.real_time,
+                    &logsdir,
+                    &game_dir,
+                    build,
+                    mp_logfile,
+                ) {
+                    output(format!("Server logging data to file {rel}\n"))
+                } else if !mp_logfile {
+                    output("Server logging data to console.\n")
+                } else {
+                    self.logger.log(self.real_time, "Log file started");
+                    output("Server logging enabled.\n")
+                }
             }
             Some("off") => {
-                self.logger.log(self.real_time, "Log file closed");
+                if self.logger.enabled {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let had_file = self.logger.active_log_file().is_some();
+                    #[cfg(target_arch = "wasm32")]
+                    let had_file = false;
+                    if had_file {
+                        self.logger.close_log_file(self.real_time);
+                    } else {
+                        self.logger.log(self.real_time, "Log file closed");
+                    }
+                }
                 self.logger.enabled = false;
                 output("Server logging disabled.\n")
             }
