@@ -1,7 +1,7 @@
 //! Blocking UDP client for querying a GoldSrc Master Server (`0x31`).
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{MasterError, encode_query_request, parse_query_reply};
 
@@ -36,7 +36,21 @@ pub fn query_master_servers(
         let req = encode_query_request(region, cursor, filter);
         socket.send_to(&req, master)?;
 
-        let (len, _) = socket.recv_from(&mut buf)?;
+        let deadline = Instant::now() + timeout;
+        let len = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(MasterError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out waiting for master server reply",
+                )));
+            }
+            socket.set_read_timeout(Some(remaining))?;
+            let (len, from) = socket.recv_from(&mut buf)?;
+            if from == master {
+                break len;
+            }
+        };
         let (page, has_more) = parse_query_reply(&buf[..len])?;
         if page.is_empty() {
             break;

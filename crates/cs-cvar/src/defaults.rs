@@ -1651,7 +1651,13 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "sv_visiblemaxplayers",
         "-1",
         CVarFlags::NONE,
-        "Reported maxplayers in A2S_INFO (-1 = actual)",
+        "Reported maxplayers in A2S_INFO and master heartbeats (-1 = actual)",
+    );
+    reg.register(
+        "sv_region",
+        "255",
+        CVarFlags::NONE,
+        "Master server region code (0-7, 255 = world)",
     );
     reg.register("sv_tags", "", srv, "Server search tags");
     reg.register(
