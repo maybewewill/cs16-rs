@@ -323,7 +323,7 @@ const PY_BUILTINS = new Set([
   'set', 'list', 'dict', 'tuple', 'print', 'enumerate', 'sorted', 'sum', 'any', 'all'
 ]);
 
-const canvas = document.getElementById('playground-canvas');
+let canvas = document.getElementById('playground-canvas');
 const canvasOverlay = document.getElementById('canvas-overlay');
 const gpuPill = document.getElementById('gpu-pill');
 const gameStatusEl = document.getElementById('game-status');
@@ -695,18 +695,41 @@ function refreshMaps(preferredMap = '') {
   }
 }
 
-function ensureCanvasSize() {
+let lastResizedW = 0;
+let lastResizedH = 0;
+
+function ensureCanvasSize(forceSync = false) {
   if (!canvas || !cs16Web) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(1, Math.floor(rect.width * dpr));
   const h = Math.max(1, Math.floor(rect.height * dpr));
-  if (canvas.width !== w || canvas.height !== h) {
+  const canvasChanged = canvas.width !== w || canvas.height !== h;
+  if (canvasChanged) {
     canvas.width = w;
     canvas.height = h;
+  }
+  if (forceSync || canvasChanged || w !== lastResizedW || h !== lastResizedH) {
+    lastResizedW = w;
+    lastResizedH = h;
     cs16Web.resize?.(w, h);
   }
+}
+
+function replaceCanvasElement(oldCanvas) {
+  if (!oldCanvas || !oldCanvas.parentNode) return oldCanvas;
+  const fresh = document.createElement('canvas');
+  fresh.id = oldCanvas.id;
+  fresh.className = oldCanvas.className;
+  fresh.width = oldCanvas.width;
+  fresh.height = oldCanvas.height;
+  const inlineStyle = oldCanvas.getAttribute('style');
+  if (inlineStyle) {
+    fresh.setAttribute('style', inlineStyle);
+  }
+  oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
+  return fresh;
 }
 
 function startInstantDemo() {
@@ -896,18 +919,33 @@ async function main() {
   if (typeof ResizeObserver !== 'undefined' && canvas?.parentElement) {
     new ResizeObserver(() => ensureCanvasSize()).observe(canvas.parentElement);
   }
-  window.addEventListener('resize', ensureCanvasSize);
+  window.addEventListener('resize', () => ensureCanvasSize());
 
   try {
     await cs16Web.init(canvas);
+    ensureCanvasSize(true);
     if (gpuPill) {
       gpuPill.textContent = `Ready (${cs16Web.rendererInfo?.() || 'WebGPU/WebGL2'})`;
       gpuPill.className = 'pill ok';
     }
-  } catch (err) {
-    if (gpuPill) {
-      gpuPill.textContent = `GPU init failed: ${err}`;
-      gpuPill.className = 'pill err';
+  } catch (primaryErr) {
+    console.warn('Playground primary GPU init failed, retrying WebGL2 on fresh canvas:', primaryErr);
+    try {
+      canvas = replaceCanvasElement(canvas);
+      lastResizedW = 0;
+      lastResizedH = 0;
+      ensureCanvasSize();
+      await cs16Web.init(canvas, true);
+      ensureCanvasSize(true);
+      if (gpuPill) {
+        gpuPill.textContent = `Ready (${cs16Web.rendererInfo?.() || 'WebGL2'})`;
+        gpuPill.className = 'pill ok';
+      }
+    } catch (fallbackErr) {
+      if (gpuPill) {
+        gpuPill.textContent = `GPU init failed: ${fallbackErr}`;
+        gpuPill.className = 'pill err';
+      }
     }
   }
 
@@ -987,19 +1025,35 @@ async function main() {
     ).catch((err) => setOverlayAssetStatus(`Drop failed: ${err.message}`));
   });
 
+  let lastFrameErrMs = -Infinity;
+  let lastPerfAttrMs = -Infinity;
   function frame(nowMs) {
-    input.pollGamepadAndTouch();
-    cs16Web.stepAndRender?.(nowMs);
-    input.syncPointerLock(false);
-    const audioEvents = cs16Web.takeAudioEvents?.();
-    if (audio && audioEvents && audioEvents.length > 0) {
-      audio.processEvents(audioEvents);
+    try {
+      input.pollGamepadAndTouch();
+      cs16Web.stepAndRender?.(nowMs);
+      input.syncPointerLock(false);
+      if (nowMs - lastPerfAttrMs >= 500) {
+        lastPerfAttrMs = nowMs;
+        if (typeof cs16Web.perfStats === 'function' && canvas) {
+          canvas.dataset.perf = JSON.stringify(cs16Web.perfStats());
+        }
+      }
+      const audioEvents = cs16Web.takeAudioEvents?.();
+      if (audio && audioEvents && audioEvents.length > 0) {
+        audio.processEvents(audioEvents);
+      }
+      if (nowMs - lastTelemetryMs >= 250) {
+        lastTelemetryMs = nowMs;
+        pollModTelemetry();
+      }
+    } catch (err) {
+      if (nowMs - lastFrameErrMs >= 2000) {
+        lastFrameErrMs = nowMs;
+        console.error('cs16Web playground frame loop error:', err);
+      }
+    } finally {
+      requestAnimationFrame(frame);
     }
-    if (nowMs - lastTelemetryMs >= 250) {
-      lastTelemetryMs = nowMs;
-      pollModTelemetry();
-    }
-    requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 }

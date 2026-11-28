@@ -3,7 +3,7 @@
 //! full VGUI2 screens & console autocomplete, layout-independent `CVarRegistry` keybinds,
 //! gesture-gated 1-to-1 WebAudio event queueing, and headless `FrameView` generation.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -88,7 +88,104 @@ use glam::Vec3;
 use crate::input_web::{WebEguiBridge, WebInputState, compute_mouse_move_params, dom_code_digit};
 
 const MAX_STEP: f64 = 0.1;
+/// Upper bound on 100 Hz local listen-server simulation ticks executed inside a single browser
+/// animation frame. Prevents a single-threaded WASM hitch (>40 ms) from running 10 back-to-back
+/// ticks and locking the browser tab in a 0 FPS spiral-of-death.
+pub const MAX_LOCAL_STEPS_PER_FRAME: usize = 4;
 const WEB_ROOM_IR_SAMPLE_RATE: u32 = 22_050;
+
+/// Rolling performance snapshot exposed to JavaScript via `window.cs16Web.perfStats()`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WebPerfSnapshot {
+    pub fps: f64,
+    pub frame_ms: f64,
+    pub step_ms: f64,
+    pub ui_ms: f64,
+    pub render_ms: f64,
+    pub local_ticks: u32,
+}
+
+/// Lightweight rolling EMA frame-time tracker updated once per `step_and_render` call.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WebPerfTracker {
+    samples: u64,
+    fps: f64,
+    frame_ms: f64,
+    step_ms: f64,
+    ui_ms: f64,
+    render_ms: f64,
+    local_ticks: u32,
+}
+
+impl WebPerfTracker {
+    pub const fn new() -> Self {
+        Self {
+            samples: 0,
+            fps: 0.0,
+            frame_ms: 0.0,
+            step_ms: 0.0,
+            ui_ms: 0.0,
+            render_ms: 0.0,
+            local_ticks: 0,
+        }
+    }
+
+    /// Records a single animation frame's wall-clock interval (`frame_interval_ms`), phase CPU
+    /// durations (`step_ms`, `ui_ms`, `render_ms`), and `local_ticks` stepped this frame.
+    pub fn record_frame(
+        &mut self,
+        frame_interval_ms: f64,
+        step_ms: f64,
+        ui_ms: f64,
+        render_ms: f64,
+        local_ticks: u32,
+    ) {
+        let clean = |v: f64| if v.is_finite() && v >= 0.0 { v } else { 0.0 };
+        let step_ms = clean(step_ms);
+        let ui_ms = clean(ui_ms);
+        let render_ms = clean(render_ms);
+        let cpu_ms = step_ms + ui_ms + render_ms;
+        let dt_ms = if frame_interval_ms.is_finite() && frame_interval_ms > 0.0 {
+            frame_interval_ms.clamp(0.1, 5000.0)
+        } else {
+            cpu_ms.max(0.1)
+        };
+        let inst_fps = (1000.0 / dt_ms).clamp(0.0, 1000.0);
+
+        if self.samples == 0 {
+            self.fps = inst_fps;
+            self.frame_ms = dt_ms;
+            self.step_ms = step_ms;
+            self.ui_ms = ui_ms;
+            self.render_ms = render_ms;
+        } else {
+            const ALPHA: f64 = 0.15;
+            let keep = 1.0 - ALPHA;
+            self.fps = self.fps * keep + inst_fps * ALPHA;
+            self.frame_ms = self.frame_ms * keep + dt_ms * ALPHA;
+            self.step_ms = self.step_ms * keep + step_ms * ALPHA;
+            self.ui_ms = self.ui_ms * keep + ui_ms * ALPHA;
+            self.render_ms = self.render_ms * keep + render_ms * ALPHA;
+        }
+        self.local_ticks = local_ticks;
+        self.samples = self.samples.saturating_add(1);
+    }
+
+    pub fn snapshot(&self) -> WebPerfSnapshot {
+        WebPerfSnapshot {
+            fps: self.fps,
+            frame_ms: self.frame_ms,
+            step_ms: self.step_ms,
+            ui_ms: self.ui_ms,
+            render_ms: self.render_ms,
+            local_ticks: self.local_ticks,
+        }
+    }
+
+    pub fn sample_count(&self) -> u64 {
+        self.samples
+    }
+}
 
 /// Plain audio event forwarded to the browser's `WebAudioMixer`.
 #[derive(Debug, Clone, PartialEq)]
@@ -332,6 +429,7 @@ pub struct StepOutput {
     pub view: Option<FrameView>,
     pub new_registry: Option<ModelRegistry>,
     pub map_sync: MapSyncAction,
+    pub local_ticks: u32,
 }
 
 /// Complete non-GPU web client state, shared between native tests and the `wasm32` canvas loop.
@@ -426,6 +524,9 @@ pub struct WebClientState {
     pub pending_screenshot: Option<String>,
     pub hd_models_dirty: bool,
     pub last_connect_addr: Option<String>,
+    synced_aliases: Vec<(String, String)>,
+    wav_loop_cache: HashMap<String, (Option<f64>, Option<f64>)>,
+    wav_dur_cache: HashMap<String, f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -552,6 +653,9 @@ impl WebClientState {
             pending_screenshot: None,
             hd_models_dirty: false,
             last_connect_addr: None,
+            synced_aliases: Vec::new(),
+            wav_loop_cache: HashMap::new(),
+            wav_dur_cache: HashMap::new(),
         }
     }
 
@@ -665,6 +769,9 @@ impl WebClientState {
             Some(vfs) => {
                 pack.mount_as_fallback(vfs);
                 self.available_maps = vfs.list_maps();
+                self.vgui_rt.invalidate_cache();
+                self.wav_loop_cache.clear();
+                self.wav_dur_cache.clear();
             }
             None => {
                 let vfs = pack.to_vfs();
@@ -720,6 +827,8 @@ impl WebClientState {
         self.command_menu_ui.load_from_vfs(vfs);
         self.overview_tex = None;
         self.overview_map_name.clear();
+        self.wav_loop_cache.clear();
+        self.wav_dur_cache.clear();
     }
 
     /// Executes the GoldSrc startup config chain (`valve.rc` -> `config.cfg` -> `autoexec.cfg` ->
@@ -777,9 +886,10 @@ impl WebClientState {
     /// Persists full `write_config_cfg()` to `ConfigStorage` (`localStorage` in browsers).
     pub fn save_config(&mut self) {
         let data = self.write_config_cfg();
-        if self.storage.save("config.cfg", &data).is_ok() {
-            self.cvars.clear_dirty();
-        }
+        let _ = self.storage.save("config.cfg", &data);
+        // Always clear dirty even if storage fails (e.g. private browsing / quota exceeded)
+        // so `draw_ui` does not re-serialize and throw on every single animation frame.
+        self.cvars.clear_dirty();
     }
 
     pub fn list_maps(&self) -> Vec<String> {
@@ -1177,19 +1287,7 @@ impl WebClientState {
         if matches!(self.session, SessionMode::Idle) {
             return;
         }
-        let userinfo_pairs: Vec<(String, String)> = if full {
-            let vars: Vec<(String, String)> = self
-                .cvars
-                .userinfo_vars()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            let _ = self.cvars.take_dirty_userinfo();
-            vars
-        } else {
-            self.cvars.take_dirty_userinfo()
-        };
-        let dirty_server = self.cvars.take_dirty_server();
-        let mirror_names = [
+        const MIRROR_NAMES: [&str; 21] = [
             "cl_cmdrate",
             "cl_timeout",
             "cl_nopred",
@@ -1212,17 +1310,44 @@ impl WebClientState {
             "cl_filterstuffcmd",
             "cl_trace_stufftext",
         ];
-        let mirror_vals: Vec<(&str, String)> = mirror_names
-            .iter()
-            .map(|&name| (name, self.cvars.get_str(name).to_string()))
-            .collect();
+        let userinfo_pairs: Vec<(String, String)> = if full {
+            let vars: Vec<(String, String)> = self
+                .cvars
+                .userinfo_vars()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let _ = self.cvars.take_dirty_userinfo();
+            vars
+        } else {
+            self.cvars.take_dirty_userinfo()
+        };
+        let dirty_server = self.cvars.take_dirty_server();
         // Stuffed text resolves the user's aliases before commands (`alias` / `+alias`).
-        let aliases: Vec<(String, String)> = self
-            .cvars
-            .alias_pairs()
-            .map(|(n, b)| (n.to_string(), b.to_string()))
-            .collect();
+        // Compare against `self.synced_aliases` without allocating when unchanged.
+        let aliases_changed = full || {
+            let mut iter = self.cvars.alias_pairs();
+            let mut same = true;
+            for (sn, sb) in &self.synced_aliases {
+                match iter.next() {
+                    Some((n, b)) if n == sn.as_str() && b == sb.as_str() => {}
+                    _ => {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            !(same && iter.next().is_none())
+        };
+        if aliases_changed {
+            self.synced_aliases = self
+                .cvars
+                .alias_pairs()
+                .map(|(n, b)| (n.to_string(), b.to_string()))
+                .collect();
+        }
 
+        let cvars = &self.cvars;
+        let synced_aliases = &self.synced_aliases;
         match &mut self.session {
             SessionMode::Idle => {}
             SessionMode::Local { game, .. } => {
@@ -1230,22 +1355,28 @@ impl WebClientState {
                     let _ = game.console(&format!("{k} {v}"));
                 }
                 let conn = game.connection_mut();
-                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
+                if aliases_changed {
+                    conn.set_aliases(synced_aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
+                }
                 for (k, v) in &userinfo_pairs {
                     conn.set_userinfo_live(k, v);
                 }
-                for (name, desired) in &mirror_vals {
+                for name in MIRROR_NAMES {
+                    let desired = cvars.get_str(name);
                     if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
                         conn.set_cvar(name, desired);
                     }
                 }
             }
             SessionMode::Remote { conn, .. } => {
-                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
+                if aliases_changed {
+                    conn.set_aliases(synced_aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
+                }
                 for (k, v) in &userinfo_pairs {
                     conn.set_userinfo_live(k, v);
                 }
-                for (name, desired) in &mirror_vals {
+                for name in MIRROR_NAMES {
+                    let desired = cvars.get_str(name);
                     if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
                         conn.set_cvar(name, desired);
                     }
@@ -1265,6 +1396,7 @@ impl WebClientState {
         }
         self.session = SessionMode::Idle;
         self.p2p_host = false;
+        self.synced_aliases.clear();
         self.loaded_map = None;
         self.loaded_bsp = None;
         self.collision = None;
@@ -2063,8 +2195,19 @@ impl WebClientState {
         self.loaded_map.as_deref()
     }
 
+    pub fn loaded_bsp(&self) -> Option<&Arc<BspMap>> {
+        self.loaded_bsp.as_ref()
+    }
+
     pub fn mark_map_loaded(&mut self, map_name: &str) {
         self.loaded_map = Some(map_name.to_string());
+        let target_norm = normalize_map_name(map_name);
+        if let Some(existing_bsp) = &self.loaded_bsp
+            && self.collision.is_some()
+            && normalize_map_name(&existing_bsp.name).eq_ignore_ascii_case(&target_norm)
+        {
+            return;
+        }
         if let Some(vfs) = &self.vfs
             && let Ok(bsp) = BspMap::load(vfs, map_name)
         {
@@ -2819,6 +2962,7 @@ impl WebClientState {
             .input
             .build_usercmd(&mut self.camera, dt, interp, &speeds, 180.0);
 
+        let mut local_ticks = 0u32;
         match &mut self.session {
             SessionMode::Idle => {}
             SessionMode::Local { game, pending } => {
@@ -2827,10 +2971,18 @@ impl WebClientState {
                     conn.queue_cmd(cmd);
                 }
                 *pending += dt;
-                while *pending >= FRAME_SECS {
+                let mut steps = 0usize;
+                while *pending >= FRAME_SECS && steps < MAX_LOCAL_STEPS_PER_FRAME {
                     game.step();
                     *pending -= FRAME_SECS;
+                    steps += 1;
                 }
+                if *pending >= FRAME_SECS {
+                    // Drain any excess backlog after hitting the per-frame cap so slow single-threaded
+                    // WASM frames gracefully slow game-time instead of spiraling to 0 FPS.
+                    *pending = 0.0;
+                }
+                local_ticks = steps as u32;
             }
             SessionMode::Remote { conn, now, .. } => {
                 if conn.state() == &ConnState::InGame {
@@ -3304,6 +3456,7 @@ impl WebClientState {
             view: built_view,
             new_registry,
             map_sync,
+            local_ticks,
         }
     }
 
@@ -3344,10 +3497,30 @@ impl WebClientState {
         let center_life = f64::from(self.cvar_f32_clamped("scr_centertime", 2.0, 0.5, 15.0));
         let in_game = self.is_in_game();
         let local_slot1 = self.local_slot().map(|s| s + 1);
-        let names = match &self.session {
+        let need_names = match &self.session {
             SessionMode::Idle => return,
-            SessionMode::Local { game, .. } => extract_names(game.connection().userinfos()),
-            SessionMode::Remote { conn, .. } => extract_names(conn.userinfos()),
+            SessionMode::Local { game, .. } => game
+                .connection()
+                .fx()
+                .hud
+                .text
+                .iter()
+                .any(|l| l.dest == 3 || l.dest == 5),
+            SessionMode::Remote { conn, .. } => conn
+                .fx()
+                .hud
+                .text
+                .iter()
+                .any(|l| l.dest == 3 || l.dest == 5),
+        };
+        let names = if need_names {
+            match &self.session {
+                SessionMode::Idle => BTreeMap::new(),
+                SessionMode::Local { game, .. } => extract_names(game.connection().userinfos()),
+                SessionMode::Remote { conn, .. } => extract_names(conn.userinfos()),
+            }
+        } else {
+            BTreeMap::new()
         };
         let hud = match &mut self.session {
             SessionMode::Idle => return,
@@ -3888,35 +4061,43 @@ impl WebClientState {
     }
 
     /// Converts WAV `cue ` / `smpl` loop frames to **seconds** using the WAV's native `sample_rate`.
-    fn wav_loop_points_sec(&self, path: &str) -> (Option<f64>, Option<f64>) {
+    fn wav_loop_points_sec(&mut self, path: &str) -> (Option<f64>, Option<f64>) {
         let Some(vfs) = &self.vfs else {
             return (None, None);
         };
         let norm = normalize_sound_path(path);
-        let Ok(bytes) = vfs.read_bytes(&norm) else {
-            return (None, None);
-        };
-        if let Some((start, end, rate)) = parse_wav_loop_points(&bytes) {
-            let sr = f64::from(rate.max(1));
-            (Some(start as f64 / sr), Some(end as f64 / sr))
-        } else {
-            (None, None)
+        if let Some(&cached) = self.wav_loop_cache.get(&norm) {
+            return cached;
         }
+        let parsed = vfs
+            .read_bytes(&norm)
+            .ok()
+            .and_then(|bytes| parse_wav_loop_points(&bytes))
+            .map_or((None, None), |(start, end, rate)| {
+                let sr = f64::from(rate.max(1));
+                (Some(start as f64 / sr), Some(end as f64 / sr))
+            });
+        self.wav_loop_cache.insert(norm, parsed);
+        parsed
     }
 
-    fn wav_duration_sec(&self, path: &str) -> f32 {
+    fn wav_duration_sec(&mut self, path: &str) -> f32 {
         let Some(vfs) = &self.vfs else {
             return 0.35;
         };
         let norm = normalize_sound_path(path);
-        let Ok(bytes) = vfs.read_bytes(&norm) else {
-            return 0.35;
-        };
-        if let Ok(w) = cs_client::audio::decode_wav(&bytes) {
-            w.frame_count() as f32 / w.sample_rate.max(1) as f32
-        } else {
-            0.35
+        if let Some(&cached) = self.wav_dur_cache.get(&norm) {
+            return cached;
         }
+        let dur = vfs
+            .read_bytes(&norm)
+            .ok()
+            .and_then(|bytes| cs_client::audio::decode_wav(&bytes).ok())
+            .map_or(0.35, |w| {
+                w.frame_count() as f32 / w.sample_rate.max(1) as f32
+            });
+        self.wav_dur_cache.insert(norm, dur);
+        dur
     }
 
     fn is_occluded(&self, listener: [f32; 3], pos: [f32; 3]) -> bool {
@@ -4456,6 +4637,7 @@ impl WebClientState {
             let scoped = fv.fov.is_finite() && fv.fov > 0.0 && fv.fov <= 40.0;
             let alive = fv.alive;
             let observer_mode = fv.observer_mode;
+            let show_scores = self.input.actions.contains("showscores") || self.scoreboard_toggled;
             let (
                 hud_health,
                 hud_hidden,
@@ -4508,15 +4690,32 @@ impl WebClientState {
                     let has_team = l_team
                         .as_deref()
                         .is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case("UNASSIGNED"));
-                    let (rows, ct_s, t_s) = build_score_rows(h, &names, local_slot, local_ping_ms);
-                    let mut hp = h.player_health.clone();
-                    let mut acct = h.player_money.clone();
-                    if let Some(s0) = local_slot {
-                        let pid1 = s0.saturating_add(1);
-                        hp.entry(pid1).or_insert_with(|| i32::from(h.health));
-                        acct.entry(pid1).or_insert(h.money);
-                    }
+                    let (rows, ct_s, t_s, hp, acct) = if show_scores {
+                        let (rows, ct_s, t_s) =
+                            build_score_rows(h, &names, local_slot, local_ping_ms);
+                        let mut hp = h.player_health.clone();
+                        let mut acct = h.player_money.clone();
+                        if let Some(s0) = local_slot {
+                            let pid1 = s0.saturating_add(1);
+                            hp.entry(pid1).or_insert_with(|| i32::from(h.health));
+                            acct.entry(pid1).or_insert(h.money);
+                        }
+                        (rows, ct_s, t_s, hp, acct)
+                    } else {
+                        (
+                            Vec::new(),
+                            h.team_scores.get("CT").copied().unwrap_or(0),
+                            h.team_scores.get("TERRORIST").copied().unwrap_or(0),
+                            BTreeMap::new(),
+                            BTreeMap::new(),
+                        )
+                    };
                     let motd = self.motd_ui.open.then(|| h.motd.clone());
+                    let hostname = if show_scores || self.motd_ui.open {
+                        h.server_name.clone()
+                    } else {
+                        String::new()
+                    };
                     (
                         i32::from(h.health),
                         h.hidden,
@@ -4524,7 +4723,7 @@ impl WebClientState {
                         h.night_vision,
                         h.money,
                         active_vgui,
-                        h.server_name.clone(),
+                        hostname,
                         h.round_seconds_left(sess_now).max(0.0) as u32,
                         h.spec_health,
                         l_team,
@@ -4624,12 +4823,11 @@ impl WebClientState {
             let chat_times: Vec<f64> = self.hud_chat.iter().map(|(_, t)| *t).collect();
             let chat: Vec<String> = chat_entries.iter().map(|c| c.text.clone()).collect();
             let notify: Vec<String> = self.hud_notify.iter().map(|(n, _)| n.clone()).collect();
-            let center = self.hud_center.as_ref().map(|(c, _)| c.clone());
-            let pickups = self.hud_pickups.clone();
+            let center = self.hud_center.as_ref().map(|(c, _)| c.as_str());
 
-            // Draw HUD + overview map using shared `VguiRuntime` (`VguiFontAtlas`).
-            let hud_snapshot = self.with_hud(Clone::clone);
-            if let Some(h) = &hud_snapshot {
+            // Draw HUD + overview map using shared `VguiRuntime` (`VguiFontAtlas`),
+            // borrowing `&HudState` disjointly from `self.session` without cloning `HudState`.
+            if let Some(h) = session_hud(&self.session) {
                 let hv = HudView {
                     hud: h,
                     now: sess_now,
@@ -4639,7 +4837,7 @@ impl WebClientState {
                     feed: &deaths,
                     chat: &chat,
                     notify: &notify,
-                    center: center.as_deref(),
+                    center,
                     weapon_switch_timer: 0.0,
                     alive,
                     scoped,
@@ -4657,7 +4855,7 @@ impl WebClientState {
                     death_times: Some(&death_times),
                     chat_times: Some(&chat_times),
                     chat_input_open: self.chat_ui.open,
-                    pickup_history: &pickups,
+                    pickup_history: &self.hud_pickups,
                     observer_mode,
                     local_team: local_team_owned.as_deref(),
                     ..Default::default()
@@ -4782,41 +4980,46 @@ impl WebClientState {
                 }
             }
 
-            let voice_teams: BTreeMap<u8, String> = self
-                .with_hud(|h| {
-                    h.players
-                        .iter()
-                        .map(|(&slot, p)| (slot, p.team.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
             let speakers = self.voice.active_speakers(sess_now);
             let local_talking = self.voice.is_local_transmitting(sess_now);
-            let voice_pl_tex =
-                self.vgui_rt
-                    .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
-            let voice_spk_tex = self
-                .vgui_rt
-                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/speaker4.tga")
-                .or_else(|| {
+            if local_talking || !speakers.is_empty() {
+                let voice_teams: BTreeMap<u8, String> = self
+                    .with_hud(|h| {
+                        h.players
+                            .iter()
+                            .map(|(&slot, p)| (slot, p.team.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let voice_pl_tex =
                     self.vgui_rt
-                        .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_sv.tga")
-                });
-            let voice_hud_font_h = r
-                .hud_sprites
-                .and_then(|sp| sp.font_height_for_width(ctx.content_rect().width()));
-            draw_voice_speakers_retail(
-                ctx,
-                &names,
-                &voice_teams,
-                &speakers,
-                local_talking,
-                voice_pl_tex.as_ref(),
-                voice_spk_tex.as_ref(),
-                voice_hud_font_h,
-                Some(&mut self.vgui_rt),
-                self.vfs.as_ref(),
-            );
+                        .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
+                let voice_spk_tex = self
+                    .vgui_rt
+                    .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/speaker4.tga")
+                    .or_else(|| {
+                        self.vgui_rt.ensure_texture(
+                            ctx,
+                            self.vfs.as_ref(),
+                            "gfx/vgui/icntlk_sv.tga",
+                        )
+                    });
+                let voice_hud_font_h = r
+                    .hud_sprites
+                    .and_then(|sp| sp.font_height_for_width(ctx.content_rect().width()));
+                draw_voice_speakers_retail(
+                    ctx,
+                    &names,
+                    &voice_teams,
+                    &speakers,
+                    local_talking,
+                    voice_pl_tex.as_ref(),
+                    voice_spk_tex.as_ref(),
+                    voice_hud_font_h,
+                    Some(&mut self.vgui_rt),
+                    self.vfs.as_ref(),
+                );
+            }
             draw_mod_hud(ctx, &self.last_mod_hud);
 
             if let Some(styled) = &styled_menu_now {
@@ -4846,8 +5049,7 @@ impl WebClientState {
                 let spec_players: Vec<(u8, String)> =
                     names.iter().map(|(&k, v)| (k + 1, v.clone())).collect();
                 let sidebar_players: Vec<SpecSidebarPlayer> = if show_spec_bars {
-                    hud_snapshot
-                        .as_ref()
+                    session_hud(&self.session)
                         .map(|h| {
                             collect_spec_sidebar_players(
                                 h,
@@ -4952,7 +5154,6 @@ impl WebClientState {
                 }
             }
 
-            let show_scores = self.input.actions.contains("showscores") || self.scoreboard_toggled;
             if show_scores {
                 let sb_ctx = ScoreboardRenderCtx {
                     vfs: self.vfs.as_ref(),
@@ -5073,9 +5274,11 @@ impl WebClientState {
         }
 
         // Options Dialog (all 7 tabs: Multiplayer, Audio, Video, Aim, Keyboard, Voice, Content).
-        self.options_ui.set_gpu_info(r.gpu_adapter, r.gpu_backend);
-        self.options_ui
-            .set_rtx_capability(r.rtx_supported, r.rtx_unavailable_reason);
+        if self.options_ui.open {
+            self.options_ui.set_gpu_info(r.gpu_adapter, r.gpu_backend);
+            self.options_ui
+                .set_rtx_capability(r.rtx_supported, r.rtx_unavailable_reason);
+        }
         self.options_ui.show(
             ctx,
             &mut self.vgui_rt,
@@ -5398,6 +5601,14 @@ fn extract_lj_sample<T: cs_transport::PacketTransport>(
         airaccel,
         maxspeed,
     ))
+}
+
+fn session_hud(session: &SessionMode) -> Option<&HudState> {
+    match session {
+        SessionMode::Idle => None,
+        SessionMode::Local { game, .. } => Some(&game.connection().fx().hud),
+        SessionMode::Remote { conn, .. } => Some(&conn.fx().hud),
+    }
 }
 
 fn build_score_rows(
@@ -6872,5 +7083,101 @@ mod tests {
         assert!(!out.shapes.is_empty());
         out.textures_delta.clear();
         st.inset_texture_id = None;
+    }
+
+    #[test]
+    fn local_tick_cap_prevents_spiral_of_death() {
+        let mut st = WebClientState::default();
+        let _ = st.start_instant_demo(2).expect("start_instant_demo");
+
+        // A slow frame (`dt = 0.1` = 10 ticks at 100 Hz) must execute at most
+        // `MAX_LOCAL_STEPS_PER_FRAME` (4) ticks and clear residual accumulator so the next frame
+        // does not inherit a runaway backlog.
+        let out_spike = st.step(0.1);
+        assert_eq!(
+            out_spike.local_ticks, MAX_LOCAL_STEPS_PER_FRAME as u32,
+            "large dt spike must cap local ticks at MAX_LOCAL_STEPS_PER_FRAME"
+        );
+        if let SessionMode::Local { pending, .. } = &st.session {
+            assert_eq!(
+                *pending, 0.0,
+                "residual accumulator must reset to 0.0 after hitting per-frame cap"
+            );
+        } else {
+            panic!("expected Local session");
+        }
+
+        // Next sub-tick frame (5 ms < 10 ms) runs 0 ticks — proving backlog was drained.
+        let out_small = st.step(0.005);
+        assert_eq!(out_small.local_ticks, 0);
+
+        // Normal 60 Hz frame pacing (16 ms) preserves fractional remainder cleanly:
+        // 5 ms carried + 16 ms = 21 ms -> 2 ticks (1 ms left); then +16 ms = 17 ms -> 1 tick.
+        let out_60_a = st.step(0.016);
+        assert_eq!(out_60_a.local_ticks, 2);
+        let out_60_b = st.step(0.016);
+        assert_eq!(out_60_b.local_ticks, 1);
+    }
+
+    #[test]
+    fn perf_tracker_rolling_counters_and_sanitization() {
+        let mut tracker = WebPerfTracker::new();
+        assert_eq!(tracker.sample_count(), 0);
+        assert_eq!(tracker.snapshot(), WebPerfSnapshot::default());
+
+        // First frame seeds the EMA directly.
+        tracker.record_frame(16.0, 2.0, 1.0, 3.0, 2);
+        let s1 = tracker.snapshot();
+        assert_eq!(tracker.sample_count(), 1);
+        assert!((s1.fps - 62.5).abs() < 1e-6);
+        assert!((s1.frame_ms - 16.0).abs() < 1e-6);
+        assert!((s1.step_ms - 2.0).abs() < 1e-6);
+        assert!((s1.ui_ms - 1.0).abs() < 1e-6);
+        assert!((s1.render_ms - 3.0).abs() < 1e-6);
+        assert_eq!(s1.local_ticks, 2);
+
+        // Subsequent slow frame (250 ms = 4 FPS) moves EMA downward truthfully (not masked at 10 FPS).
+        tracker.record_frame(250.0, 120.0, 30.0, 80.0, 4);
+        let s2 = tracker.snapshot();
+        assert!(s2.fps < s1.fps);
+        assert!(s2.frame_ms > s1.frame_ms);
+        assert!(s2.step_ms > s1.step_ms);
+        assert!(s2.ui_ms > s1.ui_ms);
+        assert!(s2.render_ms > s1.render_ms);
+        assert_eq!(s2.local_ticks, 4);
+
+        // Non-finite / negative values must never poison rolling averages with NaN or Inf.
+        tracker.record_frame(f64::NAN, -5.0, f64::INFINITY, -1.0, 0);
+        let s3 = tracker.snapshot();
+        assert!(s3.fps.is_finite() && s3.fps >= 0.0);
+        assert!(s3.frame_ms.is_finite() && s3.frame_ms >= 0.0);
+        assert!(s3.step_ms.is_finite() && s3.step_ms >= 0.0);
+        assert!(s3.ui_ms.is_finite() && s3.ui_ms >= 0.0);
+        assert!(s3.render_ms.is_finite() && s3.render_ms >= 0.0);
+    }
+
+    #[test]
+    fn save_config_clears_dirty_even_on_storage_error() {
+        struct FailingStorage;
+        impl ConfigStorage for FailingStorage {
+            fn load(&self, _key: &str) -> Option<String> {
+                None
+            }
+            fn save(&mut self, _key: &str, _value: &str) -> Result<(), String> {
+                Err("QuotaExceededError".to_string())
+            }
+            fn remove(&mut self, _key: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let mut st = WebClientState::new(Box::new(FailingStorage));
+        st.cvars.set("sensitivity", "2.5");
+        assert!(st.cvars.is_dirty());
+        st.save_config();
+        assert!(
+            !st.cvars.is_dirty(),
+            "failed localStorage write must still clear dirty flag to prevent per-frame retry stall"
+        );
     }
 }

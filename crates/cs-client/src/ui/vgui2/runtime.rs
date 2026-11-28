@@ -3,7 +3,7 @@
 //! renders crisp GDI-calibrated scheme fonts (`VguiFontAtlas` + `marlett.ttf`), paints
 //! `BackgroundPanel.res`, borders, controls, and emits UI hover/click/release sounds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cs_assets::scheme::{LocalizationTable, VguiScheme, load_image_rgba};
 use cs_assets::vgui_font::{SchemeFontSet, load_marlett_font};
@@ -259,12 +259,14 @@ pub struct TrackerButtonCfg<'a> {
 /// VGUI2 declarative `.res` layout interpreter + dual-scheme font/asset/sound runtime.
 pub struct VguiRuntime {
     docs: HashMap<String, VguiResDocument>,
+    missing_docs: HashSet<String>,
     pub scheme_fonts: SchemeFontSet,
     pub tracker_scheme: VguiScheme,
     pub client_scheme: VguiScheme,
     pub font_atlas: VguiFontAtlas,
     pub states: HashMap<String, VguiControlState>,
     textures: HashMap<String, TextureHandle>,
+    missing_textures: HashSet<String>,
     brand_panel_logo: Option<Option<TextureHandle>>,
     events: Vec<VguiEvent>,
     ui_sounds: Vec<VguiUiSound>,
@@ -298,12 +300,14 @@ impl VguiRuntime {
     pub fn new() -> Self {
         Self {
             docs: HashMap::new(),
+            missing_docs: HashSet::new(),
             scheme_fonts: SchemeFontSet::default(),
             tracker_scheme: VguiScheme::default(),
             client_scheme: VguiScheme::default(),
             font_atlas: VguiFontAtlas::new(),
             states: HashMap::new(),
             textures: HashMap::new(),
+            missing_textures: HashSet::new(),
             brand_panel_logo: None,
             events: Vec::new(),
             ui_sounds: Vec::new(),
@@ -368,7 +372,9 @@ impl VguiRuntime {
     /// Clear cached `.res` layouts (e.g. after mounting server/mod resource packs or GPU backend rebuild).
     pub fn invalidate_cache(&mut self) {
         self.docs.clear();
+        self.missing_docs.clear();
         self.textures.clear();
+        self.missing_textures.clear();
         self.brand_panel_logo = None;
         self.font_atlas.clear();
         super::fallback_text::clear();
@@ -378,7 +384,13 @@ impl VguiRuntime {
     pub fn load_res(&mut self, vfs: &Vfs, path: &str) -> Option<&VguiResDocument> {
         let key = path.replace('\\', "/").to_ascii_lowercase();
         if !self.docs.contains_key(&key) {
-            let doc = VguiResDocument::load_from_vfs(vfs, &key)?;
+            if self.missing_docs.contains(&key) {
+                return None;
+            }
+            let Some(doc) = VguiResDocument::load_from_vfs(vfs, &key) else {
+                self.missing_docs.insert(key);
+                return None;
+            };
             self.docs.insert(key.clone(), doc);
         }
         self.docs.get(&key)
@@ -386,6 +398,7 @@ impl VguiRuntime {
 
     pub fn insert_res(&mut self, path: &str, text: &str) {
         let key = path.replace('\\', "/").to_ascii_lowercase();
+        self.missing_docs.remove(&key);
         let doc = VguiResDocument::parse(&key, text);
         self.docs.insert(key, doc);
     }
@@ -591,11 +604,17 @@ impl VguiRuntime {
             return Some(tex.clone());
         }
         let vfs = vfs?;
-        let img = load_image_rgba(vfs, &norm)
+        if self.missing_textures.contains(&norm) {
+            return None;
+        }
+        let Ok(img) = load_image_rgba(vfs, &norm)
             .or_else(|_| load_image_rgba(vfs, &format!("{norm}.tga")))
             .or_else(|_| load_image_rgba(vfs, &format!("{norm}.bmp")))
             .or_else(|_| load_image_rgba(vfs, &format!("{norm}.png")))
-            .ok()?;
+        else {
+            self.missing_textures.insert(norm);
+            return None;
+        };
         let col = egui::ColorImage::from_rgba_unmultiplied(
             [img.width as usize, img.height as usize],
             &img.rgba,

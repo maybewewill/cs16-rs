@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cs_assets::bsp::BspMap;
 use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background_hd};
@@ -20,7 +21,7 @@ use wasm_bindgen_futures::future_to_promise;
 use web_sys::HtmlCanvasElement;
 
 use crate::render_frame::build_web_render_frame;
-use crate::state::{MapSyncAction, WebAudioEvent, WebClientState, WebUiRenderCtx};
+use crate::state::{MapSyncAction, WebAudioEvent, WebClientState, WebPerfTracker, WebUiRenderCtx};
 
 type OnKeyClosure =
     Closure<dyn FnMut(String, bool, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> bool>;
@@ -37,6 +38,11 @@ struct WebRuntime {
     vgui_palette: VguiPalette,
     clock: WebClock,
     last_ms: Option<f64>,
+    perf: WebPerfTracker,
+    cached_adapter: String,
+    cached_backend: String,
+    cached_rtx_supported: bool,
+    cached_rtx_reason: Option<String>,
     fog_sync: cs_client::render::fog::FogSync,
     movevars_cvar_sync: cs_client::world_range::MovevarsCvarSync,
 }
@@ -60,9 +66,37 @@ impl WebRuntime {
             vgui_palette,
             clock: WebClock::new(),
             last_ms: None,
+            perf: WebPerfTracker::new(),
+            cached_adapter: "WebGPU/WebGL2".to_string(),
+            cached_backend: "Web".to_string(),
+            cached_rtx_supported: false,
+            cached_rtx_reason: None,
             fog_sync: cs_client::render::fog::FogSync::default(),
             movevars_cvar_sync: Default::default(),
         }
+    }
+}
+
+/// Probes whether browser WebGPU exposes a non-CPU hardware adapter WITHOUT touching `<canvas>`
+/// (so falling back to `wgpu::Backends::GL` leaves the canvas untainted for WebGL2).
+async fn probe_webgpu_hardware_adapter() -> bool {
+    if !wgpu::util::is_browser_webgpu_supported().await {
+        return false;
+    }
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+    let probe_instance = wgpu::Instance::new(desc);
+    match probe_instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+    {
+        Ok(adapter) => adapter.get_info().device_type != wgpu::DeviceType::Cpu,
+        Err(_) => false,
     }
 }
 
@@ -101,12 +135,13 @@ pub fn install() {
     let rt = Rc::new(RefCell::new(WebRuntime::new()));
     let api = Object::new();
 
-    // init(canvas) -> Promise<void>
+    // init(canvas, forceWebGl2?) -> Promise<void>
     {
         let rt_c = Rc::clone(&rt);
-        let closure: Closure<dyn FnMut(JsValue) -> JsValue> =
-            Closure::new(move |canvas_val: JsValue| {
+        let closure: Closure<dyn FnMut(JsValue, JsValue) -> JsValue> =
+            Closure::new(move |canvas_val: JsValue, force_webgl2_val: JsValue| {
                 let rt_inner = Rc::clone(&rt_c);
+                let force_webgl2 = force_webgl2_val.as_bool().unwrap_or(false);
                 let promise = future_to_promise(async move {
                     let canvas: HtmlCanvasElement = canvas_val
                         .dyn_into()
@@ -114,8 +149,23 @@ pub fn install() {
                     let width = canvas.width().max(1);
                     let height = canvas.height().max(1);
 
+                    // Stage 1: probe WebGPU hardware support WITHOUT touching `<canvas>`.
+                    // In `wgpu 30`, `Backends::BROWSER_WEBGPU | Backends::GL` selects WebGPU as
+                    // soon as `navigator.gpu` exists and immediately calls `getContext("webgpu")`
+                    // on `<canvas>`, permanently preventing WebGL2 fallback if WebGPU has no
+                    // hardware adapter.
+                    let use_webgpu = if force_webgl2 {
+                        false
+                    } else {
+                        probe_webgpu_hardware_adapter().await
+                    };
+
                     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                    desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+                    desc.backends = if use_webgpu {
+                        wgpu::Backends::BROWSER_WEBGPU
+                    } else {
+                        wgpu::Backends::GL
+                    };
                     let instance = wgpu::Instance::new(desc);
                     let surface = instance
                         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
@@ -124,7 +174,13 @@ pub fn install() {
                     let renderer = Renderer::new_from_surface(&instance, surface, width, height)
                         .await
                         .map_err(|e| JsValue::from_str(&e))?;
-                    rt_inner.borrow_mut().renderer = Some(renderer);
+                    let mut g = rt_inner.borrow_mut();
+                    g.cached_adapter = renderer.adapter_name.clone();
+                    g.cached_backend = renderer.backend_name.clone();
+                    g.cached_rtx_supported = renderer.rtx_supported();
+                    g.cached_rtx_reason = renderer.rtx_unavailable_reason().map(str::to_string);
+                    g.renderer = Some(renderer);
+                    g.last_ms = None;
                     Ok(JsValue::UNDEFINED)
                 });
                 promise.into()
@@ -145,6 +201,64 @@ pub fn install() {
         let _ = Reflect::set(
             &api,
             &JsValue::from_str("rendererInfo"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // perfStats() -> { fps, frameMs, stepMs, uiMs, renderMs, localTicks, backend, adapter }
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut() -> JsValue> = Closure::new(move || {
+            let g = rt_c.borrow();
+            let snap = g.perf.snapshot();
+            let obj = Object::new();
+            set_prop(
+                &obj,
+                "fps",
+                JsValue::from_f64((snap.fps * 10.0).round() / 10.0),
+            );
+            set_prop(
+                &obj,
+                "frameMs",
+                JsValue::from_f64((snap.frame_ms * 100.0).round() / 100.0),
+            );
+            set_prop(
+                &obj,
+                "stepMs",
+                JsValue::from_f64((snap.step_ms * 100.0).round() / 100.0),
+            );
+            set_prop(
+                &obj,
+                "uiMs",
+                JsValue::from_f64((snap.ui_ms * 100.0).round() / 100.0),
+            );
+            set_prop(
+                &obj,
+                "renderMs",
+                JsValue::from_f64((snap.render_ms * 100.0).round() / 100.0),
+            );
+            set_prop(
+                &obj,
+                "localTicks",
+                JsValue::from_f64(f64::from(snap.local_ticks)),
+            );
+            let backend = if g.renderer.is_some() {
+                g.cached_backend.as_str()
+            } else {
+                "uninitialized"
+            };
+            let adapter = if g.renderer.is_some() {
+                g.cached_adapter.as_str()
+            } else {
+                "none"
+            };
+            set_prop(&obj, "backend", JsValue::from_str(backend));
+            set_prop(&obj, "adapter", JsValue::from_str(adapter));
+            obj.into()
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("perfStats"),
             &closure.into_js_value(),
         );
     }
@@ -189,6 +303,7 @@ pub fn install() {
             let mut g = rt_c.borrow_mut();
             g.state.finish_mount();
             refresh_ui_assets(&mut g);
+            g.last_ms = None;
         });
         let _ = Reflect::set(
             &api,
@@ -204,6 +319,7 @@ pub fn install() {
             let mut g = rt_c.borrow_mut();
             let (files, bytes) = g.state.mount_instant_demo();
             refresh_ui_assets(&mut g);
+            g.last_ms = None;
             let res = Object::new();
             set_prop(&res, "files", JsValue::from_f64(files as f64));
             set_prop(&res, "bytes", JsValue::from_f64(bytes as f64));
@@ -230,6 +346,7 @@ pub fn install() {
             match g.state.start_instant_demo(bots) {
                 Ok((files, bytes)) => {
                     refresh_ui_assets(&mut g);
+                    g.last_ms = None;
                     set_prop(&res, "ok", JsValue::from_bool(true));
                     set_prop(&res, "files", JsValue::from_f64(files as f64));
                     set_prop(&res, "bytes", JsValue::from_f64(bytes as f64));
@@ -296,10 +413,13 @@ pub fn install() {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(String, u32)> =
             Closure::new(move |map: String, bots: u32| {
-                if let Err(err) = rt_c.borrow_mut().state.start_local(&map, bots) {
+                let mut g = rt_c.borrow_mut();
+                if let Err(err) = g.state.start_local(&map, bots) {
                     web_sys::console::error_1(&JsValue::from_str(&format!(
                         "startLocal failed: {err}"
                     )));
+                } else {
+                    g.last_ms = None;
                 }
             });
         let _ = Reflect::set(
@@ -314,12 +434,12 @@ pub fn install() {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(String, u32, u8) -> bool> =
             Closure::new(move |map: String, bots: u32, max_players: u8| {
-                match rt_c
-                    .borrow_mut()
-                    .state
-                    .start_p2p_host(&map, bots, max_players)
-                {
-                    Ok(()) => true,
+                let mut g = rt_c.borrow_mut();
+                match g.state.start_p2p_host(&map, bots, max_players) {
+                    Ok(()) => {
+                        g.last_ms = None;
+                        true
+                    }
                     Err(err) => {
                         web_sys::console::error_1(&JsValue::from_str(&format!(
                             "startP2pHost failed: {err}"
@@ -767,7 +887,13 @@ pub fn install() {
     {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(u32, u32)> = Closure::new(move |w: u32, h: u32| {
+            if w == 0 || h == 0 {
+                return;
+            }
             if let Some(renderer) = &mut rt_c.borrow_mut().renderer {
+                if renderer.config.width == w && renderer.config.height == h {
+                    return;
+                }
                 renderer.resize(w, h);
             }
         });
@@ -885,12 +1011,14 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     } else {
         g.clock.now() * 1000.0
     };
-    let dt = match g.last_ms {
-        Some(prev) => ((sample_ms - prev) / 1000.0).clamp(0.0, 0.1),
-        None => 0.016,
+    let raw_frame_ms = match g.last_ms {
+        Some(prev) if sample_ms > prev => (sample_ms - prev).clamp(0.1, 5000.0),
+        _ => 16.67,
     };
+    let dt = (raw_frame_ms / 1000.0).clamp(0.0, 0.1);
     g.last_ms = Some(sample_ms);
 
+    let t_step0 = g.clock.now();
     let out = g.state.step(dt);
 
     if g.state.hd_models_dirty {
@@ -900,6 +1028,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         }
     }
 
+    let mut loaded_new_map = false;
     match out.map_sync {
         MapSyncAction::None => {}
         MapSyncAction::Unload => {
@@ -909,14 +1038,18 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             }
         }
         MapSyncAction::Load(map_name) => {
+            loaded_new_map = true;
             g.state.mark_map_loaded(&map_name);
             let vfs_opt = g.state.vfs.clone();
+            let cached_bsp = g.state.loaded_bsp().cloned();
             if let Some(vfs) = vfs_opt
-                && let Ok(bsp) = BspMap::load(&vfs, &map_name)
+                && let Some(bsp) =
+                    cached_bsp.or_else(|| BspMap::load(&vfs, &map_name).ok().map(Arc::new))
             {
                 let sky = SkyboxTextures::load(&vfs, &bsp.skyname);
-                let sprites = HudSprites::load(&g.egui_ctx, &vfs);
-                g.hud_sprites = Some(sprites);
+                if g.hud_sprites.is_none() {
+                    g.hud_sprites = Some(HudSprites::load(&g.egui_ctx, &vfs));
+                }
                 if let Some(r) = &mut g.renderer {
                     r.clear_model_caches();
                     r.load_map(&bsp, &sky);
@@ -933,21 +1066,11 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         r.set_model_registry(reg);
     }
 
+    let t_ui0 = g.clock.now();
+    let step_ms = ((t_ui0 - t_step0) * 1000.0).max(0.0);
+
     let width = g.renderer.as_ref().map_or(1280, |r| r.config.width.max(1)) as f32;
     let height = g.renderer.as_ref().map_or(720, |r| r.config.height.max(1)) as f32;
-    let gpu_adapter = g
-        .renderer
-        .as_ref()
-        .map_or_else(|| "WebGPU/WebGL2".to_string(), |r| r.adapter_name.clone());
-    let gpu_backend = g
-        .renderer
-        .as_ref()
-        .map_or_else(|| "Web".to_string(), |r| r.backend_name.clone());
-    let rtx_supported = g.renderer.as_ref().is_some_and(Renderer::rtx_supported);
-    let rtx_unavailable_reason = g
-        .renderer
-        .as_ref()
-        .and_then(|r| r.rtx_unavailable_reason().map(str::to_string));
 
     // Build `egui::RawInput` from DOM pointer/wheel/key/text bridge locked to `pixels_per_point = 1.0`.
     g.egui_ctx.set_zoom_factor(1.0);
@@ -979,10 +1102,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         client_palette: client_pal,
         vgui_palette: gi.vgui_palette,
         view: view_ref,
-        gpu_adapter: &gpu_adapter,
-        gpu_backend: &gpu_backend,
-        rtx_supported,
-        rtx_unavailable_reason: rtx_unavailable_reason.as_deref(),
+        gpu_adapter: gi.cached_adapter.as_str(),
+        gpu_backend: gi.cached_backend.as_str(),
+        rtx_supported: gi.cached_rtx_supported,
+        rtx_unavailable_reason: gi.cached_rtx_reason.as_deref(),
     };
     let full_output = gi.egui_ctx.run_ui(raw_input, |ui| {
         gi.state.draw_ui(ui.ctx(), &ui_ctx);
@@ -991,6 +1114,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let paint_jobs = g
         .egui_ctx
         .tessellate(full_output.shapes, full_output.pixels_per_point);
+
+    let t_render0 = g.clock.now();
+    let ui_ms = ((t_render0 - t_ui0) * 1000.0).max(0.0);
 
     let time_sec = (sample_ms / 1000.0) as f32;
     let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
@@ -1013,50 +1139,64 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let scene = plan.scene.take();
     let settings = plan.render_settings();
 
-    let WebRuntime {
-        state, renderer, ..
-    } = &mut *g;
-    if let Some(r) = renderer {
-        r.set_z_far(plan.z_far);
-        r.set_detail_textures_enabled(
-            state.cvars.get_bool("r_detailtextures")
-                && state.cvars.get_bool("r_detailtexturessupported"),
-        );
-        if let Some((sky_vec, sky_color)) = plan.movevars_sky {
-            r.set_sky_lighting(sky_vec, sky_color);
-        }
-        r.set_glow_shell_freq(state.cvars.get_f32("r_glowshellfreq"));
-        r.set_gl_alphamin(state.cvars.get_f32("gl_alphamin"));
-        let _ = state.with_custom_sprays(|sprays| {
-            if !sprays.is_empty() {
-                r.decals.sync_custom_spray_wads(sprays);
+    {
+        let WebRuntime {
+            state, renderer, ..
+        } = &mut *g;
+        if let Some(r) = renderer
+            && r.config.width > 0
+            && r.config.height > 0
+        {
+            r.set_z_far(plan.z_far);
+            r.set_detail_textures_enabled(
+                state.cvars.get_bool("r_detailtextures")
+                    && state.cvars.get_bool("r_detailtexturessupported"),
+            );
+            if let Some((sky_vec, sky_color)) = plan.movevars_sky {
+                r.set_sky_lighting(sky_vec, sky_color);
             }
-        });
-        r.sync_modern_graphics(&state.cvars);
-        r.set_entity_scene(scene);
-        r.set_screen_fade(
-            cs_client::view_effects::evaluate_screen_fade(
-                state.screen_fade().as_ref(),
-                state.session_time(),
-            )
-            .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
-                rgba: e.rgba,
-                modulate: e.modulate,
-            }),
-        );
-        let dynamic = plan.scene_dynamic_data(state.vfs.as_ref(), inset_request);
-        r.decals.set_local_spray_player(plan.local_spray_player);
-        if let Some(stats) = r.render_frame(
-            &plan.camera,
-            &settings,
-            &dynamic,
-            full_output.textures_delta,
-            &paint_jobs,
-            full_output.pixels_per_point,
-            None,
-        ) {
-            state.last_render_stats = stats;
+            r.set_glow_shell_freq(state.cvars.get_f32("r_glowshellfreq"));
+            r.set_gl_alphamin(state.cvars.get_f32("gl_alphamin"));
+            let _ = state.with_custom_sprays(|sprays| {
+                if !sprays.is_empty() {
+                    r.decals.sync_custom_spray_wads(sprays);
+                }
+            });
+            r.sync_modern_graphics(&state.cvars);
+            r.set_entity_scene(scene);
+            r.set_screen_fade(
+                cs_client::view_effects::evaluate_screen_fade(
+                    state.screen_fade().as_ref(),
+                    state.session_time(),
+                )
+                .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
+                    rgba: e.rgba,
+                    modulate: e.modulate,
+                }),
+            );
+            let dynamic = plan.scene_dynamic_data(state.vfs.as_ref(), inset_request);
+            r.decals.set_local_spray_player(plan.local_spray_player);
+            if let Some(stats) = r.render_frame(
+                &plan.camera,
+                &settings,
+                &dynamic,
+                full_output.textures_delta,
+                &paint_jobs,
+                full_output.pixels_per_point,
+                None,
+            ) {
+                state.last_render_stats = stats;
+            }
         }
+    }
+
+    let t_end = g.clock.now();
+    let render_ms = ((t_end - t_render0) * 1000.0).max(0.0);
+    g.perf
+        .record_frame(raw_frame_ms, step_ms, ui_ms, render_ms, out.local_ticks);
+    if loaded_new_map {
+        // Avoid feeding synchronous map-load wall time as a huge `dt` spike into the next frame.
+        g.last_ms = None;
     }
 }
 

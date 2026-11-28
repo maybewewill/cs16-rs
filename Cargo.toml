@@ -42,7 +42,7 @@ bytemuck = { version = "1", features = ["derive"] }
 bzip2-rs = "0.1.2"
 crc32fast = "1"
 ctrlc = { version = "3.5.3", features = ["termination"] }
-egui = "0.37"
+egui = { version = "0.37", features = ["default_fonts"] }
 egui-wgpu = "0.37"
 egui-winit = "0.37"
 flate2 = "1"
