@@ -4989,67 +4989,96 @@ impl Cs16App {
             );
         }
         if rebuild_backend {
-            let win_opt = self.runtime.as_ref().and_then(|rt| rt.window.clone());
-            if let Some(win) = win_opt {
-                match create_window_renderer(Arc::clone(&win), &desired_backend) {
-                    Ok(mut new_renderer) => {
-                        new_renderer.sync_swapchain_latency(
-                            self.cvars.get_bool("gl_vsync"),
-                            self.cvars.get_bool("gl_lowlatency"),
-                        );
-                        let active_map = self.session.loaded_map().map(str::to_string);
-                        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) =
-                            self.init_egui_context();
-                        let egui_state = egui_winit::State::new(
-                            egui_ctx.clone(),
-                            egui::ViewportId::ROOT,
-                            &win,
-                            Some(1.0),
-                            None,
-                            None,
-                        );
-                        let captured = self.runtime.as_ref().is_some_and(|r| r.cursor_captured);
-                        if let Some(ref map_name) = active_map
-                            && let Some(vfs) = &self.vfs
-                            && let Ok(bsp) = BspMap::load(vfs, map_name)
-                        {
-                            let sky = SkyboxTextures::load(vfs, &bsp.skyname);
-                            new_renderer.load_map(&bsp, &sky);
-                            let _ = new_renderer.prewarm_default_combat_assets(vfs);
-                            self.render_precache_warmed = false;
-                        }
-                        self.cvars.info(format!(
-                            "Switched GPU renderer backend to {} ({})",
-                            new_renderer.backend_name, new_renderer.adapter_name
-                        ));
-                        self.active_backend_cvar = desired_backend;
-                        self.vgui_rt.invalidate_cache();
-                        if let Some(vfs) = &self.vfs {
-                            self.vgui_rt.load_scheme_fonts(vfs);
-                        }
-                        self.overview_tex = None;
-                        self.overview_map_name.clear();
-                        self.menu_ui.clear_texture_caches();
-                        self.runtime = Some(WindowRuntime {
-                            window: Some(win),
-                            renderer: new_renderer,
-                            egui_ctx,
-                            egui_state: Some(egui_state),
-                            bg_texture,
-                            brand_logo,
-                            hud_sprites,
-                            vgui_bank,
-                            cursor_captured: captured,
-                        });
-                    }
+            self.rebuild_renderer_backend(&desired_backend);
+        }
+    }
+
+    /// Live `Options -> Video` backend switch (GAP-222).
+    ///
+    /// The old [`WindowRuntime`] (its `Renderer`, wgpu `Surface`, and every `egui::TextureId`
+    /// bound to the old device) is dropped BEFORE the new instance creates its surface on the same
+    /// window: two live swapchains on one HWND make `Surface::configure` fail with "Invalid
+    /// surface". When the requested backend is unavailable the previous backend is rebuilt so the
+    /// window never ends up without a renderer.
+    fn rebuild_renderer_backend(&mut self, desired_backend: &str) {
+        let previous_backend = self.active_backend_cvar.clone();
+        let Some(old) = self.runtime.take() else {
+            return;
+        };
+        let captured = old.cursor_captured;
+        let Some(win) = old.window.clone() else {
+            self.runtime = Some(old);
+            return;
+        };
+        // Release the old device, surface and egui textures first.
+        drop(old);
+        // Every cache that holds `egui::TextureId`s / handles of the destroyed context.
+        self.vgui_rt.invalidate_cache();
+        self.overview_tex = None;
+        self.overview_map_name.clear();
+        self.menu_ui.clear_texture_caches();
+
+        let (new_renderer, backend) = match create_window_renderer(Arc::clone(&win), desired_backend)
+        {
+            Ok(r) => (r, desired_backend.to_string()),
+            Err(err) => {
+                self.cvars.warn(format!(
+                    "GPU backend `{desired_backend}` unavailable ({err}); keeping current backend."
+                ));
+                match create_window_renderer(Arc::clone(&win), &previous_backend) {
+                    Ok(r) => (r, previous_backend),
                     Err(err) => {
-                        self.cvars.warn(format!(
-                            "GPU backend `{desired_backend}` unavailable ({err}); keeping current backend."
+                        self.cvars.error(format!(
+                            "GPU backend `{previous_backend}` could not be restored ({err})."
                         ));
+                        return;
                     }
                 }
             }
+        };
+        let mut new_renderer = new_renderer;
+        new_renderer.sync_swapchain_latency(
+            self.cvars.get_bool("gl_vsync"),
+            self.cvars.get_bool("gl_lowlatency"),
+        );
+        let active_map = self.session.loaded_map().map(str::to_string);
+        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = self.init_egui_context();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &win,
+            Some(1.0),
+            None,
+            None,
+        );
+        if let Some(ref map_name) = active_map
+            && let Some(vfs) = &self.vfs
+            && let Ok(bsp) = BspMap::load(vfs, map_name)
+        {
+            let sky = SkyboxTextures::load(vfs, &bsp.skyname);
+            new_renderer.load_map(&bsp, &sky);
+            let _ = new_renderer.prewarm_default_combat_assets(vfs);
+            self.render_precache_warmed = false;
         }
+        self.cvars.info(format!(
+            "Switched GPU renderer backend to {} ({})",
+            new_renderer.backend_name, new_renderer.adapter_name
+        ));
+        self.active_backend_cvar = backend;
+        if let Some(vfs) = &self.vfs {
+            self.vgui_rt.load_scheme_fonts(vfs);
+        }
+        self.runtime = Some(WindowRuntime {
+            window: Some(win),
+            renderer: new_renderer,
+            egui_ctx,
+            egui_state: Some(egui_state),
+            bg_texture,
+            brand_logo,
+            hud_sprites,
+            vgui_bank,
+            cursor_captured: captured,
+        });
     }
 
     fn init_egui_context(
