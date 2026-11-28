@@ -82,7 +82,7 @@ pub use precache::{
 };
 pub use server::{
     MAX_DATAGRAMS_PER_FRAME, MAX_FRAMETIME, MAX_RELIABLE_BACKLOG, NetStats, SV_TIME_AT_MAP_START,
-    Server, ServerClientInfo, ServerConfig,
+    Server, ServerAssets, ServerClientInfo, ServerConfig,
 };
 pub use signon::{
     INIT_BUFFER_BUDGET, MAX_SIGNON_BUFFER, SIGNON_BASELINE_RESERVE, SPAWN_TAIL_MAX,

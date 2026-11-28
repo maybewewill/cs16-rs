@@ -39,6 +39,12 @@ pub const CONSISTENCY_RESPONSE_INDEX_BITS: u32 = 12;
 pub trait ServerFileProvider: Send {
     fn read_file(&self, rel_path: &str) -> Option<Vec<u8>>;
 
+    /// Returns the file size in bytes for `svc_resourcelist` (`COM_FileSize`), avoiding full
+    /// file reads when the backing store supports metadata queries.
+    fn file_size(&self, rel_path: &str) -> Option<u32> {
+        self.read_file(rel_path).map(|b| b.len() as u32)
+    }
+
     fn md5(&self, rel_path: &str) -> Option<[u8; 16]> {
         self.read_file(rel_path).map(|b| md5_digest(&b))
     }
@@ -532,6 +538,7 @@ impl<G: GameDll> Server<G> {
     /// Installs the server-side file provider used for `dlfile` transfers and consistency checks.
     pub fn set_file_provider(&mut self, provider: Box<dyn ServerFileProvider>) {
         self.file_provider = Some(provider);
+        self.base_resource_list = None;
     }
 
     /// Registers a `mp_consistency` rule for `filename` (e.g. `"models/p_ak47.mdl"` or `"sprites/smoke.spr"`).
@@ -584,8 +591,11 @@ impl<G: GameDll> Server<G> {
 
     /// Sets the base directory used by `hpklist`/`hpkextract`/`hpkremove`/`hpkval`
     /// and `cvarlist log`/`cmdlist log`.
+    /// Sets the writable game directory used for `hpkextract`, `cvarlist log`, `cmdlist log`,
+    /// `logs/LMMDDNNN.log`, and `writeid`/`writeip` (`banned.cfg`/`listip.cfg`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_hpk_dir(&mut self, dir: PathBuf) {
+        self.logger.set_log_root(dir.clone());
         self.customizations.set_hpk_dir(dir);
     }
 
@@ -623,13 +633,27 @@ impl<G: GameDll> Server<G> {
 
     pub(crate) fn on_stage_sendres(&mut self, slot: u8) {
         let dlurl = self.cvars.get_str("sv_downloadurl").trim().to_string();
-        let mut resources = self.precache.resource_list(&|path| {
-            self.file_provider
-                .as_ref()
-                .and_then(|p| p.read_file(path))
-                .map_or(0, |b| b.len() as u32)
-        });
-        let consistency = if self.cvars.get_f32("mp_consistency") > 0.0
+        // Cache precached resource file sizes once per map (`spawn_count`) instead of re-reading
+        // every precached file on every client join (`GAP-272`).
+        let mut resources = match &self.base_resource_list {
+            Some((sc, cached)) if *sc == self.spawn_count => cached.clone(),
+            _ => {
+                let list = self.precache.resource_list(&|path| {
+                    self.file_provider
+                        .as_ref()
+                        .and_then(|p| p.file_size(path))
+                        .unwrap_or(0)
+                });
+                self.base_resource_list = Some((self.spawn_count, list.clone()));
+                list
+            }
+        };
+        // Retail `swds.dll:0x1021cb10..0x1021cb6a` (`SV_SendConsistencyList`): exempt singleplayer
+        // (`maxclients == 1`) and HLTV proxies (`host_client->proxy != 0`, `*hltv\1`) from
+        // `mp_consistency` checks so HLTV proxies can sign on without submitting `clc_fileconsistency`.
+        let consistency_exempt = self.is_proxy(slot) || self.cfg.max_clients <= 1;
+        let consistency = if !consistency_exempt
+            && self.cvars.get_f32("mp_consistency") > 0.0
             && !self.consistency_rules.is_empty()
         {
             attach_consistency_rules(&mut resources, &self.consistency_rules, self.spawn_count)
@@ -645,7 +669,11 @@ impl<G: GameDll> Server<G> {
             write_svc_resourcelocation(&mut w, &dlurl[..end]);
         }
         write_sendres_stage_with_consistency(&mut w, self.spawn_count, &resources, &consistency);
-        self.resource_cache = resources;
+        // Preserve non-exempt `RES_CHECKFILE` flags in `resource_cache` if a proxy joins alongside
+        // normal players verifying consistency.
+        if !consistency_exempt || self.resource_cache.is_empty() {
+            self.resource_cache = resources;
+        }
         let index = usize::from(slot);
         let client = &mut self.clients[index];
         client.expected_consistency = consistency;

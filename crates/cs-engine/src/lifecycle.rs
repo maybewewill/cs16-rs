@@ -154,6 +154,7 @@ impl<G: GameDll> Server<G> {
         // running; clients get no `svc_setpause` and reconnect.
         self.paused = false;
         self.resource_cache.clear();
+        self.base_resource_list = None;
         self.outbox.reset_map_state();
         self.edicts = self
             .edicts
@@ -247,6 +248,8 @@ impl<G: GameDll> Server<G> {
         self.drain_outbox();
         if first {
             self.with_game(|game, eng| game.server_deactivate(eng));
+            self.logger.close_log_file(self.real_time);
+            self.logger.flush(net);
         }
         self.masters.shutdown_all(net);
         self.send_farewells(net);

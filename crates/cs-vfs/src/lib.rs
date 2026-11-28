@@ -801,6 +801,34 @@ impl Vfs {
         }
     }
 
+    /// Returns the byte length of `rel_path` without loading loose disk or `PACK` payloads into
+    /// memory (`fs::metadata` / PAK directory size / in-memory length).
+    pub fn file_size(&self, rel_path: &str) -> Option<u64> {
+        let key = Self::normalize(rel_path);
+        match self.lookup_source(&key) {
+            Some(Source::Disk(path)) => fs::metadata(path).ok().map(|m| m.len()),
+            Some(Source::Pak { size, .. }) => Some(*size as u64),
+            Some(Source::Memory(bytes)) => Some(bytes.len() as u64),
+            Some(Source::Backend(backend)) => {
+                backend.read_bytes(&key).ok().map(|b| b.len() as u64)
+            }
+            None => {
+                if let Some(backend) = &self.backend
+                    && backend.contains(&key)
+                {
+                    return backend.read_bytes(&key).ok().map(|b| b.len() as u64);
+                }
+                match self.download_entry(&key) {
+                    Some(DownloadEntry::Memory(bytes)) => Some(bytes.len() as u64),
+                    Some(DownloadEntry::Disk(real_path)) => {
+                        fs::metadata(real_path).ok().map(|m| m.len())
+                    }
+                    None => None,
+                }
+            }
+        }
+    }
+
     pub fn read_string_lossy(&self, rel_path: &str) -> Result<String, VfsError> {
         let bytes = self.read_bytes(rel_path)?;
         Ok(decode_text_bytes(&bytes))
