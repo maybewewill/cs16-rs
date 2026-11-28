@@ -2506,7 +2506,7 @@ mod tests {
                         },
                         is_new: false,
                     }],
-                    clientdata: Some(cs_proto48::delta::GoldSrcClientData {
+                    clientdata: Some(GoldSrcClientData {
                         origin: st.origin,
                         velocity: st.velocity,
                         view_ofs: st.view_ofs,
@@ -2516,7 +2516,7 @@ mod tests {
                         b_in_duck: i32::from(st.b_in_duck),
                         fl_duck_time: st.fl_duck_time,
                         fl_time_step_sound: step_override.unwrap_or(st.fl_time_step_sound),
-                        ..cs_proto48::delta::GoldSrcClientData::default()
+                        ..GoldSrcClientData::default()
                     }),
                     weapon_data: Default::default(),
                 };
