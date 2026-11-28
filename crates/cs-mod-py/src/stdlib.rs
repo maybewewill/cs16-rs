@@ -195,7 +195,10 @@ pub fn call_native_fn(
         "abs" => {
             check_argc(vm, "abs", &args, 1, 1)?;
             match &args[0] {
-                PyVal::Int(n) => Ok(PyVal::Int(n.abs())),
+                PyVal::Int(n) => n
+                    .checked_abs()
+                    .map(PyVal::Int)
+                    .ok_or_else(|| vm.runtime_err("OverflowError", "integer overflow in abs()")),
                 PyVal::Bool(b) => Ok(PyVal::Int(i64::from(*b))),
                 PyVal::Float(f) => Ok(PyVal::Float(f.abs())),
                 _ => Err(vm.runtime_err("TypeError", "bad operand type for abs()")),
@@ -837,14 +840,16 @@ fn call_str_method(
             let items = vm.to_vec(&args[0])?;
             let mut out = String::new();
             for (i, item) in items.iter().enumerate() {
+                vm.consume_fuel(1)?;
                 let piece = item
                     .as_str()
                     .ok_or_else(|| vm.runtime_err("TypeError", "sequence item expected str"))?;
+                let add_len = piece.len().saturating_add(if i > 0 { s.len() } else { 0 });
+                if out.len().saturating_add(add_len) > MAX_STR_LEN {
+                    return Err(vm.runtime_err("MemoryError", "joined string exceeds limit"));
+                }
                 if i > 0 {
                     out.push_str(&s);
-                }
-                if out.len() + piece.len() > MAX_STR_LEN {
-                    return Err(vm.runtime_err("MemoryError", "joined string exceeds limit"));
                 }
                 out.push_str(piece);
             }
@@ -854,16 +859,13 @@ fn call_str_method(
             check_argc(vm, "str.replace", &args, 2, 3)?;
             let old = require_str(vm, &args[0], "replace")?;
             let new = require_str(vm, &args[1], "replace")?;
-            let res = if let Some(cnt) = args.get(2) {
+            let max_count = if let Some(cnt) = args.get(2) {
                 let n = require_int(vm, cnt, "replace")?;
-                if n < 0 {
-                    s.replace(old, new)
-                } else {
-                    s.replacen(old, new, n as usize)
-                }
+                if n < 0 { None } else { Some(n as usize) }
             } else {
-                s.replace(old, new)
+                None
             };
+            let res = bounded_str_replace(vm, &s, old, new, max_count)?;
             Ok(PyVal::Str(res))
         }
         "startswith" => {
@@ -926,14 +928,17 @@ fn call_str_method(
                 let text = vm.val_to_str(a);
                 let indexed = format!("{{{i}}}");
                 if out.contains(&indexed) {
-                    out = out.replace(&indexed, &text);
+                    out = bounded_str_replace(vm, &out, &indexed, &text, None)?;
                 } else if let Some(pos) = out.find("{}") {
+                    if out.len().saturating_sub(2).saturating_add(text.len()) > MAX_STR_LEN {
+                        return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
+                    }
                     out.replace_range(pos..pos + 2, &text);
                 }
             }
             for (k, v) in kwargs {
                 let text = vm.val_to_str(&v);
-                out = out.replace(&format!("{{{k}}}"), &text);
+                out = bounded_str_replace(vm, &out, &format!("{{{k}}}"), &text, None)?;
             }
             Ok(PyVal::Str(out))
         }
@@ -954,7 +959,11 @@ fn call_str_method(
             if len >= width {
                 Ok(PyVal::Str(s))
             } else {
-                let pad = "0".repeat(width - len);
+                let diff = width - len;
+                if s.len().saturating_add(diff) > MAX_STR_LEN {
+                    return Err(vm.runtime_err("MemoryError", "padded string exceeds limit"));
+                }
+                let pad = "0".repeat(diff);
                 if let Some(rest) = s.strip_prefix('-') {
                     Ok(PyVal::Str(format!("-{pad}{rest}")))
                 } else if let Some(rest) = s.strip_prefix('+') {
@@ -977,6 +986,9 @@ fn call_str_method(
                 return Ok(PyVal::Str(s));
             }
             let diff = width - len;
+            if s.len().saturating_add(diff.saturating_mul(fill.len_utf8())) > MAX_STR_LEN {
+                return Err(vm.runtime_err("MemoryError", "padded string exceeds limit"));
+            }
             let out = match method {
                 "ljust" => format!("{s}{}", fill.to_string().repeat(diff)),
                 "rjust" => format!("{}{s}", fill.to_string().repeat(diff)),
@@ -1046,6 +1058,9 @@ fn call_list_method(
             check_argc(vm, "list.insert", &args, 2, 2)?;
             let idx = require_int(vm, &args[0], "insert")?;
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
+                if items.len() >= MAX_SEQ_LEN {
+                    return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
+                }
                 let len = items.len() as i64;
                 let pos = if idx < 0 {
                     (len + idx).max(0) as usize
@@ -1681,8 +1696,13 @@ fn call_json_fn(
             let sort_keys = kwargs
                 .get("sort_keys")
                 .is_some_and(|v| vm.is_truthy(v));
-            let s = json_dumps(&vm.heap, &args[0], indent, sort_keys)
-                .map_err(|e| vm.runtime_err("TypeError", e))?;
+            let s = json_dumps(&vm.heap, &args[0], indent, sort_keys).map_err(|e| {
+                if let Some(msg) = e.strip_prefix("MemoryError: ") {
+                    vm.runtime_err("MemoryError", msg)
+                } else {
+                    vm.runtime_err("TypeError", e)
+                }
+            })?;
             Ok(PyVal::Str(s))
         }
         "loads" => {
@@ -1878,6 +1898,9 @@ pub fn format_py_val(vm: &PyVm, val: &PyVal, spec: &str) -> Result<String, PyErr
                 .as_float()
                 .ok_or_else(|| vm.runtime_err("ValueError", "format 'f' requires a number"))?;
             let p = prec.unwrap_or(6);
+            if p > 1024 {
+                return Err(vm.runtime_err("MemoryError", "format precision exceeds limit"));
+            }
             let s = format!("{:.*}", p, f.abs());
             apply_sign(f < 0.0, sign, if grouping { add_commas(&s) } else { s })
         }
@@ -1906,12 +1929,18 @@ pub fn format_py_val(vm: &PyVm, val: &PyVal, spec: &str) -> Result<String, PyErr
                 .as_float()
                 .ok_or_else(|| vm.runtime_err("ValueError", "format '%' requires a number"))?;
             let p = prec.unwrap_or(6);
+            if p > 1024 {
+                return Err(vm.runtime_err("MemoryError", "format precision exceeds limit"));
+            }
             format!("{:.*}%", p, f * 100.0)
         }
         Some('s') | None => {
             let mut s = vm.val_to_str(val);
             if let Some(p) = prec {
                 if val.as_float().is_some() && !matches!(val, PyVal::Str(_)) {
+                    if p > 1024 {
+                        return Err(vm.runtime_err("MemoryError", "format precision exceeds limit"));
+                    }
                     let f = val.as_float().unwrap();
                     s = format!("{:.*}", p, f);
                 } else {
@@ -1929,6 +1958,9 @@ pub fn format_py_val(vm: &PyVm, val: &PyVal, spec: &str) -> Result<String, PyErr
         let is_num = val.as_float().is_some();
         let eff_align = align.unwrap_or(if is_num { '>' } else { '<' });
         let eff_fill = if zero_pad && align.is_none() { '0' } else { fill };
+        if body.len().saturating_add(diff.saturating_mul(eff_fill.len_utf8())) > MAX_STR_LEN {
+            return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
+        }
         body = match eff_align {
             '<' => format!("{body}{}", eff_fill.to_string().repeat(diff)),
             '>' => {
@@ -1999,6 +2031,9 @@ pub fn printf_percent_format(vm: &PyVm, fmt: &str, rhs: &PyVal) -> Result<PyVal,
     while i < chars.len() {
         if chars[i] == '%' && i + 1 < chars.len() {
             if chars[i + 1] == '%' {
+                if out.len().saturating_add(1) > MAX_STR_LEN {
+                    return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
+                }
                 out.push('%');
                 i += 2;
                 continue;
@@ -2017,21 +2052,93 @@ pub fn printf_percent_format(vm: &PyVm, fmt: &str, rhs: &PyVal) -> Result<PyVal,
                 };
                 arg_idx += 1;
                 let ty = chars[j];
-                if ty == 'r' {
-                    out.push_str(&vm.val_to_repr(val));
+                let piece = if ty == 'r' {
+                    vm.val_to_repr(val)
                 } else {
                     let norm_ty = if ty == 'i' { 'd' } else { ty };
                     spec.push(norm_ty);
-                    out.push_str(&format_py_val(vm, val, &spec)?);
+                    format_py_val(vm, val, &spec)?
+                };
+                if out.len().saturating_add(piece.len()) > MAX_STR_LEN {
+                    return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
                 }
+                out.push_str(&piece);
                 i = j + 1;
                 continue;
             }
+        }
+        if out.len().saturating_add(chars[i].len_utf8()) > MAX_STR_LEN {
+            return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
         }
         out.push(chars[i]);
         i += 1;
     }
     Ok(PyVal::Str(out))
+}
+
+fn bounded_str_replace(
+    vm: &mut PyVm,
+    src: &str,
+    old: &str,
+    new: &str,
+    max_count: Option<usize>,
+) -> Result<String, PyError> {
+    if max_count == Some(0) {
+        return Ok(src.to_string());
+    }
+    let mut out = String::new();
+    let mut replaced = 0usize;
+    if old.is_empty() {
+        let mut chars = src.chars().peekable();
+        loop {
+            vm.consume_fuel(1)?;
+            if max_count.is_none_or(|m| replaced < m) {
+                if out.len().saturating_add(new.len()) > MAX_STR_LEN {
+                    return Err(vm.runtime_err("MemoryError", "replaced string exceeds limit"));
+                }
+                out.push_str(new);
+                replaced += 1;
+            }
+            let Some(ch) = chars.next() else {
+                break;
+            };
+            if out.len().saturating_add(ch.len_utf8()) > MAX_STR_LEN {
+                return Err(vm.runtime_err("MemoryError", "replaced string exceeds limit"));
+            }
+            out.push(ch);
+        }
+        return Ok(out);
+    }
+
+    let mut cursor = 0usize;
+    while cursor <= src.len() {
+        if max_count.is_some_and(|m| replaced >= m) {
+            break;
+        }
+        let Some(rel) = src[cursor..].find(old) else {
+            break;
+        };
+        vm.consume_fuel(1)?;
+        let prefix = &src[cursor..cursor + rel];
+        if out
+            .len()
+            .saturating_add(prefix.len())
+            .saturating_add(new.len())
+            > MAX_STR_LEN
+        {
+            return Err(vm.runtime_err("MemoryError", "replaced string exceeds limit"));
+        }
+        out.push_str(prefix);
+        out.push_str(new);
+        cursor += rel + old.len();
+        replaced += 1;
+    }
+    let tail = &src[cursor..];
+    if out.len().saturating_add(tail.len()) > MAX_STR_LEN {
+        return Err(vm.runtime_err("MemoryError", "replaced string exceeds limit"));
+    }
+    out.push_str(tail);
+    Ok(out)
 }
 
 fn check_argc(

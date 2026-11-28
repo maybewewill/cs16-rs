@@ -22,6 +22,27 @@ pub const MAX_CALL_DEPTH: usize = 64;
 pub const MAX_STR_LEN: usize = 256 * 1024;
 pub const MAX_SEQ_LEN: usize = 65_536;
 
+fn consume_tuple_budget(items: &[PyVal], budget: &mut usize) -> bool {
+    let mut stack: Vec<&[PyVal]> = vec![items];
+    while let Some(slice) = stack.pop() {
+        if slice.len() > *budget {
+            return false;
+        }
+        *budget -= slice.len();
+        for item in slice {
+            if let PyVal::Tuple(inner) = item {
+                stack.push(inner);
+            }
+        }
+    }
+    true
+}
+
+fn check_tuple_budget(items: &[PyVal], max_nodes: usize) -> bool {
+    let mut budget = max_nodes;
+    consume_tuple_budget(items, &mut budget)
+}
+
 /// Registered `@mod.hook(...)` callback.
 #[derive(Debug, Clone)]
 pub struct RegisteredPyHook {
@@ -788,7 +809,7 @@ impl PyVm {
                                     None => self.val_to_str(&val),
                                 },
                             };
-                            if out.len() + piece.len() > MAX_STR_LEN {
+                            if out.len().saturating_add(piece.len()) > MAX_STR_LEN {
                                 return Err(self.runtime_err("MemoryError", "string length limit exceeded"));
                             }
                             out.push_str(&piece);
@@ -802,7 +823,11 @@ impl PyVm {
                 for e in elts {
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
-                        items.extend(self.to_vec(&v)?);
+                        let extra = self.to_vec(&v)?;
+                        if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
+                            return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
+                        }
+                        items.extend(extra);
                     } else {
                         items.push(self.eval_expr(e, host.as_deref_mut())?);
                     }
@@ -818,10 +843,20 @@ impl PyVm {
                 for e in elts {
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
-                        items.extend(self.to_vec(&v)?);
+                        let extra = self.to_vec(&v)?;
+                        if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
+                            return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
+                        }
+                        items.extend(extra);
                     } else {
                         items.push(self.eval_expr(e, host.as_deref_mut())?);
                     }
+                    if items.len() > MAX_SEQ_LEN {
+                        return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
+                    }
+                }
+                if !check_tuple_budget(&items, MAX_SEQ_LEN) {
+                    return Err(self.runtime_err("MemoryError", "tuple size limit exceeded"));
                 }
                 Ok(PyVal::Tuple(items))
             }
@@ -2011,19 +2046,27 @@ impl PyVm {
                     Ok(PyVal::Float(a.as_float().unwrap() + b))
                 }
                 (PyVal::Str(a), PyVal::Str(b)) => {
-                    if a.len() + b.len() > MAX_STR_LEN {
+                    if a.len().saturating_add(b.len()) > MAX_STR_LEN {
                         return Err(self.runtime_err("MemoryError", "string length limit exceeded"));
                     }
                     Ok(PyVal::Str(format!("{a}{b}")))
                 }
                 (PyVal::Tuple(mut a), PyVal::Tuple(b)) => {
+                    if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
+                        return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
+                    }
+                    let mut budget = MAX_SEQ_LEN;
+                    if !consume_tuple_budget(&a, &mut budget) || !consume_tuple_budget(&b, &mut budget)
+                    {
+                        return Err(self.runtime_err("MemoryError", "tuple size limit exceeded"));
+                    }
                     a.extend(b);
                     Ok(PyVal::Tuple(a))
                 }
                 (PyVal::Handle(aid), PyVal::Handle(bid)) => {
                     match (self.heap.get(aid).cloned(), self.heap.get(bid).cloned()) {
                         (Some(HeapObj::List(mut a)), Some(HeapObj::List(b))) => {
-                            if a.len() + b.len() > MAX_SEQ_LEN {
+                            if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
                                 return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
                             }
                             a.extend(b);
@@ -2063,6 +2106,13 @@ impl PyVm {
                     let n = n_val.as_int().unwrap().max(0) as usize;
                     if items.len().saturating_mul(n) > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "tuple repetition exceeds limit"));
+                    }
+                    if let Some(per_copy_budget) = MAX_SEQ_LEN.checked_div(n)
+                        && (per_copy_budget == 0 || !check_tuple_budget(&items, per_copy_budget))
+                    {
+                        return Err(
+                            self.runtime_err("MemoryError", "tuple repetition exceeds limit")
+                        );
                     }
                     let mut out = Vec::with_capacity(items.len() * n);
                     for _ in 0..n {
@@ -2105,7 +2155,17 @@ impl PyVm {
                     if bi == 0 {
                         return Err(self.runtime_err("ZeroDivisionError", "integer division or modulo by zero"));
                     }
-                    Ok(PyVal::Int(ai.div_euclid(bi) - if bi < 0 && ai % bi != 0 { 1 } else { 0 }))
+                    let (Some(q), Some(r)) = (ai.checked_div_euclid(bi), ai.checked_rem(bi)) else {
+                        return Err(self.runtime_err("OverflowError", "integer floor division overflow"));
+                    };
+                    let adjusted = if bi < 0 && r != 0 {
+                        q.checked_sub(1).ok_or_else(|| {
+                            self.runtime_err("OverflowError", "integer floor division overflow")
+                        })?
+                    } else {
+                        q
+                    };
+                    Ok(PyVal::Int(adjusted))
                 }
                 (a, b) if a.as_float().is_some() && b.as_float().is_some() => {
                     let af = a.as_float().unwrap();
@@ -2128,8 +2188,10 @@ impl PyVm {
                         if bi == 0 {
                             return Err(self.runtime_err("ZeroDivisionError", "integer modulo by zero"));
                         }
-                        // Python modulo has sign of divisor
-                        let r = ai % bi;
+                        // Python modulo has sign of divisor; guard i64::MIN % -1 overflow.
+                        let Some(r) = ai.checked_rem(bi) else {
+                            return Err(self.runtime_err("OverflowError", "integer modulo overflow"));
+                        };
                         let py_mod = if r != 0 && (r < 0) != (bi < 0) {
                             r + bi
                         } else {
@@ -2532,81 +2594,144 @@ impl PyVm {
     }
 
     pub fn val_to_str(&self, val: &PyVal) -> String {
-        match val {
-            PyVal::None => "None".to_string(),
-            PyVal::Bool(true) => "True".to_string(),
-            PyVal::Bool(false) => "False".to_string(),
-            PyVal::Int(n) => n.to_string(),
-            PyVal::Float(f) => {
-                let s = format!("{f}");
-                if !s.contains('.') && !s.contains('e') && !s.contains('E') && f.is_finite() {
-                    format!("{s}.0")
-                } else {
-                    s
-                }
-            }
-            PyVal::Str(s) => s.clone(),
-            PyVal::Tuple(items) => {
-                if items.len() == 1 {
-                    format!("({},)", self.val_to_repr(&items[0]))
-                } else {
-                    let inner: Vec<String> = items.iter().map(|v| self.val_to_repr(v)).collect();
-                    format!("({})", inner.join(", "))
-                }
-            }
-            PyVal::Handle(id) => match self.heap.get(*id) {
-                Some(HeapObj::List(items)) => {
-                    let inner: Vec<String> = items.iter().map(|v| self.val_to_repr(v)).collect();
-                    format!("[{}]", inner.join(", "))
-                }
-                Some(HeapObj::Dict(entries)) => {
-                    let inner: Vec<String> = entries
-                        .iter()
-                        .map(|(k, v)| {
-                            format!("{}: {}", self.val_to_repr(&k.to_val()), self.val_to_repr(v))
-                        })
-                        .collect();
-                    format!("{{{}}}", inner.join(", "))
-                }
-                Some(HeapObj::Set(items)) => {
-                    if items.is_empty() {
-                        "set()".to_string()
-                    } else {
-                        let inner: Vec<String> = items
-                            .iter()
-                            .map(|k| self.val_to_repr(&k.to_val()))
-                            .collect();
-                        format!("{{{}}}", inner.join(", "))
-                    }
-                }
-                Some(HeapObj::Native(NativeObjKind::Player(slot))) => format!("<Player slot={slot}>"),
-                Some(HeapObj::Native(NativeObjKind::Entity(idx))) => format!("<Entity index={idx}>"),
-                Some(HeapObj::Native(NativeObjKind::ExceptionObj { message, .. })) => {
-                    message.clone()
-                }
-                _ => format!("<{}>", self.type_name(val)),
-            },
-        }
+        let mut out = String::new();
+        self.write_val_bounded(val, false, 0, &mut out);
+        out
     }
 
     pub fn val_to_repr(&self, val: &PyVal) -> String {
+        let mut out = String::new();
+        self.write_val_bounded(val, true, 0, &mut out);
+        out
+    }
+
+    fn write_val_bounded(&self, val: &PyVal, repr: bool, depth: usize, out: &mut String) {
+        const MAX_DISPLAY_DEPTH: usize = 32;
+        if out.len() >= MAX_STR_LEN {
+            return;
+        }
+        if depth > MAX_DISPLAY_DEPTH {
+            out.push_str("...");
+            return;
+        }
         match val {
+            PyVal::None => out.push_str("None"),
+            PyVal::Bool(true) => out.push_str("True"),
+            PyVal::Bool(false) => out.push_str("False"),
+            PyVal::Int(n) => out.push_str(&n.to_string()),
+            PyVal::Float(f) => {
+                let s = format!("{f}");
+                out.push_str(&s);
+                if !s.contains('.') && !s.contains('e') && !s.contains('E') && f.is_finite() {
+                    out.push_str(".0");
+                }
+            }
             PyVal::Str(s) => {
-                let mut out = String::from("'");
-                for ch in s.chars() {
-                    match ch {
-                        '\'' => out.push_str("\\'"),
-                        '\\' => out.push_str("\\\\"),
-                        '\n' => out.push_str("\\n"),
-                        '\r' => out.push_str("\\r"),
-                        '\t' => out.push_str("\\t"),
-                        c => out.push(c),
+                if !repr {
+                    let rem = MAX_STR_LEN.saturating_sub(out.len());
+                    if s.len() <= rem {
+                        out.push_str(s);
+                    } else {
+                        for ch in s.chars() {
+                            if out.len().saturating_add(ch.len_utf8()) > MAX_STR_LEN {
+                                break;
+                            }
+                            out.push(ch);
+                        }
+                    }
+                } else {
+                    out.push('\'');
+                    for ch in s.chars() {
+                        if out.len() + 2 >= MAX_STR_LEN {
+                            break;
+                        }
+                        match ch {
+                            '\'' => out.push_str("\\'"),
+                            '\\' => out.push_str("\\\\"),
+                            '\n' => out.push_str("\\n"),
+                            '\r' => out.push_str("\\r"),
+                            '\t' => out.push_str("\\t"),
+                            c => out.push(c),
+                        }
+                    }
+                    out.push('\'');
+                }
+            }
+            PyVal::Tuple(items) => {
+                out.push('(');
+                for (idx, item) in items.iter().enumerate() {
+                    if out.len() >= MAX_STR_LEN {
+                        break;
+                    }
+                    if idx > 0 {
+                        out.push_str(", ");
+                    }
+                    self.write_val_bounded(item, true, depth + 1, out);
+                }
+                if items.len() == 1 {
+                    out.push(',');
+                }
+                out.push(')');
+            }
+            PyVal::Handle(id) => match self.heap.get(*id) {
+                Some(HeapObj::List(items)) => {
+                    out.push('[');
+                    for (idx, item) in items.iter().enumerate() {
+                        if out.len() >= MAX_STR_LEN {
+                            break;
+                        }
+                        if idx > 0 {
+                            out.push_str(", ");
+                        }
+                        self.write_val_bounded(item, true, depth + 1, out);
+                    }
+                    out.push(']');
+                }
+                Some(HeapObj::Dict(entries)) => {
+                    out.push('{');
+                    for (idx, (k, v)) in entries.iter().enumerate() {
+                        if out.len() >= MAX_STR_LEN {
+                            break;
+                        }
+                        if idx > 0 {
+                            out.push_str(", ");
+                        }
+                        self.write_val_bounded(&k.to_val(), true, depth + 1, out);
+                        out.push_str(": ");
+                        self.write_val_bounded(v, true, depth + 1, out);
+                    }
+                    out.push('}');
+                }
+                Some(HeapObj::Set(items)) => {
+                    if items.is_empty() {
+                        out.push_str("set()");
+                    } else {
+                        out.push('{');
+                        for (idx, k) in items.iter().enumerate() {
+                            if out.len() >= MAX_STR_LEN {
+                                break;
+                            }
+                            if idx > 0 {
+                                out.push_str(", ");
+                            }
+                            self.write_val_bounded(&k.to_val(), true, depth + 1, out);
+                        }
+                        out.push('}');
                     }
                 }
-                out.push('\'');
-                out
-            }
-            _ => self.val_to_str(val),
+                Some(HeapObj::Native(NativeObjKind::Player(slot))) => {
+                    out.push_str(&format!("<Player slot={slot}>"));
+                }
+                Some(HeapObj::Native(NativeObjKind::Entity(idx))) => {
+                    out.push_str(&format!("<Entity index={idx}>"));
+                }
+                Some(HeapObj::Native(NativeObjKind::ExceptionObj { message, .. })) => {
+                    out.push_str(message);
+                }
+                _ => {
+                    out.push_str(&format!("<{}>", self.type_name(val)));
+                }
+            },
         }
     }
 

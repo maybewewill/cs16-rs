@@ -6,7 +6,7 @@ use crate::ast::{
     Param, Params, Program, SlicePart, Stmt, StmtKind, Target, UnaryOp,
 };
 use crate::error::PyError;
-use crate::lexer::{Token, TokenKind, tokenize, unescape_python_str};
+use crate::lexer::{MAX_NESTING_DEPTH, Token, TokenKind, tokenize, unescape_python_str};
 
 pub fn parse_source(file: &str, src: &str) -> Result<Program, PyError> {
     let tokens = tokenize(file, src)?;
@@ -14,11 +14,29 @@ pub fn parse_source(file: &str, src: &str) -> Result<Program, PyError> {
         file: file.to_string(),
         tokens,
         pos: 0,
+        depth: 0,
     };
     parser.parse_program()
 }
 
 pub fn parse_expr_str(file: &str, line_offset: usize, src: &str) -> Result<Expr, PyError> {
+    parse_expr_str_with_depth(file, line_offset, src, 0)
+}
+
+fn parse_expr_str_with_depth(
+    file: &str,
+    line_offset: usize,
+    src: &str,
+    initial_depth: usize,
+) -> Result<Expr, PyError> {
+    if initial_depth >= MAX_NESTING_DEPTH {
+        return Err(PyError::syntax(
+            file,
+            line_offset,
+            1,
+            "maximum nesting depth exceeded",
+        ));
+    }
     let mut tokens = tokenize(file, src)?;
     for t in &mut tokens {
         t.line = line_offset;
@@ -27,6 +45,7 @@ pub fn parse_expr_str(file: &str, line_offset: usize, src: &str) -> Result<Expr,
         file: file.to_string(),
         tokens,
         pos: 0,
+        depth: initial_depth,
     };
     let expr = parser.parse_expr()?;
     parser.skip_newlines();
@@ -40,6 +59,7 @@ struct Parser {
     file: String,
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -98,6 +118,19 @@ impl Parser {
         }
     }
 
+    fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, PyError>,
+    ) -> Result<T, PyError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(self.err("maximum nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
+    }
+
     fn parse_program(&mut self) -> Result<Program, PyError> {
         let mut body = Vec::new();
         self.skip_newlines();
@@ -109,21 +142,23 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, PyError> {
-        if matches!(self.peek_kind(), TokenKind::Newline) {
-            self.skip_newlines();
-            self.expect(&TokenKind::Indent)?;
-            let mut stmts = Vec::new();
-            self.skip_newlines();
-            while !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
-                stmts.extend(self.parse_stmt()?);
-                self.skip_newlines();
+        self.with_depth(|this| {
+            if matches!(this.peek_kind(), TokenKind::Newline) {
+                this.skip_newlines();
+                this.expect(&TokenKind::Indent)?;
+                let mut stmts = Vec::new();
+                this.skip_newlines();
+                while !matches!(this.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
+                    stmts.extend(this.parse_stmt()?);
+                    this.skip_newlines();
+                }
+                this.expect(&TokenKind::Dedent)?;
+                Ok(stmts)
+            } else {
+                // Single-line suite: `if cond: return 1`
+                this.parse_simple_stmt_line()
             }
-            self.expect(&TokenKind::Dedent)?;
-            Ok(stmts)
-        } else {
-            // Single-line suite: `if cond: return 1`
-            self.parse_simple_stmt_line()
-        }
+        })
     }
 
     fn parse_stmt(&mut self) -> Result<Vec<Stmt>, PyError> {
@@ -770,7 +805,7 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Star) {
             let line = self.peek().line;
             self.bump();
-            let inner = self.parse_expr()?;
+            let inner = self.with_depth(|this| this.parse_expr())?;
             Ok(Expr {
                 line,
                 kind: ExprKind::Starred(Box::new(inner)),
@@ -788,7 +823,7 @@ impl Parser {
             let line = self.peek().line;
             self.bump();
             self.bump();
-            let val = self.parse_expr()?;
+            let val = self.with_depth(|this| this.parse_expr())?;
             return Ok(Expr {
                 line,
                 kind: ExprKind::Named {
@@ -799,16 +834,19 @@ impl Parser {
         }
 
         if matches!(self.peek_kind(), TokenKind::Lambda) {
-            return self.parse_lambda();
+            return self.with_depth(|this| this.parse_lambda());
         }
 
         let body = self.parse_or()?;
         if matches!(self.peek_kind(), TokenKind::If) {
             let line = body.line;
             self.bump();
-            let test = self.parse_or()?;
-            self.expect(&TokenKind::Else)?;
-            let orelse = self.parse_expr()?;
+            let (test, orelse) = self.with_depth(|this| {
+                let test = this.parse_or()?;
+                this.expect(&TokenKind::Else)?;
+                let orelse = this.parse_expr()?;
+                Ok((test, orelse))
+            })?;
             return Ok(Expr {
                 line,
                 kind: ExprKind::IfExp {
@@ -884,7 +922,7 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Not) {
             let line = self.peek().line;
             self.bump();
-            let operand = self.parse_not()?;
+            let operand = self.with_depth(|this| this.parse_not())?;
             Ok(Expr {
                 line,
                 kind: ExprKind::Unary {
@@ -967,7 +1005,12 @@ impl Parser {
 
     fn parse_bitor(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_bitxor()?;
+        let mut chain = 0usize;
         while matches!(self.peek_kind(), TokenKind::Pipe) {
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_bitxor()?;
@@ -985,7 +1028,12 @@ impl Parser {
 
     fn parse_bitxor(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_bitand()?;
+        let mut chain = 0usize;
         while matches!(self.peek_kind(), TokenKind::Caret) {
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_bitand()?;
@@ -1003,7 +1051,12 @@ impl Parser {
 
     fn parse_bitand(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_shift()?;
+        let mut chain = 0usize;
         while matches!(self.peek_kind(), TokenKind::Amp) {
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_shift()?;
@@ -1021,12 +1074,17 @@ impl Parser {
 
     fn parse_shift(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_add()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek_kind() {
                 TokenKind::LShift => BinOp::LShift,
                 TokenKind::RShift => BinOp::RShift,
                 _ => break,
             };
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_add()?;
@@ -1044,12 +1102,17 @@ impl Parser {
 
     fn parse_add(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_mul()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek_kind() {
                 TokenKind::Plus => BinOp::Add,
                 TokenKind::Minus => BinOp::Sub,
                 _ => break,
             };
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_mul()?;
@@ -1067,6 +1130,7 @@ impl Parser {
 
     fn parse_mul(&mut self) -> Result<Expr, PyError> {
         let mut left = self.parse_unary()?;
+        let mut chain = 0usize;
         loop {
             let op = match self.peek_kind() {
                 TokenKind::Star => BinOp::Mul,
@@ -1075,6 +1139,10 @@ impl Parser {
                 TokenKind::Percent => BinOp::Mod,
                 _ => break,
             };
+            chain += 1;
+            if self.depth + chain > MAX_NESTING_DEPTH {
+                return Err(self.err("maximum nesting depth exceeded"));
+            }
             let line = left.line;
             self.bump();
             let right = self.parse_unary()?;
@@ -1095,7 +1163,7 @@ impl Parser {
         match self.peek_kind() {
             TokenKind::Plus => {
                 self.bump();
-                let operand = self.parse_unary()?;
+                let operand = self.with_depth(|this| this.parse_unary())?;
                 Ok(Expr {
                     line,
                     kind: ExprKind::Unary {
@@ -1106,7 +1174,7 @@ impl Parser {
             }
             TokenKind::Minus => {
                 self.bump();
-                let operand = self.parse_unary()?;
+                let operand = self.with_depth(|this| this.parse_unary())?;
                 Ok(Expr {
                     line,
                     kind: ExprKind::Unary {
@@ -1117,7 +1185,7 @@ impl Parser {
             }
             TokenKind::Tilde => {
                 self.bump();
-                let operand = self.parse_unary()?;
+                let operand = self.with_depth(|this| this.parse_unary())?;
                 Ok(Expr {
                     line,
                     kind: ExprKind::Unary {
@@ -1135,7 +1203,7 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::DoubleStar) {
             let line = base.line;
             self.bump();
-            let exp = self.parse_unary()?;
+            let exp = self.with_depth(|this| this.parse_unary())?;
             Ok(Expr {
                 line,
                 kind: ExprKind::Binary {
@@ -1151,10 +1219,15 @@ impl Parser {
 
     fn parse_postfix(&mut self) -> Result<Expr, PyError> {
         let mut expr = self.parse_primary()?;
+        let mut chain = 0usize;
         loop {
             let line = self.peek().line;
             match self.peek_kind() {
                 TokenKind::Dot => {
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(self.err("maximum nesting depth exceeded"));
+                    }
                     self.bump();
                     let attr = self.expect_ident()?;
                     expr = Expr {
@@ -1166,8 +1239,12 @@ impl Parser {
                     };
                 }
                 TokenKind::LParen => {
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(self.err("maximum nesting depth exceeded"));
+                    }
                     self.bump();
-                    let args = self.parse_call_args()?;
+                    let args = self.with_depth(|this| this.parse_call_args())?;
                     self.expect(&TokenKind::RParen)?;
                     expr = Expr {
                         line,
@@ -1178,8 +1255,12 @@ impl Parser {
                     };
                 }
                 TokenKind::LBracket => {
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(self.err("maximum nesting depth exceeded"));
+                    }
                     self.bump();
-                    let slice = self.parse_subscript_slice()?;
+                    let slice = self.with_depth(|this| this.parse_subscript_slice())?;
                     self.expect(&TokenKind::RBracket)?;
                     expr = Expr {
                         line,
@@ -1338,9 +1419,9 @@ impl Parser {
                     kind: ExprKind::Name(name),
                 })
             }
-            TokenKind::LParen => self.parse_paren_expr(),
-            TokenKind::LBracket => self.parse_list_or_comp(),
-            TokenKind::LBrace => self.parse_dict_or_set(),
+            TokenKind::LParen => self.with_depth(|this| this.parse_paren_expr()),
+            TokenKind::LBracket => self.with_depth(|this| this.parse_list_or_comp()),
+            TokenKind::LBrace => self.with_depth(|this| this.parse_dict_or_set()),
             other => Err(self.err(format!("unexpected token {other:?} in expression"))),
         }
     }
@@ -1362,7 +1443,7 @@ impl Parser {
                 }
                 TokenKind::FStr { raw, content } => {
                     has_fstr = true;
-                    let sub = parse_fstring_parts(&self.file, t.line, raw, &content)?;
+                    let sub = parse_fstring_parts(&self.file, t.line, raw, &content, self.depth)?;
                     parts.extend(sub);
                 }
                 _ => unreachable!(),
@@ -1572,9 +1653,10 @@ fn aug_assign_op(kind: &TokenKind) -> Option<BinOp> {
     }
 }
 
-fn expr_to_target(expr: Expr, file: &str) -> Result<Target, PyError> {
+fn expr_to_target(mut expr: Expr, file: &str) -> Result<Target, PyError> {
     let line = expr.line;
-    match expr.kind {
+    let kind = std::mem::replace(&mut expr.kind, ExprKind::None);
+    match kind {
         ExprKind::Name(s) => Ok(Target::Name(s)),
         ExprKind::Attribute { value, attr } => Ok(Target::Attr { value, attr }),
         ExprKind::Subscript { value, slice } => match *slice {
@@ -1606,6 +1688,7 @@ fn parse_fstring_parts(
     line: usize,
     raw: bool,
     content: &str,
+    parent_depth: usize,
 ) -> Result<Vec<FStringPart>, PyError> {
     let chars: Vec<char> = content.chars().collect();
     let mut parts = Vec::new();
@@ -1655,7 +1738,17 @@ fn parse_fstring_parts(
                 }
                 match c {
                     '\'' | '"' => in_quote = Some(c),
-                    '{' | '(' | '[' => depth += 1,
+                    '{' | '(' | '[' => {
+                        if parent_depth + depth >= MAX_NESTING_DEPTH {
+                            return Err(PyError::syntax(
+                                file,
+                                line,
+                                1,
+                                "maximum nesting depth exceeded in f-string",
+                            ));
+                        }
+                        depth += 1;
+                    }
                     '}' | ')' | ']' => {
                         depth -= 1;
                         if depth == 0 {
@@ -1709,7 +1802,7 @@ fn parse_fstring_parts(
                     "empty expression in f-string",
                 ));
             }
-            let expr = parse_expr_str(file, line, expr_clean)?;
+            let expr = parse_expr_str_with_depth(file, line, expr_clean, parent_depth + 1)?;
             parts.push(FStringPart::Formatted {
                 expr,
                 format_spec,

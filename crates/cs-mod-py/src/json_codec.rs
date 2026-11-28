@@ -1,8 +1,35 @@
 //! Zero-dependency RFC 8259 JSON encoder/decoder for the Python `json` module.
 
 use crate::value::{Heap, HeapObj, PyKey, PyVal};
+use crate::vm::MAX_STR_LEN;
 
 const MAX_JSON_DEPTH: usize = 32;
+
+fn push_checked(out: &mut String, s: &str) -> Result<(), String> {
+    if out.len().saturating_add(s.len()) > MAX_STR_LEN {
+        return Err("MemoryError: JSON output exceeds maximum string length".to_string());
+    }
+    out.push_str(s);
+    Ok(())
+}
+
+fn push_char_checked(out: &mut String, ch: char) -> Result<(), String> {
+    if out.len().saturating_add(ch.len_utf8()) > MAX_STR_LEN {
+        return Err("MemoryError: JSON output exceeds maximum string length".to_string());
+    }
+    out.push(ch);
+    Ok(())
+}
+
+fn push_spaces_checked(out: &mut String, spaces: usize) -> Result<(), String> {
+    if out.len().saturating_add(spaces) > MAX_STR_LEN {
+        return Err("MemoryError: JSON output exceeds maximum string length".to_string());
+    }
+    for _ in 0..spaces {
+        out.push(' ');
+    }
+    Ok(())
+}
 
 /// Serializes a [`PyVal`] into a JSON string (`json.dumps`).
 pub fn json_dumps(
@@ -28,20 +55,20 @@ fn encode_val(
         return Err("Circular reference or max nesting depth exceeded in JSON".to_string());
     }
     match val {
-        PyVal::None => out.push_str("null"),
-        PyVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        PyVal::Int(n) => out.push_str(&n.to_string()),
+        PyVal::None => push_checked(out, "null")?,
+        PyVal::Bool(b) => push_checked(out, if *b { "true" } else { "false" })?,
+        PyVal::Int(n) => push_checked(out, &n.to_string())?,
         PyVal::Float(f) => {
             if !f.is_finite() {
                 return Err("Out of range float values are not JSON compliant".to_string());
             }
             let s = format!("{f}");
-            out.push_str(&s);
+            push_checked(out, &s)?;
             if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-                out.push_str(".0");
+                push_checked(out, ".0")?;
             }
         }
-        PyVal::Str(s) => encode_str(s, out),
+        PyVal::Str(s) => encode_str(s, out)?,
         PyVal::Tuple(items) => {
             encode_seq(heap, items, indent, sort_keys, depth, out)?;
         }
@@ -60,24 +87,25 @@ fn encode_val(
     Ok(())
 }
 
-fn encode_str(s: &str, out: &mut String) {
-    out.push('"');
+fn encode_str(s: &str, out: &mut String) -> Result<(), String> {
+    push_char_checked(out, '"')?;
     for ch in s.chars() {
         match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\x08' => out.push_str("\\b"),
-            '\x0C' => out.push_str("\\f"),
+            '"' => push_checked(out, "\\\"")?,
+            '\\' => push_checked(out, "\\\\")?,
+            '\n' => push_checked(out, "\\n")?,
+            '\r' => push_checked(out, "\\r")?,
+            '\t' => push_checked(out, "\\t")?,
+            '\x08' => push_checked(out, "\\b")?,
+            '\x0C' => push_checked(out, "\\f")?,
             c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
+                push_checked(out, &format!("\\u{:04x}", c as u32))?;
             }
-            c => out.push(c),
+            c => push_char_checked(out, c)?,
         }
     }
-    out.push('"');
+    push_char_checked(out, '"')?;
+    Ok(())
 }
 
 fn encode_seq(
@@ -88,30 +116,26 @@ fn encode_seq(
     depth: usize,
     out: &mut String,
 ) -> Result<(), String> {
-    out.push('[');
+    push_char_checked(out, '[')?;
     if !items.is_empty() {
         for (idx, it) in items.iter().enumerate() {
             if idx > 0 {
-                out.push(',');
+                push_char_checked(out, ',')?;
             }
             if let Some(ind) = indent {
-                out.push('\n');
-                for _ in 0..((depth + 1) * ind) {
-                    out.push(' ');
-                }
+                push_char_checked(out, '\n')?;
+                push_spaces_checked(out, (depth + 1).saturating_mul(ind))?;
             } else if idx > 0 {
-                out.push(' ');
+                push_char_checked(out, ' ')?;
             }
             encode_val(heap, it, indent, sort_keys, depth + 1, out)?;
         }
         if let Some(ind) = indent {
-            out.push('\n');
-            for _ in 0..(depth * ind) {
-                out.push(' ');
-            }
+            push_char_checked(out, '\n')?;
+            push_spaces_checked(out, depth.saturating_mul(ind))?;
         }
     }
-    out.push(']');
+    push_char_checked(out, ']')?;
     Ok(())
 }
 
@@ -137,32 +161,28 @@ fn encode_dict(
     if sort_keys {
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    out.push('{');
+    push_char_checked(out, '{')?;
     if !pairs.is_empty() {
         for (idx, (k, v)) in pairs.iter().enumerate() {
             if idx > 0 {
-                out.push(',');
+                push_char_checked(out, ',')?;
             }
             if let Some(ind) = indent {
-                out.push('\n');
-                for _ in 0..((depth + 1) * ind) {
-                    out.push(' ');
-                }
+                push_char_checked(out, '\n')?;
+                push_spaces_checked(out, (depth + 1).saturating_mul(ind))?;
             } else if idx > 0 {
-                out.push(' ');
+                push_char_checked(out, ' ')?;
             }
-            encode_str(k, out);
-            out.push_str(": ");
+            encode_str(k, out)?;
+            push_checked(out, ": ")?;
             encode_val(heap, v, indent, sort_keys, depth + 1, out)?;
         }
         if let Some(ind) = indent {
-            out.push('\n');
-            for _ in 0..(depth * ind) {
-                out.push(' ');
-            }
+            push_char_checked(out, '\n')?;
+            push_spaces_checked(out, depth.saturating_mul(ind))?;
         }
     }
-    out.push('}');
+    push_char_checked(out, '}')?;
     Ok(())
 }
 
