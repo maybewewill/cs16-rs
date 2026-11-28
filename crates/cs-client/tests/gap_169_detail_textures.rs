@@ -14,14 +14,18 @@ const W: u32 = 256;
 const H: u32 = 192;
 
 fn retail_map() -> Option<BspMap> {
-    let gamedir = std::env::var("CS16_GAMEDIR").ok();
-    let map = gamedir
-        .as_deref()
-        .and_then(|d| Vfs::open(std::path::Path::new(d), cs_vfs::VfsConfig::default()).ok())
-        .and_then(|vfs| BspMap::load(&vfs, "de_dust2").ok());
+    // `CS16_GAMEDIR` wins; without it the normal Steam discovery looks for an install. No install
+    // means skip (the test needs retail assets), unless `CS16_REQUIRE_RETAIL=1` demands them.
+    let vfs = match std::env::var("CS16_GAMEDIR") {
+        Ok(d) if !d.is_empty() => {
+            Vfs::open(std::path::Path::new(&d), cs_vfs::VfsConfig::default()).ok()
+        }
+        _ => Vfs::discover(None, cs_vfs::VfsConfig::default()).ok(),
+    };
+    let map = vfs.and_then(|vfs| BspMap::load(&vfs, "de_dust2").ok());
     if map.is_none() {
         if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
-            panic!("CS16_REQUIRE_RETAIL=1 but CS16_GAMEDIR / de_dust2 is unavailable");
+            panic!("CS16_REQUIRE_RETAIL=1 but no retail install with de_dust2 was found");
         }
         eprintln!("SKIPPED gap_169 detail pass: retail de_dust2 not available");
     }
