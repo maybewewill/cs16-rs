@@ -20,7 +20,6 @@
 //! vanilla does not register them), the career messages (`CZCareer`, Condition Zero only).
 
 use cs_engine::{EngineApi, MsgDest};
-use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::usermsg::{CsUserMsg, USERMSG_BASE_ID, UserMsgRegistry};
 use glam::Vec3;
 
@@ -147,23 +146,10 @@ pub(crate) fn link_user_messages() -> UserMsgRegistry {
 /// sent, for a name that is not registered, a payload of the wrong size for a fixed-size
 /// message, or one over 255 bytes for a variable one.
 pub(crate) fn send_raw(eng: &mut EngineApi<'_>, dest: MsgDest, name: &str, payload: &[u8]) -> bool {
-    let Some(i) = USER_MESSAGES.iter().position(|&(n, _)| n == name) else {
-        return false;
-    };
-    let size = USER_MESSAGES[i].1;
-    let mut w = MsgWriter::new();
-    w.write_u8(USERMSG_BASE_ID + i as u8);
-    if size < 0 {
-        let Ok(len) = u8::try_from(payload.len()) else {
-            return false;
-        };
-        w.write_u8(len);
-    } else if payload.len() != size as usize {
+    if !USER_MESSAGES.iter().any(|&(n, _)| n == name) {
         return false;
     }
-    w.write_bytes(payload);
-    eng.send(dest, w.as_slice());
-    true
+    eng.send_raw_usermsg(dest, name, payload)
 }
 
 fn clamp_i16(v: i32) -> i16 {

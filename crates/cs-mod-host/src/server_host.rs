@@ -7,11 +7,19 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cs_amxx::{AmxxCsHooks, AmxxExternalRpc, AmxxRuntime, HAM_SUPERCEDE, MENU_EXIT, NoCsHooks};
-use cs_engine::{EdictId, EngineApi, FullPackCtx, GameDll, MsgDest};
+use cs_amxx::messages::{
+    args_to_wire_payload, cs_usermsg_to_args, msg_dest_to_amxx, raw_usermsg_to_args,
+};
+use cs_amxx::{
+    AmxxCsHooks, AmxxExternalRpc, AmxxMsgArg, AmxxRuntime, HAM_SUPERCEDE, HudMessageStyle,
+    MENU_EXIT, NoCsHooks, PLUGIN_HANDLED, PendingAmxxEvent, encode_weapon_ent,
+};
+use cs_engine::{
+    EdictId, EngineApi, FullPackCtx, GameDll, MsgDest, UserMsgIntercept, UserMsgInterceptor,
+};
 use cs_game::amxx_hooks::GameStateAmxxHooks;
 use cs_game::mod_hooks::{self as cs_hooks, CsHookSink};
 use cs_game::player::{ArmorType, Team};
@@ -21,11 +29,11 @@ use cs_mod_api::services::{
 };
 use cs_mod_api::{
     BombEventCtx, CMD_MOD_REQUEST, CanBuyItemCtx, CanHavePlayerItemCtx, ClientModEntry,
-    CustomWeaponSpec, GrenadeThrowCtx, HookAction, HookId, HookPhase, HostageEventCtx,
-    MenuSelectCtx, ModChunkPacket, ModManifestPacket, PlayerJumpCtx, PlayerKilledCtx,
-    PlayerPostThinkCtx, PlayerPreThinkCtx, PlayerSayCtx, PlayerSpawnCtx, PlayerTakeDamageCtx,
-    PlayersShouldCollideCtx, RoundEndCtx, RoundStartCtx, RpcValue, USERMSG_MOD_CHUNK,
-    USERMSG_MOD_EVENT, USERMSG_MOD_MANIFEST, WeaponEventCtx,
+    CustomWeaponSpec, DhudMessageSpec, GrenadeThrowCtx, HookAction, HookId, HookPhase,
+    HostageEventCtx, HudMessageSpec, MenuSelectCtx, ModChunkPacket, ModManifestPacket,
+    PlayerJumpCtx, PlayerKilledCtx, PlayerPostThinkCtx, PlayerPreThinkCtx, PlayerSayCtx,
+    PlayerSpawnCtx, PlayerTakeDamageCtx, PlayersShouldCollideCtx, RoundEndCtx, RoundStartCtx,
+    RpcValue, USERMSG_MOD_CHUNK, USERMSG_MOD_EVENT, USERMSG_MOD_MANIFEST, WeaponEventCtx,
 };
 use cs_platform::{ConfigStorage, MemoryStorage};
 use cs_proto48::delta::{
@@ -234,6 +242,8 @@ struct ServerModHostCore {
     wasi_logs: Vec<(String, String)>,
     hook_depth: Arc<AtomicU8>,
     amxx: Option<Arc<Mutex<AmxxRuntime>>>,
+    has_amxx: Arc<AtomicBool>,
+    amxx_bridge: Arc<Mutex<AmxxInterceptBridge>>,
     #[cfg(not(target_arch = "wasm32"))]
     py_watch: BTreeMap<String, (PathBuf, Option<std::time::SystemTime>, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -550,6 +560,8 @@ impl ServerModHost {
             wasi_logs: Vec::new(),
             hook_depth: Arc::new(AtomicU8::new(0)),
             amxx: None,
+            has_amxx: Arc::new(AtomicBool::new(false)),
+            amxx_bridge: Arc::new(Mutex::new(AmxxInterceptBridge::default())),
             #[cfg(not(target_arch = "wasm32"))]
             py_watch: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -707,6 +719,11 @@ impl ServerModHost {
         }
         let arc = Arc::new(Mutex::new(rt));
         core.amxx = Some(Arc::clone(&arc));
+        {
+            let mut bridge = core.amxx_bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.amxx = Some(Arc::clone(&arc));
+        }
+        core.has_amxx.store(true, Ordering::Release);
         arc
     }
 
@@ -1925,6 +1942,607 @@ fn flush_rpc_side_effects_core(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct AmxxPlayerCache {
+    money: i32,
+    team: i32,
+    deaths: i32,
+    armor: i32,
+    active_weapon: i32,
+    active_clip: i32,
+    active_bpammo: i32,
+    has_defuse: bool,
+    has_nvg: bool,
+    frags: i32,
+    model: String,
+}
+
+#[derive(Debug, Clone)]
+enum PendingAmxxCsOp {
+    SetMoney(u8, i32, bool),
+    SetTeam(u8, i32),
+    SetDeaths(u8, i32, bool),
+    GiveItem(u8, String),
+    StripWeapons(u8),
+    SetArmor(u8, i32, i32),
+    SetHealth(u8, f32),
+    SetPevHealth(u8, f32),
+    SetMaxSpeed(u8, f32),
+    RoundRespawn(u8),
+    SetWeaponClip(u8, u8, i32),
+    SetUserBpammo(u8, u8, i32),
+    SetDefuse(u8, bool),
+    SetNvg(u8, bool),
+    SetModel(u8, String),
+    ResetModel(u8),
+    SetFrags(u8, i32),
+    SetFootsteps(u8, bool),
+    SlapUser(u8, i32, bool),
+    ResetMaxSpeed(u8),
+}
+
+#[derive(Debug, Clone)]
+enum PendingAmxxPostHook {
+    Spawn(u16, String),
+    CsRoundRespawn(u16),
+    CsPlayerResetMaxSpeed(u16),
+    ItemDeploy(u16, String),
+    ItemHolster(u16, String),
+    ItemAttachToPlayer(u16, String, u16),
+    Killed {
+        victim: u16,
+        killer: u16,
+        killer_slot: Option<u8>,
+        victim_slot: u8,
+        weapon_id: i32,
+        hitgroup: i32,
+        team_kill: bool,
+    },
+}
+
+struct DeferredAmxxCsHooks {
+    cache: BTreeMap<u8, AmxxPlayerCache>,
+    ops: Vec<PendingAmxxCsOp>,
+}
+
+impl AmxxCsHooks for DeferredAmxxCsHooks {
+    fn get_user_money(&self, slot: u8) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.money)
+    }
+    fn set_user_money(&mut self, slot: u8, _eng: &mut EngineApi<'_>, amount: i32, flash: bool) {
+        self.cache.entry(slot).or_default().money = amount.clamp(0, 16_000);
+        self.ops.push(PendingAmxxCsOp::SetMoney(slot, amount, flash));
+    }
+    fn get_user_team(&self, slot: u8) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.team)
+    }
+    fn set_user_team(&mut self, slot: u8, _eng: &mut EngineApi<'_>, team: i32) {
+        self.cache.entry(slot).or_default().team = team;
+        self.ops.push(PendingAmxxCsOp::SetTeam(slot, team));
+    }
+    fn get_user_deaths(&self, slot: u8) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.deaths)
+    }
+    fn set_user_deaths(&mut self, slot: u8, _eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+        self.cache.entry(slot).or_default().deaths = deaths;
+        self.ops.push(PendingAmxxCsOp::SetDeaths(slot, deaths, scoreboard));
+    }
+    fn give_item(&mut self, slot: u8, _eng: &mut EngineApi<'_>, item: &str) -> bool {
+        self.ops.push(PendingAmxxCsOp::GiveItem(slot, item.to_string()));
+        true
+    }
+    fn strip_user_weapons(&mut self, slot: u8, _eng: &mut EngineApi<'_>) {
+        self.ops.push(PendingAmxxCsOp::StripWeapons(slot));
+    }
+    fn get_user_armor(&self, slot: u8, _eng: &EngineApi<'_>) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.armor)
+    }
+    fn set_user_armor(&mut self, slot: u8, _eng: &mut EngineApi<'_>, armor: i32, armor_type: i32) {
+        self.cache.entry(slot).or_default().armor = armor.clamp(0, 999);
+        self.ops.push(PendingAmxxCsOp::SetArmor(slot, armor, armor_type));
+    }
+    fn set_user_health(&mut self, slot: u8, _eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        self.ops.push(PendingAmxxCsOp::SetHealth(slot, hp));
+        true
+    }
+    fn set_pev_health(&mut self, slot: u8, _eng: &mut EngineApi<'_>, hp: f32) -> bool {
+        self.ops.push(PendingAmxxCsOp::SetPevHealth(slot, hp));
+        true
+    }
+    fn set_user_maxspeed(&mut self, slot: u8, _eng: &mut EngineApi<'_>, speed: f32) -> bool {
+        self.ops.push(PendingAmxxCsOp::SetMaxSpeed(slot, speed));
+        true
+    }
+    fn round_respawn(&mut self, slot: u8, _eng: &mut EngineApi<'_>) -> bool {
+        self.ops.push(PendingAmxxCsOp::RoundRespawn(slot));
+        true
+    }
+    fn get_active_weapon(&self, slot: u8) -> (i32, i32, i32) {
+        self.cache
+            .get(&slot)
+            .map_or((0, 0, 0), |c| (c.active_weapon, c.active_clip, c.active_bpammo))
+    }
+    fn get_weapon_clip(&self, slot: u8, _weapon_id: u8) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.active_clip)
+    }
+    fn set_weapon_clip(&mut self, slot: u8, weapon_id: u8, clip: i32) {
+        self.cache.entry(slot).or_default().active_clip = clip.max(0);
+        self.ops.push(PendingAmxxCsOp::SetWeaponClip(slot, weapon_id, clip));
+    }
+    fn get_user_bpammo(&self, slot: u8, _weapon_id: u8) -> i32 {
+        self.cache.get(&slot).map_or(0, |c| c.active_bpammo)
+    }
+    fn set_user_bpammo(&mut self, slot: u8, _eng: &mut EngineApi<'_>, weapon_id: u8, amount: i32) {
+        self.cache.entry(slot).or_default().active_bpammo = amount.clamp(0, 255);
+        self.ops.push(PendingAmxxCsOp::SetUserBpammo(slot, weapon_id, amount));
+    }
+    fn get_user_defuse(&self, slot: u8) -> bool {
+        self.cache.get(&slot).is_some_and(|c| c.has_defuse)
+    }
+    fn set_user_defuse(&mut self, slot: u8, _eng: &mut EngineApi<'_>, has: bool) {
+        self.cache.entry(slot).or_default().has_defuse = has;
+        self.ops.push(PendingAmxxCsOp::SetDefuse(slot, has));
+    }
+    fn get_user_nvg(&self, slot: u8) -> bool {
+        self.cache.get(&slot).is_some_and(|c| c.has_nvg)
+    }
+    fn set_user_nvg(&mut self, slot: u8, _eng: &mut EngineApi<'_>, has: bool) {
+        self.cache.entry(slot).or_default().has_nvg = has;
+        self.ops.push(PendingAmxxCsOp::SetNvg(slot, has));
+    }
+    fn get_user_model(&self, slot: u8, eng: &EngineApi<'_>) -> String {
+        if let Some(c) = self.cache.get(&slot)
+            && !c.model.is_empty()
+        {
+            return c.model.clone();
+        }
+        eng.client_key(slot, "model").unwrap_or("").to_string()
+    }
+    fn set_user_model(&mut self, slot: u8, _eng: &mut EngineApi<'_>, model: &str) {
+        self.cache.entry(slot).or_default().model = model.to_string();
+        self.ops.push(PendingAmxxCsOp::SetModel(slot, model.to_string()));
+    }
+    fn reset_user_model(&mut self, slot: u8, _eng: &mut EngineApi<'_>) {
+        self.cache.entry(slot).or_default().model.clear();
+        self.ops.push(PendingAmxxCsOp::ResetModel(slot));
+    }
+    fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
+        self.cache
+            .get(&slot)
+            .map(|c| c.frags)
+            .unwrap_or_else(|| eng.ent(eng.client_edict(slot)).map_or(0, |v| v.frags as i32))
+    }
+    fn set_user_frags(&mut self, slot: u8, _eng: &mut EngineApi<'_>, frags: i32) {
+        self.cache.entry(slot).or_default().frags = frags;
+        self.ops.push(PendingAmxxCsOp::SetFrags(slot, frags));
+    }
+    fn set_user_footsteps(&mut self, slot: u8, _eng: &mut EngineApi<'_>, silent: bool) {
+        self.ops.push(PendingAmxxCsOp::SetFootsteps(slot, silent));
+    }
+    fn slap_user(&mut self, slot: u8, _eng: &mut EngineApi<'_>, power: i32, rnd: bool) -> bool {
+        self.ops.push(PendingAmxxCsOp::SlapUser(slot, power, rnd));
+        true
+    }
+    fn reset_max_speed(&mut self, slot: u8, _eng: &mut EngineApi<'_>) -> bool {
+        self.ops.push(PendingAmxxCsOp::ResetMaxSpeed(slot));
+        true
+    }
+    fn send_hud_message(
+        &mut self,
+        slot: Option<u8>,
+        eng: &mut EngineApi<'_>,
+        style: &HudMessageStyle,
+        text: &str,
+    ) {
+        if style.dhud {
+            cs_hooks::send_dhud_message(
+                eng,
+                &DhudMessageSpec {
+                    slot,
+                    x: style.x,
+                    y: style.y,
+                    rgb: [style.r, style.g, style.b],
+                    effect: style.effects,
+                    fadein: style.fadein,
+                    hold: style.holdtime,
+                    fadeout: style.fadeout,
+                    fxtime: style.fxtime,
+                    text: text.to_string(),
+                },
+            );
+        } else {
+            let channel = if style.channel < 0 {
+                1
+            } else {
+                (style.channel as u8).clamp(1, 4)
+            };
+            cs_hooks::send_hud_message(
+                eng,
+                &HudMessageSpec {
+                    slot,
+                    channel,
+                    x: style.x,
+                    y: style.y,
+                    rgba1: [style.r, style.g, style.b, 255],
+                    rgba2: [style.r, style.g, style.b, 255],
+                    effect: style.effects,
+                    fadein: style.fadein,
+                    hold: style.holdtime,
+                    fadeout: style.fadeout,
+                    fxtime: style.fxtime,
+                    text: text.to_string(),
+                },
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct AmxxInterceptBridge {
+    amxx: Option<Arc<Mutex<AmxxRuntime>>>,
+    pending_events: Vec<PendingAmxxEvent>,
+    pending_cs_ops: Vec<PendingAmxxCsOp>,
+    pending_post_hooks: Vec<PendingAmxxPostHook>,
+    player_cache: BTreeMap<u8, AmxxPlayerCache>,
+}
+
+struct ServerHostUserMsgInterceptor {
+    has_amxx: Arc<AtomicBool>,
+    bridge: Arc<Mutex<AmxxInterceptBridge>>,
+}
+
+impl ServerHostUserMsgInterceptor {
+    fn intercept(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        dest: MsgDest,
+        msg_name: &str,
+        build_args: impl FnOnce() -> Vec<AmxxMsgArg>,
+    ) -> UserMsgIntercept {
+        if !self.has_amxx.load(Ordering::Acquire) {
+            return UserMsgIntercept::Pass;
+        }
+        let Some(amxx_arc) = ({
+            let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.amxx.clone()
+        }) else {
+            return UserMsgIntercept::Pass;
+        };
+        let Ok(mut amxx) = amxx_arc.try_lock() else {
+            // Re-entrant send from inside an AMXX native (e.g. `ExecuteHamB(Ham_TakeDamage)`,
+            // `user_kill`, `cs_user_spawn`, `give_item`): skip synchronous `register_message`
+            // recursion, but still record the event so `register_event` fires immediately once
+            // the outer AMXX callback unwinds.
+            let msg_id = eng
+                .usermsg_registry()
+                .id_for_name(msg_name)
+                .map_or(0, i32::from);
+            let (msg_dest, ent_index, _) = msg_dest_to_amxx(dest);
+            let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+            if bridge.pending_events.len() < 128 {
+                bridge.pending_events.push(PendingAmxxEvent {
+                    msg_id,
+                    msg_name: msg_name.to_string(),
+                    msg_dest,
+                    ent_index,
+                    args: build_args(),
+                });
+            }
+            return UserMsgIntercept::Pass;
+        };
+        let msg_id = eng
+            .usermsg_registry()
+            .id_for_name(msg_name)
+            .map_or(0, i32::from);
+        let has_msg = amxx.has_message_hook_or_block(msg_id);
+        let has_ev = amxx.has_event_hook(msg_name);
+        if !has_msg && !has_ev {
+            return UserMsgIntercept::Pass;
+        }
+        let (msg_dest, ent_index, origin) = msg_dest_to_amxx(dest);
+        let initial_args = build_args();
+        if has_msg {
+            let cache = {
+                let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                bridge.player_cache.clone()
+            };
+            let mut deferred = DeferredAmxxCsHooks {
+                cache,
+                ops: Vec::new(),
+            };
+            let (ret, modified, final_args) = amxx.dispatch_message_with_args(
+                eng,
+                &mut deferred,
+                msg_id,
+                msg_name,
+                msg_dest,
+                ent_index,
+                origin,
+                initial_args,
+            );
+            drop(amxx);
+            let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.player_cache = deferred.cache;
+            bridge.pending_cs_ops.extend(deferred.ops);
+            if ret >= PLUGIN_HANDLED {
+                return UserMsgIntercept::Block;
+            }
+            if has_ev {
+                bridge.pending_events.push(PendingAmxxEvent {
+                    msg_id,
+                    msg_name: msg_name.to_string(),
+                    msg_dest,
+                    ent_index,
+                    args: final_args.clone(),
+                });
+            }
+            drop(bridge);
+            if modified {
+                UserMsgIntercept::ReplacePayload(args_to_wire_payload(&final_args))
+            } else {
+                UserMsgIntercept::Pass
+            }
+        } else {
+            drop(amxx);
+            let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.pending_events.push(PendingAmxxEvent {
+                msg_id,
+                msg_name: msg_name.to_string(),
+                msg_dest,
+                ent_index,
+                args: initial_args,
+            });
+            UserMsgIntercept::Pass
+        }
+    }
+}
+
+impl UserMsgInterceptor for ServerHostUserMsgInterceptor {
+    fn on_usermsg(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        dest: MsgDest,
+        msg: &CsUserMsg,
+    ) -> UserMsgIntercept {
+        if !self.has_amxx.load(Ordering::Acquire) {
+            return UserMsgIntercept::Pass;
+        }
+        let (name, args) = cs_usermsg_to_args(msg);
+        self.intercept(eng, dest, name, || args)
+    }
+
+    fn on_raw_usermsg(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        dest: MsgDest,
+        name: &str,
+        payload: &[u8],
+    ) -> UserMsgIntercept {
+        if !self.has_amxx.load(Ordering::Acquire) {
+            return UserMsgIntercept::Pass;
+        }
+        self.intercept(eng, dest, name, || raw_usermsg_to_args(name, payload))
+    }
+}
+
+fn apply_pending_amxx_cs_ops(
+    hooks: &mut dyn AmxxCsHooks,
+    eng: &mut EngineApi<'_>,
+    ops: Vec<PendingAmxxCsOp>,
+) {
+    for op in ops {
+        match op {
+            PendingAmxxCsOp::SetMoney(s, amt, flash) => hooks.set_user_money(s, eng, amt, flash),
+            PendingAmxxCsOp::SetTeam(s, team) => hooks.set_user_team(s, eng, team),
+            PendingAmxxCsOp::SetDeaths(s, d, sb) => hooks.set_user_deaths(s, eng, d, sb),
+            PendingAmxxCsOp::GiveItem(s, item) => {
+                let _ = hooks.give_item(s, eng, &item);
+            }
+            PendingAmxxCsOp::StripWeapons(s) => hooks.strip_user_weapons(s, eng),
+            PendingAmxxCsOp::SetArmor(s, a, t) => hooks.set_user_armor(s, eng, a, t),
+            PendingAmxxCsOp::SetHealth(s, hp) => {
+                let _ = hooks.set_user_health(s, eng, hp);
+            }
+            PendingAmxxCsOp::SetPevHealth(s, hp) => {
+                let _ = hooks.set_pev_health(s, eng, hp);
+            }
+            PendingAmxxCsOp::SetMaxSpeed(s, sp) => {
+                let _ = hooks.set_user_maxspeed(s, eng, sp);
+            }
+            PendingAmxxCsOp::RoundRespawn(s) => {
+                let _ = hooks.round_respawn(s, eng);
+            }
+            PendingAmxxCsOp::SetWeaponClip(s, wid, clip) => hooks.set_weapon_clip(s, wid, clip),
+            PendingAmxxCsOp::SetUserBpammo(s, wid, amt) => hooks.set_user_bpammo(s, eng, wid, amt),
+            PendingAmxxCsOp::SetDefuse(s, has) => hooks.set_user_defuse(s, eng, has),
+            PendingAmxxCsOp::SetNvg(s, has) => hooks.set_user_nvg(s, eng, has),
+            PendingAmxxCsOp::SetModel(s, m) => hooks.set_user_model(s, eng, &m),
+            PendingAmxxCsOp::ResetModel(s) => hooks.reset_user_model(s, eng),
+            PendingAmxxCsOp::SetFrags(s, f) => hooks.set_user_frags(s, eng, f),
+            PendingAmxxCsOp::SetFootsteps(s, silent) => hooks.set_user_footsteps(s, eng, silent),
+            PendingAmxxCsOp::SlapUser(s, pow, rnd) => {
+                let _ = hooks.slap_user(s, eng, pow, rnd);
+            }
+            PendingAmxxCsOp::ResetMaxSpeed(s) => {
+                let _ = hooks.reset_max_speed(s, eng);
+            }
+        }
+    }
+}
+
+fn push_amxx_post_hook_core(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    hook: PendingAmxxPostHook,
+) {
+    let (has_amxx, bridge_arc) = {
+        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+    };
+    if !has_amxx {
+        return;
+    }
+    let mut bridge = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
+    if bridge.pending_post_hooks.len() < 64 {
+        bridge.pending_post_hooks.push(hook);
+    }
+}
+
+fn refresh_amxx_player_cache_core(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    game: Option<&GameState>,
+    eng: &EngineApi<'_>,
+) {
+    let Some(g) = game else {
+        return;
+    };
+    let (has_amxx, bridge_arc) = {
+        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+    };
+    if !has_amxx {
+        return;
+    }
+    let mut cache = BTreeMap::new();
+    for (idx, opt_p) in g.players.iter().enumerate() {
+        let Some(p) = opt_p.as_ref() else {
+            continue;
+        };
+        let slot = idx as u8;
+        let wid = p.active_item().map_or(0, |w| w as i32);
+        let clip = cs_hooks::get_weapon_clip(g, slot, 0).max(0);
+        let bpammo = cs_hooks::get_user_bpammo(g, slot, 0).max(0);
+        let model = p
+            .custom_model
+            .clone()
+            .or_else(|| eng.client_key(slot, "model").map(str::to_string))
+            .unwrap_or_default();
+        cache.insert(
+            slot,
+            AmxxPlayerCache {
+                money: p.money,
+                team: i32::from(p.team.id()),
+                deaths: p.deaths,
+                armor: p.armor.round() as i32,
+                active_weapon: wid,
+                active_clip: clip,
+                active_bpammo: bpammo,
+                has_defuse: p.has_defuser,
+                has_nvg: p.has_night_vision(),
+                frags: p.frags,
+                model,
+            },
+        );
+    }
+    let mut bridge = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
+    bridge.player_cache = cache;
+}
+
+fn flush_amxx_post_call_core(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    mut game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+) {
+    let (has_amxx, bridge_arc) = {
+        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+    };
+    if !has_amxx {
+        return;
+    }
+    for _ in 0..4 {
+        let (ops, events, post_hooks) = {
+            let mut bridge = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if bridge.pending_cs_ops.is_empty()
+                && bridge.pending_events.is_empty()
+                && bridge.pending_post_hooks.is_empty()
+            {
+                break;
+            }
+            (
+                std::mem::take(&mut bridge.pending_cs_ops),
+                std::mem::take(&mut bridge.pending_events),
+                std::mem::take(&mut bridge.pending_post_hooks),
+            )
+        };
+        if !ops.is_empty() {
+            if let Some(g) = game.as_deref_mut() {
+                let mut hooks = GameStateAmxxHooks(g);
+                apply_pending_amxx_cs_ops(&mut hooks, eng, ops);
+            } else {
+                let mut hooks = NoCsHooks;
+                apply_pending_amxx_cs_ops(&mut hooks, eng, ops);
+            }
+        }
+        if !post_hooks.is_empty() {
+            let _ = with_amxx_core(core_arc, game.as_deref_mut(), eng, |amxx, eng, hooks| {
+                for hook in post_hooks {
+                    match hook {
+                        PendingAmxxPostHook::Spawn(ent, cls) => {
+                            let _ = amxx.dispatch_ham_spawn(eng, hooks, ent, &cls, true);
+                        }
+                        PendingAmxxPostHook::CsRoundRespawn(ent) => {
+                            let _ = amxx.dispatch_ham_cs_round_respawn(eng, hooks, ent, true);
+                        }
+                        PendingAmxxPostHook::CsPlayerResetMaxSpeed(ent) => {
+                            let _ =
+                                amxx.dispatch_ham_cs_player_reset_max_speed(eng, hooks, ent, true);
+                        }
+                        PendingAmxxPostHook::ItemDeploy(ent, cls) => {
+                            let _ = amxx.dispatch_ham_item_deploy(eng, hooks, ent, &cls, true);
+                        }
+                        PendingAmxxPostHook::ItemHolster(ent, cls) => {
+                            let _ = amxx.dispatch_ham_item_holster(eng, hooks, ent, &cls, true);
+                        }
+                        PendingAmxxPostHook::ItemAttachToPlayer(ent, cls, plr) => {
+                            let _ = amxx.dispatch_ham_item_attach_to_player(
+                                eng, hooks, ent, &cls, plr, true,
+                            );
+                        }
+                        PendingAmxxPostHook::Killed {
+                            victim,
+                            killer,
+                            killer_slot,
+                            victim_slot,
+                            weapon_id,
+                            hitgroup,
+                            team_kill,
+                        } => {
+                            let _ = amxx.dispatch_ham_killed(
+                                eng, hooks, victim, "player", killer, 0, true,
+                            );
+                            amxx.dispatch_client_death(
+                                eng,
+                                hooks,
+                                killer_slot,
+                                victim_slot,
+                                weapon_id,
+                                hitgroup,
+                                team_kill,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+        if !events.is_empty() {
+            let _ = with_amxx_core(core_arc, game.as_deref_mut(), eng, |amxx, eng, hooks| {
+                for ev in events {
+                    amxx.dispatch_event_with_args(
+                        eng,
+                        hooks,
+                        ev.msg_id,
+                        &ev.msg_name,
+                        ev.msg_dest,
+                        ev.ent_index,
+                        &ev.args,
+                    );
+                }
+            });
+        }
+    }
+    refresh_amxx_player_cache_core(core_arc, game.as_deref(), eng);
+}
+
 fn with_amxx_core<R>(
     core_arc: &Arc<Mutex<ServerModHostCore>>,
     mut game: Option<&mut GameState>,
@@ -3076,11 +3694,17 @@ impl CsHookSink for ServerModHostSink {
             return HookAction::Supercede;
         }
         let post = phase == HookPhase::Post;
-        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_spawn(eng, hooks, u16::from(ctx.slot) + 1, "player", post)
-        })
-        .unwrap_or(0);
-        if !post && amxx_ret >= HAM_SUPERCEDE {
+        let ent = u16::from(ctx.slot) + 1;
+        let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_spawn(eng, hooks, ent, "player", post)
+        });
+        if amxx_res.is_none() && post {
+            push_amxx_post_hook_core(
+                &self.core,
+                PendingAmxxPostHook::Spawn(ent, "player".to_string()),
+            );
+        }
+        if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
             return HookAction::Supercede;
         }
         wasm_act
@@ -3208,7 +3832,7 @@ impl CsHookSink for ServerModHostSink {
         let post = phase == HookPhase::Post;
         let victim_ent = u16::from(ctx.victim) + 1;
         let killer_ent = ctx.killer.map_or(0, |k| u16::from(k) + 1);
-        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+        let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
             let r = amxx.dispatch_ham_killed(
                 eng,
                 hooks,
@@ -3230,9 +3854,22 @@ impl CsHookSink for ServerModHostSink {
                 );
             }
             r
-        })
-        .unwrap_or(0);
-        if !post && amxx_ret >= HAM_SUPERCEDE {
+        });
+        if amxx_res.is_none() && post {
+            push_amxx_post_hook_core(
+                &self.core,
+                PendingAmxxPostHook::Killed {
+                    victim: victim_ent,
+                    killer: killer_ent,
+                    killer_slot: ctx.killer,
+                    victim_slot: ctx.victim,
+                    weapon_id: i32::from(ctx.weapon_id),
+                    hitgroup: i32::from(ctx.hitgroup),
+                    team_kill: ctx.team_kill,
+                },
+            );
+        }
+        if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
             return HookAction::Supercede;
         }
         res.action
@@ -3256,7 +3893,21 @@ impl CsHookSink for ServerModHostSink {
             ],
             ..Default::default()
         };
-        dispatch_hook_core(&self.core, Some(g), eng, HookId::PlayerPreThink, phase, &ev).action
+        let wasm_act =
+            dispatch_hook_core(&self.core, Some(g), eng, HookId::PlayerPreThink, phase, &ev)
+                .action;
+        if phase == HookPhase::Pre && wasm_act == HookAction::Supercede {
+            return HookAction::Supercede;
+        }
+        let post = phase == HookPhase::Post;
+        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_client_pre_think(eng, hooks, ctx.slot, post)
+        })
+        .unwrap_or(0);
+        if !post && amxx_ret >= HAM_SUPERCEDE {
+            return HookAction::Supercede;
+        }
+        wasm_act
     }
 
     fn on_player_post_think(
@@ -3270,7 +3921,7 @@ impl CsHookSink for ServerModHostSink {
             i32_args: [i32::from(ctx.slot), 0, 0, 0, 0, 0],
             ..Default::default()
         };
-        dispatch_hook_core(
+        let wasm_act = dispatch_hook_core(
             &self.core,
             Some(g),
             eng,
@@ -3278,7 +3929,19 @@ impl CsHookSink for ServerModHostSink {
             phase,
             &ev,
         )
-        .action
+        .action;
+        if phase == HookPhase::Pre && wasm_act == HookAction::Supercede {
+            return HookAction::Supercede;
+        }
+        let post = phase == HookPhase::Post;
+        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_client_post_think(eng, hooks, ctx.slot, post)
+        })
+        .unwrap_or(0);
+        if !post && amxx_ret >= HAM_SUPERCEDE {
+            return HookAction::Supercede;
+        }
+        wasm_act
     }
 
     fn on_player_jump(
@@ -3375,7 +4038,7 @@ impl CsHookSink for ServerModHostSink {
             i32_args: [i32::from(ctx.slot), i32::from(ctx.weapon_id), 0, 0, 0, 0],
             ..Default::default()
         };
-        dispatch_hook_core(
+        let wasm_act = dispatch_hook_core(
             &self.core,
             Some(g),
             eng,
@@ -3383,7 +4046,27 @@ impl CsHookSink for ServerModHostSink {
             phase,
             &ev,
         )
-        .action
+        .action;
+        if phase == HookPhase::Pre && wasm_act == HookAction::Supercede {
+            return HookAction::Supercede;
+        }
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let player_ent = u16::from(ctx.slot) + 1;
+        let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_item_attach_to_player(eng, hooks, wpn_ent, cls, player_ent, post)
+        });
+        if amxx_res.is_none() && post {
+            push_amxx_post_hook_core(
+                &self.core,
+                PendingAmxxPostHook::ItemAttachToPlayer(wpn_ent, cls.to_string(), player_ent),
+            );
+        }
+        if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
+            return HookAction::Supercede;
+        }
+        wasm_act
     }
 
     fn on_weapon_deploy(
@@ -3404,11 +4087,17 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
-        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_item_deploy(eng, hooks, u16::from(ctx.slot) + 1, cls, post)
-        })
-        .unwrap_or(0);
-        if !post && amxx_ret >= HAM_SUPERCEDE {
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_item_deploy(eng, hooks, wpn_ent, cls, post)
+        });
+        if amxx_res.is_none() && post {
+            push_amxx_post_hook_core(
+                &self.core,
+                PendingAmxxPostHook::ItemDeploy(wpn_ent, cls.to_string()),
+            );
+        }
+        if !post && amxx_res.unwrap_or(0) >= HAM_SUPERCEDE {
             return HookAction::Supercede;
         }
         wasm_act
@@ -3439,8 +4128,9 @@ impl CsHookSink for ServerModHostSink {
         }
         let post = phase == HookPhase::Post;
         let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
         let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_weapon_primary_attack(eng, hooks, u16::from(ctx.slot) + 1, cls, post)
+            amxx.dispatch_ham_weapon_primary_attack(eng, hooks, wpn_ent, cls, post)
         })
         .unwrap_or(0);
         if !post && amxx_ret >= HAM_SUPERCEDE {
@@ -3460,7 +4150,22 @@ impl CsHookSink for ServerModHostSink {
             i32_args: [i32::from(ctx.slot), i32::from(ctx.weapon_id), 0, 0, 0, 0],
             ..Default::default()
         };
-        dispatch_hook_core(&self.core, Some(g), eng, HookId::WeaponReload, phase, &ev).action
+        let wasm_act =
+            dispatch_hook_core(&self.core, Some(g), eng, HookId::WeaponReload, phase, &ev).action;
+        if phase == HookPhase::Pre && wasm_act == HookAction::Supercede {
+            return HookAction::Supercede;
+        }
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let amxx_ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_weapon_reload(eng, hooks, wpn_ent, cls, post)
+        })
+        .unwrap_or(0);
+        if !post && amxx_ret >= HAM_SUPERCEDE {
+            return HookAction::Supercede;
+        }
+        wasm_act
     }
 
     fn on_player_say(
@@ -3690,6 +4395,218 @@ impl CsHookSink for ServerModHostSink {
         };
         dispatch_hook_core(&self.core, Some(g), eng, HookId::Touch, phase, &ev).action
     }
+
+    fn on_player_trace_attack(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        victim_slot: u8,
+        attacker: Option<u8>,
+        damage: &mut f32,
+        dir: Vec3,
+        damage_bits: &mut u32,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let victim_ent = u16::from(victim_slot) + 1;
+        let attacker_ent = attacker.map_or(0, |a| u16::from(a) + 1);
+        let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_trace_attack_mut(
+                eng,
+                hooks,
+                victim_ent,
+                "player",
+                attacker_ent,
+                *damage,
+                dir,
+                *damage_bits as i32,
+                post,
+            )
+        });
+        if !post
+            && let Some((ham_ret, new_dmg, new_bits)) = amxx_res
+        {
+            if ham_ret >= HAM_SUPERCEDE {
+                return HookAction::Supercede;
+            }
+            let mut overridden = false;
+            if let Some(d) = new_dmg {
+                *damage = d.max(0.0);
+                overridden = true;
+            }
+            if let Some(b) = new_bits {
+                *damage_bits = b as u32;
+                overridden = true;
+            }
+            if overridden {
+                return HookAction::Override;
+            }
+        }
+        HookAction::Continue
+    }
+
+    fn on_player_round_respawn(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        slot: u8,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let ent = u16::from(slot) + 1;
+        let res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_cs_round_respawn(eng, hooks, ent, post)
+        });
+        if res.is_none() && post {
+            push_amxx_post_hook_core(&self.core, PendingAmxxPostHook::CsRoundRespawn(ent));
+        }
+        if !post && res.unwrap_or(0) >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_player_reset_max_speed(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        slot: u8,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let ent = u16::from(slot) + 1;
+        let res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_cs_player_reset_max_speed(eng, hooks, ent, post)
+        });
+        if res.is_none() && post {
+            push_amxx_post_hook_core(&self.core, PendingAmxxPostHook::CsPlayerResetMaxSpeed(ent));
+        }
+        if !post && res.unwrap_or(0) >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_player_duck(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        slot: u8,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_player_duck(eng, hooks, u16::from(slot) + 1, post)
+        })
+        .unwrap_or(0);
+        if !post && ret >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_weapon_secondary_attack(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_weapon_secondary_attack(eng, hooks, wpn_ent, cls, post)
+        })
+        .unwrap_or(0);
+        if !post && ret >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_weapon_idle(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_weapon_idle(eng, hooks, wpn_ent, cls, post)
+        })
+        .unwrap_or(0);
+        if !post && ret >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_weapon_holster(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(ctx.weapon_id);
+        let wpn_ent = encode_weapon_ent(ctx.slot, ctx.weapon_id) as u16;
+        let res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_item_holster(eng, hooks, wpn_ent, cls, post)
+        });
+        if res.is_none() && post {
+            push_amxx_post_hook_core(
+                &self.core,
+                PendingAmxxPostHook::ItemHolster(wpn_ent, cls.to_string()),
+            );
+        }
+        if !post && res.unwrap_or(0) >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
+
+    fn on_weapon_send_anim(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        phase: HookPhase,
+        slot: u8,
+        weapon_id: u8,
+        anim: i32,
+        skiplocal: bool,
+    ) -> HookAction {
+        let post = phase == HookPhase::Post;
+        let cls = weapon_id_to_classname(weapon_id);
+        let wpn_ent = encode_weapon_ent(slot, weapon_id) as u16;
+        let ret = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_weapon_send_anim(
+                eng,
+                hooks,
+                wpn_ent,
+                cls,
+                anim,
+                i32::from(skiplocal),
+                post,
+            )
+        })
+        .unwrap_or(0);
+        if !post && ret >= HAM_SUPERCEDE {
+            HookAction::Supercede
+        } else {
+            HookAction::Continue
+        }
+    }
 }
 
 fn dispatch_bomb_hook(
@@ -3778,6 +4695,13 @@ impl<G: GameDll + 'static> ModdedGame<G> {
         (&self.inner as &dyn Any).is::<CsGame>()
     }
 
+    /// Applies any deferred CS mutations from `register_message` hooks and dispatches queued
+    /// AMXX `register_event` callbacks with full mutable game state access.
+    pub fn flush_amxx_post_call(&mut self, eng: &mut EngineApi<'_>) {
+        let core_arc = self.host.core_arc();
+        flush_amxx_post_call_core(&core_arc, self.cs_state_mut(), eng);
+    }
+
     fn send_client_catalog(&self, eng: &mut EngineApi<'_>, slot: u8) {
         if !eng.client_supports_mods(slot) {
             return;
@@ -3843,6 +4767,16 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
 
     fn server_activate(&mut self, eng: &mut EngineApi<'_>) {
         let core_arc = self.host.core_arc();
+        if !eng.has_usermsg_interceptor() {
+            let (has_amxx, bridge) = {
+                let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                (Arc::clone(&core.has_amxx), Arc::clone(&core.amxx_bridge))
+            };
+            eng.set_usermsg_interceptor(Some(Box::new(ServerHostUserMsgInterceptor {
+                has_amxx,
+                bridge,
+            })));
+        }
         let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
             amxx.on_server_activate_precache(eng, hooks);
         });
@@ -3906,6 +4840,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
                 &ev,
             );
         }
+        self.flush_amxx_post_call(eng);
     }
 
     fn server_deactivate(&mut self, eng: &mut EngineApi<'_>) {
@@ -3914,6 +4849,17 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
             amxx.on_server_deactivate(eng, hooks);
         });
+        {
+            let bridge_arc = {
+                let core = self.host.core.lock().unwrap_or_else(|e| e.into_inner());
+                Arc::clone(&core.amxx_bridge)
+            };
+            let mut bridge = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.pending_events.clear();
+            bridge.pending_cs_ops.clear();
+            bridge.pending_post_hooks.clear();
+            bridge.player_cache.clear();
+        }
         let pre = dispatch_hook_core(
             &core_arc,
             self.cs_state_mut(),
@@ -3943,6 +4889,13 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         keys: &[(String, String)],
     ) -> bool {
         let core_arc = self.host.core_arc();
+        let pfn_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+            amxx.dispatch_pfn_spawn(eng, hooks, id.index, false)
+        })
+        .unwrap_or(0);
+        if pfn_pre >= HAM_SUPERCEDE {
+            return false;
+        }
         let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
             amxx.dispatch_ham_spawn(eng, hooks, id.index, classname, false)
         })
@@ -3970,7 +4923,8 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         };
         if keep {
             let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
-                amxx.dispatch_ham_spawn(eng, hooks, id.index, classname, true)
+                let _ = amxx.dispatch_ham_spawn(eng, hooks, id.index, classname, true);
+                let _ = amxx.dispatch_pfn_spawn(eng, hooks, id.index, true);
             });
         }
         let _ = dispatch_hook_core(
@@ -3981,6 +4935,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
         if pre.action == HookAction::Override
             && let Some(v) = pre.override_i32
         {
@@ -4026,6 +4981,11 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         } else {
             self.inner.client_connect(eng, slot)
         };
+        if res.is_ok() {
+            let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+                amxx.on_client_authorized(eng, hooks, slot);
+            });
+        }
         let _ = dispatch_hook_core(
             &core_arc,
             self.cs_state_mut(),
@@ -4034,6 +4994,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
         res
     }
 
@@ -4074,6 +5035,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         if eng.client_supports_mods(slot) {
             self.pending_catalog_slots.insert(slot);
         }
+        self.flush_amxx_post_call(eng);
     }
 
     fn client_disconnect(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
@@ -4112,6 +5074,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn client_command(&mut self, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
@@ -4328,6 +5291,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn client_userinfo_changed(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
@@ -4364,6 +5328,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn run_usercmd(
@@ -4393,8 +5358,24 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Pre,
             &ev,
         );
-        if pre.action != HookAction::Supercede {
+        let non_cs = !self.is_cs_game();
+        let mut amxx_superceded = false;
+        if non_cs && pre.action != HookAction::Supercede {
+            let ret = with_amxx_core(&core_arc, None, eng, |amxx, eng, hooks| {
+                amxx.dispatch_client_pre_think(eng, hooks, slot, false)
+            })
+            .unwrap_or(0);
+            if ret >= HAM_SUPERCEDE {
+                amxx_superceded = true;
+            }
+        }
+        if pre.action != HookAction::Supercede && !amxx_superceded {
             self.inner.run_usercmd(eng, slot, cmd, random_seed);
+            if non_cs {
+                let _ = with_amxx_core(&core_arc, None, eng, |amxx, eng, hooks| {
+                    amxx.dispatch_client_pre_think(eng, hooks, slot, true)
+                });
+            }
         }
         let _ = dispatch_hook_core(
             &core_arc,
@@ -4404,6 +5385,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn post_usercmd(&mut self, eng: &mut EngineApi<'_>, slot: u8, cmd: &GoldSrcUserCmd) {
@@ -4420,8 +5402,24 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Pre,
             &ev,
         );
-        if pre.action != HookAction::Supercede {
+        let non_cs = !self.is_cs_game();
+        let mut amxx_superceded = false;
+        if non_cs && pre.action != HookAction::Supercede {
+            let ret = with_amxx_core(&core_arc, None, eng, |amxx, eng, hooks| {
+                amxx.dispatch_client_post_think(eng, hooks, slot, false)
+            })
+            .unwrap_or(0);
+            if ret >= HAM_SUPERCEDE {
+                amxx_superceded = true;
+            }
+        }
+        if pre.action != HookAction::Supercede && !amxx_superceded {
             self.inner.post_usercmd(eng, slot, cmd);
+            if non_cs {
+                let _ = with_amxx_core(&core_arc, None, eng, |amxx, eng, hooks| {
+                    amxx.dispatch_client_post_think(eng, hooks, slot, true)
+                });
+            }
         }
         let _ = dispatch_hook_core(
             &core_arc,
@@ -4431,6 +5429,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn start_frame(&mut self, eng: &mut EngineApi<'_>, frametime: f32) {
@@ -4455,6 +5454,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         tick_timers_core(&core_arc, self.cs_state_mut(), eng);
         if let Some(unhandled) =
             with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+                amxx.dispatch_server_frame(eng, hooks);
                 amxx.tick_tasks(eng, hooks);
                 amxx.drain_pending_server_cmds(eng, hooks)
             })
@@ -4488,6 +5488,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn think(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
@@ -4496,6 +5497,22 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             ..Default::default()
         };
         let core_arc = self.host.core_arc();
+        let classname = eng
+            .ent(id)
+            .map(|v| v.classname.clone())
+            .unwrap_or_default();
+        let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+            let r1 = amxx.dispatch_ham_think(eng, hooks, id.index, &classname, false);
+            if r1 >= HAM_SUPERCEDE {
+                return HAM_SUPERCEDE;
+            }
+            amxx.dispatch_engine_think(eng, hooks, id.index, &classname, false)
+        })
+        .unwrap_or(0);
+        if amxx_pre >= HAM_SUPERCEDE {
+            self.flush_amxx_post_call(eng);
+            return;
+        }
         let pre = dispatch_hook_core(
             &core_arc,
             self.cs_state_mut(),
@@ -4506,6 +5523,10 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         );
         if pre.action != HookAction::Supercede {
             self.inner.think(eng, id);
+            let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+                let _ = amxx.dispatch_ham_think(eng, hooks, id.index, &classname, true);
+                let _ = amxx.dispatch_engine_think(eng, hooks, id.index, &classname, true);
+            });
         }
         let _ = dispatch_hook_core(
             &core_arc,
@@ -4515,6 +5536,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn touch(&mut self, eng: &mut EngineApi<'_>, toucher: EdictId, other: EdictId) {
@@ -4523,11 +5545,28 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             .ent(toucher)
             .map(|v| v.classname.clone())
             .unwrap_or_default();
+        let other_cls = eng
+            .ent(other)
+            .map(|v| v.classname.clone())
+            .unwrap_or_default();
         let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
-            amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, false)
+            let r1 = amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, false);
+            if r1 >= HAM_SUPERCEDE {
+                return HAM_SUPERCEDE;
+            }
+            amxx.dispatch_engine_touch(
+                eng,
+                hooks,
+                toucher.index,
+                &classname,
+                other.index,
+                &other_cls,
+                false,
+            )
         })
         .unwrap_or(0);
         if amxx_pre >= HAM_SUPERCEDE {
+            self.flush_amxx_post_call(eng);
             return;
         }
         let ev = ActiveEvent {
@@ -4545,7 +5584,17 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         if pre.action != HookAction::Supercede {
             self.inner.touch(eng, toucher, other);
             let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
-                amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, true)
+                let _ =
+                    amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, true);
+                let _ = amxx.dispatch_engine_touch(
+                    eng,
+                    hooks,
+                    toucher.index,
+                    &classname,
+                    other.index,
+                    &other_cls,
+                    true,
+                );
             });
         }
         let _ = dispatch_hook_core(
@@ -4556,6 +5605,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn blocked(&mut self, eng: &mut EngineApi<'_>, pusher: EdictId, other: EdictId) {
@@ -4564,6 +5614,18 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             ..Default::default()
         };
         let core_arc = self.host.core_arc();
+        let classname = eng
+            .ent(pusher)
+            .map(|v| v.classname.clone())
+            .unwrap_or_default();
+        let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+            amxx.dispatch_ham_blocked(eng, hooks, pusher.index, &classname, other.index, false)
+        })
+        .unwrap_or(0);
+        if amxx_pre >= HAM_SUPERCEDE {
+            self.flush_amxx_post_call(eng);
+            return;
+        }
         let pre = dispatch_hook_core(
             &core_arc,
             self.cs_state_mut(),
@@ -4574,6 +5636,9 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         );
         if pre.action != HookAction::Supercede {
             self.inner.blocked(eng, pusher, other);
+            let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
+                amxx.dispatch_ham_blocked(eng, hooks, pusher.index, &classname, other.index, true)
+            });
         }
         let _ = dispatch_hook_core(
             &core_arc,
@@ -4583,6 +5648,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
     }
 
     fn update_client_data(&mut self, eng: &mut EngineApi<'_>, slot: u8) -> GoldSrcClientData {
@@ -4692,6 +5758,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.flush_amxx_post_call(eng);
         inner_res
     }
 

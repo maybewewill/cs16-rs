@@ -88,6 +88,42 @@ pub enum MsgDest {
     Init,
 }
 
+/// Outcome returned by a [`UserMsgInterceptor`] before a user message is written to the wire.
+#[derive(Debug, Clone)]
+pub enum UserMsgIntercept {
+    /// Deliver the message unchanged.
+    Pass,
+    /// Suppress delivery completely (e.g. AMXX `PLUGIN_HANDLED` or `set_msg_block`).
+    Block,
+    /// Deliver a replacement typed [`CsUserMsg`].
+    ReplaceMsg(Box<CsUserMsg>),
+    /// Deliver replacement raw wire payload bytes under the same user message name.
+    ReplacePayload(Vec<u8>),
+}
+
+/// Engine-level user message hook installed by mod hosts (e.g. AMX Mod X `register_message` and
+/// `register_event`) to observe, rewrite, or suppress outgoing user messages.
+pub trait UserMsgInterceptor: Send {
+    /// Called before [`EngineApi::send_usermsg`] serializes `msg` to `dest`.
+    fn on_usermsg(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        dest: MsgDest,
+        msg: &CsUserMsg,
+    ) -> UserMsgIntercept;
+
+    /// Called before [`EngineApi::send_raw_usermsg`] serializes raw `payload` for `name` to `dest`.
+    fn on_raw_usermsg(
+        &mut self,
+        _eng: &mut EngineApi<'_>,
+        _dest: MsgDest,
+        _name: &str,
+        _payload: &[u8],
+    ) -> UserMsgIntercept {
+        UserMsgIntercept::Pass
+    }
+}
+
 /// `client_t::lw` of a client view in use: the one `cl_lw` reader, [`crate::unlag::userinfo_lw`].
 pub(crate) fn lw_of(view: &crate::game::ClientView) -> bool {
     view.in_use && crate::unlag::userinfo_lw(&view.userinfo)
@@ -246,11 +282,54 @@ impl EngineApi<'_> {
         }
     }
 
+    /// Installs or clears the optional [`UserMsgInterceptor`] for outgoing user messages.
+    pub fn set_usermsg_interceptor(&mut self, interceptor: Option<Box<dyn UserMsgInterceptor>>) {
+        self.outbox.usermsg_interceptor = interceptor;
+    }
+
+    /// Returns whether a [`UserMsgInterceptor`] is currently installed.
+    pub fn has_usermsg_interceptor(&self) -> bool {
+        self.outbox.usermsg_interceptor.is_some()
+    }
+
+    /// Returns the game's registered [`UserMsgRegistry`](cs_proto48::usermsg::UserMsgRegistry).
+    pub fn usermsg_registry(&self) -> &cs_proto48::usermsg::UserMsgRegistry {
+        self.usermsgs
+    }
+
     /// Encodes `msg` with the id the game registered for its name and sends it to `dest`.
     /// Returns `false`, sending nothing, when the game did not register that name; `true`
     /// otherwise, even if `dest` has no one in it.
     pub fn send_usermsg(&mut self, dest: MsgDest, msg: &CsUserMsg) -> bool {
         let mut w = MsgWriter::new();
+        if let Some(mut interceptor) = self.outbox.usermsg_interceptor.take() {
+            let outcome = interceptor.on_usermsg(self, dest, msg);
+            self.outbox.usermsg_interceptor = Some(interceptor);
+            match outcome {
+                UserMsgIntercept::Block => return true,
+                UserMsgIntercept::ReplaceMsg(replaced) => {
+                    if !write_svc_usermsg(&mut w, self.usermsgs, &replaced) {
+                        return false;
+                    }
+                    self.send(dest, w.as_slice());
+                    return true;
+                }
+                UserMsgIntercept::ReplacePayload(payload) => {
+                    let (name, _) = cs_proto48::usermsg::encode_cs_usermsg(msg);
+                    if !cs_proto48::messages::write_svc_raw_usermsg(
+                        &mut w,
+                        self.usermsgs,
+                        name,
+                        &payload,
+                    ) {
+                        return false;
+                    }
+                    self.send(dest, w.as_slice());
+                    return true;
+                }
+                UserMsgIntercept::Pass => {}
+            }
+        }
         if !write_svc_usermsg(&mut w, self.usermsgs, msg) {
             return false;
         }
@@ -272,8 +351,34 @@ impl EngineApi<'_> {
         true
     }
 
-    /// Sends a pre-encoded custom user message by registered name.
+    /// Sends a pre-encoded user message by registered name, passing through any installed
+    /// [`UserMsgInterceptor`].
     pub fn send_raw_usermsg(&mut self, dest: MsgDest, name: &str, payload: &[u8]) -> bool {
+        if let Some(mut interceptor) = self.outbox.usermsg_interceptor.take() {
+            let outcome = interceptor.on_raw_usermsg(self, dest, name, payload);
+            self.outbox.usermsg_interceptor = Some(interceptor);
+            match outcome {
+                UserMsgIntercept::Block => return true,
+                UserMsgIntercept::ReplaceMsg(replaced) => {
+                    let mut w = MsgWriter::new();
+                    if !write_svc_usermsg(&mut w, self.usermsgs, &replaced) {
+                        return false;
+                    }
+                    self.send(dest, w.as_slice());
+                    return true;
+                }
+                UserMsgIntercept::ReplacePayload(new_payload) => {
+                    return self.send_raw_usermsg_unhooked(dest, name, &new_payload);
+                }
+                UserMsgIntercept::Pass => {}
+            }
+        }
+        self.send_raw_usermsg_unhooked(dest, name, payload)
+    }
+
+    /// Sends a pre-encoded user message by registered name without invoking any
+    /// [`UserMsgInterceptor`] (matching AMXX `message_begin` vs `emessage_begin`).
+    pub fn send_raw_usermsg_unhooked(&mut self, dest: MsgDest, name: &str, payload: &[u8]) -> bool {
         let mut w = MsgWriter::new();
         if !cs_proto48::messages::write_svc_raw_usermsg(&mut w, self.usermsgs, name, payload) {
             return false;

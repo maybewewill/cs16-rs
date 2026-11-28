@@ -119,6 +119,8 @@ pub(crate) struct Outbox {
     /// Slot of the client whose `SV_RunCmd` (`run_player_cmd`) is currently executing, matching
     /// retail `host_client` (`swds.dll:0x10b7a150`) for `FEV_NOTHOST` in `EV_Playback`.
     pub(crate) active_cmd_slot: Option<u8>,
+    /// Optional mod-host interceptor for outgoing user messages (`register_message`/`register_event`).
+    pub(crate) usermsg_interceptor: Option<Box<dyn crate::api_messages::UserMsgInterceptor>>,
 }
 
 /// One `PF_RunPlayerMove_I` waiting to run.
@@ -155,6 +157,7 @@ impl Outbox {
             stat_events: Vec::new(),
             log_lines: Vec::new(),
             active_cmd_slot: None,
+            usermsg_interceptor: None,
         }
     }
 
@@ -536,6 +539,16 @@ impl EngineApi<'_> {
             ..GoldSrcUserCmd::default()
         };
         self.outbox.fake_moves.push(FakeMove { slot, cmd });
+    }
+
+    /// `pfnVoice_GetClientListening`: whether `receiver` hears the voice of `sender`.
+    pub fn voice_get_client_listening(&self, receiver: u8, sender: u8) -> bool {
+        let n = self.clients.len();
+        if usize::from(receiver) >= n || usize::from(sender) >= n || receiver >= 32 {
+            return false;
+        }
+        let view = &self.clients[usize::from(sender)];
+        view.in_use && (view.voice_listeners & (1u32 << receiver)) != 0
     }
 
     /// `pfnVoice_SetClientListening` (`PF_Voice_SetClientListening`): whether the client in slot
