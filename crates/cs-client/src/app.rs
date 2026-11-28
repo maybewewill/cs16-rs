@@ -375,6 +375,8 @@ pub struct Cs16App {
     paused_plaque: Option<Option<PausedPlaque>>,
     overview_map_name: String,
     scoreboard_toggled: bool,
+    /// `CAM_Think` state (`thirdperson` / `firstperson`).
+    third_cam: cs_clientcore::camera::CameraState,
     startup_ui_applied: bool,
     in_game_frames: u64,
 
@@ -639,6 +641,7 @@ impl Cs16App {
             paused_plaque: None,
             overview_map_name: String::new(),
             scoreboard_toggled: false,
+            third_cam: cs_clientcore::camera::CameraState::default(),
             startup_ui_applied: false,
             in_game_frames: 0,
             start_time: now,
@@ -1512,6 +1515,53 @@ impl Cs16App {
     }
 
     /// Moves what the HUD state collects into the timed logs the HUD draws.
+    /// `CAM_Think` (client.dll `0x10059cd0`): runs the `thirdperson` / `firstperson` commands,
+    /// the `+cam*` keys and writes the camera cvars back. The cursor is captured while playing,
+    /// so `+cammousemove` / `+camdistance` see no mouse offset.
+    fn think_third_person_camera(&mut self) {
+        use cs_clientcore::camera::{CamCvars, CamInput};
+        let d = CamCvars::default();
+        let f = |c: &cs_cvar::CVarRegistry, name: &str, def: f32| {
+            let v = c.get_f32(name);
+            if c.get(name).is_some() { v } else { def }
+        };
+        let cv = CamCvars {
+            command: self.cvars.get_f32("cam_command") as i32,
+            snapto: self.cvars.get_f32("cam_snapto") != 0.0,
+            ideal_yaw: f(&self.cvars, "cam_idealyaw", d.ideal_yaw),
+            ideal_pitch: f(&self.cvars, "cam_idealpitch", d.ideal_pitch),
+            max_pitch: f(&self.cvars, "c_maxpitch", d.max_pitch),
+            min_pitch: f(&self.cvars, "c_minpitch", d.min_pitch),
+            max_yaw: f(&self.cvars, "c_maxyaw", d.max_yaw),
+            min_yaw: f(&self.cvars, "c_minyaw", d.min_yaw),
+            max_dist: f(&self.cvars, "c_maxdistance", d.max_dist),
+            min_dist: f(&self.cvars, "c_mindistance", d.min_dist),
+        };
+        let held = |n: &str| self.input_state.active_actions.contains(n);
+        let input = CamInput {
+            pitch_up: held("campitchup"),
+            pitch_down: held("campitchdown"),
+            yaw_left: held("camyawleft"),
+            yaw_right: held("camyawright"),
+            cam_in: held("camin"),
+            cam_out: held("camout"),
+            mouse_move: held("cammousemove"),
+            distance_move: held("camdistance"),
+            mouse: (0, 0),
+            center: (0, 0),
+        };
+        let view = [self.camera.pitch_deg, self.camera.yaw_deg, 0.0];
+        let out = self
+            .third_cam
+            .think(&cv, &input, u32::from(self.session.max_clients()), view);
+        if self.third_cam.third_person || cv.command != 0 {
+            self.cvars.set("cam_command", out.command.to_string());
+            self.cvars.set("cam_idealpitch", out.ideal_pitch.to_string());
+            self.cvars.set("cam_idealyaw", out.ideal_yaw.to_string());
+            self.cvars.set("cam_idealdist", out.ideal_dist.to_string());
+        }
+    }
+
     /// `gHUD.m_iIntermission`: `svc_intermission` / `svc_finale` / `svc_cutscene` arrived.
     fn hud_intermission(&mut self) -> bool {
         self.session
@@ -2822,8 +2872,9 @@ impl Cs16App {
                 .apply_keyboard_angles(&mut self.camera, &klook_params);
             self.sample_accumulated_mouse_delta();
         }
+        self.think_third_person_camera();
         self.queue_usercmd(f64::from(dt));
-        let timescale = finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
+        let timescale =finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
         self.session.advance(f64::from(dt * timescale));
         self.apply_view_angle_updates();
 
@@ -4854,6 +4905,16 @@ impl Cs16App {
                     + finite_or(v.shake_roll, 0.0)
                     + idle.roll)
                     .clamp(-90.0, 90.0);
+            }
+            if self.third_cam.third_person && v.view_angles_override.is_none() {
+                // `CL_CameraOffset`: the view sits `cam_ofs[2]` behind the eye along the camera
+                // angles and looks along them (no world trace: the camera can clip walls).
+                let eye = render_cam.position;
+                let (origin, angles) = self.third_cam.view_from_eye([eye.x, eye.y, eye.z]);
+                render_cam.position = Vec3::new(origin[0], origin[1], origin[2]);
+                render_cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
+                render_cam.yaw_deg = angles[1].rem_euclid(360.0);
+                render_cam.roll_deg = 0.0;
             }
             let base_fov = finite_or(v.fov, default_fov).clamp(10.0, 120.0);
             fov = (base_fov + finite_or(v.underwater_fov_delta, 0.0)).clamp(10.0, 120.0);

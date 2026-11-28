@@ -23,6 +23,7 @@ pub mod predict;
 pub mod rcon;
 pub mod resources;
 pub mod sound;
+pub mod camera;
 pub mod tempents;
 pub mod weapons_predict;
 
