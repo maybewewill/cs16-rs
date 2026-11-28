@@ -172,6 +172,64 @@ struct HudFeeds {
 }
 
 impl HudFeeds {
+    /// Moves the HUD's pickup queues into the timed history cards (`CHudHistory::AddToHistory`);
+    /// each card lives `life` seconds (`hud_drawhistory_time`, retail default `5`).
+    fn absorb_pickups(&mut self, hud: &mut HudState, now: f64, life: f64) {
+        for wid in hud.weapon_pickups.drain(..) {
+            let empty = matches!(hud.clips.get(&wid), Some(&0))
+                && hud.weapons.get(&wid).is_some_and(|w| {
+                    w.ammo1_type != 255
+                        && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
+                });
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
+            ) {
+                existing.kind = PickupKind::Weapon {
+                    weapon_id: wid,
+                    empty,
+                };
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Weapon {
+                        weapon_id: wid,
+                        empty,
+                    },
+                    end_time: now + life,
+                });
+            }
+        }
+        for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id),
+            ) {
+                existing.kind = PickupKind::Ammo { ammo_id, amount };
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Ammo { ammo_id, amount },
+                    end_time: now + life,
+                });
+            }
+        }
+        for classname in hud.item_pickups.drain(..) {
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname),
+            ) {
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Item { classname },
+                    end_time: now + life,
+                });
+            }
+        }
+        if self.pickups.len() > 12 {
+            let excess = self.pickups.len() - 12;
+            self.pickups.drain(..excess);
+        }
+    }
+
     fn expire(&mut self, now: f64, feed_life: f64, chat_life: f64, center_life: f64) {
         if feed_life <= 0.0 {
             self.deaths.clear();
@@ -1337,6 +1395,8 @@ impl Cs16App {
         let names = self.session.player_names();
         let mute_enemy = self.cvars.get_bool("cl_mute_enemy_team");
         let local_slot1 = self.session.local_slot().map(|s| s + 1);
+        let pickup_life =
+            f64::from(finite_or(self.cvars.get_f32("hud_drawhistory_time"), 5.0).clamp(0.0, 600.0));
         let feeds = &mut self.feeds;
         let _ = self.session.with_hud_mut(|hud| {
             let local_team = local_slot1
@@ -1365,59 +1425,7 @@ impl Cs16App {
                 feeds.last_hud_resets = hud.hud_resets;
                 feeds.pickups.clear();
             }
-            for wid in hud.weapon_pickups.drain(..) {
-                let empty = matches!(hud.clips.get(&wid), Some(&0))
-                    && hud.weapons.get(&wid).is_some_and(|w| {
-                        w.ammo1_type != 255
-                            && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
-                    });
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
-                ) {
-                    existing.kind = PickupKind::Weapon {
-                        weapon_id: wid,
-                        empty,
-                    };
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Weapon {
-                            weapon_id: wid,
-                            empty,
-                        },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id),
-                ) {
-                    existing.kind = PickupKind::Ammo { ammo_id, amount };
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Ammo { ammo_id, amount },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            for classname in hud.item_pickups.drain(..) {
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname),
-                ) {
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Item { classname },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            if feeds.pickups.len() > 12 {
-                let excess = feeds.pickups.len() - 12;
-                feeds.pickups.drain(..excess);
-            }
+            feeds.absorb_pickups(hud, now, pickup_life);
             let mut got_dest4 = false;
             for line in hud.text.drain(..) {
                 let is_chat = line.dest == 3 || line.dest == 5;
@@ -1574,8 +1582,8 @@ impl Cs16App {
                             self.session.with_hud_mut(|h| h.vgui_menu = None);
                         } else if has_text_menu {
                             self.session.with_hud_mut(|h| h.menu = None);
-                        } else if self.weapon_buckets.active_slot.is_some() {
-                            self.weapon_buckets.close();
+                        } else if let Some(snd) = self.weapon_buckets.cancel() {
+                            self.audio.play_ui_sound(self.vfs.as_ref(), snd.vfs_path());
                         } else if self.command_menu_ui.open {
                             self.command_menu_ui.set_open(false);
                         } else if self.player_list_ui.open {
@@ -2324,8 +2332,36 @@ impl Cs16App {
         if actions.is_empty() {
             return false;
         }
+        // `+attack2` (any key bound to it, `mouse2` by default) dismisses an open weapon selector
+        // instead of firing the secondary attack (`CHudAmmo::UserCmd_Close`).
         if pressed
-            && key_name == "mouse1"
+            && self.weapon_buckets.active_slot.is_some()
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                )
+            })
+            && let Some(snd) = self.weapon_buckets.cancel()
+        {
+            self.audio.play_ui_sound(self.vfs.as_ref(), snd.vfs_path());
+            let filtered: Vec<EngineAction> = actions
+                .into_iter()
+                .filter(|a| {
+                    !matches!(
+                        a,
+                        EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                    )
+                })
+                .collect();
+            if !filtered.is_empty() {
+                let _ = self.process_actions(filtered, event_loop);
+            }
+            return true;
+        }
+        // Any key bound to `+attack` (`mouse1`, `Enter`, ...) confirms the highlighted weapon
+        // (`CHudAmmo::UserCmd_Attack`).
+        if pressed
             && self.weapon_buckets.active_slot.is_some()
             && actions.iter().any(|a| {
                 matches!(
@@ -4178,7 +4214,7 @@ impl Cs16App {
                 }
                 // GAP-282: a clicked `<a href>` opens in the system browser.
                 if let Some(url) = self.motd_ui.last_clicked_url.take() {
-                    match crate::ui::screens::motd::external_http_url(&url) {
+                    match cs_client::ui::screens::motd::external_http_url(&url) {
                         Some(safe) => match open_external_url(&safe) {
                             Ok(()) => self.cvars.info(format!("Opening {safe}")),
                             Err(e) => self.cvars.warn(format!("Could not open {safe}: {e}")),
@@ -6627,3 +6663,7 @@ mod gap_regress_c6_app;
 #[cfg(test)]
 #[path = "gap_regress_d4_app.rs"]
 mod gap_regress_d4_app;
+
+#[cfg(test)]
+#[path = "gap_regress_d6_app.rs"]
+mod gap_regress_d6_app;

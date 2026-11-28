@@ -267,6 +267,8 @@ pub enum WeaponBucketSound {
     MoveSelect,
     Select,
     DenySelect,
+    /// `CHudAmmo::UserCmd_Close` (`cancelselect`) and `+attack2`: the selector is dismissed.
+    HudOff,
 }
 
 impl WeaponBucketSound {
@@ -276,6 +278,7 @@ impl WeaponBucketSound {
             Self::MoveSelect => "common/wpn_moveselect.wav",
             Self::Select => "common/wpn_select.wav",
             Self::DenySelect => "common/wpn_denyselect.wav",
+            Self::HudOff => "common/wpn_hudoff.wav",
         }
     }
 }
@@ -378,6 +381,16 @@ impl WeaponBucketState {
     pub fn close(&mut self) {
         self.active_slot = None;
         self.timer_sec = 0.0;
+    }
+
+    /// `cancelselect` / `+attack2` while the selector is open: dismisses it and returns the
+    /// `wpn_hudoff.wav` cue; `None` (nothing to cancel) when it was not open.
+    pub fn cancel(&mut self) -> Option<WeaponBucketSound> {
+        if self.active_slot.is_none() {
+            return None;
+        }
+        self.close();
+        Some(WeaponBucketSound::HudOff)
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -656,6 +669,27 @@ mod tests {
         });
         let owned = HashSet::from([28u8, 4, 25]);
         (hud, owned)
+    }
+
+    #[test]
+    fn gap_185_cancel_closes_selector_with_hudoff_cue_and_noop_when_closed() {
+        let (hud, owned) = sample_hud();
+        let mut b = WeaponBucketState::default();
+        assert_eq!(b.cancel(), None);
+        b.on_slot_press_mode(&hud, &owned, 1, 0);
+        assert_eq!(b.active_slot, Some(1));
+        assert_eq!(b.cancel(), Some(WeaponBucketSound::HudOff));
+        assert_eq!(b.active_slot, None);
+        assert_eq!(
+            WeaponBucketSound::HudOff.vfs_path(),
+            "common/wpn_hudoff.wav"
+        );
+        // hud_fastswitch 2 equips every slot immediately, even multi-weapon ones.
+        assert_eq!(
+            b.on_slot_press_mode(&hud, &owned, 4, 2).1,
+            Some(WeaponBucketSound::Select)
+        );
+        assert_eq!(b.active_slot, None);
     }
 
     #[test]

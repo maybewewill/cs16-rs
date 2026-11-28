@@ -29,7 +29,7 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.cvars.set("cl_bobup", "0.5");
 
     let renderer = Renderer::new_headless(width, height).expect("headless wgpu renderer");
-    let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context();
+    let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context((width, height));
     app.runtime = Some(WindowRuntime {
         window: None,
         renderer,

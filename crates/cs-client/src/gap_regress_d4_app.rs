@@ -25,7 +25,7 @@ fn open_retail_vfs() -> Option<Vfs> {
     None
 }
 
-fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
+pub(super) fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     let launch = LaunchConfig {
         width,
         height,
@@ -40,7 +40,7 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.cvars.set("mp_buy_anywhere", "1");
 
     let renderer = Renderer::new_headless(width, height).expect("headless wgpu renderer");
-    let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context();
+    let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context((width, height));
     app.runtime = Some(WindowRuntime {
         window: None,
         renderer,
@@ -62,7 +62,7 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app
 }
 
-fn spawn_on_team(app: &mut Cs16App, team: &str) {
+pub(super) fn spawn_on_team(app: &mut Cs16App, team: &str) {
     for _ in 0..40 {
         app.render_and_step(None);
         if app.is_in_game() {
