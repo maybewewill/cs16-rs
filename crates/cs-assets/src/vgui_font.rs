@@ -1320,7 +1320,151 @@ pub fn apply_scanlines(rgba: &mut [u8], width: u32, height: u32, offset_y: i32, 
     }
 }
 
-/// Resolve the exact TrueType font bytes named by a `SchemeFontVariant` without silent substitution.
+/// Ordered exact + metric-compatible TrueType font filenames for known VGUI2 scheme families
+/// (Tahoma, Verdana, Trebuchet MS, Courier/Courier New, Arial, Marlett).
+pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'static [&'static str] {
+    let lower = family.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "tahoma" | "microsoft sans serif" => {
+            if bold {
+                &[
+                    "tahomabd.ttf",
+                    "tahoma.ttf",
+                    "LiberationSans-Bold.ttf",
+                    "DejaVuSans-Bold.ttf",
+                    "Carlito-Bold.ttf",
+                    "NotoSans-Bold.ttf",
+                ]
+            } else {
+                &[
+                    "tahoma.ttf",
+                    "LiberationSans-Regular.ttf",
+                    "DejaVuSans.ttf",
+                    "Carlito-Regular.ttf",
+                    "NotoSans-Regular.ttf",
+                ]
+            }
+        }
+        "verdana" | "verdana bold" => {
+            if bold && italic {
+                &[
+                    "verdanaz.ttf",
+                    "verdanab.ttf",
+                    "DejaVuSans-BoldOblique.ttf",
+                    "LiberationSans-BoldItalic.ttf",
+                ]
+            } else if bold {
+                &[
+                    "verdanab.ttf",
+                    "DejaVuSans-Bold.ttf",
+                    "LiberationSans-Bold.ttf",
+                ]
+            } else if italic {
+                &[
+                    "verdanai.ttf",
+                    "DejaVuSans-Oblique.ttf",
+                    "LiberationSans-Italic.ttf",
+                ]
+            } else {
+                &[
+                    "verdana.ttf",
+                    "DejaVuSans.ttf",
+                    "LiberationSans-Regular.ttf",
+                ]
+            }
+        }
+        "trebuchet ms" => {
+            if bold && italic {
+                &[
+                    "trebucbi.ttf",
+                    "trebucbd.ttf",
+                    "LiberationSans-BoldItalic.ttf",
+                    "DejaVuSans-BoldOblique.ttf",
+                ]
+            } else if bold {
+                &[
+                    "trebucbd.ttf",
+                    "LiberationSans-Bold.ttf",
+                    "DejaVuSans-Bold.ttf",
+                ]
+            } else if italic {
+                &[
+                    "trebucit.ttf",
+                    "LiberationSans-Italic.ttf",
+                    "DejaVuSans-Oblique.ttf",
+                ]
+            } else {
+                &[
+                    "trebuc.ttf",
+                    "LiberationSans-Regular.ttf",
+                    "DejaVuSans.ttf",
+                ]
+            }
+        }
+        "courier" | "courier new" | "lucida console" => {
+            if bold && italic {
+                &[
+                    "courbi.ttf",
+                    "courbd.ttf",
+                    "LiberationMono-BoldItalic.ttf",
+                    "DejaVuSansMono-BoldOblique.ttf",
+                ]
+            } else if bold {
+                &[
+                    "courbd.ttf",
+                    "LiberationMono-Bold.ttf",
+                    "DejaVuSansMono-Bold.ttf",
+                ]
+            } else if italic {
+                &[
+                    "couri.ttf",
+                    "LiberationMono-Italic.ttf",
+                    "DejaVuSansMono-Oblique.ttf",
+                ]
+            } else {
+                &[
+                    "cour.ttf",
+                    "LiberationMono-Regular.ttf",
+                    "DejaVuSansMono.ttf",
+                ]
+            }
+        }
+        "arial" => {
+            if bold && italic {
+                &[
+                    "arialbi.ttf",
+                    "arialbd.ttf",
+                    "LiberationSans-BoldItalic.ttf",
+                    "DejaVuSans-BoldOblique.ttf",
+                ]
+            } else if bold {
+                &[
+                    "arialbd.ttf",
+                    "LiberationSans-Bold.ttf",
+                    "DejaVuSans-Bold.ttf",
+                ]
+            } else if italic {
+                &[
+                    "ariali.ttf",
+                    "LiberationSans-Italic.ttf",
+                    "DejaVuSans-Oblique.ttf",
+                ]
+            } else {
+                &[
+                    "arial.ttf",
+                    "LiberationSans-Regular.ttf",
+                    "DejaVuSans.ttf",
+                ]
+            }
+        }
+        "marlett" => &["marlett.ttf"],
+        _ => &[],
+    }
+}
+
+/// Resolve the TrueType font bytes named by a `SchemeFontVariant`, preferring exact VFS/OS fonts
+/// and falling back to metric-compatible Linux/free fonts (Liberation/DejaVu/Carlito/Noto) or
+/// VFS-bundled fallback fonts on `wasm32`.
 pub fn resolve_font_bytes(
     vfs: Option<&Vfs>,
     variant: &SchemeFontVariant,
@@ -1328,6 +1472,7 @@ pub fn resolve_font_bytes(
 ) -> Result<(Vec<u8>, String), String> {
     let lower = variant.name.trim().to_ascii_lowercase();
     let italic = variant.italic || lower.contains("italic");
+    let bold = variant.weight >= 600 || lower.contains("bold");
 
     if (lower == "marlett" || variant.symbol)
         && let Some(v) = vfs
@@ -1355,69 +1500,33 @@ pub fn resolve_font_bytes(
         }
     }
 
+    let candidates = metric_fallback_candidates(&lower, bold, italic);
+
+    // Check VFS `resource/` and `fonts/` (enables metric-compatible bundled fonts on wasm32/Linux).
+    if let Some(v) = vfs {
+        for file in candidates {
+            for prefix in ["resource", "fonts"] {
+                let rel = format!("{prefix}/{file}");
+                if let Ok(bytes) = v.read_bytes(&rel) {
+                    return Ok((bytes, format!("vfs:{rel}")));
+                }
+            }
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let bold = variant.weight >= 600 || lower.contains("bold");
-        let candidates: Vec<&'static str> = match lower.as_str() {
-            "tahoma" => {
-                if bold {
-                    vec!["tahomabd.ttf", "tahoma.ttf"]
-                } else {
-                    vec!["tahoma.ttf"]
-                }
-            }
-            "verdana" | "verdana bold" => {
-                if bold && italic {
-                    vec!["verdanaz.ttf", "verdanab.ttf"]
-                } else if bold {
-                    vec!["verdanab.ttf"]
-                } else if italic {
-                    vec!["verdanai.ttf"]
-                } else {
-                    vec!["verdana.ttf"]
-                }
-            }
-            "trebuchet ms" => {
-                if bold && italic {
-                    vec!["trebucbi.ttf", "trebucbd.ttf"]
-                } else if bold {
-                    vec!["trebucbd.ttf"]
-                } else if italic {
-                    vec!["trebucit.ttf"]
-                } else {
-                    vec!["trebuc.ttf"]
-                }
-            }
-            "courier" | "courier new" => {
-                if bold && italic {
-                    vec!["courbi.ttf", "courbd.ttf"]
-                } else if bold {
-                    vec!["courbd.ttf"]
-                } else if italic {
-                    vec!["couri.ttf"]
-                } else {
-                    vec!["cour.ttf"]
-                }
-            }
-            "arial" => {
-                if bold && italic {
-                    vec!["arialbi.ttf", "arialbd.ttf"]
-                } else if bold {
-                    vec!["arialbd.ttf"]
-                } else if italic {
-                    vec!["ariali.ttf"]
-                } else {
-                    vec!["arial.ttf"]
-                }
-            }
-            "marlett" => vec!["marlett.ttf"],
-            _ => Vec::new(),
-        };
-
         let dirs = [
             r"C:\Windows\Fonts",
             "/usr/share/fonts/truetype",
             "/usr/share/fonts/truetype/msttcorefonts",
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/dejavu",
+            "/usr/share/fonts/truetype/crosextra",
+            "/usr/share/fonts/truetype/noto",
+            "/usr/share/fonts/TTF",
+            "/usr/share/fonts/liberation",
+            "/usr/share/fonts/dejavu",
             "/System/Library/Fonts/Supplemental",
             "/Library/Fonts",
         ];
@@ -1793,5 +1902,36 @@ mod tests {
             );
             assert_eq!(g.advance_x, g_plain.advance_x);
         }
+    }
+
+    #[test]
+    fn gap_129_metric_fallback_candidates_cover_linux_and_vfs_bundled_fonts() {
+        let tahoma = metric_fallback_candidates("Tahoma", false, false);
+        assert!(tahoma.contains(&"tahoma.ttf"));
+        assert!(tahoma.contains(&"LiberationSans-Regular.ttf"));
+        assert!(tahoma.contains(&"DejaVuSans.ttf"));
+
+        let courier = metric_fallback_candidates("Courier New", true, false);
+        assert!(courier.contains(&"courbd.ttf"));
+        assert!(courier.contains(&"LiberationMono-Bold.ttf"));
+        assert!(courier.contains(&"DejaVuSansMono-Bold.ttf"));
+
+        assert!(metric_fallback_candidates("NonExistentValveTestFont_XYZ", false, false).is_empty());
+
+        // VFS-bundled LiberationSans resolves even without OS fonts (wasm32/headless Linux path).
+        let vfs = Vfs::from_memory([(
+            "resource/LiberationSans-Regular.ttf".to_string(),
+            b"FAKE_TTF_BYTES".to_vec(),
+        )]);
+        let variant = SchemeFontVariant {
+            name: "Tahoma".to_string(),
+            tall: 16.0,
+            weight: 400,
+            ..Default::default()
+        };
+        let (bytes, src) =
+            resolve_font_bytes(Some(&vfs), &variant, &[]).expect("VFS metric fallback resolves");
+        assert_eq!(bytes, b"FAKE_TTF_BYTES");
+        assert_eq!(src, "vfs:resource/LiberationSans-Regular.ttf");
     }
 }

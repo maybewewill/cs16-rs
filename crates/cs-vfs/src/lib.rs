@@ -689,7 +689,7 @@ impl Vfs {
 
     pub fn read_string_lossy(&self, rel_path: &str) -> Result<String, VfsError> {
         let bytes = self.read_bytes(rel_path)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(decode_text_bytes(&bytes))
     }
 
     /// List unique file stems or normalized relative paths directly inside `dir` with extension `ext`
@@ -892,6 +892,32 @@ pub fn candidate_user_config_paths_with(
 /// Extract quoted `"path"` values from Steam's `libraryfolders.vdf`.
 pub fn parse_steam_library_paths(vdf: &str) -> Vec<PathBuf> {
     cs_platform::xdg::parse_library_folders_vdf(vdf)
+}
+
+/// Decode Valve/GoldSrc text files supporting UTF-16LE BOM (`FF FE`), UTF-16BE BOM (`FE FF`),
+/// UTF-8 BOM (`EF BB BF`), and plain UTF-8 / ANSI fallback.
+pub fn decode_text_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        String::from_utf8_lossy(&bytes[3..]).into_owned()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
 }
 
 #[cfg(test)]

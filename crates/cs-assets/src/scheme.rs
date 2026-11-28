@@ -1010,37 +1010,46 @@ impl LocalizationTable {
     }
 
     fn parse_into(&mut self, text: &str) {
+        let tokens = tokenize_valve_loc(text);
+        let mut i = 0usize;
         let mut in_tokens = false;
         let mut depth = 0i32;
 
-        for raw_line in text.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with("//") {
-                continue;
-            }
+        while i < tokens.len() {
+            let tok = &tokens[i];
             if !in_tokens {
-                if line.eq_ignore_ascii_case("\"Tokens\"") || line.eq_ignore_ascii_case("Tokens") {
+                if tok.eq_ignore_ascii_case("Tokens") {
                     in_tokens = true;
                 }
+                i += 1;
                 continue;
             }
-            if line.starts_with('{') {
+            if tok == "{" {
                 depth += 1;
+                i += 1;
                 continue;
             }
-            if line.starts_with('}') {
+            if tok == "}" {
                 depth -= 1;
+                i += 1;
                 if depth <= 0 {
                     break;
                 }
                 continue;
             }
-            if depth >= 1
-                && let Some((k, v)) = parse_kv_quoted_line(line)
-            {
-                let unescaped = v.replace("\\n", "\n").replace("\\t", "    ");
-                self.tokens.insert(k.to_ascii_lowercase(), unescaped);
+            if depth >= 1 && i + 1 < tokens.len() {
+                let next = &tokens[i + 1];
+                if next != "{" && next != "}" {
+                    let unescaped = next
+                        .replace("\r\n", "\n")
+                        .replace("\\n", "\n")
+                        .replace("\\t", "    ");
+                    self.tokens.insert(tok.to_ascii_lowercase(), unescaped);
+                    i += 2;
+                    continue;
+                }
             }
+            i += 1;
         }
     }
 
@@ -1252,25 +1261,88 @@ pub fn load_map_briefing(vfs: &Vfs, map_name: &str) -> Option<String> {
 }
 
 pub fn decode_valve_text(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        let u16s: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        String::from_utf16_lossy(&u16s)
-    } else if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let u16s: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_be_bytes(*c))
-            .collect();
-        String::from_utf16_lossy(&u16s)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
+    cs_vfs::decode_text_bytes(bytes)
+}
+
+/// Char-level Valve KeyValues tokenizer that preserves multi-line quoted localization strings.
+fn tokenize_valve_loc(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() || c == '\u{feff}' {
+            chars.next();
+            continue;
+        }
+        if c == '/' {
+            chars.next();
+            if chars.peek() == Some(&'/') {
+                for ch in chars.by_ref() {
+                    if ch == '\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let mut tok = String::from("/");
+            while let Some(&nc) = chars.peek() {
+                if nc.is_whitespace() || nc == '{' || nc == '}' || nc == '"' {
+                    break;
+                }
+                tok.push(nc);
+                chars.next();
+            }
+            out.push(tok);
+            continue;
+        }
+        if c == '{' || c == '}' {
+            chars.next();
+            out.push(c.to_string());
+            continue;
+        }
+        if c == '"' {
+            chars.next();
+            let mut val = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(&next) = chars.peek() {
+                        match next {
+                            '"' => {
+                                chars.next();
+                                val.push('"');
+                                continue;
+                            }
+                            '\\' => {
+                                chars.next();
+                                val.push('\\');
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    val.push('\\');
+                    continue;
+                }
+                if ch == '"' {
+                    break;
+                }
+                val.push(ch);
+            }
+            out.push(val);
+            continue;
+        }
+        let mut tok = String::new();
+        while let Some(&nc) = chars.peek() {
+            if nc.is_whitespace() || nc == '{' || nc == '}' || nc == '"' {
+                break;
+            }
+            tok.push(nc);
+            chars.next();
+        }
+        if !tok.is_empty() {
+            out.push(tok);
+        }
     }
+    out
 }
 
 fn parse_kv_quoted_line(line: &str) -> Option<(String, String)> {
@@ -1613,5 +1685,50 @@ resource/background/h.tga fit 3584 1344
         assert_eq!(panel.labels[1].y, 228.0);
         assert_eq!(panel.labels[1].text, "ST-6 description");
         assert!(panel.labels[1].small_font);
+    }
+
+    #[test]
+    fn gap_129_utf16le_bom_and_multiline_localization_tokens_decode_cleanly() {
+        fn to_utf16le_bom(s: &str) -> Vec<u8> {
+            let mut out = vec![0xFFu8, 0xFEu8];
+            for u in s.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+
+        let scheme_src = "Scheme\n{\nColors\n{\n\"White\" \"255 255 255 255\"\n}\n}\n";
+        let class_src = "\"classes/urban.res\"\n{\n\"className\"\n{\n\"ControlName\" \"Label\"\n\"xpos\" \"0\"\n\"ypos\" \"10\"\n\"wide\" \"100\"\n\"tall\" \"20\"\n\"labelText\" \"SEAL TEAM 6\"\n}\n}\n";
+        let brief_src = "Mission:\nDefuse the bomb.";
+        let vfs = Vfs::from_memory([
+            ("resource/ClientScheme.res".to_string(), to_utf16le_bom(scheme_src)),
+            ("classes/urban.res".to_string(), to_utf16le_bom(class_src)),
+            ("maps/de_test.txt".to_string(), to_utf16le_bom(brief_src)),
+        ]);
+
+        let scheme = VguiScheme::load(&vfs, "resource/ClientScheme.res")
+            .expect("UTF-16LE BOM VguiScheme loads");
+        assert_eq!(
+            scheme.colors.get("white").or_else(|| scheme.colors.get("White")),
+            Some(&[255, 255, 255, 255])
+        );
+
+        let loc = LocalizationTable::default();
+        let panel = ClassResPanel::load(&vfs, "urban", &loc).expect("UTF-16LE BOM ClassResPanel loads");
+        assert_eq!(panel.labels.len(), 1);
+        assert_eq!(panel.labels[0].text, "SEAL TEAM 6");
+
+        let briefing = load_map_briefing(&vfs, "de_test").expect("UTF-16LE BOM map briefing loads");
+        assert_eq!(briefing, "Mission:\nDefuse the bomb.");
+
+        let mut loc_multi = LocalizationTable::default();
+        loc_multi.insert_text(
+            "\"lang\"\n{\n\"Tokens\"\n{\n\"Multi_Line_Token\" \"First line\nSecond line\nThird line\"\n\"Single_Token\" \"Hello\"\n}\n}\n",
+        );
+        assert_eq!(
+            loc_multi.resolve("#Multi_Line_Token"),
+            "First line\nSecond line\nThird line"
+        );
+        assert_eq!(loc_multi.resolve("#Single_Token"), "Hello");
     }
 }

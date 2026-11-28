@@ -312,8 +312,35 @@ impl VguiFontAtlas {
             variant.name,
             variant.weight
         );
-        match resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files)
-            .and_then(|(bytes, src)| VguiTrueTypeFont::from_bytes(bytes).map(|f| (f, src)))
+        let resolved = resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files).or_else(
+            |err| {
+                // On wasm32 (or minimal Linux without OS/VFS fonts), fall back to egui's bundled
+                // open-source TrueType font for known VGUI2 scheme families so the atlas still
+                // rasterizes crisp bitmaps instead of dropping glyphs.
+                let lower = variant.name.trim().to_ascii_lowercase();
+                let italic = variant.italic || lower.contains("italic");
+                let bold = variant.weight >= 600 || lower.contains("bold");
+                if cs_assets::vgui_font::metric_fallback_candidates(&lower, bold, italic).is_empty()
+                    || lower == "marlett"
+                {
+                    return Err(err);
+                }
+                let defs = egui::FontDefinitions::default();
+                let key = if lower.contains("courier") || lower.contains("console") {
+                    "Hack"
+                } else {
+                    "Ubuntu-Light"
+                };
+                defs.font_data
+                    .get(key)
+                    .map(|fd| {
+                        let bytes: &[u8] = fd.font.as_ref().as_ref();
+                        (bytes.to_vec(), format!("embedded:egui:{key}"))
+                    })
+                    .ok_or(err)
+            },
+        );
+        match resolved.and_then(|(bytes, src)| VguiTrueTypeFont::from_bytes(bytes).map(|f| (f, src)))
         {
             Ok((ttf, source)) => {
                 if self.recorded_keys.insert(rec_id) {
