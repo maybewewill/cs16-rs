@@ -7,18 +7,26 @@ FROM ${RUST_IMAGE} AS builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake make g++ pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add wasm32-unknown-unknown
 
 WORKDIR /src
 
-# Copy workspace manifests and source crates for reproducible locked builds.
+# Copy workspace manifests, crates, web UI, mods, configs, docs, and SDKs for locked builds.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY xtask ./xtask
 COPY web ./web
+COPY mods ./mods
+COPY configs ./configs
+COPY docs ./docs
+COPY sdk ./sdk
 
-RUN cargo build --locked --release -p cs-server --bin cs-server \
-    && strip /src/target/release/cs-server
+RUN WBG_VER="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)" \
+    && cargo install --locked wasm-bindgen-cli --version "${WBG_VER}" \
+    && cargo build --locked --release -p cs-server --bin cs-server \
+    && strip /src/target/release/cs-server \
+    && cargo xtask build-web --release --out /src/dist/web
 
 FROM ${DEBIAN_IMAGE} AS runtime
 
@@ -26,11 +34,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --home-dir /home/cs16 --shell /usr/sbin/nologin cs16 \
-    && mkdir -p /app/web /gamedir \
+    && mkdir -p /app/web /app/mods /app/configs /gamedir \
     && chown -R cs16:cs16 /app
 
 COPY --from=builder /src/target/release/cs-server /usr/local/bin/cs-server
-COPY --chown=cs16:cs16 web /app/web
+COPY --from=builder --chown=cs16:cs16 /src/dist/web /app/web
+COPY --from=builder --chown=cs16:cs16 /src/mods /app/mods
+COPY --from=builder --chown=cs16:cs16 /src/configs /app/configs
 
 ENV CS16_GAMEDIR=/gamedir \
     RUST_LOG=info

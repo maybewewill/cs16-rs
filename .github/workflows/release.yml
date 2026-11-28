@@ -84,7 +84,7 @@ jobs:
       - name: Build release binaries
         run: >-
           cargo build --locked --release --target ${{ matrix.target }}
-          -p cs-client -p cs-server -p cs-hltv -p cs-master -p cs-probe
+          -p cs-client -p cs-server -p cs-hltv -p cs-master -p cs-relay -p cs-probe
 
       - name: Build showcase .csmod bundles
         run: cargo xtask mod build
@@ -101,20 +101,34 @@ jobs:
           set -euo pipefail
           NAME="cs16-rs-${TAG}-${PLATFORM}"
           STAGE="release-stage/${NAME}"
-          mkdir -p "${STAGE}/mods/community" "${STAGE}/mods/gamemodes" "${STAGE}/docs" "${STAGE}/configs" "${STAGE}/sdk"
+          mkdir -p "${STAGE}/mods/std" "${STAGE}/mods/community" "${STAGE}/mods/gamemodes" "${STAGE}/mods/packages" "${STAGE}/docs" "${STAGE}/configs" "${STAGE}/sdk"
 
-          for bin in cs-client cs-server cs-hltv cs-master cs-probe; do
+          for bin in cs-client cs-server cs-hltv cs-master cs-relay cs-probe; do
             cp "target/${TARGET}/release/${bin}${EXT}" "${STAGE}/"
           done
 
-          if ls dist/mods/*.csmod >/dev/null 2>&1; then
-            cp dist/mods/*.csmod "${STAGE}/mods/"
-          fi
+          for group in std gamemodes; do
+            for dir in mods/${group}/*/; do
+              [ -f "${dir}mod.toml" ] || continue
+              mod_name="$(basename "${dir}")"
+              dest="${STAGE}/mods/${group}/${mod_name}"
+              mkdir -p "${dest}"
+              cp "${dir}mod.toml" "${dest}/"
+              [ -f "${dir}lang.toml" ] && cp "${dir}lang.toml" "${dest}/"
+              for wasm in "${dir}"*.wasm; do
+                [ -f "${wasm}" ] && cp "${wasm}" "${dest}/"
+              done
+              [ -d "${dir}assets" ] && cp -R "${dir}assets" "${dest}/assets"
+            done
+          done
           if ls mods/community/*.py >/dev/null 2>&1; then
             cp mods/community/*.py "${STAGE}/mods/community/"
           fi
           if ls mods/gamemodes/*.py >/dev/null 2>&1; then
             cp mods/gamemodes/*.py "${STAGE}/mods/gamemodes/"
+          fi
+          if ls dist/mods/*.csmod >/dev/null 2>&1; then
+            cp dist/mods/*.csmod "${STAGE}/mods/packages/"
           fi
           cp -R configs/. "${STAGE}/configs/"
           cp -R sdk/. "${STAGE}/sdk/"

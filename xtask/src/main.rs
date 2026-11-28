@@ -10,7 +10,7 @@ const USAGE: &str = "usage: cargo xtask parity [--dir <path>] [--min <pct>]\n   
                      cargo xtask golden <ip:port> <name>\n       \
                      cargo xtask visual-diff [--map de_dust2] [--brightness <f32>] [--out target/visual-diff] [--reference-dir <dir>] [--resolution 1280x720] [--port 27099] [--ui none] [--build]\n       \
                      cargo xtask bench [--suite all|server|delta|client|gpu] [--gpu] [--ticks <n>] [--players <1..=32>] [--map <name>] [--gamedir <path>] [--stub] [--json]\n       \
-                     cargo xtask web-build|build-web [--out <dir>] [--release]\n       \
+                     cargo xtask web-build|build-web [--out <dir>] [--release] [--allow-missing]\n       \
                      cargo xtask docs-build|build-docs [--out <dir>]\n       \
                      cargo xtask mod new <id> --lang rust|cpp|go|py [--dir <parent>] [--name <title>] [--side server|client|both]\n       \
                      cargo xtask mod build [dir] [--out <dir>]\n       \
@@ -103,17 +103,75 @@ fn main() -> ExitCode {
     }
 }
 
-/// Stages `web/`, builds `cs-web` for `wasm32-unknown-unknown`, and emits JS bindings with `wasm-bindgen`.
-fn run_web_build(mut args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
-    let mut out_dir = PathBuf::from(DEFAULT_WEB_OUT);
-    let mut release = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--out" => out_dir = args.next().ok_or("--out needs a value")?.into(),
-            "--release" => release = true,
-            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebBuildOptions {
+    out_dir: PathBuf,
+    release: bool,
+    allow_missing: bool,
+}
+
+impl WebBuildOptions {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut out_dir = PathBuf::from(DEFAULT_WEB_OUT);
+        let mut release = false;
+        let mut allow_missing = false;
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--out" => out_dir = args.next().ok_or("--out needs a value")?.into(),
+                "--release" => release = true,
+                "--allow-missing" => allow_missing = true,
+                other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+            }
         }
+        Ok(Self {
+            out_dir,
+            release,
+            allow_missing,
+        })
     }
+}
+
+fn finish_wasm_bindgen_result(
+    bindgen: std::io::Result<std::process::ExitStatus>,
+    wasm_path: &Path,
+    pkg_dir: &Path,
+    out_dir: &Path,
+    allow_missing: bool,
+) -> Result<ExitCode, String> {
+    match bindgen {
+        Ok(st) if st.success() => {
+            println!("Web bundle written to {}", out_dir.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(st) => Err(format!("wasm-bindgen exited with {st}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !allow_missing {
+                return Err(format!(
+                    "wasm-bindgen not found in PATH (required to emit {}/cs_web.js); \
+                     install matching wasm-bindgen-cli from Cargo.lock (`cargo install --locked wasm-bindgen-cli --version <ver>`) \
+                     or pass `--allow-missing` to stage raw WASM only",
+                    pkg_dir.display()
+                ));
+            }
+            let raw_dst = pkg_dir.join("cs_web_raw.wasm");
+            std::fs::copy(wasm_path, &raw_dst).map_err(|err| io_error(&raw_dst, &err))?;
+            println!(
+                "Staged {} and raw {}; install wasm-bindgen-cli (`cargo install --locked wasm-bindgen-cli`) and re-run `cargo xtask web-build` to emit pkg/cs_web.js",
+                out_dir.display(),
+                raw_dst.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => Err(format!("failed to invoke wasm-bindgen: {e}")),
+    }
+}
+
+/// Stages `web/`, builds `cs-web` for `wasm32-unknown-unknown`, and emits JS bindings with `wasm-bindgen`.
+fn run_web_build(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
+    let opts = WebBuildOptions::parse(args)?;
+    let out_dir = opts.out_dir;
+    let release = opts.release;
+    let allow_missing = opts.allow_missing;
 
     let pkg_dir = out_dir.join("pkg");
     let icons_dir = out_dir.join("icons");
@@ -212,24 +270,7 @@ fn run_web_build(mut args: impl Iterator<Item = String>) -> Result<ExitCode, Str
         .arg(&wasm_path)
         .status();
 
-    match bindgen {
-        Ok(st) if st.success() => {
-            println!("Web bundle written to {}", out_dir.display());
-            Ok(ExitCode::SUCCESS)
-        }
-        Ok(st) => Err(format!("wasm-bindgen exited with {st}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let raw_dst = pkg_dir.join("cs_web_raw.wasm");
-            std::fs::copy(&wasm_path, &raw_dst).map_err(|err| io_error(&raw_dst, &err))?;
-            println!(
-                "Staged {} and raw {}; install wasm-bindgen-cli (`cargo install wasm-bindgen-cli`) and re-run `cargo xtask web-build` to emit pkg/cs_web.js",
-                out_dir.display(),
-                raw_dst.display()
-            );
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(e) => Err(format!("failed to invoke wasm-bindgen: {e}")),
-    }
+    finish_wasm_bindgen_result(bindgen, &wasm_path, &pkg_dir, &out_dir, allow_missing)
 }
 
 /// Generates only the static `/docs/` Developer Portal and `/mods/` Plugin Hub into `--out`.
@@ -416,7 +457,7 @@ fn io_error(path: &Path, e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_min;
+    use super::*;
 
     #[test]
     fn min_rejects_non_finite_values() {
@@ -425,5 +466,128 @@ mod tests {
         }
         assert!(parse_min("abc").is_err());
         assert_eq!(parse_min("12.5"), Ok(12.5));
+    }
+
+    #[test]
+    fn gap_214_web_build_fails_when_wasm_bindgen_missing_unless_allow_missing() {
+        let parsed = WebBuildOptions::parse(
+            ["--out", "custom/web", "--release", "--allow-missing"]
+                .into_iter()
+                .map(String::from),
+        )
+        .expect("parse web-build flags");
+        assert_eq!(parsed.out_dir, PathBuf::from("custom/web"));
+        assert!(parsed.release);
+        assert!(parsed.allow_missing);
+
+        let default_opts =
+            WebBuildOptions::parse(std::iter::empty()).expect("parse default web-build flags");
+        assert!(!default_opts.allow_missing);
+        assert!(!default_opts.release);
+
+        let tmp = std::env::temp_dir().join(format!("cs16_gap214_wbg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pkg_dir = tmp.join("out/pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        let wasm_path = tmp.join("cs-web.wasm");
+        std::fs::write(&wasm_path, b"\0asm\x01\0\0\0").unwrap();
+
+        // Missing wasm-bindgen without --allow-missing MUST fail with non-zero error.
+        let missing_err = || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"));
+        let err = finish_wasm_bindgen_result(
+            missing_err(),
+            &wasm_path,
+            &pkg_dir,
+            &tmp.join("out"),
+            false,
+        )
+        .expect_err("missing wasm-bindgen must fail by default");
+        assert!(err.contains("wasm-bindgen"), "{err}");
+        assert!(err.contains("--allow-missing"), "{err}");
+        assert!(!pkg_dir.join("cs_web_raw.wasm").exists());
+
+        // With --allow-missing, it stages cs_web_raw.wasm and returns ExitCode::SUCCESS.
+        let code = finish_wasm_bindgen_result(
+            missing_err(),
+            &wasm_path,
+            &pkg_dir,
+            &tmp.join("out"),
+            true,
+        )
+        .expect("missing wasm-bindgen with --allow-missing succeeds");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read(pkg_dir.join("cs_web_raw.wasm")).unwrap(),
+            b"\0asm\x01\0\0\0"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gap_214_dockerfile_release_plugins_toml_and_scripts_are_consistent() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits under workspace root");
+
+        // 1. Every mod path declared in `configs/plugins.toml` resolves on disk in the exact
+        // directory layout (`mods/std/*`, `mods/community/*.py`, `mods/gamemodes/*`).
+        let plugins_toml = std::fs::read_to_string(repo_root.join("configs/plugins.toml"))
+            .expect("read configs/plugins.toml");
+        let cfg_dir = repo_root.join("configs");
+        let mut checked_paths = 0usize;
+        for line in plugins_toml.lines() {
+            let trimmed = line.split('#').next().unwrap_or("").trim();
+            if let Some(rest) = trimmed.strip_prefix("path")
+                && let Some((_, val)) = rest.split_once('=')
+            {
+                let rel = val.trim().trim_matches('"').trim_matches('\'');
+                let resolved = cfg_dir.join(rel);
+                assert!(
+                    resolved.exists(),
+                    "configs/plugins.toml references missing path `{rel}` (resolved: {})",
+                    resolved.display()
+                );
+                checked_paths += 1;
+            }
+        }
+        assert!(
+            checked_paths >= 10,
+            "expected >=10 plugin paths in configs/plugins.toml, got {checked_paths}"
+        );
+
+        // 2. Dockerfile builds wasm32 + locked wasm-bindgen-cli + web-build and copies built
+        // web/, mods/, and configs/ into the runtime stage.
+        let dockerfile =
+            std::fs::read_to_string(repo_root.join("Dockerfile")).expect("read Dockerfile");
+        assert!(dockerfile.contains("wasm32-unknown-unknown"));
+        assert!(dockerfile.contains("wasm-bindgen-cli"));
+        assert!(dockerfile.contains("Cargo.lock"));
+        assert!(
+            dockerfile.contains("cargo xtask build-web --release")
+                || dockerfile.contains("cargo xtask web-build --release")
+        );
+        assert!(dockerfile.contains("/src/dist/web /app/web"));
+        assert!(dockerfile.contains("/src/mods /app/mods"));
+        assert!(dockerfile.contains("/src/configs /app/configs"));
+
+        // 3. release.yml builds & copies `cs-relay` and preserves `mods/std` + `mods/gamemodes`
+        // directory structure matching `configs/plugins.toml` (not flattening `.csmod` directly
+        // into `mods/`).
+        let release_yml = std::fs::read_to_string(repo_root.join(".github/workflows/release.yml"))
+            .expect("read release.yml");
+        assert!(release_yml.contains("-p cs-relay"));
+        assert!(release_yml.contains("cs-relay cs-probe"));
+        assert!(release_yml.contains("mods/std"));
+        assert!(release_yml.contains("mods/gamemodes"));
+        assert!(!release_yml.contains("cp dist/mods/*.csmod \"${STAGE}/mods/\""));
+
+        // 4. scripts/visual_diff.ps1 has no hardcoded Git/Steam install paths.
+        let visual_diff_ps1 =
+            std::fs::read_to_string(repo_root.join("scripts/visual_diff.ps1"))
+                .expect("read scripts/visual_diff.ps1");
+        assert!(!visual_diff_ps1.contains("C:\\Program Files\\Git"));
+        assert!(!visual_diff_ps1.contains("D:\\SteamLibrary"));
+        assert!(visual_diff_ps1.contains("Get-Command"));
     }
 }
