@@ -3127,4 +3127,116 @@ mod gap_148_controller_tests {
         );
         assert_eq!(mdl.compute_controller_adj(&[255; 4], 0)[0], 0.0);
     }
+
+    #[test]
+    fn gap_125_studio_bounds_reads_seqdesc_offsets_bone_stride_and_skips_external_seqgroups() {
+        // Synthetic IDST v10 MDL with 2 bones, 2 sequences (seq 0 in-file, seq 1 external seqgroup=1),
+        // and 1 bodypart/submodel whose static mesh fits tightly inside [-1, 1]^3.
+        // Bone 1 (offset `anim_index + 1 * 12`) animates to (80, 120, 160), expanding the
+        // sequence bone midpoint `(bone_maxs - bone_mins) * 0.5` to (40, 60, 80).
+        // Deliberately write sentinel poison values at the legacy buggy offsets (+44, +60, +64)
+        // in mstudioseqdesc_t to verify the true offsets (+56 numframes, +124 animindex, +156 seqgroup).
+        let bone_off = 256usize;
+        let seq_off = bone_off + 2 * 112; // 480
+        let bp_off = seq_off + 2 * 176; // 832
+        let model_off = bp_off + 76; // 908
+        let vert_off = model_off + 112; // 1020
+        let anim_off = vert_off + 2 * 12; // 1044 (2 * 12B mstudioanim_t)
+        let rle_off = anim_off + 2 * 12; // 1068
+        let mut data = vec![0u8; rle_off + 64];
+
+        data[0..4].copy_from_slice(MDL_MAGIC);
+        data[4..8].copy_from_slice(&MDL_VERSION.to_le_bytes());
+        // num_bones=2, bone_index
+        data[140..144].copy_from_slice(&2i32.to_le_bytes());
+        data[144..148].copy_from_slice(&(bone_off as i32).to_le_bytes());
+        // num_seq=2, seq_index
+        data[164..168].copy_from_slice(&2i32.to_le_bytes());
+        data[168..172].copy_from_slice(&(seq_off as i32).to_le_bytes());
+        // num_bodyparts=1, bodypart_index
+        data[204..208].copy_from_slice(&1i32.to_le_bytes());
+        data[208..212].copy_from_slice(&(bp_off as i32).to_le_bytes());
+
+        // Bone 0 (parent -1, default pos 0, scale 1) and Bone 1 (parent 0, default pos 0, scale 2).
+        for (j, (parent, scale)) in [(-1i32, 1.0f32), (0i32, 2.0f32)].into_iter().enumerate() {
+            let bo = bone_off + j * 112;
+            data[bo + 32..bo + 36].copy_from_slice(&parent.to_le_bytes());
+            for c in 0..6 {
+                data[bo + 40 + c * 4..bo + 44 + c * 4].copy_from_slice(&(-1i32).to_le_bytes());
+                data[bo + 88 + c * 4..bo + 92 + c * 4].copy_from_slice(&scale.to_le_bytes());
+            }
+        }
+
+        // Sequence 0: seqgroup=0 at +156, numframes=2 at +56, animindex=anim_off at +124.
+        // Poison old buggy offsets (+44, +60, +64) with invalid/huge integers.
+        data[seq_off + 44..seq_off + 48].copy_from_slice(&999_999i32.to_le_bytes());
+        data[seq_off + 56..seq_off + 60].copy_from_slice(&2i32.to_le_bytes());
+        data[seq_off + 60..seq_off + 64].copy_from_slice(&999_999i32.to_le_bytes());
+        data[seq_off + 64..seq_off + 68].copy_from_slice(&1i32.to_le_bytes());
+        data[seq_off + 124..seq_off + 128].copy_from_slice(&(anim_off as i32).to_le_bytes());
+        data[seq_off + 156..seq_off + 160].copy_from_slice(&0i32.to_le_bytes());
+
+        // Sequence 1: seqgroup=1 (external IDSQ) with out-of-range animindex -> must be skipped.
+        let s1 = seq_off + 176;
+        data[s1 + 56..s1 + 60].copy_from_slice(&4i32.to_le_bytes());
+        data[s1 + 124..s1 + 128].copy_from_slice(&(0x10_0000i32).to_le_bytes());
+        data[s1 + 156..s1 + 160].copy_from_slice(&1i32.to_le_bytes());
+
+        // Bodypart 0 -> 1 submodel -> 2 static vertices: (-1,-1,-1) and (1,1,1).
+        data[bp_off + 64..bp_off + 68].copy_from_slice(&1i32.to_le_bytes());
+        data[bp_off + 72..bp_off + 76].copy_from_slice(&(model_off as i32).to_le_bytes());
+        data[model_off + 80..model_off + 84].copy_from_slice(&2i32.to_le_bytes());
+        data[model_off + 88..model_off + 92].copy_from_slice(&(vert_off as i32).to_le_bytes());
+        for (k, v) in [[-1.0f32, -1.0, -1.0], [1.0, 1.0, 1.0]].into_iter().enumerate() {
+            let vo = vert_off + k * 12;
+            data[vo..vo + 4].copy_from_slice(&v[0].to_le_bytes());
+            data[vo + 4..vo + 8].copy_from_slice(&v[1].to_le_bytes());
+            data[vo + 8..vo + 12].copy_from_slice(&v[2].to_le_bytes());
+        }
+
+        // Bone 0 anim at anim_off: all channels 0 (stays at origin).
+        // Bone 1 anim at anim_off + 12 (tests `+ j * 12` bone stride!):
+        // channels 0, 1, 2 point to RLE runs with frame 0 = 0 and frame 1 = (40, 60, 80) * scale 2 = (80, 120, 160).
+        let b1_anim = anim_off + 12;
+        for (chan, target_val) in [(0usize, 40i16), (1, 60), (2, 80)] {
+            let ch_pos = rle_off + chan * 6;
+            let rel = (ch_pos - b1_anim) as u16;
+            data[b1_anim + chan * 2..b1_anim + chan * 2 + 2].copy_from_slice(&rel.to_le_bytes());
+            // RLE header: valid=2, total=2, followed by frame 0 = 0, frame 1 = target_val.
+            data[ch_pos] = 2;
+            data[ch_pos + 1] = 2;
+            data[ch_pos + 2..ch_pos + 4].copy_from_slice(&0i16.to_le_bytes());
+            data[ch_pos + 4..ch_pos + 6].copy_from_slice(&target_val.to_le_bytes());
+        }
+
+        let (mins, maxs) = studio_bounds(&data).expect("studio_bounds must parse valid MDL");
+        assert_eq!(mins, [-1.0, -1.0, -1.0]);
+        assert!(
+            (maxs[0] - 40.0).abs() < 1e-4
+                && (maxs[1] - 60.0).abs() < 1e-4
+                && (maxs[2] - 80.0).abs() < 1e-4,
+            "bone 1 animated midpoint (40, 60, 80) must expand studio bounds, got {maxs:?}"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_125_retail_studio_bounds_computes_valid_extents_for_player_and_weapon_mdls() {
+        let Some(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()).ok() else {
+            if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
+                panic!("CS16_REQUIRE_RETAIL=1 set but retail Half-Life/cstrike assets not found");
+            }
+            eprintln!("skipping gap_125 retail MDL bounds test: retail assets absent");
+            return;
+        };
+        for path in ["models/player/gign/gign.mdl", "models/w_ak47.mdl"] {
+            let bytes = vfs.read_bytes(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            let (mins, maxs) = studio_bounds(&bytes)
+                .unwrap_or_else(|| panic!("studio_bounds returned None for retail {path}"));
+            for axis in 0..3 {
+                assert!(mins[axis].is_finite() && maxs[axis].is_finite());
+                assert!(mins[axis] < maxs[axis], "{path} axis {axis}: {mins:?}..{maxs:?}");
+            }
+        }
+    }
 }
