@@ -247,6 +247,11 @@ impl NetChan {
         self.reliable_queue.extend_from_slice(data);
     }
 
+    /// Removes and returns the queued (not yet transmitted) reliable bytes (`chan->message`).
+    pub fn take_reliable_queue(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.reliable_queue)
+    }
+
     /// Queue a large payload as a GoldSrc `FRAG_NORMAL_STREAM` fragment sequence
     /// (`Netchan_CreateFragments`).
     pub fn create_fragments(&mut self, data: &[u8]) {
