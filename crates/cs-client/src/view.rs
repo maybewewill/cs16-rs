@@ -6201,6 +6201,114 @@ mod tests {
     }
 
     #[test]
+    fn gap_149_entity_animation_follows_cl_time_when_paused_or_scaled_not_the_wall_clock() {
+        use cs_clientcore::PrecacheEntry;
+        use cs_clientcore::entities::Latched;
+        use cs_clientcore::interp::{EmitResult, VisibleEntity};
+        use cs_proto48::delta::GoldSrcEntityState;
+
+        // (scene clock, crossfade weight, studio frame) for a remote player built with the given
+        // local wall clock (`inputs.now`) and server `cl_time`.
+        let sample = |wall_now: f64, cl_time: f32| -> (f32, f32, f32) {
+            let mut builder = ViewBuilder::new();
+            let mut precache = PrecacheTables::default();
+            precache.models.insert(
+                2,
+                PrecacheEntry {
+                    name: "models/player/urban/urban.mdl".into(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+            builder.vm_seq_cache.insert(
+                "models/player/urban/urban.mdl".to_string(),
+                (0..=10)
+                    .map(|i| CachedSeqMeta {
+                        fps: 30.0,
+                        num_frames: if i == 2 { 41 } else { 31 },
+                        num_blends: 1,
+                        looping: false,
+                        linearmovement: Vec3::ZERO,
+                        events: Vec::new(),
+                    })
+                    .collect(),
+            );
+            let remote = VisibleEntity {
+                number: 4,
+                kind: EntityKind::Player,
+                model: CoreModelKind::Studio,
+                modelindex: 2,
+                origin: Vec3::new(120.0, 0.0, 0.0),
+                angles: Vec3::ZERO,
+                frame: 0.0,
+                sequence: 5,
+                rendermode: 0,
+                renderamt: 255,
+                renderfx: 0,
+                rendercolor: [255, 255, 255],
+                local_player: false,
+                studio_lerp: true,
+                latched: Latched {
+                    prevsequence: 2,
+                    prevframe: 128.0,
+                    sequencetime: 500.0,
+                    ..Default::default()
+                },
+                state: GoldSrcEntityState {
+                    animtime: 500.0,
+                    framerate: 1.0,
+                    gaitsequence: 0,
+                    ..Default::default()
+                },
+            };
+            let mut inp = inputs(wall_now);
+            inp.cl_time = Some(cl_time);
+            let mut fx = ClientEffects::default();
+            let (fv, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                None,
+                Some(0),
+                None,
+                EmitResult {
+                    entities: vec![remote],
+                    ..Default::default()
+                },
+                Vec::new(),
+                Vec3::ZERO,
+                &inp,
+            );
+            let ent = fv.scene.entities.iter().find(|e| e.index == 4).expect("remote player");
+            let weight = ent.prev_sequence.map_or(0.0, |(_, _, w)| w);
+            let frame = studio_frame(
+                ent.frame,
+                ent.animtime,
+                ent.framerate,
+                fv.scene.time,
+                30.0,
+                31,
+                false,
+            );
+            (fv.scene.time, weight, frame)
+        };
+
+        // Paused game: cl_time frozen while the wall clock runs on -> nothing moves.
+        let a = sample(2.0, 500.04);
+        let b = sample(40_000.0, 500.04);
+        assert!((a.0 - 500.04).abs() < 1e-4 && a.0 == b.0, "scene clock is cl_time: {a:?} {b:?}");
+        assert_eq!((a.1, a.2), (b.1, b.2), "wall clock must not move the animation");
+
+        // Half-speed game: 0.04 s of cl_time passes while 0.08 s of wall time does.
+        let t0 = sample(2.0, 500.0);
+        let slow = sample(2.08, 500.04);
+        let fast = sample(2.08, 500.08);
+        assert!((slow.2 - t0.2 - 1.2).abs() < 1e-3, "0.04 s cl_time = 1.2 frames: {t0:?} {slow:?}");
+        assert!((fast.2 - slow.2 - 1.2).abs() < 1e-3, "frames follow cl_time deltas: {slow:?} {fast:?}");
+        assert!(slow.1 < t0.1 && fast.1 < slow.1, "crossfade weight falls with cl_time: {t0:?} {slow:?} {fast:?}");
+    }
+
+    #[test]
     fn nine_blend_keeps_neutral_controllers_and_zero_gait_centers_yaw_blend() {
         use cs_clientcore::PrecacheEntry;
         use cs_clientcore::interp::VisibleEntity;

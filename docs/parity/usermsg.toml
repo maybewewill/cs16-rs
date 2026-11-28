@@ -387,3 +387,38 @@ evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_userm
 id = "HealthInfo"
 status = "tested"
 evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
+
+[[item]]
+id = "CZCareer"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "CZCareerHUD"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "Logo"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "TutorClose"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "TutorLine"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "TutorState"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
+
+[[item]]
+id = "TutorText"
+status = "tested"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::cs_usermsgs_roundtrip_cleanly (registered in the retail mp.dll order, 85 REG_USER_MSG sites, IDA of the shipped mp.dll)"
