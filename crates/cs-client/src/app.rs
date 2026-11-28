@@ -2790,6 +2790,8 @@ impl Cs16App {
             return true;
         }
         self.sync_client_cvars_to_session(false);
+        // The stufftext command buffer resolves the user's aliases (`alias` / `+alias`).
+        self.session.set_aliases(self.cvars.alias_pairs());
 
         // 1. Apply pending server-forced view angles, keyboard turn/look, and latest raw mouse
         //    `dx/dy` immediately before `queue_usercmd` so this frame's motion hits same-frame!
@@ -6296,7 +6298,7 @@ fn classify_shell_command(cmd: &ConsoleCommand) -> Option<ShellStuffAction> {
         {
             Some(ShellStuffAction::Cd(cmd.args.clone()))
         }
-        "spk" | "play" => {
+        "spk" | "speak" | "play" => {
             if cmd.args.len() != 1 {
                 return None;
             }
@@ -6308,7 +6310,7 @@ fn classify_shell_command(cmd: &ConsoleCommand) -> Option<ShellStuffAction> {
             {
                 return None;
             }
-            if cmd.name.eq_ignore_ascii_case("spk")
+            if (cmd.name.eq_ignore_ascii_case("spk") || cmd.name.eq_ignore_ascii_case("speak"))
                 && !sample.to_ascii_lowercase().ends_with(".wav")
             {
                 Some(ShellStuffAction::SpeakSentence(sample.to_string()))

@@ -1069,6 +1069,11 @@ impl CVarRegistry {
         self.dirty = false;
     }
 
+    /// The `alias` table as `(name, body)` pairs.
+    pub fn alias_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.aliases.iter().map(|(n, b)| (n.as_str(), b.as_str()))
+    }
+
     pub fn log_lines(&self) -> &VecDeque<ConsoleLine> {
         &self.log
     }

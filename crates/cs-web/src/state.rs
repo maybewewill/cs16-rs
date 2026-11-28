@@ -922,6 +922,12 @@ impl WebClientState {
             .iter()
             .map(|&name| (name, self.cvars.get_str(name).to_string()))
             .collect();
+        // Stuffed text resolves the user's aliases before commands (`alias` / `+alias`).
+        let aliases: Vec<(String, String)> = self
+            .cvars
+            .alias_pairs()
+            .map(|(n, b)| (n.to_string(), b.to_string()))
+            .collect();
 
         match &mut self.session {
             SessionMode::Idle => {}
@@ -930,6 +936,7 @@ impl WebClientState {
                     let _ = game.console(&format!("{k} {v}"));
                 }
                 let conn = game.connection_mut();
+                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
                     conn.set_cvar(k, v);
                 }
@@ -940,6 +947,7 @@ impl WebClientState {
                 }
             }
             SessionMode::Remote { conn, .. } => {
+                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
                     conn.set_cvar(k, v);
                 }

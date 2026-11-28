@@ -128,8 +128,8 @@ impl ClientCvars {
             ("cl_allow_download", "1", CVAR_ARCHIVE),
             ("cl_allow_upload", "1", CVAR_ARCHIVE),
             ("cl_download_ingame", "1", CVAR_ARCHIVE),
-            // Default `"1"` in Xash3D FWGS `engine/common/cvar.c:51` (`cl_filterstuffcmd`).
-            ("cl_filterstuffcmd", "1", CVAR_ARCHIVE | CVAR_PRIVILEGED),
+            // hw.dll cvar_t @0x1031a1fc: default "0", `FCVAR_ARCHIVE | FCVAR_PRIVILEGED`.
+            ("cl_filterstuffcmd", "0", CVAR_ARCHIVE | CVAR_PRIVILEGED),
             ("cl_trace_stufftext", "0", 0),
             ("cl_trace_consistency", "0", 0),
         ];
@@ -270,6 +270,11 @@ mod tests {
     fn stufftext_filter_follows_cvar_should_set_cvar() {
         let mut c = ClientCvars::new();
         let may = |c: &ClientCvars, n: &str| c.stufftext_may_set(c.find(n).unwrap());
+        // Retail default: no filtering but the privileged `cl_filterstuffcmd` itself.
+        assert_eq!(c.string("cl_filterstuffcmd"), "0");
+        assert!(may(&c, "cl_lw") && may(&c, "name"));
+        assert!(!may(&c, "cl_filterstuffcmd"));
+        c.set("cl_filterstuffcmd", "1");
         // `cl_` prefix, filterable flag, privileged flag.
         assert!(!may(&c, "cl_lw"));
         assert!(!may(&c, "name"));

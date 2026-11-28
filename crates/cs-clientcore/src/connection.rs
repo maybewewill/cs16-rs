@@ -36,7 +36,10 @@ use cs_proto48::messages::{
 use cs_proto48::netchan::{FRAGMENT_C2S_SIZE, NetChan, SplitPacketAssembler};
 use cs_transport::{PacketTransport, PeerAddr};
 
-use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, tokenize};
+use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, stufftext_allowed, tokenize};
+
+/// How deep alias bodies may call aliases before the buffer refuses (loop guard).
+const MAX_ALIAS_DEPTH: u8 = 32;
 use crate::cvars::{
     CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_SERVER_ONLY, CVAR_USERINFO, ClientCvars,
     RETAIL_BUILD_NUMBER,
@@ -238,6 +241,13 @@ pub struct Connection<T: PacketTransport> {
     console: VecDeque<String>,
     pending_console: VecDeque<String>,
     shell_commands: VecDeque<ConsoleCommand>,
+    /// The user's aliases (`Cmd_Alias_f` table), lower-case name to body, mirrored by the shell
+    /// with [`set_aliases`](Connection::set_aliases). Aliases run before commands and cvars.
+    aliases: BTreeMap<String, String>,
+    /// The command buffer (`Cbuf`): `(line, privileged, alias depth)`.
+    cbuf: VecDeque<(String, bool, u8)>,
+    /// `wait` was executed: the rest of the buffer runs on the next frame.
+    cbuf_wait: bool,
     view_angle_updates: Vec<ViewAngleUpdate>,
     /// Active `svc_setview` entity override (`Some(ent)` for security cameras / `trigger_camera`,
     /// `None` when viewing the local player).
@@ -285,6 +295,9 @@ impl<T: PacketTransport> Connection<T> {
             cfg,
             cvars,
             commands: CommandRegistry::new(),
+            aliases: BTreeMap::new(),
+            cbuf: VecDeque::new(),
+            cbuf_wait: false,
             userinfo: InfoString::new(),
             state: ConnState::Idle,
             signon_num: 0,
@@ -367,6 +380,9 @@ impl<T: PacketTransport> Connection<T> {
     /// packet when one is due, or one netchan packet when `now` is past the `cl_cmdrate`
     /// interval since the previous one.
     pub fn pump(&mut self, now: f64) {
+        // `Cbuf_Execute` of the new frame: a `wait` of the last one ends here.
+        self.cbuf_wait = false;
+        self.run_cbuf();
         // The clock the prediction stamps new commands with.
         self.predict.set_now(now);
         while let Some((from, data)) = self.transport.recv() {
@@ -646,11 +662,21 @@ impl<T: PacketTransport> Connection<T> {
         self.commands.register(name, flags);
     }
 
+    /// Replaces the alias table (`alias name body`) the command buffer resolves names against.
+    /// Bodies are command text (`"echo hi\n"`); names are case-insensitive.
+    pub fn set_aliases<'a>(&mut self, aliases: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.aliases = aliases
+            .into_iter()
+            .map(|(n, b)| (n.to_ascii_lowercase(), b.to_string()))
+            .collect();
+    }
+
     /// Runs a console line typed by the local user: no filtering.
     pub fn execute_local(&mut self, line: &str) {
         for line in split_lines(line) {
-            self.execute_line(&line, true);
+            self.cbuf.push_back((line, true, 0));
         }
+        self.run_cbuf();
     }
 
     /// Commands the connection does not run itself, in arrival order.
@@ -686,24 +712,70 @@ impl<T: PacketTransport> Connection<T> {
         self.pending_console.push_back(text);
     }
 
-    /// `svc_stufftext`: the text goes through the line splitter and runs unprivileged
-    /// (`Cbuf_AddFilteredText`, executed straight away: Xash runs the buffer before the next
-    /// message, `svc_serverdata` flushes it explicitly).
+    /// `svc_stufftext` (`sub_101AA3E0`): `allow_autoaim` / `allow_shaders` set their cvar, any
+    /// other text must pass [`stufftext_allowed`] or is refused with `Server tried to send
+    /// invalid command`; allowed text joins the command buffer unprivileged and runs straight
+    /// away (up to a `wait`).
     fn stufftext(&mut self, text: &str) {
         if self.cvars.float("cl_trace_stufftext") > 0.0 {
             self.print(format!("Stufftext: {}", text.trim_end_matches('\n')));
         }
+        if let Some(first) = split_lines(text).first().and_then(|l| tokenize(l))
+            && (first.name.eq_ignore_ascii_case("allow_autoaim")
+                || first.name.eq_ignore_ascii_case("allow_shaders"))
+        {
+            if let Some(arg) = first.args.first() {
+                let value = if arg.starts_with('0') { "0" } else { "1" };
+                let name = first.name.to_ascii_lowercase();
+                self.cvars.register(&name, value, 0);
+            }
+            return;
+        }
+        let filter = self.cvars.float("cl_filterstuffcmd");
+        if !stufftext_allowed(text, filter) {
+            self.print(format!(
+                "Server tried to send invalid command:\"{text}\""
+            ));
+            return;
+        }
         for line in split_lines(text) {
-            self.execute_line(&line, false);
+            self.cbuf.push_back((line, false, 0));
+        }
+        self.run_cbuf();
+    }
+
+    /// `Cbuf_Execute`: runs the buffered lines until it is empty or a `wait` defers the rest.
+    fn run_cbuf(&mut self) {
+        while !self.cbuf_wait {
+            let Some((line, privileged, depth)) = self.cbuf.pop_front() else {
+                break;
+            };
+            self.execute_line(&line, privileged, depth);
         }
     }
 
-    /// `Cmd_ExecuteStringWithPrivilegeCheck`: command, then cvar, then the server.
-    fn execute_line(&mut self, line: &str, privileged: bool) {
+    /// `Cmd_ExecuteString`: alias, then command, then cvar, then the server.
+    fn execute_line(&mut self, line: &str, privileged: bool, depth: u8) {
         let Some(cmd) = tokenize(line) else {
             return;
         };
         let filter = self.cvars.float("cl_filterstuffcmd") > 0.0;
+        if let Some(body) = self.aliases.get(&cmd.name.to_ascii_lowercase()).cloned() {
+            // `Cbuf_InsertText`: the body runs before whatever followed the alias. The depth
+            // cap only stops an alias that expands to itself from growing the buffer forever.
+            if depth >= MAX_ALIAS_DEPTH {
+                self.print(format!("Alias \"{}\" nests too deeply", cmd.name));
+                return;
+            }
+            for l in split_lines(&body).into_iter().rev() {
+                self.cbuf.push_front((l, privileged, depth + 1));
+            }
+            return;
+        }
+        if cmd.name.eq_ignore_ascii_case("wait") {
+            self.cbuf_wait = true;
+            return;
+        }
         if self.commands.flags(&cmd.name).is_some() {
             if privileged || self.commands.stufftext_may_run(&cmd.name, filter) {
                 self.run_command(cmd);
