@@ -279,35 +279,42 @@ pub fn compute_damage_quadrants(
     quads
 }
 
-/// Map `Damage` bitmask to GoldSrc `hud.txt` `dmg_*` hazard sprite names
-/// (`client.dll` `CHudHealth::giDmgFlags` + retail `cstrike/sprites/hud.txt`).
-pub fn damage_hazard_icons(bits: u32) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if bits & (DMG_BURN | DMG_SLOWBURN) != 0 {
-        out.push("dmg_heat");
-    }
-    if bits & (DMG_FREEZE | DMG_SLOWFREEZE) != 0 {
-        out.push("dmg_cold");
-    }
-    if bits & DMG_SHOCK != 0 {
-        out.push("dmg_shock");
-    }
-    if bits & DMG_POISON != 0 {
-        out.push("dmg_bio");
-    }
-    if bits & DMG_ACID != 0 {
-        out.push("dmg_chem");
-    }
-    if bits & DMG_DROWN != 0 {
-        out.push("dmg_drown");
-    }
-    if bits & DMG_NERVEGAS != 0 {
-        out.push("dmg_gas");
-    }
-    if bits & DMG_RADIATION != 0 {
-        out.push("dmg_rad");
-    }
-    out
+/// `giDmgFlags` (`client.dll` `0x101063a4`, 12 dwords): the damage mask that selects each slot of
+/// the `CHudHealth` hazard-icon array. Slot `i` is drawn with sprite index
+/// `m_HUD_dmg_bio + i`, where `m_HUD_dmg_bio = GetSpriteIndex("dmg_bio") + 1`
+/// (`0x1004fc6b`; draw loop `0x1004e070`, message handler `0x1004f6a0`).
+pub const DMG_ICON_FLAGS: [u32; 12] = [
+    DMG_POISON,                    // 0x00020000
+    DMG_ACID,                      // 0x00100000
+    DMG_FREEZE | DMG_SLOWFREEZE,   // 0x00400010
+    DMG_DROWN,                     // 0x00004000
+    DMG_BURN | DMG_SLOWBURN,       // 0x00200008
+    DMG_NERVEGAS,                  // 0x00010000
+    DMG_RADIATION,                 // 0x00040000
+    DMG_SHOCK,                     // 0x00000100
+    0x4000_0000,                   // DMG_CALTROP
+    0x0080_0000,                   // DMG_TRANQ
+    0x0000_0200,                   // DMG_CONCUSS
+    0x8000_0000,                   // DMG_HALLUC
+];
+
+/// Hazard slots (indices into [`DMG_ICON_FLAGS`]) whose mask intersects `bits`, in slot order.
+pub fn damage_hazard_slots(bits: u32) -> Vec<usize> {
+    DMG_ICON_FLAGS
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| bits & f != 0)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Sprite name retail draws for hazard `slot`: the entry `slot` places after `dmg_bio` in the
+/// `hud.txt` rows of the active resolution (`ordered_names`, file order, as `GetSpriteIndex`
+/// sees them). `dmg_bio` itself is never drawn, and a slot that runs past the end of the list
+/// (retail reads out of range there) draws nothing.
+pub fn damage_icon_sprite_name(ordered_names: &[String], slot: usize) -> Option<&str> {
+    let base = ordered_names.iter().position(|n| n == "dmg_bio")? + 1;
+    ordered_names.get(base + slot).map(String::as_str)
 }
 
 /// GoldSrc weapon selection bucket sound cues (`CHudAmmo` `wpn_*.wav`).
@@ -822,23 +829,96 @@ mod tests {
         assert_eq!(plaque.size, [64, 64]);
     }
 
+    /// `client.dll` `0x101063a4` table, byte-for-byte.
     #[test]
-    fn gap_186_damage_hazard_icons_match_retail_hud_txt_mapping() {
-        assert_eq!(damage_hazard_icons(DMG_BURN), vec!["dmg_heat"]);
-        assert_eq!(damage_hazard_icons(DMG_SLOWBURN), vec!["dmg_heat"]);
-        assert_eq!(damage_hazard_icons(DMG_FREEZE), vec!["dmg_cold"]);
-        assert_eq!(damage_hazard_icons(DMG_SLOWFREEZE), vec!["dmg_cold"]);
-        assert_eq!(damage_hazard_icons(DMG_SHOCK), vec!["dmg_shock"]);
-        assert_eq!(damage_hazard_icons(DMG_POISON), vec!["dmg_bio"]);
-        assert_eq!(damage_hazard_icons(DMG_ACID), vec!["dmg_chem"]);
-        assert_eq!(damage_hazard_icons(DMG_DROWN), vec!["dmg_drown"]);
-        assert_eq!(damage_hazard_icons(DMG_NERVEGAS), vec!["dmg_gas"]);
-        assert_eq!(damage_hazard_icons(DMG_RADIATION), vec!["dmg_rad"]);
-        // Combined bits emit distinct retail sprites without conflating DROWN/GAS or ACID/POISON.
-        let all = damage_hazard_icons(
-            DMG_DROWN | DMG_ACID | DMG_POISON | DMG_NERVEGAS | DMG_RADIATION,
+    fn gap_186_dmg_flags_table_matches_client_dll() {
+        assert_eq!(
+            DMG_ICON_FLAGS,
+            [
+                0x0002_0000, 0x0010_0000, 0x0040_0010, 0x0000_4000, 0x0020_0008, 0x0001_0000,
+                0x0004_0000, 0x0000_0100, 0x4000_0000, 0x0080_0000, 0x0000_0200, 0x8000_0000,
+            ]
         );
-        assert_eq!(all, vec!["dmg_bio", "dmg_chem", "dmg_drown", "dmg_gas", "dmg_rad"]);
+        assert_eq!(damage_hazard_slots(DMG_SLOWBURN), vec![4]);
+        assert_eq!(damage_hazard_slots(DMG_SLOWFREEZE), vec![2]);
+        assert_eq!(damage_hazard_slots(DMG_POISON | DMG_SHOCK), vec![0, 7]);
+        assert!(damage_hazard_slots(DMG_CRUSH).is_empty());
+    }
+
+    fn names_at(text: &str, res: u32) -> Vec<String> {
+        cs_assets::scheme::parse_hud_txt(text)
+            .into_iter()
+            .filter(|e| e.resolution == res)
+            .map(|e| e.name)
+            .collect()
+    }
+
+    /// Synthetic hud.txt in the retail row order (`dmg_poison` listed before `dmg_bio` at 640,
+    /// after it at 320): the icon is `base = index(dmg_bio) + 1`, `base + slot`.
+    #[test]
+    fn gap_186_icon_is_the_sprite_slot_after_dmg_bio_in_hud_txt_order() {
+        let txt = "9
+dmg_bio 320 320hud4 0 0 32 32
+dmg_poison 320 320hud4 0 0 32 32
+dmg_chem 320 320hud4 32 0 32 32
+dmg_cold 320 320hud4 64 0 32 32
+dmg_poison 640 640hud8 128 0 64 64
+dmg_bio 640 640hud8 128 0 64 64
+dmg_chem 640 640hud8 0 0 64 64
+dmg_drown 640 640hud8 64 0 64 64
+";
+        let n320 = names_at(txt, 320);
+        assert_eq!(damage_icon_sprite_name(&n320, 0), Some("dmg_poison"));
+        assert_eq!(damage_icon_sprite_name(&n320, 1), Some("dmg_chem"));
+        assert_eq!(damage_icon_sprite_name(&n320, 2), Some("dmg_cold"));
+        assert_eq!(damage_icon_sprite_name(&n320, 3), None, "past the list: nothing drawn");
+        let n640 = names_at(txt, 640);
+        // Retail quirk: the 640 rows list dmg_poison *before* dmg_bio, so slot 0 is dmg_chem.
+        assert_eq!(damage_icon_sprite_name(&n640, 0), Some("dmg_chem"));
+        assert_eq!(damage_icon_sprite_name(&n640, 1), Some("dmg_drown"));
+        // dmg_bio itself is never selected.
+        for slot in 0..12 {
+            assert_ne!(damage_icon_sprite_name(&n640, slot), Some("dmg_bio"));
+            assert_ne!(damage_icon_sprite_name(&n320, slot), Some("dmg_bio"));
+        }
+        assert_eq!(damage_icon_sprite_name(&[], 0), None);
+    }
+
+    #[test]
+    fn gap_186_retail_hud_txt_order_drives_hazard_icons() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but the installed game was not found"
+            );
+            eprintln!("SKIPPED: the installed game was not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let txt = vfs.read_string_lossy("sprites/hud.txt").expect("hud.txt");
+        let n320 = names_at(&txt, 320);
+        let n640 = names_at(&txt, 640);
+        let at = |n: &[String]| -> Vec<Option<String>> {
+            (0..8)
+                .map(|s| damage_icon_sprite_name(n, s).map(str::to_string))
+                .collect()
+        };
+        let some = |v: &[&str]| -> Vec<Option<String>> {
+            v.iter().map(|s| Some((*s).to_string())).collect()
+        };
+        assert_eq!(
+            at(&n320),
+            some(&[
+                "dmg_poison", "dmg_chem", "dmg_cold", "dmg_drown", "dmg_heat", "dmg_gas",
+                "dmg_rad", "dmg_shock"
+            ])
+        );
+        assert_eq!(
+            &at(&n640)[..7],
+            &some(&[
+                "dmg_chem", "dmg_drown", "dmg_gas", "dmg_cold", "dmg_heat", "dmg_rad",
+                "dmg_shock"
+            ])[..]
+        );
     }
 
     #[test]

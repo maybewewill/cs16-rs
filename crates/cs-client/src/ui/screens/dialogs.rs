@@ -72,12 +72,14 @@ impl LoadingDialogUi {
         let default_sz = if self.secondary_progress.is_some() {
             [380.0, 176.0]
         } else {
-            [380.0, 128.0]
+            [380.0, 112.0]
         };
-        let win_sz = runtime.doc_window_size(res_path, default_sz);
+        let frame = runtime.doc_window_size(res_path, default_sz);
         let cancel_lbl = runtime
             .doc_label(res_path, "CancelButton", d.loc)
             .unwrap_or_else(|| "Cancel".to_string());
+        // `CLoadingDialog::OnKeyCodeTyped` (`GameUI.dll` `0x1002da90`): `KEY_ESCAPE` (70) runs
+        // `OnCommand("Cancel")`, i.e. exactly what the Cancel button does.
         let mut cancel_clicked = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut open = self.visible;
         let title = if self.vac_secure {
@@ -98,8 +100,8 @@ impl LoadingDialogUi {
                 id: "cs16_vgui_loading",
                 title,
                 default_pos: Pos2::new(260.0, 220.0),
-                default_size: Vec2::new(win_sz[0].max(360.0), win_sz[1].max(118.0)),
-                min_size: Vec2::new(340.0, 112.0),
+                default_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                min_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
                 resizable: false,
                 palette: d.palette,
                 steam_icon: d.steam_icon,
@@ -107,66 +109,73 @@ impl LoadingDialogUi {
             },
             |ui, rt| {
                 let tc = dialog_tracker_ctx(ctx, d);
-                let (st_r, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width().max(260.0), 18.0),
+                // `.res` coordinates are relative to the frame; content starts one 8px margin in.
+                let origin = ui.min_rect().min - Vec2::splat(8.0);
+                let dual = self.secondary_progress.is_some();
+                let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
+                    let r = res_abs_rect(rt, res_path, field, fb);
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + r[0], origin.y + r[1]),
+                        Vec2::new(r[2], r[3]),
+                    )
+                };
+                let (fb_info, fb_bar, fb_cancel) = if dual {
+                    ([20.0, 34.0, 340.0, 24.0], [20.0, 58.0, 260.0, 24.0], [288.0, 132.0, 72.0, 24.0])
+                } else {
+                    ([20.0, 34.0, 340.0, 24.0], [20.0, 64.0, 260.0, 24.0], [288.0, 64.0, 72.0, 24.0])
+                };
+                let info_r = place(rt, "InfoLabel", fb_info);
+                let bar_r = place(rt, "Progress", fb_bar);
+                let cancel_r = place(rt, "CancelButton", fb_cancel);
+                ui.allocate_rect(
+                    Rect::from_min_size(origin, Vec2::new(frame[0], frame[1])),
                     Sense::hover(),
                 );
+                // `InfoLabel` is `dulltext`; its `.res` text is replaced by the status line.
                 paint_tracker_label_rect(
                     ui.painter(),
                     rt,
                     &tc,
-                    st_r,
+                    info_r,
                     &status,
                     "Default",
                     TextAlignment::West,
-                    d.palette.base_text,
+                    d.palette.dim_text,
                     false,
                     true,
                 );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(260.0, 22.0), egui::Sense::hover());
-                    draw_vgui_progress_bar(ui.painter(), bar_rect, self.progress, d.palette);
-                    if rt
-                        .draw_tracker_button(
-                            ui,
-                            d.vfs,
-                            d.palette,
-                            &TrackerButtonCfg {
-                                id: "dlg_loading_cancel",
-                                label: &cancel_lbl,
-                                min_size: Vec2::new(72.0, 22.0),
-                                default_btn: false,
-                                enabled: true,
-                            },
-                        )
-                        .clicked()
-                    {
-                        cancel_clicked = true;
-                    }
-                });
+                draw_vgui_progress_bar(ui.painter(), bar_r, self.progress, d.palette);
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_loading_cancel",
+                    cancel_r,
+                    &cancel_lbl,
+                    TextAlignment::West,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    cancel_clicked = true;
+                }
                 if let Some((ref label, frac)) = self.secondary_progress {
-                    ui.add_space(4.0);
-                    let (sub_r, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width().max(260.0), 16.0),
-                        Sense::hover(),
-                    );
+                    let sub_r = place(rt, "SecondaryProgressLabel", [20.0, 90.0, 340.0, 24.0]);
+                    let bar2_r = place(rt, "Progress2", [20.0, 132.0, 260.0, 24.0]);
                     paint_tracker_label_rect(
                         ui.painter(),
                         rt,
                         &tc,
                         sub_r,
                         label,
-                        "DefaultSmall",
+                        "Default",
                         TextAlignment::West,
                         d.palette.dim_text,
                         false,
                         true,
                     );
-                    let (b2, _) =
-                        ui.allocate_exact_size(Vec2::new(260.0, 16.0), egui::Sense::hover());
-                    draw_vgui_progress_bar(ui.painter(), b2, frac, d.palette);
+                    draw_vgui_progress_bar(ui.painter(), bar2_r, frac, d.palette);
                 }
             },
         );
@@ -603,7 +612,7 @@ impl DemoPlayerUi {
         match action {
             "start" => self.tick = 0,
             "slower" => self.speed = (self.speed * 0.5).max(0.25),
-            "faster" => self.speed = (self.speed * 2.0).min(8.0),
+            "faster" => self.speed = (self.speed * 2.0).min(4.0),
             "stepb" => self.tick = self.tick.saturating_sub(50),
             "stepf" => self.tick = (self.tick + 50).min(self.total_ticks),
             "pause" => self.state = DemoTransportState::Paused,
@@ -620,23 +629,46 @@ impl DemoPlayerUi {
         }
     }
 
-    /// Retail `DemoPlayerDialog.res` `TimeLabel` string (`MM:SS / MM:SS`).
-    pub fn formatted_time_label(&self) -> String {
-        let (cur_s, dur_s) = if self.duration_secs > 0.0 {
-            (self.current_secs.max(0.0), self.duration_secs.max(0.0))
+    /// Current demo time in seconds (`CDemoPlayerDialog` reads the module clock; before the
+    /// duration is known the 100 Hz tick counter stands in).
+    fn current_time_secs(&self) -> f64 {
+        if self.duration_secs > 0.0 {
+            self.current_secs.max(0.0)
         } else {
-            // Fallback when duration_secs isn't populated yet: assume 100 Hz demo ticks.
-            (f64::from(self.tick) / 100.0, f64::from(self.total_ticks) / 100.0)
+            f64::from(self.tick) / 100.0
+        }
+    }
+
+    /// Retail `TimeLabel` text: `#Valve_ViewDemoStatus` (`"%s1  %s2  %s3"`) filled with the
+    /// `MM:SS:CC` clock, the speed (`#Valve_x_*`) and the transport state (`#Valve_Playing`,
+    /// `#Valve_Paused`, `#Valve_Stopped`); see `GameUI.dll` `0x10026b50`.
+    pub fn formatted_time_label(&self, loc: Option<&LocalizationTable>) -> String {
+        let tr = |token: &str, fallback: &str| -> String {
+            loc.map(|l| l.resolve(token))
+                .filter(|t| !t.is_empty() && !t.starts_with('#'))
+                .map_or_else(|| fallback.to_string(), str::to_string)
         };
-        let cur = cur_s.floor() as u64;
-        let dur = dur_s.floor() as u64;
-        format!(
-            "{:02}:{:02} / {:02}:{:02}",
-            cur / 60,
-            cur % 60,
-            dur / 60,
-            dur % 60
-        )
+        let state = match self.state {
+            DemoTransportState::Playing => tr("#Valve_Playing", "Playing"),
+            DemoTransportState::Paused => tr("#Valve_Paused", "Paused"),
+            DemoTransportState::Stopped => tr("#Valve_Stopped", "Stopped"),
+        };
+        // `speed` is compared exactly against 0.25 / 0.5 / 2.0 / 4.0; anything else is `x1`.
+        let speed = if self.speed == 0.25 {
+            tr("#Valve_x_1_4", "x1/4")
+        } else if self.speed == 0.5 {
+            tr("#Valve_x_1_2", "x1/2")
+        } else if self.speed == 2.0 {
+            tr("#Valve_x_2", "x2")
+        } else if self.speed == 4.0 {
+            tr("#Valve_x_4", "x4")
+        } else {
+            tr("#Valve_x_1", "x1")
+        };
+        tr("#Valve_ViewDemoStatus", "%s1  %s2  %s3")
+            .replace("%s1", &demo_clock_string(self.current_time_secs()))
+            .replace("%s2", &speed)
+            .replace("%s3", &state)
     }
 
     pub fn show(
@@ -650,10 +682,13 @@ impl DemoPlayerUi {
             return actions;
         }
         if let Some(v) = d.vfs {
-            runtime.load_res(v, "resource/DemoPlayerDialog.res");
+            runtime.load_res(v, DEMO_PLAYER_RES);
             runtime.load_res(v, "resource/DemoPlayerFileDialog.res");
         }
-        let win_sz = runtime.doc_window_size("resource/DemoPlayerDialog.res", [380.0, 150.0]);
+        // `CDemoPlayerDialog` ctor (`0x10025720`): 464 wide; the retail dialog is 96 or 128 tall.
+        // The extra row below the transport row hosts the demo path entry (the port's
+        // stand-in for the file dialog the retail `LoadButton` opens).
+        let frame = [464.0_f32, 128.0];
         let mut still_open = self.open;
         show_tracker_window(
             ctx,
@@ -663,8 +698,8 @@ impl DemoPlayerUi {
                 id: "cs16_vgui_demoplayer",
                 title: "Demo Player",
                 default_pos: Pos2::new(200.0, 340.0),
-                default_size: Vec2::new(win_sz[0].max(360.0), win_sz[1].max(145.0)),
-                min_size: Vec2::new(340.0, 140.0),
+                default_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                min_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
                 resizable: false,
                 palette: d.palette,
                 steam_icon: d.steam_icon,
@@ -672,55 +707,24 @@ impl DemoPlayerUi {
             },
             |ui, rt| {
                 let tc = dialog_tracker_ctx(ctx, d);
-                ui.horizontal(|ui| {
-                    let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), Sense::hover());
-                    paint_tracker_label_rect(
-                        ui.painter(),
-                        rt,
-                        &tc,
-                        lbl_r,
-                        "Demo:",
-                        "Default",
-                        TextAlignment::West,
-                        d.palette.base_text,
-                        false,
-                        true,
-                    );
-                    let (ed_r, _) = ui.allocate_exact_size(Vec2::new(220.0, 22.0), Sense::hover());
-                    draw_tracker_text_entry_rect(
-                        ui,
-                        rt,
-                        &tc,
-                        "dlg_demo_path",
-                        ed_r,
-                        &mut self.selected_demo,
-                        false,
-                        false,
-                        true,
-                    );
-                    if rt
-                        .draw_tracker_button(
-                            ui,
-                            d.vfs,
-                            d.palette,
-                            &TrackerButtonCfg {
-                                id: "dlg_demo_load",
-                                label: "Load",
-                                min_size: Vec2::new(58.0, 22.0),
-                                default_btn: true,
-                                enabled: true,
-                            },
-                        )
-                        .clicked()
-                        && !self.selected_demo.trim().is_empty()
-                    {
-                        let name = self.selected_demo.trim().to_string();
-                        self.load_demo(&name);
-                        actions.push(DemoUiAction::Load(name));
-                    }
-                });
+                let origin = ui.min_rect().min - Vec2::splat(8.0);
+                let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
+                    let r = res_abs_rect(rt, DEMO_PLAYER_RES, field, fb);
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + r[0], origin.y + r[1]),
+                        Vec2::new(r[2], r[3]),
+                    )
+                };
+                ui.allocate_rect(
+                    Rect::from_min_size(origin, Vec2::new(frame[0], frame[1])),
+                    Sense::hover(),
+                );
+                // `TimeSlider`: the port keeps tick resolution so seeking stays exact.
+                let slider_r = place(rt, "TimeSlider", [4.0, 32.0, 456.0, 32.0]);
                 let prev_tick = self.tick;
-                if ui
+                let mut slider_ui = ui.new_child(egui::UiBuilder::new().max_rect(slider_r));
+                slider_ui.spacing_mut().slider_width = slider_r.width() - 8.0;
+                if slider_ui
                     .add(
                         egui::Slider::new(&mut self.tick, 0..=self.total_ticks.max(1))
                             .show_value(false),
@@ -732,98 +736,117 @@ impl DemoPlayerUi {
                     let ratio = f64::from(self.tick) / f64::from(self.total_ticks.max(1));
                     actions.push(DemoUiAction::Seek(ratio * self.duration_secs));
                 }
-                ui.horizontal(|ui| {
-                    for (lbl, act, icon_path) in [
-                        ("|<", "start", "resource/icon_start.tga"),
-                        ("<<", "slower", "resource/icon_slower.tga"),
-                        ("<", "stepb", "resource/icon_stepb.tga"),
-                        ("||", "pause", "resource/icon_pause.tga"),
-                        (">", "play", "resource/icon_play.tga"),
-                        (">", "stepf", "resource/icon_stepf.tga"),
-                        (">>", "faster", "resource/icon_faster.tga"),
-                        (">|", "end", "resource/icon_end.tga"),
-                        ("[]", "stop", "resource/icon_stop.tga"),
-                    ] {
-                        let tex = rt.ensure_texture(ctx, d.vfs, icon_path);
-                        let (btn_r, resp) =
-                            ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
-                        rt.track_interactive(&format!("demo_{act}"), &resp);
-                        let down = resp.is_pointer_button_down_on();
-                        let bg = if down {
-                            d.palette.window_bg
-                        } else if resp.hovered() {
-                            d.palette.control_dark_bg
-                        } else {
-                            d.palette.control_bg
-                        };
-                        ui.painter().rect_filled(btn_r, CornerRadius::ZERO, bg);
-                        paint_vgui_bevel(ui.painter(), btn_r, !down, d.palette);
-                        if let Some(t) = tex {
-                            ui.painter().image(
-                                t.id(),
-                                btn_r.shrink(3.0),
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            paint_tracker_label_rect(
-                                ui.painter(),
-                                rt,
-                                &tc,
-                                btn_r,
-                                lbl,
-                                "DefaultSmall",
-                                TextAlignment::Center,
-                                d.palette.base_text,
-                                false,
-                                true,
-                            );
-                        }
-                        if resp.clicked() {
-                            self.step_command(act);
-                            match act {
-                                "start" => actions.push(DemoUiAction::JumpStart),
-                                "end" => actions.push(DemoUiAction::JumpEnd),
-                                "slower" | "faster" => {
-                                    actions.push(DemoUiAction::SetSpeed(self.speed));
-                                }
-                                "stepb" => actions.push(DemoUiAction::StepBack),
-                                "stepf" => actions.push(DemoUiAction::StepForward),
-                                "pause" | "play" => actions.push(DemoUiAction::TogglePause),
-                                "stop" => actions.push(DemoUiAction::Stop),
-                                _ => {}
+                for (field, lbl, act, icon_path, fb) in [
+                    ("StartButton", "|<", "start", "resource/icon_start.tga", [56.0, 64.0, 24.0, 24.0]),
+                    ("SlowerButton", "<<", "slower", "resource/icon_slower.tga", [84.0, 64.0, 24.0, 24.0]),
+                    ("StepBButton", "<", "stepb", "resource/icon_stepb.tga", [112.0, 64.0, 24.0, 24.0]),
+                    ("PauseButton", "||", "pause", "resource/icon_pause.tga", [140.0, 64.0, 24.0, 24.0]),
+                    ("PlayButton", ">", "play", "resource/icon_play.tga", [168.0, 64.0, 24.0, 24.0]),
+                    ("StepFButton", ">", "stepf", "resource/icon_stepf.tga", [196.0, 64.0, 24.0, 24.0]),
+                    ("FasterButton", ">>", "faster", "resource/icon_faster.tga", [224.0, 64.0, 24.0, 24.0]),
+                    ("EndButton", ">|", "end", "resource/icon_end.tga", [252.0, 64.0, 24.0, 24.0]),
+                    ("StopButton", "[]", "stop", "resource/icon_stop.tga", [426.0, 64.0, 24.0, 24.0]),
+                ] {
+                    let btn_r = place(rt, field, fb);
+                    let tex = rt.ensure_texture(ctx, d.vfs, icon_path);
+                    let resp = ui.interact(btn_r, ui.make_persistent_id(("cs16_demo_btn", act)), Sense::click());
+                    rt.track_interactive(&format!("demo_{act}"), &resp);
+                    let down = resp.is_pointer_button_down_on();
+                    let bg = if down {
+                        d.palette.window_bg
+                    } else if resp.hovered() {
+                        d.palette.control_dark_bg
+                    } else {
+                        d.palette.control_bg
+                    };
+                    ui.painter().rect_filled(btn_r, CornerRadius::ZERO, bg);
+                    paint_vgui_bevel(ui.painter(), btn_r, !down, d.palette);
+                    if let Some(t) = tex {
+                        ui.painter().image(
+                            t.id(),
+                            btn_r.shrink(3.0),
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        paint_tracker_label_rect(
+                            ui.painter(),
+                            rt,
+                            &tc,
+                            btn_r,
+                            lbl,
+                            "DefaultSmall",
+                            TextAlignment::Center,
+                            d.palette.base_text,
+                            false,
+                            true,
+                        );
+                    }
+                    if resp.clicked() {
+                        self.step_command(act);
+                        match act {
+                            "start" => actions.push(DemoUiAction::JumpStart),
+                            "end" => actions.push(DemoUiAction::JumpEnd),
+                            "slower" | "faster" => {
+                                actions.push(DemoUiAction::SetSpeed(self.speed));
                             }
+                            "stepb" => actions.push(DemoUiAction::StepBack),
+                            "stepf" => actions.push(DemoUiAction::StepForward),
+                            "pause" | "play" => actions.push(DemoUiAction::TogglePause),
+                            "stop" => actions.push(DemoUiAction::Stop),
+                            _ => {}
                         }
                     }
-                    let time_str = self.formatted_time_label();
-                    let (time_r, _) =
-                        ui.allocate_exact_size(Vec2::new(92.0, 22.0), Sense::hover());
-                    paint_tracker_label_rect(
-                        ui.painter(),
-                        rt,
-                        &tc,
-                        time_r,
-                        &time_str,
-                        "Default",
-                        TextAlignment::West,
-                        d.palette.base_text,
-                        false,
-                        true,
-                    );
-                    let (spd_r, _) = ui.allocate_exact_size(Vec2::new(48.0, 22.0), Sense::hover());
-                    paint_tracker_label_rect(
-                        ui.painter(),
-                        rt,
-                        &tc,
-                        spd_r,
-                        &format!("{:.2}x", self.speed),
-                        "Default",
-                        TextAlignment::West,
-                        d.palette.base_text,
-                        false,
-                        true,
-                    );
-                });
+                }
+                // `TimeLabel` (284,64,142x24, west-aligned, not dull).
+                let time_r = place(rt, "TimeLabel", [284.0, 64.0, 142.0, 24.0]);
+                paint_tracker_label_rect(
+                    ui.painter(),
+                    rt,
+                    &tc,
+                    time_r,
+                    &self.formatted_time_label(d.loc),
+                    "Default",
+                    TextAlignment::West,
+                    d.palette.base_text,
+                    false,
+                    true,
+                );
+                // `LoadButton` (12,64,24x24) loads the path typed in the entry below.
+                let load_r = place(rt, "LoadButton", [12.0, 64.0, 24.0, 24.0]);
+                let entry_r = Rect::from_min_size(
+                    Pos2::new(origin.x + 12.0, origin.y + 96.0),
+                    Vec2::new(440.0, 24.0),
+                );
+                draw_tracker_text_entry_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_demo_path",
+                    entry_r,
+                    &mut self.selected_demo,
+                    false,
+                    false,
+                    true,
+                );
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_demo_load",
+                    load_r,
+                    "...",
+                    TextAlignment::Center,
+                    true,
+                    true,
+                )
+                .clicked()
+                    && !self.selected_demo.trim().is_empty()
+                {
+                    let name = self.selected_demo.trim().to_string();
+                    self.load_demo(&name);
+                    actions.push(DemoUiAction::Load(name));
+                }
             },
         );
         if !still_open {
@@ -831,6 +854,16 @@ impl DemoPlayerUi {
         }
         actions
     }
+}
+
+const DEMO_PLAYER_RES: &str = "resource/DemoPlayerDialog.res";
+
+/// `"%02u:%02u:%02u"` clock of `GameUI.dll` `0x10026e75`: `(int)t / 60`, `(int)t % 60`, and
+/// `(int)(t * 100) % 100` (hundredths), i.e. `MM:SS:CC`.
+pub fn demo_clock_string(secs: f64) -> String {
+    let whole = secs.max(0.0) as i64;
+    let hundredths = (secs.max(0.0) * 100.0) as i64 % 100;
+    format!("{:02}:{:02}:{:02}", whole / 60, whole % 60, hundredths)
 }
 
 /// `DialogServerPassword.res` prompt.
@@ -844,9 +877,14 @@ pub struct ServerPasswordUi {
 const SERVER_PASSWORD_RES: &str = "servers/DialogServerPassword.res";
 
 /// A control's `(x, y, w, h)` in the frame's pixel space from a loaded `.res` (absolute coords).
-fn res_abs_rect(runtime: &VguiRuntime, field: &str, fallback: [f32; 4]) -> [f32; 4] {
+fn res_abs_rect(
+    runtime: &VguiRuntime,
+    doc_path: &str,
+    field: &str,
+    fallback: [f32; 4],
+) -> [f32; 4] {
     use cs_assets::vgui_res::VguiCoord;
-    let Some(spec) = runtime.doc(SERVER_PASSWORD_RES).and_then(|d| d.find(field)) else {
+    let Some(spec) = runtime.doc(doc_path).and_then(|d| d.find(field)) else {
         return fallback;
     };
     let abs = |c: VguiCoord, fb: f32| if let VguiCoord::Abs(v) = c { v } else { fb };
@@ -918,7 +956,7 @@ impl ServerPasswordUi {
                 // 8px frame margin inside it.
                 let origin = ui.min_rect().min - Vec2::splat(8.0);
                 let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
-                    let r = res_abs_rect(rt, field, fb);
+                    let r = res_abs_rect(rt, SERVER_PASSWORD_RES, field, fb);
                     Rect::from_min_size(
                         Pos2::new(origin.x + r[0], origin.y + r[1]),
                         Vec2::new(r[2], r[3]),
@@ -1186,27 +1224,94 @@ mod tests {
         assert_ne!(player_voice_id("a"), player_voice_id("b"));
     }
 
-    #[test]
-    fn gap_171_loading_dual_progress_escape_cancels_and_demo_time_label_formats_mm_ss() {
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<Rect>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.rect),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect_rects(s, out)),
+            _ => {}
+        }
+    }
+
+    fn run_loading(
+        loading: &mut LoadingDialogUi,
+        rt: &mut VguiRuntime,
+        escape: bool,
+    ) -> (bool, Vec<Rect>) {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
-        let mut rt = VguiRuntime::default();
-        let vfs = cs_vfs::Vfs::from_memory([(
-            "resource/LoadingDialogDualProgress.res".to_string(),
-            br#""Resource/LoadingDialogDualProgress.res"
-{
-    "LoadingDialog" { "ControlName" "Frame" "wide" "380" "tall" "176" }
-    "CancelButton" { "ControlName" "Button" "labelText" "Abort Download" }
-}"#
-            .to_vec(),
-        )]);
         let d = DialogRenderCtx {
-            vfs: Some(&vfs),
+            vfs: None,
             loc: None,
             palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
             steam_icon: None,
         };
+        let events = if escape {
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        } else {
+            Vec::new()
+        };
+        // A new egui Window only sizes itself on its first pass; paint on the second.
+        let mut cancelled = false;
+        let mut out = egui::FullOutput::default();
+        for pass in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                events: if pass == 1 { events.clone() } else { Vec::new() },
+                ..Default::default()
+            });
+            cancelled = loading.show(&ctx, rt, &d);
+            out = ctx.end_pass();
+            out.textures_delta.clear();
+            if cancelled {
+                break;
+            }
+        }
+        let mut rects = Vec::new();
+        for cs in &out.shapes {
+            collect_rects(&cs.shape, &mut rects);
+        }
+        (cancelled, rects)
+    }
 
+    const DUAL_RES: &str = r#""Resource/LoadingDialogDualProgress.res"
+{
+    "LoadingDialog" { "ControlName" "Frame" "xpos" "0" "ypos" "0" "wide" "400" "tall" "200" }
+    "progress" { "ControlName" "ProgressBar" "fieldName" "Progress" "xpos" "20" "ypos" "58" "wide" "260" "tall" "24" }
+    "Progress2" { "ControlName" "ProgressBar" "fieldName" "Progress2" "xpos" "50" "ypos" "110" "wide" "200" "tall" "30" }
+    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "288" "ypos" "132" "wide" "72" "tall" "24" "labelText" "Abort" }
+}"#;
+
+    /// `CLoadingDialog::OnKeyCodeTyped` (`GameUI.dll` `0x1002da90`): `KEY_ESCAPE` runs
+    /// `OnCommand("Cancel")` -- the same path as the Cancel button.
+    #[test]
+    fn gap_171_escape_cancels_the_loading_dialog() {
+        let mut rt = VguiRuntime::default();
+        let mut loading = LoadingDialogUi {
+            visible: true,
+            status_text: "Downloading...".into(),
+            progress: 0.5,
+            ..Default::default()
+        };
+        let (cancelled, _) = run_loading(&mut loading, &mut rt, false);
+        assert!(!cancelled);
+        assert!(loading.visible);
+        let (cancelled, _) = run_loading(&mut loading, &mut rt, true);
+        assert!(cancelled, "Escape must cancel LoadingDialogUi");
+        assert!(!loading.visible);
+    }
+
+    /// The dual-progress layout comes from `LoadingDialogDualProgress.res`: moving a control in
+    /// the `.res` moves the painted bar by exactly that delta.
+    #[test]
+    fn gap_171_dual_progress_res_drives_bar_geometry() {
+        let mut rt = VguiRuntime::default();
+        rt.insert_res("resource/LoadingDialogDualProgress.res", DUAL_RES);
         let mut loading = LoadingDialogUi {
             visible: true,
             status_text: "Downloading...".into(),
@@ -1214,43 +1319,67 @@ mod tests {
             secondary_progress: Some(("maps/de_dust2.bsp".into(), 0.25)),
             vac_secure: false,
         };
-        ctx.begin_pass(egui::RawInput {
-            screen_rect: Some(screen),
-            events: vec![egui::Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        });
-        let cancelled = loading.show(&ctx, &mut rt, &d);
-        let mut out = ctx.end_pass();
-        out.textures_delta.clear();
-        assert!(cancelled, "Escape must cancel LoadingDialogUi");
-        assert!(!loading.visible);
-        assert_eq!(
-            rt.doc_window_size("resource/LoadingDialogDualProgress.res", [0.0, 0.0]),
-            [380.0, 176.0]
-        );
+        let (_, rects) = run_loading(&mut loading, &mut rt, false);
+        let bar1 = rects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (260.0, 24.0))
+            .expect("Progress bar painted at the .res size");
+        let bar2 = rects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (200.0, 30.0))
+            .expect("Progress2 bar painted at the .res size");
+        assert_eq!(bar2.min.x - bar1.min.x, 50.0 - 20.0);
+        assert_eq!(bar2.min.y - bar1.min.y, 110.0 - 58.0);
+        let cancel = rects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (72.0, 24.0))
+            .expect("Cancel button painted at the .res size");
+        assert_eq!(cancel.min.x - bar1.min.x, 288.0 - 20.0);
+        assert_eq!(cancel.min.y - bar1.min.y, 132.0 - 58.0);
 
-        let demo = DemoPlayerUi {
+        // Same dialog, different .res coordinates -> different geometry.
+        let moved = DUAL_RES.replace("\"ypos\" \"110\"", "\"ypos\" \"150\"");
+        rt.insert_res("resource/LoadingDialogDualProgress.res", &moved);
+        let (_, rects) = run_loading(&mut loading, &mut rt, false);
+        let bar1 = rects.iter().find(|r| (r.width(), r.height()) == (260.0, 24.0)).unwrap();
+        let bar2 = rects.iter().find(|r| (r.width(), r.height()) == (200.0, 30.0)).unwrap();
+        assert_eq!(bar2.min.y - bar1.min.y, 150.0 - 58.0);
+    }
+
+    /// `GameUI.dll` `0x10026e75`: `sprintf("%02u:%02u:%02u", t/60, t%60, (t*100)%100)`,
+    /// placed in `#Valve_ViewDemoStatus` with the speed and state strings.
+    #[test]
+    fn gap_171_demo_time_label_is_mm_ss_cc_status_line() {
+        assert_eq!(demo_clock_string(0.0), "00:00:00");
+        assert_eq!(demo_clock_string(75.4), "01:15:40");
+        assert_eq!(demo_clock_string(3725.25), "62:05:25");
+        assert_eq!(demo_clock_string(-3.0), "00:00:00");
+
+        let mut demo = DemoPlayerUi {
             open: true,
             current_secs: 75.4,
             duration_secs: 185.0,
+            state: DemoTransportState::Playing,
             ..Default::default()
         };
-        assert_eq!(demo.formatted_time_label(), "01:15 / 03:05");
+        assert_eq!(demo.formatted_time_label(None), "01:15:40  x1  Playing");
+        demo.speed = 0.25;
+        demo.state = DemoTransportState::Paused;
+        assert_eq!(demo.formatted_time_label(None), "01:15:40  x1/4  Paused");
+        demo.speed = 4.0;
+        demo.state = DemoTransportState::Stopped;
+        assert_eq!(demo.formatted_time_label(None), "01:15:40  x4  Stopped");
+        // Retail only knows x1/4, x1/2, x1, x2, x4: "faster" tops out at x4.
+        demo.speed = 2.0;
+        demo.step_command("faster");
+        demo.step_command("faster");
+        assert_eq!(demo.speed, 4.0);
 
-        let demo_ticks = DemoPlayerUi {
-            open: true,
+        // Duration unknown: the 100 Hz tick counter stands in for the clock.
+        let ticks = DemoPlayerUi {
             tick: 6500,
-            total_ticks: 12000,
-            current_secs: 0.0,
-            duration_secs: 0.0,
             ..Default::default()
         };
-        assert_eq!(demo_ticks.formatted_time_label(), "01:05 / 02:00");
+        assert_eq!(ticks.formatted_time_label(None), "01:05:00  x1  Stopped");
     }
 }

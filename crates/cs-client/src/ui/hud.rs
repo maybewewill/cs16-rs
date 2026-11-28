@@ -18,7 +18,7 @@ use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 use glam::Vec3;
 
 use crate::ui::hud_extras::{
-    OverviewMapTex, WeaponBucketState, compute_damage_quadrants, damage_hazard_icons,
+    OverviewMapTex, WeaponBucketState, compute_damage_quadrants, damage_hazard_slots,
     evaluate_dhud_text_fx, format_hud_text_entry, format_status_bar, typewriter_char_blend,
 };
 use crate::ui::vgui2::{VguiRuntime, VguiTextDrawOpts};
@@ -263,6 +263,10 @@ pub fn filter_active_chat_entries<'a>(
 pub struct HudSprites {
     sheets: HashMap<String, (TextureHandle, [f32; 2])>,
     entries: HashMap<String, HudSpriteEntry>,
+    /// `hud.txt` sprite names in file order, per resolution (`CHud::VidInit` `0x100510a0` keeps
+    /// only rows whose resolution is 640 when `ScreenWidth >= 640`, else 320; `GetSpriteIndex`
+    /// indexes this list).
+    sprite_order: HashMap<u32, Vec<String>>,
     weapon_cards: HashMap<String, HudSpriteEntry>,
     weapon_cards_selected: HashMap<String, HudSpriteEntry>,
     pain_frames: Vec<(TextureHandle, [f32; 2])>,
@@ -339,8 +343,13 @@ impl HudSprites {
     pub fn load(ctx: &egui::Context, vfs: &Vfs) -> Self {
         let mut sheet_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut entries: HashMap<String, HudSpriteEntry> = HashMap::new();
+        let mut sprite_order: HashMap<u32, Vec<String>> = HashMap::new();
         if let Ok(list) = load_hud_txt(vfs) {
             for e in list {
+                sprite_order
+                    .entry(e.resolution)
+                    .or_default()
+                    .push(e.name.clone());
                 if !e.sprite_name.is_empty() {
                     sheet_names.insert(e.sprite_name.clone());
                 }
@@ -534,6 +543,7 @@ impl HudSprites {
         Self {
             sheets,
             entries,
+            sprite_order,
             weapon_cards,
             weapon_cards_selected,
             pain_frames,
@@ -638,6 +648,18 @@ impl HudSprites {
             .get(short)
             .or_else(|| self.weapon_cards.get(short))?;
         self.draw_entry_additive(painter, e, pos, scale, tint)
+    }
+
+    /// Sprite name retail `CHudHealth::DrawDamage` draws for hazard `slot` at `screen_width`
+    /// (`hud_extras::damage_icon_sprite_name` over that resolution's `hud.txt` order).
+    pub fn hazard_sprite_name(&self, slot: usize, screen_width: f32) -> Option<&str> {
+        let res = if screen_width < 640.0 { 320 } else { 640 };
+        crate::ui::hud_extras::damage_icon_sprite_name(self.sprite_order.get(&res)?, slot)
+    }
+
+    /// Hud sprite names of one `hud.txt` resolution in file order (test/diagnostic access).
+    pub fn sprite_order_for(&self, resolution: u32) -> &[String] {
+        self.sprite_order.get(&resolution).map_or(&[], Vec::as_slice)
     }
 
     pub fn sprite_size(&self, name: &str, scale: f32) -> Option<Vec2> {
@@ -961,7 +983,8 @@ pub struct HudAnimState {
     pub scenario_next_flash: f64,
     pub last_damage_seq: u32,
     pub pain_fades: [f32; 4],
-    pub hazard_expires: BTreeMap<&'static str, f64>,
+    /// Active hazard icon slots (`giDmgFlags` index) -> expiry time (`CHudHealth::m_dmg[i].fExpireTime`).
+    pub hazard_expires: BTreeMap<usize, f64>,
     /// Active radio-sender flash expiry timestamp (`now + 3.3s`, 22 toggles @ 0.15s) per 1-based sender slot.
     pub radio_flashes: HashMap<u8, f64>,
 }
@@ -1151,7 +1174,7 @@ impl HudAnimState {
                         }
                     }
                 }
-                for haz in damage_hazard_icons(d.bits) {
+                for haz in damage_hazard_slots(d.bits) {
                     self.hazard_expires.insert(haz, now + 2.0);
                 }
             }
@@ -1607,7 +1630,10 @@ fn draw_cs16_hud_impl(
             let pulse_a = (((hud.now * 2.0).sin().abs()) * 256.0).clamp(0.0, 255.0) as u8;
             let haz_col = hud_additive_color(HUD_AMBER, pulse_a);
             if let Some(anim) = extras.anim {
-                for &haz in anim.hazard_expires.keys() {
+                for &slot in anim.hazard_expires.keys() {
+                    let Some(haz) = sp.hazard_sprite_name(slot, screen.width()) else {
+                        continue;
+                    };
                     if let Some(sz) = sp.sprite_size(haz, scale) {
                         let y = icon_bot - sz.y;
                         let _ = sp.draw_sprite(&painter, haz, Pos2::new(icon_x, y), scale, haz_col);
@@ -1615,11 +1641,12 @@ fn draw_cs16_hud_impl(
                     }
                 }
             } else {
-                let mut seen_haz: HashSet<&'static str> = HashSet::new();
+                let mut seen_haz: HashSet<usize> = HashSet::new();
                 for (dmg, started) in &state.damage_history {
                     if hud.now - *started <= 2.5 {
-                        for haz in damage_hazard_icons(dmg.bits) {
-                            if seen_haz.insert(haz)
+                        for slot in damage_hazard_slots(dmg.bits) {
+                            if seen_haz.insert(slot)
+                                && let Some(haz) = sp.hazard_sprite_name(slot, screen.width())
                                 && let Some(sz) = sp.sprite_size(haz, scale)
                             {
                                 let y = icon_bot - sz.y;
@@ -3981,7 +4008,7 @@ mod tests {
         let mut anim = HudAnimState::default();
         anim.step_with_pose(0.016, &hud, 1.0, Vec3::ZERO, 0.0);
         assert_eq!(anim.pain_fades, [1.0, 1.0, 1.0, 1.0]);
-        assert!(anim.hazard_expires.contains_key("dmg_heat"));
+        assert!(anim.hazard_expires.contains_key(&4)); // giDmgFlags[4] = BURN|SLOWBURN
 
         // Decays at dt * 2.0 and snaps to 0.0 when <= 0.4
         anim.step_with_pose(0.25, &hud, 1.25, Vec3::ZERO, 0.0);
@@ -4014,7 +4041,7 @@ mod tests {
         // Hazard survives past 2.0 s while |sin(2t)|*256 >= 40, and clears in trough.
         let peak_t = 3.0 * std::f64::consts::FRAC_PI_4 + std::f64::consts::PI; // |sin(2t)| = 1.0
         anim.step_with_pose(0.016, &hud, peak_t, Vec3::ZERO, 0.0);
-        assert!(anim.hazard_expires.contains_key("dmg_heat"));
+        assert!(anim.hazard_expires.contains_key(&4));
         let trough_t = peak_t + std::f64::consts::FRAC_PI_4; // 2*t = 4*pi -> sin = 0
         anim.step_with_pose(0.016, &hud, trough_t, Vec3::ZERO, 0.0);
         assert!(anim.hazard_expires.is_empty());
