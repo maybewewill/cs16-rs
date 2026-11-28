@@ -782,6 +782,10 @@ function init() {
 
   els.btnChangelevel?.addEventListener('click', async () => {
     const target = (els.mapCustom?.value || '').trim() || els.mapSelect?.value || 'de_dust2';
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(target)) {
+      appendTerminal(`! error: invalid map name "${target}" (allowed: 1-64 ASCII letters, digits, "_", "-")`);
+      return;
+    }
     await runRcon(`changelevel ${target}`);
     if (els.mapCustom) els.mapCustom.value = '';
     await refreshAll();
