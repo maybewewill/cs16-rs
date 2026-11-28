@@ -208,19 +208,19 @@ impl AmxxCsHooks for MockCsGame {
     fn get_user_money(&self, slot: u8) -> i32 {
         self.money[usize::from(slot)]
     }
-    fn set_user_money(&mut self, slot: u8, amount: i32) {
+    fn set_user_money(&mut self, slot: u8, _eng: &mut EngineApi<'_>, amount: i32, _flash: bool) {
         self.money[usize::from(slot)] = amount;
     }
     fn get_user_team(&self, slot: u8) -> i32 {
         self.team[usize::from(slot)]
     }
-    fn set_user_team(&mut self, slot: u8, team: i32) {
+    fn set_user_team(&mut self, slot: u8, _eng: &mut EngineApi<'_>, team: i32) {
         self.team[usize::from(slot)] = team;
     }
     fn get_user_deaths(&self, slot: u8) -> i32 {
         self.deaths[usize::from(slot)]
     }
-    fn set_user_deaths(&mut self, slot: u8, deaths: i32) {
+    fn set_user_deaths(&mut self, slot: u8, _eng: &mut EngineApi<'_>, deaths: i32, _scoreboard: bool) {
         self.deaths[usize::from(slot)] = deaths;
     }
     fn give_item(&mut self, slot: u8, _eng: &mut EngineApi<'_>, item: &str) -> bool {

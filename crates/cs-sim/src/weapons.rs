@@ -205,7 +205,7 @@ impl WeaponId {
                 kill_reward: 300,
                 max_speed: 250.0,
                 scoped_max_speed: 250.0,
-                damage: 20.0,
+                damage: 15.0,
                 armor_ratio: 1.7,
                 range_modifier: 1.0,
                 penetration_power: 0.0,
@@ -427,7 +427,7 @@ impl WeaponId {
                 kill_reward: 300,
                 max_speed: 250.0,
                 scoped_max_speed: 250.0,
-                damage: 25.0,
+                damage: 20.0,
                 armor_ratio: 1.5,
                 range_modifier: 0.885,
                 penetration_power: 1.0,
@@ -565,7 +565,7 @@ impl WeaponId {
                 kill_reward: 300,
                 max_speed: 240.0,
                 scoped_max_speed: 240.0,
-                damage: 22.0,
+                damage: 20.0,
                 armor_ratio: 1.0,
                 range_modifier: 0.70,
                 penetration_power: 0.0,
@@ -1626,6 +1626,187 @@ pub fn compute_cs16_damage(
     }
 
     (dmg.max(1.0), 0.0)
+}
+
+/// The variants of a weapon's shot that change its damage or range falloff, with the retail
+/// values of the game (`cs-game` `weapons/*.rs`, ReGameDLL `wpn_*.cpp`): the USP and the M4A1
+/// without and with the silencer, the Famas in full auto and as the first shot of a burst.
+pub const USP_SILENCED_DAMAGE: f32 = 30.0;
+/// `M4A1_DAMAGE_SIL`.
+pub const M4A1_SILENCED_DAMAGE: f32 = 33.0;
+/// `M4A1_RANGE_MODIFER_SIL`.
+pub const M4A1_SILENCED_RANGE_MODIFIER: f32 = 0.95;
+/// `FAMAS_DAMAGE_BURST`: the first shot of a Famas burst; the later ones do 30.
+pub const FAMAS_BURST_FIRST_DAMAGE: f32 = 34.0;
+/// Seconds between the shots of a Glock burst (`m_flGlock18Shoot = time + 0.1`).
+pub const GLOCK_BURST_INTERVAL: f32 = 0.1;
+/// Seconds the Glock waits after the first shot of a burst (the burst mode's cycle time).
+pub const GLOCK_BURST_COOLDOWN: f32 = 0.5;
+/// Seconds between the shots of a Famas burst (`famas_shoot = time + 0.05`).
+pub const FAMAS_BURST_INTERVAL: f32 = 0.05;
+/// Seconds the Famas waits after the first shot of a burst.
+pub const FAMAS_BURST_COOLDOWN: f32 = 0.55;
+
+/// The `iDamage` and `flRangeModifier` of one shot of `id` (`spec.damage` and
+/// `spec.range_modifier` unless the silencer or the burst changes them).
+pub fn shot_damage_and_range(id: WeaponId, silenced: bool, burst_mode: bool, first_of_burst: bool) -> (f32, f32) {
+    let spec = id.spec();
+    match id {
+        WeaponId::Usp if silenced => (USP_SILENCED_DAMAGE, spec.range_modifier),
+        WeaponId::M4a1 if silenced => (M4A1_SILENCED_DAMAGE, M4A1_SILENCED_RANGE_MODIFIER),
+        WeaponId::Famas if burst_mode && first_of_burst => (FAMAS_BURST_FIRST_DAMAGE, spec.range_modifier),
+        _ => (spec.damage, spec.range_modifier),
+    }
+}
+
+/// What `FireBullets3` takes from a weapon: the passes through surfaces (`iPenetration`), the
+/// bullet type's penetration power and distance, and how far the shot flies (`flDistance`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BulletProfile {
+    pub penetration: i32,
+    pub power: i32,
+    pub pen_distance: f32,
+    pub max_distance: f32,
+}
+
+/// `FireBullets3`'s first `switch` (power, distance) of a bullet type.
+const fn bullet(power: i32, pen_distance: f32) -> (i32, f32) {
+    (power, pen_distance)
+}
+
+impl WeaponId {
+    /// The bullet of the weapon in the game's `wpn_*` files: `iPenetration` (the call's
+    /// argument), the bullet type's `(power, distance)` (`Player9mm` 21/800, `Player45acp`
+    /// 15/500, `Player50ae` 30/1000, `Player762mm` 39/5000, `Player556mm` 35/4000,
+    /// `Player338mag` 45/8000, `Player57mm` 30/2000, `Player357sig` 25/800) and the range of the
+    /// shot. `None` for the knife, the grenades and the C4. The shotguns (`FireBullets`, no
+    /// penetration) have one pass.
+    pub fn bullet_profile(self) -> Option<BulletProfile> {
+        let (penetration, (power, pen_distance), max_distance) = match self {
+            Self::Glock18 => (1, bullet(21, 800.0), 8192.0),
+            Self::Usp => (1, bullet(15, 500.0), 4096.0),
+            Self::P228 => (1, bullet(25, 800.0), 4096.0),
+            Self::Deagle => (2, bullet(30, 1000.0), 4096.0),
+            Self::FiveSeven => (1, bullet(30, 2000.0), 4096.0),
+            Self::Elite => (1, bullet(21, 800.0), 8192.0),
+            Self::Mac10 | Self::Ump45 => (1, bullet(15, 500.0), 8192.0),
+            Self::Tmp | Self::Mp5 => (1, bullet(21, 800.0), 8192.0),
+            Self::P90 => (1, bullet(30, 2000.0), 8192.0),
+            Self::Galil | Self::Famas | Self::M4a1 | Self::Sg552 | Self::Aug | Self::M249 => {
+                (2, bullet(35, 4000.0), 8192.0)
+            }
+            Self::Ak47 => (2, bullet(39, 5000.0), 8192.0),
+            Self::Scout | Self::G3sg1 => (3, bullet(39, 5000.0), 8192.0),
+            Self::Awp => (3, bullet(45, 8000.0), 8192.0),
+            Self::Sg550 => (2, bullet(35, 4000.0), 8192.0),
+            Self::M3 | Self::Xm1014 => (1, bullet(21, 800.0), 3000.0),
+            _ => return None,
+        };
+        Some(BulletProfile { penetration, power, pen_distance, max_distance })
+    }
+}
+
+/// What a surface does to a bullet that goes through it (the `switch` on the texture type in
+/// `FireBullets3`): the factor of the penetration power (the product is truncated back to an
+/// `int`) and the damage modifier it sets, if any. The same table as `cs-game`'s
+/// `penetration_material`.
+pub fn penetration_effect(material: cs_assets::materials::SurfaceMaterial) -> (Option<f64>, Option<f32>) {
+    use cs_assets::materials::SurfaceMaterial as M;
+    match material {
+        M::Metal => (Some(0.15), Some(0.2)),
+        M::Concrete => (Some(0.25), None),
+        M::Grate => (Some(0.5), Some(0.4)),
+        M::Vent => (Some(0.5), Some(0.45)),
+        M::Tile => (Some(0.65), Some(0.3)),
+        M::Computer => (Some(0.4), Some(0.45)),
+        M::Wood => (None, Some(0.6)),
+        M::Dirt | M::Slosh | M::Glass | M::Snow | M::Grass => (None, None),
+    }
+}
+
+/// The passes of one `FireBullets3` shot (`cbase.cpp`, as `cs-game` `bullets::fire_bullets3`): the
+/// state that goes from pass to pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BulletState {
+    /// `iPenetration`: surfaces the bullet may still go through.
+    pub penetration: i32,
+    /// `iPenetrationPower`, lowered by the surfaces it passed.
+    pub power: i32,
+    /// `flPenetrationDistance`.
+    pub pen_distance: f32,
+    /// `iCurrentDamage`.
+    pub damage: i32,
+    /// `flDamageModifier` (0.5 until a surface or a pass sets another).
+    pub damage_modifier: f32,
+    /// `flDistance`: what is left of the shot's range.
+    pub distance: f32,
+    /// `flRangeModifier`.
+    pub range_modifier: f32,
+}
+
+/// What one pass that hit something does: the damage the hit target takes and where the bullet
+/// goes on from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PassHit {
+    /// `iCurrentDamage` at the hit (after the range falloff), the damage of `TraceAttack`.
+    pub damage: i32,
+    /// How far past the hit point the bullet goes on from (`vecSrc = tr.vecEndPos + vecDir *
+    /// iPenetrationPower`).
+    pub advance: f32,
+}
+
+impl BulletState {
+    pub fn new(profile: BulletProfile, damage: f32, range_modifier: f32) -> Self {
+        Self {
+            penetration: profile.penetration,
+            power: profile.power,
+            pen_distance: profile.pen_distance,
+            damage: damage as i32,
+            damage_modifier: 0.5,
+            distance: profile.max_distance,
+            range_modifier,
+        }
+    }
+
+    /// The texture of a pass lowers the power and sets the modifier (it applies even when the
+    /// pass hits nothing).
+    pub fn apply_material(&mut self, material: cs_assets::materials::SurfaceMaterial) {
+        let (factor, modifier) = penetration_effect(material);
+        if let Some(factor) = factor {
+            self.power = (f64::from(self.power) * factor) as i32;
+        }
+        if let Some(modifier) = modifier {
+            self.damage_modifier = modifier;
+        }
+    }
+
+    /// A pass whose line hit something at `fraction` of the range left: the pass is used up, the
+    /// damage falls with `range_modifier ^ (distance / 500)` (a `double` product truncated to
+    /// `int`), too far a hit (past `flPenetrationDistance`) ends the shot, and a hit on a
+    /// player (not a brush) or on the last pass sets power 42 and modifier 0.75; the range left
+    /// shrinks by 0.5 (0.75 for those). The damage for the next pass is multiplied by the
+    /// modifier (`float` product, truncated).
+    pub fn hit(&mut self, fraction: f32, hit_is_brush: bool) -> PassHit {
+        self.penetration -= 1;
+        let current_distance = fraction * self.distance;
+        self.damage = (f64::from(self.damage)
+            * f64::from(self.range_modifier).powf(f64::from(current_distance / 500.0)))
+            as i32;
+        if current_distance > self.pen_distance {
+            self.penetration = 0;
+        }
+        let distance_modifier = if !hit_is_brush || self.penetration == 0 {
+            self.power = 42;
+            self.damage_modifier = 0.75;
+            0.75
+        } else {
+            0.5
+        };
+        let hit = PassHit { damage: self.damage, advance: self.power as f32 };
+        self.distance = (self.distance - current_distance) * distance_modifier;
+        self.damage = (self.damage as f32 * self.damage_modifier) as i32;
+        hit
+    }
 }
 
 /// Compute effective angular spread (radians) for a shot given movement, air state, crouching, zoom, and spray count.

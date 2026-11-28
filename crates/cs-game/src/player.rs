@@ -1803,6 +1803,16 @@ fn warn_team_attack(g: &mut GameState, eng: &mut EngineApi<'_>, attacker: usize,
     }
 }
 
+/// The game's `SERVER_COMMAND("kick # <userid>\n")` with no message (`Host_Kick_f`, hw.dll
+/// `0x102049E0`, read 2026-11-28): the target's console gets `Kicked by Console` (the issuer of a
+/// server command is `Console`) and it is dropped with the reason `Kicked`. mp.dll issues it for
+/// the idle kick (`0x1009C5C0`), the third team kill and a passed kick vote (`KickVote`
+/// `0x10067DA0`, format `kick # %d\n` at `0x100DB798`).
+pub(crate) fn kick_by_console(eng: &mut EngineApi<'_>, slot: u8) {
+    eng.client_print(slot, "Kicked by Console\n");
+    eng.kick(slot, "Kicked");
+}
+
 /// The idle check of `CBasePlayer::PreThink` (mp.dll 0x1009C5C0, read 2026-11-28): every 5
 /// seconds a human player that has not touched a button for longer than the rules' maximum idle
 /// period (two rounds) is kicked when `mp_autokick` is on (`#Game_idle_kick` to every console).
@@ -1827,7 +1837,7 @@ fn drop_idle_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     }
     let name = teams::player_name(eng, slot);
     menus::print_all(eng, menus::HUD_PRINTCONSOLE, "#Game_idle_kick", &[&name]);
-    eng.kick(slot, "Kicked by server");
+    kick_by_console(eng, slot);
     if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
         p.last_movement = now;
     }

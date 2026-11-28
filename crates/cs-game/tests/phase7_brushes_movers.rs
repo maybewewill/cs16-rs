@@ -174,9 +174,11 @@ fn func_door_rotating_and_momentary_door_rotate_and_slide() {
 
     b.run(move |game, eng| {
         game.restart_round_now(eng);
+        // `CleanUpMap` (mp.dll 0x10086D50) restarts `func_door_rotating`, but not
+        // `momentary_door` or `momentary_rot_button` (GAP-088 fix round): they keep where they are.
         assert_eq!(eng.ent(rot_door_id).unwrap().angles, Vec3::ZERO);
-        assert_eq!(eng.ent(mom_door_id).unwrap().origin, Vec3::new(400.0, 0.0, 0.0));
-        assert_eq!(eng.ent(mom_btn_id).unwrap().angles, Vec3::ZERO);
+        assert_eq!(eng.ent(mom_door_id).unwrap().origin, Vec3::new(416.0, 0.0, 0.0));
+        assert_ne!(eng.ent(mom_btn_id).unwrap().angles, Vec3::ZERO);
     });
 }
 
@@ -274,8 +276,10 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
     b.run(move |game, eng| {
         game.restart_round_now(eng);
         assert_eq!(eng.ent(btn_id).unwrap().origin, Vec3::new(50.0, 0.0, 36.0));
-        assert_eq!(eng.ent(rot_btn_id).unwrap().angles, Vec3::ZERO);
-        assert_eq!(eng.ent(btarg_id).unwrap().frame, 0.0);
+        // Neither `func_rot_button` nor `button_target` is among the twelve classes
+        // `CleanUpMap` (mp.dll 0x10086D50) restarts: they keep their state (GAP-088 fix round).
+        assert_eq!(eng.ent(rot_btn_id).unwrap().angles, Vec3::new(0.0, 45.0, 0.0));
+        assert_eq!(eng.ent(btarg_id).unwrap().frame, 1.0);
     });
 }
 
@@ -330,7 +334,9 @@ fn func_breakable_and_func_wall_toggle_break_toggle_and_restart() {
         assert_ne!(eng.ent(brk_id).unwrap().solid, SOLID_NOT);
         assert_eq!(eng.ent(brk_id).unwrap().effects & EF_NODRAW, 0);
         assert_eq!(eng.ent(brk_id).unwrap().health, 25.0);
-        assert_eq!(eng.ent(wall_id).unwrap().solid, SOLID_NOT);
+        // `func_wall_toggle` has no restart in `CleanUpMap` (mp.dll 0x10086D50): the wall that
+        // was toggled on stays solid (GAP-088 fix round).
+        assert_ne!(eng.ent(wall_id).unwrap().solid, SOLID_NOT);
     });
 }
 
@@ -465,7 +471,9 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
             );
         }
         game.restart_round_now(eng);
-        assert_eq!(eng.ent(guntarg_id).unwrap().health, 30.0);
+        // `func_guntarget` is not restarted by `CleanUpMap` (mp.dll 0x10086D50): the destroyed
+        // target stays destroyed (GAP-088 fix round).
+        assert_eq!(eng.ent(guntarg_id).unwrap().health, 0.0);
     });
 }
 
@@ -658,4 +666,88 @@ fn gap_141_func_conveyor_encodes_speed_in_rendercolor_and_visual_flag_skips_push
         assert_eq!(eng.ent(visual).unwrap().flags & FL_CONVEYOR, 0);
         assert_eq!(eng.ent(visual).unwrap().rendercolor, [0, 0x03, 0x20]);
     });
+}
+
+/// `CleanUpMap` (mp.dll `0x10086D50`) restarts exactly twelve classes (`func_breakable` among
+/// them, not `func_wall_toggle`), removes the first 20 `grenade` entities only and every
+/// `item_thighpack`.
+#[test]
+fn gap_088_clean_up_map_restarts_only_the_retail_classes_and_removes_twenty_grenades() {
+    let mut b = setup_bench(vec![], 1);
+    let (brk, wall) = b.run(|game, eng| {
+        let brk = spawn_box(
+            game,
+            eng,
+            "func_breakable",
+            Vec3::new(100.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(32.0, 32.0, 32.0),
+            0,
+            &[("health", "25"), ("material", "0")],
+        );
+        let wall = spawn_box(
+            game,
+            eng,
+            "func_wall_toggle",
+            Vec3::new(200.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(32.0, 32.0, 32.0),
+            1,
+            &[("targetname", "tog_wall")],
+        );
+        let p0 = eng.client_edict(0);
+        game.test_damage_entity(eng, brk, Some(p0), 30.0, 2);
+        game.test_use_entity(eng, wall);
+        for _ in 0..22 {
+            eng.create_entity("grenade").expect("free edict");
+        }
+        eng.create_entity("item_thighpack").expect("free edict");
+        (brk, wall)
+    });
+    b.run(move |game, eng| {
+        assert_eq!(eng.ent(brk).unwrap().solid, SOLID_NOT);
+        game.restart_round_now(eng);
+        assert_ne!(eng.ent(brk).unwrap().solid, SOLID_NOT, "func_breakable is restarted");
+        assert_ne!(eng.ent(wall).unwrap().solid, SOLID_NOT, "func_wall_toggle is not");
+        let mut grenades = 0;
+        let mut cursor = None;
+        while let Some(id) = eng.find_by_classname(cursor, "grenade") {
+            grenades += 1;
+            cursor = Some(id);
+        }
+        assert_eq!(grenades, 2, "20 of the 22 grenades go");
+        assert!(eng.find_by_classname(None, "item_thighpack").is_none());
+    });
+}
+
+/// `RemoveGuns` (mp.dll `0x1008A8F0`, run by `CleanUpMap`): every weaponbox is killed at once,
+/// every `weapon_shield` is removed by `SUB_Remove` 0.1 s later (not at the restart itself).
+#[test]
+fn gap_088_remove_guns_kills_boxes_and_removes_shields_a_tenth_of_a_second_later() {
+    let mut b = setup_bench(vec![], 1);
+    let shield = b.run(|game, eng| {
+        eng.create_entity("weaponbox").expect("free edict");
+        let shield = spawn_box(
+            game,
+            eng,
+            "weapon_shield",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(16.0, 16.0, 16.0),
+            0,
+            &[],
+        );
+        game.restart_round_now(eng);
+        assert!(eng.find_by_classname(None, "weaponbox").is_none(), "boxes are killed at once");
+        assert!(eng.ent(shield).is_some(), "the shield is still there at the restart");
+        // Its removal is scheduled for a tenth of a second from now.
+        let due = eng.ent(shield).unwrap().nextthink;
+        assert!((due - (eng.time() + 0.1)).abs() < 1e-3, "nextthink {due}");
+        shield
+    });
+    b.step(20);
+    assert!(
+        b.run(move |_, eng| eng.ent(shield).is_none()),
+        "the shield is removed 0.1 s after the restart"
+    );
 }

@@ -60,8 +60,8 @@ fn edict_fov_is_default(w: &WeaponCtx<'_, '_>) -> bool {
 // ---------------------------------------------------------------------------------------- Galil
 
 const GALIL_MAX_SPEED: f32 = 240.0;
-const GALIL_DAMAGE: f32 = 30.0;
-const GALIL_RANGE_MODIFER: f32 = 0.98;
+pub const GALIL_DAMAGE: f32 = 30.0;
+pub const GALIL_RANGE_MODIFER: f32 = 0.98;
 const GALIL_RELOAD_TIME: f32 = 2.45;
 const GALIL_ACCURACY_DIVISOR: i32 = 200;
 const GALIL_IDLE1: i32 = 0;
@@ -190,9 +190,9 @@ fn galil_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 
 const FAMAS_MAX_SPEED: f32 = 240.0;
 const FAMAS_RELOAD_TIME: f32 = 3.3;
-const FAMAS_DAMAGE: f32 = 30.0;
-const FAMAS_DAMAGE_BURST: f32 = 34.0;
-const FAMAS_RANGE_MODIFER: f32 = 0.96;
+pub const FAMAS_DAMAGE: f32 = 30.0;
+pub const FAMAS_DAMAGE_BURST: f32 = 34.0;
+pub const FAMAS_RANGE_MODIFER: f32 = 0.96;
 const FAMAS_ACCURACY_DIVISOR: i32 = 215;
 const FAMAS_IDLE1: i32 = 0;
 const FAMAS_RELOAD: i32 = 1;
@@ -368,8 +368,8 @@ fn famas_fire(w: &mut WeaponCtx<'_, '_>, mut spread: f32, mut cycle_time: f32, b
 // ----------------------------------------------------------------------------------------- AK-47
 
 const AK47_MAX_SPEED: f32 = 221.0;
-const AK47_DAMAGE: f32 = 36.0;
-const AK47_RANGE_MODIFER: f32 = 0.98;
+pub const AK47_DAMAGE: f32 = 36.0;
+pub const AK47_RANGE_MODIFER: f32 = 0.98;
 const AK47_RELOAD_TIME: f32 = 2.45;
 const AK47_ACCURACY_DIVISOR: i32 = 200;
 const AK47_IDLE1: i32 = 0;
@@ -496,10 +496,10 @@ fn ak47_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ----------------------------------------------------------------------------------------- M4A1
 
 const M4A1_MAX_SPEED: f32 = 230.0;
-const M4A1_DAMAGE: f32 = 32.0;
-const M4A1_DAMAGE_SIL: f32 = 33.0;
-const M4A1_RANGE_MODIFER: f32 = 0.97;
-const M4A1_RANGE_MODIFER_SIL: f32 = 0.95;
+pub const M4A1_DAMAGE: f32 = 32.0;
+pub const M4A1_DAMAGE_SIL: f32 = 33.0;
+pub const M4A1_RANGE_MODIFER: f32 = 0.97;
+pub const M4A1_RANGE_MODIFER_SIL: f32 = 0.95;
 const M4A1_RELOAD_TIME: f32 = 3.05;
 const M4A1_ACCURACY_DIVISOR: i32 = 220;
 const M4A1_IDLE: i32 = 0;
@@ -679,8 +679,8 @@ fn m4a1_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ------------------------------------------------------------------------------------------- AUG
 
 const AUG_MAX_SPEED: f32 = 240.0;
-const AUG_DAMAGE: f32 = 32.0;
-const AUG_RANGE_MODIFER: f32 = 0.96;
+pub const AUG_DAMAGE: f32 = 32.0;
+pub const AUG_RANGE_MODIFER: f32 = 0.96;
 const AUG_RELOAD_TIME: f32 = 3.3;
 const AUG_ACCURACY_DIVISOR: i32 = 215;
 const AUG_IDLE1: i32 = 0;
@@ -826,8 +826,8 @@ fn aug_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 
 const SG552_MAX_SPEED: f32 = 235.0;
 const SG552_MAX_SPEED_ZOOM: f32 = 200.0;
-const SG552_DAMAGE: f32 = 33.0;
-const SG552_RANGE_MODIFER: f32 = 0.955;
+pub const SG552_DAMAGE: f32 = 33.0;
+pub const SG552_RANGE_MODIFER: f32 = 0.955;
 const SG552_RELOAD_TIME: f32 = 3.0;
 const SG552_ACCURACY_DIVISOR: i32 = 220;
 const SG552_IDLE1: i32 = 0;
@@ -986,8 +986,8 @@ fn sg552_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ------------------------------------------------------------------------------------------ M249
 
 const M249_MAX_SPEED: f32 = 220.0;
-const M249_DAMAGE: f32 = 32.0;
-const M249_RANGE_MODIFER: f32 = 0.97;
+pub const M249_DAMAGE: f32 = 32.0;
+pub const M249_RANGE_MODIFER: f32 = 0.97;
 const M249_RELOAD_TIME: f32 = 4.7;
 const M249_ACCURACY_DIVISOR: i32 = 175;
 const M249_IDLE1: i32 = 0;

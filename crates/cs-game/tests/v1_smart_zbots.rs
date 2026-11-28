@@ -629,7 +629,7 @@ fn scenario_4_bot_shatters_blocking_func_breakable_and_advances() {
 }
 
 // -----------------------------------------------------------------------------------------------
-// 5. Elevated Smoke LoS (`smoke_origin + (0,0,55)`) & Flashbang `Blind` (No Lateral Tracking)
+// 5. Smoke LoS (sphere on the detonation origin, mp.dll 0x10031B90) & Flashbang `Blind` (No Lateral Tracking)
 // -----------------------------------------------------------------------------------------------
 
 #[test]

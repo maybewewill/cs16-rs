@@ -346,7 +346,7 @@ fn kick_vote(g: &mut GameState, eng: &mut EngineApi<'_>, voter: usize, target: u
         .to_string();
     chat::client_print_all(eng, HUD_PRINTCENTER, "#Game_kicked", &[&name]);
     // `kick # <userid>` at the server console.
-    eng.kick(target as u8, "Kicked by server");
+    crate::player::kick_by_console(eng, target as u8);
     for s in connected(g).collect::<Vec<_>>() {
         if team_of(g, s) == team && g.kick_votes[s] == userid {
             g.kick_votes[s] = 0;

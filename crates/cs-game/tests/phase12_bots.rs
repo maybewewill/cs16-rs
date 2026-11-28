@@ -449,7 +449,12 @@ Default
     VoicePitch = 100
 End
 
-Elite+UnitAlpha
+// The template must exist (retail ends the read at an unknown reference: no profiles).
+Template Elite
+    Skill = 90
+End
+
+Elite UnitAlpha
     Skill = 95
     Skin = 3
     WeaponPreference = ak47
@@ -474,6 +479,217 @@ End
         eng.client_key(slot, "name").map(str::to_string)
     });
     assert_eq!(bot_name.as_deref(), Some("UnitAlpha"));
+}
+
+/// GAP-102: `Team = T | CT` of a profile decides who may get it (`GetRandomProfile(difficulty,
+/// team)`, mp.dll `0x10032940`), and a template that does not exist ends the read of the file
+/// (`0x100339C7`) while the profiles before it stay.
+#[test]
+fn gap_102_bot_add_picks_a_profile_of_the_bots_team_and_a_bad_template_keeps_the_earlier_ones() {
+    let map = floor_bsp(spawns(2, 2));
+    let mut b = Bench::with_slots(map, 6);
+    let db = "Default
+    Difficulty = EASY+NORMAL+HARD+EXPERT
+End
+Terry
+    Team = T
+End
+Cathy
+    Team = CT
+End
+NoSuchTemplate Lost
+End
+Never
+End
+";
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), db.as_bytes().to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let about = console_text(b.server.console_command("bot_about"));
+    assert!(about.contains("2 profiles loaded"), "{about}");
+
+    let _ = b.server.console_command("bot_add_ct");
+    let names = b.run(|_, eng| {
+        bot_slots(eng)
+            .into_iter()
+            .filter_map(|s| eng.client_key(s, "name").map(str::to_string))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names, vec!["Cathy".to_string()]);
+}
+
+/// A mono 8-bit WAVE of `millis` milliseconds at 11025 bytes per second.
+fn silent_wav(millis: u32) -> Vec<u8> {
+    let data_len = 11025 * millis / 1000;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&11025u32.to_le_bytes());
+    wav.extend_from_slice(&11025u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 128);
+    wav
+}
+
+/// GAP-101: with `BotChatter.db` loaded, a bot's reply to a radio call is the phrase's sample
+/// (`SendAudio` with the file, the bot's pitch), the team gets `BotVoice(1, bot)`, and everyone
+/// gets `BotVoice(0, bot)` one second after the sample (its length read from the WAV); a second
+/// voice bank (`VoiceBank` of the profile) holds its own samples; `bot_chatter radio` keeps the
+/// radio message.
+#[test]
+fn gap_101_bots_say_the_chatter_db_sample_and_announce_it_with_botvoice() {
+    let map = floor_bsp(spawns(3, 1));
+    let mut b = Bench::with_slots(map, 6);
+    let _ = b.server.console_command("mp_freezetime 0");
+    let vfs = Vfs::from_layered_memory(
+        vec![
+            (
+                "cstrike/BotProfile.db".to_string(),
+                b"Default
+ Difficulty = EASY+NORMAL+HARD+EXPERT
+ VoicePitch = 110
+ VoiceBank = \"Deep.db\"
+End
+Boris
+End
+".to_vec(),
+            ),
+            (
+                "cstrike/BotChatter.db".to_string(),
+                b"BaseDir \"radio/bot/\"
+Chatter Affirmative
+ Radio EVENT_RADIO_AFFIRMATIVE
+ plain_a.wav
+End
+".to_vec(),
+            ),
+            (
+                "cstrike/Deep.db".to_string(),
+                b"BaseDir \"radio/bot/\"
+Chatter Affirmative
+ deep_a.wav
+End
+".to_vec(),
+            ),
+            ("cstrike/sound/radio/bot/plain_a.wav".to_string(), silent_wav(1000)),
+            ("cstrike/sound/radio/bot/deep_a.wav".to_string(), silent_wav(2000)),
+        ],
+        VfsConfig::default(),
+    );
+    let _ = b.server.console_command("bot_chatter normal");
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    join(&mut b, 0, 2, 1);
+    let _ = b.server.console_command("bot_add_ct");
+    b.step(60);
+    let bot = b.run(|_, eng| bot_slots(eng)[0]);
+    b.run(|g, eng| g.end_freeze_period(eng));
+    b.run(move |g, eng| {
+        g.place_player(eng, 0, Vec3::new(-180.0, 0.0, 36.0));
+        g.place_player(eng, bot, Vec3::new(220.0, 0.0, 36.0));
+    });
+    b.probe.clear_messages();
+
+    command(&mut b, 0, "followme");
+    b.step(120);
+    let msgs = b.messages();
+    // The profile's bank is the second one: its sample, at the profile's pitch.
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            CsUserMsg::SendAudio { sender_id, audio_code, pitch }
+                if *sender_id == bot + 1 && audio_code == "radio/bot/deep_a.wav" && *pitch == 110
+        )),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(
+        |m| matches!(m, CsUserMsg::BotVoice { active: true, player } if *player == bot + 1)
+    ));
+    // A phrase is said without the radio icon over the head (`0x1009D140` with its icon
+    // argument 0) and without a chat line.
+    assert!(
+        !b.probe.messages().iter().any(|m| matches!(
+            m,
+            cs_proto48::messages::SvcMessage::TempEntity { te_type, raw }
+                if *te_type == cs_proto48::tempent::te::PLAYERATTACHMENT
+                    && raw.first() == Some(&(bot + 1))
+        )),
+        "no radio icon over the bot for a spoken sample (the human's own call has one)"
+    );
+    assert!(
+        !msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { active: false, .. })),
+        "the 2 s sample plus the 1 s tail has not ended yet"
+    );
+    // It ends 3 s after it began (the sample's 2 s from its WAV, plus 1 s).
+    b.step(320);
+    assert!(b.messages().iter().any(
+        |m| matches!(m, CsUserMsg::BotVoice { active: false, player } if *player == bot + 1)
+    ));
+
+    // Radio only keeps the radio message and says no sample.
+    let _ = b.server.console_command("bot_chatter radio");
+    b.step(300);
+    b.probe.clear_messages();
+    command(&mut b, 0, "holdpos");
+    b.step(20);
+    command(&mut b, 0, "followme");
+    b.step(60);
+    let msgs = b.messages();
+    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { .. })), "{msgs:?}");
+    assert!(msgs.iter().any(
+        |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code.contains("%!MRAD_"))
+    ));
+}
+
+/// GAP-102 (coordinator ruling): with a `BotProfile.db` present bots are added exactly as
+/// retail adds them: a second CT bot when only one CT profile exists adds nothing, a name with
+/// no profile (or a profile of the other team) is refused, an empty file means no bot at all.
+/// Without any file the builtin roster is the no-data fallback and still makes bots.
+#[test]
+fn gap_102_with_a_profile_db_bots_are_added_strictly_and_without_one_the_builtin_roster_is_used() {
+    let count = |b: &mut Bench| b.run(|_, eng| bot_slots(eng).len());
+    let db = "Default\n Difficulty = EASY+NORMAL+HARD+EXPERT\nEnd\nTerry\n Team = T\nEnd\nCathy\n Team = CT\nEnd\n";
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), db.as_bytes().to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 1);
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 1, "Cathy is the only CT profile and she is in the game");
+    let _ = b.server.console_command("bot_add_t Nobody");
+    assert_eq!(count(&mut b), 1, "no profile of that name: nothing is invented");
+    let _ = b.server.console_command("bot_add_t Cathy");
+    assert_eq!(count(&mut b), 1, "Cathy is a CT profile");
+    let _ = b.server.console_command("bot_add_t Terry");
+    assert_eq!(count(&mut b), 2);
+    // An empty file is still the roster: no bots.
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), b"// nothing\n".to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 0);
+    // No file at all: the builtin roster (and invented names) as before.
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(vec![], VfsConfig::default());
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    let _ = b.server.console_command("bot_add_ct");
+    let _ = b.server.console_command("bot_add_t Whoever");
+    assert_eq!(count(&mut b), 3);
 }
 
 #[test]
