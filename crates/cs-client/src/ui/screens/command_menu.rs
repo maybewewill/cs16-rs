@@ -383,13 +383,15 @@ mod tests {
         let mut cvars = CVarRegistry::new_with_defaults();
         cvars.set("cl_righthand", "1");
 
-        let mut ui = CommandMenuUi::default();
-        ui.tree = CommandMenuTree::parse(
-            r#"
+        let mut ui = CommandMenuUi {
+            tree: CommandMenuTree::parse(
+                r#"
             TOGGLE 1 "1" "Right Hand" "cl_righthand"
             TOGGLE 0 "2" "Custom Toggle" "nonexistent_cvar"
             "#,
-        );
+            ),
+            ..Default::default()
+        };
         ui.set_open(true);
         assert_eq!(
             CommandMenuUi::resolve_toggle_state(&ui.tree.items[0], Some(&cvars)),

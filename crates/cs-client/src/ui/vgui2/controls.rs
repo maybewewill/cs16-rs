@@ -538,6 +538,7 @@ pub fn draw_tracker_button_rect(
 
 /// Paint a crisp 1-bit `Marlett` symbol glyph (`CLOSE`, `CHECK`, arrows) via `font_atlas`,
 /// returning `true` when the font glyph was rendered.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_marlett_symbol_in_rect(
     painter: &egui::Painter,
     ctx: &egui::Context,
