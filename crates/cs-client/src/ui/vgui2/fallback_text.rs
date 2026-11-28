@@ -449,10 +449,9 @@ mod tests {
         }
         let _ = ctx;
         if checked == 0 {
-            assert!(
-                !cfg!(windows),
-                "Tahoma/Verdana ship with Windows; the metric test must have run"
-            );
+            if cfg!(windows) {
+                panic!("Tahoma/Verdana ship with Windows; the metric test must have run");
+            }
             eprintln!("no Tahoma/Verdana on this machine; skipped");
         }
     }
