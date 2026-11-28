@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cs_assets::bsp::BspMap;
-use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background};
+use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background_hd};
 use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
 use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
 use cs_client::render::{RenderSettings, Renderer, SceneDynamicData};
@@ -74,7 +74,7 @@ fn refresh_ui_assets(g: &mut WebRuntime) {
         g.vgui_palette = VguiPalette::from(colors);
         apply_vgui2_theme(&g.egui_ctx, g.vgui_palette);
         install_scheme_fonts_into_egui(&g.egui_ctx, v, &g.state.vgui_rt.scheme_fonts);
-        g.bg_texture = load_menu_background(v).ok().map(|img| {
+        g.bg_texture = load_menu_background_hd(v, g.state.cvars.get_str("hd_background").trim() == "1").ok().map(|img| {
             let color_image = egui::ColorImage::from_rgba_unmultiplied(
                 [img.width as usize, img.height as usize],
                 &img.rgba,

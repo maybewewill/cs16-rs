@@ -164,6 +164,8 @@ pub struct Vfs {
     downloads: Arc<RwLock<DownloadLayer>>,
     /// Retail `addons_folder` (`_setaddons_folder 1`): mount `<gamedir>_addon` directories.
     addons_folder: bool,
+    /// Active game directory (`-game <mod>` / `_setgamedir`), `cstrike` by default.
+    game: String,
 }
 
 /// Most bytes of downloaded files a [`Vfs`] without a disk root keeps in memory.
@@ -212,6 +214,7 @@ impl Vfs {
             in_memory: false,
             downloads: Arc::default(),
             addons_folder: false,
+            game: "cstrike".to_string(),
         };
         vfs.rebuild_index();
         Ok(vfs)
@@ -235,6 +238,7 @@ impl Vfs {
             in_memory: true,
             downloads: Arc::default(),
             addons_folder: false,
+            game: "cstrike".to_string(),
         }
     }
 
@@ -271,6 +275,7 @@ impl Vfs {
             in_memory: true,
             downloads: Arc::default(),
             addons_folder: false,
+            game: "cstrike".to_string(),
         }
     }
 
@@ -291,6 +296,7 @@ impl Vfs {
             in_memory: true,
             downloads: Arc::default(),
             addons_folder: false,
+            game: "cstrike".to_string(),
         }
     }
 
@@ -357,6 +363,31 @@ impl Vfs {
         }
     }
 
+    /// The active game directory name (`cstrike` unless `-game` / `_setgamedir` changed it).
+    pub fn game_dir(&self) -> &str {
+        &self.game
+    }
+
+    /// Retail `-game <mod>` / `_setgamedir <mod>`: make `<root>/<name>` the game directory
+    /// (`<name>_downloads`, `<name>_addon`, `<name>_hd`, `<name>`, then `valve`, `platform`) and
+    /// re-index. `name` must be a plain directory name that exists under the root.
+    pub fn set_game_dir(&mut self, name: &str) -> Result<(), VfsError> {
+        let name = name.trim();
+        let plain = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !plain || !self.root.join(name).is_dir() {
+            return Err(VfsError::InvalidGameDir(self.root.join(name)));
+        }
+        if self.game != name {
+            self.game = name.to_string();
+            self.rebuild_index();
+        }
+        Ok(())
+    }
+
     /// Re-scan the disk layers. Does nothing for an in-memory VFS.
     pub fn rebuild_index(&mut self) {
         if self.in_memory {
@@ -365,24 +396,27 @@ impl Vfs {
         self.layers.clear();
         self.index.clear();
 
-        let mut layer_names: Vec<&str> = Vec::new();
+        let game = self.game.clone();
+        let mut layer_names: Vec<String> = Vec::new();
         if self.config.enable_downloads {
-            layer_names.push("cstrike_downloads");
+            layer_names.push(format!("{game}_downloads"));
         }
         // hw.dll search-path order: `<game>_addon` comes before `<game>_hd` and `<game>`, so
         // addon content overrides stock files; `valve_addon` sits above `valve`.
         if self.addons_folder {
-            layer_names.push("cstrike_addon");
+            layer_names.push(format!("{game}_addon"));
         }
         if self.config.enable_hd_models {
-            layer_names.push("cstrike_hd");
+            layer_names.push(format!("{game}_hd"));
         }
-        layer_names.push("cstrike");
-        if self.addons_folder {
-            layer_names.push("valve_addon");
+        layer_names.push(game.clone());
+        if self.addons_folder && game != "valve" {
+            layer_names.push("valve_addon".to_string());
         }
-        layer_names.push("valve");
-        layer_names.push("platform");
+        if game != "valve" {
+            layer_names.push("valve".to_string());
+        }
+        layer_names.push("platform".to_string());
 
         for name in layer_names {
             let dir = self.root.join(name);
@@ -569,7 +603,7 @@ impl Vfs {
             if layer.disk_bytes.saturating_add(data.len()) > MAX_DISK_DOWNLOAD_BYTES {
                 return false;
             }
-            match write_download_file(&self.root, &key, data) {
+            match write_download_file(&self.root, &self.game, &key, data) {
                 Some(path) => {
                     layer.disk_bytes += data.len();
                     DownloadEntry::Disk(path)
@@ -709,15 +743,17 @@ impl Vfs {
 /// Writes a download to `<root>/cstrike_downloads/<key>`. `None` when the same name exists in a
 /// game directory on disk (asked of the operating system, which resolves case and short names
 /// the index cannot), when the path would leave the downloads directory, or on an I/O error.
-fn write_download_file(root: &Path, key: &str, data: &[u8]) -> Option<PathBuf> {
+fn write_download_file(root: &Path, game: &str, key: &str, data: &[u8]) -> Option<PathBuf> {
     use std::io::Write;
 
-    for layer in [DOWNLOAD_DIR, "cstrike_hd", "cstrike", "valve", "platform"] {
+    let downloads = format!("{game}_downloads");
+    let hd = format!("{game}_hd");
+    for layer in [downloads.as_str(), hd.as_str(), game, "valve", "platform"] {
         if root.join(layer).join(key).exists() {
             return None;
         }
     }
-    let base = root.join(DOWNLOAD_DIR);
+    let base = root.join(&downloads);
     let target = base.join(key);
     let parent = target.parent()?;
     fs::create_dir_all(parent).ok()?;
@@ -999,6 +1035,30 @@ mod tests {
         assert_eq!(vfs.read_bytes("sound/test.wav").unwrap().len(), 8);
         assert_eq!(arc.cache_len(), 1);
         assert_eq!(arc.cached_bytes(), 8);
+    }
+
+    #[test]
+    fn gap_158_set_game_dir_switches_the_mounted_game_layers() {
+        let root = std::env::temp_dir().join(format!("cs16_vfs_game_{}", std::process::id()));
+        for d in ["cstrike", "czero", "valve"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("cstrike/only_cs.txt"), b"cs").unwrap();
+        fs::write(root.join("czero/only_cz.txt"), b"cz").unwrap();
+        fs::write(root.join("valve/shared.txt"), b"valve").unwrap();
+        let mut vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
+        assert_eq!(vfs.game_dir(), "cstrike");
+        assert!(vfs.exists("only_cs.txt") && !vfs.exists("only_cz.txt"));
+        vfs.set_game_dir("czero").unwrap();
+        assert_eq!(vfs.game_dir(), "czero");
+        assert!(vfs.exists("only_cz.txt") && !vfs.exists("only_cs.txt"));
+        assert!(vfs.exists("shared.txt"), "valve stays below the game dir");
+        // Names that are not plain existing directories are refused and change nothing.
+        for bad in ["", "../x", "nope", "cz/ero"] {
+            assert!(vfs.set_game_dir(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(vfs.game_dir(), "czero");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

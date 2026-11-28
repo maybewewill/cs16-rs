@@ -429,7 +429,7 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("writecfg", "Save archived CVars and binds to config.cfg"),
     ("connect", "Connect to a server ip:port"),
     ("screenshot", "Save a PNG screenshot of the current frame"),
-    ("snapshot", "Save a PNG screenshot of the current frame"),
+    ("snapshot", "Save a screenshot to <map>NNNN.bmp in the game directory"),
     ("buy", "Open the weapon buy menu (or buy <item>)"),
     ("buyequip", "Open the equipment buy menu"),
     ("buyammo1", "Buy one primary ammo clip"),

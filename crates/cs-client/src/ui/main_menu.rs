@@ -260,7 +260,8 @@ impl MainMenuUi {
                         // The 800x600 `BackgroundLayout.txt` composite is scaled uniformly by
                         // max(W/800, H/600) and cropped centred (measured against the original:
                         // 1280x720 and 1600x1080 crop top and bottom, 1280x1024 crops the sides).
-                        let tex_aspect = 800.0 / 600.0;
+                        // (`HD_BackgroundLayout.txt` composites use their own aspect.)
+                        let tex_aspect = tex.aspect_ratio().max(0.1);
                         let win_aspect = screen.width() / screen.height().max(1.0);
                         let uv = if win_aspect > tex_aspect {
                             let v_span = tex_aspect / win_aspect;
@@ -1773,6 +1774,8 @@ mod tests {
         };
         let mut rt = VguiRuntime::new();
         let mut cvars = CVarRegistry::new_with_defaults();
+        // Retail `bot_quota` defaults to 0; these pages are exercised with bots enabled.
+        cvars.set("bot_quota", "9");
         new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
         let quota_before = cvars.get_i32("bot_quota");
         let diff_before = cvars.get_i32("bot_difficulty");
@@ -1814,6 +1817,9 @@ mod tests {
         };
         let mut rt = VguiRuntime::new();
         let mut cvars = CVarRegistry::new_with_defaults();
+        // Retail `bot_quota` defaults to 0; these pages are exercised with bots enabled.
+        cvars.set("bot_quota", "9");
+        cvars.set("bot_defer_to_human", "1");
         new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
         assert!(ui.bot_allow_weapons.iter().all(|w| *w));
         // Sniper Rifles: weapon index 6 -> left column, 4th row (y 166 + 3 * 20).

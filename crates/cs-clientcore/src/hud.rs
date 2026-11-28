@@ -421,6 +421,9 @@ pub struct HudState {
     /// `InitHUD` arrived (the server's sign-on messages start with it).
     pub initialized: bool,
     pub hud_resets: u32,
+    /// `gHUD.m_iIntermission`: `svc_intermission` arrived (the map is over); reset by the next
+    /// `svc_serverinfo` with the rest of the HUD.
+    pub intermission: bool,
 }
 
 impl Default for HudState {
@@ -506,6 +509,7 @@ impl Default for HudState {
             unknown_total: 0,
             initialized: false,
             hud_resets: 0,
+            intermission: false,
         }
     }
 }
@@ -662,6 +666,7 @@ impl HudState {
                 );
             }
             SvcMessage::CenterPrint(text) => self.center_print = Some(text.clone()),
+            SvcMessage::Intermission => self.intermission = true,
             SvcMessage::WeaponAnim { anim, body } => {
                 self.server_weapon_anim = Some(ViewAnim {
                     sequence: i32::from(*anim),
@@ -1323,6 +1328,7 @@ impl ClientEffects {
             | SvcMessage::CenterPrint(_)
             | SvcMessage::WeaponAnim { .. }
             | SvcMessage::Pings(_)
+            | SvcMessage::Intermission
             | SvcMessage::Director(_) => self.hud.handle(msg, env.time),
             SvcMessage::LightStyle { index, pattern } => {
                 if let Some(slot) = self.hud.lightstyles.get_mut(usize::from(*index)) {
@@ -1830,6 +1836,14 @@ mod tests {
             0.0,
         );
         assert_eq!(h.motd, "new");
+    }
+
+    #[test]
+    fn gap_158_intermission_message_sets_hud_flag_until_next_serverinfo() {
+        let mut h = HudState::default();
+        assert!(!h.intermission);
+        h.handle(&SvcMessage::Intermission, 1.0);
+        assert!(h.intermission);
     }
 
     #[test]
