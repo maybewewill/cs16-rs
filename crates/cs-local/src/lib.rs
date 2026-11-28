@@ -445,6 +445,21 @@ fn new_server_with<G: GameDll>(
                 server.set_cvar(k, v);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let gamedir = {
+                let cfg_dir = vfs.root().join(&server.config().game_dir);
+                if cfg_dir.is_dir() {
+                    cfg_dir
+                } else {
+                    vfs.root().join(vfs.game_dir())
+                }
+            };
+            if gamedir.is_dir() {
+                server.set_hpk_dir(gamedir.clone());
+                let _ = server.set_custom_hpk_path(gamedir.join("custom.hpk"));
+            }
+        }
     }
     server
 }

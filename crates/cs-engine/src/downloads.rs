@@ -364,7 +364,6 @@ impl CustomizationStore {
             };
             let entry_cost = data.len() + cs_assets::hpak::HPAK_LUMP_BYTES;
             if let Some(cap) = max_bytes
-                && !selected.is_empty()
                 && est_bytes.saturating_add(entry_cost) > cap
             {
                 break;
@@ -426,14 +425,15 @@ impl CustomizationStore {
         self.load_hpk_bytes(&bytes, max_spray_bytes)
     }
 
+    /// Clears all cached custom sprays from memory (used when `HPAK_CheckSize` deletes `custom.hpk`).
+    pub fn clear(&mut self) {
+        self.sprays.clear();
+        self.order.clear();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn save_hpk_file(&self, path: &Path, max_mb: f32) -> Result<(), String> {
-        let max_bytes = if max_mb.is_finite() && max_mb > 0.0 {
-            Some((f64::from(max_mb) * 1024.0 * 1024.0) as usize)
-        } else {
-            None
-        };
-        match self.to_hpk_bytes(max_bytes)? {
+    pub fn save_hpk_file(&self, path: &Path, max_mb: f32) -> Result<bool, String> {
+        match self.to_hpk_bytes(None)? {
             Some(bytes) => {
                 if let Some(parent) = path.parent()
                     && !parent.as_os_str().is_empty()
@@ -441,13 +441,26 @@ impl CustomizationStore {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 std::fs::write(path, &bytes)
-                    .map_err(|e| format!("failed writing {}: {e}", path.display()))
+                    .map_err(|e| format!("failed writing {}: {e}", path.display()))?;
+                if max_mb.is_finite() && max_mb > 0.0 {
+                    let limit_bytes = f64::from(max_mb) * 1_000_000.0;
+                    if (bytes.len() as f64) >= limit_bytes {
+                        tracing::warn!(
+                            "Server: Size of {} > {:.6} MB, deleting.",
+                            path.display(),
+                            max_mb
+                        );
+                        let _ = std::fs::remove_file(path);
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
             None => {
                 if path.exists() {
                     let _ = std::fs::remove_file(path);
                 }
-                Ok(())
+                Ok(false)
             }
         }
     }
@@ -543,21 +556,53 @@ impl<G: GameDll> Server<G> {
         &mut self.customizations
     }
 
-    /// Configures persistent `custom.hpk` storage and loads any valid cached sprays already on disk.
+    /// Configures persistent `custom.hpk` storage, enforces `HPAK_CheckSize` (`swds.dll:0x101c7900`),
+    /// and loads any valid cached sprays already on disk.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_custom_hpk_path(&mut self, path: PathBuf) -> Result<usize, String> {
         self.customizations.set_hpk_path(path.clone());
+        let max_mb = self.effective_hpk_maxsize();
         if path.exists() {
-            self.customizations.load_hpk_file(&path, MAX_CUSTOM_SPRAY_BYTES)
+            if max_mb > 0.0
+                && let Ok(meta) = std::fs::metadata(&path)
+                && (meta.len() as f64) >= f64::from(max_mb) * 1_000_000.0
+            {
+                tracing::warn!(
+                    "Server: Size of {} > {:.6} MB, deleting.",
+                    path.display(),
+                    max_mb
+                );
+                let _ = std::fs::remove_file(&path);
+                return Ok(0);
+            }
+            self.customizations
+                .load_hpk_file(&path, MAX_CUSTOM_SPRAY_BYTES)
         } else {
             Ok(0)
         }
     }
 
-    /// Sets the base directory used by `hpklist`/`hpkextract`/`hpkremove`/`hpkval`.
+    /// Sets the base directory used by `hpklist`/`hpkextract`/`hpkremove`/`hpkval`
+    /// and `cvarlist log`/`cmdlist log`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_hpk_dir(&mut self, dir: PathBuf) {
         self.customizations.set_hpk_dir(dir);
+    }
+
+    /// Returns `hpk_maxsize`, clamping negative values to `0` as in `HPAK_CheckSize`
+    /// (`swds.dll:0x101c792e..0x101c794c`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn effective_hpk_maxsize(&mut self) -> f32 {
+        let max_mb = self.cvars.get_f32("hpk_maxsize");
+        if !max_mb.is_finite() || max_mb == 0.0 {
+            return 0.0;
+        }
+        if max_mb < 0.0 {
+            tracing::warn!("hpk_maxsize < 0, setting to 0");
+            self.cvars.set("hpk_maxsize", "0");
+            return 0.0;
+        }
+        max_mb
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -565,13 +610,14 @@ impl<G: GameDll> Server<G> {
         let Some(path) = self.customizations.hpk_path().map(Path::to_path_buf) else {
             return;
         };
-        let mut max_mb = self.cvars.get_f32("hpk_maxsize");
-        if max_mb < 0.0 {
-            self.cvars.set("hpk_maxsize", "0");
-            max_mb = 0.0;
-        }
-        if let Err(err) = self.customizations.save_hpk_file(&path, max_mb) {
-            tracing::warn!(%err, "failed persisting custom.hpk");
+        let max_mb = self.effective_hpk_maxsize();
+        match self.customizations.save_hpk_file(&path, max_mb) {
+            Ok(true) => {}
+            Ok(false) => {
+                // `HPAK_CheckSize` deleted the archive once it reached `hpk_maxsize * 1_000_000`.
+                self.customizations.clear();
+            }
+            Err(err) => tracing::warn!(%err, "failed persisting custom.hpk"),
         }
     }
 
@@ -772,7 +818,7 @@ impl<G: GameDll> Server<G> {
             && path.exists()
         {
             return std::fs::read(&path)
-                .map_err(|_| format!("Couldn't open {hpk_name}\n"));
+                .map_err(|_| format!("ERROR: couldn't open {hpk_name}.\n"));
         }
         if let Some(bytes) = self.file_provider.as_ref().and_then(|p| p.read_file(hpk_name)) {
             return Ok(bytes);
@@ -782,7 +828,7 @@ impl<G: GameDll> Server<G> {
         {
             return Ok(bytes);
         }
-        Err(format!("Couldn't open {hpk_name}\n"))
+        Err(format!("ERROR: couldn't open {hpk_name}.\n"))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -813,10 +859,14 @@ impl<G: GameDll> Server<G> {
                 return ConsoleOutcome::Output(out);
             }
         };
+        if bytes.len() < 4 || &bytes[..4] != b"HPAK" {
+            out.push_str(&format!("{name} is not an HPAK file\n"));
+            return ConsoleOutcome::Output(out);
+        }
         let archive = match HpakArchive::parse(&bytes) {
             Ok(a) => a,
             Err(_) => {
-                out.push_str("ERROR: HPAK version outdated\n");
+                out.push_str("HPAK_List:  version mismatch\n");
                 return ConsoleOutcome::Output(out);
             }
         };
@@ -852,6 +902,10 @@ impl<G: GameDll> Server<G> {
                 return ConsoleOutcome::Output(out);
             }
         };
+        if bytes.len() < 4 || &bytes[..4] != b"HPAK" {
+            out.push_str(&format!("{name} is not an HPAK file\n"));
+            return ConsoleOutcome::Output(out);
+        }
         let archive = match HpakArchive::parse(&bytes) {
             Ok(a) => a,
             Err(_) => {
@@ -859,6 +913,8 @@ impl<G: GameDll> Server<G> {
                 return ConsoleOutcome::Output(out);
             }
         };
+        out.push_str(&format!("# of Entries:  {}\n", archive.lumps.len()));
+        out.push_str("# Type Size FileName : MD5 Hash\n");
         for (i, lump) in archive.lumps.iter().enumerate() {
             let kb = lump.data.len() as f64 / 1024.0;
             let stored = md5_digest_hex(&lump.resource.md5);
@@ -938,6 +994,10 @@ impl<G: GameDll> Server<G> {
     }
 
     /// `hpkextract <hpkname> [all | single index]` (`swds.dll:0x101c7e20`, `0x102b5820..0x102b58e8`).
+    ///
+    /// Retail `HPAK_Extract_f` parses `single index` as **0-based** (`0x101c7e99`, `0x101c805b`),
+    /// prints 1-based `i + 1` (`0x101c80e4`), and writes `hpklmps/lmp%04i.wad` with 0-based `i`
+    /// (`0x101c8145`).
     pub(crate) fn console_hpkextract(&self, args: &[String]) -> ConsoleOutcome {
         let [raw_name, target] = args else {
             return ConsoleOutcome::Output(
@@ -965,6 +1025,10 @@ impl<G: GameDll> Server<G> {
                 return ConsoleOutcome::Output(out);
             }
         };
+        if bytes.len() < 4 || &bytes[..4] != b"HPAK" {
+            out.push_str(&format!("{name} is not an HPAK file\n"));
+            return ConsoleOutcome::Output(out);
+        }
         let archive = match HpakArchive::parse(&bytes) {
             Ok(a) => a,
             Err(_) => {
@@ -972,6 +1036,8 @@ impl<G: GameDll> Server<G> {
                 return ConsoleOutcome::Output(out);
             }
         };
+        out.push_str(&format!("# of Entries:  {}\n", archive.lumps.len()));
+        out.push_str("# Type Size FileName : MD5 Hash\n");
         #[cfg(not(target_arch = "wasm32"))]
         let out_dir = self
             .customizations
@@ -982,13 +1048,13 @@ impl<G: GameDll> Server<G> {
             let _ = std::fs::create_dir_all(dir);
         }
         for (i, lump) in archive.lumps.iter().enumerate() {
-            let idx_1 = (i + 1) as i32;
-            if !extract_all && idx_1 != single_idx {
+            if !extract_all && (i as i32) != single_idx {
                 continue;
             }
             let kb = lump.data.len() as f64 / 1024.0;
             out.push_str(&format!(
-                "Extracting {idx_1}: {:>10} {:.2}K {}\n",
+                "Extracting {}: {:>10} {:.2}K {}\n",
+                i + 1,
                 hpk_res_type_name(lump.resource.res_type),
                 kb,
                 lump.resource.filename,
@@ -1343,5 +1409,84 @@ mod tests {
             srv.customization_store().get_by_md5_filename(&name),
             Some(wad.as_slice())
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_011_upload_persists_custom_hpk_and_enforces_hpk_maxsize() {
+        let unique = format!(
+            "cs16_gap011_upload_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpk_path = dir.join("custom.hpk");
+
+        let make_stream = |wad: &[u8]| -> (String, [u8; 16], Vec<u8>) {
+            let md5 = md5_digest(wad);
+            let name = format!("!MD5{}", md5_digest_hex(&md5));
+            let mut stream = Vec::new();
+            stream.extend_from_slice(name.as_bytes());
+            stream.push(0);
+            stream.push(0);
+            stream.extend_from_slice(&(wad.len() as u32).to_le_bytes());
+            stream.extend_from_slice(wad);
+            (name, md5, stream)
+        };
+
+        let mut wad1 = dummy_spray_wad();
+        wad1[12 + 40] = 0x11;
+        let mut wad2 = dummy_spray_wad();
+        wad2[12 + 40] = 0x22;
+        let (_, md5_1, stream1) = make_stream(&wad1);
+        let (_, md5_2, stream2) = make_stream(&wad2);
+
+        // 1) Negative hpk_maxsize clamps to "0" (unlimited) and upload persists custom.hpk on disk.
+        let mut srv = dummy_server();
+        connect_slot0(&mut srv);
+        srv.clients[0].state = ClientState::Active;
+        srv.set_cvar("hpk_maxsize", "-3");
+        assert_eq!(srv.set_custom_hpk_path(hpk_path.clone()).unwrap(), 0);
+        assert_eq!(srv.cvar_str("hpk_maxsize"), "0");
+
+        srv.clients[0].expected_spray_md5 = Some(md5_1);
+        srv.handle_incoming_file_stream(0, &stream1);
+        assert!(hpk_path.exists(), "upload must persist custom.hpk to disk");
+        let on_disk_1 = std::fs::read(&hpk_path).unwrap();
+        assert_eq!(HpakArchive::parse(&on_disk_1).unwrap().lumps.len(), 1);
+
+        // 2) Setting decimal hpk_maxsize just below 2-lump size (swds.dll:0x101c79a0 1e6 multiplier)
+        //    causes HPAK_CheckSize to delete custom.hpk and clear the persistent store.
+        let two_lump_min = on_disk_1.len();
+        let cap_mb = (two_lump_min as f64) / 1_000_000.0;
+        srv.set_cvar("hpk_maxsize", &format!("{cap_mb:.6}"));
+        srv.clients[0].expected_spray_md5 = Some(md5_2);
+        srv.handle_incoming_file_stream(0, &stream2);
+        assert!(
+            !hpk_path.exists(),
+            "HPAK_CheckSize must delete custom.hpk once file size >= hpk_maxsize * 1_000_000"
+        );
+        assert_eq!(srv.customization_store().spray_count(), 0);
+
+        // 3) Startup HPAK_CheckSize deletes an oversized custom.hpk before loading.
+        srv.set_cvar("hpk_maxsize", "0");
+        srv.clients[0].expected_spray_md5 = Some(md5_1);
+        srv.handle_incoming_file_stream(0, &stream1);
+        assert!(hpk_path.exists());
+
+        let mut srv2 = dummy_server();
+        srv2.set_cvar("hpk_maxsize", "0.0001"); // 100 bytes (< 1 spray WAD)
+        assert_eq!(srv2.set_custom_hpk_path(hpk_path.clone()).unwrap(), 0);
+        assert!(
+            !hpk_path.exists(),
+            "set_custom_hpk_path must delete oversized custom.hpk at startup"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -388,10 +388,26 @@ fn gap_011_custom_hpk_persistence_and_hpk_console_commands() {
     assert!(list.contains(&hex_1) && list.contains(&hex_2), "{list}");
     assert!(list.contains("decal"), "{list}");
 
-    // `hpkval custom.hpk` validates both entries as OK.
+    // `hpkval custom.hpk` prints retail headers and validates both entries as OK.
     let val_ok = out(&mut h2, "hpkval custom.hpk");
     assert!(val_ok.contains("Validating custom.hpk."), "{val_ok}");
+    assert!(val_ok.contains("# of Entries:  2\n"), "{val_ok}");
+    assert!(
+        val_ok.contains("# Type Size FileName : MD5 Hash\n"),
+        "{val_ok}"
+    );
     assert_eq!(val_ok.matches(" OK\n").count(), 2, "{val_ok}");
+
+    // Retail open-failure and non-HPAK error messages across hpklist/hpkval/hpkextract.
+    assert!(out(&mut h2, "hpklist missing.hpk").contains("ERROR: couldn't open missing.hpk.\n"));
+    assert!(out(&mut h2, "hpkval missing.hpk").contains("ERROR: couldn't open missing.hpk.\n"));
+    assert!(
+        out(&mut h2, "hpkextract missing.hpk all").contains("ERROR: couldn't open missing.hpk.\n")
+    );
+    let bogus_path = dir.join("bogus.hpk");
+    std::fs::write(&bogus_path, b"NOT_HPAK_DATA").unwrap();
+    assert!(out(&mut h2, "hpkval bogus.hpk").contains("bogus.hpk is not an HPAK file\n"));
+    assert!(out(&mut h2, "hpkextract bogus.hpk all").contains("bogus.hpk is not an HPAK file\n"));
 
     // Corrupt a payload byte in a copy and confirm `hpkval` detects MISMATCHED.
     let mut corrupt_bytes = std::fs::read(&hpk_path).unwrap();
@@ -401,16 +417,55 @@ fn gap_011_custom_hpk_persistence_and_hpk_console_commands() {
     let val_bad = out(&mut h2, "hpkval corrupt.hpk");
     assert!(val_bad.contains("MISMATCHED"), "{val_bad}");
 
-    // `hpkextract custom.hpk all` writes hpklmps/lmp0000.wad & lmp0001.wad matching original WADs.
+    // `hpkextract custom.hpk all` prints retail headers and writes hpklmps/lmp0000.wad & lmp0001.wad.
     let ext = out(&mut h2, "hpkextract custom.hpk all");
     assert!(
         ext.contains("Extracting all lumps from custom.hpk."),
         "{ext}"
     );
+    assert!(ext.contains("# of Entries:  2\n"), "{ext}");
+    assert!(ext.contains("# Type Size FileName : MD5 Hash\n"), "{ext}");
     let extracted0 = std::fs::read(dir.join("hpklmps/lmp0000.wad")).unwrap();
     let extracted1 = std::fs::read(dir.join("hpklmps/lmp0001.wad")).unwrap();
     assert_eq!(extracted0, wad1);
     assert_eq!(extracted1, wad2);
+
+    // Single-index `hpkextract` uses 0-based index (`swds.dll:0x101c7e99`, `0x101c805b`),
+    // prints 1-based `i + 1` (`0x101c80e4`), and writes `lmp%04i.wad` with 0-based `i`.
+    let _ = std::fs::remove_dir_all(dir.join("hpklmps"));
+    let ext0 = out(&mut h2, "hpkextract custom.hpk 0");
+    assert!(
+        ext0.contains("Extracting lump 0 from custom.hpk\n"),
+        "{ext0}"
+    );
+    assert!(ext0.contains("Extracting 1:"), "{ext0}");
+    assert_eq!(
+        std::fs::read(dir.join("hpklmps/lmp0000.wad")).unwrap(),
+        wad1
+    );
+    assert!(!dir.join("hpklmps/lmp0001.wad").exists());
+
+    let _ = std::fs::remove_dir_all(dir.join("hpklmps"));
+    let ext1 = out(&mut h2, "hpkextract custom.hpk 1");
+    assert!(
+        ext1.contains("Extracting lump 1 from custom.hpk\n"),
+        "{ext1}"
+    );
+    assert!(ext1.contains("Extracting 2:"), "{ext1}");
+    assert!(!dir.join("hpklmps/lmp0000.wad").exists());
+    assert_eq!(
+        std::fs::read(dir.join("hpklmps/lmp0001.wad")).unwrap(),
+        wad2
+    );
+
+    let _ = std::fs::remove_dir_all(dir.join("hpklmps"));
+    let ext_oor = out(&mut h2, "hpkextract custom.hpk 2");
+    assert!(
+        !ext_oor.contains("Extracting 1:") && !ext_oor.contains("Extracting 2:"),
+        "{ext_oor}"
+    );
+    assert!(!dir.join("hpklmps/lmp0000.wad").exists());
+    assert!(!dir.join("hpklmps/lmp0001.wad").exists());
 
     // `hpkremove custom.hpk 1` removes first entry; removing the final entry deletes custom.hpk.
     let rem1 = out(&mut h2, "hpkremove custom.hpk 1");
@@ -584,13 +639,61 @@ fn gap_015_console_echo_cvarlist_cmdlist_restart_serverinfo_stats_exec() {
     );
     assert!(out(&mut h, "cmdlist ?").contains("cmdlist.txt"));
 
+    // `cvarlist log` & `cmdlist log`: error when no gamedir is set; write files once configured.
+    assert_eq!(
+        out(&mut h, "cvarlist log sv_grav"),
+        "Couldn't open [cvarlist00.txt] for writing!\n"
+    );
+    assert_eq!(
+        out(&mut h, "cmdlist log hpk"),
+        "Couldn't open [cmdlist.txt] for writing!\n"
+    );
+    let log_dir = std::env::temp_dir().join(format!(
+        "cs16_gap015_log_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&log_dir);
+    std::fs::create_dir_all(&log_dir).unwrap();
+    h.server.set_hpk_dir(log_dir.clone());
+
+    let cv_log0 = out(&mut h, "cvarlist log sv_grav");
+    assert!(
+        cv_log0.contains("cvarlist logged to cvarlist00.txt\n"),
+        "{cv_log0}"
+    );
+    let cv_file0 = std::fs::read_to_string(log_dir.join("cvarlist00.txt")).unwrap();
+    assert!(cv_file0.contains("sv_gravity"), "{cv_file0}");
+
+    let cv_log1 = out(&mut h, "cvarlist log sv_grav");
+    assert!(
+        cv_log1.contains("cvarlist logged to cvarlist01.txt\n"),
+        "{cv_log1}"
+    );
+    assert!(log_dir.join("cvarlist01.txt").exists());
+
+    let cl_log = out(&mut h, "cmdlist log hpk");
+    assert!(cl_log.contains("hpklist"), "{cl_log}");
+    let cl_file = std::fs::read_to_string(log_dir.join("cmdlist.txt")).unwrap();
+    assert!(
+        cl_file.contains("hpklist")
+            && cl_file.contains("hpkextract")
+            && cl_file.contains("hpkremove")
+            && cl_file.contains("hpkval"),
+        "{cl_file}"
+    );
+    let _ = std::fs::remove_dir_all(&log_dir);
+
     // `restart`
     assert_eq!(
         h.server.console_command("restart"),
         ConsoleOutcome::ChangeLevel("test".into())
     );
 
-    // `serverinfo <k> <v>` sets custom keys, updates matching cvars, blocks `*` keys, prints usage.
+    // `serverinfo <k> <v>` sets custom keys, folds case, blocks `*` & PROTECTED cvars, prints usage.
     assert_eq!(
         out(&mut h, "serverinfo *secret 1"),
         "Star variables cannot be changed.\n"
@@ -599,13 +702,31 @@ fn gap_015_console_echo_cvarlist_cmdlist_restart_serverinfo_stats_exec() {
         out(&mut h, "serverinfo only_one"),
         "usage: serverinfo [ <key> <value> ]\n"
     );
+    h.server.set_cvar("rcon_password", "topsecret");
+    assert_eq!(
+        out(&mut h, "serverinfo rcon_password leakedsecret"),
+        "Protected variables cannot be changed via serverinfo.\n"
+    );
     assert_eq!(out(&mut h, "serverinfo league esl"), "");
     assert!(out(&mut h, "serverinfo").contains("league"));
-    assert!(out(&mut h, "showinfo league").contains("\"league\" is \"esl\""));
-    assert_eq!(out(&mut h, "serverinfo sv_gravity 625"), "");
+    assert!(out(&mut h, "showinfo LEAGUE").contains("\"league\" is \"esl\""));
+    // Case-folding: setting uppercase `SV_GRAVITY` must update `sv_gravity` without duplicating keys.
+    assert_eq!(out(&mut h, "serverinfo SV_GRAVITY 625"), "");
     assert_eq!(h.server.cvar_str("sv_gravity"), "625");
+    out(&mut h, "sv_gravity 800");
+    let si_dump = out(&mut h, "serverinfo");
+    assert!(
+        !si_dump.contains("SV_GRAVITY"),
+        "uppercase duplicate key: {si_dump}"
+    );
+    assert!(
+        !si_dump.contains("leakedsecret") && !si_dump.contains("topsecret"),
+        "{si_dump}"
+    );
+    assert_eq!(si_dump.matches("sv_gravity").count(), 1, "{si_dump}");
 
-    // `A2S_RULES` also reflects custom `serverinfo` keys.
+    // `A2S_RULES` reflects custom `serverinfo` keys, never duplicates uppercase cvars,
+    // and never leaks `PROTECTED` cvars such as `rcon_password`.
     let mut tr = RecordingTransport::default();
     let peer = PeerAddr::Udp(SocketAddr::from(([127, 0, 0, 1], 40001)));
     let mut rules_req = vec![0xFF, 0xFF, 0xFF, 0xFF, A2S_RULES];
@@ -622,10 +743,26 @@ fn gap_015_console_echo_cvarlist_cmdlist_restart_serverinfo_stats_exec() {
     tr.incoming.push((peer, rules_req2));
     h.now += 0.02;
     h.server.frame(&mut tr, h.now);
-    let reply_str = String::from_utf8_lossy(&tr.sent[0].1);
+    let mut rules_bytes = Vec::new();
+    for (_, pkt) in &tr.sent {
+        if pkt.starts_with(&[0xFE, 0xFF, 0xFF, 0xFF]) && pkt.len() > 9 {
+            rules_bytes.extend_from_slice(&pkt[9..]);
+        } else {
+            rules_bytes.extend_from_slice(pkt);
+        }
+    }
+    let reply_str = String::from_utf8_lossy(&rules_bytes);
     assert!(
         reply_str.contains("league\0esl\0"),
         "A2S_RULES missing custom serverinfo key"
+    );
+    assert!(
+        reply_str.contains("sv_gravity\0800\0") && !reply_str.contains("SV_GRAVITY"),
+        "A2S_RULES must not emit stale/duplicate uppercase SV_GRAVITY: {reply_str:?}"
+    );
+    assert!(
+        !reply_str.contains("leakedsecret") && !reply_str.contains("topsecret"),
+        "A2S_RULES leaked PROTECTED rcon_password: {reply_str:?}"
     );
 
     // `exec`
@@ -643,13 +780,33 @@ fn gap_015_console_echo_cvarlist_cmdlist_restart_serverinfo_stats_exec() {
     h.server.change_map(cs_engine::ServerMap::stub("de_nuke"));
     assert_eq!(h.server.cvar_str("sv_gravity"), "725");
 
-    // `stats` measures real non-zero In/Out KB/s and FPS once traffic & frames run.
+    // `stats` skips fakeclients/bots (`swds.dll:0x101cd601`) and measures real In/Out KB/s & FPS.
+    h.server.game_mut().act(|eng| {
+        assert!(eng.create_fake_client("BotOnly").is_some());
+    });
+    h.step(&mut [], 4);
+    let bot_only_stats = out(&mut h, "stats");
+    let bot_only_cols: Vec<&str> = bot_only_stats
+        .lines()
+        .nth(1)
+        .expect("stats data row")
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        bot_only_cols[6], "0",
+        "stats Players must exclude fakeclients/bots (swds.dll:0x101cd601): {bot_only_stats}"
+    );
+
     let mut a = joined(&mut h, "StatsClient", &mut []);
     h.step(&mut [&mut a], 40);
     let stats = out(&mut h, "stats");
     let row = stats.lines().nth(1).expect("stats data row");
     let cols: Vec<&str> = row.split_whitespace().collect();
     assert_eq!(cols.len(), 7, "expected 7 stats columns: {stats}");
+    assert_eq!(
+        cols[6], "1",
+        "stats Players must count only the 1 human client (excluding bot): {stats}"
+    );
     let in_kbps: f64 = cols[1].parse().unwrap();
     let out_kbps: f64 = cols[2].parse().unwrap();
     let fps: f64 = cols[5].parse().unwrap();

@@ -197,10 +197,20 @@ impl<G: GameDll> Server<G> {
                 .vars()
                 .values()
                 .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
-                .map(|c| (c.name.clone(), c.public_rules_value()))
+                .map(|c| (c.name.to_ascii_lowercase(), c.public_rules_value()))
                 .collect();
             for (k, v) in &self.serverinfo {
-                rules.entry(k.clone()).or_insert_with(|| v.clone());
+                let lower = k.to_ascii_lowercase();
+                if let Some(c) = self.cvars.get(&lower) {
+                    if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
+                        continue;
+                    }
+                    rules
+                        .entry(c.name.to_ascii_lowercase())
+                        .or_insert_with(|| c.public_rules_value());
+                } else {
+                    rules.entry(lower).or_insert_with(|| v.clone());
+                }
             }
             rules.into_iter().collect()
         } else {

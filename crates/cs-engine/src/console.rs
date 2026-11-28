@@ -679,7 +679,12 @@ impl<G: GameDll> Server<G> {
     }
 
     fn console_stats(&self) -> ConsoleOutcome {
-        let active = self.clients.iter().filter(|c| !c.is_free()).count();
+        // `Host_Stats_f` (`swds.dll:0x101cd601`) skips fakeclients/bots (`fakeclient != 0`).
+        let active = self
+            .clients
+            .iter()
+            .filter(|c| !c.is_free() && !c.fake)
+            .count();
         let users = self.next_userid.saturating_sub(1).max(0);
         let uptime_mins = ((self.real_time / 60.0).max(0.0)) as u64;
         let cpu = self.perf_stats.cpu_percent;
@@ -699,7 +704,7 @@ impl<G: GameDll> Server<G> {
         ConsoleOutcome::ChangeLevel(self.map.name.clone())
     }
 
-    /// `Cvar_List_f` (`swds.dll:0x101bd9e2`, strings `0x102b37e9..0x102b3904`).
+    /// `Cvar_List_f` (`swds.dll:0x101bd940..0x101bdbe8`, strings `0x102b3760..0x102b3904`).
     fn console_cvarlist(&self, args: &[String]) -> ConsoleOutcome {
         if args.first().is_some_and(|a| a == "?") {
             return output(
@@ -708,12 +713,13 @@ impl<G: GameDll> Server<G> {
         }
         let mut archive_only = false;
         let mut server_only = false;
+        let mut log_to_file = false;
         let mut partial: Option<String> = None;
         for arg in args {
             match arg.as_str() {
                 "-a" => archive_only = true,
                 "-s" => server_only = true,
-                a if a.eq_ignore_ascii_case("log") => {}
+                a if a.eq_ignore_ascii_case("log") => log_to_file = true,
                 a => {
                     if partial.is_none() {
                         partial = Some(a.to_ascii_lowercase());
@@ -721,9 +727,37 @@ impl<G: GameDll> Server<G> {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let log_target: Option<(String, std::path::PathBuf)> = if log_to_file {
+            let Some(dir) = self.customizations.hpk_dir() else {
+                return output("Couldn't open [cvarlist00.txt] for writing!\n");
+            };
+            let mut chosen = None;
+            for i in 0..100u32 {
+                let fname = format!("cvarlist{i:02}.txt");
+                let path = dir.join(&fname);
+                if !path.exists() {
+                    chosen = Some((fname, path));
+                    break;
+                }
+            }
+            let Some(pair) = chosen else {
+                return output(
+                    "Can't cvarlist! Too many existing cvarlist output files in the gamedir!\n",
+                );
+            };
+            Some(pair)
+        } else {
+            None
+        };
+        #[cfg(target_arch = "wasm32")]
+        if log_to_file {
+            return output("Couldn't open [cvarlist00.txt] for writing!\n");
+        }
         let mut names: Vec<&str> = self.cvars.vars().keys().map(String::as_str).collect();
         names.sort_unstable();
         let mut out = String::from("CVar List\n--------------\n");
+        let mut file_lines = String::new();
         let mut count = 0usize;
         for name in names {
             let Some(c) = self.cvars.get(name) else {
@@ -750,11 +784,15 @@ impl<G: GameDll> Server<G> {
             if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
                 flags.push_str(", p");
             }
-            out.push_str(&format!(
+            let line = format!(
                 "{:<24} : {:<12}{flags}\n",
                 clean(&c.name),
                 clean(&c.public_rules_value())
-            ));
+            );
+            out.push_str(&line);
+            if log_to_file {
+                file_lines.push_str(&line);
+            }
             count += 1;
         }
         match partial {
@@ -766,23 +804,46 @@ impl<G: GameDll> Server<G> {
                 "--------------\n{count:>3} Total CVars\nCvarList ? for syntax\n"
             )),
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((fname, path)) = log_target {
+            if std::fs::write(&path, &file_lines).is_err() {
+                return output(format!("Couldn't open [{fname}] for writing!\n"));
+            }
+            out.push_str(&format!("cvarlist logged to {fname}\n"));
+        }
         output(out)
     }
 
-    /// `Cmd_List_f` (`swds.dll:0x101b59be`, strings `0x102b2807..0x102b28c8`).
+    /// `Cmd_List_f` (`swds.dll:0x101b5940..0x101b5b6f`, strings `0x102b2778..0x102b28c8`).
     fn console_cmdlist(&self, args: &[String]) -> ConsoleOutcome {
         if args.first().is_some_and(|a| a == "?") {
             return output(
                 "CmdList log [Partial] : Logs commands to file \"cmdlist.txt\" in the gamedir.\n",
             );
         }
-        let partial = args
-            .iter()
-            .find(|a| !a.eq_ignore_ascii_case("log"))
-            .map(|a| a.to_ascii_lowercase());
+        let log_to_file = args.first().is_some_and(|a| a.eq_ignore_ascii_case("log"));
+        let partial = if log_to_file {
+            args.get(1).map(|a| a.to_ascii_lowercase())
+        } else {
+            args.first().map(|a| a.to_ascii_lowercase())
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let log_path: Option<std::path::PathBuf> = if log_to_file {
+            let Some(dir) = self.customizations.hpk_dir() else {
+                return output("Couldn't open [cmdlist.txt] for writing!\n");
+            };
+            Some(dir.join("cmdlist.txt"))
+        } else {
+            None
+        };
+        #[cfg(target_arch = "wasm32")]
+        if log_to_file {
+            return output("Couldn't open [cmdlist.txt] for writing!\n");
+        }
         let mut cmds: Vec<&str> = SERVER_CONSOLE_COMMANDS.to_vec();
         cmds.sort_unstable();
         let mut out = String::from("Command List\n--------------\n");
+        let mut file_lines = String::new();
         let mut count = 0usize;
         for cmd in cmds {
             if let Some(ref p) = partial
@@ -790,7 +851,11 @@ impl<G: GameDll> Server<G> {
             {
                 continue;
             }
-            out.push_str(&format!("{cmd}\n"));
+            let line = format!("{cmd:<16}\n");
+            out.push_str(&line);
+            if log_to_file {
+                file_lines.push_str(&line);
+            }
             count += 1;
         }
         match partial {
@@ -801,6 +866,12 @@ impl<G: GameDll> Server<G> {
             None => out.push_str(&format!(
                 "--------------\n{count:>3} Total Commands\nCmdList ? for syntax\n"
             )),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = log_path
+            && std::fs::write(&path, &file_lines).is_err()
+        {
+            return output("Couldn't open [cmdlist.txt] for writing!\n");
         }
         output(out)
     }
@@ -833,10 +904,20 @@ impl<G: GameDll> Server<G> {
                 .vars()
                 .values()
                 .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
-                .map(|c| (c.name.clone(), c.public_rules_value()))
+                .map(|c| (c.name.to_ascii_lowercase(), c.public_rules_value()))
                 .collect();
             for (k, v) in &self.serverinfo {
-                entries.entry(k.clone()).or_insert_with(|| v.clone());
+                let lower = k.to_ascii_lowercase();
+                if let Some(c) = self.cvars.get(&lower) {
+                    if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
+                        continue;
+                    }
+                    entries
+                        .entry(c.name.to_ascii_lowercase())
+                        .or_insert_with(|| c.public_rules_value());
+                } else {
+                    entries.entry(lower).or_insert_with(|| v.clone());
+                }
             }
             let mut out = String::from("Server info settings:\n");
             for (k, v) in entries {
@@ -847,26 +928,32 @@ impl<G: GameDll> Server<G> {
         if args.len() != 2 {
             return output("usage: serverinfo [ <key> <value> ]\n");
         }
-        let key = &args[0];
+        let raw_key = &args[0];
         let val = &args[1];
-        if key.starts_with('*') {
+        if raw_key.starts_with('*') {
             return output("Star variables cannot be changed.\n");
         }
-        if key.is_empty()
-            || key.contains('\\')
-            || key.contains('"')
+        if raw_key.is_empty()
+            || raw_key.contains('\\')
+            || raw_key.contains('"')
             || val.contains('\\')
             || val.contains('"')
         {
             return output("Can't set serverinfo key with invalid characters.\n");
         }
+        let key = raw_key.to_ascii_lowercase();
+        if let Some(c) = self.cvars.get(&key)
+            && c.flags.contains(cs_cvar::CVarFlags::PROTECTED)
+        {
+            return output("Protected variables cannot be changed via serverinfo.\n");
+        }
         if val.is_empty() {
-            self.serverinfo.remove(key);
+            self.serverinfo.remove(&key);
         } else {
             self.serverinfo.insert(key.clone(), val.clone());
         }
-        if self.cvars.get(key).is_some() {
-            self.cvars.set(key, val.clone());
+        if self.cvars.get(&key).is_some() {
+            self.cvars.set(&key, val.clone());
         }
         output("")
     }
@@ -913,11 +1000,12 @@ impl<G: GameDll> Server<G> {
                 clean(&c.public_rules_value())
             ));
         }
-        if let Some(v) = self.serverinfo.get(key) {
-            return output(format!("\"{}\" is \"{}\"\n", clean(key), clean(v)));
+        let lower = key.to_ascii_lowercase();
+        if let Some(v) = self.serverinfo.get(&lower) {
+            return output(format!("\"{}\" is \"{}\"\n", clean(&lower), clean(v)));
         }
-        if let Some(v) = self.localinfo.get(&key.to_ascii_lowercase()) {
-            return output(format!("\"{}\" is \"{}\"\n", clean(key), clean(v)));
+        if let Some(v) = self.localinfo.get(&lower) {
+            return output(format!("\"{}\" is \"{}\"\n", clean(&lower), clean(v)));
         }
         output(format!("\"{}\" is not set\n", clean(key)))
     }
