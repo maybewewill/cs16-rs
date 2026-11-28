@@ -585,6 +585,7 @@ impl AmxxRuntime {
             if !plugin.is_running() || plugin.vm.find_public(event_name).is_none() {
                 continue;
             }
+            let heap_mark = plugin.vm.heap_mark();
             let mut pawn_args = Vec::with_capacity(args.len());
             for v in args {
                 match v {
@@ -614,6 +615,9 @@ impl AmxxRuntime {
                     error = %err,
                     "AMXX RPC event callback error"
                 );
+            }
+            if let Some(plugin) = self.plugins.get_mut(idx) {
+                plugin.vm.release_heap(heap_mark);
             }
         }
     }
@@ -1180,12 +1184,14 @@ impl AmxxRuntime {
                 && plugin.is_running()
                 && plugin.vm.find_public(&task.callback).is_some()
             {
+                let heap_mark = plugin.vm.heap_mark();
                 let args: Vec<i32> = if task.param_data.is_empty() {
                     vec![task.task_id]
                 } else {
                     match plugin.vm.allot_array(&task.param_data) {
                         Ok(addr) => vec![addr, task.task_id],
                         Err(err) => {
+                            plugin.vm.release_heap(heap_mark);
                             warn!(error = %err, "failed to allot set_task param array");
                             continue;
                         }
@@ -1200,6 +1206,9 @@ impl AmxxRuntime {
                         error = %err,
                         "AMXX task callback error"
                     );
+                }
+                if let Some(plugin) = self.plugins.get_mut(task.plugin_idx) {
+                    plugin.vm.release_heap(heap_mark);
                 }
             }
         }

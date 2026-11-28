@@ -2524,6 +2524,14 @@ impl AmxxNativeDispatch<'_, '_> {
         let peer_count = self.peers.len();
         for idx in 0..peer_count {
             let mut call_args = scalar_args.clone();
+            let heap_mark = if idx == self.plugin_idx {
+                Some(vm.heap_mark())
+            } else {
+                self.peers
+                    .get(idx)
+                    .and_then(|o| o.as_ref())
+                    .map(|p| p.vm.heap_mark())
+            };
             if !string_args.is_empty() {
                 if idx == self.plugin_idx {
                     for (pos, s) in &string_args {
@@ -2539,7 +2547,15 @@ impl AmxxNativeDispatch<'_, '_> {
                     }
                 }
             }
-            if let Ok(Some(ret)) = self.invoke_target_plugin(vm, idx, &desc.name, &call_args) {
+            let invoke_res = self.invoke_target_plugin(vm, idx, &desc.name, &call_args);
+            if let Some(mark) = heap_mark {
+                if idx == self.plugin_idx {
+                    vm.release_heap(mark);
+                } else if let Some(Some(p)) = self.peers.get_mut(idx) {
+                    p.vm.release_heap(mark);
+                }
+            }
+            if let Ok(Some(ret)) = invoke_res {
                 match desc.exec_type {
                     ET_STOP => {
                         if ret > PLUGIN_CONTINUE {
