@@ -164,8 +164,10 @@ impl PredictWeaponExtras {
         self.last_fire = server.m_f_aimed_damage;
         // `m_flStartThrow` is the time the pin was pulled (0 when not pulled); the release
         // time is -1 until the pin is pulled, 0 while pending, and the release time after.
-        self.grenade_start_throw = server.fuser2 > 0.0;
-        self.grenade_released = self.grenade_start_throw && server.fuser3 > 0.0;
+        // After the throw (`WeaponIdle`) the start is 0 again while the release stays set until
+        // the redraw, which is the predicted "finished the throw, restart" branch.
+        self.grenade_start_throw = server.fuser2 != 0.0;
+        self.grenade_released = server.fuser3 > 0.0;
         self.swing = server.iuser1;
     }
 }
@@ -3357,6 +3359,12 @@ mod tests {
         idle.fuser3 = -1.0;
         ex.reconcile_from_server(&idle);
         assert!(!ex.grenade_start_throw && !ex.grenade_released);
+        // Thrown: start cleared, release time kept until the redraw.
+        let mut thrown = gap112_server_slot(weapon_id::HEGRENADE);
+        thrown.fuser2 = 0.0;
+        thrown.fuser3 = 9.0;
+        ex.reconcile_from_server(&thrown);
+        assert!(!ex.grenade_start_throw && ex.grenade_released);
     }
 
     #[test]
