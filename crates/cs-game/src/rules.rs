@@ -388,7 +388,6 @@ impl Rules {
             round_time = 60;
         }
         self.round_time = round_time;
-        self.max_idle_period = f64::from(round_time) * 2.0;
         let mut intro = eng.cvar_f32("mp_freezetime") as i32;
         if intro > 60 {
             eng.set_cvar("mp_freezetime", "60");
@@ -413,6 +412,14 @@ impl Rules {
             c4_timer = 10;
         }
         self.c4_timer = c4_timer;
+        // Both callers (the constructor `0x100852A0` and `RestartRound` `0x1008AAB0`) set the
+        // idle limit right after `ReadMultiplayCvars`: two rounds, unless `mp_autokick_timeout`
+        // is above 0 (that many seconds).
+        self.max_idle_period = f64::from(round_time) * 2.0;
+        let timeout = eng.cvar_f32("mp_autokick_timeout");
+        if timeout > 0.0 {
+            self.max_idle_period = f64::from(timeout);
+        }
     }
 
     /// The round economy (`m_iAccountCT`, `m_iNumConsecutiveCTLoses`, `m_iLoserBonus`, ...).

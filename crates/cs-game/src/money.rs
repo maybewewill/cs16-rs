@@ -374,9 +374,8 @@ pub(crate) fn killed_by(
                 "#Banned_For_Killing_Teamates",
                 &[],
             );
-            // The original runs `kick # <userid>` with no reason (non-FIXES), so the player sees
-            // the console kick's default text.
-            eng.kick(killer_slot, "Kicked by server");
+            // The original runs `kick # <userid>` with no message.
+            crate::player::kick_by_console(eng, killer_slot);
         }
         // The first teammate the player kills is a lesson (`DHF_FRIEND_KILLED`, cleared by
         // every spawn).

@@ -125,8 +125,8 @@ pub(super) fn kick(w: &mut WeaponCtx<'_, '_>, k: Kick) {
 // ----------------------------------------------------------------------------------- MAC-10
 
 const MAC10_MAX_SPEED: f32 = 250.0;
-const MAC10_DAMAGE: f32 = 29.0;
-const MAC10_RANGE_MODIFER: f32 = 0.82;
+pub const MAC10_DAMAGE: f32 = 29.0;
+pub const MAC10_RANGE_MODIFER: f32 = 0.82;
 const MAC10_RELOAD_TIME: f32 = 3.15;
 const MAC10_ACCURACY_DIVISOR: i32 = 200;
 const MAC10_IDLE1: i32 = 0;
@@ -249,8 +249,8 @@ fn mac10_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ---------------------------------------------------------------------------------------- TMP
 
 const TMP_MAX_SPEED: f32 = 250.0;
-const TMP_DAMAGE: f32 = 20.0;
-const TMP_RANGE_MODIFER: f32 = 0.85;
+pub const TMP_DAMAGE: f32 = 20.0;
+pub const TMP_RANGE_MODIFER: f32 = 0.85;
 const TMP_RELOAD_TIME: f32 = 2.12;
 const TMP_ACCURACY_DIVISOR: i32 = 200;
 const TMP_IDLE1: i32 = 0;
@@ -365,8 +365,8 @@ fn tmp_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ------------------------------------------------------------------------------------ MP5 Navy
 
 const MP5N_MAX_SPEED: f32 = 250.0;
-const MP5N_DAMAGE: f32 = 26.0;
-const MP5N_RANGE_MODIFER: f32 = 0.84;
+pub const MP5N_DAMAGE: f32 = 26.0;
+pub const MP5N_RANGE_MODIFER: f32 = 0.84;
 const MP5N_RELOAD_TIME: f32 = 2.63;
 /// A `double` in vanilla (`REGAMEDLL_FIXES` makes it a float).
 const MP5N_ACCURACY_DIVISOR: f64 = 220.1;
@@ -497,8 +497,8 @@ fn mp5n_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // --------------------------------------------------------------------------------------- UMP45
 
 const UMP45_MAX_SPEED: f32 = 250.0;
-const UMP45_DAMAGE: f32 = 30.0;
-const UMP45_RANGE_MODIFER: f32 = 0.82;
+pub const UMP45_DAMAGE: f32 = 30.0;
+pub const UMP45_RANGE_MODIFER: f32 = 0.82;
 const UMP45_RELOAD_TIME: f32 = 3.5;
 const UMP45_ACCURACY_DIVISOR: i32 = 210;
 const UMP45_IDLE1: i32 = 0;
@@ -621,8 +621,8 @@ fn ump45_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 // ----------------------------------------------------------------------------------------- P90
 
 const P90_MAX_SPEED: f32 = 245.0;
-const P90_DAMAGE: f32 = 21.0;
-const P90_RANGE_MODIFER: f32 = 0.885;
+pub const P90_DAMAGE: f32 = 21.0;
+pub const P90_RANGE_MODIFER: f32 = 0.885;
 const P90_RELOAD_TIME: f32 = 3.4;
 const P90_ACCURACY_DIVISOR: i32 = 175;
 const P90_IDLE1: i32 = 0;

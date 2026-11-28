@@ -1516,29 +1516,68 @@ pub(crate) fn death_think_pack(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
 /// The weapons part of `CHalfLifeMultiplay::CleanUpMap` (`multiplay_gamerules.cpp` 611, vanilla),
 /// run by `RestartRound` after the players have respawned: the `armoury_entity`s start over,
 /// the grenades (and the C4 with them) in flight go, and `RemoveGuns` kills every weapon box.
-/// (The other entity classes `UTIL_RestartOther` recreates are not ported entities.) It ends
+/// Only the twelve classes of `RESTARTED` are restarted (GAP-088 fix round). It ends
 /// with `PLAYBACK_EVENT((FEV_GLOBAL | FEV_RELIABLE), 0, m_usResetDecals)`
 /// (`multiplay_gamerules.cpp` 685, read 2026-11-22): `events/decal_reset.sc` tells every client
 /// to wipe the decals off the map.
 pub(crate) fn clean_up_map(g: &mut GameState, eng: &mut EngineApi<'_>) {
-    // NOTE (GAP-088, for the coordinator): retail `CleanUpMap` (mp.dll `0x10086D50`) restarts
-    // only cycler_sprite, light, func_breakable, func_door, func_water, func_door_rotating,
-    // func_tracktrain, func_vehicle, func_train, armoury_entity, ambient_generic and env_sprite
-    // (and removes only the first 20 grenades); this port restarts every entity, which several
-    // older tests rely on. A class without a `Restart` override (`func_wall`) is untouched.
-    for id in eng.entity_ids() {
-        let Some(class) = eng.ent(id).map(|v| v.classname.clone()) else {
-            continue;
-        };
-        match class.as_str() {
-            "grenade" | "weaponbox" | "item_thighpack" => eng.remove_entity(id),
-            // Hostages already restarted above in `rules::restart_round`.
-            "hostage_entity" | "monster_scientist" => {}
-            _ => {
+    // mp.dll `0x10086D50` calls `Restart` (vtable slot 2) on exactly these classes, one class at
+    // a time and in this order (exact classname matches: `light_spot` or `func_door_rotating`
+    // under `func_door` are not included). Every other class keeps its state across a round.
+    const RESTARTED: [&str; 12] = [
+        "cycler_sprite",
+        "light",
+        "func_breakable",
+        "func_door",
+        "func_water",
+        "func_door_rotating",
+        "func_tracktrain",
+        "func_vehicle",
+        "func_train",
+        "armoury_entity",
+        "ambient_generic",
+        "env_sprite",
+    ];
+    // `UTIL_FindEntityByClassname` walks the entity list as it is while the restarts run.
+    let ids = eng.entity_ids();
+    let class_of = |eng: &EngineApi<'_>, id: EdictId| eng.ent(id).map(|v| v.classname.clone());
+    for class in RESTARTED {
+        for &id in &ids {
+            if class_of(eng, id).as_deref() == Some(class) {
                 crate::entity::with_entity(g, eng, id, |entity, g, eng| {
                     entity.restart(g, eng, id);
                 });
             }
+        }
+    }
+    // The first 20 `grenade` entities (the C4 is one) are removed, the rest stay.
+    let mut grenades = 0;
+    for &id in &ids {
+        if grenades >= 20 {
+            break;
+        }
+        if class_of(eng, id).as_deref() == Some("grenade") {
+            eng.remove_entity(id);
+            grenades += 1;
+        }
+    }
+    for &id in &ids {
+        if class_of(eng, id).as_deref() == Some("item_thighpack") {
+            eng.remove_entity(id);
+        }
+    }
+    // `RemoveGuns` (`0x1008A8F0`, vtable slot 66): `CWeaponBox::Kill` for every weaponbox and
+    // `SUB_Remove` in 0.1 s for every `weapon_shield`.
+    let now = eng.time();
+    for &id in &ids {
+        match class_of(eng, id).as_deref() {
+            Some("weaponbox") => eng.remove_entity(id),
+            Some("weapon_shield") => {
+                if let Some(v) = eng.ent_mut(id) {
+                    v.nextthink = now + 0.1;
+                }
+            }
+            _ => {}
         }
     }
     // `PLAYBACK_EVENT(flags, ent, idx)` is `PLAYBACK_EVENT_FULL` with a zero delay, origin,

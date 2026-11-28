@@ -305,11 +305,16 @@ pub mod ev_const {
 /// Counter-Strike gameplay hooks implemented by `cs-game` (or [`NoCsHooks`] in standalone hosts).
 pub trait AmxxCsHooks {
     fn get_user_money(&self, slot: u8) -> i32;
-    fn set_user_money(&mut self, slot: u8, amount: i32);
+    /// `cs_set_user_money`: sets the account and tells the player's HUD (`Money`, with the
+    /// `flash` of the change); the implementation is the only sender of that message.
+    fn set_user_money(&mut self, slot: u8, eng: &mut EngineApi<'_>, amount: i32, flash: bool);
     fn get_user_team(&self, slot: u8) -> i32;
-    fn set_user_team(&mut self, slot: u8, team: i32);
+    /// `cs_set_user_team`: sets the team and tells every client (`TeamInfo`, the scoreboard).
+    fn set_user_team(&mut self, slot: u8, eng: &mut EngineApi<'_>, team: i32);
     fn get_user_deaths(&self, slot: u8) -> i32;
-    fn set_user_deaths(&mut self, slot: u8, deaths: i32);
+    /// `cs_set_user_deaths`: sets the deaths; with `scoreboard` every client gets the player's
+    /// `ScoreInfo` line.
+    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool);
     fn give_item(&mut self, slot: u8, eng: &mut EngineApi<'_>, item: &str) -> bool;
     fn strip_user_weapons(&mut self, slot: u8, eng: &mut EngineApi<'_>);
     fn get_user_armor(&self, slot: u8, eng: &EngineApi<'_>) -> i32;
@@ -338,14 +343,7 @@ pub trait AmxxCsHooks {
     }
     fn add_account(&mut self, slot: u8, eng: &mut EngineApi<'_>, delta: i32, flash: bool) {
         let next = self.get_user_money(slot).saturating_add(delta).clamp(0, 16_000);
-        self.set_user_money(slot, next);
-        let _ = eng.send_usermsg(
-            MsgDest::One(slot),
-            &CsUserMsg::Money {
-                amount: next,
-                flash,
-            },
-        );
+        self.set_user_money(slot, eng, next, flash);
     }
     fn remove_all_items(&mut self, slot: u8, eng: &mut EngineApi<'_>, _remove_suit: bool) {
         self.strip_user_weapons(slot, eng);
@@ -399,15 +397,24 @@ impl AmxxCsHooks for NoCsHooks {
     fn get_user_money(&self, _slot: u8) -> i32 {
         0
     }
-    fn set_user_money(&mut self, _slot: u8, _amount: i32) {}
+    fn set_user_money(&mut self, slot: u8, eng: &mut EngineApi<'_>, amount: i32, flash: bool) {
+        // No game keeps the account here: only the HUD is told.
+        let _ = eng.send_usermsg(
+            MsgDest::One(slot),
+            &CsUserMsg::Money {
+                amount: amount.clamp(0, 16_000),
+                flash,
+            },
+        );
+    }
     fn get_user_team(&self, _slot: u8) -> i32 {
         0
     }
-    fn set_user_team(&mut self, _slot: u8, _team: i32) {}
+    fn set_user_team(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _team: i32) {}
     fn get_user_deaths(&self, _slot: u8) -> i32 {
         0
     }
-    fn set_user_deaths(&mut self, _slot: u8, _deaths: i32) {}
+    fn set_user_deaths(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _deaths: i32, _scoreboard: bool) {}
     fn give_item(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _item: &str) -> bool {
         false
     }
@@ -1358,11 +1365,7 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
                     true
                 };
                 if let Some(slot) = self.valid_slot(id) {
-                    self.hooks.set_user_money(slot, amount);
-                    let _ = self.eng.send_usermsg(
-                        MsgDest::One(slot),
-                        &CsUserMsg::Money { amount, flash },
-                    );
+                    self.hooks.set_user_money(slot, self.eng, amount, flash);
                     Ok(1)
                 } else {
                     Ok(0)
@@ -1384,7 +1387,7 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
                 let id = vm.param(params_addr, 1)?;
                 let team = vm.param(params_addr, 2)?;
                 if let Some(slot) = self.valid_slot(id) {
-                    self.hooks.set_user_team(slot, team);
+                    self.hooks.set_user_team(slot, self.eng, team);
                     Ok(1)
                 } else {
                     Ok(0)
@@ -1431,8 +1434,12 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
             "cs_set_user_deaths" => {
                 let id = vm.param(params_addr, 1)?;
                 let deaths = vm.param(params_addr, 2)?;
+                let argc = vm.param_count(params_addr)?;
+                // `cs_set_user_deaths(index, newdeaths, bool:scoreboard = true)`.
+                let scoreboard = argc < 3 || vm.param(params_addr, 3)? != 0;
                 if let Some(slot) = self.valid_slot(id) {
-                    self.hooks.set_user_deaths(slot, deaths);
+                    self.hooks
+                        .set_user_deaths(slot, self.eng, deaths, scoreboard);
                     Ok(1)
                 } else {
                     Ok(0)
@@ -2403,14 +2410,7 @@ impl AmxxNativeDispatch<'_, '_> {
             return Ok(0);
         };
         if mode == AS_SET {
-            self.hooks.set_user_money(slot, amount);
-            let _ = self.eng.send_usermsg(
-                MsgDest::One(slot),
-                &CsUserMsg::Money {
-                    amount: amount.clamp(0, 16_000),
-                    flash: track,
-                },
-            );
+            self.hooks.set_user_money(slot, self.eng, amount, track);
         } else {
             self.hooks.add_account(slot, self.eng, amount, track);
         }

@@ -152,16 +152,17 @@ fn multisource_and_env_global_gate_and_reset_on_restart() {
         game.touch(eng, id, p0);
         assert_eq!(game.state().dispatch_log.len(), after_gate + 1);
 
-        // Restart resets trigger_once; the retail multisource has an empty `Restart`, so with the
-        // global state still on its master stays triggered and the trigger fires once more.
+        // `trigger_once` is not among the classes `CleanUpMap` (mp.dll 0x10086D50) restarts and
+        // the retail multisource has an empty `Restart`: the trigger that has fired stays used up
+        // (GAP-088 fix round).
         game.restart_round_now(eng);
         let p0 = eng.client_edict(0);
         let before_restart_touch = game.state().dispatch_log.len();
         game.touch(eng, id, p0);
         assert_eq!(
             game.state().dispatch_log.len(),
-            before_restart_touch + 1,
-            "trigger_once re-armed by the restart, master unchanged"
+            before_restart_touch,
+            "a trigger_once that fired is not re-armed by the restart"
         );
     });
 }

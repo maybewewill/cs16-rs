@@ -711,9 +711,11 @@ fn server_parity_doors_anims_shield_vip_hazards_and_eight_fgd_classes() {
         );
         game.test_use_entity_by(eng, mortar, p0);
         game.restart_round_now(eng);
+        // `env_beverage` and `item_sodacan` are not restarted by `CleanUpMap` (mp.dll
+        // 0x10086D50): a dispensed can stays until somebody takes it (GAP-088 fix round).
         assert!(
-            eng.find_by_classname(None, "item_sodacan").is_none(),
-            "env_beverage restart must clean up dispensed cans"
+            eng.find_by_classname(None, "item_sodacan").is_some(),
+            "a dispensed can is not removed by the round restart"
         );
     });
 
