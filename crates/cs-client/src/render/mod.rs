@@ -517,21 +517,106 @@ pub fn desired_frame_latency(low_latency: bool) -> u32 {
     if low_latency { 1 } else { 2 }
 }
 
+/// Parsed `r_refdll` backend preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendPreference {
+    Auto,
+    Vulkan,
+    Dx12,
+    Metal,
+    Gl,
+}
+
+impl BackendPreference {
+    /// Maps `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) into a typed preference.
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vulkan" | "vk" => Self::Vulkan,
+            "dx12" | "d3d12" | "direct3d12" => Self::Dx12,
+            "metal" => Self::Metal,
+            "gl" | "opengl" | "gles" => Self::Gl,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Ordered backend masks to probe, each in its own isolated `wgpu::Instance`.
+    ///
+    /// `Auto` always tries `wgpu::Backends::PRIMARY` (Vulkan / DX12 / Metal, **without GL**) first
+    /// and only constructs a separate `wgpu::Backends::GL` instance if every primary backend fails.
+    pub fn attempt_order(self) -> &'static [wgpu::Backends] {
+        match self {
+            Self::Auto => {
+                #[cfg(target_os = "windows")]
+                {
+                    &[
+                        wgpu::Backends::PRIMARY,
+                        wgpu::Backends::DX12,
+                        wgpu::Backends::GL,
+                    ]
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    &[wgpu::Backends::PRIMARY, wgpu::Backends::GL]
+                }
+            }
+            Self::Vulkan => &[wgpu::Backends::VULKAN],
+            Self::Dx12 => &[wgpu::Backends::DX12],
+            Self::Metal => &[wgpu::Backends::METAL],
+            Self::Gl => &[wgpu::Backends::GL],
+        }
+    }
+}
+
 impl Renderer {
+    /// Initializes a desktop window renderer respecting `r_refdll` (`auto`, `vulkan`, `dx12`,
+    /// `metal`, `gl`), passing the window display handle into `wgpu::InstanceDescriptor` and
+    /// keeping `Backends::PRIMARY` strictly isolated from `Backends::GL` in `auto` mode.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(window: Arc<Window>) -> Self {
+    #[inline(never)]
+    pub fn new_for_window(window: Arc<Window>, backend_cvar: &str) -> Result<Box<Self>, String> {
+        let pref = BackendPreference::parse(backend_cvar);
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let surface = instance
-            .create_surface(window)
-            .expect("create wgpu surface");
-        pollster::block_on(Self::new_from_surface(
-            &instance,
-            surface,
-            size.width,
-            size.height,
-        ))
-        .expect("initialize native wgpu renderer")
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+        let mut last_err = String::from("no GPU backend attempted");
+        for &backends in pref.attempt_order() {
+            let mut desc =
+                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Arc::clone(&window)));
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let surface = match instance.create_surface(Arc::clone(&window)) {
+                Ok(s) => s,
+                Err(err) => {
+                    last_err = format!("create wgpu surface ({backends:?}): {err}");
+                    tracing::debug!(
+                        ?backends,
+                        %err,
+                        "wgpu surface creation failed; trying next backend"
+                    );
+                    continue;
+                }
+            };
+            match pollster::block_on(Self::new_from_surface_boxed(
+                &instance, surface, width, height,
+            )) {
+                Ok(renderer) => return Ok(renderer),
+                Err(err) => {
+                    last_err = format!("initialize wgpu renderer ({backends:?}): {err}");
+                    tracing::debug!(
+                        ?backends,
+                        %err,
+                        "wgpu renderer initialization failed; trying next backend"
+                    );
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    pub fn new(window: Arc<Window>) -> Self {
+        *Self::new_for_window(window, "auto").expect("initialize native wgpu renderer")
     }
 
     /// Initializes the renderer asynchronously from any pre-created `wgpu::Surface` (desktop or canvas).
@@ -541,6 +626,18 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Self, String> {
+        Self::new_from_surface_boxed(instance, surface, width, height)
+            .await
+            .map(|r| *r)
+    }
+
+    /// Heap-allocated variant of [`Self::new_from_surface`].
+    pub async fn new_from_surface_boxed(
+        instance: &wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<Box<Self>, String> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -629,63 +726,91 @@ impl Renderer {
 
     /// Initializes a windowless offscreen wgpu renderer for `--headless` captures and tests.
     #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
     pub fn new_headless(width: u32, height: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("find headless GPU adapter: {e}"))?;
+        Self::new_headless_boxed(width, height).map(|r| *r)
+    }
 
-        let adapter_info = adapter.get_info();
-        let backend_name = format!("{:?}", adapter_info.backend);
-        info!(
-            gpu = %adapter_info.name,
-            backend = %backend_name,
-            "Initialized headless wgpu adapter"
-        );
+    /// Heap-allocated variant of [`Self::new_headless`], probing `Backends::PRIMARY` first and
+    /// falling back to a separate `Backends::GL` instance only if every primary backend fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    pub fn new_headless_boxed(width: u32, height: u32) -> Result<Box<Self>, String> {
+        let mut last_err = String::from("no headless GPU backend attempted");
+        for &backends in BackendPreference::Auto.attempt_order() {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let adapter =
+                match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                })) {
+                    Ok(a) => a,
+                    Err(err) => {
+                        last_err = format!("find headless GPU adapter ({backends:?}): {err}");
+                        continue;
+                    }
+                };
 
-        let limits = required_limits_for_adapter(&adapter);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("cs16-headless-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: limits,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("create headless wgpu device: {e}"))?;
+            let adapter_info = adapter.get_info();
+            let backend_name = format!("{:?}", adapter_info.backend);
+            info!(
+                gpu = %adapter_info.name,
+                backend = %backend_name,
+                "Initialized headless wgpu adapter"
+            );
 
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let w = width.max(1);
-        let h = height.max(1);
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            format,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            width: w,
-            height: h,
-            present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-            view_formats: vec![],
-            desired_maximum_frame_latency: 1,
-        };
-        let offscreen = create_offscreen_color(&device, format, w, h);
+            let limits = required_limits_for_adapter(&adapter);
+            let (device, queue) =
+                match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("cs16-headless-device"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: limits,
+                    ..Default::default()
+                })) {
+                    Ok(dq) => dq,
+                    Err(err) => {
+                        last_err = format!("create headless wgpu device ({backends:?}): {err}");
+                        continue;
+                    }
+                };
 
-        Self::finish_init(
-            None,
-            Some(offscreen),
-            device,
-            queue,
-            config,
-            vec![wgpu::PresentMode::Fifo],
-            adapter_info.name,
-            backend_name,
-            adapter_info.backend,
-        )
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let w = width.max(1);
+            let h = height.max(1);
+            let config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                format,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width: w,
+                height: h,
+                present_mode: wgpu::PresentMode::Fifo,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: vec![],
+                desired_maximum_frame_latency: 1,
+            };
+            let offscreen = create_offscreen_color(&device, format, w, h);
+
+            return Self::finish_init(
+                None,
+                Some(offscreen),
+                device,
+                queue,
+                config,
+                vec![wgpu::PresentMode::Fifo],
+                adapter_info.name,
+                backend_name,
+                adapter_info.backend,
+            );
+        }
+        Err(last_err)
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn finish_init(
         surface: Option<wgpu::Surface<'static>>,
         offscreen_tex: Option<wgpu::Texture>,
@@ -696,7 +821,7 @@ impl Renderer {
         adapter_name: String,
         backend_name: String,
         backend: wgpu::Backend,
-    ) -> Result<Self, String> {
+    ) -> Result<Box<Self>, String> {
         let format = config.format;
         let config_format = config.format;
         let screen_fade = screen_fade::ScreenFadeRenderer::new(&device, format);
@@ -722,7 +847,7 @@ impl Renderer {
         );
         let init_dims = (config.width, config.height);
 
-        Ok(Self {
+        Ok(Box::new(Self {
             surface,
             offscreen_tex,
             device,
@@ -770,7 +895,7 @@ impl Renderer {
             last_frame_stats_inset: RenderFrameStats::default(),
             last_inset_stats: None,
             inset_frames: 0,
-        })
+        }))
     }
 
     /// Counters of the inset pass of the most recent [`Renderer::render_frame`] (`None` when that
@@ -2993,21 +3118,31 @@ mod tests {
     /// environment-dependent tests), so a green run does not prove the WGSL compiles.
     #[cfg(not(target_arch = "wasm32"))]
     fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("cs16-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            ..Default::default()
-        }))
-        .ok()
+        for &backends in BackendPreference::Auto.attempt_order() {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let Ok(adapter) =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                }))
+            else {
+                continue;
+            };
+            let limits = required_limits_for_adapter(&adapter);
+            if let Ok(dq) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("cs16-test-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                ..Default::default()
+            })) {
+                return Some(dq);
+            }
+        }
+        None
     }
 
     #[cfg(not(target_arch = "wasm32"))]

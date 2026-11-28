@@ -317,6 +317,7 @@ impl<G: GameDll> Server<G> {
             .map_or_else(|| self.cfg.hostname.clone(), |c| c.value.clone())
     }
 
+    #[inline(never)]
     pub fn new(
         cfg: ServerConfig,
         map: ServerMap,
@@ -327,18 +328,61 @@ impl<G: GameDll> Server<G> {
         Self::new_with_assets(cfg, map, game, deltas, cvars, ServerAssets::default())
     }
 
+    /// Heap-allocated variant of [`Self::new`] so callers on tight stacks never construct a
+    /// [`Server`] by value on their own stack frame.
+    #[inline(never)]
+    pub fn new_boxed(
+        cfg: ServerConfig,
+        map: ServerMap,
+        game: G,
+        deltas: DeltaRegistry,
+        cvars: CVarRegistry,
+    ) -> Box<Self> {
+        Self::new_with_assets_boxed(cfg, map, game, deltas, cvars, ServerAssets::default())
+    }
+
     /// Constructs a [`Server`] with host assets (`decals`, `model_loader`, `file_provider`,
     /// `listen_server`, `hpk_dir`) attached *before* the initial map activation spawns entities
     /// (`GAP-285`), so initial-map `infodecal` entities resolve `decal_index` and multi-frame
     /// `env_sprite` / `cycler_sprite` entities resolve `model_frames` on map 1.
+    #[inline(never)]
     pub fn new_with_assets(
+        cfg: ServerConfig,
+        map: ServerMap,
+        game: G,
+        deltas: DeltaRegistry,
+        cvars: CVarRegistry,
+        assets: ServerAssets,
+    ) -> Self {
+        *Self::new_with_assets_boxed(cfg, map, game, deltas, cvars, assets)
+    }
+
+    /// Heap-allocated variant of [`Self::new_with_assets`]. Allocates the [`Server`] on the heap
+    /// in a separate non-inlined frame before [`Self::activate_map`] runs, keeping peak stack
+    /// depth minimal in both `dev` and `--release` builds.
+    #[inline(never)]
+    pub fn new_with_assets_boxed(
+        cfg: ServerConfig,
+        map: ServerMap,
+        game: G,
+        deltas: DeltaRegistry,
+        cvars: CVarRegistry,
+        assets: ServerAssets,
+    ) -> Box<Self> {
+        let mut server = Self::allocate_with_assets(cfg, map, game, deltas, cvars, assets);
+        server.activate_map();
+        server
+    }
+
+    #[inline(never)]
+    fn allocate_with_assets(
         cfg: ServerConfig,
         map: ServerMap,
         game: G,
         deltas: DeltaRegistry,
         mut cvars: CVarRegistry,
         assets: ServerAssets,
-    ) -> Self {
+    ) -> Box<Self> {
         let default_cfg = ServerConfig::default();
         let cfg = cfg.sanitized();
         let base_min_rate = cfg.min_rate;
@@ -388,7 +432,8 @@ impl<G: GameDll> Server<G> {
             tracing::error!("delta registry has no usercmd_t; client messages cannot be parsed");
         }
         let slots = usize::from(cfg.max_clients);
-        let mut server = Self {
+        #[allow(unused_mut)]
+        let mut server = Box::new(Self {
             outbox: Outbox::new(cfg.max_clients).with_event_schema(deltas.get("event_t").cloned()),
             views: (0..slots).map(|_| ClientView::default()).collect(),
             clients: (0..slots).map(|_| Client::free()).collect(),
@@ -449,12 +494,11 @@ impl<G: GameDll> Server<G> {
             perf_stats: ServerPerfStats::default(),
             available_maps: Vec::new(),
             voice_bridge: None,
-        };
+        });
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hpk_dir) = assets.hpk_dir {
             server.set_hpk_dir(hpk_dir);
         }
-        server.activate_map();
         server
     }
 

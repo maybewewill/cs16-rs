@@ -374,12 +374,25 @@ pub fn load_decal_names(vfs: &Vfs) -> Vec<String> {
 /// The server as every Protocol 48 front end starts it (`cs-server`, local play): the engine
 /// on `map` with `game`, the Protocol 48 deltas, the vanilla cvars, the decal list of the game
 /// directory and the game files as the studio model loader (the players' hitboxes).
+#[inline(never)]
 pub fn new_server<G: GameDll>(cfg: ServerConfig, map: ServerMap, game: G, vfs: &Vfs) -> Server<G> {
-    new_server_with(cfg, map, game, Some(vfs), &[], false)
+    *new_server_with_boxed(cfg, map, game, Some(vfs), &[], false)
+}
+
+/// Heap-allocated variant of [`new_server`].
+#[inline(never)]
+pub fn new_server_boxed<G: GameDll>(
+    cfg: ServerConfig,
+    map: ServerMap,
+    game: G,
+    vfs: &Vfs,
+) -> Box<Server<G>> {
+    new_server_with_boxed(cfg, map, game, Some(vfs), &[], false)
 }
 
 /// Like [`new_server`], applying `initial_cvars` (e.g. HLDS `+<cvar> <value>` startup overrides)
 /// both before `server_activate` and again after `server.cfg` / map-load configs run.
+#[inline(never)]
 pub fn new_server_with_cvars<G: GameDll>(
     cfg: ServerConfig,
     map: ServerMap,
@@ -387,7 +400,19 @@ pub fn new_server_with_cvars<G: GameDll>(
     vfs: &Vfs,
     initial_cvars: &[(String, String)],
 ) -> Server<G> {
-    new_server_with(cfg, map, game, Some(vfs), initial_cvars, false)
+    *new_server_with_boxed(cfg, map, game, Some(vfs), initial_cvars, false)
+}
+
+/// Heap-allocated variant of [`new_server_with_cvars`].
+#[inline(never)]
+pub fn new_server_with_cvars_boxed<G: GameDll>(
+    cfg: ServerConfig,
+    map: ServerMap,
+    game: G,
+    vfs: &Vfs,
+    initial_cvars: &[(String, String)],
+) -> Box<Server<G>> {
+    new_server_with_boxed(cfg, map, game, Some(vfs), initial_cvars, false)
 }
 
 /// The game directory as the engine's `dlfile` / consistency file source (`SV_Customization`
@@ -424,14 +449,15 @@ impl VfsFileProvider {
     }
 }
 
-fn new_server_with<G: GameDll>(
+#[inline(never)]
+fn new_server_with_boxed<G: GameDll>(
     cfg: ServerConfig,
     map: ServerMap,
     game: G,
     vfs: Option<&Vfs>,
     initial_cvars: &[(String, String)],
     listen: bool,
-) -> Server<G> {
+) -> Box<Server<G>> {
     let mut cvars = vanilla_cvars();
     for (k, v) in initial_cvars {
         if !v.is_empty() {
@@ -468,7 +494,7 @@ fn new_server_with<G: GameDll>(
         }
     };
     let mut server =
-        Server::new_with_assets(cfg, map, game, DeltaRegistry::cs16_default(), cvars, assets);
+        Server::new_with_assets_boxed(cfg, map, game, DeltaRegistry::cs16_default(), cvars, assets);
     #[cfg(not(target_arch = "wasm32"))]
     server.set_voice_bridge(Box::new(cs_engine::voice_bridge::ServerVoiceBridge::new()));
     if vfs.is_some() {
@@ -558,19 +584,38 @@ pub struct LocalGame {
 impl LocalGame {
     /// Starts the stock map `map` of `vfs` and signs the client on; returns once it is in the
     /// game (or an error if the sign-on does not finish).
+    #[inline(never)]
     pub fn start(vfs: &Vfs, map: &str, opts: &LocalOptions) -> Result<Self, String> {
+        Self::start_boxed(vfs, map, opts).map(|local| *local)
+    }
+
+    /// Heap-allocated variant of [`Self::start`] so callers on tight stacks (e.g. 1 MiB Windows
+    /// default threads) never materialize [`Server`] / [`CsGame`] / [`LocalGame`] by value.
+    #[inline(never)]
+    pub fn start_boxed(vfs: &Vfs, map: &str, opts: &LocalOptions) -> Result<Box<Self>, String> {
         let server_map = load_server_map(vfs, map)?;
-        Self::start_with_map(server_map, Some(vfs.clone()), opts)
+        Self::start_with_map_boxed(server_map, Some(vfs.clone()), opts)
     }
 
     /// Like [`start`](Self::start) on a map the caller built (a test map). With a `vfs` the
     /// game loads its message of the day and map cycle and the engine its decals and the
     /// players' hitbox models.
+    #[inline(never)]
     pub fn start_with_map(
+        map: ServerMap,
+        vfs: Option<Vfs>,
+        opts: &LocalOptions,
+    ) -> Result<Self, String> {
+        Self::start_with_map_boxed(map, vfs, opts).map(|local| *local)
+    }
+
+    /// Heap-allocated variant of [`Self::start_with_map`].
+    #[inline(never)]
+    pub fn start_with_map_boxed(
         map: ServerMap,
         mut vfs: Option<Vfs>,
         opts: &LocalOptions,
-    ) -> Result<Self, String> {
+    ) -> Result<Box<Self>, String> {
         if opts.enable_mods
             || !opts.initial_python_plugins.is_empty()
             || opts.mods_dir.is_some()
@@ -667,7 +712,7 @@ impl LocalGame {
                     }
                 }
             }
-            let mut local = Self::start_with_host(map, vfs, opts, host)?;
+            let mut local = Self::start_with_host_boxed(map, vfs, opts, host)?;
             local.python_meta = initial_meta;
             local.pending_mod_logs = initial_logs;
             return Ok(local);
@@ -685,25 +730,37 @@ impl LocalGame {
             max_update_rate: 100,
             ..ServerConfig::default()
         };
-        let server = LocalServer::Vanilla(Box::new(new_server_with(
+        let server = LocalServer::Vanilla(new_server_with_boxed(
             cfg,
             map,
             game,
             vfs.as_ref(),
             &opts.initial_cvars,
             true,
-        )));
-        Self::finish_start(server, vfs, opts)
+        ));
+        Self::finish_start_boxed(server, vfs, opts)
     }
 
     /// Starts a modded local listen server backed by a caller-populated unified [`ServerModHost`]
     /// (hosting `.wasm` mods and/or `.amxx` plugins sharing menus, i18n, admins, storage, and RPC).
+    #[inline(never)]
     pub fn start_with_host(
         map: ServerMap,
         vfs: Option<Vfs>,
         opts: &LocalOptions,
         host: ServerModHost,
     ) -> Result<Self, String> {
+        Self::start_with_host_boxed(map, vfs, opts, host).map(|local| *local)
+    }
+
+    /// Heap-allocated variant of [`Self::start_with_host`].
+    #[inline(never)]
+    pub fn start_with_host_boxed(
+        map: ServerMap,
+        vfs: Option<Vfs>,
+        opts: &LocalOptions,
+        host: ServerModHost,
+    ) -> Result<Box<Self>, String> {
         let mut game = CsGame::new();
         if let Some(vfs) = &vfs {
             game.load_motd(vfs);
@@ -717,34 +774,23 @@ impl LocalGame {
             ..ServerConfig::default()
         };
         let modded = ModdedGame::new(game, host);
-        let server = LocalServer::Modded(Box::new(new_server_with(
+        let server = LocalServer::Modded(new_server_with_boxed(
             cfg,
             map,
             modded,
             vfs.as_ref(),
             &opts.initial_cvars,
             true,
-        )));
-        Self::finish_start(server, vfs, opts)
+        ));
+        Self::finish_start_boxed(server, vfs, opts)
     }
 
-    fn finish_start(
-        mut server: LocalServer,
-        vfs: Option<Vfs>,
+    #[inline(never)]
+    fn build_loopback_connection(
+        endpoint: LoopbackEndpoint,
+        vfs: Option<&Vfs>,
         opts: &LocalOptions,
-    ) -> Result<Self, String> {
-        if let Some(vfs) = &vfs {
-            server.set_available_maps(vfs.list_maps());
-        }
-        if opts.bots > 0 {
-            let _ = server.console_command(&format!("bot_quota {}", opts.bots));
-        }
-        let hub = LoopbackHub::new();
-        let endpoint = hub.connect();
-        let (p2p_chan, p2p) = MultiPeerChannel::new_pair();
-        let mut net = MultiTransport::new();
-        net.add(PeerKind::Loopback, hub);
-        net.add(PeerKind::Web, p2p_chan);
+    ) -> Box<Connection<LoopbackEndpoint>> {
         let cfg = ConnectionConfig::new(
             &opts.player_name,
             76_561_197_960_265_728 + u64::from(endpoint.id()),
@@ -757,14 +803,36 @@ impl LocalGame {
         // As the remote paths do, before the connect so the server's first userinfo has them:
         // the mod capability (`_cs16rs_mods`) and the player's custom spray (`tempdecal.wad`).
         conn.set_userinfo(cs_engine::game::MOD_CAPABILITY_KEY, "1");
-        if let Some(vfs) = &vfs
+        if let Some(vfs) = vfs
             && let Ok(wad) = vfs.read_bytes("tempdecal.wad")
             && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
         {
             let _ = conn.set_custom_spray(wad);
         }
         conn.connect();
-        let mut local = Self {
+        conn
+    }
+
+    #[inline(never)]
+    fn finish_start_boxed(
+        mut server: LocalServer,
+        vfs: Option<Vfs>,
+        opts: &LocalOptions,
+    ) -> Result<Box<Self>, String> {
+        if let Some(vfs) = &vfs {
+            server.set_available_maps(vfs.list_maps());
+        }
+        if opts.bots > 0 {
+            let _ = server.console_command(&format!("bot_quota {}", opts.bots));
+        }
+        let hub = LoopbackHub::new();
+        let endpoint = hub.connect();
+        let (p2p_chan, p2p) = MultiPeerChannel::new_pair();
+        let mut net = MultiTransport::new();
+        net.add(PeerKind::Loopback, hub);
+        net.add(PeerKind::Web, p2p_chan);
+        let conn = Self::build_loopback_connection(endpoint, vfs.as_ref(), opts);
+        let mut local = Box::new(Self {
             server,
             net,
             p2p,
@@ -774,7 +842,7 @@ impl LocalGame {
             python_meta: BTreeMap::new(),
             pending_mod_logs: Vec::new(),
             seen_fault_ids: BTreeSet::new(),
-        };
+        });
         for _ in 0..SIGNON_FRAMES {
             local.step();
             if local.conn.state() == &ConnState::InGame {

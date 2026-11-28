@@ -115,20 +115,43 @@ impl Session {
     }
 
     /// Starts a local game on `map` and signs the client on.
+    #[inline(never)]
     pub fn start_local(vfs: &Vfs, map: &str, opts: &LocalOptions) -> Result<Self, String> {
-        let game = LocalGame::start(vfs, map, opts)?;
+        let game = LocalGame::start_boxed(vfs, map, opts)?;
         let mut s = Self::none();
-        s.kind = Kind::Local {
-            game: Box::new(game),
-            pending: 0.0,
-        };
+        s.kind = Kind::Local { game, pending: 0.0 };
         s.vfs = Some(vfs.clone());
         s.map_name = Some(map.to_string());
         s.setup_connection(opts.player_name.as_str(), true);
         Ok(s)
     }
 
+    #[inline(never)]
+    fn build_remote_connection(
+        transport: UdpTransport,
+        peer: std::net::SocketAddr,
+        cfg: ConnectionConfig,
+        vfs: Option<&Vfs>,
+        vgui_menus: bool,
+    ) -> Box<Connection<UdpTransport>> {
+        let mut conn = Box::new(Connection::new(transport, PeerAddr::Udp(peer), cfg));
+        conn.set_http_fetcher(Box::new(cs_client::http_dl::NativeHttpFetcher::new()));
+        if let Some(v) = vfs {
+            conn.set_files(Box::new(VfsResourceFiles::new(v.clone())));
+            if let Ok(wad) = v.read_bytes("tempdecal.wad")
+                && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
+            {
+                let _ = conn.set_custom_spray(wad);
+            }
+        }
+        conn.set_userinfo("_vgui_menus", if vgui_menus { "1" } else { "0" });
+        conn.set_userinfo(cs_mod_api::MOD_CAPABILITY_KEY, "1");
+        conn.connect();
+        conn
+    }
+
     /// Connects to the server at `addr` (`host`, `host:port`); the answer comes in the frames.
+    #[inline(never)]
     pub fn connect_remote(
         vfs: Option<&Vfs>,
         addr: &str,
@@ -148,24 +171,9 @@ impl Session {
         let transport = UdpTransport::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
         let steam_id = 76_561_197_960_265_728 + u64::from(std::process::id());
         let cfg = ConnectionConfig::new(name, steam_id, &md5_hex(b"cs16-rs client"));
-        let mut conn = Connection::new(transport, PeerAddr::Udp(peer), cfg);
-        conn.set_http_fetcher(Box::new(cs_client::http_dl::NativeHttpFetcher::new()));
-        if let Some(v) = vfs {
-            conn.set_files(Box::new(VfsResourceFiles::new(v.clone())));
-            if let Ok(wad) = v.read_bytes("tempdecal.wad")
-                && cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok()
-            {
-                let _ = conn.set_custom_spray(wad);
-            }
-        }
-        conn.set_userinfo("_vgui_menus", if vgui_menus { "1" } else { "0" });
-        conn.set_userinfo(cs_mod_api::MOD_CAPABILITY_KEY, "1");
-        conn.connect();
+        let conn = Self::build_remote_connection(transport, peer, cfg, vfs, vgui_menus);
         let mut s = Self::none();
-        s.kind = Kind::Remote {
-            conn: Box::new(conn),
-            now: 0.0,
-        };
+        s.kind = Kind::Remote { conn, now: 0.0 };
         s.vfs = vfs.cloned();
         s.setup_connection(name, false);
         Ok(s)
@@ -1115,5 +1123,95 @@ mod tests {
             !frame.entities.is_empty(),
             "the first recorded update is uncompressed, so entities decode"
         );
+    }
+
+    /// Regression test for the Windows 1 MiB default main-thread stack overflow when entering a
+    /// local map in unoptimized `dev` or `--release` builds. Spawns a strict 1 MiB thread (no
+    /// `RUST_MIN_STACK` override) and runs `Session::start_local` with 9 ZBots + 50 steps across
+    /// `dm_rusthouse` (clean-room instant demo) and retail `de_dust2` + `cs_office`.
+    #[test]
+    fn session_start_local_fits_within_1mib_stack_with_9_bots() {
+        const ONE_MIB: usize = 1024 * 1024;
+        let require_retail = std::env::var("CS16_REQUIRE_RETAIL").is_ok_and(|v| v == "1");
+
+        // 1. Always exercise clean-room `dm_rusthouse` on a strict 1 MiB thread.
+        let demo_handle = std::thread::Builder::new()
+            .name("session-1mib-dm_rusthouse".to_string())
+            .stack_size(ONE_MIB)
+            .spawn(|| {
+                let pack = cs_assets::demo_pack::build_instant_demo_pack();
+                let vfs = pack.to_vfs();
+                let opts = LocalOptions {
+                    bots: 9,
+                    max_clients: 16,
+                    text_menus: true,
+                    ..LocalOptions::default()
+                };
+                let mut s = Session::start_local(&vfs, cs_assets::demo_pack::DEMO_MAP_NAME, &opts)
+                    .expect("Session::start_local(dm_rusthouse) on 1 MiB stack");
+                assert!(s.in_game(), "dm_rusthouse should reach InGame");
+                for _ in 0..50 {
+                    s.advance(FRAME_SECS);
+                }
+                assert!(s.in_game(), "dm_rusthouse still InGame after 50 steps");
+                s.close();
+            })
+            .expect("spawn 1 MiB thread for dm_rusthouse");
+        demo_handle
+            .join()
+            .expect("1 MiB dm_rusthouse thread must not panic or overflow stack");
+
+        // 2. Exercise retail `de_dust2` and `cs_office` when Steam Half-Life is present
+        //    (mandatory when `CS16_REQUIRE_RETAIL=1`).
+        let vfs = match Vfs::discover(None, VfsConfig::default()) {
+            Ok(v) => v,
+            Err(err) => {
+                assert!(
+                    !require_retail,
+                    "CS16_REQUIRE_RETAIL=1 but no retail install was found: {err}"
+                );
+                eprintln!("SKIPPED retail 1 MiB stack check: {err}");
+                return;
+            }
+        };
+
+        for map_name in ["de_dust2", "cs_office"] {
+            let map_path = format!("maps/{map_name}.bsp");
+            if !vfs.exists(&map_path) {
+                assert!(
+                    !require_retail,
+                    "CS16_REQUIRE_RETAIL=1 but {map_path} is missing"
+                );
+                eprintln!("SKIPPED retail 1 MiB stack check: {map_path} missing");
+                continue;
+            }
+            let thread_vfs = vfs.clone();
+            let map_owned = map_name.to_string();
+            let handle = std::thread::Builder::new()
+                .name(format!("session-1mib-{map_name}"))
+                .stack_size(ONE_MIB)
+                .spawn(move || {
+                    let opts = LocalOptions {
+                        bots: 9,
+                        max_clients: 16,
+                        text_menus: true,
+                        ..LocalOptions::default()
+                    };
+                    let mut s = Session::start_local(&thread_vfs, &map_owned, &opts)
+                        .unwrap_or_else(|e| {
+                            panic!("Session::start_local({map_owned}) on 1 MiB stack failed: {e}")
+                        });
+                    assert!(s.in_game(), "{map_owned} should reach InGame");
+                    for _ in 0..50 {
+                        s.advance(FRAME_SECS);
+                    }
+                    assert!(s.in_game(), "{map_owned} still InGame after 50 steps");
+                    s.close();
+                })
+                .expect("spawn 1 MiB thread");
+            handle
+                .join()
+                .unwrap_or_else(|_| panic!("1 MiB {map_name} thread panicked"));
+        }
     }
 }
