@@ -179,8 +179,10 @@ fn sound_entities_ambient_speaker_and_soundent() {
         .any(|m| matches!(m, SvcMessage::Sound { .. }));
     assert!(got_ambient_or_pa, "ambient_generic/speaker should emit sound");
 
-    let room = b.run(|_, eng| eng.cvar_f32("room_type"));
-    assert_eq!(room, 14.0, "env_sound should set room_type near player");
+    // `CEnvSound::Think` sets the player's own room (`m_flSndRoomtype`), not the server's
+    // `room_type` cvar.
+    let room = b.run(|game, _| game.state().players[0].as_ref().unwrap().snd_roomtype);
+    assert_eq!(room, 14.0, "env_sound should set the room type of the player near it");
 }
 
 #[test]
@@ -225,6 +227,7 @@ fn env_beam_lightning_and_laser() {
         entity(&[
             ("classname", "env_beam"),
             ("targetname", "beam2"),
+            ("texture", "sprites/laserbeam.spr"),
             ("LightningStart", "b_start"),
             ("LightningEnd", "b_end"),
             ("spawnflags", "18"), // TOGGLE + SPARKSTART
@@ -389,18 +392,20 @@ fn env_render_shooter_blood_bubbles_and_funnel() {
     });
     b.step(20);
 
-    let mut saw_breakmodel = false;
-    let mut saw_blood = false;
-    for m in b.probe.messages() {
-        if let SvcMessage::TempEntity { te_type, .. } = m {
-            match *te_type {
-                te::BREAKMODEL => saw_breakmodel = true,
-                te::BLOODSPRITE | te::BLOODSTREAM => saw_blood = true,
-                _ => {}
-            }
-        }
-    }
-    assert!(saw_breakmodel, "env_shooter/gibshooter/env_debris should emit TE_BREAKMODEL");
+    let saw_blood = b.probe.messages().iter().any(|m| {
+        matches!(
+            m,
+            SvcMessage::TempEntity { te_type, .. }
+                if *te_type == te::BLOODSPRITE || *te_type == te::BLOODSTREAM
+        )
+    });
+    // The shooters throw `gib` entities now (`CGib`), not a `TE_BREAKMODEL`.
+    b.run(|_, eng| {
+        assert!(
+            eng.find_by_classname(None, "gib").is_some(),
+            "env_shooter/gibshooter/env_debris should throw gib entities"
+        );
+    });
     assert!(saw_blood, "env_blood should emit TE_BLOODSPRITE");
 
     b.run(|_, eng| {
@@ -500,7 +505,8 @@ fn item_kevlar_assaultsuit_and_generic() {
             assert_eq!(p.armor, 100.0);
             assert_eq!(p.kevlar, ArmorType::VestHelm);
         }
-        assert!(eng.find_by_classname(None, "item_generic").is_some());
+        // Retail `mp.dll` exports no `item_generic`: the engine frees such an entity.
+        assert!(eng.find_by_classname(None, "item_generic").is_none());
 
         game.restart_round_now(eng);
         assert_eq!(eng.ent(kevlar_id).unwrap().effects & EF_NODRAW, 0);
@@ -550,8 +556,9 @@ fn env_sound_sends_svc_roomtype_and_ambient_generic_ramps() {
         ]),
     ];
 
+    // The zone takes the player over once, at its first think (up to 0.5 s after the spawn),
+    // so the message is looked for from the start.
     let mut b = setup_bench(extra, 1, false);
-    b.probe.clear_messages();
     b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         eng.set_origin(p0, Vec3::ZERO);

@@ -1447,7 +1447,10 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
     apply_infinite_ammo(w);
 
     let use_decrement = b.use_decrement();
-    if usable & IN_ATTACK2 != 0 && can_attack(w.weapon.next_secondary_attack, 0.0, use_decrement) {
+    // `CanAttack(time, gpGlobals->time, UseDecrement())`: a weapon the client does not predict
+    // (the `cycler_weapon`) keeps absolute times.
+    let curtime = w.now();
+    if usable & IN_ATTACK2 != 0 && can_attack(w.weapon.next_secondary_attack, curtime, use_decrement) {
         if w.info().is_some_and(|i| i.ammo2.is_some()) && w.ammo(w.weapon.secondary_ammo_type) == 0
         {
             w.weapon.fire_on_empty = true;
@@ -1455,7 +1458,7 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
         b.secondary_attack(w);
         w.clear_button(IN_ATTACK2);
     } else if w.button() & IN_ATTACK != 0
-        && can_attack(w.weapon.next_primary_attack, 0.0, use_decrement)
+        && can_attack(w.weapon.next_primary_attack, curtime, use_decrement)
     {
         let has_ammo1 = w.info().is_some_and(|i| i.ammo1.is_some());
         if (w.weapon.clip == 0 && has_ammo1)

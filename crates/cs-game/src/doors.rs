@@ -7,9 +7,12 @@ use cs_engine::{EdictId, EngineApi};
 use glam::Vec3;
 
 use crate::GameState;
-use crate::entity::{FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, use_entity};
+use crate::entity::{
+    DoorBlockSource, FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, use_entity,
+    with_entity,
+};
 use crate::menus::atoi;
-use crate::player::{self, ATTN_NORM, PITCH_NORM, dmg, player_slot};
+use crate::player::{ATTN_NORM, PITCH_NORM, dmg, player_slot};
 use crate::targets::{is_master_triggered, use_targets};
 use crate::world::{atof, brush_model_number, set_movedir};
 
@@ -121,6 +124,60 @@ fn door_solid(eng: &EngineApi<'_>, id: EdictId, passable: bool) -> Option<u8> {
     }
 }
 
+/// The "Block all door pieces with the same targetname here" loop of `CBaseDoor::Blocked`
+/// (`mp.dll` `0x1006d880`): every other `func_door` / `func_door_rotating` sharing this door's
+/// `targetname` whose `wait >= 0` is realigned when it moves exactly like this door, then this
+/// door's moving sound is stopped (unless the silent bit 31 is set) and the partner is
+/// reversed.
+fn door_block_partners(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    id: EdictId,
+    move_sound: Option<&str>,
+) {
+    let Some(src) = eng.ent(id).map(|v| {
+        (
+            v.targetname.clone(),
+            DoorBlockSource {
+                origin: v.origin,
+                angles: v.angles,
+                velocity: v.velocity,
+                avelocity: v.avelocity,
+            },
+            v.spawnflags,
+        )
+    }) else {
+        return;
+    };
+    let (targetname, source, spawnflags) = src;
+    if targetname.is_empty() {
+        return;
+    }
+    let mut after = None;
+    while let Some(partner) = crate::targets::find_by_targetname(eng, after, &targetname) {
+        after = Some(partner);
+        if partner == id {
+            continue;
+        }
+        let is_door = eng
+            .ent(partner)
+            .is_some_and(|v| v.classname == "func_door" || v.classname == "func_door_rotating");
+        if !is_door {
+            continue;
+        }
+        let mut handled = false;
+        with_entity(g, eng, partner, |entity, g, eng| {
+            handled = entity.door_block_partner(g, eng, partner, &source);
+        });
+        if handled
+            && spawnflags & SF_DOOR_ACTUALLY_WATER == 0
+            && let Some(s) = move_sound
+        {
+            eng.stop_sound(id, CHAN_STATIC, s);
+        }
+    }
+}
+
 /// Sliding brush door (`func_door`) and non-solid water brush (`func_water`).
 pub(crate) struct FuncDoor {
     class: &'static str,
@@ -138,6 +195,8 @@ pub(crate) struct FuncDoor {
     start_open: bool,
     is_water: bool,
     state: DoorState,
+    /// `CBaseDoor::m_flBlockedTime`: `Blocked` reverses the door at most every 0.25 s.
+    blocked_time: f32,
 }
 
 impl FuncDoor {
@@ -158,6 +217,7 @@ impl FuncDoor {
             start_open: false,
             is_water: false,
             state: DoorState::AtBottom,
+            blocked_time: 0.0,
         }
     }
 
@@ -442,36 +502,58 @@ impl GameEntity for FuncDoor {
     }
 
     fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if self.damage > 0.0
-            && let Some(slot) = player_slot(g, eng, other)
-        {
-            player::take_damage(
+        // `CBaseDoor::Blocked` (`mp.dll` `0x1006d880`).
+        if self.damage != 0.0 {
+            crate::entity::take_damage_of(
                 g,
                 eng,
-                slot as u8,
+                other,
                 Some(id),
                 Some(id),
                 self.damage,
                 dmg::CRUSH,
             );
         }
-        if eng
-            .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_DOOR_NO_AUTO_RETURN != 0)
-        {
+        let now = eng.time() as f32;
+        if now - self.blocked_time < 0.25 {
             return;
         }
-        match self.state {
-            DoorState::GoingUp => {
-                self.go_down(eng, id);
-                self.trigger_touching_unnamed_partners(g, eng, id, Some(other), UseType::Off);
-            }
-            DoorState::GoingDown => {
+        self.blocked_time = now;
+        if self.wait >= 0.0 {
+            if self.state == DoorState::GoingDown {
                 self.go_up(eng, id);
-                self.trigger_touching_unnamed_partners(g, eng, id, Some(other), UseType::On);
+            } else {
+                self.go_down(eng, id);
             }
-            _ => {}
         }
+        let move_sound = self.move_sound.clone();
+        door_block_partners(g, eng, id, move_sound.as_deref());
+    }
+
+    fn door_block_partner(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        src: &DoorBlockSource,
+    ) -> bool {
+        if self.class != "func_door" || self.wait < 0.0 {
+            return false;
+        }
+        if let Some(v) = eng.ent_mut(id)
+            && v.velocity == src.velocity
+            && v.avelocity == src.avelocity
+        {
+            // "set origin to realign normal doors"
+            v.origin = src.origin;
+            v.velocity = Vec3::ZERO;
+        }
+        if self.state == DoorState::GoingDown {
+            self.go_up(eng, id);
+        } else {
+            self.go_down(eng, id);
+        }
+        true
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
@@ -505,6 +587,8 @@ pub(crate) struct FuncDoorRotating {
     oneway: bool,
     start_open: bool,
     state: DoorState,
+    /// `CBaseDoor::m_flBlockedTime` (see [`FuncDoor`]).
+    blocked_time: f32,
 }
 
 impl Default for FuncDoorRotating {
@@ -525,6 +609,7 @@ impl Default for FuncDoorRotating {
             oneway: false,
             start_open: false,
             state: DoorState::AtBottom,
+            blocked_time: 0.0,
         }
     }
 }
@@ -563,6 +648,17 @@ impl FuncDoorRotating {
         let cross = los_xy.x * door_xy.y - los_xy.y * door_xy.x;
         let sign = if cross >= 0.0 { 1.0 } else { -1.0 };
         self.open_angles = self.angle1 + self.axis * (self.distance.abs() * sign);
+    }
+
+    /// `if (m_toggle_state == TS_GOING_DOWN) DoorGoUp(); else DoorGoDown();` of
+    /// `CBaseDoor::Blocked`, for the rotating door.
+    fn reverse_for_block(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.state == DoorState::GoingDown {
+            let dest = self.open_angles;
+            self.move_angles(eng, id, dest, DoorState::GoingUp);
+        } else {
+            self.move_angles(eng, id, self.angle1, DoorState::GoingDown);
+        }
     }
 
     fn move_angles(
@@ -765,32 +861,50 @@ impl GameEntity for FuncDoorRotating {
     }
 
     fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if self.damage > 0.0
-            && let Some(slot) = player_slot(g, eng, other)
-        {
-            player::take_damage(
+        // `CBaseDoor::Blocked` (`mp.dll` `0x1006d880`), shared by `CRotDoor`.
+        if self.damage != 0.0 {
+            crate::entity::take_damage_of(
                 g,
                 eng,
-                slot as u8,
+                other,
                 Some(id),
                 Some(id),
                 self.damage,
                 dmg::CRUSH,
             );
         }
-        if eng
-            .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_DOOR_NO_AUTO_RETURN == 0)
-        {
-            match self.state {
-                DoorState::GoingUp => self.move_angles(eng, id, self.angle1, DoorState::GoingDown),
-                DoorState::GoingDown => {
-                    let dest = self.open_angles;
-                    self.move_angles(eng, id, dest, DoorState::GoingUp);
-                }
-                _ => {}
-            }
+        let now = eng.time() as f32;
+        if now - self.blocked_time < 0.25 {
+            return;
         }
+        self.blocked_time = now;
+        if self.wait >= 0.0 {
+            self.reverse_for_block(eng, id);
+        }
+        let move_sound = self.move_sound.clone();
+        door_block_partners(g, eng, id, move_sound.as_deref());
+    }
+
+    fn door_block_partner(
+        &mut self,
+        _g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        src: &DoorBlockSource,
+    ) -> bool {
+        if self.wait < 0.0 {
+            return false;
+        }
+        if let Some(v) = eng.ent_mut(id)
+            && v.velocity == src.velocity
+            && v.avelocity == src.avelocity
+        {
+            // "set angles to realign rotating doors"
+            v.angles = src.angles;
+            v.avelocity = Vec3::ZERO;
+        }
+        self.reverse_for_block(eng, id);
+        true
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {

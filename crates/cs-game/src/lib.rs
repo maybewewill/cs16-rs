@@ -18,11 +18,13 @@ pub mod bullets;
 pub mod buttons;
 pub mod buy;
 pub mod chat;
+pub mod cycler;
 pub mod doors;
 pub mod encoders;
 pub mod entity;
 pub mod env;
 pub mod fullpack;
+pub mod gibs;
 pub mod grenade;
 mod hint;
 pub mod hostage;
@@ -146,6 +148,9 @@ pub struct GameState {
     pub(crate) map_fog: Option<([u8; 3], f32)>,
     /// Active map weather from `env_rain`/`func_rain` (`1`) or `env_snow`/`func_snow` (`2`).
     pub(crate) weather: u8,
+    /// `sv.lastcheck` and `sv.lastchecktime` of the engine's `PF_FindClientInPvs`: the client it
+    /// currently offers, and when it picked it (`env_sound` asks for it, see [`env`]).
+    pub(crate) client_check: (usize, f64),
     /// `bodyque` corpse ring edicts and next slot index.
     pub(crate) bodyque: Vec<EdictId>,
     pub(crate) bodyque_head: usize,
@@ -203,6 +208,7 @@ impl GameState {
             global_states: std::collections::BTreeMap::new(),
             map_fog: None,
             weather: 0,
+            client_check: (0, 0.0),
             bodyque: Vec::new(),
             bodyque_head: 0,
             world_sounds: Vec::new(),
@@ -241,6 +247,7 @@ impl GameState {
         self.global_states.clear();
         self.map_fog = None;
         self.weather = 0;
+        self.client_check = (0, 0.0);
         self.bodyque.clear();
         self.bodyque_head = 0;
         self.world_sounds.clear();
@@ -970,6 +977,21 @@ impl CsGame {
         });
     }
 
+    /// Uses the entity `id` with the use type `use_type` (no activator). For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_use_entity_typed(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        use_type: crate::entity::UseType,
+    ) {
+        entity::with_entity(&mut self.state, eng, id, |entity, g, eng| {
+            entity.use_(g, eng, id, None, None, use_type, 0.0);
+        });
+    }
+
     /// Damages entity `id` as `TakeDamage` for tests (`test-hooks`).
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -1177,6 +1199,18 @@ impl GameDll for CsGame {
         zones::check_map_info(&mut self.state);
         // `WriteSigonMessages`, after `LinkUserMessages`: the HUD's weapon table.
         inventory::write_sigon_messages(eng);
+        // `ServerActivate`: `Activate()` of every entity that is not dormant.
+        for id in eng.entity_ids() {
+            if eng
+                .ent(id)
+                .is_none_or(|v| v.flags & cs_engine::consts::FL_DORMANT != 0)
+            {
+                continue;
+            }
+            entity::with_entity(&mut self.state, eng, id, |entity, g, eng| {
+                entity.activate(g, eng, id);
+            });
+        }
     }
 
     fn server_deactivate(&mut self, _eng: &mut EngineApi<'_>) {

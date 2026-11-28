@@ -1,7 +1,7 @@
 //! Environment, sprite, beam, explosion, fog, weather, lighting, and sound entities
 //! ported from ReGameDLL_CS (`effects.cpp`, `lights.cpp`, `sound.cpp`, `globals.cpp`).
 
-use cs_engine::consts::{FL_CUSTOMENTITY, MOVETYPE_NONE, SOLID_BBOX, SOLID_NOT};
+use cs_engine::consts::{FL_CUSTOMENTITY, MOVETYPE_NONE, SOLID_NOT};
 use cs_engine::{EdictId, EngineApi, MoveFilter, MsgDest};
 use cs_proto48::messages::{SND_FL_CHANGE_PITCH, SND_FL_CHANGE_VOL, SND_FL_STOP, svc};
 use cs_proto48::tempent::{self, BeamParams, explflag};
@@ -47,7 +47,6 @@ const SF_RENDER_MASKCOLOR: u32 = 1 << 3;
 const SF_MESSAGE_ONCE: u32 = 1 << 0;
 const SF_MESSAGE_ALL: u32 = 1 << 1;
 
-const SF_GIBSHOOTER_REPEATABLE: u32 = 1 << 0;
 
 const SF_BLOOD_STREAM: u32 = 1 << 1;
 
@@ -91,14 +90,44 @@ fn precache_nonempty_sound(eng: &mut EngineApi<'_>, sound: &str) {
     }
 }
 
-/// Animated / toggleable map sprite (`env_sprite`, `CSprite`).
+/// Animated / toggleable map sprite (`env_sprite`, `CSprite`, `mp.dll` Spawn 0x10073540, Use
+/// 0x10074d60).
 #[derive(Default)]
 pub(crate) struct EnvSprite {
+    /// `m_maxFrame`: `MODEL_FRAMES - 1`.
+    max_frame: f32,
+    /// `m_lastTime`.
+    last_time: f32,
     start_on: bool,
-    active: bool,
-    once: bool,
-    framerate: f32,
-    max_frames: f32,
+    /// Whether `AnimateThink` is the think function (`TurnOn` sets it, `TurnOff` stops it).
+    animating: bool,
+}
+
+impl EnvSprite {
+    /// `CSprite::TurnOn`: shown, and animated when it has a frame rate and frames (or is `ONCE`).
+    fn turn_on(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let now = eng.time();
+        let Some(v) = eng.ent_mut(id) else {
+            return;
+        };
+        v.effects = 0;
+        self.animating = false;
+        if (v.framerate != 0.0 && self.max_frame > 1.0) || v.spawnflags & SF_SPRITE_ONCE != 0 {
+            self.animating = true;
+            v.nextthink = now;
+            self.last_time = now as f32;
+        }
+        v.frame = 0.0;
+    }
+
+    /// `CSprite::TurnOff`.
+    fn turn_off(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(v) = eng.ent_mut(id) {
+            v.effects = EF_NODRAW;
+            v.nextthink = 0.0;
+        }
+        self.animating = false;
+    }
 }
 
 impl GameEntity for EnvSprite {
@@ -110,36 +139,32 @@ impl GameEntity for EnvSprite {
         let model = key_str(keys, "model").unwrap_or("sprites/glow01.spr");
         precache_nonempty_model(eng, model);
         eng.set_model(id, model);
-        let model_idx = eng.ent(id).map_or(0, |v| v.modelindex);
-        self.max_frames = eng.model_frames(model_idx).max(1) as f32;
-        self.framerate = key_str(keys, "framerate").map(atof).unwrap_or(10.0);
-        let scale = key_str(keys, "scale").map(atof).unwrap_or(1.0);
-        let rendermode = atoi(key_str(keys, "rendermode").unwrap_or("0")).clamp(0, 255) as u8;
-        let renderamt = atoi(key_str(keys, "renderamt").unwrap_or("255")).clamp(0, 255) as u8;
-        let rendercolor = key_str(keys, "rendercolor").map_or([255, 255, 255], parse_rgb);
-
+        let modelindex = eng.ent(id).map_or(0, |v| v.modelindex);
+        self.max_frame = eng.model_frames(modelindex) as f32 - 1.0;
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.solid = SOLID_NOT;
         v.movetype = MOVETYPE_NONE;
-        v.scale = scale;
-        v.framerate = self.framerate;
-        v.rendermode = rendermode;
-        v.renderamt = renderamt;
-        v.rendercolor = rendercolor;
-        self.once = v.spawnflags & SF_SPRITE_ONCE != 0;
-        self.start_on = v.spawnflags & SF_SPRITE_STARTON != 0 || v.targetname.is_empty();
-        self.active = self.start_on;
-        if !self.active {
-            v.effects |= EF_NODRAW;
-        } else if self.framerate > 0.0 && self.max_frames > 1.0 {
-            v.nextthink = v.ltime + 0.1;
+        v.effects = 0;
+        v.frame = 0.0;
+        let (named, starton) = (!v.targetname.is_empty(), v.spawnflags & SF_SPRITE_STARTON != 0);
+        // Worldcraft only sets y rotation, copy to Z.
+        if v.angles.y != 0.0 && v.angles.z == 0.0 {
+            v.angles.z = v.angles.y;
+            v.angles.y = 0.0;
+        }
+        self.start_on = !named || starton;
+        if self.start_on {
+            self.turn_on(eng, id);
+        } else {
+            self.turn_off(eng, id);
         }
         eng.link_entity(id, false);
         true
     }
 
+    /// `CSprite::Use`: `ShouldToggle(useType, on)`, then `TurnOn` / `TurnOff`.
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -150,62 +175,57 @@ impl GameEntity for EnvSprite {
         use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
+        let on = eng.ent(id).is_some_and(|v| v.effects != EF_NODRAW);
+        let want = match use_type {
             UseType::On => true,
             UseType::Off => false,
-            UseType::Toggle | UseType::Set => !self.active,
+            UseType::Toggle | UseType::Set => !on,
         };
-        let active = self.active;
-        let rate = self.framerate;
-        let animate = rate > 0.0 && self.max_frames > 1.0;
-        if let Some(v) = eng.ent_mut(id) {
-            if active {
-                v.effects &= !EF_NODRAW;
-                if animate {
-                    v.nextthink = v.ltime + 0.1;
-                }
-            } else {
-                v.effects |= EF_NODRAW;
-                v.nextthink = 0.0;
-            }
+        if want == on {
+            return;
+        }
+        if want {
+            self.turn_on(eng, id);
+        } else {
+            self.turn_off(eng, id);
         }
     }
 
+    /// `CSprite::AnimateThink` and `Animate`.
     fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active || self.max_frames <= 1.0 {
+        if !self.animating {
             return;
         }
-        let once = self.once;
-        let rate = self.framerate;
-        let max_frames = self.max_frames;
+        let now = eng.time();
+        let delta = now as f32 - self.last_time;
+        let max_frame = self.max_frame;
+        let mut off = false;
         if let Some(v) = eng.ent_mut(id) {
-            v.frame += rate * 0.1;
-            if v.frame >= max_frames {
-                if once {
-                    self.active = false;
-                    v.effects |= EF_NODRAW;
-                    v.nextthink = 0.0;
-                    return;
+            v.frame += v.framerate * delta;
+            if v.frame > max_frame {
+                if v.spawnflags & SF_SPRITE_ONCE != 0 {
+                    off = true;
+                } else if max_frame > 0.0 {
+                    v.frame %= max_frame;
                 }
-                v.frame %= max_frames;
             }
-            v.nextthink = v.ltime + 0.1;
         }
+        if off {
+            self.turn_off(eng, id);
+        }
+        if self.animating
+            && let Some(v) = eng.ent_mut(id)
+        {
+            v.nextthink = now + 0.1;
+        }
+        self.last_time = now as f32;
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.active = self.start_on;
-        let active = self.active;
-        let animate = self.framerate > 0.0 && self.max_frames > 1.0;
-        if let Some(v) = eng.ent_mut(id) {
-            v.frame = 0.0;
-            if active {
-                v.effects &= !EF_NODRAW;
-                v.nextthink = if animate { v.ltime + 0.1 } else { 0.0 };
-            } else {
-                v.effects |= EF_NODRAW;
-                v.nextthink = 0.0;
-            }
+        if self.start_on {
+            self.turn_on(eng, id);
+        } else {
+            self.turn_off(eng, id);
         }
     }
 }
@@ -289,135 +309,6 @@ impl GameEntity for EnvBombGlow {
     }
 }
 
-/// Decorative cycling model or sprite (`cycler`, `cycler_sprite`).
-pub(crate) struct Cycler {
-    class: &'static str,
-    spawn_rendermode: u8,
-    spawn_renderamt: u8,
-    spawn_renderfx: u8,
-    spawn_rendercolor: [u8; 3],
-    spawn_sequence: u16,
-    spawn_framerate: f32,
-    spawn_body: u8,
-    spawn_skin: i16,
-}
-
-impl Cycler {
-    pub(crate) fn new(class: &'static str) -> Self {
-        Self {
-            class,
-            spawn_rendermode: 0,
-            spawn_renderamt: 0,
-            spawn_renderfx: 0,
-            spawn_rendercolor: [0; 3],
-            spawn_sequence: 0,
-            spawn_framerate: 1.0,
-            spawn_body: 0,
-            spawn_skin: 0,
-        }
-    }
-}
-
-impl GameEntity for Cycler {
-    fn classname(&self) -> &'static str {
-        self.class
-    }
-
-    fn takes_damage(&self) -> bool {
-        self.class == "cycler"
-    }
-
-    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        let model = key_str(keys, "model").unwrap_or("models/player.mdl");
-        precache_nonempty_model(eng, model);
-        eng.set_model(id, model);
-        let solid = if self.class == "cycler" {
-            SOLID_BBOX
-        } else {
-            SOLID_NOT
-        };
-        let framerate = key_str(keys, "framerate").map(atof).unwrap_or(1.0);
-        let sequence =
-            key_str(keys, "sequence").map(|s| atoi(s).clamp(0, i32::from(u16::MAX)) as u16);
-        let body = key_str(keys, "body").map(|s| atoi(s).clamp(0, 255) as u8);
-        let skin = key_str(keys, "skin")
-            .map(|s| atoi(s).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
-        let animtime = key_str(keys, "animtime")
-            .map(atof)
-            .unwrap_or_else(|| eng.time() as f32);
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = solid;
-            v.movetype = MOVETYPE_NONE;
-            v.framerate = framerate;
-            v.animtime = animtime;
-            if let Some(seq) = sequence {
-                v.sequence = seq;
-            }
-            if let Some(b) = body {
-                v.body = b;
-            }
-            if let Some(sk) = skin {
-                v.skin = sk;
-            }
-            self.spawn_rendermode = v.rendermode;
-            self.spawn_renderamt = v.renderamt;
-            self.spawn_renderfx = v.renderfx;
-            self.spawn_rendercolor = v.rendercolor;
-            self.spawn_sequence = v.sequence;
-            self.spawn_framerate = v.framerate;
-            self.spawn_body = v.body;
-            self.spawn_skin = v.skin;
-        }
-        eng.link_entity(id, false);
-        true
-    }
-
-    fn use_(
-        &mut self,
-        _g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        _activator: Option<EdictId>,
-        _caller: Option<EdictId>,
-        _use_type: UseType,
-        _value: f32,
-    ) {
-        if let Some(v) = eng.ent_mut(id) {
-            v.sequence = (v.sequence + 1) % 8;
-        }
-    }
-
-    fn take_damage(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        _inflictor: Option<EdictId>,
-        attacker: Option<EdictId>,
-        _damage: f32,
-        _bits: u32,
-    ) -> bool {
-        self.use_(g, eng, id, attacker, attacker, UseType::Toggle, 0.0);
-        true
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let now = eng.time() as f32;
-        if let Some(v) = eng.ent_mut(id) {
-            v.rendermode = self.spawn_rendermode;
-            v.renderamt = self.spawn_renderamt;
-            v.renderfx = self.spawn_renderfx;
-            v.rendercolor = self.spawn_rendercolor;
-            v.sequence = self.spawn_sequence;
-            v.framerate = self.spawn_framerate;
-            v.body = self.spawn_body;
-            v.skin = self.spawn_skin;
-            v.animtime = now;
-            v.effects &= !EF_NODRAW;
-        }
-    }
-}
-
 /// Corpse queue ring slot (`bodyque`, `CBodyQue`).
 pub(crate) struct BodyQue;
 
@@ -460,7 +351,26 @@ pub(crate) struct BeamEntity {
     start_on: bool,
     active: bool,
     toggle: bool,
+    /// `CLightning::ServerSide()` (`m_life == 0` and no `SF_BEAM_RING`) of `env_beam` /
+    /// `env_lightning`: a beam entity the client draws itself (`FL_CUSTOMENTITY`), no strikes.
+    server_side: bool,
+    /// `m_speed` (`TextureScroll`) and `m_frameStart` (`framestart`).
+    scroll: f32,
+    frame_start: f32,
+    /// What `BeamUpdateVars` made of the two ends: start and end entity of an entity beam,
+    /// or the entity at the far end of an `BEAM_ENTPOINT` beam.
+    start_ent: Option<EdictId>,
+    end_ent: Option<EdictId>,
+    dmg_time: f64,
 }
+
+/// `BEAM_POINTS`, `BEAM_ENTPOINT` and `BEAM_ENTS` (`const.h`).
+const BEAM_POINTS: u8 = 0;
+const BEAM_ENTPOINT: u8 = 1;
+const BEAM_ENTS: u8 = 2;
+const SF_BEAM_RING: u32 = 1 << 3;
+/// `DMG_ENERGYBEAM`.
+const DMG_ENERGYBEAM: u32 = 1 << 10;
 
 impl BeamEntity {
     pub(crate) fn new(class: &'static str) -> Self {
@@ -479,7 +389,162 @@ impl BeamEntity {
             start_on: false,
             active: false,
             toggle: false,
+            server_side: false,
+            scroll: 0.0,
+            frame_start: 0.0,
+            start_ent: None,
+            end_ent: None,
+            dmg_time: 0.0,
         }
+    }
+
+    /// `IsPointEntity` (`mp.dll` 0x10070980): no model, or an `info_target`, `info_landmark` or
+    /// `path_corner`.
+    fn is_point_entity(eng: &EngineApi<'_>, ent: Option<EdictId>) -> bool {
+        let Some(v) = ent.and_then(|e| eng.ent(e)) else {
+            // A missing end is the world, which has a model.
+            return false;
+        };
+        v.modelindex == 0
+            || matches!(
+                v.classname.as_str(),
+                "info_target" | "info_landmark" | "path_corner"
+            )
+    }
+
+    /// `CLightning::BeamUpdateVars` (0x1006fe60), run by `Activate` for a server-side beam: the
+    /// beam type and its two ends in `origin`, `angles`, `sequence` / `skin` and `owner` /
+    /// `aiment`, the width, noise, frame and scroll in `scale`, `body`, `frame` and
+    /// `animtime`, then `RelinkBeam`.
+    fn beam_update_vars(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let mut start = find_by_targetname(eng, None, &self.start_target);
+        let mut end = find_by_targetname(eng, None, &self.end_target);
+        let start_point = Self::is_point_entity(eng, start);
+        let end_point = Self::is_point_entity(eng, end);
+        let texture_index = eng.model_index(&self.texture).unwrap_or(0);
+        let mut beam_type = BEAM_ENTS;
+        let mut points = false;
+        if start_point {
+            beam_type = if end_point { BEAM_POINTS } else { BEAM_ENTPOINT };
+            points = true;
+        } else if end_point {
+            std::mem::swap(&mut start, &mut end);
+            beam_type = BEAM_ENTPOINT;
+            points = true;
+        }
+        let start_origin = start.and_then(|s| eng.ent(s)).map(|v| v.origin);
+        let end_origin = end.and_then(|s| eng.ent(s)).map(|v| v.origin);
+        self.start_ent = start;
+        self.end_ent = end;
+        let (width, noise, frame, scroll) =
+            (f32::from(self.width), self.noise, self.frame_start, self.scroll);
+        let Some(v) = eng.ent_mut(id) else {
+            return;
+        };
+        v.skin = 0;
+        v.sequence = 0;
+        v.flags |= FL_CUSTOMENTITY;
+        v.modelindex = texture_index;
+        v.model = self.texture.clone();
+        v.rendermode = beam_type;
+        if points {
+            if let Some(o) = start_origin {
+                v.origin = o;
+            }
+            if beam_type == BEAM_ENTPOINT {
+                // `SetEndEntity`.
+                v.skin = end.map_or(0, |e| (e.index & 0x0FFF) as i16);
+                v.aiment = end;
+            } else if let Some(o) = end_origin {
+                // `SetEndPos`.
+                v.angles = o;
+            }
+        } else {
+            // `SetStartEntity` / `SetEndEntity`.
+            v.sequence = start.map_or(0, |s| s.index & 0x0FFF);
+            v.owner = start;
+            v.skin = end.map_or(0, |e| (e.index & 0x0FFF) as i16);
+            v.aiment = end;
+        }
+        v.scale = width;
+        v.body = noise;
+        v.frame = frame;
+        v.animtime = scroll;
+        let sf = v.spawnflags;
+        if sf & 0x80 != 0 {
+            v.rendermode = (v.rendermode & 0x0F) | 0x40; // BEAM_FSHADEIN
+        } else if sf & 0x100 != 0 {
+            v.rendermode = (v.rendermode & 0x0F) | 0x80; // BEAM_FSHADEOUT
+        }
+        self.relink_beam(eng, id);
+    }
+
+    /// `GetStartPos` / `GetEndPos` of the beam entity.
+    fn beam_ends(&self, eng: &EngineApi<'_>, id: EdictId) -> Option<(Vec3, Vec3)> {
+        let v = eng.ent(id)?;
+        let kind = v.rendermode & 0x0F;
+        let start = if kind == BEAM_ENTS {
+            self.start_ent
+                .and_then(|s| eng.ent(s))
+                .map_or(v.origin, |s| s.origin)
+        } else {
+            v.origin
+        };
+        let end = if kind == BEAM_POINTS || kind == 3 {
+            v.angles
+        } else {
+            self.end_ent
+                .and_then(|s| eng.ent(s))
+                .map_or(v.angles, |s| s.origin)
+        };
+        Some((start, end))
+    }
+
+    /// `CBeam::RelinkBeam`: the box around both ends, in the beam's own frame.
+    fn relink_beam(&self, eng: &mut EngineApi<'_>, id: EdictId) {
+        let Some((start, end)) = self.beam_ends(eng, id) else {
+            return;
+        };
+        let Some(origin) = eng.ent(id).map(|v| v.origin) else {
+            return;
+        };
+        eng.set_size(id, start.min(end) - origin, start.max(end) - origin);
+        eng.set_origin(id, origin);
+    }
+
+    /// `CBeam::DoSparks`: `TE_SPARKS` at the ends the spawn flags ask for.
+    fn do_sparks(&self, eng: &mut EngineApi<'_>, start: Vec3, end: Vec3, sf: u32) {
+        if sf & SF_BEAM_SPARKSTART != 0 {
+            eng.send_temp_entity(MsgDest::Pvs(start), &tempent::sparks(start));
+        }
+        if sf & SF_BEAM_SPARKEND != 0 {
+            eng.send_temp_entity(MsgDest::Pvs(end), &tempent::sparks(end));
+        }
+    }
+
+    /// A server-side beam damages while it is shown: unnamed, or switched on.
+    fn active_or_unnamed(&self, eng: &EngineApi<'_>, id: EdictId) -> bool {
+        self.active || eng.ent(id).is_some_and(|v| v.targetname.is_empty())
+    }
+
+    /// `CLightning::DamageThink` / `BeamDamage`: what the beam touches between its ends
+    /// takes `dmg` per second.
+    fn damage_think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let now = eng.time();
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = now + 0.1;
+        }
+        let Some((start, end)) = self.beam_ends(eng, id) else {
+            return;
+        };
+        let tr = eng.trace_line(start, end, MoveFilter::Normal, None);
+        if tr.trace.fraction != 1.0
+            && let Some(hit) = tr.ent
+        {
+            let amount = self.damage * (now - self.dmg_time) as f32;
+            crate::entity::take_damage_of(g, eng, hit, Some(id), Some(id), amount, DMG_ENERGYBEAM);
+        }
+        self.dmg_time = now;
     }
 
     fn fire_beam(&self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
@@ -584,34 +649,54 @@ impl GameEntity for BeamEntity {
             .max(0.1);
         self.damage = key_str(keys, "damage").map(atof).unwrap_or(0.0);
 
-        let is_continuous =
-            self.life == 0.0 && !self.start_target.is_empty() && !self.end_target.is_empty();
-        if is_continuous {
-            // ReGameDLL_CS `CLightning::ServerSide()` + `BeamUpdateVars()` (`effects.cpp:816-821`):
-            // continuous point-to-point beams retain a model index and `FL_CUSTOMENTITY` so
-            // `SV_CreateBaseline` emits an `ENTITY_BEAM` (`type = 2`) baseline (e.g. `de_cbble`).
-            eng.set_model(id, &self.texture);
-        }
-
         let now = eng.time();
+        let lightning = matches!(self.class, "env_beam" | "env_lightning");
+        self.scroll = key_str(keys, "TextureScroll").map(atof).unwrap_or(0.0);
+        self.frame_start = key_str(keys, "framestart").map(atof).unwrap_or(0.0);
+        if lightning && key_str(keys, "texture").is_none_or(str::is_empty) {
+            // `if (FStringNull(m_iszSpriteName)) { SetThink(SUB_Remove); return; }`
+            return false;
+        }
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.solid = SOLID_NOT;
         v.movetype = MOVETYPE_NONE;
-        if is_continuous {
-            v.flags |= FL_CUSTOMENTITY;
-            v.scale = f32::from(self.width) * 0.1;
-            v.rendercolor = self.color;
-            v.renderamt = self.brightness;
+        let (sf, named) = (v.spawnflags, !v.targetname.is_empty());
+        self.server_side = lightning && self.life == 0.0 && sf & SF_BEAM_RING == 0;
+        if self.server_side {
+            // `CLightning::Spawn`, server-side branch: no strikes. A beam with a name toggles
+            // (`ToggleUse`), hidden at the start unless `SF_BEAM_STARTON`; one with `dmg`
+            // thinks `DamageThink`. The entity itself is made in `Activate`.
+            self.dmg_time = now;
+            v.nextthink = if self.damage > 0.0 { now + 0.1 } else { 0.0 };
+            if named {
+                if sf & SF_BEAM_STARTON == 0 {
+                    v.effects = EF_NODRAW;
+                    self.active = false;
+                    v.nextthink = 0.0;
+                } else {
+                    self.active = true;
+                }
+            }
+            self.toggle = named;
+            self.start_on = sf & SF_BEAM_STARTON != 0;
+            return true;
         }
-        self.toggle = v.spawnflags & SF_BEAM_TOGGLE != 0;
-        self.start_on = v.spawnflags & SF_BEAM_STARTON != 0 || v.targetname.is_empty();
+        self.toggle = sf & SF_BEAM_TOGGLE != 0;
+        self.start_on = sf & SF_BEAM_STARTON != 0 || !named;
         self.active = self.start_on;
         if self.active {
             v.nextthink = now + 0.1;
         }
         true
+    }
+
+    /// `CLightning::Activate`: a server-side beam becomes its beam entity.
+    fn activate(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.server_side {
+            self.beam_update_vars(eng, id);
+        }
     }
 
     fn use_(
@@ -624,6 +709,41 @@ impl GameEntity for BeamEntity {
         use_type: UseType,
         _value: f32,
     ) {
+        if self.server_side {
+            // `CLightning::ToggleUse`: `ShouldToggle(useType, m_active)`, then hide or show the
+            // beam entity, with its sparks and (for `dmg`) the damage think.
+            let want = match use_type {
+                UseType::On => true,
+                UseType::Off => false,
+                UseType::Toggle | UseType::Set => !self.active,
+            };
+            if want == self.active || !self.toggle {
+                return;
+            }
+            self.active = want;
+            let now = eng.time();
+            if !want {
+                if let Some(v) = eng.ent_mut(id) {
+                    v.effects |= EF_NODRAW;
+                    v.nextthink = 0.0;
+                }
+            } else {
+                if let Some(v) = eng.ent_mut(id) {
+                    v.effects &= !EF_NODRAW;
+                }
+                let sf = eng.ent(id).map_or(0, |v| v.spawnflags);
+                if let Some((start, end)) = self.beam_ends(eng, id) {
+                    self.do_sparks(eng, start, end, sf);
+                }
+                if self.damage > 0.0 {
+                    if let Some(v) = eng.ent_mut(id) {
+                        v.nextthink = now;
+                    }
+                    self.dmg_time = now;
+                }
+            }
+            return;
+        }
         if self.toggle || matches!(use_type, UseType::On | UseType::Off) {
             self.active = match use_type {
                 UseType::On => true,
@@ -648,6 +768,12 @@ impl GameEntity for BeamEntity {
     }
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.server_side {
+            if self.damage > 0.0 && self.active_or_unnamed(eng, id) {
+                self.damage_think(g, eng, id);
+            }
+            return;
+        }
         if !self.active {
             return;
         }
@@ -659,6 +785,9 @@ impl GameEntity for BeamEntity {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.server_side {
+            return;
+        }
         self.active = self.start_on;
         let due = if self.active { eng.time() + 0.1 } else { 0.0 };
         if let Some(v) = eng.ent_mut(id) {
@@ -667,12 +796,64 @@ impl GameEntity for BeamEntity {
     }
 }
 
-/// Repeating or triggered electrical spark emitter (`env_spark`, `CEnvSpark`).
+/// What `use` does to a `CEnvSpark` (`SetUse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SparkUse {
+    /// `SetUse(NULL)`: a spark that is not a toggle cannot be used.
+    #[default]
+    Nothing,
+    /// `SparkStart`.
+    Start,
+    /// `SparkStop`.
+    Stop,
+}
+
+/// Repeating or triggered electrical spark emitter (`env_spark`, `CEnvSpark`, `mp.dll` Spawn
+/// 0x1005cab0, SparkThink 0x1005c660, SparkStart 0x1005c5d0, DoSpark 0x1005b550). A spark with
+/// `SF_SPARK_TOGGLE` (32) is switched by use and runs from the start only with
+/// `SF_SPARK_STARTON` (64); any other spark runs always.
 #[derive(Default)]
 pub(crate) struct EnvSpark {
-    max_delay: f32,
-    start_on: bool,
-    active: bool,
+    /// `m_flDelay` (`MaxDelay`; 1.5 when not above 0).
+    delay: f32,
+    use_mode: SparkUse,
+    thinking: bool,
+}
+
+const SPARK_SOUNDS: [&str; 6] = [
+    "buttons/spark1.wav",
+    "buttons/spark2.wav",
+    "buttons/spark3.wav",
+    "buttons/spark4.wav",
+    "buttons/spark5.wav",
+    "buttons/spark6.wav",
+];
+
+impl EnvSpark {
+    /// `DoSpark(pev, pev->origin)`: sparks in the middle of the box and one of six sounds at a
+    /// volume of `RANDOM_FLOAT(0.25, 0.75) * 0.4`.
+    fn do_spark(g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let Some(v) = eng.ent(id) else {
+            return;
+        };
+        let at = v.origin + v.size * 0.5;
+        eng.send_temp_entity(MsgDest::Pvs(at), &tempent::sparks(at));
+        let volume = crate::bullets::random_float(g, 0.25, 0.75) * 0.4;
+        let pick = (crate::bullets::random_float(g, 0.0, 1.0) * 6.0) as usize;
+        if let Some(sound) = SPARK_SOUNDS.get(pick) {
+            eng.emit_sound(id, CHAN_VOICE, sound, volume, ATTN_NORM, PITCH_NORM);
+        }
+    }
+
+    /// `pev->nextthink = time + 0.1 + RANDOM_FLOAT(0, m_flDelay)`.
+    fn schedule(&self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let due = eng.time()
+            + f64::from(crate::bullets::random_float(g, 0.0, self.delay))
+            + 0.1;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = due;
+        }
+    }
 }
 
 impl GameEntity for EnvSpark {
@@ -681,25 +862,35 @@ impl GameEntity for EnvSpark {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        precache_nonempty_sound(eng, "buttons/spark1.wav");
-        self.max_delay = key_str(keys, "MaxDelay").map(atof).unwrap_or(1.5).max(0.1);
+        for sound in SPARK_SOUNDS {
+            precache_nonempty_sound(eng, sound);
+        }
+        self.delay = key_str(keys, "MaxDelay").map(atof).unwrap_or(0.0);
+        if self.delay <= 0.0 {
+            self.delay = 1.5;
+        }
         let now = eng.time();
+        let first = spawn_jitter(id, 1.5) + 0.1;
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.solid = SOLID_NOT;
         v.movetype = MOVETYPE_NONE;
-        self.start_on = v.spawnflags & SF_SPARK_STARTON != 0 || v.targetname.is_empty();
-        self.active = self.start_on;
-        if self.active {
-            v.nextthink = now + 0.1;
-        }
+        let toggle = v.spawnflags & SF_SPARK_TOGGLE != 0;
+        let start_on = v.spawnflags & SF_SPARK_STARTON != 0;
+        (self.thinking, self.use_mode) = match (toggle, start_on) {
+            (true, true) => (true, SparkUse::Stop),
+            (true, false) => (false, SparkUse::Start),
+            (false, _) => (true, SparkUse::Nothing),
+        };
+        v.nextthink = now + first;
         true
     }
 
+    /// `SparkStart` / `SparkStop`.
     fn use_(
         &mut self,
-        _g: &mut GameState,
+        g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
         _activator: Option<EdictId>,
@@ -707,55 +898,27 @@ impl GameEntity for EnvSpark {
         _use_type: UseType,
         _value: f32,
     ) {
-        let toggle = eng
-            .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_SPARK_TOGGLE != 0);
-        if toggle {
-            self.active = !self.active;
-            let due = if self.active { eng.time() + 0.1 } else { 0.0 };
-            if let Some(v) = eng.ent_mut(id) {
-                v.nextthink = due;
+        match self.use_mode {
+            SparkUse::Nothing => {}
+            SparkUse::Start => {
+                self.use_mode = SparkUse::Stop;
+                self.thinking = true;
+                self.schedule(g, eng, id);
             }
-        } else if let Some(origin) = eng.ent(id).map(|v| v.origin) {
-            eng.send_temp_entity(MsgDest::Pvs(origin), &tempent::sparks(origin));
-            eng.emit_sound(
-                id,
-                CHAN_VOICE,
-                "buttons/spark1.wav",
-                1.0,
-                ATTN_NORM,
-                PITCH_NORM,
-            );
+            SparkUse::Stop => {
+                self.use_mode = SparkUse::Start;
+                self.thinking = false;
+            }
         }
     }
 
-    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active {
+    /// `SparkThink`.
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.thinking {
             return;
         }
-        if let Some(origin) = eng.ent(id).map(|v| v.origin) {
-            eng.send_temp_entity(MsgDest::Pvs(origin), &tempent::sparks(origin));
-            eng.emit_sound(
-                id,
-                CHAN_VOICE,
-                "buttons/spark1.wav",
-                1.0,
-                ATTN_NORM,
-                PITCH_NORM,
-            );
-        }
-        let due = eng.time() + f64::from(self.max_delay);
-        if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
-        }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.active = self.start_on;
-        let due = if self.active { eng.time() + 0.1 } else { 0.0 };
-        if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
-        }
+        self.schedule(g, eng, id);
+        Self::do_spark(g, eng, id);
     }
 }
 
@@ -890,17 +1053,36 @@ impl GameEntity for EnvFade {
     }
 }
 
-/// Explosion effect + radius damage trigger (`env_explosion`, `CEnvExplosion`).
+/// `SF_ENVEXPLOSION_NODECAL`.
+const SF_EXPL_NODECAL: u32 = 1 << 4;
+
+/// `DECAL_SCORCH1` / `DECAL_SCORCH2` (`decals.h`): numbers in the game's decal table.
+const DECAL_SCORCH1: usize = 11;
+const DECAL_SCORCH2: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ExplosionThink {
+    #[default]
+    None,
+    /// `SUB_CallUseToggle` (`ExplosionCreate`).
+    CallUse,
+    /// `CEnvExplosion::Smoke`.
+    Smoke,
+}
+
+/// Explosion effect + radius damage trigger (`env_explosion`, `CEnvExplosion`, `mp.dll`
+/// Spawn 0x10075890, Use 0x10075b90, Smoke 0x100757e0).
 #[derive(Default)]
 pub(crate) struct EnvExplosion {
-    magnitude: f32,
-    spent: bool,
-    /// Made by [`explosion_create`]: it goes off at its first think (`SUB_CallUseToggle`).
-    fire_on_think: bool,
+    /// `m_iMagnitude` (`atoi` of `iMagnitude`).
+    magnitude: i32,
+    /// `m_spriteScale`: `max(10, (magnitude - 50) * 0.6)` as a byte.
+    sprite_scale: u8,
+    next: ExplosionThink,
 }
 
 /// `ExplosionCreate(center, angles, owner, magnitude, doDamage = TRUE)`: an `env_explosion` of
-/// `magnitude` owned by `owner` that goes off 0.1 s later, damage credited to the owner.
+/// `magnitude` owned by `owner` that goes off 0.1 s later (`SUB_CallUseToggle`).
 pub(crate) fn explosion_create(
     eng: &mut EngineApi<'_>,
     center: Vec3,
@@ -915,12 +1097,12 @@ pub(crate) fn explosion_create(
         v.owner = Some(owner);
     }
     let mut ent = EnvExplosion::default();
-    let keys = [("iMagnitude".to_string(), format!("{magnitude}"))];
+    let keys = [("iMagnitude".to_string(), format!("{magnitude:3}"))];
     if !ent.spawn(eng, id, &keys) {
         eng.remove_entity(id);
         return None;
     }
-    ent.fire_on_think = true;
+    ent.next = ExplosionThink::CallUse;
     let now = eng.time();
     if let Some(v) = eng.ent_mut(id) {
         v.nextthink = now + 0.1;
@@ -934,79 +1116,128 @@ impl GameEntity for EnvExplosion {
         "env_explosion"
     }
 
+    /// `CEnvExplosion::KeyValue` + `Spawn`.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         precache_nonempty_model(eng, "sprites/zerogxplode.spr");
         precache_nonempty_model(eng, "sprites/steam1.spr");
-        self.magnitude = key_str(keys, "iMagnitude").map(atof).unwrap_or(100.0);
-        self.spent = false;
+        self.magnitude = key_str(keys, "iMagnitude").map(atoi).unwrap_or(0);
+        self.sprite_scale = (10.0f32.max((self.magnitude - 50) as f32 * 0.6)) as u8;
+        self.next = ExplosionThink::None;
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_NOT;
+            v.effects = EF_NODRAW;
             v.movetype = MOVETYPE_NONE;
         }
         true
     }
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if self.fire_on_think {
-            self.fire_on_think = false;
-            self.use_(g, eng, id, None, None, UseType::Toggle, 0.0);
-            // `SetThink(&CBaseEntity::SUB_Remove)` a moment after the blast.
-            let now = eng.time();
-            if let Some(v) = eng.ent_mut(id) {
-                v.nextthink = now + 0.3;
+        match std::mem::take(&mut self.next) {
+            ExplosionThink::None => {}
+            ExplosionThink::CallUse => {
+                self.use_(g, eng, id, None, None, UseType::Toggle, 0.0);
             }
-        } else if self.spent {
-            eng.remove_entity(id);
+            ExplosionThink::Smoke => {
+                let Some((origin, sf)) = eng.ent(id).map(|v| (v.origin, v.spawnflags)) else {
+                    return;
+                };
+                if sf & SF_EXPL_NOSMOKE == 0 {
+                    let smoke = eng.model_index("sprites/steam1.spr").unwrap_or(0);
+                    eng.send_temp_entity(
+                        MsgDest::Pas(origin),
+                        &tempent::smoke(origin, smoke, self.sprite_scale, 12),
+                    );
+                }
+                if sf & SF_EXPL_REPEATABLE == 0 {
+                    eng.remove_entity(id);
+                }
+            }
         }
     }
 
+    /// `CEnvExplosion::Use`: the blast, credited to the explosion itself (`RadiusDamage(pev,
+    /// pev, magnitude, CLASS_NONE, DMG_BLAST)`), then `Smoke` 0.3 s later.
     fn use_(
         &mut self,
         g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        activator: Option<EdictId>,
+        _activator: Option<EdictId>,
         _caller: Option<EdictId>,
         _use_type: UseType,
         _value: f32,
     ) {
-        let Some((origin, sf, owner)) = eng.ent(id).map(|v| (v.origin, v.spawnflags, v.owner))
-        else {
+        let Some((start, sf)) = eng.ent_mut(id).map(|v| {
+            v.model.clear();
+            v.solid = SOLID_NOT;
+            (v.origin, v.spawnflags)
+        }) else {
             return;
         };
-        if self.spent && sf & SF_EXPL_REPEATABLE == 0 {
-            return;
+        // Pull out of the wall a bit.
+        let spot = start + Vec3::new(0.0, 0.0, 8.0);
+        let tr = eng.trace_line(
+            spot,
+            spot + Vec3::new(0.0, 0.0, -40.0),
+            MoveFilter::NoMonsters,
+            Some(id),
+        );
+        let mut origin = start;
+        if tr.trace.fraction != 1.0 {
+            origin = tr.trace.end_pos
+                + tr.trace.plane_normal * (self.magnitude - 24) as f32 * 0.6;
+            if let Some(v) = eng.ent_mut(id) {
+                v.origin = origin;
+            }
         }
-        self.spent = true;
-        if sf & SF_EXPL_NOFIREBALL == 0 {
-            let sprite = eng.model_index("sprites/zerogxplode.spr").unwrap_or(0);
-            let te = tempent::explosion(origin, sprite, 25, 30, explflag::NONE);
-            eng.send_temp_entity(MsgDest::Pvs(origin), &te);
+        // Scorch mark.
+        if sf & SF_EXPL_NODECAL == 0 {
+            let number = if crate::bullets::random_float(g, 0.0, 1.0) < 0.5 {
+                DECAL_SCORCH1
+            } else {
+                DECAL_SCORCH2
+            };
+            crate::bullets::decal_trace(eng, &tr, number);
         }
-        if sf & SF_EXPL_NOSMOKE == 0 {
-            let smoke = eng.model_index("sprites/steam1.spr").unwrap_or(0);
-            eng.send_temp_entity(MsgDest::Pvs(origin), &tempent::smoke(origin, smoke, 30, 10));
-        }
-        if sf & SF_EXPL_NOSPARKS == 0 {
-            eng.send_temp_entity(MsgDest::Pvs(origin), &tempent::sparks(origin));
-        }
-        if sf & SF_EXPL_NODAMAGE == 0 && self.magnitude > 0.0 {
+        // The fireball: a `NOFIREBALL` explosion still sends the message, with scale 0.
+        let sprite = eng.model_index("sprites/zerogxplode.spr").unwrap_or(0);
+        let scale = if sf & SF_EXPL_NOFIREBALL != 0 {
+            0
+        } else {
+            self.sprite_scale
+        };
+        eng.send_temp_entity(
+            MsgDest::Pas(origin),
+            &tempent::explosion(origin, sprite, scale, 15, explflag::NONE),
+        );
+        if sf & SF_EXPL_NODAMAGE == 0 && self.magnitude > 0 {
+            let damage = self.magnitude as f32;
             radius_damage(
                 g,
                 eng,
                 origin,
                 Some(id),
                 None,
-                owner.or(activator),
-                self.magnitude,
-                self.magnitude * 2.5,
+                Some(id),
+                damage,
+                (f64::from(damage) * 2.5) as f32,
                 dmg::BLAST,
             );
+        }
+        self.next = ExplosionThink::Smoke;
+        let now = eng.time();
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = now + 0.3;
+        }
+        if sf & SF_EXPL_NOSPARKS == 0 {
+            for _ in 0..g.random_range(0, 3) {
+                crate::grenade::create_spark_shower(g, eng, origin, tr.trace.plane_normal);
+            }
         }
     }
 
     fn restart(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {
-        self.spent = false;
+        self.next = ExplosionThink::None;
     }
 }
 
@@ -1147,87 +1378,6 @@ impl GameEntity for EnvMessage {
     }
 }
 
-/// Gib / debris / model burst emitter (`env_shooter`, `gibshooter`, `env_debris`).
-pub(crate) struct EnvShooter {
-    class: &'static str,
-    model: String,
-    gibs: u8,
-    velocity: f32,
-    life: f32,
-    spent: bool,
-}
-
-impl EnvShooter {
-    pub(crate) fn new(class: &'static str) -> Self {
-        Self {
-            class,
-            model: "models/woodgibs.mdl".to_string(),
-            gibs: 3,
-            velocity: 200.0,
-            life: 4.0,
-            spent: false,
-        }
-    }
-}
-
-impl GameEntity for EnvShooter {
-    fn classname(&self) -> &'static str {
-        self.class
-    }
-
-    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.model = key_str(keys, "shootmodel")
-            .unwrap_or("models/woodgibs.mdl")
-            .to_string();
-        precache_nonempty_model(eng, &self.model);
-        self.gibs = atoi(key_str(keys, "m_iGibs").unwrap_or("3")).clamp(1, 32) as u8;
-        self.velocity = key_str(keys, "m_flVelocity").map(atof).unwrap_or(200.0);
-        self.life = key_str(keys, "m_flGibLife").map(atof).unwrap_or(4.0);
-        self.spent = false;
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = SOLID_NOT;
-            v.movetype = MOVETYPE_NONE;
-        }
-        true
-    }
-
-    fn use_(
-        &mut self,
-        _g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        _activator: Option<EdictId>,
-        _caller: Option<EdictId>,
-        _use_type: UseType,
-        _value: f32,
-    ) {
-        let Some((origin, sf)) = eng.ent(id).map(|v| (v.origin, v.spawnflags)) else {
-            return;
-        };
-        if self.spent && sf & SF_GIBSHOOTER_REPEATABLE == 0 {
-            return;
-        }
-        self.spent = true;
-        let model_idx = eng.model_index(&self.model).unwrap_or(0);
-        let life_tenths = (self.life * 10.0).clamp(1.0, 255.0) as u8;
-        let te = tempent::break_model(
-            origin,
-            Vec3::splat(8.0),
-            Vec3::new(0.0, 0.0, self.velocity),
-            10,
-            model_idx,
-            self.gibs,
-            life_tenths,
-            0,
-        );
-        eng.send_temp_entity(MsgDest::Pvs(origin), &te);
-    }
-
-    fn restart(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {
-        self.spent = false;
-    }
-}
-
 /// Triggered blood burst emitter (`env_blood`, `CEnvBlood`).
 #[derive(Default)]
 pub(crate) struct EnvBlood {
@@ -1277,15 +1427,32 @@ impl GameEntity for EnvBlood {
     }
 }
 
-/// Bubble volume emitter (`env_bubbles`, `CBubbling`).
+/// Bubble volume emitter (`env_bubbles`, `CBubbling`): `Spawn` 0x10072c30, `KeyValue`
+/// 0x10070b20, `Use` 0x10074900, `FizzThink` 0x10070860, `Precache` 0x100719d0 of retail
+/// `mp.dll`. The bubbles are not a temp entity of their own: the client's `TE_FIZZ` makes them
+/// rise inside the brush model named by the entity index.
 #[derive(Default)]
 pub(crate) struct EnvBubbles {
-    active: bool,
-    start_on: bool,
-    density: u8,
-    frequency: f32,
-    current: f32,
+    /// `m_state`.
+    state: bool,
+    /// `m_density` (`atoi`; the message carries its low byte).
+    density: i32,
+    /// `m_frequency` (`atoi`).
+    frequency: i32,
+    /// `m_bubbleModel`.
     bubble_model: u16,
+}
+
+impl EnvBubbles {
+    /// `FizzThink`'s next think delay: half a second above a frequency of 19, otherwise
+    /// `2.5 - 0.1 * frequency`.
+    fn fizz_delay(&self) -> f64 {
+        if self.frequency > 19 {
+            0.5
+        } else {
+            2.5 - f64::from(self.frequency) * 0.1
+        }
+    }
 }
 
 impl GameEntity for EnvBubbles {
@@ -1293,30 +1460,44 @@ impl GameEntity for EnvBubbles {
         "env_bubbles"
     }
 
+    /// `CBubbling::Spawn`: the brush model, not solid, drawn at `renderamt` 0 with
+    /// `kRenderTransTexture` (the engine skips a fully transparent model), the current's speed
+    /// in `rendercolor` (the original's HACKHACK), and the first fizz two seconds in.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        // `CBubbling::KeyValue`: `density` and `frequency` are `atoi`, `current` is `pev->speed`.
+        self.density = atoi(key_str(keys, "density").unwrap_or("0"));
+        self.frequency = atoi(key_str(keys, "frequency").unwrap_or("0"));
+        if let Some(current) = key_str(keys, "current")
+            && let Some(v) = eng.ent_mut(id)
+        {
+            v.speed = atoi(current) as f32;
+        }
         precache_nonempty_model(eng, "sprites/bubble.spr");
         self.bubble_model = eng.model_index("sprites/bubble.spr").unwrap_or(0);
-        self.density = atoi(key_str(keys, "density").unwrap_or("2")).clamp(1, 255) as u8;
-        self.frequency = key_str(keys, "frequency")
-            .map(atof)
-            .unwrap_or(2.0)
-            .clamp(0.1, 100.0);
-        self.current = key_str(keys, "current").map(atof).unwrap_or(0.0);
         let now = eng.time();
+        let model = eng.ent(id).map(|v| v.model.clone()).unwrap_or_default();
+        if !model.is_empty() {
+            eng.set_model(id, &model);
+        }
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.solid = SOLID_NOT;
-        v.movetype = MOVETYPE_NONE;
-        v.effects |= EF_NODRAW;
-        self.start_on = v.spawnflags & SF_BUBBLES_STARTOFF == 0;
-        self.active = self.start_on;
-        if self.active {
-            v.nextthink = now + f64::from(1.0 / self.frequency);
+        v.renderamt = 0;
+        v.rendermode = 2;
+        let speed = v.speed.abs() as i32;
+        v.rendercolor = [(speed >> 8) as u8, speed as u8, u8::from(v.speed < 0.0)];
+        if v.spawnflags & SF_BUBBLES_STARTOFF == 0 {
+            v.nextthink = now + 2.0;
+            self.state = true;
+        } else {
+            self.state = false;
         }
         true
     }
 
+    /// `CBubbling::Use`: `ShouldToggle` against `m_state`, then a fizz in a tenth of a second
+    /// when on (a `USE_ON` on a running one included), no think when off.
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -1327,52 +1508,33 @@ impl GameEntity for EnvBubbles {
         use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
-            UseType::On => true,
-            UseType::Off => false,
-            _ => !self.active,
+        let toggles = match use_type {
+            UseType::On => !self.state,
+            UseType::Off => self.state,
+            _ => true,
         };
-        let due = if self.active {
-            eng.time() + f64::from(1.0 / self.frequency.max(0.1))
-        } else {
-            0.0
-        };
+        if toggles {
+            self.state = !self.state;
+        }
+        let due = if self.state { eng.time() + 0.1 } else { 0.0 };
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
     }
 
+    /// `CBubbling::FizzThink`: `TE_FIZZ` (entity index, bubble sprite, density) to the PAS of
+    /// the brush's middle (`VecBModelOrigin`), then the next one.
     fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active {
+        if !self.state {
             return;
         }
         let Some((absmin, absmax)) = eng.ent(id).map(|v| (v.absmin, v.absmax)) else {
             return;
         };
-        let height = (absmax.z - absmin.z).max(16.0);
-        let mid = (absmin + absmax) * 0.5;
-        let te = tempent::bubbles(
-            absmin,
-            absmax,
-            height,
-            self.bubble_model,
-            self.density.max(1),
-            self.current.abs().max(8.0),
-        );
-        eng.send_temp_entity(MsgDest::Pvs(mid), &te);
-        let due = eng.time() + f64::from(1.0 / self.frequency.max(0.1));
-        if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
-        }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.active = self.start_on;
-        let due = if self.active {
-            eng.time() + f64::from(1.0 / self.frequency.max(0.1))
-        } else {
-            0.0
-        };
+        let origin = absmin + (absmax - absmin) * 0.5;
+        let te = tempent::fizz(id.index, self.bubble_model, self.density as u8);
+        eng.send_temp_entity(MsgDest::Pas(origin), &te);
+        let due = eng.time() + self.fizz_delay();
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
@@ -1584,6 +1746,35 @@ impl GameEntity for Light {
 /// (`REMOVE_ENTITY`) so brush/model baseline edict indices match retail HLDS.
 pub(crate) struct LightEnvironment;
 
+/// `CEnvLight::KeyValue("_light")`: `sscanf("%d %d %d %d")`; one number is grey, four scale the
+/// colour by `v / 255`; then "qrad direct, ambient, and gamma adjustments, as well as engine
+/// scaling": `pow(c / 114, 0.6) * 264` truncated to an `int` (a value a short `sscanf` left
+/// unread counts as 0).
+pub(crate) fn light_environment_sky_color(raw: &str) -> [i32; 3] {
+    let mut nums = [0i32; 4];
+    let mut count = 0;
+    for token in raw.split_whitespace().take(4) {
+        let digits = token.strip_prefix(['-', '+']).unwrap_or(token);
+        if digits.is_empty() || !digits.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+            break;
+        }
+        nums[count] = atoi(token);
+        count += 1;
+    }
+    let [mut r, mut g, mut b, v] = nums;
+    if count == 1 {
+        g = r;
+        b = r;
+    } else if count == 4 {
+        let scale = f64::from(v) / 255.0;
+        r = (f64::from(r) * scale) as i32;
+        g = (f64::from(g) * scale) as i32;
+        b = (f64::from(b) * scale) as i32;
+    }
+    let adjust = |c: i32| ((f64::from(c) / 114.0).powf(0.6) * 264.0) as i32;
+    [adjust(r), adjust(g), adjust(b)]
+}
+
 impl GameEntity for LightEnvironment {
     fn classname(&self) -> &'static str {
         "light_environment"
@@ -1591,7 +1782,7 @@ impl GameEntity for LightEnvironment {
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         if let Some(raw) = key_str(keys, "_light") {
-            let rgb = parse_rgb(raw);
+            let rgb = light_environment_sky_color(raw);
             eng.set_cvar("sv_skycolor_r", &rgb[0].to_string());
             eng.set_cvar("sv_skycolor_g", &rgb[1].to_string());
             eng.set_cvar("sv_skycolor_b", &rgb[2].to_string());
@@ -1874,12 +2065,14 @@ impl GameEntity for AmbientGeneric {
             return false;
         };
         let sf = v.spawnflags;
+        // `CAmbientGeneric::Spawn` (mp.dll 0x100adda0): everywhere 0, small radius (2) 2.0
+        // (`ATTN_IDLE`), medium (4) and the default 1.25 (`ATTN_STATIC`), large (8) 0.8.
         self.attenuation = if sf & 1 != 0 {
-            0.0 // everywhere
+            0.0
         } else if sf & 2 != 0 {
+            2.0
+        } else if sf & 4 != 0 || sf & 8 == 0 {
             1.25
-        } else if sf & 8 != 0 {
-            0.3
         } else {
             0.8
         };
@@ -2113,20 +2306,94 @@ impl GameEntity for AmbientGeneric {
     }
 }
 
-/// DSP room reverb zone marker (`env_sound`, `CEnvSound`).
+/// A stand-in for `RANDOM_FLOAT(0, max)` at spawn time, where the game has no generator at hand:
+/// a fixed spread over the edict number (what matters is that neighbours do not think together).
+pub(crate) fn spawn_jitter(id: EdictId, max: f32) -> f64 {
+    let h = u32::from(id.index).wrapping_mul(2_654_435_761) >> 8;
+    f64::from(max) * f64::from(h & 0xFFFF) / 65536.0
+}
+
+/// `PF_newcheckclient` (ReHLDS `pr_cmds.cpp`): the next client after edict `check` that is in
+/// the game, alive and targetable (the same one again when there is no other).
+fn new_check_client(g: &GameState, eng: &EngineApi<'_>, check: usize) -> usize {
+    let max = usize::from(eng.max_clients());
+    let check = check.clamp(1, max);
+    let mut i = if check == max { 1 } else { check + 1 };
+    loop {
+        if i == max + 1 {
+            i = 1;
+        }
+        if i == check {
+            return i;
+        }
+        let slot = i - 1;
+        let alive = g.players.get(slot).is_some_and(Option::is_some)
+            && eng
+                .ent(eng.client_edict(slot as u8))
+                .is_some_and(|v| v.health > 0.0 && v.flags & cs_engine::consts::FL_NOTARGET == 0);
+        if alive {
+            return i;
+        }
+        i += 1;
+    }
+}
+
+/// `FIND_CLIENT_IN_PVS(edict)` (`PF_FindClientInPvs`): every 0.1 s of server time the engine
+/// moves on to the next client; that client is returned when it is alive and its eyes are in the
+/// potentially visible set of `id`'s.
+pub(crate) fn find_client_in_pvs(
+    g: &mut GameState,
+    eng: &EngineApi<'_>,
+    id: EdictId,
+) -> Option<usize> {
+    let now = eng.time();
+    if now - g.client_check.1 >= 0.1 {
+        g.client_check.0 = new_check_client(g, eng, g.client_check.0);
+        g.client_check.1 = now;
+    }
+    let slot = g.client_check.0.checked_sub(1)?;
+    g.players.get(slot)?.as_ref()?;
+    let client = eng.ent(eng.client_edict(slot as u8))?;
+    if client.health <= 0.0 {
+        return None;
+    }
+    let me = eng.ent(id)?;
+    eng.point_in_pvs_of(me.origin + me.view_ofs, client.origin + client.view_ofs)
+        .then_some(slot)
+}
+
+/// Per-player room sound zone (`env_sound`, `CEnvSound`, `mp.dll` Think 0x100aeac0,
+/// `FEnvSoundInRange` 0x100ac370): in a `radius` with a clear line of sight the player's DSP
+/// room type becomes `roomtype`; the nearest zone wins per player.
 pub(crate) struct EnvSound {
     radius: f32,
-    room_type: i32,
-    player_inside: [bool; 32],
+    room_type: f32,
 }
 
 impl Default for EnvSound {
     fn default() -> Self {
         Self {
-            radius: 128.0,
-            room_type: 0,
-            player_inside: [false; 32],
+            radius: 0.0,
+            room_type: 0.0,
         }
+    }
+}
+
+impl EnvSound {
+    /// `FEnvSoundInRange(pev, pevTarget, &range)`: the range when the line of sight from this
+    /// zone to the target's eyes is free and no longer than the radius.
+    fn in_range(&self, eng: &EngineApi<'_>, id: EdictId, target: EdictId) -> Option<f32> {
+        let me = eng.ent(id)?;
+        let spot1 = me.origin + me.view_ofs;
+        let t = eng.ent(target)?;
+        let spot2 = t.origin + t.view_ofs;
+        let tr = eng.trace_line(spot1, spot2, MoveFilter::NoMonsters, None);
+        // "check if line of sight crosses water boundary, or is blocked"
+        if eng.line_crosses_open_and_water(spot1, spot2) || tr.trace.fraction != 1.0 {
+            return None;
+        }
+        let range = (tr.trace.end_pos - spot1).length();
+        (range <= self.radius).then_some(range)
     }
 }
 
@@ -2135,52 +2402,79 @@ impl GameEntity for EnvSound {
         "env_sound"
     }
 
+    /// `CEnvSound::KeyValue` (`radius`, `roomtype`, both `atof`) and `Spawn`: the first think
+    /// comes after `RANDOM_FLOAT(0, 0.5)`.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.radius = key_str(keys, "radius").map(atof).unwrap_or(128.0);
-        self.room_type = atoi(key_str(keys, "roomtype").unwrap_or("0"));
-        self.player_inside = [false; 32];
+        self.radius = key_str(keys, "radius").map(atof).unwrap_or(0.0);
+        self.room_type = key_str(keys, "roomtype").map(atof).unwrap_or(0.0);
         let now = eng.time();
+        let delay = spawn_jitter(id, 0.5);
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = SOLID_NOT;
-            v.movetype = MOVETYPE_NONE;
-            v.effects |= EF_NODRAW;
-            v.nextthink = now + 0.5;
+            v.nextthink = now + delay;
         }
         true
     }
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let Some(origin) = eng.ent(id).map(|v| v.origin) else {
-            return;
-        };
-        let r_sq = self.radius * self.radius;
-        let mut any_inside = false;
-        for (slot, p) in g.players.iter().enumerate() {
-            if slot >= self.player_inside.len() {
-                break;
-            }
-            if p.is_none() {
-                self.player_inside[slot] = false;
-                continue;
-            }
-            let pe = eng.client_edict(slot as u8);
-            let inside = eng
-                .ent(pe)
-                .is_some_and(|v| (v.origin - origin).length_squared() <= r_sq);
-            if inside && !self.player_inside[slot] {
-                let [lo, hi] = (self.room_type.clamp(0, i32::from(u16::MAX)) as u16).to_le_bytes();
-                eng.send(MsgDest::One(slot as u8), &[svc::ROOMTYPE, lo, hi]);
-            }
-            self.player_inside[slot] = inside;
-            if inside && !any_inside {
-                eng.set_cvar("room_type", &self.room_type.to_string());
-                any_inside = true;
-            }
-        }
-        let due = eng.time() + 0.75;
+        let now = eng.time();
+        let next = self.think_player(g, eng, id);
         if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
+            v.nextthink = now + next;
         }
+    }
+}
+
+impl EnvSound {
+    /// The body of `CEnvSound::Think`; returns the delay to the next think: 0.25 s while a
+    /// client is near, 0.75 s when none is in the PVS or the current one left the range.
+    fn think_player(&self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) -> f64 {
+        // "no player in pvs of sound entity, slow it down"
+        let Some(slot) = find_client_in_pvs(g, eng, id) else {
+            return 0.75;
+        };
+        let player_ent = eng.client_edict(slot as u8);
+        let (last, roomtype, range) = {
+            let Some(p) = g.players[slot].as_ref() else {
+                return 0.75;
+            };
+            (p.snd_last, p.snd_roomtype, p.snd_range)
+        };
+        // Is this the sound entity currently affecting the player?
+        let last_is_valid = last.is_some_and(|l| eng.ent(l).is_some());
+        if last_is_valid && last == Some(id) {
+            if roomtype != 0.0 && range != 0.0 {
+                // "we're looking at a valid sound entity affecting player, check to make sure
+                // it's still valid"
+                match self.in_range(eng, id, player_ent) {
+                    Some(new_range) => {
+                        if let Some(p) = g.players[slot].as_mut() {
+                            p.snd_range = new_range;
+                        }
+                        return 0.25;
+                    }
+                    None => {
+                        if let Some(p) = g.players[slot].as_mut() {
+                            p.snd_range = 0.0;
+                            p.snd_roomtype = 0.0;
+                        }
+                    }
+                }
+            }
+            return 0.75;
+        }
+        // Not the current one: take over when it is closer, or nothing sets the room.
+        if let Some(new_range) = self.in_range(eng, id, player_ent)
+            && (range > new_range || range == 0.0)
+        {
+            if let Some(p) = g.players[slot].as_mut() {
+                p.snd_last = Some(id);
+                p.snd_roomtype = self.room_type;
+                p.snd_range = new_range;
+            }
+            let [lo, hi] = (self.room_type as i32 as i16 as u16).to_le_bytes();
+            eng.send(MsgDest::One(slot as u8), &[svc::ROOMTYPE, lo, hi]);
+        }
+        0.25
     }
 }
 
