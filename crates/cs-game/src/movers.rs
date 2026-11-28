@@ -621,11 +621,14 @@ impl GameEntity for FuncPlat {
 
     fn blocked(
         &mut self,
-        _g: &mut GameState,
+        g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        _other: EdictId,
+        other: EdictId,
     ) {
+        // `CFuncPlat::Blocked` (`mp.dll` `0x1008ea50`): "Hurt the blocker a little", then
+        // reverse.
+        crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), 1.0, dmg::CRUSH);
         match self.state {
             PlatState::GoingUp => self.go_down(eng, id),
             PlatState::GoingDown => self.go_up(eng, id),
@@ -694,6 +697,10 @@ pub(crate) struct FuncTrain {
     wait: f32,
     spawn_origin: Vec3,
     state: TrainState,
+    /// `pev->dmg` (`CFuncTrain::Spawn` defaults it to 2).
+    damage: f32,
+    /// `m_flActivateFinished`: `Blocked` hurts at most every 0.5 s.
+    blocked_until: f64,
 }
 
 impl Default for FuncTrain {
@@ -706,6 +713,8 @@ impl Default for FuncTrain {
             wait: 0.0,
             spawn_origin: Vec3::ZERO,
             state: TrainState::Idle,
+            damage: 2.0,
+            blocked_until: 0.0,
         }
     }
 }
@@ -768,6 +777,8 @@ impl GameEntity for FuncTrain {
         };
         self.initial_target = key_str(keys, "target").unwrap_or("").to_string();
         self.current_target = self.initial_target.clone();
+        let dmg_key = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
+        self.damage = if dmg_key == 0.0 { 2.0 } else { dmg_key };
         let has_name = {
             let Some(v) = eng.ent_mut(id) else {
                 return false;
@@ -841,6 +852,17 @@ impl GameEntity for FuncTrain {
             }
             TrainState::Waiting | TrainState::Idle => {}
         }
+    }
+
+    fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        // `CFuncTrain::Blocked` (`mp.dll` `0x1008ecb0`): hurt the blocker by `pev->dmg`, at
+        // most once every 0.5 s.
+        let now = eng.time();
+        if self.blocked_until > now {
+            return;
+        }
+        self.blocked_until = now + 0.5;
+        crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), self.damage, dmg::CRUSH);
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
@@ -933,6 +955,11 @@ impl GameEntity for FuncPlatRot {
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         self.plat.think(g, eng, id);
         self.sync_rotation(eng, id);
+    }
+
+    fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        // `CFuncPlatRot` inherits `CFuncPlat::Blocked`.
+        self.plat.blocked(g, eng, id, other);
     }
 
     fn restart(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {

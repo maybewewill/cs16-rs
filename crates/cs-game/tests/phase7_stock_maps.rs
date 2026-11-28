@@ -41,6 +41,9 @@ const STOCK_CS16_MAPS: [&str; 25] = [
     "de_vertigo",
 ];
 
+/// Map entity classes absent from the retail `mp.dll` export table.
+const RETAIL_HAS_NO_SPAWN_FUNCTION: [&str; 1] = ["item_generic"];
+
 fn stock_bench(map: cs_engine::ServerMap) -> Bench {
     let cfg = ServerConfig {
         max_clients: 2,
@@ -66,6 +69,12 @@ fn all_25_stock_maps_load_spawn_tick_and_restart_cleanly() {
         let bsp = BspMap::load(&vfs, name).unwrap_or_else(|e| panic!("load {name}: {e:?}"));
         for ent in &bsp.entities {
             let class = ent.classname();
+            // Classes the map names that retail `mp.dll` has no spawn function for (`item_generic`
+            // of `de_airstrip`): the engine frees them, as it does here.
+            if RETAIL_HAS_NO_SPAWN_FUNCTION.contains(&class) {
+                assert!(create_entity(class).is_none(), "{name}: `{class}`");
+                continue;
+            }
             assert!(
                 create_entity(class).is_some(),
                 "{name}: unrecognized map entity classname `{class}`"

@@ -1700,6 +1700,23 @@ impl PoseGroup<'_> {
 }
 
 impl StudioPoseData {
+    /// `R_StudioBodyVariations` (what `MODEL_FRAMES` answers for a studio model): the product of
+    /// the number of submodels of every body part, 1 for a model with none. Reads
+    /// `mstudiobodyparts_t::nummodels` (offset 64 of each 76-byte entry) from the header's
+    /// body-part table; an entry outside the file counts as 1.
+    pub fn body_variations(&self) -> u32 {
+        let (Ok(count), Ok(index)) = (read_i32(&self.data, 204), read_i32(&self.data, 208)) else {
+            return 1;
+        };
+        let (count, index) = (count.max(0) as usize, index.max(0) as usize);
+        let mut variations: u32 = 1;
+        for part in 0..count.min(32) {
+            let models = read_i32(&self.data, index + part * 76 + 64).unwrap_or(1);
+            variations = variations.saturating_mul(models.max(1) as u32);
+        }
+        variations
+    }
+
     /// Reads the tables a pose needs from the bytes of a `.mdl` file. Refuses (never panics)
     /// a file that is not IDST v10, is cut short, has more bones or hitboxes than the engine's
     /// arrays hold, a bone whose parent does not come before it, a controller reference

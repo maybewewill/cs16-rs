@@ -543,6 +543,12 @@ pub struct Player {
     pub custom_model: Option<String>,
     /// Optional explicit maxspeed override (`set_user_maxspeed`).
     pub maxspeed_override: Option<f32>,
+    /// `m_pentSndLast`: the `env_sound` that sets this player's room (`CEnvSound::Think`).
+    pub snd_last: Option<EdictId>,
+    /// `m_flSndRoomtype`: the room type that `env_sound` set (0: none).
+    pub snd_roomtype: f32,
+    /// `m_flSndRange`: the distance to that `env_sound` (0: none).
+    pub snd_range: f32,
 }
 
 impl Player {
@@ -690,6 +696,9 @@ impl Player {
             silent_footsteps: false,
             custom_model: None,
             maxspeed_override: None,
+            snd_last: None,
+            snd_roomtype: 0.0,
+            snd_range: 0.0,
         }
     }
 

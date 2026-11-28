@@ -356,6 +356,11 @@ impl Session {
     }
 
     pub fn send_stringcmd(&mut self, cmd: &str) {
+        // No server is there in a demo; an HLTV-mode demo answers the spectator commands itself.
+        if let Kind::Demo { player, .. } = &mut self.kind {
+            player.hltv_command(cmd);
+            return;
+        }
         with_conn_mut!(self, c => c.send_stringcmd(cmd), else ());
     }
 
@@ -370,6 +375,11 @@ impl Session {
     }
 
     pub fn queue_cmd(&mut self, cmd: GoldSrcUserCmd) {
+        // An HLTV-mode demo has no server to send commands to: its free camera flies on them.
+        if let Kind::Demo { player, .. } = &mut self.kind {
+            player.hltv_fly(&cmd);
+            return;
+        }
         with_conn_mut!(self, c => c.queue_cmd(cmd), else ());
     }
 
@@ -498,6 +508,8 @@ impl Session {
 
     pub fn local_slot(&self) -> Option<u8> {
         match &self.kind {
+            // An HLTV demo has no local player.
+            Kind::Demo { player, .. } if player.force_hltv() => None,
             Kind::Demo { player, .. } => player.server_info().map(|i| i.player_slot),
             _ => with_conn!(self, c => c.player_slot(), else None),
         }

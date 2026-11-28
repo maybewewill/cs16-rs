@@ -5,7 +5,7 @@ use cs_engine::consts::{
     EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, MOVETYPE_NONE,
     SOLID_NOT, SOLID_TRIGGER,
 };
-use cs_engine::{EdictId, EngineApi};
+use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::tempent;
 use glam::Vec3;
 
@@ -15,6 +15,8 @@ use crate::menus::atoi;
 use crate::player::{self, dmg, player_slot};
 use crate::targets::{find_by_targetname, is_master_triggered, use_targets};
 use crate::world::{atof, brush_model_number, set_movedir};
+
+const CHAN_VOICE: u8 = 2;
 
 const SF_TRIGGER_ALLOWMONSTERS: u32 = 1 << 0;
 const SF_TRIGGER_NOCLIENTS: u32 = 1 << 1;
@@ -123,6 +125,10 @@ pub(crate) struct TriggerMultiple {
     master: String,
     wait: f32,
     locked_until: f64,
+    /// `pev->noise` (key `noise`): played from the trigger when it fires.
+    noise: String,
+    /// `pev->message`: shown to the player that fired it (`UTIL_ShowMessage`).
+    message: String,
 }
 
 impl GameEntity for TriggerMultiple {
@@ -138,6 +144,8 @@ impl GameEntity for TriggerMultiple {
         self.master = key_str(keys, "master").unwrap_or("").to_string();
         self.wait = key_str(keys, "wait").map_or(0.2, atof);
         self.locked_until = 0.0;
+        self.noise = key_str(keys, "noise").unwrap_or("").to_string();
+        self.message = key_str(keys, "message").unwrap_or("").to_string();
         spawn_brush_trigger(eng, id)
     }
 
@@ -196,7 +204,25 @@ impl TriggerMultiple {
             }
             eng.link_entity(id, false);
         }
+        // `ActivateMultiTrigger` (mp.dll 0x100b1de0): the sound, the targets, then the message
+        // for a player.
+        if !self.noise.is_empty() {
+            eng.emit_sound(
+                id,
+                CHAN_VOICE,
+                &self.noise,
+                1.0,
+                crate::player::ATTN_NORM,
+                crate::player::PITCH_NORM,
+            );
+        }
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
+        if !self.message.is_empty()
+            && let Some(slot) = activator.and_then(|a| player_slot(g, eng, a))
+            && !eng.is_fake_client(slot as u8)
+        {
+            crate::messages::hud_text(eng, MsgDest::One(slot as u8), &self.message);
+        }
     }
 }
 
@@ -1025,28 +1051,39 @@ impl GameEntity for InfoNull {
     }
 }
 
-/// `infodecal` (`CDecal`): emits static world decal (`TE_BSPDECAL` / `TE_WORLDDECAL`) on spawn or use.
+/// `SF_DECAL_NOTINDEATHMATCH` (`CDecal`): the decal is not made in a multiplayer game.
+const SF_DECAL_NOTINDEATHMATCH: u32 = 2048;
+
+/// `infodecal` (`CDecal`, `mp.dll`): a decal on the world or on the brush entity at its origin.
+/// Without a `targetname` it sprays itself on at its first think (`StaticDecal`, into the sign-on
+/// data) and goes; with one, `Use` sends it to everyone (`TriggerDecal`, `TE_BSPDECAL`) and it
+/// goes 0.1 s later.
 #[derive(Default)]
 pub(crate) struct InfoDecal {
-    texture: String,
-    applied: bool,
+    /// `pev->skin`: the decal's index.
+    decal: u16,
+    named: bool,
+    removing: bool,
 }
 
 impl InfoDecal {
-    fn apply(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
-        let Some(v) = eng.ent(id) else {
-            return;
-        };
-        let pos = v.origin;
-        let idx = eng.decal_index(&self.texture);
-        if idx < 0 {
-            return;
-        }
-        self.applied = true;
-        eng.send_temp_entity(
-            cs_engine::MsgDest::Init,
-            &tempent::bsp_decal(pos, idx as u16, 0, None),
+    /// The `TE_BSPDECAL` for the brush at `pev->origin`: `UTIL_TraceLine(origin - 5, origin + 5,
+    /// ignore_monsters)` names the entity it hit (0 for the world) and, for an entity, its model.
+    fn bsp_decal(&self, eng: &EngineApi<'_>, id: EdictId) -> Option<tempent::TempEntity> {
+        let origin = eng.ent(id)?.origin;
+        let tr = eng.trace_line(
+            origin - Vec3::splat(5.0),
+            origin + Vec3::splat(5.0),
+            cs_engine::MoveFilter::NoMonsters,
+            Some(id),
         );
+        let (entity, model) = match tr.ent {
+            Some(hit) if hit.index != 0 => {
+                (hit.index, eng.ent(hit).map(|v| v.modelindex))
+            }
+            _ => (0, None),
+        };
+        Some(tempent::bsp_decal(origin, self.decal, entity, model))
     }
 }
 
@@ -1055,16 +1092,39 @@ impl GameEntity for InfoDecal {
         "infodecal"
     }
 
+    /// `CDecal::KeyValue` (`texture` is a decal name) and `Spawn`. Retail frees the entity
+    /// at once for a decal it cannot find (`pev->skin < 0`) and for `SF_DECAL_NOTINDEATHMATCH`;
+    /// here that happens at its first think, so the edict numbers of the entities after it do
+    /// not move (the decal table the server knows is not retail's complete one).
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.texture = key_str(keys, "texture").unwrap_or("").to_string();
-        self.applied = false;
-        let unnamed = eng.ent(id).is_some_and(|v| v.targetname.is_empty());
-        if unnamed {
-            self.apply(eng, id);
+        let index = eng.decal_index(key_str(keys, "texture").unwrap_or(""));
+        let flags = eng.ent(id).map_or(0, |v| v.spawnflags);
+        let now = eng.time();
+        self.removing = index < 0 || flags & SF_DECAL_NOTINDEATHMATCH != 0;
+        self.decal = index.max(0) as u16;
+        let Some(v) = eng.ent_mut(id) else {
+            return false;
+        };
+        v.skin = index.clamp(-1, i32::from(i16::MAX)) as i16;
+        self.named = !v.targetname.is_empty();
+        if self.removing || !self.named {
+            v.nextthink = now;
         }
         true
     }
 
+    /// `CDecal::StaticDecal` and `SUB_Remove`.
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.removing
+            && !self.named
+            && let Some(te) = self.bsp_decal(eng, id)
+        {
+            eng.send_temp_entity(MsgDest::Init, &te);
+        }
+        eng.remove_entity(id);
+    }
+
+    /// `CDecal::TriggerDecal`.
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -1075,8 +1135,16 @@ impl GameEntity for InfoDecal {
         _use_type: UseType,
         _value: f32,
     ) {
-        if !self.applied {
-            self.apply(eng, id);
+        if self.removing {
+            return;
+        }
+        if let Some(te) = self.bsp_decal(eng, id) {
+            eng.send_temp_entity(MsgDest::Broadcast, &te);
+        }
+        self.removing = true;
+        let due = eng.time() + 0.1;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = due;
         }
     }
 }
