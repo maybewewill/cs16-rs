@@ -2,7 +2,6 @@
 //! (ensuring Vulkan / DX12 / Metal are selected before any OpenGL fallback on desktop GPUs).
 
 use std::mem::size_of;
-use std::sync::Arc;
 
 use cs_client::render::{BackendPreference, Renderer, headless_gpu_test_lock};
 
@@ -113,6 +112,8 @@ fn headless_renderer_prefers_primary_backend_over_gl() {
 #[cfg(target_os = "windows")]
 #[test]
 fn real_window_surface_auto_selects_vulkan_or_dx12_not_gl() {
+    use std::sync::Arc;
+
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
