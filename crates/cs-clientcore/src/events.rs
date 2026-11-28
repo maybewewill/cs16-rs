@@ -787,7 +787,7 @@ static WEAPONS: &[Weapon] = &[
         aim_div: 0.0,
         ..weapon!(
             "knife",
-            &["weapons/knife_miss1.wav"],
+            &["weapons/knife_slash1.wav", "weapons/knife_slash2.wav"],
             Anim::Knife,
             None,
             BulletType::Nine,
@@ -977,13 +977,21 @@ fn knife(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Event
             sequence: ev.args.iparam1,
             body: 2,
         }),
-        sound: event_sound(
-            w.sounds[rng.long(0, w.sounds.len() as i32 - 1) as usize],
-            ev,
-            ATTN_NORM,
-        ),
+        sound: {
+            // `EV_Knife` picks `knife_slash1`/`knife_slash2` at random and plays it at pitch 94.
+            let mut sound = event_sound(
+                w.sounds[rng.long(0, w.sounds.len() as i32 - 1) as usize],
+                ev,
+                ATTN_NORM,
+            );
+            sound.pitch = KNIFE_SLASH_PITCH;
+            sound
+        },
     }
 }
+
+/// `EV_Knife`'s `EV_PlaySound(.., CHAN_WEAPON, sample, 1.0, ATTN_NORM, 0, 94)`.
+const KNIFE_SLASH_PITCH: u8 = 94;
 
 /// `EV_Vehicle`: `iparam1` packs the volume (bits 0 to 5, in fortieths), the pitch (bits 6 to
 /// 11, in tens) and the noise (bits 12 to 14); `bparam1` stops the sound.
@@ -1735,7 +1743,11 @@ mod tests {
         };
         assert!(local);
         assert_eq!(view_anim.unwrap().sequence, 5);
-        assert_eq!(sound.name.as_deref(), Some("weapons/knife_miss1.wav"));
+        assert!(matches!(
+            sound.name.as_deref(),
+            Some("weapons/knife_slash1.wav" | "weapons/knife_slash2.wav")
+        ));
+        assert_eq!(sound.pitch, 94);
     }
 
     #[test]
@@ -2004,5 +2016,40 @@ mod tests {
             resolve("events/createsmoke.sc", &follow_up, &env, &mut rng),
             EventFx::CreateSmoke { first: false, .. }
         ));
+    }
+
+    #[test]
+    fn gap_115_knife_slash_uses_the_retail_slash_samples_at_pitch_94() {
+        let precache = events_table(&["events/knife.sc"]);
+        let mut entities = BTreeMap::new();
+        entities.insert(1, state(1, Vec3::ZERO, Vec3::ZERO));
+        let mut env = FxEnv::new(0.0, &precache, &entities, &NoWorld);
+        env.local_player = 1;
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..64u64 {
+            let mut rng = FxRandom::new(seed);
+            let queued = QueuedEvent {
+                index: 1,
+                flags: fev::SERVER,
+                fire_time: 0.0,
+                args: EventArgs {
+                    entindex: 1,
+                    iparam1: 5,
+                    ..Default::default()
+                },
+                velocity: Vec3::ZERO,
+            };
+            let EventFx::Knife { sound, .. } = resolve("events/knife.sc", &queued, &env, &mut rng)
+            else {
+                panic!("knife.sc is a knife swing");
+            };
+            assert_eq!(sound.pitch, 94);
+            seen.insert(sound.name.clone().unwrap());
+        }
+        let names: Vec<_> = seen.iter().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["weapons/knife_slash1.wav", "weapons/knife_slash2.wav"]
+        );
     }
 }
