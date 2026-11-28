@@ -104,6 +104,11 @@ pub struct EntVars {
     pub absmax: Vec3,
     pub avelocity: Vec3,
     pub basevelocity: Vec3,
+    /// `entvars_t::clbasevelocity` (`edict + 0xb8`, `swds.dll:0x1021b443..0x1021b6a6`):
+    /// cleared at the start of `SV_RunCmd` and snapshotted from `basevelocity` after
+    /// `SV_CheckMovingGround` / `PlayerPreThink` and before `PM_Move` (whose
+    /// `PM_AddCorrectGravity` zeroes `basevelocity.z`).
+    pub clbasevelocity: Vec3,
     /// `entvars_t::startpos` / `endpos` / `starttime` / `impacttime`: the parametric movement
     /// a client interpolates along (`AddToFullPack` copies them into the entity state).
     pub startpos: Vec3,

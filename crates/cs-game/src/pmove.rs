@@ -437,6 +437,16 @@ pub(crate) fn run_pmove(
         .and_then(Option::as_ref)
         .is_some_and(|p| p.silent_footsteps);
     let movevars = movevars_from_msg(&eng.move_vars());
+    // Retail `swds.dll:0x1021b5fd..0x1021b6a6`: capture `clbasevelocity` from `basevelocity`
+    // after `PlayerPreThink` and before `PM_Move` (where `PM_AddCorrectGravity` zeroes
+    // `basevelocity.z`).
+    if let Some(v) = eng.ent_mut(id) {
+        v.clbasevelocity = if v.basevelocity.length() > 0.0 {
+            v.basevelocity
+        } else {
+            Vec3::ZERO
+        };
+    }
     let Some(v) = eng.ent(id) else {
         return;
     };

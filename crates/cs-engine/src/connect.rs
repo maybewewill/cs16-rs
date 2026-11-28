@@ -122,10 +122,24 @@ impl<G: GameDll> Server<G> {
             }
             .clamped();
             let pw = self.cvars.get_str("rcon_password").to_string();
+            let was_rcon_banned = self.rcon.is_ip_banned(&from, self.real_time);
             match self.rcon.evaluate(from, self.real_time, dgram, &pw, policy) {
                 crate::rcon::RconDecision::Reply(pkts) => {
                     for pkt in pkts {
                         self.net_stats.send(net, from, &pkt);
+                    }
+                    // Retail `swds.dll:0x10204270..0x10204384` (`SV_AddFailedRcon`): once an IP
+                    // exceeds the RCON failure limit, add it to the IP filter table so
+                    // `SV_FilterPacket` drops all subsequent packets from that base IP.
+                    if !was_rcon_banned && self.rcon.is_ip_banned(&from, self.real_time) {
+                        let base = crate::bans::base_peer(&from);
+                        let ip_key = match base {
+                            PeerAddr::Udp(sa) => sa.ip().to_string(),
+                            other => other.to_string(),
+                        };
+                        let _ = self
+                            .bans
+                            .add_ip(policy.ban_penalty_mins, &ip_key, self.real_time);
                     }
                 }
                 crate::rcon::RconDecision::Execute(cmd) => {

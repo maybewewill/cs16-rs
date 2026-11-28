@@ -7,11 +7,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use cs_proto48::bitbuf::MsgWriter;
-use cs_proto48::handshake::{encode_a2a_print, encode_s2c_challenge_rcon, tokenize_goldsrc_line};
+use cs_proto48::handshake::{encode_a2a_print, encode_s2c_challenge_rcon};
 use cs_transport::PeerAddr;
 
 const CHALLENGE_TTL_SECS: f64 = 60.0;
 const MAX_CHALLENGE_ENTRIES: usize = 2048;
+/// Maximum tracked failed-RCON IP entries (`swds.dll:0x1020421f`, `SV_AddFailedRcon` fixed
+/// 32-entry table; oldest entry is evicted when full).
+pub const MAX_RCON_FAILURE_ENTRIES: usize = 32;
 /// Maximum RCON packet body after the 4-byte `0xFFFF_FFFF` header (`swds.dll:FUN_10204010`).
 pub const MAX_RCON_BODY_BYTES: usize = 512;
 /// Maximum RCON command length in characters (`swds.dll:FUN_10204010`).
@@ -31,6 +34,8 @@ struct FailureState {
     timestamps: Vec<f64>,
     total_failures: u32,
     banned_until: Option<f64>,
+    last_failure_at: f64,
+    touch: u64,
 }
 
 /// RCON policy parameters read from server cvars (`sv_rcon_*`).
@@ -123,12 +128,16 @@ pub fn parse_rcon_datagram(raw: &[u8]) -> Option<RconDatagram> {
         let cmd = after_q[close + 1..].trim_start();
         (pw.to_string(), cmd.to_string())
     } else {
-        let mut tokens = tokenize_goldsrc_line(rest);
-        if tokens.is_empty() {
+        // Retail `swds.dll` `SV_Rcon` (`0x1020b1bf..0x1020b223`): parse only the password token
+        // and pass the raw remainder verbatim to `Cmd_ExecuteString`, preserving quotes inside
+        // commands such as `hostname "My CS 1.6 Server"`.
+        let pw_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        if pw_end == 0 {
             return None;
         }
-        let pw = tokens.remove(0);
-        (pw, tokens.join(" "))
+        let pw = &rest[..pw_end];
+        let cmd = rest[pw_end..].trim_start();
+        (pw.to_string(), cmd.to_string())
     };
     Some(RconDatagram::Command {
         challenge,
@@ -154,6 +163,7 @@ pub struct RconState {
     next_touch: u64,
     next_challenge: u32,
     failures: HashMap<PeerAddr, FailureState>,
+    next_failure_touch: u64,
 }
 
 impl Default for RconState {
@@ -170,6 +180,7 @@ impl RconState {
             next_touch: 1,
             next_challenge: 0x5243_4F4E,
             failures: HashMap::new(),
+            next_failure_touch: 1,
         }
     }
 
@@ -177,6 +188,16 @@ impl RconState {
         self.failures.clear();
         self.challenges.clear();
         self.by_touch.clear();
+    }
+
+    /// Number of tracked failed-RCON base IP entries (bounded to [`MAX_RCON_FAILURE_ENTRIES`]).
+    pub fn failure_entry_count(&self) -> usize {
+        self.failures.len()
+    }
+
+    /// Number of tracked RCON challenge base IP entries (bounded to `MAX_CHALLENGE_ENTRIES`).
+    pub fn challenge_entry_count(&self) -> usize {
+        self.challenges.len()
     }
 
     pub fn is_ip_banned(&mut self, addr: &PeerAddr, now: f64) -> bool {
@@ -232,7 +253,28 @@ impl RconState {
 
     fn record_failure(&mut self, addr: PeerAddr, now: f64, policy: RconPolicy) -> bool {
         let policy = policy.clamped();
+        // Retail `swds.dll:0x10204200..0x10204260` (`SV_AddFailedRcon`): bound failed-RCON IP
+        // tracking to 32 entries, evicting the oldest entry when full so spoofed source IPs
+        // cannot grow `failures` without bound.
+        if !self.failures.contains_key(&addr) && self.failures.len() >= MAX_RCON_FAILURE_ENTRIES {
+            let oldest = self
+                .failures
+                .iter()
+                .min_by(|(_, a), (_, b)| {
+                    a.last_failure_at
+                        .total_cmp(&b.last_failure_at)
+                        .then_with(|| a.touch.cmp(&b.touch))
+                })
+                .map(|(k, _)| *k);
+            if let Some(evict) = oldest {
+                self.failures.remove(&evict);
+            }
+        }
+        let touch = self.next_failure_touch;
+        self.next_failure_touch = self.next_failure_touch.saturating_add(1);
         let entry = self.failures.entry(addr).or_default();
+        entry.last_failure_at = now;
+        entry.touch = touch;
         entry.total_failures = entry.total_failures.saturating_add(1);
         let window = policy.min_failure_time;
         entry.timestamps.push(now);
@@ -305,6 +347,12 @@ impl RconState {
                     };
                     return RconDecision::Reply(vec![encode_a2a_print(msg)]);
                 }
+                let trimmed = command.trim();
+                if trimmed.is_empty() {
+                    // Retail `swds.dll:0x1020b1da..0x1020b1fb` (`SV_Rcon`): empty command logs
+                    // locally ("Empty rcon\n") and sends no OOB reply packet.
+                    return RconDecision::Reply(Vec::new());
+                }
                 let capped: String = command.chars().take(MAX_RCON_COMMAND_CHARS).collect();
                 RconDecision::Execute(capped)
             }
@@ -313,9 +361,10 @@ impl RconState {
 }
 
 /// Splits RCON console output into `0xFFFF_FFFF 'l' <chunk>\0` datagrams (`SV_FlushRedirect`).
+/// Returns no packets when `text` is empty (matching retail `swds.dll` `SV_FlushRedirect`).
 pub fn encode_rcon_reply(text: &str) -> Vec<Vec<u8>> {
     if text.is_empty() {
-        return vec![encode_a2a_print("")];
+        return Vec::new();
     }
     let mut packets = Vec::new();
     let mut start = 0;

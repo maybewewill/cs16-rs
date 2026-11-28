@@ -398,15 +398,27 @@ impl ServerFileProvider for VfsFileProvider {
     fn read_file(&self, rel_path: &str) -> Option<Vec<u8>> {
         // The engine's `is_safe_server_download` gate runs before `dlfile`; a traversal that
         // slipped through (consistency hashing takes mod-supplied names) is refused here too.
-        if rel_path.is_empty()
-            || rel_path.starts_with('/')
-            || rel_path.contains('\\')
-            || rel_path.contains(':')
-            || rel_path.split('/').any(|part| part == "..")
-        {
+        if !Self::is_safe_rel_path(rel_path) {
             return None;
         }
         self.0.read_bytes(rel_path).ok()
+    }
+
+    fn file_size(&self, rel_path: &str) -> Option<u32> {
+        if !Self::is_safe_rel_path(rel_path) {
+            return None;
+        }
+        self.0.file_size(rel_path).and_then(|n| u32::try_from(n).ok())
+    }
+}
+
+impl VfsFileProvider {
+    fn is_safe_rel_path(rel_path: &str) -> bool {
+        !(rel_path.is_empty()
+            || rel_path.starts_with('/')
+            || rel_path.contains('\\')
+            || rel_path.contains(':')
+            || rel_path.split('/').any(|part| part == ".."))
     }
 }
 
@@ -424,15 +436,40 @@ fn new_server_with<G: GameDll>(
             cvars.set(k, v);
         }
     }
-    let mut server = Server::new(cfg, map, game, DeltaRegistry::cs16_default(), cvars);
+    #[cfg(not(target_arch = "wasm32"))]
+    let gamedir = vfs.and_then(|vfs| {
+        let cfg_dir = vfs.root().join(&cfg.game_dir);
+        let dir = if cfg_dir.is_dir() {
+            cfg_dir
+        } else {
+            vfs.root().join(vfs.game_dir())
+        };
+        dir.is_dir().then_some(dir)
+    });
+    // Attach decals, studio/sprite model loader, file provider, listen flag, and writable
+    // game directory BEFORE `activate_map()` runs (`GAP-285`), so initial-map `infodecal`
+    // entities resolve `decal_index` and multi-frame `env_sprite` entities resolve `model_frames`.
+    let assets = if let Some(vfs) = vfs {
+        let model_vfs = vfs.clone();
+        cs_engine::ServerAssets {
+            decals: load_decal_names(vfs),
+            model_loader: Some(Arc::new(move |name| model_vfs.read_bytes(name).ok())),
+            file_provider: Some(Box::new(VfsFileProvider(vfs.clone()))),
+            listen_server: listen,
+            #[cfg(not(target_arch = "wasm32"))]
+            hpk_dir: gamedir.clone(),
+        }
+    } else {
+        cs_engine::ServerAssets {
+            listen_server: listen,
+            ..cs_engine::ServerAssets::default()
+        }
+    };
+    let mut server =
+        Server::new_with_assets(cfg, map, game, DeltaRegistry::cs16_default(), cvars, assets);
     #[cfg(not(target_arch = "wasm32"))]
     server.set_voice_bridge(Box::new(cs_engine::voice_bridge::ServerVoiceBridge::new()));
-    if let Some(vfs) = vfs {
-        server.set_decals(load_decal_names(vfs));
-        let model_vfs = vfs.clone();
-        server.set_model_loader(Arc::new(move |name| model_vfs.read_bytes(name).ok()));
-        server.set_file_provider(Box::new(VfsFileProvider(vfs.clone())));
-        server.set_listen_server(listen);
+    if vfs.is_some() {
         // Retail runs `servercfgfile` once at dedicated start-up, then the map's configs
         // (`mapchangecfgfile`, `maps/<map>_load.cfg`; a listen server's `lservercfgfile` with
         // them) for the map it spawns. Anything the caller set explicitly is applied last.
@@ -446,19 +483,8 @@ fn new_server_with<G: GameDll>(
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let gamedir = {
-                let cfg_dir = vfs.root().join(&server.config().game_dir);
-                if cfg_dir.is_dir() {
-                    cfg_dir
-                } else {
-                    vfs.root().join(vfs.game_dir())
-                }
-            };
-            if gamedir.is_dir() {
-                server.set_hpk_dir(gamedir.clone());
-                let _ = server.set_custom_hpk_path(gamedir.join("custom.hpk"));
-            }
+        if let Some(gamedir) = gamedir {
+            let _ = server.set_custom_hpk_path(gamedir.join("custom.hpk"));
         }
     }
     server

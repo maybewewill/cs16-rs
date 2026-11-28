@@ -42,7 +42,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "rate",
         "30000",
-        user_arch,
+        user_arch | CVarFlags::FILTERABLE,
         "Maximum bytes/sec client receives from server",
     );
     reg.register(
@@ -379,7 +379,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "fps_max",
         "100",
-        arch,
+        arch | CVarFlags::FILTERABLE,
         "Maximum framerate limit (0 = unlimited)",
     );
     reg.register(
@@ -622,7 +622,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "developer",
         "0",
-        CVarFlags::NONE,
+        CVarFlags::FILTERABLE,
         "Enable developer console notify overlay and verbose logs (0..2)",
     );
     reg.register(
@@ -636,14 +636,20 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "volume",
         "0.8",
-        arch,
+        arch | CVarFlags::FILTERABLE,
         "Master sound effects volume (0.0..1.0)",
     );
     reg.register(
         "mp3volume",
         "0.8",
-        arch,
+        arch | CVarFlags::FILTERABLE,
         "Menu / MP3 music volume (0.0..1.0)",
+    );
+    reg.register(
+        "speak_enabled",
+        "1",
+        CVarFlags::FILTERABLE,
+        "Allow server speak/spk VOX announcements (hw.dll:FCVAR_FILTERABLE)",
     );
     reg.register(
         "bgmvolume",
@@ -697,7 +703,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "voice_enable",
         "1",
-        arch,
+        arch | CVarFlags::FILTERABLE,
         "Enable incoming/outgoing voice chat (0 or 1)",
     );
     reg.register(
@@ -803,14 +809,14 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "sys_ticrate",
         "100.0",
-        CVarFlags::NONE,
+        CVarFlags::FILTERABLE,
         "Target server frame rate (Hz, swds.dll:0x1031154c)",
     );
     reg.register(
         "sv_maxupdaterate",
-        "100.0",
+        "30.0",
         CVarFlags::NONE,
-        "Maximum client update rate (100 Hz default)",
+        "Maximum client update rate (swds.dll:0x10312b7c, hw.dll:0x1031cbac)",
     );
     reg.register(
         "sv_minupdaterate",
@@ -1311,19 +1317,25 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
 
     // Phase 11: RCON, passwords, bans, logs, downloads, consistency, slowhack filter, master
     let prot = CVarFlags::PROTECTED;
+    let priv_flag = CVarFlags::PRIVILEGED;
     let sponly = CVarFlags::SPONLY;
     let srv_prot = srv | prot;
-    reg.register("rcon_password", "", prot, "Remote console password");
+    reg.register(
+        "rcon_password",
+        "",
+        prot | priv_flag,
+        "Remote console password",
+    );
     reg.register(
         "rcon_address",
         "",
-        CVarFlags::NONE,
+        priv_flag,
         "Target IP:port for client RCON",
     );
     reg.register(
         "rcon_port",
         "27015",
-        CVarFlags::NONE,
+        priv_flag,
         "Target port for client RCON",
     );
     reg.register(
@@ -1426,7 +1438,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "sv_logsecret",
         "0",
-        prot,
+        prot | priv_flag,
         "Secret prefix for remote logaddress packets",
     );
     reg.register(
@@ -1499,7 +1511,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "cl_filterstuffcmd",
         "0",
-        arch,
+        arch | priv_flag,
         "Filter dangerous svc_stufftext commands from servers",
     );
     reg.register("cl_logofile", "lambda", arch, "Custom spray logo name");
@@ -2007,7 +2019,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "ex_interp",
         "0.1",
-        arch,
+        arch | CVarFlags::FILTERABLE,
         "Client entity interpolation period (seconds)",
     );
     reg.register(

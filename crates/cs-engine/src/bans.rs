@@ -143,11 +143,11 @@ impl BanList {
         self.prune(now);
         let mut out = String::new();
         for b in &self.ip_bans {
-            let mins = match b.expires_at {
-                Some(until) => ((until - now) / 60.0).max(0.1),
-                None => 0.0,
-            };
-            out.push_str(&format!("addip {:.2} {}\n", mins, b.pattern));
+            // Retail `swds.dll` `SV_WriteIP_f` (`0x1020e5c0`): persist permanent bans only.
+            if b.expires_at.is_some() {
+                continue;
+            }
+            out.push_str(&format!("addip 0.00 {}\n", b.pattern));
         }
         out
     }
@@ -217,11 +217,11 @@ impl BanList {
         self.prune(now);
         let mut out = String::new();
         for b in &self.id_bans {
-            let mins = match b.expires_at {
-                Some(until) => ((until - now) / 60.0).max(0.1),
-                None => 0.0,
-            };
-            out.push_str(&format!("banid {:.2} {}\n", mins, b.auth_id));
+            // Retail `swds.dll` `SV_WriteID_f` (`0x1020e780`): persist permanent bans only.
+            if b.expires_at.is_some() {
+                continue;
+            }
+            out.push_str(&format!("banid 0.00 {}\n", b.auth_id));
         }
         out
     }

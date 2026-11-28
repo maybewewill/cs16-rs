@@ -245,7 +245,10 @@ fn gap_291_banid_and_addip_reject_injection_text() {
         panic!();
     };
     assert!(text.contains("Invalid IP address"), "{text:?}");
-    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 loopback:3;quit") else {
+    // Quoted `;` stays inside argv[2] (GAP-295 splits unquoted `;` into separate commands as
+    // `Cbuf_Execute` does); `addip` must still reject `;` inside the IP pattern argument.
+    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 \"loopback:3;quit\"")
+    else {
         panic!();
     };
     assert!(text.contains("Invalid IP address"), "{text:?}");

@@ -85,6 +85,10 @@ impl CVarFlags {
     pub const CHEAT: Self = Self(1 << 10);
     /// Replicated to clients.
     pub const REPLICATED: Self = Self(1 << 11);
+    /// Privileged engine/client cvar (`FCVAR_PRIVILEGED`, `hw.dll:0x400`): servers may not mutate via `svc_stufftext`.
+    pub const PRIVILEGED: Self = Self(1 << 12);
+    /// Filterable client cvar (`FCVAR_FILTERABLE`, `hw.dll:0x800`): blocked from `svc_stufftext` when `cl_filterstuffcmd > 0`.
+    pub const FILTERABLE: Self = Self(1 << 13);
 
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
@@ -632,6 +636,10 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
         "Print only CVars whose value differs from the vanilla CS 1.6 default",
     ),
     (
+        "differences",
+        "Print only CVars whose value differs from the vanilla CS 1.6 default",
+    ),
+    (
         "lo3",
         "Run competitive Live on Three (3-restart) scrim sequence",
     ),
@@ -732,6 +740,9 @@ pub struct CVarRegistry {
     vars: BTreeMap<String, CVar>,
     binds: BTreeMap<String, String>,
     aliases: HashMap<String, String>,
+    /// Local `setinfo` entries (`_vgui_menus`, `_ah`, `_pw`, ...) persisted in `config.cfg`
+    /// (`hw.dll` `Setinfo_f` `0x101cf480` & `Info_WriteVars` `0x101d3ef0`).
+    setinfo: BTreeMap<String, String>,
     log: VecDeque<ConsoleLine>,
     history: VecDeque<String>,
     dirty: bool,
@@ -767,6 +778,7 @@ impl CVarRegistry {
             vars: BTreeMap::new(),
             binds: BTreeMap::new(),
             aliases: HashMap::new(),
+            setinfo: BTreeMap::new(),
             log: VecDeque::with_capacity(256),
             history: VecDeque::with_capacity(MAX_HISTORY),
             dirty: false,
@@ -807,6 +819,10 @@ impl CVarRegistry {
         let mut reg = Self::new_empty();
         defaults::register_default_cvars(&mut reg);
         defaults::register_default_binds(&mut reg);
+        // Retail `cstrike/config.cfg` ships with `setinfo "_ah" "1"` (and `setinfo "_vgui_menus" "1"`,
+        // backed by the registered `_vgui_menus` USERINFO|ARCHIVE CVar so `self.setinfo` never
+        // duplicates or drifts from registered CVars, matching `hw.dll:0x101d3f7c` `Info_WriteVars`).
+        reg.setinfo.insert("_ah".to_string(), "1".to_string());
         reg.dirty = false;
         reg
     }
@@ -901,13 +917,80 @@ impl CVarRegistry {
         changed
     }
 
-    /// Drains `FCVAR_USERINFO` CVars modified since the last call as `(name, value)` pairs.
+    /// Local non-CVar `setinfo` entries persisted in `config.cfg` (`_ah`, `_pw`, ...).
+    /// Registered `FCVAR_USERINFO` CVars live exclusively in `self.vars` so `set()` and
+    /// `set_setinfo()` can never drift (`hw.dll:0x101d3f7c` `Info_WriteVars`).
+    pub fn setinfo(&self) -> &BTreeMap<String, String> {
+        &self.setinfo
+    }
+
+    /// Reads a local `setinfo` entry (checking any registered `FCVAR_USERINFO` CVar first so
+    /// direct CVar assignments like `name Alice` are never shadowed by stale `setinfo` entries).
+    pub fn get_setinfo(&self, key: &str) -> Option<&str> {
+        let lower = key.to_ascii_lowercase();
+        if let Some(cvar) = self.vars.get(&lower)
+            && cvar.flags.contains(CVarFlags::USERINFO)
+        {
+            return (!cvar.value.is_empty()).then_some(cvar.value.as_str());
+        }
+        self.setinfo.get(&lower).map(String::as_str)
+    }
+
+    /// Updates or removes a local `setinfo` key (`hw.dll` `Setinfo_f` `0x101cf480`).
+    /// Registered `FCVAR_USERINFO` CVars (e.g. `name`, `rate`, `model`, `_vgui_menus`) are
+    /// routed exclusively through `self.set()` and kept out of `self.setinfo` so CVar updates
+    /// and `serialize_config()` stay 1-to-1 with retail `Info_WriteVars`.
+    pub fn set_setinfo(&mut self, key: &str, value: &str) -> bool {
+        let lower = key.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || lower.starts_with('*')
+            || lower.contains(['\\', '"'])
+            || value.contains(['\\', '"'])
+        {
+            return false;
+        }
+        if self
+            .vars
+            .get(&lower)
+            .is_some_and(|c| c.flags.contains(CVarFlags::USERINFO))
+        {
+            self.setinfo.remove(&lower);
+            self.set(&lower, value);
+            return true;
+        }
+        if value.is_empty() {
+            if self.setinfo.remove(&lower).is_some() {
+                self.dirty = true;
+                self.userinfo_dirty.insert(lower);
+            }
+            return true;
+        }
+        let changed = self.setinfo.get(&lower).map(String::as_str) != Some(value);
+        self.setinfo.insert(lower.clone(), value.to_string());
+        if changed {
+            self.dirty = true;
+            self.userinfo_dirty.insert(lower);
+        }
+        true
+    }
+
+    /// Drains `FCVAR_USERINFO` CVars and local `setinfo` keys modified since the last call as
+    /// `(name, value)` pairs.
     pub fn take_dirty_userinfo(&mut self) -> Vec<(String, String)> {
         let keys: Vec<String> = std::mem::take(&mut self.userinfo_dirty)
             .into_iter()
             .collect();
         keys.into_iter()
-            .filter_map(|k| self.vars.get(&k).map(|c| (k, c.value.clone())))
+            .map(|k| {
+                let val = self
+                    .vars
+                    .get(&k)
+                    .filter(|c| c.flags.contains(CVarFlags::USERINFO))
+                    .map(|c| c.value.clone())
+                    .or_else(|| self.setinfo.get(&k).cloned())
+                    .unwrap_or_default();
+                (k, val)
+            })
             .collect()
     }
 
@@ -929,12 +1012,66 @@ impl CVarRegistry {
             .collect()
     }
 
-    /// Returns all registered `FCVAR_USERINFO` CVars as `(name, value)` pairs.
+    /// Returns all registered `FCVAR_USERINFO` CVars and local `setinfo` entries as `(name, value)` pairs.
     pub fn userinfo_vars(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.vars
+        let cvar_iter = self
+            .vars
             .values()
             .filter(|c| c.flags.contains(CVarFlags::USERINFO))
-            .map(|c| (c.name.as_str(), c.value.as_str()))
+            .map(|c| (c.name.as_str(), c.value.as_str()));
+        let setinfo_iter = self.setinfo.iter().filter_map(|(k, v)| {
+            if self
+                .vars
+                .get(k)
+                .is_some_and(|c| c.flags.contains(CVarFlags::USERINFO))
+            {
+                None
+            } else {
+                Some((k.as_str(), v.as_str()))
+            }
+        });
+        cvar_iter.chain(setinfo_iter)
+    }
+
+    /// Whether `name` is blocked from mutation via `svc_stufftext` (`hw.dll` `Cvar_Command`
+    /// `0x101bda50..0x101bdb0a`), using an explicit `filter_enabled` (`cl_filterstuffcmd > 0`) flag.
+    pub fn is_privileged_for_stufftext_with_filter(&self, name: &str, filter_enabled: bool) -> bool {
+        let key = name.to_ascii_lowercase();
+        let Some(cvar) = self.vars.get(&key) else {
+            return false;
+        };
+        if cvar.flags.contains(CVarFlags::PRIVILEGED) {
+            return true;
+        }
+        if filter_enabled {
+            if cvar.flags.contains(CVarFlags::FILTERABLE) {
+                return true;
+            }
+            const PREFIXES: &[&str] = &["cl_", "gl_", "m_", "r_", "hud_"];
+            if PREFIXES.iter().any(|p| key.starts_with(p)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `name` is blocked from mutation via `svc_stufftext` (`hw.dll` `Cvar_Command`
+    /// `0x101bda50..0x101bdb0a`): `FCVAR_PRIVILEGED` is always blocked; when `cl_filterstuffcmd > 0`,
+    /// `FCVAR_FILTERABLE` and any `cl_`/`gl_`/`m_`/`r_`/`hud_` prefix are blocked as well.
+    pub fn is_privileged_for_stufftext(&self, name: &str) -> bool {
+        self.is_privileged_for_stufftext_with_filter(name, self.get_f32("cl_filterstuffcmd") > 0.0)
+    }
+
+    /// Attempts to change a CVar on behalf of an unprivileged `svc_stufftext` command, enforcing
+    /// `FCVAR_PRIVILEGED` and `cl_filterstuffcmd` / `FCVAR_FILTERABLE` (`hw.dll:0x101bda50`) before
+    /// applying the active console context.
+    pub fn set_from_stufftext(&mut self, name: &str, value: &str) -> Result<bool, String> {
+        let key = name.to_ascii_lowercase();
+        if self.is_privileged_for_stufftext(&key) {
+            return Err(format!("{key} is a privileged variable"));
+        }
+        let ctx = self.console_set_context();
+        self.set_with_context(&key, value, ctx)
     }
 
     /// Sets a CVar while enforcing GoldSrc `SPONLY`, `CHEAT`, `PRINTABLEONLY`, and
@@ -1624,6 +1761,44 @@ impl CVarRegistry {
             "status" => actions.push(EngineAction::Status),
             "force_centerview" | "centerview" => actions.push(EngineAction::ForceCenterView),
             "noclip" => actions.push(EngineAction::ToggleNoclip),
+            "setinfo" => match args.len() {
+                0 => {
+                    let entries: Vec<(String, String)> = self
+                        .userinfo_vars()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect();
+                    for (k, v) in entries {
+                        self.info(format!("{k:<20} {v}"));
+                    }
+                }
+                2 => {
+                    if self.set_setinfo(&args[0], &args[1]) && self.forward_unknown {
+                        actions.push(EngineAction::Forward(tokens.to_vec()));
+                    }
+                }
+                _ => {
+                    self.info("usage: setinfo [ <key> <value> ]");
+                }
+            },
+            "reset" => {
+                if let Some(target) = args.first() {
+                    if let Some(cvar) = self.get(target) {
+                        let cvar_name = cvar.name.clone();
+                        let def = cvar.default_value.clone();
+                        let ctx = self.console_set_context();
+                        match self.set_with_context(&cvar_name, &def, ctx) {
+                            Ok(_) => self.info(format!("\"{cvar_name}\" reset to \"{def}\"")),
+                            Err(msg) => self.warn(msg),
+                        }
+                    } else {
+                        self.warn(format!("Unknown cvar \"{target}\" for reset"));
+                    }
+                } else if self.forward_unknown {
+                    actions.push(EngineAction::Forward(tokens.to_vec()));
+                } else {
+                    self.warn("\"reset\" requires an active game session (or reset <cvar>)");
+                }
+            }
             "notarget"
             | "fly"
             | "rethrow"
@@ -1636,10 +1811,8 @@ impl CVarRegistry {
             | "prevcp"
             | "stuck"
             | "start"
-            | "reset"
             | "autobuy"
             | "rebuy"
-            | "setinfo"
             | "fullinfo"
             | "new"
             | "sendres"
@@ -1661,7 +1834,6 @@ impl CVarRegistry {
                         | "prevcp"
                         | "stuck"
                         | "start"
-                        | "reset"
                 ) {
                     self.warn(format!("\"{cmd}\" requires an active game session"));
                 }
@@ -1711,7 +1883,7 @@ impl CVarRegistry {
                     self.info("Usage: voice_scale_player <slot 0..31> <0.0..2.0>");
                 }
             }
-            "cfg_diff" => {
+            "cfg_diff" | "differences" => {
                 let diffs: Vec<(String, String, String)> = self
                     .diff_default_cvars()
                     .into_iter()
@@ -2126,7 +2298,8 @@ impl CVarRegistry {
         map.into_values().collect()
     }
 
-    /// Serialize archived CVars and key bindings to authentic CS 1.6 `config.cfg` format.
+    /// Serialize archived CVars, key bindings, and local `setinfo` entries to authentic CS 1.6
+    /// `config.cfg` format (`hw.dll` `Host_WriteConfiguration` / `Info_WriteVars` `0x101d3ef0`).
     pub fn serialize_config(&self) -> String {
         let mut out = String::from("// Generated by cs16-rs\nunbindall\n");
         for (key, cmd) in &self.binds {
@@ -2134,8 +2307,18 @@ impl CVarRegistry {
         }
         out.push('\n');
         for cvar in self.vars.values() {
-            if cvar.flags.contains(CVarFlags::ARCHIVE) {
+            if cvar.flags.contains(CVarFlags::ARCHIVE) && cvar.name != "_vgui_menus" {
                 out.push_str(&format!("{} \"{}\"\n", cvar.name, cvar.value));
+            }
+        }
+        if let Some(vgui) = self.vars.get("_vgui_menus")
+            && !vgui.value.is_empty()
+        {
+            out.push_str(&format!("setinfo \"_vgui_menus\" \"{}\"\n", vgui.value));
+        }
+        for (key, val) in &self.setinfo {
+            if !key.starts_with('*') && !val.is_empty() && !self.vars.contains_key(key) {
+                out.push_str(&format!("setinfo \"{key}\" \"{val}\"\n"));
             }
         }
         out
@@ -2190,7 +2373,7 @@ mod tests {
     fn retail_defaults_binds_and_completion_entries_match_cs16() {
         let mut reg = CVarRegistry::new_with_defaults();
         assert_eq!(reg.get_str("developer"), "0");
-        assert_eq!(reg.get_str("sv_maxupdaterate"), "100.0");
+        assert_eq!(reg.get_str("sv_maxupdaterate"), "30.0");
         assert_eq!(reg.get_str("cl_viewmodel_lag"), "0");
         assert_eq!(reg.get_str("m_customaccel_exponent"), "1");
         assert_eq!(reg.get_str("gl_widescreen_yfov"), "1");

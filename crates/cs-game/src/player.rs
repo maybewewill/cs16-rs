@@ -343,6 +343,8 @@ pub struct Player {
     pub(crate) random_seed: u32,
     /// `m_fNextSuicideTime`.
     pub(crate) next_suicide_time: f64,
+    /// `m_flNextFullUpdate` (`mp.dll:0x10061264..0x1006128a`, 0.6 s cooldown).
+    pub(crate) next_fullupdate: f64,
     /// `m_iClientHealth`: the health the client was last told.
     pub(crate) client_health: i32,
     /// `m_LastHitGroup`.
@@ -600,6 +602,7 @@ impl Player {
             oldangles: Vec3::ZERO,
             random_seed: 0,
             next_suicide_time: 0.0,
+            next_fullupdate: 0.0,
             client_health: -1,
             last_hit_group: HITGROUP_GENERIC,
             high_damage: false,
@@ -4235,6 +4238,18 @@ pub(crate) fn client_command(
     }
     // The game compares the rest exactly (`FStrEq`).
     match command.as_str() {
+        "fullupdate" => {
+            // Retail `mp.dll:0x1006124d..0x100612a7`: 0.6 s per-player cooldown (`0x100d0968`),
+            // then `CBasePlayer::ForceClientDllUpdate` (`0x100968a0`).
+            let now = eng.time();
+            if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+                if p.next_fullupdate > now {
+                    return;
+                }
+                p.next_fullupdate = now + 0.6;
+            }
+            messages::force_client_dll_update(g, eng, slot);
+        }
         "menuselect" => menus::menuselect(g, eng, slot, argv),
         "chooseteam" => teams::choose_team(g, eng, slot),
         "jointeam" => teams::join_team(g, eng, slot, argv),

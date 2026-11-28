@@ -70,17 +70,30 @@ impl Default for ServerConfig {
             hostname: "Counter-Strike 1.6 Rust".to_string(),
             max_clients: 16,
             game_dir: "cstrike".to_string(),
-            build: 8684,
+            build: 10210,
             timeout_secs: 60.0,
             signon_timeout_secs: 120.0,
             min_update_rate: 10,
-            // Retail `swds.dll:0x10312b7c` default `sv_maxupdaterate` is 30.
+            // Retail `swds.dll:0x10312b7c` & `hw.dll:0x1031cbac` default `sv_maxupdaterate` is 30.
             max_update_rate: 30,
             min_rate: 1000,
             max_rate: 100_000,
             max_edicts: DEFAULT_MAX_EDICTS,
         }
     }
+}
+
+/// Host-supplied assets and runtime hooks attached to a [`Server`] before its initial map
+/// activation (`activate_map`), matching retail HLDS startup order (`Decal_Init`, model loader,
+/// and file provider are live before `SV_SpawnServer` spawns map entities, `GAP-285`).
+#[derive(Default)]
+pub struct ServerAssets {
+    pub decals: Vec<String>,
+    pub model_loader: Option<crate::precache::ModelLoader>,
+    pub file_provider: Option<Box<dyn crate::downloads::ServerFileProvider>>,
+    pub listen_server: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub hpk_dir: Option<std::path::PathBuf>,
 }
 
 pub struct Server<G: GameDll> {
@@ -152,6 +165,9 @@ pub struct Server<G: GameDll> {
     pub(crate) consistency_rules: BTreeMap<String, crate::downloads::ConsistencyRule>,
     pub(crate) customizations: crate::downloads::CustomizationStore,
     pub(crate) resource_cache: Vec<cs_proto48::messages::ResourceEntry>,
+    /// Per-`spawn_count` cached base resource list (pre-consistency flags) so `on_stage_sendres`
+    /// computes precached file sizes once per map instead of per joining client (`GAP-272`).
+    pub(crate) base_resource_list: Option<(u32, Vec<cs_proto48::messages::ResourceEntry>)>,
     pub(crate) rcon: crate::rcon::RconState,
     pub(crate) bans: crate::bans::BanList,
     pub(crate) logger: crate::logging::ServerLogger,
@@ -299,20 +315,58 @@ impl<G: GameDll> Server<G> {
         map: ServerMap,
         game: G,
         deltas: DeltaRegistry,
-        mut cvars: CVarRegistry,
+        cvars: CVarRegistry,
     ) -> Self {
+        Self::new_with_assets(cfg, map, game, deltas, cvars, ServerAssets::default())
+    }
+
+    /// Constructs a [`Server`] with host assets (`decals`, `model_loader`, `file_provider`,
+    /// `listen_server`, `hpk_dir`) attached *before* the initial map activation spawns entities
+    /// (`GAP-285`), so initial-map `infodecal` entities resolve `decal_index` and multi-frame
+    /// `env_sprite` / `cycler_sprite` entities resolve `model_frames` on map 1.
+    pub fn new_with_assets(
+        cfg: ServerConfig,
+        map: ServerMap,
+        game: G,
+        deltas: DeltaRegistry,
+        mut cvars: CVarRegistry,
+        assets: ServerAssets,
+    ) -> Self {
+        let default_cfg = ServerConfig::default();
         let cfg = cfg.sanitized();
         let base_min_rate = cfg.min_rate;
         let base_max_rate = cfg.max_rate;
         // The name the operator configured (`--hostname`) is the `hostname` cvar the game reads for
         // `gmsgServerName` (the title of the MOTD window), as in the original, where the one
-        // cvar is both. A registry with no such cvar is left alone.
-        cvars.set("hostname", cfg.hostname.clone());
-        cvars.set("sv_minupdaterate", cfg.min_update_rate.to_string());
-        cvars.set("sv_maxupdaterate", cfg.max_update_rate.to_string());
+        // cvar is both. Preserve caller-customized registry values when `ServerConfig` is still at
+        // its default (so `+sv_maxupdaterate 100` / `+hostname` set before `Server::new` are not
+        // clobbered).
+        let cvar_is_default = |cvars: &CVarRegistry, name: &str| {
+            cvars.get(name).is_none_or(|c| c.value == c.default_value)
+        };
+        if cfg.hostname != default_cfg.hostname || cvar_is_default(&cvars, "hostname") {
+            cvars.set("hostname", cfg.hostname.clone());
+        }
+        if cfg.min_update_rate != default_cfg.min_update_rate
+            || cvar_is_default(&cvars, "sv_minupdaterate")
+        {
+            cvars.set("sv_minupdaterate", cfg.min_update_rate.to_string());
+        }
+        if cfg.max_update_rate != default_cfg.max_update_rate
+            || cvar_is_default(&cvars, "sv_maxupdaterate")
+        {
+            cvars.set("sv_maxupdaterate", cfg.max_update_rate.to_string());
+        }
+        let cfg = crate::frame::effective_rate_config(&cvars, base_min_rate, base_max_rate, &cfg);
         let usermsgs = game.usermsgs();
         let edicts = EdictPool::new(cfg.max_clients, cfg.max_edicts);
-        let precache = Self::map_precache(&map);
+        let mut precache = Self::map_precache(&map);
+        if !assets.decals.is_empty() {
+            precache.set_decals(assets.decals);
+        }
+        if let Some(loader) = assets.model_loader {
+            precache.set_model_loader(Some(loader));
+        }
         let map_bounds = map.world_bounds();
         let usercmd_schema = deltas.get("usercmd_t").cloned();
         if usercmd_schema.is_none() {
@@ -356,12 +410,13 @@ impl<G: GameDll> Server<G> {
             next_pings_at: vec![0.0; slots],
             next_sendinfo_at: vec![0.0; slots],
             in_fake_moves: false,
-            file_provider: None,
+            file_provider: assets.file_provider,
             exec_depth: 0,
-            listen_server: false,
+            listen_server: assets.listen_server,
             consistency_rules: BTreeMap::new(),
             customizations: crate::downloads::CustomizationStore::default(),
             resource_cache: Vec::new(),
+            base_resource_list: None,
             rcon: crate::rcon::RconState::new(),
             bans: crate::bans::BanList::default(),
             logger: crate::logging::ServerLogger::default(),
@@ -377,6 +432,10 @@ impl<G: GameDll> Server<G> {
             available_maps: Vec::new(),
             voice_bridge: None,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(hpk_dir) = assets.hpk_dir {
+            server.set_hpk_dir(hpk_dir);
+        }
         server.activate_map();
         server
     }
@@ -433,6 +492,20 @@ impl<G: GameDll> Server<G> {
     /// Spawns the map's entities, lets the game activate the current map, then locks the
     /// precache tables and computes the spawn baselines.
     pub(crate) fn activate_map(&mut self) {
+        self.base_resource_list = None;
+        if self.logger.enabled && self.cvars.get_f32("sv_log_onefile") == 0.0 {
+            let mp_logfile = self.cvars.get_f32("mp_logfile") != 0.0;
+            let logsdir = self.cvars.get_str("logsdir").to_string();
+            let game_dir = self.cfg.game_dir.clone();
+            let build = self.cfg.build;
+            let _ = self.logger.open_log_file(
+                self.real_time,
+                &logsdir,
+                &game_dir,
+                build,
+                mp_logfile,
+            );
+        }
         self.logger.log(
             self.real_time,
             &format!("Loading map \"{}\"", self.map.name),
@@ -1648,10 +1721,56 @@ impl<G: GameDll> Server<G> {
                 }
             }
             ("fullupdate", _) => {
+                // Retail `swds.dll` `SV_FullUpdate_f` (`0x1021af40..0x1021b043`):
+                // 1) Require `ClientState::Active` (`0x1021af45`).
+                // 2) Enforce 0.45 s per-client cooldown on `sv_time` (`0x102fc448 = 0.45`,
+                //    `0x1021af73..0x1021afe3`).
+                // 3) Resend `svc_updateuserinfo` for all connected/spawned/active slots
+                //    (`SV_SendFullClientUpdateForAll` `0x1021ae50`) and force uncompressed snapshot.
+                // 4) Forward to game (`pfnClientCommand` -> `ForceClientDllUpdate`, `0x1021b036`).
                 let idx = usize::from(slot);
-                self.clients[idx].delta_seq = None;
-                self.clients[idx].frames = crate::frame::FrameRing::new();
-                self.with_game(|game, eng| game.client_command(eng, slot, &argv));
+                if self.clients[idx].state != ClientState::Active {
+                    tracing::debug!(
+                        slot,
+                        sv_time = self.sv_time,
+                        "ignoring fullupdate from non-active client"
+                    );
+                } else {
+                    let now = self.sv_time;
+                    let last = &mut self.clients[idx].last_fullupdate;
+                    if *last > now {
+                        *last = 0.0;
+                    }
+                    let delta = (now - *last).max(0.0);
+                    if delta < 0.45 && now > 0.45 {
+                        tracing::debug!(
+                            slot,
+                            now,
+                            last = *last,
+                            delta,
+                            "throttling fullupdate spam"
+                        );
+                    } else {
+                        *last = now;
+                        self.clients[idx].delta_seq = None;
+                        self.clients[idx].frames = crate::frame::FrameRing::new();
+                        let entries = self.userinfo_entries(|c| !c.is_free());
+                        let mut w = MsgWriter::new();
+                        for u in &entries {
+                            cs_proto48::messages::write_svc_updateuserinfo(
+                                &mut w,
+                                u.slot,
+                                u.userid,
+                                &u.info,
+                                &[0; 16],
+                            );
+                        }
+                        if !w.is_empty() && !self.clients[idx].fake {
+                            self.clients[idx].chan.write_reliable(w.as_slice());
+                        }
+                        self.with_game(|game, eng| game.client_command(eng, slot, &argv));
+                    }
+                }
             }
             ("dlfile", _) => self.handle_dlfile(slot, &argv),
             ("disconnect" | "dropclient", _) => self.release_slot(slot, None),
@@ -2125,7 +2244,7 @@ mod tests {
         assert_eq!(cfg.hostname, "Counter-Strike 1.6 Rust");
         assert_eq!(cfg.max_clients, 16);
         assert_eq!(cfg.game_dir, "cstrike");
-        assert_eq!(cfg.build, 8684);
+        assert_eq!(cfg.build, 10210);
         assert_eq!((cfg.timeout_secs, cfg.signon_timeout_secs), (60.0, 120.0));
         assert_eq!((cfg.min_update_rate, cfg.max_update_rate), (10, 30));
         assert_eq!((cfg.min_rate, cfg.max_rate), (1000, 100_000));
