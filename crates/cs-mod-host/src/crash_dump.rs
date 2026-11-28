@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use cs_amxx::amxxfile::ParsedAmx;
 use cs_amxx::vm::{AmxError, ExecEntry, NativeDispatch, PawnVm};
@@ -29,8 +30,28 @@ use crate::natives::{ActiveEvent, ClientSnap, EngineOp, EngineSnapshot, EntitySn
 #[cfg(not(target_arch = "wasm32"))]
 use crate::package::{load_package_csmod, load_package_dir};
 use crate::runtime::{
-    ModCallOutcome, ModExecContext, ModInstance, ModRuntime, RuntimeError, WasmiRuntime,
+    ModCallOutcome, ModExecContext, ModInstance, ModRuntime, PythonModRuntime, RuntimeError,
+    WasmiRuntime,
 };
+
+static PYTHON_REPLAY_RUNTIME: Mutex<Option<Arc<dyn PythonModRuntime>>> = Mutex::new(None);
+
+/// Registers the active Python plugin runtime so [`replay_fault_dump`] and
+/// [`replay_fault_dump_from_path`] can replay `.py` black-box dumps directly from `cs-mod-host`
+/// without creating a crate dependency cycle on `cs-mod-py`.
+pub fn register_python_replay_runtime(runtime: Arc<dyn PythonModRuntime>) {
+    let mut slot = PYTHON_REPLAY_RUNTIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(runtime);
+}
+
+fn registered_python_replay_runtime() -> Option<Arc<dyn PythonModRuntime>> {
+    PYTHON_REPLAY_RUNTIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
 
 /// Current JSON schema version for [`ModFaultDump`].
 pub const FAULT_DUMP_SCHEMA_VERSION: u32 = 1;
@@ -1111,6 +1132,14 @@ pub enum ReplayTarget<'a> {
     Instance(&'a mut dyn ModInstance),
     WasmBytes(&'a [u8]),
     AmxxBytes(&'a [u8]),
+    /// UTF-8 Python 3 plugin source replayed via the registered [`PythonModRuntime`]
+    /// (see [`register_python_replay_runtime`]).
+    Python(&'a str),
+    /// UTF-8 Python 3 plugin source replayed via an explicitly provided [`ModRuntime`].
+    PythonWithRuntime {
+        source: &'a str,
+        runtime: &'a dyn ModRuntime,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     Path(&'a Path),
 }
@@ -1144,6 +1173,10 @@ pub fn replay_fault_dump(dump: &ModFaultDump, target: ReplayTarget<'_>) -> Repla
         ReplayTarget::Instance(inst) => replay_fault_dump_with_instance(dump, inst),
         ReplayTarget::WasmBytes(bytes) => replay_fault_dump_wasm(dump, bytes),
         ReplayTarget::AmxxBytes(bytes) => replay_fault_dump_amxx(dump, bytes),
+        ReplayTarget::Python(source) => replay_fault_dump_python(dump, source),
+        ReplayTarget::PythonWithRuntime { source, runtime } => {
+            replay_fault_dump_python_with_runtime(dump, source, runtime)
+        }
         #[cfg(not(target_arch = "wasm32"))]
         ReplayTarget::Path(path) => replay_fault_dump_path(dump, path),
     }
@@ -1158,6 +1191,13 @@ pub fn replay_fault_dump_with_instance(
 ) -> ReplayReport {
     let mut event = dump.event.clone();
     enrich_event_from_trigger(&dump.trigger, &mut event);
+
+    let seed = if dump.rng_seed == 0 {
+        DEFAULT_RNG_SEED
+    } else {
+        dump.rng_seed
+    };
+    instance.set_rng_seed(seed);
 
     let ctx = ModExecContext {
         snapshot: &dump.snapshot,
@@ -1231,6 +1271,64 @@ pub fn replay_fault_dump_wasm(dump: &ModFaultDump, wasm_or_wat: &[u8]) -> Replay
             event: &init_ev,
             storage: &dump.storage_cache,
             fuel_budget: dump.fuel_budget,
+        };
+        if let Err(err) = catch_mod_call(|| inst.call_init(&init_ctx)) {
+            let err_str = format!("replay init failed before target trigger: {err}");
+            let fuel = infer_fuel_consumed(&err_str, dump.fuel_budget);
+            return fault_report(dump, err_str, fuel, timer.elapsed_us());
+        }
+    }
+
+    replay_fault_dump_with_instance(dump, inst.as_mut())
+}
+
+/// Instantiates a Python 3 plugin from UTF-8 `source` using the registered [`PythonModRuntime`],
+/// hydrates platform services from `dump.snapshot`, runs `call_init` (unless the trigger itself is
+/// `Init`), seeds the deterministic Python RNG with `dump.rng_seed`, and replays the trigger.
+pub fn replay_fault_dump_python(dump: &ModFaultDump, source: &str) -> ReplayReport {
+    let timer = ReplayTimer::start();
+    let Some(runtime) = registered_python_replay_runtime() else {
+        return fault_report(
+            dump,
+            "no PythonModRuntime registered for .py replay; attach cs-mod-py or use ReplayTarget::PythonWithRuntime"
+                .to_string(),
+            0,
+            timer.elapsed_us(),
+        );
+    };
+    replay_fault_dump_python_with_runtime(dump, source, runtime.as_ref())
+}
+
+/// Instantiates a Python 3 plugin from UTF-8 `source` using an explicit [`ModRuntime`], hydrates
+/// platform services from `dump.snapshot`, runs `call_init` (unless the trigger itself is `Init`),
+/// seeds the deterministic RNG with `dump.rng_seed`, and replays the exact faulting trigger.
+pub fn replay_fault_dump_python_with_runtime(
+    dump: &ModFaultDump,
+    source: &str,
+    runtime: &dyn ModRuntime,
+) -> ReplayReport {
+    let timer = ReplayTimer::start();
+    let max_mem = dump.max_memory_bytes.max(65_536);
+    let mut inst = match runtime.instantiate(
+        &dump.mod_id,
+        source.as_bytes(),
+        dump.permissions(),
+        max_mem,
+    ) {
+        Ok(i) => i,
+        Err(err) => return fault_report(dump, err.to_string(), 0, timer.elapsed_us()),
+    };
+
+    let services = hydrate_services_from_snapshot(&dump.snapshot);
+    inst.configure_v2(services, dump.http_hosts.clone(), None);
+
+    if dump.trigger != InvocationTrigger::Init {
+        let init_ev = ActiveEvent::default();
+        let init_ctx = ModExecContext {
+            snapshot: &dump.snapshot,
+            event: &init_ev,
+            storage: &dump.storage_cache,
+            fuel_budget: dump.fuel_budget.max(500_000),
         };
         if let Err(err) = catch_mod_call(|| inst.call_init(&init_ctx)) {
             let err_str = format!("replay init failed before target trigger: {err}");
@@ -1396,6 +1494,21 @@ pub fn replay_fault_dump_from_path(
 fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
     let timer = ReplayTimer::start();
     if path.is_dir() {
+        let main_py = path.join("main.py");
+        if main_py.is_file() {
+            let src = match std::fs::read_to_string(&main_py) {
+                Ok(s) => s,
+                Err(err) => {
+                    return fault_report(
+                        dump,
+                        format!("failed to read `{}`: {err}", main_py.display()),
+                        0,
+                        timer.elapsed_us(),
+                    );
+                }
+            };
+            return replay_fault_dump_python(dump, &src);
+        }
         let pkg = match load_package_dir(path) {
             Ok(p) => p,
             Err(err) => {
@@ -1415,6 +1528,22 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
                 timer.elapsed_us(),
             );
         };
+        if pkg
+            .manifest
+            .entry_server
+            .as_deref()
+            .is_some_and(|e| e.to_ascii_lowercase().ends_with(".py"))
+        {
+            let Ok(src) = std::str::from_utf8(&wasm) else {
+                return fault_report(
+                    dump,
+                    format!("Python entrypoint in `{}` is not valid UTF-8", path.display()),
+                    0,
+                    timer.elapsed_us(),
+                );
+            };
+            return replay_fault_dump_python(dump, src);
+        }
         return replay_fault_dump_wasm(dump, &wasm);
     }
 
@@ -1437,6 +1566,15 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
         .unwrap_or_default();
 
     match ext.as_str() {
+        "py" => match std::str::from_utf8(&bytes) {
+            Ok(src) => replay_fault_dump_python(dump, src),
+            Err(err) => fault_report(
+                dump,
+                format!("Python plugin `{}` is not valid UTF-8: {err}", path.display()),
+                0,
+                timer.elapsed_us(),
+            ),
+        },
         "csmod" => {
             let pkg = match load_package_csmod(&bytes, Some(path.to_path_buf())) {
                 Ok(p) => p,
@@ -1457,17 +1595,42 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
                     timer.elapsed_us(),
                 );
             };
+            if pkg
+                .manifest
+                .entry_server
+                .as_deref()
+                .is_some_and(|e| e.to_ascii_lowercase().ends_with(".py"))
+            {
+                let Ok(src) = std::str::from_utf8(&wasm) else {
+                    return fault_report(
+                        dump,
+                        format!(
+                            "Python entrypoint in archive `{}` is not valid UTF-8",
+                            path.display()
+                        ),
+                        0,
+                        timer.elapsed_us(),
+                    );
+                };
+                return replay_fault_dump_python(dump, src);
+            }
             replay_fault_dump_wasm(dump, &wasm)
         }
         "amxx" | "amx" => replay_fault_dump_amxx(dump, &bytes),
         "wasm" | "wat" => replay_fault_dump_wasm(dump, &bytes),
-        _ => {
-            if dump.language == PluginLanguage::Amxx {
-                replay_fault_dump_amxx(dump, &bytes)
-            } else {
-                replay_fault_dump_wasm(dump, &bytes)
-            }
-        }
+        _ => match dump.language {
+            PluginLanguage::Amxx => replay_fault_dump_amxx(dump, &bytes),
+            PluginLanguage::Python => match std::str::from_utf8(&bytes) {
+                Ok(src) => replay_fault_dump_python(dump, src),
+                Err(err) => fault_report(
+                    dump,
+                    format!("Python plugin `{}` is not valid UTF-8: {err}", path.display()),
+                    0,
+                    timer.elapsed_us(),
+                ),
+            },
+            _ => replay_fault_dump_wasm(dump, &bytes),
+        },
     }
 }
 

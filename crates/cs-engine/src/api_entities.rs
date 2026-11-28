@@ -281,6 +281,17 @@ impl EngineApi<'_> {
         self.cvars.get(name).map(|c| c.value.clone())
     }
 
+    /// Iterates all registered CVars as `(name, value)` pairs, excluding `CVarFlags::PROTECTED`
+    /// secrets (such as `rcon_password` and `sv_password`) so sandboxed mod snapshots see every
+    /// gameplay and custom CVar without ever exposing server passwords.
+    pub fn public_cvars(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.cvars
+            .vars()
+            .values()
+            .filter(|c| !c.flags.contains(cs_cvar::CVarFlags::PROTECTED))
+            .map(|c| (c.name.as_str(), c.value.as_str()))
+    }
+
     /// The server's current movevars (ReHLDS `SV_SetMoveVars`, read 2026-11-22, which the
     /// original refreshes whenever one of its cvars changes): an owned copy, built from the
     /// cvars as they are now. What a client was last sent can differ until the next frame.

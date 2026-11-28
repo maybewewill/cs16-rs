@@ -169,6 +169,7 @@ pub struct PyModRuntime;
 
 impl PyModRuntime {
     pub fn new() -> Self {
+        cs_mod_host::crash_dump::register_python_replay_runtime(Arc::new(Self));
         Self
     }
 }
@@ -989,6 +990,18 @@ impl ModInstance for PyModInstance {
 
     fn memory_bytes(&self) -> usize {
         self.vm.heap.approx_bytes()
+    }
+
+    fn set_rng_seed(&mut self, seed: u64) {
+        self.vm.rng_state = if seed == 0 {
+            cs_mod_host::crash_dump::DEFAULT_RNG_SEED
+        } else {
+            seed
+        };
+    }
+
+    fn rng_seed(&self) -> u64 {
+        self.vm.rng_state
     }
 }
 

@@ -7,7 +7,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cs_amxx::messages::{
@@ -47,7 +47,7 @@ use crate::admins::{load_admins_from_dir, sync_player_admin};
 use crate::crash_dump::{
     DEFAULT_RNG_SEED, FAULT_DUMP_SCHEMA_VERSION, FaultDumpStore, FaultSummary, InvocationTrigger,
     ModFaultDump, PluginLanguage, catch_mod_call, current_timestamp_unix_ms, format_stack_trace,
-    infer_fuel_consumed, plugin_sha256_hex,
+    infer_fuel_consumed, plugin_sha256_hex, register_python_replay_runtime,
 };
 use crate::hookchain::HookTable;
 use crate::lang::{handle_lang_chat_command, load_lang_dir, sync_player_lang_from_userinfo};
@@ -59,9 +59,18 @@ use crate::package::{LoadedPackage, PackageError, discover_packages};
 use crate::runtime::{
     ModCallOutcome, ModExecContext, ModInstance, ModRuntime, PythonModRuntime, WasmiRuntime,
 };
+use crate::storage::{
+    LEADERBOARD_STORAGE_KEY as STORAGE_LEADERBOARD_KEY,
+    NVAULT_STORAGE_KEY as STORAGE_NVAULT_KEY, load_leaderboard_store, load_nvault_store,
+};
 use crate::webhook::WebhookClient;
 
 const MAX_HOOK_DEPTH: u8 = 4;
+
+/// [`ConfigStorage`] key storing the persisted JSON snapshot of shared [`NVaultStore`] vaults.
+pub const NVAULT_STORAGE_KEY: &str = STORAGE_NVAULT_KEY;
+/// [`ConfigStorage`] key storing the persisted JSON snapshot of shared [`LeaderboardStore`] tables.
+pub const LEADERBOARD_STORAGE_KEY: &str = STORAGE_LEADERBOARD_KEY;
 
 /// Live lifecycle status of one server mod.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,10 +233,11 @@ pub struct ModInfo {
 
 struct ServerModHostCore {
     runtime: Box<dyn ModRuntime>,
-    python_runtime: Option<Box<dyn PythonModRuntime>>,
+    python_runtime: Option<Arc<dyn PythonModRuntime>>,
     mods: BTreeMap<String, HostedMod>,
     load_order: Vec<String>,
     hooks: HookTable,
+    hook_mask: Arc<AtomicU64>,
     timers: Vec<ServerTimer>,
     next_timer_id: u32,
     storage: Box<dyn ConfigStorage + Send>,
@@ -249,6 +259,71 @@ struct ServerModHostCore {
     #[cfg(not(target_arch = "wasm32"))]
     last_autoreload_poll_secs: Option<f64>,
     faults: FaultDumpStore,
+    /// Latest live engine snapshot captured by the host so synchronous `rpc_call`, external
+    /// events, and hot-loaded `call_init` never see an empty `EngineSnapshot::default()`.
+    latest_snapshot: EngineSnapshot,
+    /// Monotonic deterministic SplitMix64 counter generating distinct non-zero per-call PRNG
+    /// seeds for live WASM/Python execution and exact offline fault replay.
+    rng_counter: u64,
+    last_persisted_nvault_rev: u64,
+    last_persisted_leaderboard_rev: u64,
+}
+
+impl ServerModHostCore {
+    fn sync_hook_mask(&self) {
+        let mask = self.hooks.low_hook_mask_where(|mod_id| {
+            self.mods
+                .get(mod_id)
+                .is_some_and(|m| m.status == ModStatus::Active)
+        });
+        self.hook_mask.store(mask, Ordering::Release);
+    }
+
+    fn next_call_rng_seed(&mut self) -> u64 {
+        self.rng_counter = self.rng_counter.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.rng_counter;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let out = z ^ (z >> 31);
+        if out == 0 { DEFAULT_RNG_SEED } else { out }
+    }
+
+    fn persist_shared_services(&mut self) {
+        let (nv_payload, lb_payload) = {
+            let svc = self.services.lock();
+            let nv_rev = svc.nvault.revision();
+            let lb_rev = svc.leaderboards.revision();
+            let nv = (nv_rev != self.last_persisted_nvault_rev)
+                .then(|| (nv_rev, svc.nvault.to_json()));
+            let lb = (lb_rev != self.last_persisted_leaderboard_rev)
+                .then(|| (lb_rev, svc.leaderboards.to_json()));
+            (nv, lb)
+        };
+        if let Some((rev, json)) = nv_payload
+            && self.storage.save(NVAULT_STORAGE_KEY, &json).is_ok()
+        {
+            self.last_persisted_nvault_rev = rev;
+        }
+        if let Some((rev, json)) = lb_payload
+            && self.storage.save(LEADERBOARD_STORAGE_KEY, &json).is_ok()
+        {
+            self.last_persisted_leaderboard_rev = rev;
+        }
+    }
+}
+
+impl Drop for ServerModHostCore {
+    fn drop(&mut self) {
+        self.persist_shared_services();
+    }
+}
+
+fn refresh_snapshot_services(snap: &mut EngineSnapshot, services: &SharedPlatformServices) {
+    let svc = services.lock();
+    for client in &mut snap.clients {
+        client.admin_flags = svc.admins.player_flags(client.slot).bits();
+        client.lang = svc.lang.player_lang(Some(client.slot)).to_string();
+    }
 }
 
 struct HostRpcDispatcher {
@@ -287,8 +362,10 @@ impl RpcDispatcher for HostRpcDispatcher {
         ) {
             return None;
         }
-        let (inst_arc, storage, fuel_budget) = {
-            let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let (inst_arc, storage, fuel_budget, mut snap, call_rng_seed) = {
+            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            let snap = core.latest_snapshot.clone();
+            let seed = core.next_call_rng_seed();
             let m = core.mods.get(&entry.owner_id)?;
             if m.status != ModStatus::Active {
                 return None;
@@ -297,8 +374,11 @@ impl RpcDispatcher for HostRpcDispatcher {
                 m.instance.clone()?,
                 m.storage_cache.clone(),
                 m.package.manifest.fuel_per_frame,
+                snap,
+                seed,
             )
         };
+        refresh_snapshot_services(&mut snap, &self.services);
 
         // Guard against self-reentrant RPC calls without deadlocking.
         let Ok(mut inst) = inst_arc.try_lock() else {
@@ -334,13 +414,13 @@ impl RpcDispatcher for HostRpcDispatcher {
                 }
             }
         }
-        let snap = EngineSnapshot::default();
         let ctx = ModExecContext {
             snapshot: &snap,
             event: &ev,
             storage: &storage,
             fuel_budget,
         };
+        inst.set_rng_seed(call_rng_seed);
         let timer = PerfTimer::start();
         let call_res = catch_mod_call(|| inst.call_rpc(entry.callback_id, &ctx));
         let elapsed_us = timer.elapsed_us();
@@ -361,6 +441,7 @@ impl RpcDispatcher for HostRpcDispatcher {
                     &snap,
                     &storage,
                     fuel_budget,
+                    call_rng_seed,
                     err.to_string(),
                 );
                 return None;
@@ -372,6 +453,7 @@ impl RpcDispatcher for HostRpcDispatcher {
                 m.profiler.record_call(elapsed_us);
                 m.last_memory_bytes = mem_bytes;
             }
+            core.persist_shared_services();
         }
         let ret = match outcome.rpc_return_str.clone() {
             Some(s) => RpcValue::Str(s),
@@ -442,7 +524,11 @@ impl AmxxExternalRpc for HostAmxxExternalRpc {
             ev.payload = s.as_bytes().to_vec();
             ev.str_args[1] = s;
         }
-        let snap = EngineSnapshot::default();
+        let mut snap = {
+            let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            core.latest_snapshot.clone()
+        };
+        refresh_snapshot_services(&mut snap, &self.services);
         for sub in subs {
             if !matches!(
                 sub.runtime,
@@ -451,7 +537,8 @@ impl AmxxExternalRpc for HostAmxxExternalRpc {
                 continue;
             }
             let target = {
-                let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+                let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+                let seed = core.next_call_rng_seed();
                 core.mods.get(&sub.owner_id).and_then(|m| {
                     if m.status != ModStatus::Active {
                         return None;
@@ -461,11 +548,12 @@ impl AmxxExternalRpc for HostAmxxExternalRpc {
                             inst,
                             m.storage_cache.clone(),
                             m.package.manifest.fuel_per_frame,
+                            seed,
                         )
                     })
                 })
             };
-            let Some((inst_arc, storage, fuel_budget)) = target else {
+            let Some((inst_arc, storage, fuel_budget, call_rng_seed)) = target else {
                 continue;
             };
             let Ok(mut inst) = inst_arc.try_lock() else {
@@ -477,12 +565,15 @@ impl AmxxExternalRpc for HostAmxxExternalRpc {
                 storage: &storage,
                 fuel_budget,
             };
+            inst.set_rng_seed(call_rng_seed);
             let res = catch_mod_call(|| inst.call_event(sub.callback_id, &ctx));
             drop(inst);
             match res {
                 Ok(outcome) => {
                     let mut se = self.side_effects.lock().unwrap_or_else(|e| e.into_inner());
                     se.push((sub.owner_id, outcome));
+                    let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+                    core.persist_shared_services();
                 }
                 Err(err) => {
                     let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -497,6 +588,7 @@ impl AmxxExternalRpc for HostAmxxExternalRpc {
                         &snap,
                         &storage,
                         fuel_budget,
+                        call_rng_seed,
                         err.to_string(),
                     );
                 }
@@ -540,12 +632,23 @@ impl ServerModHost {
     ) -> Self {
         let mut faults = FaultDumpStore::new();
         faults.load_from_storage(&*storage);
+        let (nv_rev, lb_rev) = {
+            let mut svc = services.lock();
+            if let Err(err) = load_nvault_store(&*storage, &mut svc.nvault) {
+                warn!(%err, "failed to hydrate persisted NVaultStore from storage");
+            }
+            if let Err(err) = load_leaderboard_store(&*storage, &mut svc.leaderboards) {
+                warn!(%err, "failed to hydrate persisted LeaderboardStore from storage");
+            }
+            (svc.nvault.revision(), svc.leaderboards.revision())
+        };
         let core = ServerModHostCore {
             runtime,
             python_runtime: None,
             mods: BTreeMap::new(),
             load_order: Vec::new(),
             hooks: HookTable::default(),
+            hook_mask: Arc::new(AtomicU64::new(0)),
             timers: Vec::new(),
             next_timer_id: 1,
             storage,
@@ -567,6 +670,10 @@ impl ServerModHost {
             #[cfg(not(target_arch = "wasm32"))]
             last_autoreload_poll_secs: None,
             faults,
+            latest_snapshot: EngineSnapshot::default(),
+            rng_counter: DEFAULT_RNG_SEED,
+            last_persisted_nvault_rev: nv_rev,
+            last_persisted_leaderboard_rev: lb_rev,
         };
         Self {
             core: Arc::new(Mutex::new(core)),
@@ -576,8 +683,35 @@ impl ServerModHost {
     /// Registers a pure-Rust Python scripting runtime (`cs-mod-py`) so `.py` plugins can be
     /// discovered, loaded, executed, and hot-reloaded seamlessly alongside `.wasm` and `.amxx`.
     pub fn set_python_runtime(&mut self, runtime: Box<dyn PythonModRuntime>) {
+        let rt: Arc<dyn PythonModRuntime> = Arc::from(runtime);
+        register_python_replay_runtime(Arc::clone(&rt));
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-        core.python_runtime = Some(runtime);
+        core.python_runtime = Some(rt);
+    }
+
+    /// Explicitly permits outbound webhooks to connect to private/loopback/link-local IPs
+    /// resolved from `host` (e.g. `"127.0.0.1"` or `"localhost"`), overriding the default
+    /// post-DNS SSRF block per server-admin configuration.
+    pub fn allow_private_webhook_host(&mut self, host: impl Into<String>) {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.webhooks.allow_private_host(host);
+    }
+
+    /// Replaces the server-admin private/loopback webhook host allowlist.
+    pub fn set_private_webhook_hosts(&mut self, hosts: Vec<String>) {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.webhooks.set_private_host_allowlist(hosts);
+    }
+
+    /// Flushes dirty `NVaultStore` and `LeaderboardStore` state to persistent `ConfigStorage`.
+    pub fn flush_persistent_services(&self) {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.persist_shared_services();
+    }
+
+    fn hook_mask_arc(&self) -> Arc<AtomicU64> {
+        let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&core.hook_mask)
     }
 
     pub fn has_python_runtime(&self) -> bool {
@@ -1182,7 +1316,7 @@ impl ServerModHost {
 
         self.unload_mod(&id);
 
-        let (storage_cache, services) = {
+        let (storage_cache, services, mut init_snap, init_rng_seed) = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             for um in &pkg.manifest.custom_usermsgs {
                 core.custom_usermsgs.insert(um.clone());
@@ -1198,8 +1332,11 @@ impl ServerModHost {
                     }
                 }
             }
-            (storage_cache, core.services.clone())
+            let snap = core.latest_snapshot.clone();
+            let seed = core.next_call_rng_seed();
+            (storage_cache, core.services.clone(), snap, seed)
         };
+        refresh_snapshot_services(&mut init_snap, &services);
 
         let binary_sha256 = plugin_sha256_hex(pkg.server_wasm.as_deref());
         let display_language = detect_display_language(&pkg);
@@ -1208,15 +1345,15 @@ impl ServerModHost {
         let mut init_mem_bytes = instance.as_ref().map_or(0, |i| i.memory_bytes());
 
         if let Some(ref mut inst) = instance {
-            let snap = EngineSnapshot::default();
             let ev = ActiveEvent::default();
             let fuel_budget = pkg.manifest.fuel_per_frame;
             let ctx = ModExecContext {
-                snapshot: &snap,
+                snapshot: &init_snap,
                 event: &ev,
                 storage: &storage_cache,
                 fuel_budget,
             };
+            inst.set_rng_seed(init_rng_seed);
             let timer = PerfTimer::start();
             match catch_mod_call(|| inst.call_init(&ctx)) {
                 Ok(out) => {
@@ -1250,9 +1387,10 @@ impl ServerModHost {
                         &id,
                         InvocationTrigger::Init,
                         &ev,
-                        &snap,
+                        &init_snap,
                         &storage_snap,
                         fuel_budget,
+                        init_rng_seed,
                         msg.clone(),
                     );
                     return Err(msg);
@@ -1305,8 +1443,10 @@ impl ServerModHost {
             },
         );
         core.load_order.push(id.clone());
+        core.sync_hook_mask();
         schedule_timers_core(&mut core, &id, 0.0, &init_outcome);
         persist_storage_writes_core(&mut core, &id, &init_outcome.storage_writes);
+        core.persist_shared_services();
         Ok(())
     }
 
@@ -1317,6 +1457,7 @@ impl ServerModHost {
             if let Some(m) = core.mods.get_mut(mod_id) {
                 if m.status == ModStatus::Active {
                     m.status = ModStatus::Paused;
+                    core.sync_hook_mask();
                     return true;
                 }
                 return false;
@@ -1337,6 +1478,7 @@ impl ServerModHost {
             if let Some(m) = core.mods.get_mut(mod_id) {
                 if m.status == ModStatus::Paused {
                     m.status = ModStatus::Active;
+                    core.sync_hook_mask();
                     return true;
                 }
                 return false;
@@ -1353,6 +1495,7 @@ impl ServerModHost {
     pub fn unload_mod(&mut self, mod_id: &str) -> bool {
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         core.hooks.unregister_mod(mod_id);
+        core.sync_hook_mask();
         core.timers.retain(|t| t.mod_id != mod_id);
         core.load_order.retain(|id| id != mod_id);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1800,6 +1943,7 @@ fn schedule_timers_core(
 fn fault_mod_core(core: &mut ServerModHostCore, mod_id: &str, reason: String) {
     warn!(mod_id, %reason, "mod faulted; unloading");
     core.hooks.unregister_mod(mod_id);
+    core.sync_hook_mask();
     core.timers.retain(|t| t.mod_id != mod_id);
     {
         let mut svc = core.services.lock();
@@ -1822,6 +1966,7 @@ fn record_and_fault_mod_core(
     snapshot: &EngineSnapshot,
     storage_cache: &BTreeMap<String, String>,
     fuel_budget: u64,
+    rng_seed: u64,
     reason: String,
 ) {
     let timestamp_unix_ms = current_timestamp_unix_ms(snapshot.time_secs);
@@ -1887,7 +2032,11 @@ fn record_and_fault_mod_core(
         event: event.clone(),
         snapshot: snapshot.clone(),
         storage_cache: storage_cache.clone(),
-        rng_seed: DEFAULT_RNG_SEED,
+        rng_seed: if rng_seed == 0 {
+            DEFAULT_RNG_SEED
+        } else {
+            rng_seed
+        },
         fuel_consumed_before_trap: fuel_consumed,
         error: reason.clone(),
         stack_trace,
@@ -2566,6 +2715,10 @@ fn with_amxx_core<R>(
         }
     };
     flush_rpc_side_effects_core(core_arc, game, eng);
+    {
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.persist_shared_services();
+    }
     Some(res)
 }
 
@@ -2614,7 +2767,22 @@ fn finalize_outcome_core(
             queued.push((callee_id, callee_out.ops));
         }
     }
+    core.persist_shared_services();
     queued
+}
+
+fn cache_snapshot_core(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    game: Option<&GameState>,
+    eng: &EngineApi<'_>,
+) {
+    let services = {
+        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.services.clone()
+    };
+    let snap = capture_snapshot(game, eng, &services);
+    let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+    core.latest_snapshot = snap;
 }
 
 fn dispatch_hook_core(
@@ -2642,11 +2810,16 @@ fn dispatch_hook_core(
 
     let mut combined = HookDispatchResult::default();
     let snapshot = capture_snapshot(game.as_deref(), eng, &services);
+    {
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.latest_snapshot = snapshot.clone();
+    }
     let now_secs = eng.time();
 
     for mod_id in subscribers {
         let target = {
-            let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let seed = core.next_call_rng_seed();
             core.mods.get(&mod_id).and_then(|m| {
                 if m.status != ModStatus::Active {
                     return None;
@@ -2656,11 +2829,12 @@ fn dispatch_hook_core(
                         inst,
                         m.storage_cache.clone(),
                         m.package.manifest.fuel_per_frame,
+                        seed,
                     )
                 })
             })
         };
-        let Some((inst_arc, storage_cache, fuel_budget)) = target else {
+        let Some((inst_arc, storage_cache, fuel_budget, call_rng_seed)) = target else {
             continue;
         };
 
@@ -2674,6 +2848,7 @@ fn dispatch_hook_core(
                 storage: &storage_cache,
                 fuel_budget,
             };
+            inst.set_rng_seed(call_rng_seed);
             let timer = PerfTimer::start();
             let res = catch_mod_call(|| inst.call_hook(hook, phase, &ctx));
             (res, timer.elapsed_us(), inst.memory_bytes())
@@ -2691,6 +2866,7 @@ fn dispatch_hook_core(
                     &snapshot,
                     &storage_cache,
                     fuel_budget,
+                    call_rng_seed,
                     err.to_string(),
                 );
                 continue;
@@ -2776,6 +2952,10 @@ fn tick_timers_core(
     }
 
     let snapshot = capture_snapshot(game.as_deref(), eng, &services);
+    {
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.latest_snapshot = snapshot.clone();
+    }
     let ev = ActiveEvent::default();
     let mut cancelled_this_tick: BTreeSet<(String, u32)> = BTreeSet::new();
     for (mod_id, local_id, cb_id, arg) in due {
@@ -2783,7 +2963,8 @@ fn tick_timers_core(
             continue;
         }
         let target = {
-            let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let seed = core.next_call_rng_seed();
             core.mods.get(&mod_id).and_then(|m| {
                 if m.status != ModStatus::Active {
                     return None;
@@ -2793,11 +2974,12 @@ fn tick_timers_core(
                         inst,
                         m.storage_cache.clone(),
                         m.package.manifest.fuel_per_frame,
+                        seed,
                     )
                 })
             })
         };
-        let Some((inst_arc, storage_cache, fuel_budget)) = target else {
+        let Some((inst_arc, storage_cache, fuel_budget, call_rng_seed)) = target else {
             continue;
         };
         let (res, elapsed_us, mem_bytes) = {
@@ -2810,6 +2992,7 @@ fn tick_timers_core(
                 storage: &storage_cache,
                 fuel_budget,
             };
+            inst.set_rng_seed(call_rng_seed);
             let timer = PerfTimer::start();
             let r = catch_mod_call(|| inst.call_timer(cb_id, arg, &ctx));
             (r, timer.elapsed_us(), inst.memory_bytes())
@@ -2826,6 +3009,7 @@ fn tick_timers_core(
                     &snapshot,
                     &storage_cache,
                     fuel_budget,
+                    call_rng_seed,
                     err.to_string(),
                 );
                 continue;
@@ -2859,9 +3043,14 @@ fn poll_webhooks_core(
 
     let now = eng.time();
     let snapshot = capture_snapshot(game.as_deref(), eng, &services);
+    {
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.latest_snapshot = snapshot.clone();
+    }
     for result in results {
         let target = {
-            let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let seed = core.next_call_rng_seed();
             core.mods.get(&result.mod_id).and_then(|m| {
                 if m.status != ModStatus::Active {
                     return None;
@@ -2871,11 +3060,12 @@ fn poll_webhooks_core(
                         inst,
                         m.storage_cache.clone(),
                         m.package.manifest.fuel_per_frame,
+                        seed,
                     )
                 })
             })
         };
-        let Some((inst_arc, storage_cache, fuel_budget)) = target else {
+        let Some((inst_arc, storage_cache, fuel_budget, call_rng_seed)) = target else {
             continue;
         };
         let ev = ActiveEvent {
@@ -2898,6 +3088,7 @@ fn poll_webhooks_core(
                 storage: &storage_cache,
                 fuel_budget,
             };
+            inst.set_rng_seed(call_rng_seed);
             let timer = PerfTimer::start();
             let r = catch_mod_call(|| {
                 inst.call_webhook(result.callback_id, i32::from(result.status_code), &ctx)
@@ -2919,6 +3110,7 @@ fn poll_webhooks_core(
                     &snapshot,
                     &storage_cache,
                     fuel_budget,
+                    call_rng_seed,
                     err.to_string(),
                 );
                 continue;
@@ -2952,7 +3144,8 @@ fn dispatch_menu_callback_core(
     info: &str,
 ) {
     let (target, services) = {
-        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let seed = core.next_call_rng_seed();
         let t = core.mods.get(owner_id).and_then(|m| {
             if m.status != ModStatus::Active {
                 return None;
@@ -2962,16 +3155,21 @@ fn dispatch_menu_callback_core(
                     inst,
                     m.storage_cache.clone(),
                     m.package.manifest.fuel_per_frame,
+                    seed,
                 )
             })
         });
         (t, core.services.clone())
     };
-    let Some((inst_arc, storage_cache, fuel_budget)) = target else {
+    let Some((inst_arc, storage_cache, fuel_budget, call_rng_seed)) = target else {
         return;
     };
     let now = eng.time();
     let snapshot = capture_snapshot(game.as_deref(), eng, &services);
+    {
+        let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        core.latest_snapshot = snapshot.clone();
+    }
     let ev = ActiveEvent {
         i32_args: [i32::from(slot), menu_id as i32, item_index, cb_id, 0, 0],
         str_args: [info.to_string(), String::new(), String::new()],
@@ -2987,6 +3185,7 @@ fn dispatch_menu_callback_core(
             storage: &storage_cache,
             fuel_budget,
         };
+        inst.set_rng_seed(call_rng_seed);
         let timer = PerfTimer::start();
         let r = catch_mod_call(|| inst.call_menu(cb_id, slot, menu_id, item_index, &ctx));
         (r, timer.elapsed_us(), inst.memory_bytes())
@@ -3009,6 +3208,7 @@ fn dispatch_menu_callback_core(
                 &snapshot,
                 &storage_cache,
                 fuel_budget,
+                call_rng_seed,
                 err.to_string(),
             );
             return;
@@ -3045,6 +3245,10 @@ fn dispatch_rpc_event_core(
     if !subs.is_empty() {
         let now = eng.time();
         let snapshot = capture_snapshot(game.as_deref(), eng, &services);
+        {
+            let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+            core.latest_snapshot = snapshot.clone();
+        }
         let ev = ActiveEvent {
             str_args: [
                 event_name.to_string(),
@@ -3063,7 +3267,8 @@ fn dispatch_rpc_event_core(
                 continue;
             }
             let target = {
-                let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let seed = core.next_call_rng_seed();
                 core.mods.get(&sub.owner_id).and_then(|m| {
                     if m.status != ModStatus::Active {
                         return None;
@@ -3073,11 +3278,12 @@ fn dispatch_rpc_event_core(
                             inst,
                             m.storage_cache.clone(),
                             m.package.manifest.fuel_per_frame,
+                            seed,
                         )
                     })
                 })
             };
-            let Some((inst_arc, storage_cache, fuel_budget)) = target else {
+            let Some((inst_arc, storage_cache, fuel_budget, call_rng_seed)) = target else {
                 continue;
             };
             let (res, elapsed_us, mem_bytes) = {
@@ -3090,6 +3296,7 @@ fn dispatch_rpc_event_core(
                     storage: &storage_cache,
                     fuel_budget,
                 };
+                inst.set_rng_seed(call_rng_seed);
                 let timer = PerfTimer::start();
                 let r = catch_mod_call(|| inst.call_event(sub.callback_id, &ctx));
                 (r, timer.elapsed_us(), inst.memory_bytes())
@@ -3109,6 +3316,7 @@ fn dispatch_rpc_event_core(
                         &snapshot,
                         &storage_cache,
                         fuel_budget,
+                        call_rng_seed,
                         err.to_string(),
                     );
                     continue;
@@ -4666,6 +4874,7 @@ fn dispatch_bomb_hook(
 pub struct ModdedGame<G: GameDll + 'static> {
     pub inner: G,
     pub host: ServerModHost,
+    hook_mask: Arc<AtomicU64>,
     was_client_command_claimed: bool,
     pending_catalog_slots: BTreeSet<u8>,
 }
@@ -4677,12 +4886,20 @@ impl<G: GameDll + 'static> ModdedGame<G> {
                 core: host.core_arc(),
             }));
         }
+        let hook_mask = host.hook_mask_arc();
         Self {
             inner,
             host,
+            hook_mask,
             was_client_command_claimed: false,
             pending_catalog_slots: BTreeSet::new(),
         }
+    }
+
+    #[inline]
+    fn has_low_hook(&self, hook: HookId) -> bool {
+        let bit = hook as u32;
+        bit < 64 && (self.hook_mask.load(Ordering::Acquire) & (1u64 << bit)) != 0
     }
 
     fn cs_state_mut(&mut self) -> Option<&mut GameState> {
@@ -4830,6 +5047,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        cache_snapshot_core(&core_arc, self.cs_state_mut().map(|g| &*g), eng);
         if !self.is_cs_game() {
             let _ = dispatch_hook_core(
                 &core_arc,
@@ -4879,6 +5097,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.host.flush_persistent_services();
     }
 
     fn spawn_entity(
@@ -5035,6 +5254,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         if eng.client_supports_mods(slot) {
             self.pending_catalog_slots.insert(slot);
         }
+        cache_snapshot_core(&core_arc, self.cs_state_mut().map(|g| &*g), eng);
         self.flush_amxx_post_call(eng);
     }
 
@@ -5074,6 +5294,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        cache_snapshot_core(&core_arc, self.cs_state_mut().map(|g| &*g), eng);
         self.flush_amxx_post_call(eng);
     }
 
@@ -5328,6 +5549,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        cache_snapshot_core(&core_arc, self.cs_state_mut().map(|g| &*g), eng);
         self.flush_amxx_post_call(eng);
     }
 
@@ -5488,6 +5710,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             HookPhase::Post,
             &ev,
         );
+        self.host.flush_persistent_services();
         self.flush_amxx_post_call(eng);
     }
 
@@ -5652,7 +5875,67 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
     }
 
     fn update_client_data(&mut self, eng: &mut EngineApi<'_>, slot: u8) -> GoldSrcClientData {
-        self.inner.update_client_data(eng, slot)
+        if !self.has_low_hook(HookId::UpdateClientData) {
+            return self.inner.update_client_data(eng, slot);
+        }
+        let core_arc = self.host.core_arc();
+        let send_weapons = i32::from(eng.client_lw(slot));
+        let ev_pre = ActiveEvent {
+            i32_args: [i32::from(slot), send_weapons, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let pre = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::UpdateClientData,
+            HookPhase::Pre,
+            &ev_pre,
+        );
+        let mut cd = if pre.action == HookAction::Supercede {
+            GoldSrcClientData::default()
+        } else {
+            self.inner.update_client_data(eng, slot)
+        };
+        if matches!(pre.action, HookAction::Override | HookAction::Supercede) {
+            if let Some(fov) = pre.override_f32
+                && fov.is_finite()
+            {
+                cd.fov = fov;
+            }
+            if let Some(vm) = pre.override_i32
+                && vm >= 0
+            {
+                cd.viewmodel = vm;
+            }
+        }
+        let ev_post = ActiveEvent {
+            i32_args: [i32::from(slot), send_weapons, cd.viewmodel, 0, 0, 0],
+            f32_args: [cd.fov, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let post = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::UpdateClientData,
+            HookPhase::Post,
+            &ev_post,
+        );
+        if matches!(post.action, HookAction::Override | HookAction::Supercede) {
+            if let Some(fov) = post.override_f32
+                && fov.is_finite()
+            {
+                cd.fov = fov;
+            }
+            if let Some(vm) = post.override_i32
+                && vm >= 0
+            {
+                cd.viewmodel = vm;
+            }
+        }
+        self.flush_amxx_post_call(eng);
+        cd
     }
 
     fn get_weapon_data(
@@ -5661,7 +5944,54 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         slot: u8,
         out: &mut [GoldSrcWeaponData; 64],
     ) -> bool {
-        self.inner.get_weapon_data(eng, slot, out)
+        if !self.has_low_hook(HookId::GetWeaponData) {
+            return self.inner.get_weapon_data(eng, slot, out);
+        }
+        let core_arc = self.host.core_arc();
+        let send_weapons = i32::from(eng.client_lw(slot));
+        let ev_pre = ActiveEvent {
+            i32_args: [i32::from(slot), send_weapons, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let pre = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::GetWeaponData,
+            HookPhase::Pre,
+            &ev_pre,
+        );
+        let mut sent = if pre.action == HookAction::Supercede {
+            pre.override_i32.is_some_and(|v| v != 0)
+        } else {
+            let inner_sent = self.inner.get_weapon_data(eng, slot, out);
+            if pre.action == HookAction::Override
+                && let Some(v) = pre.override_i32
+            {
+                v != 0
+            } else {
+                inner_sent
+            }
+        };
+        let ev_post = ActiveEvent {
+            i32_args: [i32::from(slot), send_weapons, i32::from(sent), 0, 0, 0],
+            ..Default::default()
+        };
+        let post = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::GetWeaponData,
+            HookPhase::Post,
+            &ev_post,
+        );
+        if matches!(post.action, HookAction::Override | HookAction::Supercede)
+            && let Some(v) = post.override_i32
+        {
+            sent = v != 0;
+        }
+        self.flush_amxx_post_call(eng);
+        sent
     }
 
     fn server_command(&mut self, eng: &mut EngineApi<'_>, argv: &[String]) -> Option<String> {
@@ -5772,7 +6102,57 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         ctx: &FullPackCtx<'_>,
         state: &mut GoldSrcEntityState,
     ) -> bool {
-        self.inner.add_to_full_pack(eng, ctx, state)
+        if !self.has_low_hook(HookId::AddToFullPack) {
+            return self.inner.add_to_full_pack(eng, ctx, state);
+        }
+        let core_arc = self.host.core_arc();
+        let mut ev = ActiveEvent {
+            i32_args: [
+                i32::from(ctx.viewer),
+                i32::from(ctx.ent),
+                i32::from(ctx.hostflags),
+                i32::from(ctx.in_pvs),
+                i32::from(ctx.ent_id == ctx.viewer_id),
+                0,
+            ],
+            ..Default::default()
+        };
+        let pre = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::AddToFullPack,
+            HookPhase::Pre,
+            &ev,
+        );
+        let mut include = if pre.action == HookAction::Supercede {
+            pre.override_i32.is_some_and(|v| v != 0)
+        } else {
+            let inner_inc = self.inner.add_to_full_pack(eng, ctx, state);
+            if pre.action == HookAction::Override
+                && let Some(v) = pre.override_i32
+            {
+                v != 0
+            } else {
+                inner_inc
+            }
+        };
+        ev.i32_args[5] = i32::from(include);
+        let post = dispatch_hook_core(
+            &core_arc,
+            self.cs_state_mut(),
+            eng,
+            HookId::AddToFullPack,
+            HookPhase::Post,
+            &ev,
+        );
+        if matches!(post.action, HookAction::Override | HookAction::Supercede)
+            && let Some(v) = post.override_i32
+        {
+            include = v != 0;
+        }
+        self.flush_amxx_post_call(eng);
+        include
     }
 
     fn delta_encode(
@@ -5914,20 +6294,8 @@ fn capture_snapshot(
     drop(svc);
 
     let mut cvars = BTreeMap::new();
-    for name in [
-        "mp_roundtime",
-        "mp_freezetime",
-        "mp_timelimit",
-        "mp_friendlyfire",
-        "sv_gravity",
-        "hostname",
-        "bot_quota",
-        "amx_language",
-        "sv_mod_autoreload",
-    ] {
-        if let Some(val) = eng.cvar_str(name) {
-            cvars.insert(name.to_string(), val);
-        }
+    for (name, val) in eng.public_cvars() {
+        cvars.insert(name.to_string(), val.to_string());
     }
 
     EngineSnapshot {

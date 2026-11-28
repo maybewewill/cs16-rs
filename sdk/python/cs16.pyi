@@ -61,7 +61,10 @@ class HookId:
     THINK: int = 12
     TOUCH: int = 13
     BLOCKED: int = 14
+    UPDATE_CLIENT_DATA: int = 15
+    GET_WEAPON_DATA: int = 16
     SERVER_COMMAND: int = 17
+    ADD_TO_FULL_PACK: int = 18
     PLAYER_DEATH: int = 30
     ROUND_START: int = 31
     PLAYER_SPAWN: int = 32
@@ -465,6 +468,15 @@ class Event:
     classname: str
     ent_a: int
     ent_b: int
+    send_weapons: bool
+    viewmodel: int
+    fov: float
+    has_data: bool
+    viewer: int
+    hostflags: int
+    in_pvs: bool
+    is_self: bool
+    included: bool
 
 
 class Vfx:
