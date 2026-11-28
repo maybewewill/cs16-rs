@@ -153,7 +153,7 @@ evidence = "crates/cs-client/tests/phase8_render.rs::mdl_skins_and_bodygroups; c
 [[item]]
 id = "render_mdl_sequence_groups"
 status = "tested"
-evidence = "crates/cs-assets/src/mdl.rs::tests::external_seqgroup_and_skin_families_load (external IDSQ sequence groups)"
+evidence = "crates/cs-assets/src/mdl.rs::tests::gap_245_external_seqgroup_and_skin_families_load (external IDSQ sequence groups)"
 
 [[item]]
 id = "render_tempents_all_effects"
@@ -198,7 +198,7 @@ evidence = "crates/cs-client/tests/phase8_render.rs::screen_fade_and_screen_shak
 [[item]]
 id = "render_flashlight_dynamic_beam"
 status = "tested"
-evidence = "crates/cs-client/tests/phase8_render.rs::flashlight_spotlight_trace_and_hud_battery (compute_flashlight_spot + HUD battery indicator)"
+evidence = "crates/cs-client/tests/phase8_render.rs::flashlight_is_a_point_dlight_and_never_a_spotlight (compute_flashlight_spot + HUD battery indicator)"
 
 [[item]]
 id = "render_gamma_texgamma_exact_pipeline"
