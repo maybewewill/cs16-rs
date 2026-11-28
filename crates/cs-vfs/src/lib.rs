@@ -1,11 +1,16 @@
-//! Virtual File System (VFS) mirroring GoldSrc search-path semantics.
+//! Virtual File System (VFS) mirroring GoldSrc search-path semantics (`hw.dll`
+//! `FileSystem_SetGameDirectory` `0x101c8d71..0x101c9335` and `FileSystem_Stdio.dll`
+//! `0x10001cf0..0x10001db5`).
 //!
-//! Layers are mounted from highest priority to lowest:
-//! `cstrike_downloads` -> `cstrike_hd` (optional) -> `cstrike` -> `valve` -> `platform`.
+//! Layers are mounted from highest priority to lowest matching retail `hw.dll`:
+//! `<game>_lv` -> `<game>_addon` -> `<game>_<lang>` -> `localization/<game>_<lang>` ->
+//! `<game>_hd` -> `<game>` -> `<game>_downloads` -> `fallback_dir` -> `valve_*` -> `valve` ->
+//! `platform`. Within each directory, loose files override `pak(N-1).pak` .. `pak0.pak`.
 //! All lookups are normalized to forward slashes and matched case-insensitively.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -32,6 +37,17 @@ pub enum VfsError {
 pub struct VfsConfig {
     pub enable_hd_models: bool,
     pub enable_downloads: bool,
+    /// Retail `addons_folder` (`_setaddons_folder 1`): mount `<game>_addon` and `valve_addon`.
+    pub enable_addons: bool,
+    /// Retail low-violence (`-lv`): mount `<game>_lv` and `valve_lv` highest.
+    pub enable_low_violence: bool,
+    /// Non-English localization language (e.g. `"russian"`): mounts `<game>_<lang>` and
+    /// `localization/<game>_<lang>` (and `valve` equivalents) per `hw.dll:0x101c8ea4..0x101c9229`.
+    pub language: Option<String>,
+    /// Whether to auto-walk `<root>/mods/<id>` asset packs during `rebuild_index` and accept
+    /// `mods/<id>/...` entries in [`Vfs::from_layered_memory`] (disabled by default; explicit
+    /// `mount_mod_dir` / `mount_mod_assets` overlays always work).
+    pub enable_mods: bool,
 }
 
 impl Default for VfsConfig {
@@ -39,6 +55,10 @@ impl Default for VfsConfig {
         Self {
             enable_hd_models: false,
             enable_downloads: true,
+            enable_addons: false,
+            enable_low_violence: false,
+            language: None,
+            enable_mods: false,
         }
     }
 }
@@ -135,6 +155,12 @@ impl<B: VfsBackend> VfsBackend for CachingBackend<B> {
 enum Source {
     /// Winning real filesystem path.
     Disk(PathBuf),
+    /// Entry inside a GoldSrc / Quake `PACK` (`pak%i.pak`) archive.
+    Pak {
+        archive: Arc<PathBuf>,
+        offset: u64,
+        size: usize,
+    },
     /// File contents held in memory.
     Memory(Vec<u8>),
     /// Deferred read via custom backend.
@@ -208,6 +234,7 @@ impl Vfs {
             return Err(VfsError::InvalidGameDir(root));
         }
 
+        let addons_folder = config.enable_addons;
         let mut vfs = Self {
             root,
             config,
@@ -218,7 +245,7 @@ impl Vfs {
             backend: None,
             in_memory: false,
             downloads: Arc::default(),
-            addons_folder: false,
+            addons_folder,
             game: "cstrike".to_string(),
         };
         vfs.rebuild_index();
@@ -281,6 +308,7 @@ impl Vfs {
                 }
             }
         }
+        let addons_folder = config.enable_addons;
         Self {
             root: PathBuf::new(),
             config,
@@ -291,7 +319,7 @@ impl Vfs {
             backend: None,
             in_memory: true,
             downloads: Arc::default(),
-            addons_folder: false,
+            addons_folder,
             game: "cstrike".to_string(),
         }
     }
@@ -371,12 +399,47 @@ impl Vfs {
         self.addons_folder
     }
 
-    /// Retail `_setaddons_folder`: mount (or unmount) `cstrike_addon` / `valve_addon` and
-    /// re-index. As in hw.dll the addon directories sit above their game directory, so
-    /// their files override the stock ones.
+    /// Retail `_setaddons_folder`: mount (or unmount) `<game>_addon` / `valve_addon` and
+    /// re-index. As in `hw.dll:0x101c8e4c`, the addon directories sit above `<game>_hd` and
+    /// `<game>`, so their files override the stock ones.
     pub fn set_addons_folder(&mut self, enabled: bool) {
-        if self.addons_folder != enabled {
+        if self.addons_folder != enabled || self.config.enable_addons != enabled {
             self.addons_folder = enabled;
+            self.config.enable_addons = enabled;
+            self.rebuild_index();
+        }
+    }
+
+    /// Whether auto-walking `<root>/mods/*` is enabled.
+    pub fn mods_enabled(&self) -> bool {
+        self.config.enable_mods
+    }
+
+    /// Enable or disable auto-walking `<root>/mods/*` and re-index immediately.
+    pub fn set_mods_enabled(&mut self, enabled: bool) {
+        if self.config.enable_mods != enabled {
+            self.config.enable_mods = enabled;
+            self.rebuild_index();
+        }
+    }
+
+    /// Toggle retail low-violence (`_lv`) layers and re-index immediately.
+    pub fn set_low_violence(&mut self, enabled: bool) {
+        if self.config.enable_low_violence != enabled {
+            self.config.enable_low_violence = enabled;
+            self.rebuild_index();
+        }
+    }
+
+    /// Set localization language (e.g. `Some("russian")`, or `None`/`Some("english")` for stock)
+    /// and re-index immediately.
+    pub fn set_language(&mut self, language: Option<&str>) {
+        let normalized = language
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("english"))
+            .map(|s| s.to_ascii_lowercase());
+        if self.config.language != normalized {
+            self.config.language = normalized;
             self.rebuild_index();
         }
     }
@@ -387,15 +450,12 @@ impl Vfs {
     }
 
     /// Retail `-game <mod>` / `_setgamedir <mod>`: make `<root>/<name>` the game directory
-    /// (`<name>_downloads`, `<name>_addon`, `<name>_hd`, `<name>`, then `valve`, `platform`) and
-    /// re-index. `name` must be a plain directory name that exists under the root.
+    /// (`<name>_lv`, `<name>_addon`, `<name>_<lang>`, `localization/<name>_<lang>`, `<name>_hd`,
+    /// `<name>`, `<name>_downloads`, fallback_dir, `valve*`, `platform`) and re-index.
+    /// `name` must be a plain directory name that exists under the root.
     pub fn set_game_dir(&mut self, name: &str) -> Result<(), VfsError> {
         let name = name.trim();
-        let plain = !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let plain = is_plain_dir_name(name);
         if !plain || !self.root.join(name).is_dir() {
             return Err(VfsError::InvalidGameDir(self.root.join(name)));
         }
@@ -416,59 +476,98 @@ impl Vfs {
         self.shadowed.clear();
 
         let game = self.game.clone();
+        let addons = self.addons_folder || self.config.enable_addons;
+        let lv = self.config.enable_low_violence;
+        let hd = self.config.enable_hd_models;
+        let lang = normalized_language(self.config.language.as_deref());
+
+        // Retail `hw.dll` `FileSystem_SetGameDirectory` (`0x101c8d71..0x101c9335`) &
+        // `FileSystem_AddFallbackGameDir` (`0x101c8530..0x101c89df`) search-path order
+        // (highest priority first, lowest last):
+        //   <game>_lv, <game>_addon, <game>_<lang>, localization/<game>_<lang>, <game>_hd,
+        //   <game>, <game>_downloads, [fallback_dir stack], [valve stack], platform.
         let mut layer_names: Vec<String> = Vec::new();
-        if self.config.enable_downloads {
-            layer_names.push(format!("{game}_downloads"));
+        push_game_layer_stack(
+            &mut layer_names,
+            &game,
+            self.config.enable_downloads,
+            lang.as_deref(),
+            lv,
+            addons,
+            hd,
+        );
+
+        let mut seen_games = vec![game.clone(), "valve".to_string()];
+        let mut cur_game = game.clone();
+        for _ in 0..4 {
+            let Some(fb) = read_liblist_fallback_dir(&self.root, &cur_game) else {
+                break;
+            };
+            if seen_games.iter().any(|s| s.eq_ignore_ascii_case(&fb)) {
+                break;
+            }
+            seen_games.push(fb.clone());
+            push_game_layer_stack(&mut layer_names, &fb, false, lang.as_deref(), lv, addons, hd);
+            cur_game = fb;
         }
-        // hw.dll search-path order: `<game>_addon` comes before `<game>_hd` and `<game>`, so
-        // addon content overrides stock files; `valve_addon` sits above `valve`.
-        if self.addons_folder {
-            layer_names.push(format!("{game}_addon"));
-        }
-        if self.config.enable_hd_models {
-            layer_names.push(format!("{game}_hd"));
-        }
-        layer_names.push(game.clone());
-        if self.addons_folder && game != "valve" {
-            layer_names.push("valve_addon".to_string());
-        }
+
         if game != "valve" {
-            layer_names.push("valve".to_string());
+            push_game_layer_stack(
+                &mut layer_names,
+                "valve",
+                false,
+                lang.as_deref(),
+                lv,
+                addons,
+                hd,
+            );
         }
         layer_names.push("platform".to_string());
 
         for name in layer_names {
             let dir = self.root.join(name);
-            if dir.is_dir() {
+            if dir.is_dir() && !self.layers.contains(&dir) {
                 self.layers.push(dir);
             }
         }
 
-        // Index from lowest priority to highest so higher priority layers overwrite lower ones,
+        // Index from lowest priority to highest so higher-priority layers overwrite lower ones,
         // preserving shadowed lower-priority sources for layered text files (`read_all_layers`).
+        // Within each layer directory (`FileSystem_Stdio.dll:0x10001cf0..0x10001db5`), index
+        // `pak0.pak` .. `pak(N-1).pak` first and loose files last so higher pak numbers override
+        // lower ones and loose files override all PACK archives in that directory.
         for layer in self.layers.iter().rev() {
+            index_layer_paks(layer, &mut self.index, Some(&mut self.shadowed));
             walk_layer_inner(layer, layer, &mut self.index, Some(&mut self.shadowed));
         }
 
-        // Layer any on-disk `<root>/mods/<id>` asset packs above base GoldSrc layers.
-        let mods_root = self.root.join("mods");
-        if mods_root.is_dir()
-            && let Ok(entries) = fs::read_dir(&mods_root)
-        {
-            let mut mod_dirs: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .collect();
-            mod_dirs.sort();
-            for dir in mod_dirs {
-                let assets_sub = dir.join("assets");
-                let scan_root = if assets_sub.is_dir() {
-                    &assets_sub
-                } else {
-                    &dir
-                };
-                walk_layer_inner(scan_root, scan_root, &mut self.index, Some(&mut self.shadowed));
+        // Only walk `<root>/mods/<id>` asset packs when explicitly opted in via `VfsConfig::enable_mods`.
+        if self.config.enable_mods {
+            let mods_root = self.root.join("mods");
+            if mods_root.is_dir()
+                && let Ok(entries) = fs::read_dir(&mods_root)
+            {
+                let mut mod_dirs: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                mod_dirs.sort();
+                for dir in mod_dirs {
+                    let assets_sub = dir.join("assets");
+                    let scan_root = if assets_sub.is_dir() {
+                        &assets_sub
+                    } else {
+                        &dir
+                    };
+                    index_layer_paks(scan_root, &mut self.index, Some(&mut self.shadowed));
+                    walk_layer_inner(
+                        scan_root,
+                        scan_root,
+                        &mut self.index,
+                        Some(&mut self.shadowed),
+                    );
+                }
             }
         }
 
@@ -623,7 +722,7 @@ impl Vfs {
             if layer.disk_bytes.saturating_add(data.len()) > MAX_DISK_DOWNLOAD_BYTES {
                 return false;
             }
-            match write_download_file(&self.root, &self.game, &key, data) {
+            match write_download_file(&self.root, &self.game, &self.layers, &key, data) {
                 Some(path) => {
                     layer.disk_bytes += data.len();
                     DownloadEntry::Disk(path)
@@ -663,11 +762,11 @@ impl Vfs {
         self.downloads.read().ok()?.files.get(key).cloned()
     }
 
-    /// Real filesystem path of a disk-backed file; `None` if absent or held in memory/backend.
+    /// Real filesystem path of a disk-backed file; `None` if absent or held in PACK/memory/backend.
     pub fn resolve(&self, rel_path: &str) -> Option<&Path> {
         match self.lookup_source(&Self::normalize(rel_path))? {
             Source::Disk(path) => Some(path),
-            Source::Memory(_) | Source::Backend(_) => None,
+            Source::Pak { .. } | Source::Memory(_) | Source::Backend(_) => None,
         }
     }
 
@@ -698,12 +797,7 @@ impl Vfs {
                     None => Err(VfsError::NotFound(rel_path.to_string())),
                 }
             }
-            Some(Source::Memory(bytes)) => Ok(bytes.clone()),
-            Some(Source::Disk(real_path)) => fs::read(real_path).map_err(|source| VfsError::Io {
-                path: real_path.clone(),
-                source,
-            }),
-            Some(Source::Backend(backend)) => backend.read_bytes(&key),
+            Some(src) => read_source_bytes(src, &key),
         }
     }
 
@@ -713,27 +807,21 @@ impl Vfs {
     }
 
     /// Reads every copy of `rel_path` across all mounted layers in **lowest-to-highest** priority
-    /// order (e.g. `platform` -> `valve` -> `cstrike` -> `cstrike_hd` -> `cstrike_downloads` ->
-    /// mod overlays). Works identically on disk-backed VFS and `wasm32` / in-memory layered VFS.
+    /// order (e.g. `platform` -> `valve` -> `valve_hd` -> `valve_addon` -> `cstrike_downloads` ->
+    /// `cstrike` -> `cstrike_hd` -> `cstrike_addon` -> `cstrike_lv` -> mod overlays). Works
+    /// identically on disk-backed VFS (including `PACK` archives) and `wasm32` / in-memory layered VFS.
     pub fn read_all_layers(&self, rel_path: &str) -> Vec<Vec<u8>> {
         let key = Self::normalize(rel_path);
-        let read_src = |src: &Source| -> Option<Vec<u8>> {
-            match src {
-                Source::Memory(bytes) => Some(bytes.clone()),
-                Source::Disk(real_path) => fs::read(real_path).ok(),
-                Source::Backend(backend) => backend.read_bytes(&key).ok(),
-            }
-        };
         let mut out = Vec::new();
         if let Some(lower) = self.shadowed.get(&key) {
             for src in lower {
-                if let Some(bytes) = read_src(src) {
+                if let Ok(bytes) = read_source_bytes(src, &key) {
                     out.push(bytes);
                 }
             }
         }
         if let Some(src) = self.index.get(&key) {
-            if let Some(bytes) = read_src(src) {
+            if let Ok(bytes) = read_source_bytes(src, &key) {
                 out.push(bytes);
             }
         } else if let Some(backend) = &self.backend
@@ -744,7 +832,7 @@ impl Vfs {
         }
         for (_, overlay) in &self.mod_overlays {
             if let Some(src) = overlay.get(&key)
-                && let Some(bytes) = read_src(src)
+                && let Ok(bytes) = read_source_bytes(src, &key)
             {
                 out.push(bytes);
             }
@@ -781,11 +869,22 @@ impl Vfs {
             .read()
             .map(|layer| layer.files.keys().cloned().collect())
             .unwrap_or_default();
+        let backend_paths: Vec<String> = self
+            .backend
+            .as_ref()
+            .map(|b| {
+                b.list_paths()
+                    .into_iter()
+                    .map(|p| Self::normalize(&p))
+                    .collect()
+            })
+            .unwrap_or_default();
         for key in self
             .index
             .keys()
             .chain(self.mod_overlays.iter().flat_map(|(_, m)| m.keys()))
             .chain(downloaded.iter())
+            .chain(backend_paths.iter())
         {
             let Some(rest) = key.strip_prefix(&prefix_slash) else {
                 continue;
@@ -812,15 +911,39 @@ impl Vfs {
     }
 }
 
-/// Writes a download to `<root>/cstrike_downloads/<key>`. `None` when the same name exists in a
+/// Writes a download to `<root>/<game>_downloads/<key>`. `None` when the same name exists in a
 /// game directory on disk (asked of the operating system, which resolves case and short names
 /// the index cannot), when the path would leave the downloads directory, or on an I/O error.
-fn write_download_file(root: &Path, game: &str, key: &str, data: &[u8]) -> Option<PathBuf> {
+fn write_download_file(
+    root: &Path,
+    game: &str,
+    mounted_layers: &[PathBuf],
+    key: &str,
+    data: &[u8],
+) -> Option<PathBuf> {
     use std::io::Write;
 
     let downloads = format!("{game}_downloads");
+    let addon = format!("{game}_addon");
     let hd = format!("{game}_hd");
-    for layer in [downloads.as_str(), hd.as_str(), game, "valve", "platform"] {
+    let lv = format!("{game}_lv");
+    for layer in mounted_layers {
+        if layer.join(key).exists() {
+            return None;
+        }
+    }
+    for layer in [
+        downloads.as_str(),
+        lv.as_str(),
+        addon.as_str(),
+        hd.as_str(),
+        game,
+        "valve_lv",
+        "valve_addon",
+        "valve_hd",
+        "valve",
+        "platform",
+    ] {
         if root.join(layer).join(key).exists() {
             return None;
         }
@@ -851,22 +974,301 @@ fn write_download_file(root: &Path, game: &str, key: &str, data: &[u8]) -> Optio
     Some(target)
 }
 
+fn is_plain_dir_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn normalized_language(lang: Option<&str>) -> Option<String> {
+    let raw = lang?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("english") || !is_plain_dir_name(raw) {
+        return None;
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+fn push_game_layer_stack(
+    out: &mut Vec<String>,
+    base_game: &str,
+    include_downloads: bool,
+    lang: Option<&str>,
+    lv: bool,
+    addons: bool,
+    hd: bool,
+) {
+    if lv {
+        out.push(format!("{base_game}_lv"));
+    }
+    if addons {
+        out.push(format!("{base_game}_addon"));
+    }
+    if let Some(lang) = lang {
+        out.push(format!("{base_game}_{lang}"));
+        out.push(format!("localization/{base_game}_{lang}"));
+    }
+    if hd {
+        out.push(format!("{base_game}_hd"));
+    }
+    out.push(base_game.to_string());
+    if include_downloads {
+        out.push(format!("{base_game}_downloads"));
+    }
+}
+
+/// Parses `fallback_dir "<name>"` from `<root>/<game>/liblist.gam` (`hw.dll:0x101c8628`).
+fn read_liblist_fallback_dir(root: &Path, game: &str) -> Option<String> {
+    let raw = fs::read_to_string(root.join(game).join("liblist.gam")).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("fallback_dir")
+            .filter(|r| r.starts_with(char::is_whitespace) || r.starts_with('"'))
+        else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let val = if let Some(after_q) = rest.strip_prefix('"') {
+            after_q.split('"').next()?
+        } else {
+            rest.split_whitespace().next()?
+        };
+        let val = val.trim();
+        if is_plain_dir_name(val) {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+fn read_source_bytes(src: &Source, key: &str) -> Result<Vec<u8>, VfsError> {
+    match src {
+        Source::Memory(bytes) => Ok(bytes.clone()),
+        Source::Disk(real_path) => fs::read(real_path).map_err(|source| VfsError::Io {
+            path: real_path.clone(),
+            source,
+        }),
+        Source::Pak {
+            archive,
+            offset,
+            size,
+        } => read_pak_entry(archive, *offset, *size),
+        Source::Backend(backend) => backend.read_bytes(key),
+    }
+}
+
+fn read_pak_entry(archive: &Path, offset: u64, size: usize) -> Result<Vec<u8>, VfsError> {
+    let mut file = fs::File::open(archive).map_err(|source| VfsError::Io {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|source| VfsError::Io {
+            path: archive.to_path_buf(),
+            source,
+        })?;
+    let mut buf = vec![0u8; size];
+    file.read_exact(&mut buf).map_err(|source| VfsError::Io {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    Ok(buf)
+}
+
+/// Quake / GoldSrc `PACK` (`pak%i.pak`) archive magic, entry size, and safety caps.
+const PAK_MAGIC: &[u8; 4] = b"PACK";
+const PAK_HEADER_BYTES: u64 = 12;
+const PAK_ENTRY_BYTES: usize = 64;
+const MAX_PAK_PER_LAYER: usize = 64;
+const MAX_PAK_ENTRIES: usize = 65_536;
+
+/// Parses a GoldSrc `PACK` archive directory table on disk and inserts valid entries into `index`.
+fn index_pak_file(
+    archive_path: &Path,
+    index: &mut HashMap<String, Source>,
+    mut shadowed: Option<&mut HashMap<String, Vec<Source>>>,
+) {
+    let Ok(mut file) = fs::File::open(archive_path) else {
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    let file_len = meta.len();
+    if file_len < PAK_HEADER_BYTES {
+        return;
+    }
+    let mut hdr = [0u8; 12];
+    if file.read_exact(&mut hdr).is_err() || &hdr[0..4] != PAK_MAGIC {
+        return;
+    }
+    let dir_offset = u64::from(u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]));
+    let dir_len = u64::from(u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]));
+    if dir_len == 0
+        || !dir_len.is_multiple_of(PAK_ENTRY_BYTES as u64)
+        || dir_offset.checked_add(dir_len).is_none_or(|end| end > file_len)
+    {
+        return;
+    }
+    let entry_count = (dir_len / PAK_ENTRY_BYTES as u64) as usize;
+    if entry_count > MAX_PAK_ENTRIES {
+        return;
+    }
+    if file.seek(SeekFrom::Start(dir_offset)).is_err() {
+        return;
+    }
+    let mut dir_buf = vec![0u8; dir_len as usize];
+    if file.read_exact(&mut dir_buf).is_err() {
+        return;
+    }
+
+    let archive = Arc::new(archive_path.to_path_buf());
+    for entry in dir_buf.as_chunks::<PAK_ENTRY_BYTES>().0 {
+        let name_bytes = &entry[0..56];
+        let name_end = name_bytes
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(name_bytes.len());
+        let Ok(raw_name) = std::str::from_utf8(&name_bytes[..name_end]) else {
+            continue;
+        };
+        let key = Vfs::normalize(raw_name);
+        if !Vfs::is_safe_overlay_path(&key) {
+            continue;
+        }
+        let offset = u64::from(u32::from_le_bytes([entry[56], entry[57], entry[58], entry[59]]));
+        let size = u64::from(u32::from_le_bytes([entry[60], entry[61], entry[62], entry[63]]));
+        if size > MAX_DOWNLOAD_FILE_BYTES as u64
+            || offset.checked_add(size).is_none_or(|end| end > file_len)
+        {
+            continue;
+        }
+        let src = Source::Pak {
+            archive: Arc::clone(&archive),
+            offset,
+            size: size as usize,
+        };
+        if let Some(prev) = index.insert(key.clone(), src)
+            && let Some(shadow_map) = shadowed.as_deref_mut()
+        {
+            shadow_map.entry(key).or_default().push(prev);
+        }
+    }
+}
+
+/// Probes `pak0.pak`, `pak1.pak`, ... sequentially in `layer_dir` (`FileSystem_Stdio.dll:0x10001cf0..0x10001db5`)
+/// and indexes them from `pak0.pak` up to `pak(N-1).pak` so higher-numbered paks override lower ones
+/// (and loose files indexed afterwards override all paks in the directory).
+fn index_layer_paks(
+    layer_dir: &Path,
+    index: &mut HashMap<String, Source>,
+    mut shadowed: Option<&mut HashMap<String, Vec<Source>>>,
+) {
+    for i in 0..MAX_PAK_PER_LAYER {
+        let pak_path = layer_dir.join(format!("pak{i}.pak"));
+        if !pak_path.is_file() {
+            break;
+        }
+        index_pak_file(&pak_path, index, shadowed.as_deref_mut());
+    }
+}
+
 fn split_goldsrc_layer(raw_path: &str, config: &VfsConfig) -> Option<(u8, String)> {
     let norm = Vfs::normalize(raw_path);
     if norm.is_empty() {
         return None;
     }
+    let lang = normalized_language(config.language.as_deref());
     let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
     for (idx, &seg) in parts.iter().enumerate() {
-        let rank = match seg {
-            "demo" | "demo_fallback" => Some((0u8, idx + 1)),
-            "platform" => Some((1u8, idx + 1)),
-            "valve" => Some((2u8, idx + 1)),
-            "cstrike" => Some((3u8, idx + 1)),
-            "cstrike_hd" => config.enable_hd_models.then_some((4u8, idx + 1)),
-            "cstrike_downloads" => config.enable_downloads.then_some((5u8, idx + 1)),
-            "mods" if idx + 2 < parts.len() => Some((6u8, idx + 2)),
-            _ => None,
+        // Retail `hw.dll:0x101c8dfa..0x101c9335` rank order (higher = higher priority):
+        //   0: demo, 1: platform,
+        //   2: valve, 3: valve_hd, 4: localization/valve_<lang>, 5: valve_<lang>, 6: valve_addon, 7: valve_lv,
+        //   8: cstrike_downloads, 9: cstrike, 10: cstrike_hd, 11: localization/cstrike_<lang>,
+        //   12: cstrike_<lang>, 13: cstrike_addon, 14: cstrike_lv, 15: mods/<id> (opt-in).
+        let rank: Option<(u8, usize)> = if seg == "localization" && idx + 2 < parts.len() {
+            let sub = parts[idx + 1];
+            if let Some(ref l) = lang {
+                if sub == format!("valve_{l}") {
+                    Some((4u8, idx + 2))
+                } else if sub == format!("cstrike_{l}") {
+                    Some((11u8, idx + 2))
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        } else {
+            match seg {
+                "demo" | "demo_fallback" => Some((0u8, idx + 1)),
+                "platform" => Some((1u8, idx + 1)),
+                "valve" => Some((2u8, idx + 1)),
+                "valve_hd" => {
+                    return config
+                        .enable_hd_models
+                        .then(|| (3u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "valve_addon" => {
+                    return config
+                        .enable_addons
+                        .then(|| (6u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "valve_lv" => {
+                    return config
+                        .enable_low_violence
+                        .then(|| (7u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "cstrike_downloads" => {
+                    return config
+                        .enable_downloads
+                        .then(|| (8u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "cstrike" => Some((9u8, idx + 1)),
+                "cstrike_hd" => {
+                    return config
+                        .enable_hd_models
+                        .then(|| (10u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "cstrike_addon" => {
+                    return config
+                        .enable_addons
+                        .then(|| (13u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "cstrike_lv" => {
+                    return config
+                        .enable_low_violence
+                        .then(|| (14u8, parts[idx + 1..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                "mods" if idx + 2 < parts.len() => {
+                    return config
+                        .enable_mods
+                        .then(|| (15u8, parts[idx + 2..].join("/")))
+                        .filter(|(_, r)| !r.is_empty());
+                }
+                other => {
+                    if let Some(ref l) = lang {
+                        if other == format!("valve_{l}") {
+                            Some((5u8, idx + 1))
+                        } else if other == format!("cstrike_{l}") {
+                            Some((12u8, idx + 1))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
         };
         if let Some((r, rest_start)) = rank {
             if rest_start >= parts.len() {
@@ -875,7 +1277,7 @@ fn split_goldsrc_layer(raw_path: &str, config: &VfsConfig) -> Option<(u8, String
             return Some((r, parts[rest_start..].join("/")));
         }
     }
-    Some((3, parts.join("/")))
+    Some((9, parts.join("/")))
 }
 
 fn walk_layer(base: &Path, current: &Path, index: &mut HashMap<String, Source>) {
@@ -1116,6 +1518,7 @@ mod tests {
             VfsConfig {
                 enable_hd_models: true,
                 enable_downloads: true,
+                ..VfsConfig::default()
             },
         );
         assert_eq!(vfs_hd.read_bytes("models/v_ak47.mdl").unwrap(), b"hd-ak");
@@ -1284,14 +1687,17 @@ mod tests {
             fs::write(p, body).unwrap();
         }
         let disk = Vfs::open(&root, VfsConfig::default()).unwrap();
+        // Retail `hw.dll:0x101c8fd9..0x101c9036`: `cstrike_downloads` sits BELOW `cstrike`
+        // and ABOVE `valve`, so lowest-to-highest is `[valve, cstrike_downloads, cstrike]`.
         assert_eq!(
             disk.read_all_layers("sound/materials.txt"),
             vec![
                 b"valve-layer".to_vec(),
+                b"dl-layer".to_vec(),
                 b"cstrike-layer".to_vec(),
-                b"dl-layer".to_vec()
             ]
         );
+        assert_eq!(disk.read_bytes("sound/materials.txt").unwrap(), b"cstrike-layer");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1314,5 +1720,212 @@ mod tests {
         assert_eq!(vfs.read_string_lossy("resource/le.res").unwrap(), sample);
         assert_eq!(vfs.read_string_lossy("resource/be.res").unwrap(), sample);
         assert_eq!(vfs.read_string_lossy("resource/u8.res").unwrap(), sample);
+    }
+
+    fn build_pak(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut dir = Vec::new();
+        let data_start = 12usize;
+        for (name, bytes) in entries {
+            let offset = (data_start + body.len()) as u32;
+            let size = bytes.len() as u32;
+            body.extend_from_slice(bytes);
+            let mut slot = [0u8; 64];
+            let nb = name.as_bytes();
+            slot[..nb.len().min(56)].copy_from_slice(&nb[..nb.len().min(56)]);
+            slot[56..60].copy_from_slice(&offset.to_le_bytes());
+            slot[60..64].copy_from_slice(&size.to_le_bytes());
+            dir.extend_from_slice(&slot);
+        }
+        let dir_offset = (data_start + body.len()) as u32;
+        let dir_len = dir.len() as u32;
+        let mut out = Vec::with_capacity(data_start + body.len() + dir.len());
+        out.extend_from_slice(b"PACK");
+        out.extend_from_slice(&dir_offset.to_le_bytes());
+        out.extend_from_slice(&dir_len.to_le_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&dir);
+        out
+    }
+
+    #[test]
+    fn gap_013_retail_hw_dll_search_priority_downloads_below_game_and_mods_opt_in() {
+        let root = std::env::temp_dir().join(format!("cs16_gap013_order_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        // Full retail hw.dll layer stack (FileSystem_SetGameDirectory 0x101c8dfa..0x101c9335):
+        // _lv > _addon > _<lang> > localization/<g>_<lang> > _hd > <game> > _downloads >
+        // fallback_dir > valve_lv > valve_addon > valve_<lang> > localization/valve_<lang> >
+        // valve_hd > valve > platform.
+        let ordered_layers = [
+            "platform",
+            "valve",
+            "valve_hd",
+            "localization/valve_russian",
+            "valve_russian",
+            "valve_addon",
+            "valve_lv",
+            "cstrike_downloads",
+            "cstrike",
+            "cstrike_hd",
+            "localization/cstrike_russian",
+            "cstrike_russian",
+            "cstrike_addon",
+            "cstrike_lv",
+        ];
+        for dir in ordered_layers {
+            let p = root.join(dir).join("sprites/priority.txt");
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, dir.as_bytes()).unwrap();
+        }
+        // Valve HD & addon unique assets.
+        fs::create_dir_all(root.join("valve_hd/models")).unwrap();
+        fs::write(root.join("valve_hd/models/v_crowbar.mdl"), b"valve-hd-model").unwrap();
+        // Download-only custom map still loads when absent from stock `cstrike`.
+        fs::create_dir_all(root.join("cstrike_downloads/maps")).unwrap();
+        fs::write(root.join("cstrike_downloads/maps/fy_pool_day.bsp"), b"dl-map").unwrap();
+        // On-disk `<root>/mods/custom/sprites/priority.txt` must be ignored unless `enable_mods`.
+        fs::create_dir_all(root.join("mods/custom/sprites")).unwrap();
+        fs::write(root.join("mods/custom/sprites/priority.txt"), b"mod-override").unwrap();
+        fs::write(root.join("mods/custom/sprites/mod_only.txt"), b"mod-only").unwrap();
+
+        let cfg = VfsConfig {
+            enable_hd_models: true,
+            enable_downloads: true,
+            enable_addons: true,
+            enable_low_violence: true,
+            language: Some("russian".to_string()),
+            enable_mods: false,
+        };
+        let mut vfs = Vfs::open(&root, cfg.clone()).unwrap();
+        let expected_layers: Vec<Vec<u8>> =
+            ordered_layers.iter().map(|s| s.as_bytes().to_vec()).collect();
+        assert_eq!(vfs.read_all_layers("sprites/priority.txt"), expected_layers);
+        assert_eq!(vfs.read_bytes("sprites/priority.txt").unwrap(), b"cstrike_lv");
+        assert_eq!(vfs.read_bytes("models/v_crowbar.mdl").unwrap(), b"valve-hd-model");
+        assert_eq!(vfs.read_bytes("maps/fy_pool_day.bsp").unwrap(), b"dl-map");
+        assert!(!vfs.exists("sprites/mod_only.txt"), "mods/* must stay disabled by default");
+
+        // With only stock + downloads enabled, `cstrike` beats `cstrike_downloads`.
+        let stock_vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
+        assert_eq!(stock_vfs.read_bytes("sprites/priority.txt").unwrap(), b"cstrike");
+        assert_eq!(stock_vfs.read_bytes("maps/fy_pool_day.bsp").unwrap(), b"dl-map");
+        assert!(!stock_vfs.exists("sprites/mod_only.txt"));
+
+        // Opting in mounts `<root>/mods/*`.
+        vfs.set_mods_enabled(true);
+        assert_eq!(vfs.read_bytes("sprites/priority.txt").unwrap(), b"mod-override");
+        assert_eq!(vfs.read_bytes("sprites/mod_only.txt").unwrap(), b"mod-only");
+
+        // Verify identical priority order in `from_layered_memory` (wasm32 path).
+        let mem_entries: Vec<(String, Vec<u8>)> = ordered_layers
+            .iter()
+            .rev() // deliberately reverse input order
+            .map(|dir| (format!("Half-Life/{dir}/sprites/priority.txt"), dir.as_bytes().to_vec()))
+            .chain(std::iter::once((
+                "Half-Life/mods/custom/sprites/mod_only.txt".to_string(),
+                b"mod-only".to_vec(),
+            )))
+            .collect();
+        let mem = Vfs::from_layered_memory(mem_entries.clone(), cfg);
+        assert_eq!(mem.read_all_layers("sprites/priority.txt"), expected_layers);
+        assert_eq!(mem.read_bytes("sprites/priority.txt").unwrap(), b"cstrike_lv");
+        assert!(!mem.exists("sprites/mod_only.txt"));
+
+        let mem_mods = Vfs::from_layered_memory(
+            mem_entries,
+            VfsConfig {
+                enable_mods: true,
+                ..VfsConfig::default()
+            },
+        );
+        assert_eq!(mem_mods.read_bytes("sprites/priority.txt").unwrap(), b"cstrike");
+        assert_eq!(mem_mods.read_bytes("sprites/mod_only.txt").unwrap(), b"mod-only");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gap_013_pack_archive_loading_priority_and_corrupt_rejection() {
+        let root = std::env::temp_dir().join(format!("cs16_gap013_pak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("cstrike/sound")).unwrap();
+        fs::create_dir_all(root.join("valve")).unwrap();
+
+        // pak0.pak in valve: contains both `sound/only_pak0.wav` and `sound/override.wav`.
+        let pak0 = build_pak(&[
+            ("sound/only_pak0.wav", b"from-pak0"),
+            ("sound/override.wav", b"pak0-ver"),
+            ("sound/loose_wins.wav", b"pak0-loose"),
+            ("../escape.txt", b"must-not-load"),
+        ]);
+        // pak1.pak in valve: overrides `sound/override.wav`.
+        let pak1 = build_pak(&[("sound/override.wav", b"pak1-ver")]);
+        // Corrupt pak2.pak (truncated / bad dir) must be skipped safely without panicking.
+        let bad_pak2 = b"PACK\xff\xff\xff\x7f\x40\x00\x00\x00".to_vec();
+        fs::write(root.join("valve/pak0.pak"), pak0).unwrap();
+        fs::write(root.join("valve/pak1.pak"), pak1).unwrap();
+        fs::write(root.join("valve/pak2.pak"), bad_pak2).unwrap();
+        // Loose file in same `valve` directory overrides all `pak*.pak` in `valve`.
+        fs::create_dir_all(root.join("valve/sound")).unwrap();
+        fs::write(root.join("valve/sound/loose_wins.wav"), b"loose-ver").unwrap();
+
+        let vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
+        assert_eq!(vfs.read_bytes("sound/only_pak0.wav").unwrap(), b"from-pak0");
+        assert_eq!(vfs.read_bytes("sound/override.wav").unwrap(), b"pak1-ver");
+        assert_eq!(vfs.read_bytes("sound/loose_wins.wav").unwrap(), b"loose-ver");
+        assert!(!vfs.exists("escape.txt"));
+        assert!(vfs.resolve("sound/only_pak0.wav").is_none());
+        assert_eq!(
+            vfs.read_all_layers("sound/override.wav"),
+            vec![b"pak0-ver".to_vec(), b"pak1-ver".to_vec()]
+        );
+        let listed = vfs.list_dir("sound", Some("wav"));
+        assert!(listed.contains(&"only_pak0.wav".to_string()), "{listed:?}");
+        assert!(listed.contains(&"override.wav".to_string()), "{listed:?}");
+        assert!(listed.contains(&"loose_wins.wav".to_string()), "{listed:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gap_013_list_dir_includes_dynamic_backend_list_paths() {
+        #[derive(Debug)]
+        struct DynamicBackend {
+            paths: RwLock<HashMap<String, Vec<u8>>>,
+        }
+        impl VfsBackend for DynamicBackend {
+            fn list_paths(&self) -> Vec<String> {
+                self.paths.read().unwrap().keys().cloned().collect()
+            }
+            fn contains(&self, normalized_path: &str) -> bool {
+                self.paths.read().unwrap().contains_key(normalized_path)
+            }
+            fn read_bytes(&self, normalized_path: &str) -> Result<Vec<u8>, VfsError> {
+                self.paths
+                    .read()
+                    .unwrap()
+                    .get(normalized_path)
+                    .cloned()
+                    .ok_or_else(|| VfsError::NotFound(normalized_path.to_string()))
+            }
+        }
+
+        let backend = Arc::new(DynamicBackend {
+            paths: RwLock::new(HashMap::from([(
+                "maps/de_dust2.bsp".to_string(),
+                b"d2".to_vec(),
+            )])),
+        });
+        let vfs = Vfs::from_backend(backend.clone());
+        assert_eq!(vfs.list_maps(), vec!["de_dust2"]);
+
+        // Add a map dynamically to the backend AFTER `from_backend` built its initial index.
+        backend
+            .paths
+            .write()
+            .unwrap()
+            .insert("Maps/DE_INFERNO.BSP".to_string(), b"inf".to_vec());
+        assert_eq!(vfs.list_maps(), vec!["de_dust2", "de_inferno"]);
     }
 }

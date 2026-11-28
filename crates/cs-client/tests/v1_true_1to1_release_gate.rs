@@ -87,6 +87,7 @@ fn discover_steam_vfs() -> Option<Vfs> {
             VfsConfig {
                 enable_hd_models: false,
                 enable_downloads: false,
+                ..VfsConfig::default()
             },
         )
     {
@@ -99,6 +100,7 @@ fn discover_steam_vfs() -> Option<Vfs> {
             VfsConfig {
                 enable_hd_models: false,
                 enable_downloads: false,
+                ..VfsConfig::default()
             },
         )
         .ok();
@@ -108,6 +110,7 @@ fn discover_steam_vfs() -> Option<Vfs> {
         VfsConfig {
             enable_hd_models: false,
             enable_downloads: false,
+            ..VfsConfig::default()
         },
     )
     .ok()
