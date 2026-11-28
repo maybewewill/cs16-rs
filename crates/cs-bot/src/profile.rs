@@ -825,6 +825,25 @@ impl BotProfileDb {
         self.select_profile_for_team(difficulty, None, used_names, rng_seed)
     }
 
+    /// `GetRandomProfile(difficulty, team)` exactly (mp.dll `0x10032940`): a random profile of the
+    /// difficulty, not in use and valid for the team, or `None` ("All bot profiles at this
+    /// difficulty level are in use").
+    pub fn pick_strict(
+        &self,
+        difficulty: BotDifficulty,
+        team: Option<BotTeam>,
+        used_names: &[&str],
+        rng_seed: u64,
+    ) -> Option<BotProfile> {
+        let is_used = |name: &str| used_names.iter().any(|u| u.eq_ignore_ascii_case(name));
+        let tier: Vec<&BotProfile> = self
+            .profiles
+            .iter()
+            .filter(|p| p.matches_difficulty(difficulty) && !is_used(&p.name) && p.is_valid_for_team(team))
+            .collect();
+        (!tier.is_empty()).then(|| tier[(mix64(rng_seed) as usize) % tier.len()].clone())
+    }
+
     /// [`select_profile`](Self::select_profile) for a bot that joins `team`
     /// (`BotProfileManager::GetRandomProfile(difficulty, team)`, mp.dll `0x10032940`): the
     /// profiles of the difficulty, not in use and valid for the team
@@ -1803,6 +1822,23 @@ End
         assert_eq!(odd.parse_error, None);
         assert_eq!(odd.find_by_name("Oddball").unwrap().team, None);
         assert!(odd.find_by_name("After").is_some());
+    }
+
+    /// The strict pick of the original: nothing when nothing fits.
+    #[test]
+    fn gap_102_pick_strict_adds_nothing_when_no_profile_fits() {
+        let db = BotProfileDb::parse("Default
+ Difficulty = NORMAL
+End
+Terry
+ Team = T
+End
+");
+        let ct = Some(BotTeam::CounterTerrorist);
+        assert!(db.pick_strict(BotDifficulty::Normal, ct, &[], 1).is_none());
+        assert!(db.pick_strict(BotDifficulty::Easy, None, &[], 1).is_none());
+        assert!(db.pick_strict(BotDifficulty::Normal, None, &["terry"], 1).is_none());
+        assert_eq!(db.pick_strict(BotDifficulty::Normal, Some(BotTeam::Terrorist), &[], 1).unwrap().name, "Terry");
     }
 
     #[test]

@@ -327,6 +327,10 @@ pub(crate) struct BotManager {
     pub(crate) profile_db: BotProfileDb,
     pub(crate) chatter_db: BotChatterDb,
     loaded_profile_db_name: String,
+    /// A `BotProfile.db` was read from the game files: bots are then added exactly as retail
+    /// does (no bot when no profile fits, no invented profile for a name). Without one the
+    /// builtin roster is the no-data fallback and picks leniently.
+    profile_db_from_file: bool,
     pub(crate) nav_mesh: Option<NavMesh>,
     nav_map_name: String,
     pub(crate) nav_loaded_from_file: bool,
@@ -366,6 +370,7 @@ impl Default for BotManager {
             profile_db: BotProfileDb::builtin(),
             chatter_db: BotChatterDb::builtin(),
             loaded_profile_db_name: String::from("BotProfile.db"),
+            profile_db_from_file: false,
             nav_mesh: None,
             nav_map_name: String::new(),
             nav_loaded_from_file: false,
@@ -406,6 +411,7 @@ impl BotManager {
         let profile_db = self.profile_db.clone();
         let chatter_db = self.chatter_db.clone();
         let loaded_profile_db_name = self.loaded_profile_db_name.clone();
+        let profile_db_from_file = self.profile_db_from_file;
         #[cfg(not(target_arch = "wasm32"))]
         let nav_cache_dir_override = self.nav_cache_dir_override.take();
         let nav_cache_storage = self.nav_cache_storage.take();
@@ -415,6 +421,7 @@ impl BotManager {
         self.profile_db = profile_db;
         self.chatter_db = chatter_db;
         self.loaded_profile_db_name = loaded_profile_db_name;
+        self.profile_db_from_file = profile_db_from_file;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.nav_cache_dir_override = nav_cache_dir_override;
@@ -497,13 +504,15 @@ impl BotManager {
                 if let Some(err) = &db.parse_error {
                     tracing::warn!(%err, path = %cand, "error parsing BotProfile.db, keeping the profiles read before it");
                 }
-                if !db.profiles.is_empty() {
-                    self.profile_db = db;
-                    self.loaded_profile_db_name = trimmed.to_string();
-                    return;
-                }
+                // A file that is there is the roster, whatever it holds (retail has no other).
+                self.profile_db = db;
+                self.profile_db_from_file = true;
+                self.loaded_profile_db_name = trimmed.to_string();
+                return;
             }
         }
+        // No `BotProfile.db` at all: the builtin roster is the no-data fallback.
+        self.profile_db_from_file = false;
         self.profile_db = BotProfileDb::builtin();
         self.loaded_profile_db_name = trimmed.to_string();
     }
@@ -939,7 +948,7 @@ fn select_bot_profile_and_name(
     requested_diff: Option<BotDifficulty>,
     requested_name: Option<&str>,
     team: Team,
-) -> (BotProfile, String) {
+) -> Option<(BotProfile, String)> {
     // `GetRandomProfile(difficulty, team)` (mp.dll `0x10032940`, called by the bot add command
     // `0x10022280`) with the team the bot will join (`Team = T | CT | ANY` of the profile).
     let profile_team = match team {
@@ -965,18 +974,33 @@ fn select_bot_profile_and_name(
         .collect();
     let used_refs: Vec<&str> = stripped_names.iter().map(String::as_str).collect();
 
+    let strict = g.bots.profile_db_from_file;
     let profile = if let Some(req) = requested_name.filter(|s| !s.trim().is_empty()) {
-        g.bots
-            .profile_db
-            .find_by_name(req)
-            .cloned()
-            .unwrap_or_else(|| BotProfile::fallback(req, diff))
+        let found = g.bots.profile_db.find_by_name(req).cloned();
+        if strict {
+            // `Error - %s is already in the game.` / `Error - no profile for '%s' exists.`
+            // (mp.dll `0x10022280`): no bot, and no invented profile.
+            let p = found.filter(|p| p.is_valid_for_team(profile_team))?;
+            if used_refs.iter().any(|u| u.eq_ignore_ascii_case(&p.name)) {
+                return None;
+            }
+            p
+        } else {
+            found.unwrap_or_else(|| BotProfile::fallback(req, diff))
+        }
     } else {
         let seed = u64::from(g.rng) ^ ((eng.time() * 1000.0) as u64);
         g.rng = g.rng.wrapping_add(1);
-        g.bots
-            .profile_db
-            .select_profile_for_team(diff, profile_team, &used_refs, seed)
+        if strict {
+            // "All bot profiles at this difficulty level are in use.": no bot.
+            g.bots
+                .profile_db
+                .pick_strict(diff, profile_team, &used_refs, seed)?
+        } else {
+            g.bots
+                .profile_db
+                .select_profile_for_team(diff, profile_team, &used_refs, seed)
+        }
     };
 
     let base_name = requested_name
@@ -989,7 +1013,7 @@ fn select_bot_profile_and_name(
         format!("{prefix} {base_name}")
     };
 
-    (profile, full_name)
+    Some((profile, full_name))
 }
 
 /// Spawns one fake-client bot, joins a team + class, and queues it to spawn.
@@ -1023,7 +1047,7 @@ pub(crate) fn add_bot(
 
     // Settle the team before creating the fake client so a full team costs no slot.
     let team = teams::bot_team_slot(g, eng, eff_team_pref)?;
-    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name, team);
+    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name, team)?;
 
     let slot = eng.create_fake_client(&chosen_name)?;
     player::put_in_server(g, eng, slot);

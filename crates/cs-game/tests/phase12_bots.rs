@@ -449,7 +449,12 @@ Default
     VoicePitch = 100
 End
 
-Elite+UnitAlpha
+// The template must exist (retail ends the read at an unknown reference: no profiles).
+Template Elite
+    Skill = 90
+End
+
+Elite UnitAlpha
     Skill = 95
     Skin = 3
     WeaponPreference = ak47
@@ -642,6 +647,49 @@ End
     assert!(msgs.iter().any(
         |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code.contains("%!MRAD_"))
     ));
+}
+
+/// GAP-102 (coordinator ruling): with a `BotProfile.db` present bots are added exactly as
+/// retail adds them: a second CT bot when only one CT profile exists adds nothing, a name with
+/// no profile (or a profile of the other team) is refused, an empty file means no bot at all.
+/// Without any file the builtin roster is the no-data fallback and still makes bots.
+#[test]
+fn gap_102_with_a_profile_db_bots_are_added_strictly_and_without_one_the_builtin_roster_is_used() {
+    let count = |b: &mut Bench| b.run(|_, eng| bot_slots(eng).len());
+    let db = "Default\n Difficulty = EASY+NORMAL+HARD+EXPERT\nEnd\nTerry\n Team = T\nEnd\nCathy\n Team = CT\nEnd\n";
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), db.as_bytes().to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 1);
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 1, "Cathy is the only CT profile and she is in the game");
+    let _ = b.server.console_command("bot_add_t Nobody");
+    assert_eq!(count(&mut b), 1, "no profile of that name: nothing is invented");
+    let _ = b.server.console_command("bot_add_t Cathy");
+    assert_eq!(count(&mut b), 1, "Cathy is a CT profile");
+    let _ = b.server.console_command("bot_add_t Terry");
+    assert_eq!(count(&mut b), 2);
+    // An empty file is still the roster: no bots.
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), b"// nothing\n".to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    assert_eq!(count(&mut b), 0);
+    // No file at all: the builtin roster (and invented names) as before.
+    let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
+    let vfs = Vfs::from_layered_memory(vec![], VfsConfig::default());
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let _ = b.server.console_command("bot_add_ct");
+    let _ = b.server.console_command("bot_add_ct");
+    let _ = b.server.console_command("bot_add_t Whoever");
+    assert_eq!(count(&mut b), 3);
 }
 
 #[test]
