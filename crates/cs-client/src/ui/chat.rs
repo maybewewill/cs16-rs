@@ -22,6 +22,80 @@ impl ChatInputUi {
         self.request_focus = true;
     }
 
+    /// Retail chat line limit: the say text (without the NUL) is at most 127 bytes.
+    pub const MAX_CHAT_BYTES: usize = 127;
+
+    /// Prompt drawn before the typed text (`messagemode` / `messagemode2`).
+    pub fn prompt(&self) -> &'static str {
+        if self.team_only { "Say_Team: " } else { "Say: " }
+    }
+
+    /// Current typed text.
+    pub fn text(&self) -> &str {
+        &self.buffer
+    }
+
+    fn push_limited(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if self.buffer.len() + ch.len_utf8() > Self::MAX_CHAT_BYTES {
+                break;
+            }
+            self.buffer.push(ch);
+        }
+    }
+
+    /// Feed typed text, `Ctrl+V` paste, Backspace, Enter and Escape. Returns the submitted
+    /// `(team_only, text)` on Enter.
+    pub fn apply_events(&mut self, events: &[Event]) -> Option<(bool, String)> {
+        let mut submitted = None;
+        for ev in events {
+            if !self.open {
+                break;
+            }
+            match ev {
+                Event::Text(t) => self.push_limited(t),
+                // egui-winit turns `Ctrl+V` into `Event::Paste`; a pasted multi-line clipboard
+                // contributes its first line only (the chat line cannot contain a newline).
+                Event::Paste(t) => {
+                    let first = t.split(['\r', '\n']).next().unwrap_or("");
+                    self.push_limited(first);
+                }
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } => {
+                    self.buffer.pop();
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                } => {
+                    let text = self.buffer.trim().to_string();
+                    if !text.is_empty() {
+                        submitted = Some((self.team_only, text));
+                    }
+                    self.buffer.clear();
+                    self.open = false;
+                }
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.buffer.clear();
+                    self.open = false;
+                }
+                _ => {}
+            }
+        }
+        submitted
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -41,31 +115,8 @@ impl ChatInputUi {
         if self.request_focus {
             self.request_focus = false;
         } else {
-            ctx.input(|i| {
-                for ev in &i.events {
-                    if let Event::Text(t) = ev {
-                        for ch in t.chars() {
-                            if !ch.is_control() && self.buffer.len() < 120 {
-                                self.buffer.push(ch);
-                            }
-                        }
-                    }
-                }
-                if i.key_pressed(Key::Backspace) {
-                    self.buffer.pop();
-                }
-                if i.key_pressed(Key::Enter) {
-                    let text = self.buffer.trim().to_string();
-                    if !text.is_empty() {
-                        submitted = Some((self.team_only, text));
-                    }
-                    self.buffer.clear();
-                    self.open = false;
-                } else if i.key_pressed(Key::Escape) {
-                    self.buffer.clear();
-                    self.open = false;
-                }
-            });
+            let events = ctx.input(|i| i.events.clone());
+            submitted = self.apply_events(&events);
         }
 
         if !self.open {
@@ -73,12 +124,7 @@ impl ChatInputUi {
         }
 
         // Authentic CS 1.6 `messagemode` HUD overlay at top-left `(8, 4)` with NO box/frame.
-        let prefix = if self.team_only { "say_team :" } else { "say :" };
-        let line = if self.buffer.is_empty() {
-            prefix.to_string()
-        } else {
-            format!("{prefix} {}", self.buffer)
-        };
+        let line = format!("{}{}", self.prompt(), self.buffer);
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("cs16_chat_input"),
@@ -118,5 +164,70 @@ impl ChatInputUi {
             1.0,
         );
         submitted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: Key) -> Event {
+        Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn opened(team: bool) -> ChatInputUi {
+        let mut c = ChatInputUi::default();
+        c.open_chat(team);
+        c.request_focus = false;
+        c
+    }
+
+    #[test]
+    fn gap_189_prompt_text_matches_retail_say_prompt() {
+        assert_eq!(opened(false).prompt(), "Say: ");
+        assert!(opened(true).prompt().ends_with(": "));
+    }
+
+    #[test]
+    fn gap_189_line_is_capped_at_127_bytes_not_120() {
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("a".repeat(200))]);
+        assert_eq!(c.text().len(), 127);
+        // Multi-byte characters never split and never exceed the byte cap.
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("a".repeat(126)), Event::Text("é".to_string())]);
+        assert_eq!(c.text().len(), 126, "2-byte char does not fit in the last byte");
+        c.apply_events(&[Event::Text("b".to_string())]);
+        assert_eq!(c.text().len(), 127);
+    }
+
+    #[test]
+    fn gap_189_ctrl_v_paste_inserts_first_line_and_respects_cap() {
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("gg ".to_string()), Event::Paste("wp\r\nsecond line".to_string())]);
+        assert_eq!(c.text(), "gg wp");
+        let mut c = opened(true);
+        c.apply_events(&[Event::Paste("x".repeat(500))]);
+        assert_eq!(c.text().len(), 127);
+        let sent = c.apply_events(&[key(Key::Enter)]);
+        assert_eq!(sent, Some((true, "x".repeat(127))));
+        assert!(!c.open);
+    }
+
+    #[test]
+    fn gap_189_backspace_enter_and_escape_still_work() {
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("hello".to_string()), key(Key::Backspace)]);
+        assert_eq!(c.text(), "hell");
+        assert_eq!(c.apply_events(&[key(Key::Enter)]), Some((false, "hell".to_string())));
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("x".to_string()), key(Key::Escape)]);
+        assert!(!c.open && c.text().is_empty());
     }
 }
