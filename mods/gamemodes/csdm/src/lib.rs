@@ -19,6 +19,7 @@ const CB_GUNS_MENU: i32 = 1;
 const TIMER_RESPAWN: i32 = 10;
 const TIMER_UNPROTECT: i32 = 11;
 const TIMER_WELCOME: i32 = 12;
+const TIMER_CLEANUP_WEAPONS: i32 = 13;
 
 const PRIMARY_GUNS: [(&str, &str); 6] = [
     ("AK-47 Kalashnikov", "weapon_ak47"),
@@ -34,6 +35,7 @@ struct CsdmState {
     protected_until_ms: [i64; 32],
     remembered_weapon: [Option<String>; 32],
     remember_enabled: [bool; 32],
+    loaded_ident: [Option<String>; 32],
     streaks: [u8; 32],
 }
 
@@ -41,6 +43,97 @@ static STATE: OnceLock<Mutex<CsdmState>> = OnceLock::new();
 
 fn state() -> &'static Mutex<CsdmState> {
     STATE.get_or_init(|| Mutex::new(CsdmState::default()))
+}
+
+fn sanitize_ident(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect()
+}
+
+fn player_ident(host: &impl HostBridge, slot: u8) -> String {
+    let p = Player::new(slot);
+    let sid = sanitize_ident(&p.steamid(host));
+    if !sid.is_empty() {
+        return sid;
+    }
+    let name = sanitize_ident(&p.name(host));
+    if !name.is_empty() {
+        return format!("name_{name}");
+    }
+    format!("slot_{slot}")
+}
+
+fn pref_storage_key(ident: &str) -> String {
+    format!("csdm_pref_{ident}")
+}
+
+fn hydrate_slot_pref(host: &impl HostBridge, slot: u8) -> (bool, Option<String>) {
+    let ident = player_ident(host, slot);
+    let idx = usize::from(slot);
+    {
+        let st = state().lock().unwrap_or_else(|e| e.into_inner());
+        if st.loaded_ident[idx].as_deref() == Some(ident.as_str()) {
+            return (st.remember_enabled[idx], st.remembered_weapon[idx].clone());
+        }
+    }
+    let (remember, weapon) = match host.storage_get(&pref_storage_key(&ident)) {
+        Some(raw) => {
+            if let Some((flag, wep)) = raw.split_once(',') {
+                let rem = flag.trim() == "1";
+                let w = wep.trim();
+                let wep_opt = if w.starts_with("weapon_") {
+                    Some(w.to_string())
+                } else {
+                    None
+                };
+                (rem, wep_opt)
+            } else if raw.starts_with("weapon_") {
+                (false, Some(raw))
+            } else {
+                (false, None)
+            }
+        }
+        None => (false, None),
+    };
+    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+    st.loaded_ident[idx] = Some(ident);
+    st.remember_enabled[idx] = remember;
+    st.remembered_weapon[idx] = weapon.clone();
+    (remember, weapon)
+}
+
+fn persist_slot_pref(host: &mut impl HostBridge, slot: u8) {
+    let ident = player_ident(host, slot);
+    let idx = usize::from(slot);
+    let (remember, weapon) = {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.loaded_ident[idx] = Some(ident.clone());
+        (st.remember_enabled[idx], st.remembered_weapon[idx].clone())
+    };
+    let payload = format!("{},{}", u8::from(remember), weapon.as_deref().unwrap_or(""));
+    host.storage_set(&pref_storage_key(&ident), &payload);
+}
+
+fn cleanup_weaponboxes(host: &mut impl HostBridge) {
+    let start_idx = u16::from(host.player_max_clients()).saturating_add(1);
+    let scan_end = (host.ent_count().max(0) as u16)
+        .saturating_add(64)
+        .clamp(start_idx, 512);
+    for idx in start_idx..=scan_end {
+        if let Some(cls) = host.ent_classname(idx)
+            && cls.eq_ignore_ascii_case("weaponbox")
+        {
+            host.ent_remove(idx);
+        }
+    }
 }
 
 fn equip_loadout(host: &mut impl HostBridge, slot: u8, primary: &str) {
@@ -94,6 +187,7 @@ fn send_hud_state(host: &mut impl HostBridge, slot: u8, streak: u8, protected: b
 pub fn init_mod(host: &mut impl HostBridge) -> i32 {
     host.lang_load_toml(LANG_TOML);
     host.hook_register(HookId::ClientPutInServer, HookPhase::Post, 0);
+    host.hook_register(HookId::ClientDisconnect, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerSpawn, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerTakeDamage, HookPhase::Pre, 0);
     host.hook_register(HookId::PlayerKilled, HookPhase::Post, 0);
@@ -101,6 +195,7 @@ pub fn init_mod(host: &mut impl HostBridge) -> i32 {
     host.hook_register(HookId::ClientCommand, HookPhase::Pre, 0);
     host.register_command("guns");
     host.register_command("dm_respawn");
+    host.timer_repeat(5000, TIMER_CLEANUP_WEAPONS, 0);
     0
 }
 
@@ -108,21 +203,37 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
     match (hook, phase) {
         (HookId::ClientPutInServer, HookPhase::Post) | (HookId::PlayerSpawn, HookPhase::Post) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
-            apply_spawn_protection(host, slot);
             if hook == HookId::ClientPutInServer {
+                {
+                    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+                    let i = usize::from(slot);
+                    st.streaks[i] = 0;
+                    st.loaded_ident[i] = None;
+                }
                 host.timer_after(30, TIMER_WELCOME, i32::from(slot));
             }
-            let (remember, saved, streak) = {
-                let st = state().lock().unwrap_or_else(|e| e.into_inner());
-                let i = usize::from(slot);
-                (st.remember_enabled[i], st.remembered_weapon[i].clone(), st.streaks[i])
-            };
+            let (remember, saved) = hydrate_slot_pref(host, slot);
+            apply_spawn_protection(host, slot);
+            let streak = state().lock().unwrap_or_else(|e| e.into_inner()).streaks[usize::from(slot)];
             send_hud_state(host, slot, streak, true);
             if remember && let Some(ref wep) = saved {
                 equip_loadout(host, slot, wep);
             } else if hook == HookId::PlayerSpawn {
                 open_guns_menu(host, slot);
             }
+            if hook == HookId::PlayerSpawn {
+                cleanup_weaponboxes(host);
+            }
+            HookAction::Continue
+        }
+        (HookId::ClientDisconnect, HookPhase::Post) => {
+            let slot = host.hook_arg_i32(0).clamp(0, 31) as usize;
+            let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+            st.protected_until_ms[slot] = 0;
+            st.remembered_weapon[slot] = None;
+            st.remember_enabled[slot] = false;
+            st.loaded_ident[slot] = None;
+            st.streaks[slot] = 0;
             HookAction::Continue
         }
         (HookId::PlayerTakeDamage, HookPhase::Pre) => {
@@ -149,6 +260,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                 }
             }
             send_hud_state(host, victim, 0, false);
+            cleanup_weaponboxes(host);
+            host.timer_after(250, TIMER_CLEANUP_WEAPONS, 0);
             host.timer_after(1500, TIMER_RESPAWN, i32::from(victim));
             HookAction::Continue
         }
@@ -157,7 +270,9 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             let cmd = host.hook_arg_str(0).unwrap_or_default().to_ascii_lowercase();
             match cmd.as_str() {
                 "guns" => {
+                    let _ = hydrate_slot_pref(host, slot);
                     state().lock().unwrap_or_else(|e| e.into_inner()).remember_enabled[usize::from(slot)] = false;
+                    persist_slot_pref(host, slot);
                     open_guns_menu(host, slot);
                     HookAction::Handled
                 }
@@ -174,7 +289,9 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             let msg = host.hook_arg_str(0).unwrap_or_default();
             let tok = msg.trim().split_whitespace().next().unwrap_or("");
             if tok.eq_ignore_ascii_case("guns") || tok.eq_ignore_ascii_case("/guns") {
+                let _ = hydrate_slot_pref(host, slot);
                 state().lock().unwrap_or_else(|e| e.into_inner()).remember_enabled[usize::from(slot)] = false;
+                persist_slot_pref(host, slot);
                 open_guns_menu(host, slot);
                 return HookAction::Supercede;
             }
@@ -210,6 +327,9 @@ pub fn dispatch_timer(host: &mut impl HostBridge, cb_id: i32, arg: i32) -> HookA
                 p.center_print(host, &msg);
             }
         }
+        TIMER_CLEANUP_WEAPONS => {
+            cleanup_weaponboxes(host);
+        }
         _ => {}
     }
     HookAction::Continue
@@ -225,6 +345,7 @@ pub fn dispatch_menu(
     if cb_id != CB_GUNS_MENU || item_index == MENU_EXIT {
         return HookAction::Handled;
     }
+    let _ = hydrate_slot_pref(host, slot);
     let info = host.hook_arg_str(0).unwrap_or_default();
     let idx = usize::from(slot);
     if info == "__toggle_remember__" {
@@ -232,6 +353,7 @@ pub fn dispatch_menu(
             let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
             st.remember_enabled[idx] = !st.remember_enabled[idx];
         }
+        persist_slot_pref(host, slot);
         open_guns_menu(host, slot);
         return HookAction::Handled;
     }
@@ -240,7 +362,7 @@ pub fn dispatch_menu(
             let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
             st.remembered_weapon[idx] = Some(info.clone());
         }
-        host.storage_set(&format!("gun_{slot}"), &info);
+        persist_slot_pref(host, slot);
         equip_loadout(host, slot, &info);
     }
     HookAction::Handled

@@ -207,6 +207,7 @@ fn send_rank(host: &mut impl HostBridge, slot: u8) {
 pub fn init_mod(host: &mut impl HostBridge) -> i32 {
     host.lang_load_toml(LANG_TOML);
     host.hook_register(HookId::RoundStart, HookPhase::Post, 0);
+    host.hook_register(HookId::ClientDisconnect, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerTakeDamage, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerKilled, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerSay, HookPhase::Pre, 0);
@@ -227,6 +228,14 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                 p.round_dmg = 0;
                 p.round_hits = 0;
                 p.last_killer = None;
+            }
+            HookAction::Continue
+        }
+        (HookId::ClientDisconnect, HookPhase::Post) => {
+            let slot = host.hook_arg_i32(0).clamp(0, 31) as usize;
+            let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+            if slot < st.slots.len() {
+                st.slots[slot] = PlayerStats::default();
             }
             HookAction::Continue
         }

@@ -3725,13 +3725,26 @@ fn register_wasi_preview1(linker: &mut Linker<HostCallState>) -> Result<(), wasm
         WASI_PREVIEW1_MODULE,
         "clock_time_get",
         |mut caller: Caller<'_, HostCallState>,
-         _clock_id: i32,
+         clock_id: i32,
          _precision: i64,
          out_ptr: i32|
          -> i32 {
-            // Go wasip1 runtime requires monotonic clock_time_get > 0 during `_initialize`.
-            let ns = ((caller.data().snapshot.time_secs.max(0.0) * 1_000_000_000.0) as u64)
-                .max(1_000_000);
+            // WASI `clockid`: 0 = REALTIME (wall-clock Unix epoch), 1+ = MONOTONIC (server uptime).
+            // Go wasip1 runtime requires clock_time_get > 0 during `_initialize`.
+            let ns = if clock_id == 0 {
+                let ms = crate::crash_dump::current_timestamp_unix_ms(
+                    caller.data().snapshot.time_secs,
+                );
+                if ms > 0 {
+                    ms.saturating_mul(1_000_000)
+                } else {
+                    ((caller.data().snapshot.time_secs.max(0.0) * 1_000_000_000.0) as u64)
+                        .max(1_000_000)
+                }
+            } else {
+                ((caller.data().snapshot.time_secs.max(0.0) * 1_000_000_000.0) as u64)
+                    .max(1_000_000)
+            };
             if write_guest_u64(&mut caller, out_ptr, ns) {
                 WASI_ESUCCESS
             } else {

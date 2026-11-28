@@ -40,13 +40,18 @@ def rpc_is_vip(slot):
     return 1 if p.has_flag("t") else 0
 
 
+def _pts_key(player):
+    raw = player.steamid or player.name or f"slot_{player.slot}"
+    safe = "".join(ch if (ch.isalnum() or ch in ("_", "-", ".")) else "_" for ch in raw)[:40]
+    return f"pts_{safe or player.slot}"
+
+
 @mod.export_fn("vip.get_points")
 def rpc_get_points(slot):
     p = mod.player(int(slot))
     if p is None:
         return 0
-    key = f"pts_{p.slot}"
-    return int(mod.storage.get(key, "0"))
+    return int(mod.storage.get(_pts_key(p), "0"))
 
 
 @mod.hook("round_start", phase="post")
@@ -54,6 +59,11 @@ def on_round_start(ev):
     global round_num
     round_num = ev.round_num
     used_this_round.clear()
+
+
+@mod.hook("client_disconnect", phase="post")
+def on_disconnect(ev):
+    used_this_round.discard(ev.slot)
 
 
 @mod.hook("player_spawn", phase="post")
@@ -78,7 +88,7 @@ def on_kill(ev):
     bonus_hp = 20 if ev.headshot else 10
     k.add_money(bonus_money, flash=True)
     k.set_health(min(k.health + bonus_hp, k.max_health))
-    pts_key = f"pts_{k.slot}"
+    pts_key = _pts_key(k)
     pts = int(mod.storage.get(pts_key, "0")) + (2 if ev.headshot else 1)
     mod.storage.set(pts_key, str(pts))
     vfx.aura_light(k.origin, radius=18, rgb=(255, 215, 0), life=8, decay=15)

@@ -66,3 +66,9 @@ def on_pre_think(ev):
     elif p.slot in parachute_active:
         parachute_active.discard(p.slot)
         p.set_gravity(1.0)
+
+
+@mod.hook("client_disconnect", phase="post")
+def on_disconnect(ev):
+    damager_enabled.pop(ev.slot, None)
+    parachute_active.discard(ev.slot)

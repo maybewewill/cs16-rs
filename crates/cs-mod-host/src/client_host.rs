@@ -56,14 +56,16 @@ impl ClientModHost {
             .map_err(|e| e.to_string())?;
         let snap = EngineSnapshot::default();
         let ev = ActiveEvent::default();
-        let storage = BTreeMap::new();
+        let mut storage = BTreeMap::new();
         let ctx = ModExecContext {
             snapshot: &snap,
             event: &ev,
             storage: &storage,
             fuel_budget: manifest.fuel_per_frame,
         };
-        instance.call_init(&ctx).map_err(|e| e.to_string())?;
+        let init_out = instance.call_init(&ctx).map_err(|e| e.to_string())?;
+        Self::apply_storage_writes(&mut storage, init_out.storage_writes);
+        self.push_client_execs(init_out.ops);
 
         self.mods.insert(
             id.clone(),
@@ -79,6 +81,37 @@ impl ClientModHost {
         Ok(())
     }
 
+    fn apply_storage_writes(
+        storage: &mut BTreeMap<String, String>,
+        writes: Vec<(String, Option<String>)>,
+    ) {
+        for (k, v) in writes {
+            match v {
+                Some(val) => {
+                    storage.insert(k, val);
+                }
+                None => {
+                    storage.remove(&k);
+                }
+            }
+        }
+    }
+
+    fn push_client_execs(&mut self, ops: Vec<EngineOp>) {
+        for op in ops {
+            if let EngineOp::ClientExec { line } = op {
+                self.pending_execs.push(line);
+            }
+        }
+    }
+
+    fn apply_outcome(&mut self, id: &str, storage_writes: Vec<(String, Option<String>)>, ops: Vec<EngineOp>) {
+        if let Some(m) = self.mods.get_mut(id) {
+            Self::apply_storage_writes(&mut m.storage, storage_writes);
+        }
+        self.push_client_execs(ops);
+    }
+
     pub fn unload_mod(&mut self, id: &str) -> bool {
         self.order.retain(|x| x != id);
         self.mods.remove(id).is_some()
@@ -86,6 +119,10 @@ impl ClientModHost {
 
     pub fn status(&self, id: &str) -> Option<&ClientModStatus> {
         self.mods.get(id).map(|m| &m.status)
+    }
+
+    pub fn storage_get(&self, id: &str, key: &str) -> Option<&str> {
+        self.mods.get(id)?.storage.get(key).map(String::as_str)
     }
 
     pub fn on_usermsg(&mut self, msg_name: &str, payload: &[u8]) {
@@ -114,23 +151,7 @@ impl ClientModHost {
             };
             match res {
                 Ok(out) => {
-                    if let Some(m) = self.mods.get_mut(&id) {
-                        for (k, v) in out.storage_writes {
-                            match v {
-                                Some(val) => {
-                                    m.storage.insert(k, val);
-                                }
-                                None => {
-                                    m.storage.remove(&k);
-                                }
-                            }
-                        }
-                        for op in out.ops {
-                            if let EngineOp::ClientExec { line } = op {
-                                self.pending_execs.push(line);
-                            }
-                        }
-                    }
+                    self.apply_outcome(&id, out.storage_writes, out.ops);
                 }
                 Err(err) => self.fault_mod(&id, err.to_string()),
             }
@@ -160,11 +181,7 @@ impl ClientModHost {
             };
             match res {
                 Ok(out) => {
-                    for op in out.ops {
-                        if let EngineOp::ClientExec { line } = op {
-                            self.pending_execs.push(line);
-                        }
-                    }
+                    self.apply_outcome(&id, out.storage_writes, out.ops);
                     if out.action == HookAction::Supercede {
                         return HookAction::Supercede;
                     }
@@ -213,10 +230,12 @@ impl ClientModHost {
             };
             match res {
                 Ok(out) => {
+                    let hud_cmds = out.hud_cmds;
+                    self.apply_outcome(&id, out.storage_writes, out.ops);
                     if let Some(m) = self.mods.get_mut(&id) {
-                        m.last_hud_cmds = out.hud_cmds.clone();
+                        m.last_hud_cmds = hud_cmds.clone();
                     }
-                    all_cmds.extend(out.hud_cmds);
+                    all_cmds.extend(hud_cmds);
                 }
                 Err(err) => self.fault_mod(&id, err.to_string()),
             }

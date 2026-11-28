@@ -29,6 +29,7 @@ from cs16 import mod, vfx, Color, HookAction, Armor, Team, Menu
         "timers",
         "storage",
         "weapons",
+        "traces",
         "vfx",
         "sound",
     ],
@@ -40,8 +41,10 @@ def _meta():
 DEFAULT_ELO = 1000
 ELO_K = 32.0
 LEADERBOARD_TABLE = "multi_1v1_elo"
-ARENA_SPACING = 1600.0
+ARENA_SPACING = 1200.0
+ARENA_ROW_SPACING = 640.0
 DUEL_HALF_DIST = 320.0
+WORLD_SAFE_LIMIT = 3600.0
 
 FALLBACK_LANG_TOML = """
 [en]
@@ -247,11 +250,100 @@ def resolve_duel_mode(pref_a, pref_b, arena_num, round_num):
     return common[idx]
 
 
-def arena_spawns(arena_num):
-    base_x = float(arena_num - 1) * ARENA_SPACING
+def _point_in_bounds(pt):
     return (
-        (base_x - DUEL_HALF_DIST, 0.0, 64.0),
-        (base_x + DUEL_HALF_DIST, 0.0, 64.0),
+        abs(pt[0]) <= WORLD_SAFE_LIMIT
+        and abs(pt[1]) <= WORLD_SAFE_LIMIT
+        and abs(pt[2]) <= WORLD_SAFE_LIMIT
+    )
+
+
+def _spawn_is_clear(pt):
+    if not _point_in_bounds(pt):
+        return False
+    try:
+        # Verify vertical head clearance isn't embedded in solid world geometry.
+        frac = mod.trace_fraction(
+            (pt[0], pt[1], pt[2] + 8.0),
+            (pt[0], pt[1], pt[2] + 56.0),
+        )
+        return frac >= 0.95
+    except Exception:
+        return True
+
+
+def _dist_sq(a, b):
+    dx = a[0] - b[0]
+    dy = a[1] - b[1]
+    dz = a[2] - b[2]
+    return dx * dx + dy * dy + dz * dz
+
+
+def _collect_map_spawns():
+    t_pts = []
+    ct_pts = []
+    try:
+        for ent in mod.entities("info_player_deathmatch"):
+            pos = ent.origin
+            if _spawn_is_clear(pos):
+                t_pts.append(pos)
+        for ent in mod.entities("info_player_start"):
+            pos = ent.origin
+            if _spawn_is_clear(pos):
+                ct_pts.append(pos)
+    except Exception:
+        return [], []
+    return t_pts, ct_pts
+
+
+def _select_map_arena_pair(arena_num, t_pts, ct_pts):
+    idx = max(0, arena_num - 1)
+    if t_pts and ct_pts:
+        a = t_pts[idx % len(t_pts)]
+        # Pick the CT spawn matching this arena index (or the farthest distinct point
+        # if the naive pairing is too close).
+        b = ct_pts[idx % len(ct_pts)]
+        if _dist_sq(a, b) < 256.0 * 256.0 and len(ct_pts) > 1:
+            best = b
+            best_d2 = _dist_sq(a, b)
+            for cand in ct_pts:
+                d2 = _dist_sq(a, cand)
+                if d2 > best_d2:
+                    best = cand
+                    best_d2 = d2
+            b = best
+        return a, b
+    all_pts = t_pts if t_pts else ct_pts
+    if len(all_pts) >= 2:
+        half = len(all_pts) // 2
+        a = all_pts[idx % len(all_pts)]
+        b = all_pts[(idx + max(1, half)) % len(all_pts)]
+        return a, b
+    return None
+
+
+def arena_spawns(arena_num):
+    t_pts, ct_pts = _collect_map_spawns()
+    pair = _select_map_arena_pair(arena_num, t_pts, ct_pts)
+    if pair is not None:
+        return pair
+
+    # Fallback for synthetic/stub maps without spawn entities: arrange arenas in a
+    # bounded grid well inside GoldSrc +-4096 world coordinates instead of unbounded
+    # `(k * 1600, 0, 64)` offsets that exceed map bounds and clip into solid walls.
+    idx = max(0, arena_num - 1)
+    col_offsets = (0.0, ARENA_SPACING, -ARENA_SPACING)
+    col = idx % len(col_offsets)
+    row = idx // len(col_offsets)
+    row_sign = 1.0 if (row % 2 == 1) else -1.0
+    row_mag = ((row + 1) // 2) * ARENA_ROW_SPACING
+    base_x = col_offsets[col]
+    base_y = row_sign * row_mag if row > 0 else 0.0
+    if abs(base_y) > WORLD_SAFE_LIMIT - 256.0:
+        base_y = 0.0
+    return (
+        (base_x - DUEL_HALF_DIST, base_y, 64.0),
+        (base_x + DUEL_HALF_DIST, base_y, 64.0),
     )
 
 
@@ -667,6 +759,16 @@ def on_player_killed(ev):
 @mod.hook("round_end", phase="post")
 def on_round_end(ev):
     promote_and_relegate_ladder()
+
+
+@mod.hook("client_disconnect", phase="post")
+def on_client_disconnect(ev):
+    global ladder, waiting_slot
+    slot = ev.slot
+    ladder = [s for s in ladder if s != slot]
+    slot_to_arena.pop(slot, None)
+    if waiting_slot == slot:
+        waiting_slot = None
 
 
 @mod.chat_command("/guns", "!guns", "guns")

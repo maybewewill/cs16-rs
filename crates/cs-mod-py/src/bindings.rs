@@ -862,6 +862,25 @@ pub fn set_native_attr(
                     "should_collide" => {
                         ev.mutated_should_collide = Some(bool_val);
                     }
+                    "fov" => {
+                        if let Some(f) = float_val {
+                            ev.fields.insert("__mutated_fov".to_string(), PyVal::Float(f));
+                        }
+                    }
+                    "viewmodel" => {
+                        if let Some(i) = int_val {
+                            ev.fields
+                                .insert("__mutated_viewmodel".to_string(), PyVal::Int(i));
+                        }
+                    }
+                    "included" => {
+                        ev.fields
+                            .insert("__mutated_included".to_string(), PyVal::Bool(bool_val));
+                    }
+                    "has_data" => {
+                        ev.fields
+                            .insert("__mutated_has_data".to_string(), PyVal::Bool(bool_val));
+                    }
                     _ => {}
                 }
             }

@@ -161,6 +161,7 @@ pub fn init_mod(host: &mut impl HostBridge) -> i32 {
     host.lang_load_toml(LANG_TOML);
     host.hook_register(HookId::PlayerSpawn, HookPhase::Post, 0);
     host.hook_register(HookId::PlayerKilled, HookPhase::Post, 0);
+    host.hook_register(HookId::ClientDisconnect, HookPhase::Post, 0);
     host.hook_register(HookId::CanBuyItem, HookPhase::Pre, 0);
     host.hook_register(HookId::ClientCommand, HookPhase::Pre, 0);
     host.register_command("gg_kill");
@@ -196,6 +197,15 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                 advance_player(host, kslot);
             }
             host.timer_after(2000, TIMER_RESPAWN, i32::from(victim));
+            HookAction::Continue
+        }
+        (HookId::ClientDisconnect, HookPhase::Post) => {
+            let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
+            {
+                let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+                st.levels[usize::from(slot)] = 0;
+            }
+            refresh_leader_glow(host);
             HookAction::Continue
         }
         (HookId::ClientCommand, HookPhase::Pre) => {

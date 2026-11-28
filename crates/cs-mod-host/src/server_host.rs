@@ -24,9 +24,7 @@ use cs_game::amxx_hooks::GameStateAmxxHooks;
 use cs_game::mod_hooks::{self as cs_hooks, CsHookSink};
 use cs_game::player::{ArmorType, Team};
 use cs_game::{CsGame, GameState};
-use cs_mod_api::services::{
-    MenuSelectOutcome, PluginRuntimeKind, SharedPlatformServices,
-};
+use cs_mod_api::services::{MenuSelectOutcome, PluginRuntimeKind, SharedPlatformServices};
 use cs_mod_api::{
     BombEventCtx, CMD_MOD_REQUEST, CanBuyItemCtx, CanHavePlayerItemCtx, ClientModEntry,
     CustomWeaponSpec, DhudMessageSpec, GrenadeThrowCtx, HookAction, HookId, HookPhase,
@@ -60,8 +58,8 @@ use crate::runtime::{
     ModCallOutcome, ModExecContext, ModInstance, ModRuntime, PythonModRuntime, WasmiRuntime,
 };
 use crate::storage::{
-    LEADERBOARD_STORAGE_KEY as STORAGE_LEADERBOARD_KEY,
-    NVAULT_STORAGE_KEY as STORAGE_NVAULT_KEY, load_leaderboard_store, load_nvault_store,
+    LEADERBOARD_STORAGE_KEY as STORAGE_LEADERBOARD_KEY, NVAULT_STORAGE_KEY as STORAGE_NVAULT_KEY,
+    load_leaderboard_store, load_nvault_store,
 };
 use crate::webhook::WebhookClient;
 
@@ -267,6 +265,8 @@ struct ServerModHostCore {
     rng_counter: u64,
     last_persisted_nvault_rev: u64,
     last_persisted_leaderboard_rev: u64,
+    /// Server-exec ban list (`banid`/`removeid`/`addip`/`removeip`) enforced in `client_connect`.
+    ban_list: cs_engine::BanList,
 }
 
 impl ServerModHostCore {
@@ -293,8 +293,8 @@ impl ServerModHostCore {
             let svc = self.services.lock();
             let nv_rev = svc.nvault.revision();
             let lb_rev = svc.leaderboards.revision();
-            let nv = (nv_rev != self.last_persisted_nvault_rev)
-                .then(|| (nv_rev, svc.nvault.to_json()));
+            let nv =
+                (nv_rev != self.last_persisted_nvault_rev).then(|| (nv_rev, svc.nvault.to_json()));
             let lb = (lb_rev != self.last_persisted_leaderboard_rev)
                 .then(|| (lb_rev, svc.leaderboards.to_json()));
             (nv, lb)
@@ -674,6 +674,7 @@ impl ServerModHost {
             rng_counter: DEFAULT_RNG_SEED,
             last_persisted_nvault_rev: nv_rev,
             last_persisted_leaderboard_rev: lb_rev,
+            ban_list: cs_engine::BanList::default(),
         };
         Self {
             core: Arc::new(Mutex::new(core)),
@@ -727,6 +728,41 @@ impl ServerModHost {
     pub fn set_mods_dir(&mut self, dir: impl Into<PathBuf>) {
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         core.mods_dir = Some(dir.into());
+    }
+
+    /// Sets the root config directory searched by `ServerExec`'s `exec <file>.cfg`.
+    pub fn set_configs_dir(&mut self, dir: impl Into<PathBuf>) {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.configs_dir = Some(dir.into());
+    }
+
+    /// Returns whether `auth_id` is currently banned in the host's `ServerExec` ban list.
+    pub fn is_auth_id_banned(&self, auth_id: &str, now: f64) -> bool {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.ban_list.is_id_banned(auth_id, now)
+    }
+
+    /// Returns whether an IPv4 address or peer label is banned in the host's `ServerExec` ban list.
+    pub fn is_ip_str_banned(&self, ip_or_peer: &str, now: f64) -> bool {
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.ban_list.prune(now);
+        let trimmed = ip_or_peer.trim();
+        let parsed_v4 = trimmed.parse::<std::net::Ipv4Addr>().ok();
+        core.ban_list.ip_bans.iter().any(|b| {
+            if let (Some((net, mask)), Some(v4)) = (b.ipv4_net, parsed_v4)
+                && (u32::from(v4) & mask) == net
+            {
+                return true;
+            }
+            b.pattern == trimmed
+        })
+    }
+
+    /// Returns whether `mod_id` is currently registered in the Python hot-reload file watcher.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn has_python_watch(&self, mod_id: &str) -> bool {
+        let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        core.py_watch.contains_key(mod_id)
     }
 
     /// Configures the disk directory (e.g. `logs/mod_faults`) where bounded JSON black-box
@@ -1122,7 +1158,11 @@ impl ServerModHost {
         self.load_dir_inner(mods_dir.to_path_buf(), true)
     }
 
-    fn load_dir_inner(&mut self, dir: PathBuf, skip_gamemodes: bool) -> Result<usize, PackageError> {
+    fn load_dir_inner(
+        &mut self,
+        dir: PathBuf,
+        skip_gamemodes: bool,
+    ) -> Result<usize, PackageError> {
         let py_enabled = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.mods_dir = Some(dir.clone());
@@ -1164,7 +1204,9 @@ impl ServerModHost {
                             .is_some_and(|e| e.eq_ignore_ascii_case("py"))
                     {
                         py_paths.push(p);
-                    } else if p.is_dir() && !p.join("mod.toml").is_file() && p.join("main.py").is_file()
+                    } else if p.is_dir()
+                        && !p.join("mod.toml").is_file()
+                        && p.join("main.py").is_file()
                     {
                         py_paths.push(p.join("main.py"));
                     }
@@ -1281,9 +1323,7 @@ impl ServerModHost {
                 Some(payload) => {
                     let mut boxed = if is_py {
                         let py_rt = core.python_runtime.as_ref().ok_or_else(|| {
-                            format!(
-                                "cannot load Python mod `{id}`: Python runtime is not enabled"
-                            )
+                            format!("cannot load Python mod `{id}`: Python runtime is not enabled")
                         })?;
                         py_rt
                             .instantiate(
@@ -1345,7 +1385,8 @@ impl ServerModHost {
         let mut init_mem_bytes = instance.as_ref().map_or(0, |i| i.memory_bytes());
 
         if let Some(ref mut inst) = instance {
-            let ev = ActiveEvent::default();
+            let mut ev = ActiveEvent::default();
+            ev.str_args[0] = init_snap.map_name.clone();
             let fuel_budget = pkg.manifest.fuel_per_frame;
             let ctx = ModExecContext {
                 snapshot: &init_snap,
@@ -1419,9 +1460,7 @@ impl ServerModHost {
         }
 
         #[cfg(not(target_arch = "wasm32"))]
-        if is_py
-            && let Some(py_path) = resolve_python_watch_path(&pkg)
-        {
+        if is_py && let Some(py_path) = resolve_python_watch_path(&pkg) {
             let (mtime, len) = py_file_stamp(&py_path);
             core.py_watch.insert(id.clone(), (py_path, mtime, len));
         }
@@ -1596,7 +1635,11 @@ impl ServerModHost {
 
     /// Polls watched `.py` plugin files for `mtime`/size changes (at most once per `1.0 s` unless
     /// `force == true`) and hot-reloads any modified scripts while preserving `mod.storage`.
-    pub fn poll_autoreload(&mut self, now_secs: f64, force: bool) -> Vec<(String, Result<(), String>)> {
+    pub fn poll_autoreload(
+        &mut self,
+        now_secs: f64,
+        force: bool,
+    ) -> Vec<(String, Result<(), String>)> {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (now_secs, force);
@@ -1694,9 +1737,7 @@ impl ServerModHost {
                     cs_amxx::PluginStatus::Running => ("Active".to_string(), true),
                     cs_amxx::PluginStatus::Paused => ("Paused".to_string(), false),
                     cs_amxx::PluginStatus::Stopped => ("Unloaded".to_string(), false),
-                    cs_amxx::PluginStatus::BadLoad(ref err) => {
-                        (format!("Faulted({err})"), false)
-                    }
+                    cs_amxx::PluginStatus::BadLoad(ref err) => (format!("Faulted({err})"), false),
                 };
                 rows.push(PluginResmon {
                     id: p.name,
@@ -1768,7 +1809,15 @@ impl ServerModHost {
         let mut out = String::new();
         out.push_str(&format!(
             "{:<22} {:<10} {:>8} {:>8} {:>8} {:>10} {:>8} {:>7} {:>6} {}\n",
-            "PLUGIN", "LANG", "AVG us", "P99 us", "MAX us", "FUEL", "MEM KB", "CALLS", "FAULTS",
+            "PLUGIN",
+            "LANG",
+            "AVG us",
+            "P99 us",
+            "MAX us",
+            "FUEL",
+            "MEM KB",
+            "CALLS",
+            "FAULTS",
             "STATUS"
         ));
         for r in &rows {
@@ -1848,11 +1897,7 @@ impl ServerModHost {
         tick_timers_core(&self.core, None, eng);
     }
 
-    pub fn tick_timers_with_game(
-        &mut self,
-        game: Option<&mut GameState>,
-        eng: &mut EngineApi<'_>,
-    ) {
+    pub fn tick_timers_with_game(&mut self, game: Option<&mut GameState>, eng: &mut EngineApi<'_>) {
         tick_timers_core(&self.core, game, eng);
     }
 
@@ -2160,7 +2205,8 @@ impl AmxxCsHooks for DeferredAmxxCsHooks {
     }
     fn set_user_money(&mut self, slot: u8, _eng: &mut EngineApi<'_>, amount: i32, flash: bool) {
         self.cache.entry(slot).or_default().money = amount.clamp(0, 16_000);
-        self.ops.push(PendingAmxxCsOp::SetMoney(slot, amount, flash));
+        self.ops
+            .push(PendingAmxxCsOp::SetMoney(slot, amount, flash));
     }
     fn get_user_team(&self, slot: u8) -> i32 {
         self.cache.get(&slot).map_or(0, |c| c.team)
@@ -2172,12 +2218,20 @@ impl AmxxCsHooks for DeferredAmxxCsHooks {
     fn get_user_deaths(&self, slot: u8) -> i32 {
         self.cache.get(&slot).map_or(0, |c| c.deaths)
     }
-    fn set_user_deaths(&mut self, slot: u8, _eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        _eng: &mut EngineApi<'_>,
+        deaths: i32,
+        scoreboard: bool,
+    ) {
         self.cache.entry(slot).or_default().deaths = deaths;
-        self.ops.push(PendingAmxxCsOp::SetDeaths(slot, deaths, scoreboard));
+        self.ops
+            .push(PendingAmxxCsOp::SetDeaths(slot, deaths, scoreboard));
     }
     fn give_item(&mut self, slot: u8, _eng: &mut EngineApi<'_>, item: &str) -> bool {
-        self.ops.push(PendingAmxxCsOp::GiveItem(slot, item.to_string()));
+        self.ops
+            .push(PendingAmxxCsOp::GiveItem(slot, item.to_string()));
         true
     }
     fn strip_user_weapons(&mut self, slot: u8, _eng: &mut EngineApi<'_>) {
@@ -2188,7 +2242,8 @@ impl AmxxCsHooks for DeferredAmxxCsHooks {
     }
     fn set_user_armor(&mut self, slot: u8, _eng: &mut EngineApi<'_>, armor: i32, armor_type: i32) {
         self.cache.entry(slot).or_default().armor = armor.clamp(0, 999);
-        self.ops.push(PendingAmxxCsOp::SetArmor(slot, armor, armor_type));
+        self.ops
+            .push(PendingAmxxCsOp::SetArmor(slot, armor, armor_type));
     }
     fn set_user_health(&mut self, slot: u8, _eng: &mut EngineApi<'_>, hp: f32) -> bool {
         self.ops.push(PendingAmxxCsOp::SetHealth(slot, hp));
@@ -2207,23 +2262,25 @@ impl AmxxCsHooks for DeferredAmxxCsHooks {
         true
     }
     fn get_active_weapon(&self, slot: u8) -> (i32, i32, i32) {
-        self.cache
-            .get(&slot)
-            .map_or((0, 0, 0), |c| (c.active_weapon, c.active_clip, c.active_bpammo))
+        self.cache.get(&slot).map_or((0, 0, 0), |c| {
+            (c.active_weapon, c.active_clip, c.active_bpammo)
+        })
     }
     fn get_weapon_clip(&self, slot: u8, _weapon_id: u8) -> i32 {
         self.cache.get(&slot).map_or(0, |c| c.active_clip)
     }
     fn set_weapon_clip(&mut self, slot: u8, weapon_id: u8, clip: i32) {
         self.cache.entry(slot).or_default().active_clip = clip.max(0);
-        self.ops.push(PendingAmxxCsOp::SetWeaponClip(slot, weapon_id, clip));
+        self.ops
+            .push(PendingAmxxCsOp::SetWeaponClip(slot, weapon_id, clip));
     }
     fn get_user_bpammo(&self, slot: u8, _weapon_id: u8) -> i32 {
         self.cache.get(&slot).map_or(0, |c| c.active_bpammo)
     }
     fn set_user_bpammo(&mut self, slot: u8, _eng: &mut EngineApi<'_>, weapon_id: u8, amount: i32) {
         self.cache.entry(slot).or_default().active_bpammo = amount.clamp(0, 255);
-        self.ops.push(PendingAmxxCsOp::SetUserBpammo(slot, weapon_id, amount));
+        self.ops
+            .push(PendingAmxxCsOp::SetUserBpammo(slot, weapon_id, amount));
     }
     fn get_user_defuse(&self, slot: u8) -> bool {
         self.cache.get(&slot).is_some_and(|c| c.has_defuse)
@@ -2249,17 +2306,18 @@ impl AmxxCsHooks for DeferredAmxxCsHooks {
     }
     fn set_user_model(&mut self, slot: u8, _eng: &mut EngineApi<'_>, model: &str) {
         self.cache.entry(slot).or_default().model = model.to_string();
-        self.ops.push(PendingAmxxCsOp::SetModel(slot, model.to_string()));
+        self.ops
+            .push(PendingAmxxCsOp::SetModel(slot, model.to_string()));
     }
     fn reset_user_model(&mut self, slot: u8, _eng: &mut EngineApi<'_>) {
         self.cache.entry(slot).or_default().model.clear();
         self.ops.push(PendingAmxxCsOp::ResetModel(slot));
     }
     fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
-        self.cache
-            .get(&slot)
-            .map(|c| c.frags)
-            .unwrap_or_else(|| eng.ent(eng.client_edict(slot)).map_or(0, |v| v.frags as i32))
+        self.cache.get(&slot).map(|c| c.frags).unwrap_or_else(|| {
+            eng.ent(eng.client_edict(slot))
+                .map_or(0, |v| v.frags as i32)
+        })
     }
     fn set_user_frags(&mut self, slot: u8, _eng: &mut EngineApi<'_>, frags: i32) {
         self.cache.entry(slot).or_default().frags = frags;
@@ -2519,13 +2577,13 @@ fn apply_pending_amxx_cs_ops(
     }
 }
 
-fn push_amxx_post_hook_core(
-    core_arc: &Arc<Mutex<ServerModHostCore>>,
-    hook: PendingAmxxPostHook,
-) {
+fn push_amxx_post_hook_core(core_arc: &Arc<Mutex<ServerModHostCore>>, hook: PendingAmxxPostHook) {
     let (has_amxx, bridge_arc) = {
         let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
-        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+        (
+            core.has_amxx.load(Ordering::Acquire),
+            Arc::clone(&core.amxx_bridge),
+        )
     };
     if !has_amxx {
         return;
@@ -2546,7 +2604,10 @@ fn refresh_amxx_player_cache_core(
     };
     let (has_amxx, bridge_arc) = {
         let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
-        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+        (
+            core.has_amxx.load(Ordering::Acquire),
+            Arc::clone(&core.amxx_bridge),
+        )
     };
     if !has_amxx {
         return;
@@ -2593,7 +2654,10 @@ fn flush_amxx_post_call_core(
 ) {
     let (has_amxx, bridge_arc) = {
         let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
-        (core.has_amxx.load(Ordering::Acquire), Arc::clone(&core.amxx_bridge))
+        (
+            core.has_amxx.load(Ordering::Acquire),
+            Arc::clone(&core.amxx_bridge),
+        )
     };
     if !has_amxx {
         return;
@@ -2656,9 +2720,8 @@ fn flush_amxx_post_call_core(
                             hitgroup,
                             team_kill,
                         } => {
-                            let _ = amxx.dispatch_ham_killed(
-                                eng, hooks, victim, "player", killer, 0, true,
-                            );
+                            let _ = amxx
+                                .dispatch_ham_killed(eng, hooks, victim, "player", killer, 0, true);
                             amxx.dispatch_client_death(
                                 eng,
                                 hooks,
@@ -3069,7 +3132,14 @@ fn poll_webhooks_core(
             continue;
         };
         let ev = ActiveEvent {
-            i32_args: [i32::from(result.status_code), result.callback_id, 0, 0, 0, 0],
+            i32_args: [
+                i32::from(result.status_code),
+                result.callback_id,
+                0,
+                0,
+                0,
+                0,
+            ],
             str_args: [
                 result.body.clone(),
                 result.error.clone().unwrap_or_default(),
@@ -3127,7 +3197,13 @@ fn poll_webhooks_core(
         for (callee_id, ops) in side_ops {
             apply_ops_core(core_arc, game.as_deref_mut(), eng, &callee_id, ops);
         }
-        apply_ops_core(core_arc, game.as_deref_mut(), eng, &result.mod_id, outcome.ops);
+        apply_ops_core(
+            core_arc,
+            game.as_deref_mut(),
+            eng,
+            &result.mod_id,
+            outcome.ops,
+        );
     }
 }
 
@@ -3333,7 +3409,13 @@ fn dispatch_rpc_event_core(
             for (callee_id, ops) in side_ops {
                 apply_ops_core(core_arc, game.as_deref_mut(), eng, &callee_id, ops);
             }
-            apply_ops_core(core_arc, game.as_deref_mut(), eng, &sub.owner_id, outcome.ops);
+            apply_ops_core(
+                core_arc,
+                game.as_deref_mut(),
+                eng,
+                &sub.owner_id,
+                outcome.ops,
+            );
         }
     }
 
@@ -3601,11 +3683,7 @@ fn apply_ops_core(
                 let _ = eng.change_level(&map);
             }
             EngineOp::ServerExec { line } => {
-                if let Some(rest) = line.strip_prefix("changelevel ") {
-                    let _ = eng.change_level(rest.trim());
-                } else if let Some((k, v)) = line.split_once(' ') {
-                    eng.set_cvar(k.trim(), v.trim());
-                }
+                execute_server_exec_line(core_arc, game.as_deref_mut(), eng, &line, 0);
             }
             EngineOp::ClientExec { .. } => {}
 
@@ -3826,10 +3904,8 @@ fn apply_ops_core(
                 if let Some(g) = game.as_deref_mut() {
                     cs_hooks::send_bar_time(g, eng, &spec);
                 } else {
-                    let _ = eng.send_usermsg(
-                        MsgDest::One(spec.slot),
-                        &CsUserMsg::BarTime(spec.seconds),
-                    );
+                    let _ = eng
+                        .send_usermsg(MsgDest::One(spec.slot), &CsUserMsg::BarTime(spec.seconds));
                 }
             }
             EngineOp::RpcEmitEvent(ev) => {
@@ -3852,6 +3928,638 @@ fn apply_ops_core(
                 if let Err(err) = core.webhooks.enqueue(mod_id, &allowed, spec) {
                     warn!(mod_id, %err, "rejected webhook request");
                 }
+            }
+        }
+    }
+}
+
+const MAX_SERVER_EXEC_DEPTH: u8 = 4;
+const MAX_SERVER_EXEC_CFG_BYTES: usize = 256 * 1024;
+
+fn clip_console_line(raw: &str) -> &str {
+    let line = raw.split('\0').next().unwrap_or("");
+    let mut end = line.len().min(cs_engine::MAX_CONSOLE_LINE);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
+fn split_single_line_commands(raw_line: &str, cmds: &mut Vec<String>) {
+    let line = clip_console_line(raw_line);
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut in_quotes = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            in_quotes = !in_quotes;
+            i += 1;
+            continue;
+        }
+        if !in_quotes {
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let seg = line[start..i].trim();
+                if !seg.is_empty() {
+                    cmds.push(seg.to_string());
+                }
+                return;
+            }
+            if b == b';' {
+                let seg = line[start..i].trim();
+                if !seg.is_empty() {
+                    cmds.push(seg.to_string());
+                }
+                i += 1;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        let seg = line[start..].trim();
+        if !seg.is_empty() {
+            cmds.push(seg.to_string());
+        }
+    }
+}
+
+/// Splits a GoldSrc `server_exec` command buffer into individual commands (`Cbuf_Execute` style):
+/// - clips at the first NUL byte and at [`cs_engine::MAX_CONSOLE_LINE`] bytes on a char boundary;
+/// - splits physical lines on `\n`/`\r` first so an unclosed `"` never swallows subsequent lines;
+/// - splits on `;` outside `"..."` quotes while preserving `;` and `//` inside quotes verbatim;
+/// - strips `//` comments outside quotes through the end of the current line.
+pub fn split_server_exec_commands(line: &str) -> Vec<String> {
+    let clipped = clip_console_line(line);
+    let mut cmds = Vec::new();
+    for phys_line in clipped.split(['\n', '\r']) {
+        split_single_line_commands(phys_line, &mut cmds);
+    }
+    cmds
+}
+
+/// Splits a multi-line `.cfg`/`.rc` buffer loaded by `exec` (up to [`MAX_SERVER_EXEC_CFG_BYTES`])
+/// line-by-line, clipping each individual command line to [`cs_engine::MAX_CONSOLE_LINE`] and
+/// resetting quote state on every newline (matching `cs-engine/src/cfgexec.rs`).
+pub fn split_server_exec_cfg(cfg_text: &str) -> Vec<String> {
+    let text = cfg_text.split('\0').next().unwrap_or("");
+    let mut end = text.len().min(MAX_SERVER_EXEC_CFG_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cmds = Vec::new();
+    for phys_line in text[..end].split(['\n', '\r']) {
+        split_single_line_commands(phys_line, &mut cmds);
+    }
+    cmds
+}
+
+fn resolve_exec_cfg_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains("..")
+        || name.contains(':')
+        || name.contains('\0')
+    {
+        return None;
+    }
+    let normalized = name.replace('\\', "/");
+    if normalized
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if !(lower.ends_with(".cfg") || lower.ends_with(".rc")) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn find_server_exec_client(eng: &EngineApi<'_>, query: &str) -> Option<u8> {
+    let q = query.trim().trim_matches('"');
+    if q.is_empty() {
+        return None;
+    }
+    let max_clients = eng.max_clients();
+    if let Some(rest) = q.strip_prefix('#') {
+        let uid: i32 = rest.parse().ok()?;
+        if let Some(slot) = (0..max_clients).find(|&s| {
+            (eng.is_client_active(s) || !eng.client_auth_id(s).is_empty())
+                && eng.client_userid(s) == uid
+        }) {
+            return Some(slot);
+        }
+        if uid >= 1 && uid <= i32::from(max_clients) {
+            let slot = (uid - 1) as u8;
+            if eng.is_client_active(slot) || !eng.client_auth_id(slot).is_empty() {
+                return Some(slot);
+            }
+        }
+        return None;
+    }
+    if let Ok(slot_1based) = q.parse::<u8>()
+        && slot_1based >= 1
+        && slot_1based <= max_clients
+    {
+        let slot = slot_1based - 1;
+        if eng.is_client_active(slot) || !eng.client_auth_id(slot).is_empty() {
+            return Some(slot);
+        }
+    }
+    if let Some(slot) = (0..max_clients).find(|&s| {
+        let auth = eng.client_auth_id(s);
+        !auth.is_empty() && auth.eq_ignore_ascii_case(q)
+    }) {
+        return Some(slot);
+    }
+    let q_low = q.to_ascii_lowercase();
+    if let Some(slot) = (0..max_clients).find(|&s| {
+        eng.is_client_active(s)
+            && eng
+                .client_key(s, "name")
+                .is_some_and(|n| n.eq_ignore_ascii_case(q))
+    }) {
+        return Some(slot);
+    }
+    let matches: Vec<u8> = (0..max_clients)
+        .filter(|&s| {
+            eng.is_client_active(s)
+                && eng
+                    .client_key(s, "name")
+                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q_low))
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+fn kick_client_with_hook(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    reason: &str,
+) {
+    let ev = ActiveEvent {
+        i32_args: [i32::from(slot), 0, 0, 0, 0, 0],
+        str_args: [reason.to_string(), String::new(), String::new()],
+        ..Default::default()
+    };
+    let res = dispatch_hook_core(core_arc, game, eng, HookId::EngKick, HookPhase::Pre, &ev);
+    if res.action != HookAction::Supercede {
+        eng.kick(slot, reason);
+    }
+}
+
+fn plant_armed_c4_at(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+    origin: Vec3,
+    timer_override: Option<f32>,
+) {
+    let Some(g) = game else {
+        return;
+    };
+    // Remove any previously planted C4 entities before placing the new armed bomb.
+    let old_c4s: Vec<EdictId> = eng
+        .entity_ids()
+        .into_iter()
+        .filter(|&eid| {
+            eng.private::<Box<dyn cs_game::GameEntity>>(eid)
+                .is_some_and(|e| e.is_planted_c4())
+        })
+        .collect();
+    for eid in old_c4s {
+        eng.remove_entity(eid);
+    }
+
+    let Some(tmp_id) = eng.create_entity("weapon_c4") else {
+        return;
+    };
+    let timer_secs = timer_override
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or_else(|| {
+            let cv = eng.cvar_f32("mp_c4timer");
+            if cv.is_finite() && cv >= 10.0 {
+                cv
+            } else {
+                45.0
+            }
+        })
+        .clamp(10.0, 90.0);
+    if let Some(v) = eng.ent_mut(tmp_id) {
+        v.origin = origin;
+        v.targetname = "__csmod_plant_c4".to_string();
+        v.speed = timer_secs;
+    }
+    let Some(mut ent) = cs_game::create_entity("weapon_c4") else {
+        eng.remove_entity(tmp_id);
+        return;
+    };
+    if !ent.spawn(eng, tmp_id, &[]) {
+        eng.remove_entity(tmp_id);
+        return;
+    }
+
+    // `WorldWeapon::use_` checks `g.players[0].is_some()`; temporarily borrow any connected player
+    // slot if slot 0 is vacant so scripted planting still succeeds cleanly.
+    let swapped_slot = if g.players[0].is_none() {
+        let first_some = g.players.iter().position(Option::is_some);
+        if let Some(s) = first_some {
+            g.players.swap(0, s);
+            Some(s)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    ent.use_(
+        g,
+        eng,
+        tmp_id,
+        None,
+        None,
+        cs_game::entity::UseType::Toggle,
+        0.0,
+    );
+
+    if let Some(s) = swapped_slot {
+        g.players.swap(0, s);
+    }
+    if eng.ent(tmp_id).is_some() {
+        eng.remove_entity(tmp_id);
+    }
+
+    let planted_id = eng.entity_ids().into_iter().find(|&eid| {
+        eng.private::<Box<dyn cs_game::GameEntity>>(eid)
+            .is_some_and(|e| e.is_planted_live_c4())
+    });
+    if let Some(c4_id) = planted_id {
+        let planted_origin = eng.ent(c4_id).map_or(origin, |v| v.origin);
+        let _ = eng.send_usermsg(
+            MsgDest::All,
+            &CsUserMsg::BombDrop {
+                origin: planted_origin,
+                planted: true,
+            },
+        );
+        let _ = eng.send_usermsg(
+            MsgDest::All,
+            &CsUserMsg::Scenario {
+                active: true,
+                sprite: "bombticking".to_string(),
+                alpha: 255,
+                flash: Some((140, 0)),
+            },
+        );
+        let _ = eng.send_usermsg(
+            MsgDest::All,
+            &CsUserMsg::SendAudio {
+                sender_id: 0,
+                audio_code: "%!MRAD_BOMBPL".to_string(),
+                pitch: 100,
+            },
+        );
+        let _ = eng.send_usermsg(
+            MsgDest::All,
+            &CsUserMsg::TextMsg {
+                dest: 4,
+                message: "#Bomb_Planted".to_string(),
+                params: Vec::new(),
+            },
+        );
+        let ev = ActiveEvent {
+            i32_args: [0, i32::from(c4_id.index), 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let _ = dispatch_hook_core(
+            core_arc,
+            Some(g),
+            eng,
+            HookId::BombPlanted,
+            HookPhase::Post,
+            &ev,
+        );
+    }
+}
+
+fn load_server_exec_cfg(core_arc: &Arc<Mutex<ServerModHostCore>>, rel: &str) -> Option<String> {
+    let (configs_dir, mods_dir, from_storage) = {
+        let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let from_storage = core.storage.load(&format!("cfg:{rel}"));
+        (
+            core.configs_dir.clone(),
+            core.mods_dir.clone(),
+            from_storage,
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut candidates = Vec::new();
+        if let Some(ref cfg_dir) = configs_dir {
+            candidates.push(cfg_dir.join(rel));
+            candidates.push(cfg_dir.join("configs").join(rel));
+        }
+        if let Some(ref m_dir) = mods_dir {
+            candidates.push(m_dir.join(rel));
+            if let Some(parent) = m_dir.parent() {
+                candidates.push(parent.join(rel));
+            }
+        }
+        for path in candidates {
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+                && meta.len() <= MAX_SERVER_EXEC_CFG_BYTES as u64
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (configs_dir, mods_dir);
+    from_storage.filter(|s| s.len() <= MAX_SERVER_EXEC_CFG_BYTES)
+}
+
+fn execute_server_exec_line(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    mut game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+    line: &str,
+    depth: u8,
+) {
+    if depth >= MAX_SERVER_EXEC_DEPTH {
+        return;
+    }
+    for cmd_str in split_server_exec_commands(line) {
+        execute_server_exec_single(core_arc, game.as_deref_mut(), eng, &cmd_str, depth);
+    }
+}
+
+fn execute_server_exec_cfg(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    mut game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+    cfg_text: &str,
+    depth: u8,
+) {
+    if depth >= MAX_SERVER_EXEC_DEPTH {
+        return;
+    }
+    for cmd_str in split_server_exec_cfg(cfg_text) {
+        execute_server_exec_single(core_arc, game.as_deref_mut(), eng, &cmd_str, depth);
+    }
+}
+
+fn execute_server_exec_single(
+    core_arc: &Arc<Mutex<ServerModHostCore>>,
+    mut game: Option<&mut GameState>,
+    eng: &mut EngineApi<'_>,
+    cmd_str: &str,
+    depth: u8,
+) {
+    let argv = cs_proto48::handshake::tokenize_goldsrc_line(cmd_str);
+    let Some(first) = argv.first() else {
+        return;
+    };
+    let verb = first.to_ascii_lowercase();
+    match verb.as_str() {
+        "changelevel" | "changelevel2" | "map" => {
+            if let Some(map) = argv.get(1)
+                && cs_engine::valid_map_name(map)
+            {
+                let ev = ActiveEvent {
+                    str_args: [map.clone(), String::new(), String::new()],
+                    ..Default::default()
+                };
+                let res = dispatch_hook_core(
+                    core_arc,
+                    game.as_deref_mut(),
+                    eng,
+                    HookId::EngChangeLevel,
+                    HookPhase::Pre,
+                    &ev,
+                );
+                if res.action != HookAction::Supercede {
+                    let _ = eng.change_level(map);
+                }
+            }
+        }
+        "kick" => {
+            if let Some(target) = argv.get(1)
+                && let Some(slot) = find_server_exec_client(eng, target)
+            {
+                let reason = if argv.len() > 2 {
+                    argv[2..].join(" ")
+                } else {
+                    "Kicked".to_string()
+                };
+                kick_client_with_hook(core_arc, game, eng, slot, &reason);
+            }
+        }
+        "banid" => {
+            let Some(minutes) = argv
+                .get(1)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|m| m.is_finite() && *m >= 0.0)
+            else {
+                return;
+            };
+            let Some(target) = argv.get(2) else {
+                return;
+            };
+            let kick_after = argv.get(3).is_some_and(|s| s.eq_ignore_ascii_case("kick"));
+            let (auth_id, direct_slot) = if target.starts_with('#') {
+                let Some(slot) = find_server_exec_client(eng, target) else {
+                    return;
+                };
+                (eng.client_auth_id(slot).to_string(), Some(slot))
+            } else {
+                let matched_slot = (0..eng.max_clients()).find(|&s| {
+                    let a = eng.client_auth_id(s);
+                    !a.is_empty() && a.eq_ignore_ascii_case(target)
+                });
+                (target.clone(), matched_slot)
+            };
+            if auth_id.is_empty() {
+                return;
+            }
+            let added = {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                core.ban_list.add_id(minutes, &auth_id, eng.time()).is_ok()
+            };
+            if added && kick_after {
+                let mut to_kick = Vec::new();
+                for s in 0..eng.max_clients() {
+                    let a = eng.client_auth_id(s);
+                    if !a.is_empty() && a.eq_ignore_ascii_case(&auth_id) {
+                        to_kick.push(s);
+                    }
+                }
+                if let Some(ds) = direct_slot
+                    && !to_kick.contains(&ds)
+                {
+                    to_kick.push(ds);
+                }
+                for slot in to_kick {
+                    kick_client_with_hook(
+                        core_arc,
+                        game.as_deref_mut(),
+                        eng,
+                        slot,
+                        "Kicked and banned",
+                    );
+                }
+            }
+        }
+        "removeid" => {
+            if let Some(auth_id) = argv.get(1) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = core.ban_list.remove_id(auth_id);
+            }
+        }
+        "addip" => {
+            if let (Some(minutes), Some(pattern)) = (
+                argv.get(1)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|m| m.is_finite() && *m >= 0.0),
+                argv.get(2),
+            ) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = core.ban_list.add_ip(minutes, pattern, eng.time());
+            }
+        }
+        "removeip" => {
+            if let Some(pattern) = argv.get(1) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = core.ban_list.remove_ip(pattern);
+            }
+        }
+        "exec" => {
+            if let Some(raw_name) = argv.get(1)
+                && let Some(rel) = resolve_exec_cfg_name(raw_name)
+                && let Some(cfg_text) = load_server_exec_cfg(core_arc, &rel)
+            {
+                execute_server_exec_cfg(core_arc, game, eng, &cfg_text, depth + 1);
+            }
+        }
+        "say" => {
+            if argv.len() > 1 {
+                let msg = CsUserMsg::SayText {
+                    sender_id: 0,
+                    text: format!("Console: {}\n", argv[1..].join(" ")),
+                    params: Vec::new(),
+                };
+                let _ = eng.send_usermsg(MsgDest::All, &msg);
+            }
+        }
+        "echo" => {
+            eng.log_print(&argv[1..].join(" "));
+        }
+        "csmod_plant_c4" => {
+            if let (Some(x), Some(y), Some(z)) = (
+                argv.get(1).and_then(|s| s.parse::<f32>().ok()),
+                argv.get(2).and_then(|s| s.parse::<f32>().ok()),
+                argv.get(3).and_then(|s| s.parse::<f32>().ok()),
+            ) && x.is_finite()
+                && y.is_finite()
+                && z.is_finite()
+            {
+                let timer_override = argv.get(4).and_then(|s| s.parse::<f32>().ok());
+                plant_armed_c4_at(core_arc, game, eng, Vec3::new(x, y, z), timer_override);
+            }
+        }
+        "mod_pause" => {
+            if let Some(target) = argv.get(1) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(m) = core.mods.get_mut(target)
+                    && m.status == ModStatus::Active
+                {
+                    m.status = ModStatus::Paused;
+                    core.sync_hook_mask();
+                }
+            }
+        }
+        "mod_unpause" => {
+            if let Some(target) = argv.get(1) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(m) = core.mods.get_mut(target)
+                    && m.status == ModStatus::Paused
+                {
+                    m.status = ModStatus::Active;
+                    core.sync_hook_mask();
+                }
+            }
+        }
+        "mod_unload" => {
+            if let Some(target) = argv.get(1) {
+                let mut core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+                core.hooks.unregister_mod(target);
+                core.sync_hook_mask();
+                core.timers.retain(|t| t.mod_id != *target);
+                core.load_order.retain(|id| id != target);
+                #[cfg(not(target_arch = "wasm32"))]
+                core.py_watch.remove(target);
+                {
+                    let mut svc = core.services.lock();
+                    svc.menus.clear_owner(target);
+                    svc.rpc.unregister_owner(target);
+                }
+                if let Some(m) = core.mods.get_mut(target) {
+                    m.instance = None;
+                    m.status = ModStatus::Unloaded;
+                }
+            }
+        }
+        _ => {
+            if argv.len() >= 2 && eng.cvar_str(first).is_some() {
+                eng.set_cvar(first, &argv[1]);
+                return;
+            }
+            if let Some(Some(_)) =
+                with_amxx_core(core_arc, game.as_deref_mut(), eng, |amxx, eng, hooks| {
+                    amxx.dispatch_server_command(eng, hooks, &argv)
+                })
+            {
+                return;
+            }
+            let ev = ActiveEvent {
+                str_args: [
+                    first.clone(),
+                    argv.get(1).cloned().unwrap_or_default(),
+                    argv.join(" "),
+                ],
+                ..Default::default()
+            };
+            let pre = dispatch_hook_core(
+                core_arc,
+                game.as_deref_mut(),
+                eng,
+                HookId::ServerCommand,
+                HookPhase::Pre,
+                &ev,
+            );
+            if pre.action != HookAction::Supercede && pre.action != HookAction::Handled {
+                let _ = dispatch_hook_core(
+                    core_arc,
+                    game,
+                    eng,
+                    HookId::ServerCommand,
+                    HookPhase::Post,
+                    &ev,
+                );
             }
         }
     }
@@ -3989,9 +4697,7 @@ impl CsHookSink for ServerModHostSink {
             }
             r
         });
-        if !post
-            && let Some((ham_ret, new_dmg, new_bits)) = amxx_res
-        {
+        if !post && let Some((ham_ret, new_dmg, new_bits)) = amxx_res {
             if ham_ret >= HAM_SUPERCEDE {
                 return HookAction::Supercede;
             }
@@ -4041,15 +4747,7 @@ impl CsHookSink for ServerModHostSink {
         let victim_ent = u16::from(ctx.victim) + 1;
         let killer_ent = ctx.killer.map_or(0, |k| u16::from(k) + 1);
         let amxx_res = with_amxx_core(&self.core, Some(g), eng, |amxx, eng, hooks| {
-            let r = amxx.dispatch_ham_killed(
-                eng,
-                hooks,
-                victim_ent,
-                "player",
-                killer_ent,
-                0,
-                post,
-            );
+            let r = amxx.dispatch_ham_killed(eng, hooks, victim_ent, "player", killer_ent, 0, post);
             if post {
                 amxx.dispatch_client_death(
                     eng,
@@ -4102,8 +4800,7 @@ impl CsHookSink for ServerModHostSink {
             ..Default::default()
         };
         let wasm_act =
-            dispatch_hook_core(&self.core, Some(g), eng, HookId::PlayerPreThink, phase, &ev)
-                .action;
+            dispatch_hook_core(&self.core, Some(g), eng, HookId::PlayerPreThink, phase, &ev).action;
         if phase == HookPhase::Pre && wasm_act == HookAction::Supercede {
             return HookAction::Supercede;
         }
@@ -4222,7 +4919,14 @@ impl CsHookSink for ServerModHostSink {
         ctx: &mut CanBuyItemCtx,
     ) -> HookAction {
         let ev = ActiveEvent {
-            i32_args: [i32::from(ctx.slot), i32::from(ctx.item_id), ctx.price, 0, 0, 0],
+            i32_args: [
+                i32::from(ctx.slot),
+                i32::from(ctx.item_id),
+                ctx.price,
+                0,
+                0,
+                0,
+            ],
             ..Default::default()
         };
         let res = dispatch_hook_core(&self.core, Some(g), eng, HookId::CanBuyItem, phase, &ev);
@@ -4444,15 +5148,7 @@ impl CsHookSink for ServerModHostSink {
         phase: HookPhase,
     ) -> HookAction {
         let ev = ActiveEvent::default();
-        dispatch_hook_core(
-            &self.core,
-            Some(g),
-            eng,
-            HookId::FreezeTimeEnd,
-            phase,
-            &ev,
-        )
-        .action
+        dispatch_hook_core(&self.core, Some(g), eng, HookId::FreezeTimeEnd, phase, &ev).action
     }
 
     fn on_round_start(
@@ -4477,7 +5173,14 @@ impl CsHookSink for ServerModHostSink {
         ctx: &mut RoundEndCtx,
     ) -> HookAction {
         let ev = ActiveEvent {
-            i32_args: [i32::from(ctx.winner), i32::from(ctx.reason), ctx.bonus, 0, 0, 0],
+            i32_args: [
+                i32::from(ctx.winner),
+                i32::from(ctx.reason),
+                ctx.bonus,
+                0,
+                0,
+                0,
+            ],
             ..Default::default()
         };
         dispatch_hook_core(&self.core, Some(g), eng, HookId::RoundEnd, phase, &ev).action
@@ -4631,9 +5334,7 @@ impl CsHookSink for ServerModHostSink {
                 post,
             )
         });
-        if !post
-            && let Some((ham_ret, new_dmg, new_bits)) = amxx_res
-        {
+        if !post && let Some((ham_ret, new_dmg, new_bits)) = amxx_res {
             if ham_ret >= HAM_SUPERCEDE {
                 return HookAction::Supercede;
             }
@@ -5164,6 +5865,20 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
     }
 
     fn client_connect(&mut self, eng: &mut EngineApi<'_>, slot: u8) -> Result<(), String> {
+        // Enforce server-exec ban list (`banid` / `addip`) before allowing entry.
+        {
+            let mut core = self.host.core.lock().unwrap_or_else(|e| e.into_inner());
+            let now = eng.time();
+            let auth_id = eng.client_auth_id(slot);
+            if !auth_id.is_empty() && core.ban_list.is_id_banned(auth_id, now) {
+                return Err(format!("STEAM UserID {auth_id} is banned"));
+            }
+            if let Some(addr) = eng.client_addr(slot)
+                && core.ban_list.is_ip_banned(&addr, now)
+            {
+                return Err("You have been banned from this server.".to_string());
+            }
+        }
         // Authenticate admin entry early so invalid `_pw` with kick flag rejects cleanly.
         {
             let services = self.host.services();
@@ -5344,14 +6059,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
                 } => {
                     let core_arc = self.host.core_arc();
                     let ev = ActiveEvent {
-                        i32_args: [
-                            i32::from(slot),
-                            menu_id as i32,
-                            item_index as i32,
-                            0,
-                            0,
-                            0,
-                        ],
+                        i32_args: [i32::from(slot), menu_id as i32, item_index as i32, 0, 0, 0],
                         str_args: [info.clone(), owner_id.clone(), String::new()],
                         ..Default::default()
                     };
@@ -5720,10 +6428,7 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             ..Default::default()
         };
         let core_arc = self.host.core_arc();
-        let classname = eng
-            .ent(id)
-            .map(|v| v.classname.clone())
-            .unwrap_or_default();
+        let classname = eng.ent(id).map(|v| v.classname.clone()).unwrap_or_default();
         let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
             let r1 = amxx.dispatch_ham_think(eng, hooks, id.index, &classname, false);
             if r1 >= HAM_SUPERCEDE {
@@ -5773,7 +6478,8 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
             .map(|v| v.classname.clone())
             .unwrap_or_default();
         let amxx_pre = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
-            let r1 = amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, false);
+            let r1 =
+                amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, false);
             if r1 >= HAM_SUPERCEDE {
                 return HAM_SUPERCEDE;
             }
@@ -5807,8 +6513,14 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
         if pre.action != HookAction::Supercede {
             self.inner.touch(eng, toucher, other);
             let _ = with_amxx_core(&core_arc, self.cs_state_mut(), eng, |amxx, eng, hooks| {
-                let _ =
-                    amxx.dispatch_ham_touch(eng, hooks, toucher.index, &classname, other.index, true);
+                let _ = amxx.dispatch_ham_touch(
+                    eng,
+                    hooks,
+                    toucher.index,
+                    &classname,
+                    other.index,
+                    true,
+                );
                 let _ = amxx.dispatch_engine_touch(
                     eng,
                     hooks,

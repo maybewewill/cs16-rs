@@ -85,4 +85,12 @@ CS16_ON_HOOK(cs16::HookId::PlayerPostThink, cs16::HookPhase::Post, on_post_think
     return cs16::HookAction::Continue;
 }
 
+CS16_ON_HOOK(cs16::HookId::ClientDisconnect, cs16::HookPhase::Post, on_disconnect) {
+    int32_t slot = cs16_hook_arg_i32(0);
+    if (slot >= 0 && slot < 32) {
+        g_last_alpha[slot] = 255;
+    }
+    return cs16::HookAction::Continue;
+}
+
 CS16_EXPORT_PLUGIN()
