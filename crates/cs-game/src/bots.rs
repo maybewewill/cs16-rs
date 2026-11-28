@@ -2637,6 +2637,15 @@ pub(crate) fn emit_sound_event(
     });
 }
 
+#[cfg(feature = "test-hooks")]
+pub(crate) fn bot_hurry_until(g: &GameState, slot: u8) -> Option<f32> {
+    g.bots
+        .slots
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|b| b.brain.hurry_until)
+}
+
 /// Propagates navmesh danger heat when a player is killed and triggers `EnemyDown` chatter on
 /// the killer bot.
 pub(crate) fn on_player_killed(
@@ -2696,6 +2705,45 @@ pub(crate) fn on_player_killed(
             });
             if let Some(out) = out_radio {
                 dispatch_bot_radio(g, eng, k_slot, killer_team, k_pos, pitch, &out);
+            }
+        }
+    }
+
+    // Retail `CCSBot::OnEvent` (`mp.dll 0x1001dfe6..0x1001e08e`): when a teammate is killed by an
+    // enemy player within line of sight, surviving teammate bots start a 10..15 s hurry timer.
+    if let Some(k_slot) = killer_slot
+        && k_slot != victim_slot
+        && g.players
+            .get(usize::from(k_slot))
+            .and_then(Option::as_ref)
+            .and_then(|kp| to_bot_team(kp.team))
+            .is_some_and(|kt| kt != victim_team)
+    {
+        let max_clients = usize::from(eng.max_clients()).min(MAX_PLAYERS);
+        for slot in 0..max_clients {
+            if slot == usize::from(victim_slot) || !eng.is_fake_client(slot as u8) {
+                continue;
+            }
+            let same_team_alive = g.players[slot]
+                .as_ref()
+                .is_some_and(|p| p.alive && to_bot_team(p.team) == Some(victim_team));
+            if !same_team_alive {
+                continue;
+            }
+            let Some(eye) = eng
+                .ent(eng.client_edict(slot as u8))
+                .map(|v| v.origin + v.view_ofs)
+            else {
+                continue;
+            };
+            let visible = eng
+                .trace_line(eye, pos, MoveFilter::NoMonsters, None)
+                .trace
+                .fraction
+                >= 1.0;
+            if visible && let Some(b) = g.bots.slots[slot].as_mut() {
+                let seed = (now.to_bits()) ^ ((slot as u64) << 16) ^ u64::from(victim_slot);
+                b.brain.on_teammate_killed_by_enemy(now as f32, seed);
             }
         }
     }
