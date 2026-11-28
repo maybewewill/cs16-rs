@@ -703,14 +703,6 @@ impl Session {
         }
     }
 
-    /// Returns `movevars.wave_height` from `svc_newmovevars` (or `0.0` if unavailable).
-    pub fn movevars_wave_height(&self) -> f32 {
-        match &self.kind {
-            Kind::Demo { player, .. } => player.movevars().map_or(0.0, |m| m.wave_height),
-            _ => with_conn!(self, c => c.movevars().map_or(0.0, |m| m.wave_height), else 0.0),
-        }
-    }
-
     /// `httpstop`: abandons running HTTP FastDL transfers of the active connection.
     pub fn http_stop(&mut self) {
         with_conn_mut!(self, c => c.http_stop(), else ());

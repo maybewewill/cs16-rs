@@ -314,7 +314,7 @@ pub struct Cs16App {
     vfs: Option<Vfs>,
     available_maps: Vec<String>,
     cvars: CVarRegistry,
-    movevars_cvar_sync: crate::world_range::MovevarsCvarSync,
+    movevars_cvar_sync: cs_client::world_range::MovevarsCvarSync,
     fog_sync: cs_client::render::fog::FogSync,
     palette: VguiPalette,
     loc: Option<LocalizationTable>,
@@ -4930,7 +4930,7 @@ impl Cs16App {
             .get_i32("mp_decals")
             .min(self.cvars.get_i32("r_decals"))
             .max(0) as usize;
-        let wave_height = crate::world_range::effective_wave_height(
+        let wave_height = cs_client::world_range::effective_wave_height(
             self.cvars.get_f32("gl_wateramp"),
             rt.renderer.map_wave_height(),
             movevars_world.is_some(),

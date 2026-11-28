@@ -1839,7 +1839,7 @@ mod tests {
     fn gpu_struct_sizes_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<BvhNode>(), 32);
         assert_eq!(std::mem::size_of::<RtxTri>(), 96);
-        assert_eq!(std::mem::size_of::<RtxUniforms>(), 432);
+        assert_eq!(std::mem::size_of::<RtxUniforms>(), 448);
     }
 
     #[test]

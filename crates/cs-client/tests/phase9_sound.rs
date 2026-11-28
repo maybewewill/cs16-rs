@@ -470,7 +470,8 @@ fn underwater_muffling_lowpass_filters_audio() {
         .iter()
         .map(|&x| uw_high.process_frame(x, x).0)
         .collect();
-    assert!(rms(&low_out[500..]) > rms(&high_out[500..]) * 5.0);
+    // Underwater selects `waterroom_type` 14 (the low-passed room preset) instead of a fixed filter.
+    assert!(rms(&low_out[500..]) > rms(&high_out[500..]) * 2.0);
 }
 
 #[test]

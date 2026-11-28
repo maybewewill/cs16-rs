@@ -169,12 +169,11 @@ pub fn time_compress_wav(wav: Arc<DecodedWav>, percent: u8) -> Arc<DecodedWav> {
             break;
         }
         let in_start = ((k as f64) * hop_in).round() as usize;
-        for i in 0..win {
+        for (i, &w) in hann.iter().enumerate() {
             let (o, src) = (out_start + i, in_start + i);
             if o >= out_frames {
                 break;
             }
-            let w = hann[i];
             norm[o] += w;
             if src < frames {
                 for c in 0..ch {
@@ -1918,7 +1917,9 @@ mod tests {
         let mut out = vec![0.0f32; 2 * 2048];
         mixer.mix_frames(&mut out);
         let peak = |off: usize| {
-            out.chunks_exact(2)
+            out.as_chunks::<2>()
+                .0
+                .iter()
                 .map(|f| f[off].abs())
                 .fold(0.0f32, f32::max)
         };
@@ -1936,8 +1937,9 @@ mod tests {
         );
         let mut out2 = vec![0.0f32; 2 * 2048];
         m2.mix_frames(&mut out2);
-        let pl = out2.chunks_exact(2).map(|f| f[0].abs()).fold(0.0f32, f32::max);
-        let pr = out2.chunks_exact(2).map(|f| f[1].abs()).fold(0.0f32, f32::max);
+        let (frames2, _) = out2.as_chunks::<2>();
+        let pl = frames2.iter().map(|f| f[0].abs()).fold(0.0f32, f32::max);
+        let pr = frames2.iter().map(|f| f[1].abs()).fold(0.0f32, f32::max);
         assert!(pl > 0.1 && pr < 1e-4, "2D stereo stays untouched: {pl} {pr}");
     }
 

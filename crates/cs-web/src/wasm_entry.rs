@@ -1056,8 +1056,14 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let base_vm_fov = g.state.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0);
     let viewmodel_fov = (base_vm_fov * (fov / default_fov.max(1.0))).clamp(10.0, 120.0);
     let movevars_world = g.state.movevars_world_range();
-    g.movevars_cvar_sync
-        .apply(&mut g.state.cvars, movevars_world);
+    {
+        let WebRuntime {
+            state,
+            movevars_cvar_sync,
+            ..
+        } = &mut *g;
+        movevars_cvar_sync.apply(&mut state.cvars, movevars_world);
+    }
     let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
     let wave_height = cs_client::world_range::effective_wave_height(
         g.state.cvars.get_f32("gl_wateramp"),
