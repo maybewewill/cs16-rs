@@ -516,17 +516,25 @@ pub struct DemoPlayer {
 
 /// The spectator camera of a demo played in HLTV mode (`DemoPlayer.dll` forcehltv: the demo
 /// server is told to treat the demo as an HLTV one, so the viewer is a spectator).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HltvCamera {
     /// `OBS_*` main mode: 1 chase locked, 2 chase free, 3 roaming, 4 in eye, 5 map free, 6 map chase.
     pub mode: i32,
     /// Entity number followed (0 until a player is chosen).
     pub target: u16,
+    /// Roaming (`OBS_ROAMING`) position and velocity of the free camera.
+    pub free_origin: Vec3,
+    pub free_velocity: Vec3,
 }
 
 impl Default for HltvCamera {
     fn default() -> Self {
-        Self { mode: 2, target: 0 }
+        Self {
+            mode: 2,
+            target: 0,
+            free_origin: Vec3::ZERO,
+            free_velocity: Vec3::ZERO,
+        }
     }
 }
 
@@ -674,13 +682,51 @@ impl DemoPlayer {
 
     /// `specmode N`: an `OBS_*` main mode (1..=6).
     pub fn hltv_set_mode(&mut self, mode: i32) -> bool {
-        match self.hltv.as_mut() {
-            Some(cam) if (1..=6).contains(&mode) => {
-                cam.mode = mode;
-                true
-            }
-            _ => false,
+        if self.hltv.is_none() || !(1..=6).contains(&mode) {
+            return false;
         }
+        // Roaming starts where the camera was looking from.
+        let start = self.hltv_client_data().map(|cd| cd.origin);
+        if let Some(cam) = self.hltv.as_mut() {
+            if mode == 3 && cam.mode != 3 {
+                cam.free_origin = start.unwrap_or(cam.free_origin);
+                cam.free_velocity = Vec3::ZERO;
+            }
+            cam.mode = mode;
+        }
+        true
+    }
+
+    /// One movement command of the HLTV free camera (`OBS_ROAMING`): the retail spectator
+    /// flight (`PM_SpectatorMove`, shared with the server and the client prediction in
+    /// `cs-pm`) driven by the `+forward/+back/+moveleft/+moveright/+moveup/+movedown` command,
+    /// at `sv_spectatormaxspeed`, with the demo's movevars. Does nothing in any other mode.
+    pub fn hltv_fly(&mut self, cmd: &cs_proto48::delta::GoldSrcUserCmd) {
+        let Some(cam) = self.hltv.as_mut() else {
+            return;
+        };
+        if cam.mode != 3 {
+            return;
+        }
+        let mv = self.state.movevars.as_ref();
+        let params = cs_pm::pm::RoamParams {
+            fmove: cmd.forwardmove,
+            smove: cmd.sidemove,
+            upmove: cmd.upmove,
+            frametime: f32::from(cmd.msec) / 1000.0,
+            friction: mv.map_or(4.0, |m| m.friction),
+            stopspeed: mv.map_or(75.0, |m| m.stopspeed),
+            accelerate: mv.map_or(5.0, |m| m.accelerate),
+            spectatormaxspeed: mv.map_or(500.0, |m| m.spectatormaxspeed),
+        };
+        let (mut forward, mut right, _) = crate::events::angle_vectors(cmd.viewangles);
+        cs_pm::pm::spectator_roam(
+            &mut cam.free_origin,
+            &mut cam.free_velocity,
+            &mut forward,
+            &mut right,
+            &params,
+        );
     }
 
     /// `follownext` / `followprev`: the next or previous player.
@@ -764,7 +810,9 @@ impl DemoPlayer {
         if cd.view_ofs == Vec3::ZERO {
             cd.view_ofs = Vec3::new(0.0, 0.0, 17.0);
         }
-        if let Some(e) = target.and_then(|t| self.state.latest_entities.get(&t)) {
+        if cam.mode == 3 {
+            cd.origin = cam.free_origin;
+        } else if let Some(e) = target.and_then(|t| self.state.latest_entities.get(&t)) {
             cd.origin = e.origin;
         }
         Some(cd)
@@ -1509,5 +1557,54 @@ mod tests {
         assert!(player.hltv_command("follow alice"));
         assert_eq!(player.hltv_target(), Some(3));
         assert!(!player.hltv_command("follow nobody"));
+    }
+
+    #[test]
+    fn gap_121_forcehltv_roaming_flies_on_the_movement_commands() {
+        use cs_proto48::delta::GoldSrcUserCmd;
+        let mut player = gap121_hltv_player();
+        player.set_force_hltv(true);
+        let cmd = |fwd: f32, side: f32, up: f32, yaw: f32| GoldSrcUserCmd {
+            msec: 10,
+            forwardmove: fwd,
+            sidemove: side,
+            upmove: up,
+            viewangles: Vec3::new(0.0, yaw, 0.0),
+            ..Default::default()
+        };
+        // Not roaming: movement commands do nothing (chase camera sits on its target).
+        player.hltv_fly(&cmd(400.0, 0.0, 0.0, 0.0));
+        assert_eq!(player.hltv_client_data().unwrap().origin, Vec3::new(10.0, 0.0, 0.0));
+
+        // Roaming starts where the chase camera was and flies with +forward along the view.
+        assert!(player.hltv_command("specmode 3"));
+        let start = player.hltv_client_data().unwrap().origin;
+        assert_eq!(start, Vec3::new(10.0, 0.0, 0.0));
+        for _ in 0..50 {
+            player.hltv_fly(&cmd(400.0, 0.0, 0.0, 90.0));
+        }
+        let o = player.hltv_client_data().unwrap().origin;
+        assert!(o.y > start.y + 20.0, "flew along +y (yaw 90): {o:?}");
+        assert!((o.x - start.x).abs() < 1.0 && (o.z - start.z).abs() < 1.0);
+        // Speed is capped at the movevars' spectator max speed (default 500 u/s).
+        let v = player.hltv_camera().unwrap().free_velocity.length();
+        assert!(v <= 500.0 + 1.0, "{v}");
+
+        // +moveup climbs, +moveleft strafes against the right vector.
+        let before = player.hltv_client_data().unwrap().origin;
+        for _ in 0..20 {
+            player.hltv_fly(&cmd(0.0, 0.0, 400.0, 0.0));
+        }
+        assert!(player.hltv_client_data().unwrap().origin.z > before.z + 5.0);
+
+        // Friction brings the camera to rest when the keys are released.
+        for _ in 0..600 {
+            player.hltv_fly(&cmd(0.0, 0.0, 0.0, 0.0));
+        }
+        assert_eq!(player.hltv_camera().unwrap().free_velocity, Vec3::ZERO);
+
+        // Leaving and re-entering roaming restarts at the followed player, not the old spot.
+        assert!(player.hltv_command("specmode 2"));
+        assert_eq!(player.hltv_client_data().unwrap().origin, Vec3::new(10.0, 0.0, 0.0));
     }
 }

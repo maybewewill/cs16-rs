@@ -375,6 +375,11 @@ impl Session {
     }
 
     pub fn queue_cmd(&mut self, cmd: GoldSrcUserCmd) {
+        // An HLTV-mode demo has no server to send commands to: its free camera flies on them.
+        if let Kind::Demo { player, .. } = &mut self.kind {
+            player.hltv_fly(&cmd);
+            return;
+        }
         with_conn_mut!(self, c => c.queue_cmd(cmd), else ());
     }
 
