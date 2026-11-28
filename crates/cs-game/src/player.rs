@@ -1873,10 +1873,10 @@ fn run_cmd_body(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cmd: &Gold
     // `PreThink` start: a button change is the player's movement (`m_fLastMovement`).
     {
         let now = eng.time();
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
-            if (cmd.buttons ^ oldbuttons) != 0 || p.last_movement == 0.0 {
-                p.last_movement = now;
-            }
+        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+            && ((cmd.buttons ^ oldbuttons) != 0 || p.last_movement == 0.0)
+        {
+            p.last_movement = now;
         }
     }
     // `m_hintMessageQueue.Update(this)`: "Hint messages should be updated even if the game is

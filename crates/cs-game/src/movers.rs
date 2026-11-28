@@ -1050,6 +1050,11 @@ impl GameEntity for FuncTrain {
             solid
         };
         v.velocity = Vec3::ZERO;
+        // `Activate` normally comes with `ServerActivate`; an entity made later (no such
+        // call) activates itself on its first think.
+        if !self.initial_target.is_empty() && v.targetname.is_empty() {
+            v.nextthink = v.ltime + 0.1;
+        }
         eng.link_entity(id, false);
         true
     }
@@ -1093,6 +1098,14 @@ impl GameEntity for FuncTrain {
     }
 
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.activated {
+            // An entity made after `ServerActivate`: activate, and an unnamed train sets off.
+            self.activate_train(eng, id);
+            if self.state == TrainState::Waiting {
+                self.next(g, eng, id);
+            }
+            return;
+        }
         match self.state {
             TrainState::Moving => {
                 // `LinearMoveDone`: on the spot, then `Wait`.

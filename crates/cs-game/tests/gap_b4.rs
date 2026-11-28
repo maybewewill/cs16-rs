@@ -489,7 +489,7 @@ fn gap_062_health_info_and_account_go_to_living_teammates_and_hide_from_enemies(
     });
     b.step(10);
     assert!(accounts(&b, ct2, id).contains(&4321));
-    assert!(!accounts(&b, t1, id).iter().any(|m| *m == 4321));
+    assert!(!accounts(&b, t1, id).contains(&4321));
 }
 
 /// `mp_scoreboard_showhealth 4` shows everyone's health to everyone.
@@ -537,7 +537,7 @@ fn gap_062_init_hud_sends_health_info_and_account_by_the_rule() {
     // ... and once it is a CT the 5 s update of its teammate tells it the health.
     b.step(frames(6.0));
     assert!(
-        health_infos(&b, late, ct_id).iter().any(|h| *h == 100),
+        health_infos(&b, late, ct_id).contains(&100),
         "the CT newcomer sees its teammate's health: {:?}",
         health_infos(&b, late, ct_id)
     );

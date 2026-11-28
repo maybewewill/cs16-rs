@@ -537,8 +537,8 @@ fn update_scoreboard_info(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) 
     let team = p.team;
     let settings = scoreboard_settings(eng);
     let player_id = entity_index(index);
-    for receiver in 0..g.players.len() {
-        let Some(r) = g.players[receiver].as_ref() else {
+    for (receiver, r) in g.players.iter().enumerate() {
+        let Some(r) = r.as_ref() else {
             continue;
         };
         let see_health = scoreboard_visible(settings.0, team, r.team);

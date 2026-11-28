@@ -143,6 +143,10 @@ fn gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observ
         game.client_command(eng, ct_dead_obs as u8, &["kill".into()]);
     }));
     b.step(350);
+    b.server.game_mut().actions.push(Box::new(move |game, eng| {
+        game.client_command(eng, ct_dead_obs as u8, &["kill".into()]);
+    }));
+    b.step(400);
     assert!(
         !b.server.game().game.state().players[ct_dead_obs]
             .as_ref()
@@ -215,7 +219,7 @@ fn gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observ
         assert!(game.damage_player(eng, t_live as u8, None, 12.0, 0));
     }));
     b.step(20);
-    let after = of(pure_spec, before);
+    let after = b.usermsgs(pure_spec)[before..].to_vec();
     assert!(
         health_of(&after, t_id).iter().any(|h| *h > 0),
         "showhealth 5 lets the spectator see: {after:?}"
