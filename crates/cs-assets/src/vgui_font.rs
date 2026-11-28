@@ -23,6 +23,7 @@ impl MarlettGlyph {
     pub const ARROW_UP: char = '5';
     pub const ARROW_DOWN: char = '6';
     pub const CHECK: char = 'a';
+    pub const CHECK_ALT: char = 'b';
     pub const BULLET: char = 'h';
     pub const CLOSE: char = 'r';
     pub const SMALL_ARROW_DOWN: char = 'u';
@@ -322,12 +323,65 @@ pub struct SchemeFontLoadReport {
     pub missing: Vec<MissingSchemeFont>,
 }
 
+/// Measured TrueType vertical and average-advance metrics (`head`/`hhea`/`OS/2`) of the exact
+/// retail CS 1.6 Windows scheme fonts (`TrackerScheme.res` / `ClientScheme.res`), used to
+/// calibrate Linux and `wasm32` fallback faces when the exact Windows TTF is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetailFontMetrics {
+    pub units_per_em: u16,
+    pub ascent: i16,
+    pub descent: i16,
+    pub avg_char_width: i16,
+}
+
+/// Real TrueType metrics measured directly from retail Windows `tahoma.ttf`, `verdana.ttf`,
+/// `trebuc.ttf`, `cour.ttf`, and `arial.ttf` (regular and bold faces). Returns `None` for
+/// unknown or non-retail family names.
+pub fn retail_font_metrics(family: &str, bold: bool) -> Option<RetailFontMetrics> {
+    let lower = family.trim().to_ascii_lowercase();
+    let is_bold = bold || lower.contains("bold");
+    match lower.as_str() {
+        "tahoma" => Some(RetailFontMetrics {
+            units_per_em: 2048,
+            ascent: 2049,
+            descent: -423,
+            avg_char_width: if is_bold { 1036 } else { 910 },
+        }),
+        "verdana" | "verdana bold" => Some(RetailFontMetrics {
+            units_per_em: 2048,
+            ascent: 2059,
+            descent: -430,
+            avg_char_width: if is_bold { 1163 } else { 1041 },
+        }),
+        "trebuchet ms" => Some(RetailFontMetrics {
+            units_per_em: 2048,
+            ascent: 1923,
+            descent: -455,
+            avg_char_width: if is_bold { 970 } else { 929 },
+        }),
+        "courier" | "courier new" => Some(RetailFontMetrics {
+            units_per_em: 2048,
+            ascent: 1705,
+            descent: -615,
+            avg_char_width: 1229,
+        }),
+        "arial" => Some(RetailFontMetrics {
+            units_per_em: 2048,
+            ascent: 1854,
+            descent: -434,
+            avg_char_width: if is_bold { 980 } else { 904 },
+        }),
+        _ => None,
+    }
+}
+
 /// Pure-safe-Rust TrueType/OpenType font rasterizer with TrueType bytecode hinting (`skrifa`).
 #[derive(Clone)]
 pub struct VguiTrueTypeFont {
     font: FontArc,
     raw: Vec<u8>,
     native_bold: bool,
+    target_metrics: Option<RetailFontMetrics>,
 }
 
 impl VguiTrueTypeFont {
@@ -342,7 +396,20 @@ impl VguiTrueTypeFont {
             font,
             raw: bytes,
             native_bold,
+            target_metrics: None,
         })
+    }
+
+    /// Calibrate a Linux/`wasm32` metric-fallback face against the target retail Windows family's
+    /// real TrueType metrics (`ascent`, `descent`, `unitsPerEm`). Exact Windows faces leave this
+    /// `None` so their native bytecode hinting is untouched.
+    pub fn with_target_metrics(mut self, target: RetailFontMetrics) -> Self {
+        self.target_metrics = Some(target);
+        self
+    }
+
+    pub fn target_metrics(&self) -> Option<RetailFontMetrics> {
+        self.target_metrics
     }
 
     pub fn raw_bytes(&self) -> &[u8] {
@@ -358,6 +425,11 @@ impl VguiTrueTypeFont {
     /// Calibrate `PxScale` so `(ascent - descent)` matches Windows GDI `CreateFont(tall)` cell height.
     fn gdi_px_scale(&self, tall: f32) -> f32 {
         let target = tall.max(6.0);
+        if let Some(tm) = self.target_metrics {
+            let cell_ratio = (f32::from(tm.ascent) - f32::from(tm.descent))
+                / f32::from(tm.units_per_em).max(1.0);
+            return (target / cell_ratio.max(0.5)).clamp(target * 0.72, target * 1.35);
+        }
         let unscaled = self.font.as_scaled(PxScale::from(target));
         let cell = (unscaled.ascent() - unscaled.descent()).max(1.0);
         (target * (target / cell)).clamp(target * 0.72, target * 1.35)
@@ -367,6 +439,10 @@ impl VguiTrueTypeFont {
     /// at an em of `ppem` pixels: hinted `round(ascent) + round(|descent|)` — i.e. how many
     /// scheme-`tall` pixels a given em size occupies for this particular family.
     pub fn cell_height_at_ppem(&self, ppem: f32) -> f32 {
+        if let Some(tm) = self.target_metrics {
+            let k = ppem.max(1.0) / f32::from(tm.units_per_em).max(1.0);
+            return (f32::from(tm.ascent) * k).round() - (f32::from(tm.descent) * k).round();
+        }
         // `PxScale` in ab_glyph is the *cell* height, so scale the unscaled hhea metrics by the
         // em size explicitly: `px = font_units * ppem / unitsPerEm`.
         let upem = self.font.units_per_em().unwrap_or(2048.0).max(1.0);
@@ -380,6 +456,17 @@ impl VguiTrueTypeFont {
     }
 
     pub fn metrics(&self, px_height: f32) -> FontLineMetrics {
+        if let Some(tm) = self.target_metrics {
+            let total = (f32::from(tm.ascent) - f32::from(tm.descent)).max(1.0);
+            let ascent = (px_height * f32::from(tm.ascent) / total).round();
+            let descent = (px_height * f32::from(tm.descent) / total).round();
+            return FontLineMetrics {
+                ascent,
+                descent,
+                line_gap: 0.0,
+                line_height: (ascent - descent).max(px_height.round()),
+            };
+        }
         let scale = self.gdi_px_scale(px_height);
         let scaled = self.font.as_scaled(PxScale::from(scale));
         let ascent = scaled.ascent().round();
@@ -1320,28 +1407,99 @@ pub fn apply_scanlines(rgba: &mut [u8], width: u32, height: u32, offset_y: i32, 
     }
 }
 
-/// Ordered exact + metric-compatible TrueType font filenames for known VGUI2 scheme families
-/// (Tahoma, Verdana, Trebuchet MS, Courier/Courier New, Arial, Marlett).
+/// Exact Windows/retail TrueType filenames for the real CS 1.6 scheme families declared in
+/// retail `TrackerScheme.res` and `ClientScheme.res` (zero invented aliases).
+pub fn exact_font_filenames(family: &str, bold: bool, italic: bool) -> &'static [&'static str] {
+    let lower = family.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "tahoma" => {
+            if bold {
+                &["tahomabd.ttf", "tahoma.ttf"]
+            } else {
+                &["tahoma.ttf"]
+            }
+        }
+        "verdana" | "verdana bold" => {
+            if bold && italic {
+                &["verdanaz.ttf", "verdanab.ttf"]
+            } else if bold {
+                &["verdanab.ttf"]
+            } else if italic {
+                &["verdanai.ttf"]
+            } else {
+                &["verdana.ttf"]
+            }
+        }
+        "trebuchet ms" => {
+            if bold && italic {
+                &["trebucbi.ttf", "trebucbd.ttf"]
+            } else if bold {
+                &["trebucbd.ttf"]
+            } else if italic {
+                &["trebucit.ttf"]
+            } else {
+                &["trebuc.ttf"]
+            }
+        }
+        "courier" | "courier new" => {
+            if bold && italic {
+                &["courbi.ttf", "courbd.ttf"]
+            } else if bold {
+                &["courbd.ttf"]
+            } else if italic {
+                &["couri.ttf"]
+            } else {
+                &["cour.ttf"]
+            }
+        }
+        "arial" => {
+            if bold && italic {
+                &["arialbi.ttf", "arialbd.ttf"]
+            } else if bold {
+                &["arialbd.ttf"]
+            } else if italic {
+                &["ariali.ttf"]
+            } else {
+                &["arial.ttf"]
+            }
+        }
+        "marlett" => &["marlett.ttf"],
+        _ => &[],
+    }
+}
+
+/// Returns `true` when `source` loaded one of the exact Windows/retail TTF files for `family`
+/// rather than a Linux/`wasm32` metric-fallback face.
+pub fn is_exact_font_source(family: &str, bold: bool, italic: bool, source: &str) -> bool {
+    let file = source
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(source)
+        .to_ascii_lowercase();
+    exact_font_filenames(family, bold, italic)
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(&file))
+}
+
+/// Ordered exact + Linux/free metric-compatible TrueType font filenames for the real retail CS 1.6
+/// VGUI2 scheme families (`Tahoma`, `Verdana`, `Trebuchet MS`, `Courier`/`Courier New`, `Arial`,
+/// `Marlett`).
 pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'static [&'static str] {
     let lower = family.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "tahoma" | "microsoft sans serif" => {
+        "tahoma" => {
             if bold {
                 &[
                     "tahomabd.ttf",
                     "tahoma.ttf",
-                    "LiberationSans-Bold.ttf",
                     "DejaVuSans-Bold.ttf",
-                    "Carlito-Bold.ttf",
-                    "NotoSans-Bold.ttf",
+                    "LiberationSans-Bold.ttf",
                 ]
             } else {
                 &[
                     "tahoma.ttf",
-                    "LiberationSans-Regular.ttf",
                     "DejaVuSans.ttf",
-                    "Carlito-Regular.ttf",
-                    "NotoSans-Regular.ttf",
+                    "LiberationSans-Regular.ttf",
                 ]
             }
         }
@@ -1401,30 +1559,34 @@ pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'s
                 ]
             }
         }
-        "courier" | "courier new" | "lucida console" => {
+        "courier" | "courier new" => {
             if bold && italic {
                 &[
                     "courbi.ttf",
                     "courbd.ttf",
                     "LiberationMono-BoldItalic.ttf",
+                    "Cousine-BoldItalic.ttf",
                     "DejaVuSansMono-BoldOblique.ttf",
                 ]
             } else if bold {
                 &[
                     "courbd.ttf",
                     "LiberationMono-Bold.ttf",
+                    "Cousine-Bold.ttf",
                     "DejaVuSansMono-Bold.ttf",
                 ]
             } else if italic {
                 &[
                     "couri.ttf",
                     "LiberationMono-Italic.ttf",
+                    "Cousine-Italic.ttf",
                     "DejaVuSansMono-Oblique.ttf",
                 ]
             } else {
                 &[
                     "cour.ttf",
                     "LiberationMono-Regular.ttf",
+                    "Cousine-Regular.ttf",
                     "DejaVuSansMono.ttf",
                 ]
             }
@@ -1435,24 +1597,28 @@ pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'s
                     "arialbi.ttf",
                     "arialbd.ttf",
                     "LiberationSans-BoldItalic.ttf",
+                    "Arimo-BoldItalic.ttf",
                     "DejaVuSans-BoldOblique.ttf",
                 ]
             } else if bold {
                 &[
                     "arialbd.ttf",
                     "LiberationSans-Bold.ttf",
+                    "Arimo-Bold.ttf",
                     "DejaVuSans-Bold.ttf",
                 ]
             } else if italic {
                 &[
                     "ariali.ttf",
                     "LiberationSans-Italic.ttf",
+                    "Arimo-Italic.ttf",
                     "DejaVuSans-Oblique.ttf",
                 ]
             } else {
                 &[
                     "arial.ttf",
                     "LiberationSans-Regular.ttf",
+                    "Arimo-Regular.ttf",
                     "DejaVuSans.ttf",
                 ]
             }
@@ -1463,8 +1629,8 @@ pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'s
 }
 
 /// Resolve the TrueType font bytes named by a `SchemeFontVariant`, preferring exact VFS/OS fonts
-/// and falling back to metric-compatible Linux/free fonts (Liberation/DejaVu/Carlito/Noto) or
-/// VFS-bundled fallback fonts on `wasm32`.
+/// and falling back to Linux/free metric-compatible fonts (Wine Tahoma, Liberation, Arimo/Cousine,
+/// DejaVu) or VFS-bundled fallback fonts on `wasm32`.
 pub fn resolve_font_bytes(
     vfs: Option<&Vfs>,
     variant: &SchemeFontVariant,
@@ -1518,12 +1684,13 @@ pub fn resolve_font_bytes(
     {
         let dirs = [
             r"C:\Windows\Fonts",
+            "/usr/share/wine/fonts",
             "/usr/share/fonts/truetype",
             "/usr/share/fonts/truetype/msttcorefonts",
             "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/liberation2",
+            "/usr/share/fonts/truetype/croscore",
             "/usr/share/fonts/truetype/dejavu",
-            "/usr/share/fonts/truetype/crosextra",
-            "/usr/share/fonts/truetype/noto",
             "/usr/share/fonts/TTF",
             "/usr/share/fonts/liberation",
             "/usr/share/fonts/dejavu",
@@ -1905,23 +2072,77 @@ mod tests {
     }
 
     #[test]
-    fn gap_129_metric_fallback_candidates_cover_linux_and_vfs_bundled_fonts() {
-        let tahoma = metric_fallback_candidates("Tahoma", false, false);
-        assert!(tahoma.contains(&"tahoma.ttf"));
-        assert!(tahoma.contains(&"LiberationSans-Regular.ttf"));
-        assert!(tahoma.contains(&"DejaVuSans.ttf"));
+    fn gap_129_metric_fallback_rejects_invented_aliases_and_calibrates_real_ttf() {
+        // Real retail CS 1.6 scheme families resolve to exact Windows TTFs + real Linux fallbacks.
+        let arial = metric_fallback_candidates("Arial", false, false);
+        assert_eq!(arial[0], "arial.ttf");
+        assert!(arial.contains(&"LiberationSans-Regular.ttf"));
+        assert!(arial.contains(&"Arimo-Regular.ttf"));
 
         let courier = metric_fallback_candidates("Courier New", true, false);
-        assert!(courier.contains(&"courbd.ttf"));
+        assert_eq!(courier[0], "courbd.ttf");
         assert!(courier.contains(&"LiberationMono-Bold.ttf"));
-        assert!(courier.contains(&"DejaVuSansMono-Bold.ttf"));
+        assert!(courier.contains(&"Cousine-Bold.ttf"));
 
-        assert!(metric_fallback_candidates("NonExistentValveTestFont_XYZ", false, false).is_empty());
+        let tahoma = metric_fallback_candidates("Tahoma", false, false);
+        assert_eq!(tahoma[0], "tahoma.ttf");
+        assert!(tahoma.contains(&"DejaVuSans.ttf"));
+        assert!(tahoma.contains(&"LiberationSans-Regular.ttf"));
 
-        // VFS-bundled LiberationSans resolves even without OS fonts (wasm32/headless Linux path).
+        // Zero invented font aliases (neither exists in retail TrackerScheme.res/ClientScheme.res).
+        for invented in [
+            "Microsoft Sans Serif",
+            "Lucida Console",
+            "NonExistentValveTestFont_XYZ",
+        ] {
+            assert!(
+                metric_fallback_candidates(invented, false, false).is_empty(),
+                "invented alias {invented:?} must not resolve"
+            );
+            assert!(
+                retail_font_metrics(invented, false).is_none(),
+                "invented alias {invented:?} must have no retail metrics"
+            );
+        }
+
+        // Exact vs fallback source detection.
+        assert!(is_exact_font_source("Tahoma", false, false, r"C:\Windows\Fonts\tahoma.ttf"));
+        assert!(!is_exact_font_source(
+            "Tahoma",
+            false,
+            false,
+            "vfs:resource/LiberationSans-Regular.ttf"
+        ));
+
+        // Real TrueType font placed as a VFS Linux fallback resolves, parses, and calibrates to
+        // real Windows retail Tahoma metrics (upm=2048, ascent=2049, descent=-423).
+        let real_ttf_bytes: Option<Vec<u8>> = resolve_font_bytes(
+            None,
+            &SchemeFontVariant {
+                name: "Arial".to_string(),
+                tall: 16.0,
+                ..Default::default()
+            },
+            &[],
+        )
+        .ok()
+        .map(|(b, _)| b)
+        .or_else(|| {
+            cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default())
+                .ok()
+                .and_then(|v| v.read_bytes("resource/marlett.ttf").ok())
+        });
+        let Some(ttf_bytes) = real_ttf_bytes else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but no TrueType font file was available"
+            );
+            eprintln!("SKIPPED: no local TTF available for real fallback parse");
+            return;
+        };
         let vfs = Vfs::from_memory([(
             "resource/LiberationSans-Regular.ttf".to_string(),
-            b"FAKE_TTF_BYTES".to_vec(),
+            ttf_bytes,
         )]);
         let variant = SchemeFontVariant {
             name: "Tahoma".to_string(),
@@ -1931,7 +2152,16 @@ mod tests {
         };
         let (bytes, src) =
             resolve_font_bytes(Some(&vfs), &variant, &[]).expect("VFS metric fallback resolves");
-        assert_eq!(bytes, b"FAKE_TTF_BYTES");
         assert_eq!(src, "vfs:resource/LiberationSans-Regular.ttf");
+        assert!(!is_exact_font_source("Tahoma", false, false, &src));
+        let tm = retail_font_metrics("Tahoma", false).expect("Tahoma retail metrics");
+        assert_eq!((tm.units_per_em, tm.ascent, tm.descent), (2048, 2049, -423));
+        let font = VguiTrueTypeFont::from_bytes(bytes)
+            .expect("fallback TTF parses cleanly")
+            .with_target_metrics(tm);
+        let m = font.metrics(16.0);
+        assert_eq!(m.ascent, 13.0);
+        assert_eq!(m.descent, -3.0);
+        assert_eq!(m.line_height, 16.0);
     }
 }

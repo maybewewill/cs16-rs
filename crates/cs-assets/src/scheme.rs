@@ -1040,11 +1040,8 @@ impl LocalizationTable {
             if depth >= 1 && i + 1 < tokens.len() {
                 let next = &tokens[i + 1];
                 if next != "{" && next != "}" {
-                    let unescaped = next
-                        .replace("\r\n", "\n")
-                        .replace("\\n", "\n")
-                        .replace("\\t", "    ");
-                    self.tokens.insert(tok.to_ascii_lowercase(), unescaped);
+                    self.tokens
+                        .insert(tok.to_ascii_lowercase(), next.clone());
                     i += 2;
                     continue;
                 }
@@ -1316,10 +1313,27 @@ fn tokenize_valve_loc(text: &str) -> Vec<String> {
                                 val.push('\\');
                                 continue;
                             }
+                            'n' => {
+                                chars.next();
+                                val.push('\n');
+                                continue;
+                            }
+                            't' => {
+                                chars.next();
+                                val.push_str("    ");
+                                continue;
+                            }
+                            'r' => {
+                                chars.next();
+                                continue;
+                            }
                             _ => {}
                         }
                     }
                     val.push('\\');
+                    continue;
+                }
+                if ch == '\r' {
                     continue;
                 }
                 if ch == '"' {
@@ -1696,39 +1710,92 @@ resource/background/h.tga fit 3584 1344
             }
             out
         }
+        fn to_utf16be_bom(s: &str) -> Vec<u8> {
+            let mut out = vec![0xFEu8, 0xFFu8];
+            for u in s.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            out
+        }
 
         let scheme_src = "Scheme\n{\nColors\n{\n\"White\" \"255 255 255 255\"\n}\n}\n";
         let class_src = "\"classes/urban.res\"\n{\n\"className\"\n{\n\"ControlName\" \"Label\"\n\"xpos\" \"0\"\n\"ypos\" \"10\"\n\"wide\" \"100\"\n\"tall\" \"20\"\n\"labelText\" \"SEAL TEAM 6\"\n}\n}\n";
-        let brief_src = "Mission:\nDefuse the bomb.";
+        let brief_src = "Mission:\r\nDefuse the bomb.";
         let vfs = Vfs::from_memory([
             ("resource/ClientScheme.res".to_string(), to_utf16le_bom(scheme_src)),
+            ("resource/TrackerScheme.res".to_string(), to_utf16be_bom(scheme_src)),
             ("classes/urban.res".to_string(), to_utf16le_bom(class_src)),
+            ("classes/gsg9.res".to_string(), to_utf16be_bom(class_src)),
             ("maps/de_test.txt".to_string(), to_utf16le_bom(brief_src)),
+            ("maps/de_test_be.txt".to_string(), to_utf16be_bom(brief_src)),
         ]);
 
-        let scheme = VguiScheme::load(&vfs, "resource/ClientScheme.res")
-            .expect("UTF-16LE BOM VguiScheme loads");
-        assert_eq!(
-            scheme.colors.get("white").or_else(|| scheme.colors.get("White")),
-            Some(&[255, 255, 255, 255])
-        );
+        for path in ["resource/ClientScheme.res", "resource/TrackerScheme.res"] {
+            let scheme = VguiScheme::load(&vfs, path).expect("UTF-16 BOM VguiScheme loads");
+            assert_eq!(
+                scheme.colors.get("white").or_else(|| scheme.colors.get("White")),
+                Some(&[255, 255, 255, 255])
+            );
+        }
 
         let loc = LocalizationTable::default();
-        let panel = ClassResPanel::load(&vfs, "urban", &loc).expect("UTF-16LE BOM ClassResPanel loads");
-        assert_eq!(panel.labels.len(), 1);
-        assert_eq!(panel.labels[0].text, "SEAL TEAM 6");
+        for class in ["urban", "gsg9"] {
+            let panel = ClassResPanel::load(&vfs, class, &loc)
+                .expect("UTF-16 BOM ClassResPanel loads");
+            assert_eq!(panel.labels.len(), 1);
+            assert_eq!(panel.labels[0].text, "SEAL TEAM 6");
+        }
 
-        let briefing = load_map_briefing(&vfs, "de_test").expect("UTF-16LE BOM map briefing loads");
-        assert_eq!(briefing, "Mission:\nDefuse the bomb.");
+        assert_eq!(
+            load_map_briefing(&vfs, "de_test").as_deref(),
+            Some("Mission:\nDefuse the bomb.")
+        );
+        assert_eq!(
+            load_map_briefing(&vfs, "de_test_be").as_deref(),
+            Some("Mission:\nDefuse the bomb.")
+        );
 
         let mut loc_multi = LocalizationTable::default();
         loc_multi.insert_text(
-            "\"lang\"\n{\n\"Tokens\"\n{\n\"Multi_Line_Token\" \"First line\nSecond line\nThird line\"\n\"Single_Token\" \"Hello\"\n}\n}\n",
+            "\"lang\"\n{\n\"Tokens\"\n{\n\"Multi_Line_Token\" \"First line\r\nSecond line\nThird line\"\n\"Escaped_Token\" \"The \\\"%s1\\\"\r\nis not available\"\n\"Literal_Backslash_N\" \"C:\\\\new\"\n\"Single_Token\" \"Hello\"\n}\n}\n",
         );
         assert_eq!(
             loc_multi.resolve("#Multi_Line_Token"),
             "First line\nSecond line\nThird line"
         );
+        assert_eq!(
+            loc_multi.resolve("#Escaped_Token"),
+            "The \"%s1\"\nis not available"
+        );
+        assert_eq!(loc_multi.resolve("#Literal_Backslash_N"), "C:\\new");
         assert_eq!(loc_multi.resolve("#Single_Token"), "Hello");
+    }
+
+    #[test]
+    fn gap_129_retail_cstrike_and_valve_english_multiline_tokens_parse() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let loc = LocalizationTable::load(&vfs);
+        let alias = loc.resolve("#Cstrike_TitlesTXT_Alias_Not_Avail");
+        assert!(
+            alias.contains('\n') && alias.contains("not available"),
+            "retail multi-line Cstrike_TitlesTXT_Alias_Not_Avail must parse completely: {alias:?}"
+        );
+        let vip = loc.resolve("#Cstrike_TitlesTXT_All_VIP_Slots_Full");
+        assert!(
+            vip.contains('\n') && vip.contains("Please try again later"),
+            "retail multi-line Cstrike_TitlesTXT_All_VIP_Slots_Full must parse: {vip:?}"
+        );
+        let spec_pip = loc.resolve("#Spec_No_PIP");
+        assert!(
+            spec_pip.contains('\n') && spec_pip.contains("Picture-In-Picture"),
+            "retail multi-line Spec_No_PIP must parse: {spec_pip:?}"
+        );
     }
 }

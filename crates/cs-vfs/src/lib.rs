@@ -1168,4 +1168,25 @@ mod tests {
         assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"stock");
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn gap_129_read_string_lossy_decodes_utf16_le_be_and_utf8_bom() {
+        let sample = "Scheme\n\"Title\" \"Counter-Strike\"";
+        let mut le = vec![0xFFu8, 0xFEu8];
+        let mut be = vec![0xFEu8, 0xFFu8];
+        for u in sample.encode_utf16() {
+            le.extend_from_slice(&u.to_le_bytes());
+            be.extend_from_slice(&u.to_be_bytes());
+        }
+        let mut utf8_bom = vec![0xEFu8, 0xBBu8, 0xBFu8];
+        utf8_bom.extend_from_slice(sample.as_bytes());
+        let vfs = Vfs::from_memory([
+            ("resource/le.res".to_string(), le),
+            ("resource/be.res".to_string(), be),
+            ("resource/u8.res".to_string(), utf8_bom),
+        ]);
+        assert_eq!(vfs.read_string_lossy("resource/le.res").unwrap(), sample);
+        assert_eq!(vfs.read_string_lossy("resource/be.res").unwrap(), sample);
+        assert_eq!(vfs.read_string_lossy("resource/u8.res").unwrap(), sample);
+    }
 }
