@@ -7,10 +7,13 @@
 mod common;
 
 use common::{Bench, entity, stub_spawns};
-use cs_engine::consts::{EF_NODRAW, MOVETYPE_NONE, SOLID_NOT, SOLID_SLIDEBOX};
+use cs_engine::consts::{EF_NODRAW, FL_KILLME, MOVETYPE_NONE, SOLID_NOT, SOLID_SLIDEBOX};
 use cs_engine::{EdictId, EngineApi, GameDll};
 use cs_game::CsGame;
 use cs_game::player::{Team, dmg};
+use cs_game::weapons::WeaponId;
+use cs_proto48::delta::GoldSrcUserCmd;
+use cs_proto48::usermsg::CsUserMsg;
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::tempent::te;
 use glam::Vec3;
@@ -256,6 +259,194 @@ fn gap_239_cycler_wreckage_smokes_inside_its_box_then_removes_itself() {
             "removed after dmgtime"
         );
     });
+}
+
+// ---- cycler_weapon as a pickup (CBasePlayerItem::DefaultTouch 0x100beb50) ----
+
+const IN_ATTACK: u16 = 1 << 0;
+const IN_ATTACK2: u16 = 1 << 11;
+
+fn weapon_bench(count: usize) -> Bench {
+    let mut ents = vec![entity(&[
+        ("classname", "test_use_counter"),
+        ("targetname", "got"),
+    ])];
+    for i in 0..count {
+        ents.push(entity(&[
+            ("classname", "cycler_weapon"),
+            ("model", "models/w_9mmhandgun.mdl"),
+            ("origin", &format!("{} 0 100", i * 64)),
+            ("target", "got"),
+        ]));
+    }
+    stub_bench(ents)
+}
+
+fn uses(eng: &EngineApi<'_>) -> f32 {
+    eng.ent(find(eng, "test_use_counter")).unwrap().health
+}
+
+fn anims(b: &Bench) -> Vec<u8> {
+    b.probe
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            SvcMessage::WeaponAnim { anim, .. } => Some(*anim),
+            _ => None,
+        })
+        .collect()
+}
+
+fn press(b: &mut Bench, buttons: u16) {
+    b.run(move |game, eng| {
+        let id = eng.client_edict(0);
+        let viewangles = eng.ent(id).unwrap().v_angle;
+        eng.ent_mut(id).unwrap().button = i32::from(buttons);
+        common::run_cmd(
+            game,
+            eng,
+            0,
+            &GoldSrcUserCmd {
+                msec: 10,
+                buttons,
+                viewangles,
+                ..Default::default()
+            },
+            0,
+        );
+        eng.ent_mut(id).unwrap().button = 0;
+    });
+    // The frame delivers what the game sent.
+    b.step(3);
+}
+
+#[test]
+fn gap_239_cycler_weapon_touch_gives_the_slot_one_item_sound_and_targets() {
+    let mut b = weapon_bench(1);
+    let gun_pickup = b
+        .run(|_, eng| eng.sound_index("items/gunpickup2.wav"))
+        .expect("items/gunpickup2.wav is precached");
+    b.probe.clear_messages();
+    b.run(|game, eng| {
+        let cyc = find(eng, "cycler_weapon");
+        let p0 = eng.client_edict(0);
+        assert!(!game.carried_weapons(0).contains(&WeaponId::None));
+        game.touch(eng, cyc, p0);
+        assert!(
+            game.carried_weapons(0).contains(&WeaponId::None),
+            "AddPlayerItem put the WEAPON_NONE item in the list"
+        );
+        assert_eq!(uses(eng), 1.0, "SUB_UseTargets(pOther, USE_TOGGLE)");
+        assert!(
+            eng.find_by_classname(None, "cycler_weapon")
+                .is_none_or(|e| eng.ent(e).is_none_or(|v| v.flags & FL_KILLME != 0)),
+            "the prop went into the player's list"
+        );
+    });
+    b.step(2);
+    assert!(
+        b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::WeapPickup(0))),
+        "WeapPickup carries m_iId 0"
+    );
+    assert!(
+        b.probe
+            .messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::Sound(s) if s.sound_index == gun_pickup)),
+        "items/gunpickup2.wav"
+    );
+}
+
+#[test]
+fn gap_239_cycler_weapon_is_refused_while_the_player_holds_one() {
+    let mut b = weapon_bench(2);
+    b.run(|game, eng| {
+        let p0 = eng.client_edict(0);
+        let first = find(eng, "cycler_weapon");
+        game.touch(eng, first, p0);
+        assert_eq!(uses(eng), 1.0);
+        // `CanHavePlayerItem` -> `HasPlayerItem` matches by classname: no second one, and
+        // `SUB_UseTargets` is inside the branch that was not taken.
+        let second = find(eng, "cycler_weapon");
+        game.touch(eng, second, p0);
+        assert_eq!(uses(eng), 1.0, "no targets for a refused pickup");
+        assert!(eng.find_by_classname(None, "cycler_weapon").is_some());
+        assert_eq!(
+            game.carried_weapons(0)
+                .iter()
+                .filter(|w| **w == WeaponId::None)
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn gap_239_cycler_weapon_is_not_taken_by_the_dead_or_a_vip() {
+    let mut b = weapon_bench(1);
+    b.run(|game, eng| {
+        let p0 = eng.client_edict(0);
+        let cyc = find(eng, "cycler_weapon");
+        game.state_mut().players[0].as_mut().unwrap().is_vip = true;
+        game.touch(eng, cyc, p0);
+        assert!(
+            !game.carried_weapons(0).contains(&WeaponId::None),
+            "the VIP's DefaultTouch only passes ids 1, 16, 17, 26, 29"
+        );
+        assert_eq!(uses(eng), 0.0);
+        game.state_mut().players[0].as_mut().unwrap().is_vip = false;
+        assert!(!game.damage_player(eng, 0, None, 500.0, dmg::BULLET));
+        game.touch(eng, cyc, p0);
+        assert!(!game.carried_weapons(0).contains(&WeaponId::None));
+        assert_eq!(uses(eng), 0.0, "CanHavePlayerItem: deadflag");
+    });
+}
+
+#[test]
+fn gap_239_cycler_weapon_attacks_play_the_model_sequences() {
+    let mut b = weapon_bench(1);
+    b.run(|game, eng| {
+        let p0 = eng.client_edict(0);
+        let cyc = find(eng, "cycler_weapon");
+        game.touch(eng, cyc, p0);
+        let active = game.state().players[0].as_ref().unwrap().test_active_item();
+        if active != Some(WeaponId::None) {
+            assert!(game.select_weapon(eng, 0, WeaponId::None));
+        }
+        // `Deploy`: the mapper's model is the view model, animation 0.
+        let v = eng.ent(p0).unwrap();
+        assert_ne!(v.viewmodel, 0, "viewmodel = m_iszModel");
+        assert_eq!(v.weaponanim, 0);
+    });
+    // `m_flNextAttack = 1.0` after the deploy.
+    b.step(120);
+    b.probe.clear_messages();
+    press(&mut b, IN_ATTACK);
+    assert_eq!(anims(&b), [0], "PrimaryAttack: SendWeaponAnim(pev->sequence)");
+    // `m_flNextPrimaryAttack = time + 0.3`: ten frames later it is still closed.
+    b.step(10);
+    press(&mut b, IN_ATTACK);
+    assert_eq!(anims(&b), [0], "0.3 s between attacks");
+    b.step(30);
+    // `SecondaryAttack`: the sequence moves on by one, `% 8`.
+    for expected in [1u8, 2, 3] {
+        b.probe.clear_messages();
+        press(&mut b, IN_ATTACK2);
+        assert_eq!(anims(&b), [expected]);
+        b.step(35);
+    }
+    b.probe.clear_messages();
+    press(&mut b, IN_ATTACK);
+    assert_eq!(anims(&b), [3], "the primary attack shows the chosen sequence");
+    b.step(35);
+    for expected in [4u8, 5, 6, 7, 0, 1] {
+        b.probe.clear_messages();
+        press(&mut b, IN_ATTACK2);
+        assert_eq!(anims(&b), [expected]);
+        b.step(35);
+    }
 }
 
 #[allow(dead_code)]

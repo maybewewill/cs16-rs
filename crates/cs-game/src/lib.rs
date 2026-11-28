@@ -981,6 +981,21 @@ impl CsGame {
         });
     }
 
+    /// Uses the entity `id` with the use type `use_type` (no activator). For tests only (cargo
+    /// feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_use_entity_typed(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        use_type: crate::entity::UseType,
+    ) {
+        entity::with_entity(&mut self.state, eng, id, |entity, g, eng| {
+            entity.use_(g, eng, id, None, None, use_type, 0.0);
+        });
+    }
+
     /// Damages entity `id` as `TakeDamage` for tests (`test-hooks`).
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

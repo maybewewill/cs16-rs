@@ -10,7 +10,7 @@ mod common;
 use common::{Bench, entity, stub_spawns};
 use cs_engine::consts::{EF_NODRAW, FL_CUSTOMENTITY};
 use cs_engine::{EdictId, EngineApi, GameDll};
-use cs_game::player::Team;
+use cs_game::player::{Team, dmg};
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::tempent::te;
 use cs_proto48::usermsg::CsUserMsg;
@@ -602,4 +602,399 @@ fn gap_091_info_decal_with_an_unknown_decal_is_removed() {
     b.step(30);
     assert!(decal_messages(&b).is_empty());
     b.run(|_, eng| assert!(eng.find_by_classname(None, "infodecal").is_none()));
+}
+
+// ---- env_bubbles (CBubbling 0x10072c30 / 0x10074900 / 0x10070860) ----
+
+fn fizz_messages(b: &Bench) -> Vec<Vec<u8>> {
+    b.probe
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            SvcMessage::TempEntity { te_type, raw } if *te_type == te::FIZZ => Some(raw.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A bench with one `env_bubbles` spawned just now (so its first think is two seconds away).
+fn bubbles(keys: &[(&str, &str)]) -> Bench {
+    let mut b = bench(vec![]);
+    let mut all = vec![("classname", "env_bubbles"), ("origin", "0 0 200")];
+    all.extend_from_slice(keys);
+    let keys = kv(&all);
+    b.run(move |game, eng| {
+        game.test_spawn_entity(eng, "env_bubbles", &keys)
+            .expect("env_bubbles spawns");
+    });
+    b.probe.clear_messages();
+    b
+}
+
+/// Frames (10 ms) from now until `n` more TE_FIZZ messages have arrived, at most `limit`.
+fn frames_until_fizz(b: &mut Bench, n: usize, limit: usize) -> Option<usize> {
+    for frame in 1..=limit {
+        b.step(1);
+        if fizz_messages(b).len() >= n {
+            return Some(frame);
+        }
+    }
+    None
+}
+
+#[test]
+fn gap_091_env_bubbles_sends_te_fizz_with_entity_index_model_and_density() {
+    let mut b = bubbles(&[("density", "7"), ("frequency", "10")]);
+    let (ent_index, model) = b.run(|_, eng| {
+        let id = eng.find_by_classname(None, "env_bubbles").unwrap();
+        (id.index, eng.model_index("sprites/bubble.spr").unwrap_or(0))
+    });
+    // The first fizz is two seconds after the spawn (`pev->nextthink = time + 2.0`).
+    assert!(frames_until_fizz(&mut b, 1, 150).is_none(), "nothing in the first 1.5 s");
+    let at = frames_until_fizz(&mut b, 1, 100).expect("the first fizz");
+    assert!(at <= 60, "within two seconds of the spawn (took {at} more frames)");
+    let msgs = fizz_messages(&b);
+    assert_eq!(msgs[0].len(), 5, "short entity, short model, byte density");
+    assert_eq!(u16::from_le_bytes([msgs[0][0], msgs[0][1]]), ent_index);
+    assert_eq!(u16::from_le_bytes([msgs[0][2], msgs[0][3]]), model);
+    assert_eq!(msgs[0][4], 7, "m_density");
+}
+
+#[test]
+fn gap_091_env_bubbles_next_think_follows_the_frequency() {
+    // frequency 10: 2.5 - 0.1 * 10 = 1.5 s. A frequency above 19 fizzes every half second.
+    for (frequency, seconds) in [("10", 1.5f64), ("25", 0.5), ("0", 2.5)] {
+        let mut b = bubbles(&[("density", "3"), ("frequency", frequency)]);
+        frames_until_fizz(&mut b, 1, 300).expect("the first fizz");
+        let first = b.run(|_, eng| eng.time());
+        let at = frames_until_fizz(&mut b, 2, 400).expect("the second fizz");
+        let gap = at as f64 * 0.01;
+        assert!(
+            (gap - seconds).abs() <= 0.06,
+            "frequency {frequency}: {gap} s between fizzes at {first}, retail {seconds} s"
+        );
+    }
+}
+
+#[test]
+fn gap_091_env_bubbles_defaults_are_atoi_zero_and_spawnflag_starts_it_off() {
+    // No keys: `m_density` and `m_frequency` stay 0 (not the old 2 and 2.0).
+    let mut b = bubbles(&[]);
+    frames_until_fizz(&mut b, 1, 300).expect("the first fizz");
+    assert_eq!(fizz_messages(&b)[0][4], 0, "m_density has no default");
+    // SF_BUBBLES_STARTOFF: no think until used.
+    let mut b = bubbles(&[("targetname", "bub"), ("spawnflags", "1"), ("density", "4")]);
+    b.step(500);
+    assert!(fizz_messages(&b).is_empty());
+    b.run(|game, eng| {
+        let id = eng.find_by_classname(None, "env_bubbles").unwrap();
+        game.test_use_entity(eng, id);
+        // `USE_TOGGLE` with state 0: on, first fizz a tenth of a second later.
+        let v = eng.ent(id).unwrap();
+        assert!((v.nextthink - eng.time() - 0.1).abs() < 1e-6);
+    });
+    frames_until_fizz(&mut b, 1, 30).expect("fizz 0.1 s after the use");
+    // Toggled off again: no think at all.
+    b.run(|game, eng| {
+        let id = eng.find_by_classname(None, "env_bubbles").unwrap();
+        game.test_use_entity(eng, id);
+        assert_eq!(eng.ent(id).unwrap().nextthink, 0.0);
+    });
+    b.probe.clear_messages();
+    b.step(600);
+    assert!(fizz_messages(&b).is_empty());
+}
+
+#[test]
+fn gap_091_env_bubbles_is_a_transparent_not_solid_brush_with_no_restart() {
+    let mut b = bubbles(&[("current", "-300"), ("density", "4"), ("frequency", "30")]);
+    b.run(|game, eng| {
+        let id = eng.find_by_classname(None, "env_bubbles").unwrap();
+        let v = eng.ent(id).unwrap();
+        assert_eq!(v.solid, cs_engine::consts::SOLID_NOT);
+        assert_eq!(v.rendermode, 2, "kRenderTransTexture");
+        assert_eq!(v.renderamt, 0);
+        assert_eq!(v.effects & EF_NODRAW, 0, "retail hides it by renderamt, not EF_NODRAW");
+        // The current's speed in rendercolor: 300 >> 8, 300 & 255, negative.
+        assert_eq!(v.rendercolor, [1, 44, 1]);
+        assert_eq!(v.speed, -300.0);
+        // CBubbling has no Restart: a round restart leaves its state alone.
+        game.test_use_entity(eng, id);
+        game.restart_round_now(eng);
+        let id = eng.find_by_classname(None, "env_bubbles").unwrap();
+        assert_eq!(eng.ent(id).unwrap().nextthink, 0.0, "still switched off");
+    });
+}
+
+// ---- trigger_hurt (CTriggerHurt 0x100b4f10, HurtTouch 0x100b2ea0, RadiationThink 0x100b4300) ----
+
+fn hurt_bench(keys: &[(&str, &str)], extra: Vec<cs_assets::bsp::Entity>) -> Bench {
+    let mut all = vec![("classname", "trigger_hurt"), ("origin", "0 0 -4000")];
+    all.extend_from_slice(keys);
+    let mut ents = vec![entity(&all)];
+    ents.extend(extra);
+    let mut b = bench(ents);
+    b.run(|_, eng| {
+        let id = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        eng.set_size(id, Vec3::splat(-32.0), Vec3::splat(32.0));
+        let org = eng.ent(id).unwrap().origin;
+        eng.set_origin(id, org);
+    });
+    b
+}
+
+fn counter() -> cs_assets::bsp::Entity {
+    entity(&[("classname", "test_use_counter"), ("targetname", "hit")])
+}
+
+fn health(game: &cs_game::CsGame) -> f32 {
+    game.state().players[0].as_ref().unwrap().health
+}
+
+fn hits(eng: &EngineApi<'_>) -> f32 {
+    eng.ent(eng.find_by_classname(None, "test_use_counter").unwrap())
+        .unwrap()
+        .health
+}
+
+#[test]
+fn gap_091_trigger_hurt_reads_the_damage_key_and_has_no_default() {
+    let mut b = hurt_bench(&[("damage", "30")], vec![]);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let before = health(game);
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(health(game), before - 15.0, "dmg / 2 per touch");
+    });
+    let mut b = hurt_bench(&[], vec![]);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let before = health(game);
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(health(game), before, "pev->dmg is 0 without a damage key");
+    });
+}
+
+#[test]
+fn gap_091_trigger_hurt_hurts_again_only_after_half_a_second() {
+    let mut b = hurt_bench(&[("damage", "20")], vec![]);
+    let hurt = b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let p0 = eng.client_edict(0);
+        let before = health(game);
+        game.touch(eng, hurt, p0);
+        assert_eq!(health(game), before - 10.0);
+        // The very frame of the hurt (`time == pev->pain_finished`): touched entities all pass.
+        game.touch(eng, hurt, p0);
+        assert_eq!(health(game), before - 20.0, "same frame: no mask test");
+        hurt
+    });
+    // 0.2 s later the window (`dmgtime = time + 0.5`) is open and the player is in its mask.
+    b.step(20);
+    let before = b.run(move |game, eng| {
+        let before = health(game);
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(health(game), before, "already hurt in this half second");
+        before
+    });
+    // Past `dmgtime` the mask is cleared and the player is hurt again.
+    b.step(40);
+    b.run(move |game, eng| {
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(health(game), before - 10.0);
+    });
+}
+
+#[test]
+fn gap_091_trigger_hurt_fires_its_target_only_when_something_took_damage() {
+    let mut b = hurt_bench(&[("damage", "10"), ("target", "hit"), ("spawnflags", "1")], vec![counter()]);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let p0 = eng.client_edict(0);
+        game.touch(eng, hurt, p0);
+        assert_eq!(hits(eng), 1.0, "SUB_UseTargets after the hurt");
+    });
+    b.step(80);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(hits(eng), 1.0, "SF_TRIGGER_HURT_TARGETONCE clears pev->target");
+    });
+    // A dead player has `takedamage` 0: HurtTouch returns before the target is fired.
+    let mut b = hurt_bench(&[("damage", "10"), ("target", "hit")], vec![counter()]);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        assert!(!game.damage_player(eng, 0, None, 500.0, dmg::BULLET));
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(hits(eng), 0.0);
+    });
+}
+
+#[test]
+fn gap_091_trigger_hurt_ignores_master_and_use_toggles_whatever_the_type() {
+    let mut b = hurt_bench(
+        &[("damage", "20"), ("master", "never"), ("targetname", "pain")],
+        vec![entity(&[("classname", "multisource"), ("targetname", "never")])],
+    );
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let before = health(game);
+        game.touch(eng, hurt, eng.client_edict(0));
+        assert_eq!(health(game), before - 10.0, "HurtTouch never looks at master");
+        // `ToggleUse` ignores the use type: even USE_ON switches a live trigger off.
+        game.test_use_entity_typed(eng, hurt, cs_game::entity::UseType::On);
+        assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_NOT);
+        game.test_use_entity_typed(eng, hurt, cs_game::entity::UseType::Off);
+        assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_TRIGGER);
+    });
+    // Without a targetname the trigger has no Use at all.
+    let mut b = hurt_bench(&[("damage", "20")], vec![]);
+    b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        game.test_use_entity(eng, hurt);
+        assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_TRIGGER);
+    });
+}
+
+#[test]
+fn gap_091_trigger_hurt_radiation_drives_the_geiger_counter_by_box_distance() {
+    // damagetype 1 << 18 = DMG_RADIATION.
+    let mut b = hurt_bench(&[("damage", "0"), ("damagetype", "262144")], vec![]);
+    let expected = b.run(|game, eng| {
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        let p0 = eng.client_edict(0);
+        let pos = eng.ent(p0).unwrap().origin;
+        eng.set_origin(hurt, pos + Vec3::new(400.0, 0.0, 0.0));
+        game.test_set_suit(0, true);
+        let t = eng.ent(hurt).unwrap();
+        let p = eng.ent(p0).unwrap();
+        let centre = |v: &cs_engine::EntVars| (v.absmin + v.absmax) * 0.5;
+        let range = (centre(t) - centre(p)).length();
+        assert!((300.0..1000.0).contains(&range));
+        (range / 4.0) as u8
+    });
+    b.probe.clear_messages();
+    b.step(600);
+    let told: Vec<u8> = b
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            CsUserMsg::Unknown { name, payload } if name == "Geiger" => Some(payload[0]),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        told.contains(&expected),
+        "Geiger {expected} (range / 4) expected among {told:?}"
+    );
+    // A trigger that is not radioactive leaves the counter at its 1000 (a byte of 250).
+    let mut quiet = hurt_bench(&[("damage", "0")], vec![]);
+    quiet.run(|game, _| game.test_set_suit(0, true));
+    quiet.probe.clear_messages();
+    quiet.step(600);
+    assert!(quiet.messages().iter().all(|m| !matches!(
+        m,
+        CsUserMsg::Unknown { name, payload } if name == "Geiger" && payload[0] != 250
+    )));
+}
+
+#[test]
+fn gap_091_trigger_hurt_radiation_touch_does_not_zero_the_geiger_range() {
+    // HurtTouch of retail has no Geiger code (the old port set the range to 0 on touch).
+    let mut b = hurt_bench(&[("damage", "0"), ("damagetype", "262144")], vec![]);
+    b.run(|game, eng| {
+        game.test_set_suit(0, true);
+        let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
+        game.touch(eng, hurt, eng.client_edict(0));
+    });
+    b.probe.clear_messages();
+    b.step(400);
+    assert!(
+        b.messages().iter().all(|m| !matches!(
+            m,
+            CsUserMsg::Unknown { name, payload } if name == "Geiger" && payload[0] == 0
+        )),
+        "no Geiger 0 from a touch"
+    );
+}
+
+// ---- infodecal on a brush entity (CDecal::TriggerDecal) ----
+
+#[test]
+fn gap_091_info_decal_on_a_brush_entity_names_the_entity_and_its_model() {
+    let Some(vfs) = retail_vfs() else {
+        return;
+    };
+    let mut found = false;
+    for name in vfs.list_maps().into_iter().take(12) {
+        let map = common::map_named(&vfs, &name);
+        let mut b = Bench::on(map);
+        b.server.set_decals(vec!["{shot1".to_string(), "{scorch1".to_string()]);
+        b.step(4);
+        // A solid brush entity whose middle is inside its own hull: the trace of `TriggerDecal`
+        // (`origin -+ 5`, `ignore_monsters`) then hits that entity and not the world.
+        let hit = b.run(|_, eng| {
+            for class in ["func_wall", "func_breakable"] {
+                let mut cursor = None;
+                while let Some(id) = eng.find_by_classname(cursor, class) {
+                    cursor = Some(id);
+                    let Some(v) = eng.ent(id) else { continue };
+                    if !v.model.starts_with('*') || v.solid != cs_engine::consts::SOLID_BSP {
+                        continue;
+                    }
+                    let centre = (v.absmin + v.absmax) * 0.5;
+                    let tr = eng.trace_line(
+                        centre - Vec3::splat(5.0),
+                        centre + Vec3::splat(5.0),
+                        cs_engine::MoveFilter::NoMonsters,
+                        None,
+                    );
+                    if tr.ent == Some(id) {
+                        return Some((id.index, v.modelindex, centre));
+                    }
+                }
+            }
+            None
+        });
+        let Some((index, modelindex, centre)) = hit else {
+            continue;
+        };
+        b.probe.clear_messages();
+        let origin = format!("{} {} {}", centre.x, centre.y, centre.z);
+        let keys = kv(&[
+            ("classname", "infodecal"),
+            ("texture", "{scorch1"),
+            ("targetname", "paint"),
+            ("origin", &origin),
+        ]);
+        b.run(move |game, eng| {
+            let id = game
+                .test_spawn_entity(eng, "infodecal", &keys)
+                .expect("infodecal");
+            game.test_use_entity(eng, id);
+        });
+        b.step(3);
+        let msgs = decal_messages(&b);
+        assert_eq!(msgs.len(), 1, "one TE_BSPDECAL on {name}");
+        assert_eq!(&msgs[0][6..8], &[1, 0], "decal index of {{scorch1");
+        assert_eq!(
+            u16::from_le_bytes([msgs[0][8], msgs[0][9]]),
+            index,
+            "the brush entity hit"
+        );
+        assert_eq!(
+            u16::from_le_bytes([msgs[0][10], msgs[0][11]]),
+            modelindex,
+            "and its model index follows"
+        );
+        assert_eq!(msgs[0].len(), 12);
+        found = true;
+        break;
+    }
+    if !found {
+        if std::env::var("CS16_REQUIRE_RETAIL").is_ok_and(|v| v == "1") {
+            panic!("CS16_REQUIRE_RETAIL=1 but no retail map has a func_wall/func_breakable to hit");
+        }
+        eprintln!("skipped: no retail map with a hittable brush entity");
+    }
 }

@@ -1427,15 +1427,32 @@ impl GameEntity for EnvBlood {
     }
 }
 
-/// Bubble volume emitter (`env_bubbles`, `CBubbling`).
+/// Bubble volume emitter (`env_bubbles`, `CBubbling`): `Spawn` 0x10072c30, `KeyValue`
+/// 0x10070b20, `Use` 0x10074900, `FizzThink` 0x10070860, `Precache` 0x100719d0 of retail
+/// `mp.dll`. The bubbles are not a temp entity of their own: the client's `TE_FIZZ` makes them
+/// rise inside the brush model named by the entity index.
 #[derive(Default)]
 pub(crate) struct EnvBubbles {
-    active: bool,
-    start_on: bool,
-    density: u8,
-    frequency: f32,
-    current: f32,
+    /// `m_state`.
+    state: bool,
+    /// `m_density` (`atoi`; the message carries its low byte).
+    density: i32,
+    /// `m_frequency` (`atoi`).
+    frequency: i32,
+    /// `m_bubbleModel`.
     bubble_model: u16,
+}
+
+impl EnvBubbles {
+    /// `FizzThink`'s next think delay: half a second above a frequency of 19, otherwise
+    /// `2.5 - 0.1 * frequency`.
+    fn fizz_delay(&self) -> f64 {
+        if self.frequency > 19 {
+            0.5
+        } else {
+            2.5 - f64::from(self.frequency) * 0.1
+        }
+    }
 }
 
 impl GameEntity for EnvBubbles {
@@ -1443,30 +1460,44 @@ impl GameEntity for EnvBubbles {
         "env_bubbles"
     }
 
+    /// `CBubbling::Spawn`: the brush model, not solid, drawn at `renderamt` 0 with
+    /// `kRenderTransTexture` (the engine skips a fully transparent model), the current's speed
+    /// in `rendercolor` (the original's HACKHACK), and the first fizz two seconds in.
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        // `CBubbling::KeyValue`: `density` and `frequency` are `atoi`, `current` is `pev->speed`.
+        self.density = atoi(key_str(keys, "density").unwrap_or("0"));
+        self.frequency = atoi(key_str(keys, "frequency").unwrap_or("0"));
+        if let Some(current) = key_str(keys, "current")
+            && let Some(v) = eng.ent_mut(id)
+        {
+            v.speed = atoi(current) as f32;
+        }
         precache_nonempty_model(eng, "sprites/bubble.spr");
         self.bubble_model = eng.model_index("sprites/bubble.spr").unwrap_or(0);
-        self.density = atoi(key_str(keys, "density").unwrap_or("2")).clamp(1, 255) as u8;
-        self.frequency = key_str(keys, "frequency")
-            .map(atof)
-            .unwrap_or(2.0)
-            .clamp(0.1, 100.0);
-        self.current = key_str(keys, "current").map(atof).unwrap_or(0.0);
         let now = eng.time();
+        let model = eng.ent(id).map(|v| v.model.clone()).unwrap_or_default();
+        if !model.is_empty() {
+            eng.set_model(id, &model);
+        }
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
         v.solid = SOLID_NOT;
-        v.movetype = MOVETYPE_NONE;
-        v.effects |= EF_NODRAW;
-        self.start_on = v.spawnflags & SF_BUBBLES_STARTOFF == 0;
-        self.active = self.start_on;
-        if self.active {
-            v.nextthink = now + f64::from(1.0 / self.frequency);
+        v.renderamt = 0;
+        v.rendermode = 2;
+        let speed = v.speed.abs() as i32;
+        v.rendercolor = [(speed >> 8) as u8, speed as u8, u8::from(v.speed < 0.0)];
+        if v.spawnflags & SF_BUBBLES_STARTOFF == 0 {
+            v.nextthink = now + 2.0;
+            self.state = true;
+        } else {
+            self.state = false;
         }
         true
     }
 
+    /// `CBubbling::Use`: `ShouldToggle` against `m_state`, then a fizz in a tenth of a second
+    /// when on (a `USE_ON` on a running one included), no think when off.
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -1477,52 +1508,33 @@ impl GameEntity for EnvBubbles {
         use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
-            UseType::On => true,
-            UseType::Off => false,
-            _ => !self.active,
+        let toggles = match use_type {
+            UseType::On => !self.state,
+            UseType::Off => self.state,
+            _ => true,
         };
-        let due = if self.active {
-            eng.time() + f64::from(1.0 / self.frequency.max(0.1))
-        } else {
-            0.0
-        };
+        if toggles {
+            self.state = !self.state;
+        }
+        let due = if self.state { eng.time() + 0.1 } else { 0.0 };
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
     }
 
+    /// `CBubbling::FizzThink`: `TE_FIZZ` (entity index, bubble sprite, density) to the PAS of
+    /// the brush's middle (`VecBModelOrigin`), then the next one.
     fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active {
+        if !self.state {
             return;
         }
         let Some((absmin, absmax)) = eng.ent(id).map(|v| (v.absmin, v.absmax)) else {
             return;
         };
-        let height = (absmax.z - absmin.z).max(16.0);
-        let mid = (absmin + absmax) * 0.5;
-        let te = tempent::bubbles(
-            absmin,
-            absmax,
-            height,
-            self.bubble_model,
-            self.density.max(1),
-            self.current.abs().max(8.0),
-        );
-        eng.send_temp_entity(MsgDest::Pvs(mid), &te);
-        let due = eng.time() + f64::from(1.0 / self.frequency.max(0.1));
-        if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
-        }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.active = self.start_on;
-        let due = if self.active {
-            eng.time() + f64::from(1.0 / self.frequency.max(0.1))
-        } else {
-            0.0
-        };
+        let origin = absmin + (absmax - absmin) * 0.5;
+        let te = tempent::fizz(id.index, self.bubble_model, self.density as u8);
+        eng.send_temp_entity(MsgDest::Pas(origin), &te);
+        let due = eng.time() + self.fizz_delay();
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
@@ -2296,7 +2308,7 @@ impl GameEntity for AmbientGeneric {
 
 /// A stand-in for `RANDOM_FLOAT(0, max)` at spawn time, where the game has no generator at hand:
 /// a fixed spread over the edict number (what matters is that neighbours do not think together).
-fn spawn_jitter(id: EdictId, max: f32) -> f64 {
+pub(crate) fn spawn_jitter(id: EdictId, max: f32) -> f64 {
     let h = u32::from(id.index).wrapping_mul(2_654_435_761) >> 8;
     f64::from(max) * f64::from(h & 0xFFFF) / 65536.0
 }

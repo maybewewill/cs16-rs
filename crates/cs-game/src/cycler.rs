@@ -16,6 +16,10 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::entity::{FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, util_remove};
+use crate::inventory;
+use crate::player::{ATTN_NORM, CHAN_ITEM, PITCH_NORM, player_slot};
+use crate::weapons::core::WeaponCtx;
+use crate::weapons::{Weapon, WeaponBehavior, WeaponId, WeaponSlotItem};
 use crate::player_anim::{STUDIO_LOOPING, get_sequence_flags, get_sequence_info};
 
 /// `FCAP_DONT_SAVE`.
@@ -422,9 +426,14 @@ impl GameEntity for CyclerSprite {
     }
 }
 
-/// `cycler_weapon` (`CWeaponCycler::Spawn`): a solid prop of the mapper's model. Retail then
-/// sets `CBasePlayerItem::DefaultTouch`; its weapon description has `iId` 0 (`WEAPON_NONE`),
-/// which the game's weapon table has no entry for, so nothing can be picked up.
+/// `cycler_weapon` (`CWeaponCycler`, retail `mp.dll`): `Spawn` 0x1007fca0 makes a solid prop of
+/// the mapper's model and sets `CBasePlayerItem::DefaultTouch` (0x100beb50). Its item id is 0
+/// (`WEAPON_NONE`, no `ItemInfo`, so no ammo and an empty `pszAmmo1`), its slot 1 (`iItemSlot`),
+/// and a living non-VIP player who touches it and has no `cycler_weapon` yet takes it
+/// (`CanHavePlayerItem` 0x1007b030, `AddPlayerItem`), hears `items/gunpickup2.wav` and fires the
+/// targets. The carried item is a [`CyclerWeaponItem`]. (A carried weapon has no edict of its own
+/// in this port, so the prop is removed where retail hides it with `EF_NODRAW` and
+/// `MOVETYPE_FOLLOW`.)
 #[derive(Default)]
 pub(crate) struct WeaponCycler;
 
@@ -453,6 +462,131 @@ impl GameEntity for WeaponCycler {
             Vec3::new(16.0, 16.0, 16.0),
         );
         eng.link_entity(id, false);
+        true
+    }
+
+    /// `CBasePlayerItem::DefaultTouch` of a `WEAPON_NONE` item: a player that is not a spectator
+    /// (`IsPlayer`); a VIP only takes the ids 1, 16, 17, 26 and 29, so never this one; then
+    /// `CanHavePlayerItem`; when `AddPlayerItem` takes it the sound plays; `SUB_UseTargets`
+    /// follows whenever the rules let the player have it.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) else {
+            return;
+        };
+        if eng
+            .ent(other)
+            .is_none_or(|v| v.flags & cs_engine::consts::FL_SPECTATOR != 0)
+        {
+            return;
+        }
+        let (model_index, sequence) = match eng.ent(id) {
+            Some(v) => (v.modelindex, v.sequence),
+            None => return,
+        };
+        let allowed = g
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| {
+                !p.is_vip
+                    && !inventory::bot_refuses_weapon(g, slot, WeaponId::None)
+                    && inventory::can_have_player_item(eng, p, slot, WeaponId::None)
+            });
+        if !allowed {
+            return;
+        }
+        let item = WeaponSlotItem::new(Box::new(CyclerWeaponItem {
+            model_index,
+            sequence,
+        }));
+        match inventory::try_add_player_item(g, eng, slot, item) {
+            inventory::AddResult::Added => {
+                eng.emit_sound(
+                    other,
+                    CHAN_ITEM,
+                    "items/gunpickup2.wav",
+                    1.0,
+                    ATTN_NORM,
+                    PITCH_NORM,
+                );
+                // `m_pfnThink = NULL`, and the entity follows the player invisibly.
+                crate::targets::use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
+                eng.remove_entity(id);
+            }
+            inventory::AddResult::Taken | inventory::AddResult::Refused(_) => {
+                crate::targets::use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
+            }
+        }
+    }
+}
+
+/// The carried `cycler_weapon` (`CWeaponCycler` as an item): `Deploy` 0x1007f4b0, `Holster`
+/// 0x10008a40, `PrimaryAttack` 0x1007f730 and `SecondaryAttack` 0x1007f9d0. It shows the
+/// mapper's model as the view model and steps through that model's sequences; nothing else about
+/// it is a weapon (no ammo, no clip, an item the client does not predict).
+#[derive(Clone)]
+pub(crate) struct CyclerWeaponItem {
+    /// `m_iModel` (and `m_iszModel` by name): the model of the map entity.
+    model_index: u16,
+    /// `pev->sequence` of the item entity.
+    sequence: u16,
+}
+
+impl WeaponBehavior for CyclerWeaponItem {
+    fn id(&self) -> WeaponId {
+        WeaponId::None
+    }
+
+    /// `CWeaponCycler::Deploy`: `viewmodel = m_iszModel`, the player may not attack for a
+    /// second, animation 0, an empty clip.
+    fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
+        let id = w.edict();
+        let model_index = self.model_index;
+        if let Some(v) = w.eng.ent_mut(id) {
+            v.viewmodel = model_index;
+        }
+        w.player_mut().next_attack = 1.0;
+        w.send_weapon_anim(0, false);
+        w.weapon.clip = 0;
+        true
+    }
+
+    /// `CWeaponCycler::Holster`: `m_flNextAttack = 0.5` and nothing else (the models stay).
+    fn holster(&mut self, w: &mut WeaponCtx<'_, '_>) {
+        w.player_mut().next_attack = 0.5;
+    }
+
+    /// `CWeaponCycler::PrimaryAttack`: plays the current sequence again.
+    fn primary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
+        w.send_weapon_anim(i32::from(self.sequence), false);
+        w.weapon.next_primary_attack = w.now() + 0.3;
+    }
+
+    /// `CWeaponCycler::SecondaryAttack`: the next sequence of the model (`% 8`), back to 0 when
+    /// the model says that sequence has a frame rate of 0 (it does not exist or never moves).
+    fn secondary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
+        self.sequence = (self.sequence + 1) % 8;
+        let model = w.eng.studio_model(self.model_index);
+        let rate = get_sequence_info(model.as_deref(), i32::from(self.sequence)).map(|(r, _)| r);
+        if rate == Some(0.0) {
+            self.sequence = 0;
+        }
+        w.send_weapon_anim(i32::from(self.sequence), false);
+        w.weapon.next_secondary_attack = w.now() + 0.3;
+    }
+
+    /// `CBasePlayerItem::GetMaxSpeed`.
+    fn max_speed(&self, _w: &Weapon) -> f32 {
+        260.0
+    }
+
+    /// `UseDecrement` is the base class's FALSE: the timers are absolute times.
+    fn use_decrement(&self) -> bool {
+        false
+    }
+
+    /// The `IN_ATTACK2` button always reaches `SecondaryAttack`.
+    fn has_secondary_attack(&self, _w: &Weapon) -> bool {
         true
     }
 }

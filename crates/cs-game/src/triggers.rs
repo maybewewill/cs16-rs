@@ -2,7 +2,8 @@
 //! ported from ReGameDLL_CS (`triggers.cpp`, `effects.cpp`, `subs.cpp`).
 
 use cs_engine::consts::{
-    EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, MOVETYPE_NONE,
+    EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, FL_SPECTATOR,
+    MOVETYPE_NONE,
     SOLID_NOT, SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi, MsgDest};
@@ -12,7 +13,7 @@ use glam::Vec3;
 use crate::GameState;
 use crate::entity::{GameEntity, UseType};
 use crate::menus::atoi;
-use crate::player::{self, dmg, player_slot};
+use crate::player::{self, player_slot};
 use crate::targets::{find_by_targetname, is_master_triggered, use_targets};
 use crate::world::{atof, brush_model_number, set_movedir};
 
@@ -296,15 +297,33 @@ impl TriggerOnce {
     }
 }
 
-/// `trigger_hurt` (`CTriggerHurt`): hurts touching entities (`dmg`, toggleable, reset on restart).
+/// `trigger_hurt` (`CTriggerHurt`) of retail `mp.dll`: `Spawn` 0x100b4f10, `KeyValue`
+/// (`CBaseTrigger`) 0x100b3370, `HurtTouch` 0x100b2ea0, `ToggleUse` 0x100b54e0 and
+/// `RadiationThink` 0x100b4300. The class has no `Restart`, so a new round does not reset it.
 #[derive(Default)]
 pub(crate) struct TriggerHurt {
-    master: String,
-    damage: f32,
+    /// `m_bitsDamageInflict` (`damagetype`).
     bits: u32,
-    next_hurt: f64,
-    active: bool,
-    fired_target: bool,
+    /// `pev->dmg` (`damage`, or the `dmg` entvars key).
+    damage: f32,
+    /// `pev->dmgtime`: the end of the half second after a hurt.
+    dmgtime: f32,
+    /// `pev->pain_finished`: the time of the last hurt.
+    pain_finished: f32,
+    /// `pev->impulse`: the players (bit `entindex - 1`) hurt in the current half second.
+    hurt_mask: u32,
+    /// `pev->target` was cleared by `SF_TRIGGER_HURT_TARGETONCE`.
+    target_spent: bool,
+    /// The mapper gave a target (`pev->target`).
+    has_target: bool,
+    /// The mapper gave a `targetname`: only then has the trigger a `Use` (`ToggleUse`).
+    usable: bool,
+}
+
+/// `IsPlayer()` of the entity `id`: a client that is not a spectator
+/// (`CBasePlayer::IsPlayer` 0x1001f420 is `!(flags & FL_SPECTATOR)`).
+fn is_player_not_spectator(g: &GameState, eng: &EngineApi<'_>, id: EdictId) -> bool {
+    player_slot(g, eng, id).is_some() && eng.ent(id).is_some_and(|v| v.flags & FL_SPECTATOR == 0)
 }
 
 impl GameEntity for TriggerHurt {
@@ -317,32 +336,46 @@ impl GameEntity for TriggerHurt {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.master = key_str(keys, "master").unwrap_or("").to_string();
-        self.damage = key_str(keys, "dmg").map_or(10.0, atof);
-        self.bits = key_str(keys, "damagetype").map_or(dmg::GENERIC, |v| atoi(v) as u32);
-        self.next_hurt = 0.0;
-        self.fired_target = false;
+        // `CBaseTrigger::KeyValue`: `damage` and `damagetype`; an unhandled `dmg` is written
+        // into `pev->dmg` by the engine (the later of the two keys wins). No default.
+        self.damage = 0.0;
+        for (k, v) in keys {
+            if k == "damage" || k == "dmg" {
+                self.damage = atof(v);
+            }
+        }
+        self.bits = key_str(keys, "damagetype").map_or(0, |v| atoi(v) as u32);
+        self.dmgtime = 0.0;
+        self.pain_finished = 0.0;
+        self.hurt_mask = 0;
+        self.target_spent = false;
+        self.has_target = key_str(keys, "target").is_some_and(|t| !t.is_empty());
+        self.usable = key_str(keys, "targetname").is_some_and(|t| !t.is_empty());
         if !spawn_brush_trigger(eng, id) {
             return false;
         }
-        let start_off = eng
-            .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
-        self.active = !start_off;
-        if start_off {
-            if let Some(v) = eng.ent_mut(id) {
-                v.solid = SOLID_NOT;
-            }
-            eng.link_entity(id, false);
-        } else if self.bits & DMG_RADIATION != 0 {
-            let due = eng.time() + 0.25;
-            if let Some(v) = eng.ent_mut(id) {
-                v.nextthink = due;
-            }
+        let now = eng.time() as f32;
+        let delay = if self.bits & DMG_RADIATION != 0 {
+            // `pev->nextthink = RANDOM_FLOAT(0, 0.5) + time` (no generator at spawn time).
+            Some(f64::from(now) + crate::env::spawn_jitter(id, 0.5))
+        } else {
+            None
+        };
+        let Some(v) = eng.ent_mut(id) else {
+            return false;
+        };
+        if let Some(due) = delay {
+            v.nextthink = due;
         }
+        if v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0 {
+            v.solid = SOLID_NOT;
+        }
+        eng.link_entity(id, false);
         true
     }
 
+    /// `CBaseTrigger::ToggleUse`: whatever the use type, the trigger switches between
+    /// `SOLID_TRIGGER` and `SOLID_NOT` (and every entity is touched again after it came back).
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -350,135 +383,124 @@ impl GameEntity for TriggerHurt {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        use_type: UseType,
+        _use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
-            UseType::On => true,
-            UseType::Off => false,
-            _ => !self.active,
+        if !self.usable {
+            return;
+        }
+        let Some(v) = eng.ent_mut(id) else {
+            return;
         };
-        let due = if self.active && self.bits & DMG_RADIATION != 0 {
-            eng.time() + 0.25
-        } else {
-            0.0
-        };
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active {
-                SOLID_TRIGGER
-            } else {
-                SOLID_NOT
-            };
-            v.nextthink = due;
+        let was_off = v.solid == SOLID_NOT;
+        v.solid = if was_off { SOLID_TRIGGER } else { SOLID_NOT };
+        if was_off {
+            eng.set_force_retouch(1.0);
         }
         eng.link_entity(id, false);
     }
 
+    /// `CTriggerHurt::RadiationThink`: with the trigger's origin at the middle of its box and no
+    /// view offset, the client the engine's PVS check offers this tenth of a second is measured
+    /// box middle to box middle; a Geiger range above that distance drops to it. Thinks every
+    /// quarter second, also while the trigger is switched off.
     fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if !self.active || self.bits & DMG_RADIATION == 0 {
+        if self.bits & DMG_RADIATION == 0 {
             return;
         }
-        let Some((absmin, absmax)) = eng.ent(id).map(|v| (v.absmin, v.absmax)) else {
-            return;
-        };
-        for slot in 0..g.players.len() {
-            if !g.players[slot].as_ref().is_some_and(|p| p.alive) {
-                continue;
-            }
-            let pid = eng.client_edict(slot as u8);
-            let Some(pos) = eng.ent(pid).map(|v| v.origin + (v.mins + v.maxs) * 0.5) else {
-                continue;
-            };
-            let closest = pos.clamp(absmin, absmax);
-            let dist = (pos - closest).length();
-            if dist < 1000.0
-                && let Some(p) = g.players[slot].as_mut()
-            {
-                p.geiger_range = p.geiger_range.min(dist);
-            }
-        }
-        let due = eng.time() + 0.25;
-        if let Some(v) = eng.ent_mut(id) {
-            v.nextthink = due;
-        }
-    }
-
-    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if !self.active {
-            return;
-        }
-        if self.bits & DMG_RADIATION != 0
-            && let Some(slot) = player_slot(g, eng, other)
-            && let Some(p) = g.players.get_mut(slot).and_then(Option::as_mut)
-        {
-            p.geiger_range = 0.0;
-        }
-        let now = eng.time();
-        if now < self.next_hurt {
-            return;
-        }
-        let sf = eng.ent(id).map_or(0, |v| v.spawnflags);
-        let is_player = player_slot(g, eng, other).is_some();
-        if (sf & SF_TRIGGER_HURT_NO_CLIENTS != 0 && is_player)
-            || (sf & SF_TRIGGER_HURT_CLIENTONLYTOUCH != 0 && !is_player)
-        {
-            return;
-        }
-        if !is_master_triggered(g, eng, &self.master, Some(other)) {
-            return;
-        }
-        let half_damage = self.damage * 0.5;
-        if let Some(slot) = player_slot(g, eng, other) {
-            player::take_damage(
-                g,
-                eng,
-                slot as u8,
-                Some(id),
-                Some(id),
-                half_damage,
-                self.bits,
-            );
-        } else {
-            crate::entity::take_damage_of(
-                g,
-                eng,
-                other,
-                Some(id),
-                Some(id),
-                half_damage,
-                self.bits,
-            );
-        }
-        self.next_hurt = now + 0.5;
-        if (sf & SF_TRIGGER_HURT_CLIENTONLYFIRE == 0 || is_player)
-            && !(sf & SF_TRIGGER_HURT_TARGETONCE != 0 && self.fired_target)
-        {
-            self.fired_target = true;
-            use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
-        }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.next_hurt = 0.0;
-        self.fired_target = false;
-        let start_off = eng
+        let Some((origin, view_ofs, absmin, absmax)) = eng
             .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_TRIGGER_HURT_START_OFF != 0);
-        self.active = !start_off;
-        let due = if self.active && self.bits & DMG_RADIATION != 0 {
-            eng.time() + 0.25
-        } else {
-            0.0
+            .map(|v| (v.origin, v.view_ofs, v.absmin, v.absmax))
+        else {
+            return;
         };
+        let centre = (absmin + absmax) * 0.5;
         if let Some(v) = eng.ent_mut(id) {
-            v.solid = if self.active {
-                SOLID_TRIGGER
-            } else {
-                SOLID_NOT
-            };
+            v.origin = centre;
+            v.view_ofs = Vec3::ZERO;
+        }
+        let found = crate::env::find_client_in_pvs(g, eng, id);
+        if let Some(v) = eng.ent_mut(id) {
+            v.origin = origin;
+            v.view_ofs = view_ofs;
+        }
+        if let Some(slot) = found
+            && let Some(pos) = eng
+                .ent(eng.client_edict(slot as u8))
+                .map(|v| (v.absmin + v.absmax) * 0.5)
+        {
+            let range = (centre - pos).length();
+            if let Some(p) = g.players.get_mut(slot).and_then(Option::as_mut)
+                && p.geiger_range >= range
+            {
+                p.geiger_range = range;
+            }
+        }
+        let due = f64::from(eng.time() as f32) + 0.25;
+        if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
-        eng.link_entity(id, false);
+    }
+
+    /// `CBaseTrigger::HurtTouch`. Multiplayer branch: within the half second after a hurt only
+    /// players not yet hurt in it are touched again (all in the very frame of the hurt); the
+    /// damage is `dmg / 2`, a negative one heals. QUIRK kept: a toucher that takes no damage
+    /// ends the touch before the target is fired, and `master` is not looked at.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        let slot = player_slot(g, eng, other);
+        let takes_damage = match slot {
+            Some(s) => g
+                .players
+                .get(s)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| p.takes_damage),
+            None => crate::entity::entity_takes_damage(eng, other),
+        };
+        if !takes_damage {
+            return;
+        }
+        let Some(sf) = eng.ent(id).map(|v| v.spawnflags) else {
+            return;
+        };
+        let is_player = is_player_not_spectator(g, eng, other);
+        if (sf & SF_TRIGGER_HURT_CLIENTONLYTOUCH != 0 && !is_player)
+            || (sf & SF_TRIGGER_HURT_NO_CLIENTS != 0 && is_player)
+        {
+            return;
+        }
+        let now = eng.time() as f32;
+        let mask = if is_player {
+            slot.map_or(0, |s| 1u32 << s)
+        } else {
+            0
+        };
+        if self.dmgtime <= now {
+            self.hurt_mask = mask;
+        } else if now != self.pain_finished {
+            if !is_player || self.hurt_mask & mask != 0 {
+                return;
+            }
+            self.hurt_mask |= mask;
+        }
+        let damage = self.damage * 0.5;
+        if damage >= 0.0 {
+            crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), damage, self.bits);
+        } else if let Some(s) = slot {
+            player::take_health(g, eng, s as u8, -damage, self.bits);
+        }
+        // `CBaseEntity::TakeHealth` of a non-player heals up to its `max_health`, which a
+        // damageable brush does not have: nothing.
+        self.pain_finished = now;
+        self.dmgtime = now + 0.5;
+        if self.has_target
+            && !self.target_spent
+            && (sf & SF_TRIGGER_HURT_CLIENTONLYFIRE == 0 || is_player)
+        {
+            use_targets(g, eng, id, Some(other), UseType::Toggle, 0.0);
+            if sf & SF_TRIGGER_HURT_TARGETONCE != 0 {
+                self.target_spent = true;
+            }
+        }
     }
 }
 
