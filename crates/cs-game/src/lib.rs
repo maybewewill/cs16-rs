@@ -54,6 +54,7 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
+mod vote;
 mod voice;
 pub mod weapons;
 pub mod world;
@@ -158,10 +159,13 @@ pub struct GameState {
     /// Active world sounds tracked for `soundent`: origin, `bits_SOUND_*` type, expiry time and
     /// volume (`CSound`).
     pub(crate) world_sounds: Vec<(Vec3, i32, f64, i32)>,
-    /// Active `votemap` selections per player slot (1-based index into `map_cycle.items`).
-    pub(crate) map_votes: [Option<usize>; MAX_PLAYERS],
-    /// Active `vote` kick selections per player slot (target slot index).
-    pub(crate) kick_votes: [Option<u8>; MAX_PLAYERS],
+    /// `CBasePlayer::m_iMapVote` per player slot: the 1-based map-cycle index voted for, 0 none.
+    pub(crate) map_votes: [i32; MAX_PLAYERS],
+    /// `CBasePlayer::m_iVoteKickUserID` per player slot: the `userid` voted to kick, 0 none.
+    pub(crate) kick_votes: [i32; MAX_PLAYERS],
+    /// `CHalfLifeMultiplay::m_iMapVotes[1..=100]`: the votes each map of the cycle was last
+    /// counted with (`CountMapVotes`); index 0 is unused.
+    pub(crate) map_vote_counts: [i32; vote::MAX_MAP_VOTES + 1],
     /// Recorded practice bullet impacts and wallbang exits (`sv_showimpacts`).
     pub practice_impacts: std::collections::VecDeque<PracticeImpact>,
     /// Per-round `[attacker_slot][victim_slot]` damage ledger for `sv_damage_print`.
@@ -171,7 +175,7 @@ pub struct GameState {
     /// Built-in KZ checkpoints, map timer leaderboard, and server-side JumpStats.
     pub kz: kz::KzState,
     /// `CVoiceGameMgr`: bans and voice masks.
-    pub voice: voice::VoiceMgr,
+    pub(crate) voice: voice::VoiceMgr,
     /// Optional ABI v2 ReAPI hook receiver installed by a mod host (`None` in vanilla).
     pub(crate) hook_sink: Option<Box<dyn mod_hooks::CsHookSink>>,
     /// Declarative custom weapons registered by mods and per-player active weapon bindings.
@@ -215,8 +219,9 @@ impl GameState {
             bodyque: Vec::new(),
             bodyque_head: 0,
             world_sounds: Vec::new(),
-            map_votes: [None; MAX_PLAYERS],
-            kick_votes: [None; MAX_PLAYERS],
+            map_votes: [0; MAX_PLAYERS],
+            kick_votes: [0; MAX_PLAYERS],
+            map_vote_counts: [0; vote::MAX_MAP_VOTES + 1],
             practice_impacts: std::collections::VecDeque::new(),
             round_damage: [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS],
             damage_printed: [false; MAX_PLAYERS],
@@ -255,8 +260,9 @@ impl GameState {
         self.bodyque.clear();
         self.bodyque_head = 0;
         self.world_sounds.clear();
-        self.map_votes = [None; MAX_PLAYERS];
-        self.kick_votes = [None; MAX_PLAYERS];
+        self.map_votes = [0; MAX_PLAYERS];
+        self.kick_votes = [0; MAX_PLAYERS];
+        self.map_vote_counts = [0; vote::MAX_MAP_VOTES + 1];
         self.practice_impacts.clear();
         self.round_damage = [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS];
         self.damage_printed = [false; MAX_PLAYERS];

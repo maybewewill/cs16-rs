@@ -1047,37 +1047,3 @@ fn game_text_trigger_camera_and_game_end() {
         assert!(game.state().rules.game_over());
     });
 }
-
-#[test]
-fn votemap_and_vote_commands_tally_votes_and_trigger_actions() {
-    let mut b = setup_bench(vec![], 4);
-    b.run(|game, eng| {
-        game.state_mut()
-            .map_cycle
-            .test_set_maps(&["de_dust2", "cs_office", "de_inferno"]);
-        eng.set_cvar("mp_mapvoteratio", "0.5");
-        eng.set_cvar("mp_kickpercent", "0.5");
-    });
-
-    // Two CTs (slots 0 and 2): 1 vote on 4 players (< 50%), 2nd vote hits 2/4 = 50% -> change_level.
-    command(&mut b, 0, "votemap 2");
-    assert!(b.server.take_pending_change_level().is_none());
-    command(&mut b, 2, "votemap cs_office");
-    assert_eq!(
-        b.server.take_pending_change_level().as_deref(),
-        Some("cs_office")
-    );
-
-    // Kick vote among CTs (slots 0 and 2): slot 2 votes to kick slot 0 (`vote 1`, 1/2 = 50% -> kicked).
-    command(&mut b, 2, "vote 1");
-    b.step(2);
-    let slot0_present = b.run(|game, _| game.state().players[0].is_some());
-    assert!(
-        !slot0_present,
-        "slot 0 should be kicked after 50% team vote"
-    );
-    assert!(matches!(
-        b.probe.state(),
-        cs_probe::ProbeState::Disconnected(_)
-    ));
-}

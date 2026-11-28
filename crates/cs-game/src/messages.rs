@@ -715,7 +715,7 @@ fn init_hud(g: &GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let force_cam = [
         u8::from(eng.cvar_f32("mp_forcecamera") != 0.0),
         u8::from(eng.cvar_f32("mp_forcechasecam") != 0.0),
-        u8::from(eng.cvar_f32("mp_fadetoblack") == 1.0),
+        u8::from(eng.cvar_f32("mp_fadetoblack") != 0.0),
     ];
     send_raw(eng, MsgDest::One(slot), "ForceCam", &force_cam);
     // A player that enters while the scoreboard is up sees it too.

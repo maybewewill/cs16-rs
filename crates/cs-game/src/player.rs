@@ -514,6 +514,11 @@ pub struct Player {
     /// `m_flLastCommandTime[CMD_LISTMAPS]`: `listmaps` answers when the server time reaches
     /// this.
     pub(crate) next_listmaps: f64,
+    /// `m_flLastCommandTime[CMD_VOTEMAP]` (`+0x9A0`) and `[CMD_LISTPLAYERS]` (`+0x9A8`).
+    pub(crate) next_votemap: f64,
+    pub(crate) next_listplayers: f64,
+    /// `m_flNextVoteTime` (`+0x35C`): `vote` and `votemap` both wait for it (3 seconds).
+    pub(crate) next_vote_time: f64,
     /// `m_blindUntilTime`: server time the flashbang's blindness counts as over, for the status
     /// bar (`UpdateStatusBar` names no target while it lasts). `Blind` sets it, `Spawn` clears
     /// it (`player.cpp` 5894, 8259, read 2026-11-22).
@@ -695,6 +700,9 @@ impl Player {
             is_vip: false,
             time_check_allowed: 0,
             next_listmaps: 0.0,
+            next_votemap: 0.0,
+            next_listplayers: 0.0,
+            next_vote_time: 0.0,
             blind_until_time: 0.0,
             blind_start_time: 0.0,
             blind_hold_time: 0.0,
@@ -4201,9 +4209,10 @@ pub(crate) fn client_command(
         "say_team" => crate::chat::say_command(g, eng, slot, argv, true),
         "ignoremsg" => crate::chat::ignore_msg_command(g, eng, slot),
         "timeleft" => rules::timeleft_command(g, eng, slot),
-        "listmaps" => rules::listmaps_command(g, eng, slot),
-        "votemap" => rules::votemap_command(g, eng, slot, argv),
-        "vote" => rules::vote_command(g, eng, slot, argv),
+        "listmaps" => crate::vote::listmaps_command(g, eng, slot),
+        "listplayers" => crate::vote::listplayers_command(g, eng, slot),
+        "votemap" => crate::vote::votemap_command(g, eng, slot, argv),
+        "vote" => crate::vote::vote_command(g, eng, slot, argv),
         "become_vip" => crate::vip::become_vip_command(g, eng, slot),
         _ => {
             // Distinct commands, so the order of `ClientCommand_` (`ignorerad`, the observer
