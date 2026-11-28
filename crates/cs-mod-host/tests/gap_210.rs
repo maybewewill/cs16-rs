@@ -17,10 +17,12 @@ use cs_mod_api::{
     Permissions, VfxOp,
 };
 use cs_mod_host::natives::{ActiveEvent, ClientSnap, EngineOp, EngineSnapshot, EntitySnap};
-use cs_mod_host::server_host::split_server_exec_commands;
+use cs_mod_host::runtime::ModExecContext;
+use cs_mod_host::server_host::{split_server_exec_cfg, split_server_exec_commands};
 use cs_mod_host::{
-    ClientModHost, ClientModStatus, LoadedPackage, ModRuntime, ModStatus, ModdedGame,
-    ServerModHost, WasmiRuntime, compile_wat_to_wasm, load_package_dir,
+    ClientModHost, ClientModStatus, LoadedPackage, ModCallOutcome, ModInstance, ModRuntime,
+    ModStatus, ModdedGame, PythonModRuntime, RuntimeError, ServerModHost, WasmiRuntime,
+    compile_wat_to_wasm, load_package_dir,
 };
 use cs_proto48::crypto::md5_hex;
 use cs_proto48::delta::DeltaRegistry;
@@ -323,6 +325,334 @@ mp_timelimit 35; banid 0 VALVE_0:1:42 kick"#,
         conn2.state(),
         &ConnState::InGame,
         "banned player must not be allowed to reconnect"
+    );
+}
+
+#[test]
+fn gap_210_server_exec_large_cfg_past_1024_bytes_and_unclosed_quote_newline_reset() {
+    // 1. Direct splitter check: unclosed `"` on line 1 MUST reset on `\n` and `\r\n` so line 2 runs.
+    assert_eq!(
+        split_server_exec_commands("hostname \"unclosed\nsv_gravity 400"),
+        vec!["hostname \"unclosed", "sv_gravity 400"]
+    );
+    assert_eq!(
+        split_server_exec_commands("hostname \"unclosed\r\nsv_gravity 450; mp_friendlyfire 1"),
+        vec!["hostname \"unclosed", "sv_gravity 450", "mp_friendlyfire 1"]
+    );
+
+    // 2. Build a >1600-byte `.cfg` file with comments/CVars pushing `mp_friendlyfire 1` past byte
+    //    1200, plus an unclosed quote line followed by `sv_gravity 400` and `mp_timelimit 55`.
+    let mut large_cfg = String::new();
+    for i in 0..32 {
+        large_cfg.push_str(&format!(
+            "// padding comment line {i:02} — ensures cfg exceeds 1024 bytes\n"
+        ));
+    }
+    assert!(
+        large_cfg.len() > 1200,
+        "prefix must exceed MAX_CONSOLE_LINE (1024), got {}",
+        large_cfg.len()
+    );
+    large_cfg.push_str("mp_friendlyfire 1\n");
+    large_cfg.push_str("hostname \"UnclosedBanner\n");
+    large_cfg.push_str("sv_gravity 400; mp_timelimit 55\n");
+    assert!(large_cfg.len() > 1500);
+
+    let cfg_cmds = split_server_exec_cfg(&large_cfg);
+    assert!(
+        cfg_cmds.iter().any(|c| c == "mp_friendlyfire 1"),
+        "split_server_exec_cfg must preserve commands past byte 1200: {cfg_cmds:?}"
+    );
+    assert!(
+        cfg_cmds.iter().any(|c| c == "sv_gravity 400"),
+        "unclosed quote must not swallow subsequent cfg lines: {cfg_cmds:?}"
+    );
+    assert!(cfg_cmds.iter().any(|c| c == "mp_timelimit 55"));
+
+    // 3. End-to-end live server test executing `exec large.cfg` via EngineOp::ServerExec.
+    let cfg_dir = temp_wasm_build_root().join("server_exec_large_cfgs");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("large.cfg"), &large_cfg).unwrap();
+
+    let wat = r#"
+(module
+  (import "cs16_mod" "hook_register" (func $hook_reg (param i32 i32 i32) (result i32)))
+  (import "cs16_mod" "register_command" (func $reg_cmd (param i32 i32) (result i32)))
+  (import "cs16_mod" "server_exec" (func $sv_exec (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "run_bigcfg")
+  (data (i32.const 32) "exec large.cfg")
+  (func (export "cs_mod_init") (result i32)
+    (drop (call $hook_reg (i32.const 7) (i32.const 0) (i32.const 0)))
+    (drop (call $reg_cmd (i32.const 0) (i32.const 10)))
+    (i32.const 0)
+  )
+  (func (export "cs_mod_hook") (param $hook i32) (param $phase i32) (result i32)
+    (drop (call $sv_exec (i32.const 32) (i32.const 14)))
+    (i32.const 1)
+  )
+)
+"#;
+    let mut host = ServerModHost::new();
+    host.set_configs_dir(&cfg_dir);
+    host.load_package(make_wat_pkg(
+        "bigcfg_tester",
+        Permissions::from_bits_truncate((Permission::Commands as u32) | (Permission::Cvars as u32)),
+        wat,
+    ))
+    .unwrap();
+
+    let mut server = Server::new(
+        ServerConfig {
+            max_clients: 4,
+            ..ServerConfig::default()
+        },
+        ServerMap::stub("de_dust2"),
+        ModdedGame::new(WalkGame::new(MoveParams::default()), host),
+        DeltaRegistry::cs16_default(),
+        CVarRegistry::new_with_defaults(),
+    );
+
+    let mut hub = LoopbackHub::new();
+    let ep = hub.connect();
+    let mut conn = Connection::new(
+        ep,
+        PeerAddr::Loopback(0),
+        ConnectionConfig::new("alice", 76_561_197_960_265_739, &md5_hex(b"bigcfg")),
+    );
+    conn.connect();
+    let mut now = 0.0;
+    for _ in 0..250 {
+        now += 0.01;
+        conn.pump(now);
+        server.frame(&mut hub, now);
+        if conn.state() == &ConnState::InGame {
+            break;
+        }
+    }
+    assert_eq!(conn.state(), &ConnState::InGame);
+
+    conn.send_stringcmd("run_bigcfg");
+    pump_walk(&mut server, &mut hub, &mut conn, &mut now, 10);
+
+    assert_eq!(
+        server.cvar_i32("mp_friendlyfire"),
+        1,
+        "command past byte 1200 in >1500B cfg must execute"
+    );
+    assert_eq!(
+        server.cvar_i32("sv_gravity"),
+        400,
+        "line following unclosed quote in cfg must execute"
+    );
+    assert_eq!(server.cvar_i32("mp_timelimit"), 55);
+}
+
+struct DummyPyInstance;
+
+impl ModInstance for DummyPyInstance {
+    fn call_init(&mut self, _ctx: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn call_hook(
+        &mut self,
+        _hook: HookId,
+        _phase: HookPhase,
+        _ctx: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn call_timer(
+        &mut self,
+        _cb_id: i32,
+        _arg: i32,
+        _ctx: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn call_client_hud(
+        &mut self,
+        _dt_ms: i32,
+        _ctx: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn call_client_usermsg(
+        &mut self,
+        _ctx: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn call_client_input(
+        &mut self,
+        _key: i32,
+        _pressed: bool,
+        _ctx: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
+        Ok(ModCallOutcome::default())
+    }
+    fn memory_bytes(&self) -> usize {
+        1024
+    }
+}
+
+struct DummyPyRuntime;
+
+impl ModRuntime for DummyPyRuntime {
+    fn name(&self) -> &'static str {
+        "dummy-python"
+    }
+    fn instantiate(
+        &self,
+        _mod_id: &str,
+        _wasm_or_wat: &[u8],
+        _permissions: Permissions,
+        _max_memory_bytes: usize,
+    ) -> Result<Box<dyn ModInstance>, RuntimeError> {
+        Ok(Box::new(DummyPyInstance))
+    }
+}
+
+impl PythonModRuntime for DummyPyRuntime {
+    fn synthesize_manifest(
+        &self,
+        mod_id_fallback: &str,
+        file_name: &str,
+        _source: &str,
+    ) -> Result<ModManifest, String> {
+        Ok(ModManifest {
+            id: mod_id_fallback.to_string(),
+            name: mod_id_fallback.to_string(),
+            version: "1.0.0".to_string(),
+            api_version: cs_mod_api::ABI_VERSION,
+            side: cs_mod_api::ModSide::Server,
+            entry_server: Some(file_name.to_string()),
+            entry_client: None,
+            dependencies: Vec::new(),
+            permissions: Permissions::from_bits_truncate(0),
+            http_hosts: Vec::new(),
+            assets: Vec::new(),
+            custom_usermsgs: Vec::new(),
+            fuel_per_frame: DEFAULT_FUEL_PER_FRAME,
+            max_memory_bytes: DEFAULT_MEMORY_BYTES,
+        })
+    }
+}
+
+#[test]
+fn gap_210_server_exec_mod_unload_clears_py_watch_and_blocks_autoreload() {
+    let py_dir = temp_wasm_build_root().join("server_exec_py_unload");
+    std::fs::create_dir_all(&py_dir).unwrap();
+    let victim_path = py_dir.join("py_watch_victim.py");
+    let keeper_path = py_dir.join("py_watch_keeper.py");
+    std::fs::write(&victim_path, "# v1 victim\n").unwrap();
+    std::fs::write(&keeper_path, "# v1 keeper\n").unwrap();
+
+    let wat = r#"
+(module
+  (import "cs16_mod" "hook_register" (func $hook_reg (param i32 i32 i32) (result i32)))
+  (import "cs16_mod" "register_command" (func $reg_cmd (param i32 i32) (result i32)))
+  (import "cs16_mod" "server_exec" (func $sv_exec (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "do_unload")
+  (data (i32.const 32) "mod_unload py_watch_victim")
+  (func (export "cs_mod_init") (result i32)
+    (drop (call $hook_reg (i32.const 7) (i32.const 0) (i32.const 0)))
+    (drop (call $reg_cmd (i32.const 0) (i32.const 9)))
+    (i32.const 0)
+  )
+  (func (export "cs_mod_hook") (param $hook i32) (param $phase i32) (result i32)
+    (drop (call $sv_exec (i32.const 32) (i32.const 26)))
+    (i32.const 1)
+  )
+)
+"#;
+
+    let mut host = ServerModHost::new();
+    host.set_python_runtime(Box::new(DummyPyRuntime));
+    let victim_id = host.load_python_file(&victim_path).expect("load victim py");
+    let keeper_id = host.load_python_file(&keeper_path).expect("load keeper py");
+    assert_eq!(victim_id, "py_watch_victim");
+    assert_eq!(keeper_id, "py_watch_keeper");
+    assert!(host.has_python_watch("py_watch_victim"));
+    assert!(host.has_python_watch("py_watch_keeper"));
+
+    host.load_package(make_wat_pkg(
+        "unloader",
+        Permissions::from_bits_truncate(Permission::Commands as u32),
+        wat,
+    ))
+    .unwrap();
+
+    let mut server = Server::new(
+        ServerConfig {
+            max_clients: 4,
+            ..ServerConfig::default()
+        },
+        ServerMap::stub("de_dust2"),
+        ModdedGame::new(WalkGame::new(MoveParams::default()), host),
+        DeltaRegistry::cs16_default(),
+        CVarRegistry::new_with_defaults(),
+    );
+
+    let mut hub = LoopbackHub::new();
+    let ep = hub.connect();
+    let mut conn = Connection::new(
+        ep,
+        PeerAddr::Loopback(0),
+        ConnectionConfig::new("admin", 76_561_197_960_265_740, &md5_hex(b"pyunl")),
+    );
+    conn.connect();
+    let mut now = 0.0;
+    for _ in 0..250 {
+        now += 0.01;
+        conn.pump(now);
+        server.frame(&mut hub, now);
+        if conn.state() == &ConnState::InGame {
+            break;
+        }
+    }
+    assert_eq!(conn.state(), &ConnState::InGame);
+
+    // Unload ONLY `py_watch_victim` via `EngineOp::ServerExec`.
+    conn.send_stringcmd("do_unload");
+    pump_walk(&mut server, &mut hub, &mut conn, &mut now, 10);
+
+    assert!(
+        !server.game_mut().host.has_python_watch("py_watch_victim"),
+        "ServerExec `mod_unload` must remove the target from py_watch"
+    );
+    assert!(
+        server.game_mut().host.has_python_watch("py_watch_keeper"),
+        "unrelated Python mod must remain in py_watch"
+    );
+    assert!(
+        server
+            .game_mut()
+            .host
+            .list_mods()
+            .iter()
+            .all(|m| m.id != "py_watch_victim"),
+        "unloaded Python mod must be removed from active load_order"
+    );
+
+    // Mutate BOTH scripts on disk (change length so stamp definitely changes) and trigger autoreload.
+    std::fs::write(&victim_path, "# v2 victim modified after mod_unload\n").unwrap();
+    std::fs::write(&keeper_path, "# v2 keeper modified while active\n").unwrap();
+    let reloaded = server.game_mut().host.poll_autoreload(now + 5.0, true);
+    assert_eq!(
+        reloaded,
+        vec![("py_watch_keeper".to_string(), Ok(()))],
+        "poll_autoreload must reload keeper and MUST NOT resurrect unloaded victim"
+    );
+    assert!(
+        server
+            .game_mut()
+            .host
+            .list_mods()
+            .iter()
+            .all(|m| m.id != "py_watch_victim"),
+        "unloaded Python mod must NOT resurrect after poll_autoreload"
     );
 }
 
