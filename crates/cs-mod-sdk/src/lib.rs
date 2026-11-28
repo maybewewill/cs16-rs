@@ -69,7 +69,10 @@ mod tests {
         assert_eq!(CS_MOD_INIT_SYMBOL, "on_init");
         assert_eq!(CS_MOD_HOOK_ON_FRAME, ("start_frame", "pre"));
         assert_eq!(CS_MOD_HOOK_ON_DAMAGE, ("player_take_damage", "pre"));
-        assert_eq!(CS_MOD_HOOK_ON_DAMAGE_SPEC, ("player_take_damage", "pre", -5));
+        assert_eq!(
+            CS_MOD_HOOK_ON_DAMAGE_SPEC,
+            ("player_take_damage", "pre", -5)
+        );
         assert_eq!(CS_MOD_CHAT_ON_GUNS_CHAT, &["/guns", "!guns"]);
         assert!(on_guns_chat_matches_chat("/guns ak47"));
         assert!(on_guns_chat_matches_chat("  !GUNS  "));
@@ -89,14 +92,19 @@ mod tests {
         bridge.add_player(1, "Ivan");
         bridge.set_player_lang(1, "ru");
         bridge.set_player_admin_flags(0, AdminFlags::parse_str("abct"));
-        bridge.lang_load_toml(
-            "[en]\nGREET = \"Hello {name}!\"\n[ru]\nGREET = \"Привет, {name}!\"\n",
-        );
+        bridge
+            .lang_load_toml("[en]\nGREET = \"Hello {name}!\"\n[ru]\nGREET = \"Привет, {name}!\"\n");
 
         let alice = Player::new(0);
         let ivan = Player::new(1);
-        assert_eq!(alice.tr(&bridge, "GREET", &[("name", "Alice")]), "Hello Alice!");
-        assert_eq!(ivan.tr(&bridge, "GREET", &[("name", "Ivan")]), "Привет, Ivan!");
+        assert_eq!(
+            alice.tr(&bridge, "GREET", &[("name", "Alice")]),
+            "Hello Alice!"
+        );
+        assert_eq!(
+            ivan.tr(&bridge, "GREET", &[("name", "Ivan")]),
+            "Привет, Ivan!"
+        );
         assert!(alice.has_flag(&bridge, 't'));
         assert!(!ivan.has_flag(&bridge, 't'));
 
@@ -112,9 +120,34 @@ mod tests {
         assert!(bridge.players[&0].items.iter().any(|w| w == "weapon_ak47"));
 
         // 1-line VFX builder
-        vfx::shockwave_ring(&mut bridge, [1.0, 2.0, 3.0], 200.0, [0, 255, 255, 200], 8, 10, None);
-        vfx::laser_beam(&mut bridge, [0.0; 3], [100.0, 0.0, 0.0], [255, 0, 0, 255], 5, 4, 0, None);
-        vfx::aura_light(&mut bridge, [10.0, 20.0, 30.0], 24, [255, 200, 50], 10, 5, Some(0));
+        vfx::shockwave_ring(
+            &mut bridge,
+            [1.0, 2.0, 3.0],
+            200.0,
+            [0, 255, 255, 200],
+            8,
+            10,
+            None,
+        );
+        vfx::laser_beam(
+            &mut bridge,
+            [0.0; 3],
+            [100.0, 0.0, 0.0],
+            [255, 0, 0, 255],
+            5,
+            4,
+            0,
+            None,
+        );
+        vfx::aura_light(
+            &mut bridge,
+            [10.0, 20.0, 30.0],
+            24,
+            [255, 200, 50],
+            10,
+            5,
+            Some(0),
+        );
         assert_eq!(bridge.vfx_ops.len(), 3);
 
         // Classic raw MenuBuilder + ABI v2 PaginatedMenu
@@ -152,7 +185,10 @@ mod tests {
         assert_eq!(bridge.register_custom_weapon(&spec), 0);
         alice.give_custom_weapon(&mut bridge, "golden_ak47");
         assert_eq!(bridge.custom_weapons.len(), 1);
-        assert_eq!(bridge.given_custom_weapons, vec![(0, "golden_ak47".to_string())]);
+        assert_eq!(
+            bridge.given_custom_weapons,
+            vec![(0, "golden_ak47".to_string())]
+        );
 
         // VGUI2 HudCanvas
         let mut canvas = HudCanvas::new();
@@ -185,14 +221,19 @@ mod tests {
     fn wire_helpers_pack_and_parse_exact_host_formats() {
         assert_eq!(pack_rgba([0x12, 0x34, 0x56, 0x78]), 0x1234_5678_u32 as i32);
         assert_eq!(pack_rgb([0xAA, 0xBB, 0xCC]), 0x00AA_BBCC);
-        assert_eq!(encode_lang_args(&[("weapon", "AK-47"), ("cost", "2500")]), "weapon=AK-47\ncost=2500");
+        assert_eq!(
+            encode_lang_args(&[("weapon", "AK-47"), ("cost", "2500")]),
+            "weapon=AK-47\ncost=2500"
+        );
 
-        let (entry, total) = parse_leaderboard_rank_row("STEAM_1", "2\t15\t120.5\t{\"k\":10}").unwrap();
+        let (entry, total) =
+            parse_leaderboard_rank_row("STEAM_1", "2\t15\t120.5\t{\"k\":10}").unwrap();
         assert_eq!(entry.rank, 2);
         assert_eq!(total, 15);
         assert_eq!(entry.score, 120.5);
 
-        let rows = parse_leaderboard_top_rows("1\tSTEAM_2\t200\t{}\n2\tSTEAM_1\t120.5\t{\"k\":10}\n");
+        let rows =
+            parse_leaderboard_top_rows("1\tSTEAM_2\t200\t{}\n2\tSTEAM_1\t120.5\t{\"k\":10}\n");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].key, "STEAM_2");
         assert_eq!(rows[1].rank, 2);

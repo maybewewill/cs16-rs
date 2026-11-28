@@ -13,15 +13,12 @@ use glam::Vec3;
 
 /// A model entity at `origin` with `flags`, made by the engine alone (the game has no class for
 /// it), owned by `owner`.
-fn spawn_model_entity(
-    b: &mut Bench,
-    origin: Vec3,
-    flags: u32,
-    owner: Option<EdictId>,
-) -> EdictId {
+fn spawn_model_entity(b: &mut Bench, origin: Vec3, flags: u32, owner: Option<EdictId>) -> EdictId {
     b.run(move |_, eng| {
         let id = eng.create_entity("test_prop").expect("an edict");
-        let model = eng.model_index("models/w_weaponbox.mdl").expect("precached by the weapons");
+        let model = eng
+            .model_index("models/w_weaponbox.mdl")
+            .expect("precached by the weapons");
         let v = eng.ent_mut(id).expect("live");
         v.modelindex = model;
         v.flags |= flags;
@@ -37,7 +34,10 @@ fn a_spectator_flagged_entity_is_sent_to_nobody_but_itself() {
     b.step(30);
     let prop = spawn_model_entity(&mut b, Vec3::new(50.0, 0.0, 0.0), 0, None);
     b.step(30);
-    assert!(b.probe.entities().contains_key(&prop.index), "a plain entity is sent");
+    assert!(
+        b.probe.entities().contains_key(&prop.index),
+        "a plain entity is sent"
+    );
     b.run(move |_, eng| eng.ent_mut(prop).unwrap().flags |= FL_SPECTATOR);
     b.step(30);
     assert!(
@@ -56,7 +56,12 @@ fn skiplocalhost_hides_an_owned_entity_from_a_predicting_owner_only() {
     let mut b = Bench::stub(stub_spawns());
     b.step(30);
     let owner = b.run(|_, eng| eng.client_edict(0));
-    let prop = spawn_model_entity(&mut b, Vec3::new(50.0, 0.0, 0.0), FL_SKIPLOCALHOST, Some(owner));
+    let prop = spawn_model_entity(
+        &mut b,
+        Vec3::new(50.0, 0.0, 0.0),
+        FL_SKIPLOCALHOST,
+        Some(owner),
+    );
     b.step(30);
     assert!(
         !b.probe.entities().contains_key(&prop.index),
@@ -70,9 +75,17 @@ fn skiplocalhost_hides_an_owned_entity_from_a_predicting_owner_only() {
     );
     b.step(30);
     let owner = b.run(|_, eng| eng.client_edict(0));
-    let prop = spawn_model_entity(&mut b, Vec3::new(50.0, 0.0, 0.0), FL_SKIPLOCALHOST, Some(owner));
+    let prop = spawn_model_entity(
+        &mut b,
+        Vec3::new(50.0, 0.0, 0.0),
+        FL_SKIPLOCALHOST,
+        Some(owner),
+    );
     b.step(30);
-    assert!(b.probe.entities().contains_key(&prop.index), "`cl_lw 0`: sent");
+    assert!(
+        b.probe.entities().contains_key(&prop.index),
+        "`cl_lw 0`: sent"
+    );
 }
 
 #[test]
@@ -82,7 +95,11 @@ fn the_local_players_origin_is_not_sent() {
     b.step(30);
     let origin = b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().origin);
     assert_ne!(origin, Vec3::ZERO, "the player stands on a spawn point");
-    let state = b.probe.entities().get(&1).expect("the player is in its own packet");
+    let state = b
+        .probe
+        .entities()
+        .get(&1)
+        .expect("the player is in its own packet");
     // `Player_Encode`: "Never send origin to local player, it's sent with more resolution in
     // clientdata_t structure": the client never got a value for it.
     assert_eq!(state.origin, Vec3::ZERO);
@@ -97,7 +114,11 @@ fn an_entity_keeps_its_place_in_the_packet_for_a_second_out_of_the_pvs() {
     let mut b = Bench::stub(stub_spawns());
     b.step(30);
     let prop = spawn_model_entity(&mut b, Vec3::new(50.0, 0.0, 0.0), 0, None);
-    let leaves = LinkSnapshot { leafnums: vec![3, 4], headnode: -1, area: None };
+    let leaves = LinkSnapshot {
+        leafnums: vec![3, 4],
+        headnode: -1,
+        area: None,
+    };
     let ask = move |game: &mut cs_game::CsGame,
                     eng: &mut cs_engine::EngineApi<'_>,
                     in_pvs: bool,
@@ -120,14 +141,27 @@ fn an_entity_keeps_its_place_in_the_packet_for_a_second_out_of_the_pvs() {
     let l = leaves.clone();
     assert!(b.run(move |g, eng| ask(g, eng, true, &l)));
     let l = leaves.clone();
-    assert!(b.run(move |g, eng| ask(g, eng, false, &l)), "less than a second after it was seen");
+    assert!(
+        b.run(move |g, eng| ask(g, eng, false, &l)),
+        "less than a second after it was seen"
+    );
     // More than a second later it is out (the frames are 10 ms).
     b.step(105);
     let l = leaves.clone();
-    assert!(!b.run(move |g, eng| ask(g, eng, false, &l)), "more than a second after");
+    assert!(
+        !b.run(move |g, eng| ask(g, eng, false, &l)),
+        "more than a second after"
+    );
     // Seen again, then the viewer's leaves change: the history is forgotten.
     let l = leaves.clone();
     assert!(b.run(move |g, eng| ask(g, eng, true, &l)));
-    let other = LinkSnapshot { leafnums: vec![9], headnode: -1, area: None };
-    assert!(!b.run(move |g, eng| ask(g, eng, false, &other)), "other leaves: the history is reset");
+    let other = LinkSnapshot {
+        leafnums: vec![9],
+        headnode: -1,
+        area: None,
+    };
+    assert!(
+        !b.run(move |g, eng| ask(g, eng, false, &other)),
+        "other leaves: the history is reset"
+    );
 }

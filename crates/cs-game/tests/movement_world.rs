@@ -116,7 +116,10 @@ fn drowning_as_regamedll() {
     );
     for pair in health_log.windows(2) {
         let gap = pair[1].0 - pair[0].0;
-        assert!((0.99..=1.03).contains(&gap), "pains {gap} s apart: {health_log:?}");
+        assert!(
+            (0.99..=1.03).contains(&gap),
+            "pains {gap} s apart: {health_log:?}"
+        );
     }
 
     // Out of the water: the drowning damage (3 + 4 + 5 + 5 = 17) is given back, up to 10 points
@@ -153,7 +156,11 @@ fn observer_roams_and_chases_through_pm() {
     }
     let flying = b.run(|_, eng| vars(eng, 0));
     assert!(flying.origin.x > before.x + 30.0, "{:?}", flying.origin);
-    assert!(flying.velocity.length() <= 100.0 + 0.01, "{:?}", flying.velocity);
+    assert!(
+        flying.velocity.length() <= 100.0 + 0.01,
+        "{:?}",
+        flying.velocity
+    );
     assert!(flying.velocity.length() > 80.0, "{:?}", flying.velocity);
 
     // Chase: a player to follow, far from the observer (past the 256 units the movement's
@@ -178,13 +185,25 @@ fn observer_roams_and_chases_through_pm() {
     let (me, target2) = b.run(|_, eng| (vars(eng, 0), vars(eng, 1)));
     assert_eq!(target.origin, target2.origin);
     assert_eq!(me.origin, target2.origin);
-    assert_eq!(me.velocity, Vec3::ZERO, "a chasing observer has no velocity");
+    assert_eq!(
+        me.velocity,
+        Vec3::ZERO,
+        "a chasing observer has no velocity"
+    );
 }
 
 /// The footstep sample indices, by name, as the server precached them.
 fn step_sample_indices(eng: &EngineApi<'_>) -> Vec<u16> {
     let mut v = Vec::new();
-    for (family, n) in [("step", 4), ("metal", 4), ("dirt", 4), ("duct", 4), ("grate", 4), ("tile", 5), ("snow", 4)] {
+    for (family, n) in [
+        ("step", 4),
+        ("metal", 4),
+        ("dirt", 4),
+        ("duct", 4),
+        ("grate", 4),
+        ("tile", 5),
+        ("snow", 4),
+    ] {
         for i in 1..=n {
             if let Some(index) = eng.sound_index(&format!("player/pl_{family}{i}.wav")) {
                 v.push(index);
@@ -218,7 +237,11 @@ fn footsteps_reach_others_not_self() {
         let spot = (0..16)
             .map(|i| i as f32 * 22.5f32)
             .map(|yaw| Vec3::new(yaw.to_radians().cos(), yaw.to_radians().sin(), 0.0))
-            .find(|dir| eng.trace_hull(start, start + *dir * 60.0, Hull::Standing).fraction >= 1.0)
+            .find(|dir| {
+                eng.trace_hull(start, start + *dir * 60.0, Hull::Standing)
+                    .fraction
+                    >= 1.0
+            })
             .map_or(start, |dir| start + dir * 48.0);
         game.place_player(eng, 1, spot);
         step_sample_indices(eng)
@@ -234,7 +257,9 @@ fn footsteps_reach_others_not_self() {
             .map(|i| i as f32 * 22.5)
             .find(|&yaw| {
                 let dir = Vec3::new(yaw.to_radians().cos(), yaw.to_radians().sin(), 0.0);
-                eng.trace_hull(start, start + dir * 300.0, Hull::Standing).fraction >= 1.0
+                eng.trace_hull(start, start + dir * 300.0, Hull::Standing)
+                    .fraction
+                    >= 1.0
             })
             .expect("room to run");
         for _ in 0..120 {
@@ -250,8 +275,15 @@ fn footsteps_reach_others_not_self() {
             .filter(|m| matches!(m, SvcMessage::Sound(s) if s.entity == 1 && indices.contains(&s.sound_index)))
             .count()
     };
-    assert!(steps_heard(other.messages()) > 0, "the other player hears the runner's steps");
-    assert_eq!(steps_heard(b.probe.messages()), 0, "the runner does not hear its own steps");
+    assert!(
+        steps_heard(other.messages()) > 0,
+        "the other player hears the runner's steps"
+    );
+    assert_eq!(
+        steps_heard(b.probe.messages()),
+        0,
+        "the runner does not hear its own steps"
+    );
 }
 
 /// Teleports the player of slot 0 to `origin` and runs `n` commands of `c`, returning what each
@@ -343,7 +375,10 @@ fn a_ladder_is_climbed_on_a_real_map() {
     // decomposition turns it into 200 along the ladder's vertical (`normal x perp` = +z), with
     // nothing lateral. Allow 0.5 for `cos`/`sin` of the yaw in single precision.
     let up = drive(&mut b, origin, 10, cmd(10, IN_FORWARD, 200.0, yaw));
-    let first = up.iter().find(|r| r.0 == MOVETYPE_FLY).expect("on the ladder");
+    let first = up
+        .iter()
+        .find(|r| r.0 == MOVETYPE_FLY)
+        .expect("on the ladder");
     assert!((first.2.z - 200.0).abs() < 0.5, "climb speed {:?}", first.2);
     assert!(first.2.truncate().length() < 0.5, "lateral {:?}", first.2);
     assert!(up.last().unwrap().1.z > origin.z + 10.0, "climbs");
@@ -351,10 +386,22 @@ fn a_ladder_is_climbed_on_a_real_map() {
     // Looking `pitch` down, the same command is `forward = 200 * (cos, -sin)` of the view:
     // into the face 200 cos(pitch), vertical -200 sin(pitch); the conversion adds
     // +200 cos(pitch) up, so z = 200 (cos - sin): at 60 degrees -73.2, a descent.
-    let down = drive(&mut b, origin, 10, look(60.0, cmd(10, IN_FORWARD, 200.0, yaw)));
-    let first = down.iter().find(|r| r.0 == MOVETYPE_FLY).expect("on the ladder");
+    let down = drive(
+        &mut b,
+        origin,
+        10,
+        look(60.0, cmd(10, IN_FORWARD, 200.0, yaw)),
+    );
+    let first = down
+        .iter()
+        .find(|r| r.0 == MOVETYPE_FLY)
+        .expect("on the ladder");
     let expected = 200.0 * (60.0f32.to_radians().cos() - 60.0f32.to_radians().sin());
-    assert!((first.2.z - expected).abs() < 1.0, "{:?} expected z {expected}", first.2);
+    assert!(
+        (first.2.z - expected).abs() < 1.0,
+        "{:?} expected z {expected}",
+        first.2
+    );
     assert!(first.2.z < -60.0);
     assert!(down.last().unwrap().1.z < origin.z, "descends");
 }
@@ -373,7 +420,11 @@ const SINK_TRAVEL: f32 = 72.0;
 fn find_pool(vfs: &cs_vfs::Vfs, last_resort: &str) -> Option<(String, Bench, Vec<Vec3>)> {
     let mut names = vfs.list_maps();
     names.retain(|n| n != last_resort);
-    names.sort_by_key(|n| !["cs_", "de_", "as_", "es_"].iter().any(|p| n.starts_with(p)));
+    names.sort_by_key(|n| {
+        !["cs_", "de_", "as_", "es_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+    });
     names.push(last_resort.to_string());
     for name in names {
         if !vfs.exists(&format!("maps/{name}.bsp")) {
@@ -461,12 +512,20 @@ fn water_is_swum_on_a_real_map() {
         // 200 - speed)`, so the speed settles at 200 (192 + 8).
         let swim = drive(&mut b, spot, 40, cmd(10, IN_FORWARD, 250.0, 0.0));
         let wet = swim.iter().filter(|r| r.3 >= 2).count();
-        assert!(wet * 5 >= swim.len() * 4, "in the water for {wet} of {} commands", swim.len());
+        assert!(
+            wet * 5 >= swim.len() * 4,
+            "in the water for {wet} of {} commands",
+            swim.len()
+        );
         let travelled = (swim.last().unwrap().1 - spot).truncate().length();
         assert!(travelled > 20.0, "swam {travelled}");
         let speed = swim.last().unwrap().2.truncate().length();
         assert!((199.0..=200.01).contains(&speed), "swim speed {speed}");
-        assert!(swim[0].2.length() < 20.0, "starts from rest: {:?}", swim[0].2);
+        assert!(
+            swim[0].2.length() < 20.0,
+            "starts from rest: {:?}",
+            swim[0].2
+        );
 
         // Jumping in water: `PM_Jump` sets `velocity.z = 100`; `PM_WaterMove` friction takes 4%
         // of it: 96 on the first command, which then rises by 0.96 a command.
@@ -477,7 +536,10 @@ fn water_is_swum_on_a_real_map() {
         swum = true;
         break;
     }
-    assert!(swum, "{name}: the player was in water (waterlevel 2 or more) somewhere");
+    assert!(
+        swum,
+        "{name}: the player was in water (waterlevel 2 or more) somewhere"
+    );
 }
 
 /// `func_water` spawns as `CBaseDoor::Spawn` does for a door with special contents: its `skin`
@@ -553,11 +615,29 @@ fn a_door_spawns_with_movedir_from_its_angles_and_none_left() {
     });
     let near = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-5;
     assert_eq!(seen[0].0, Vec3::ZERO, "{seen:?}");
-    assert!(near(seen[0].1, Vec3::Y), "angle 90 points along +y: {seen:?}");
-    assert_eq!((seen[1].0, seen[1].1), (Vec3::ZERO, Vec3::Z), "angle -1 is up");
-    assert_eq!((seen[2].0, seen[2].1), (Vec3::ZERO, -Vec3::Z), "angle -2 is down");
-    assert!(near(seen[3].1, Vec3::X), "angle 0 points along +x: {seen:?}");
-    assert_eq!(seen[4].0, Vec3::new(0.0, 90.0, 0.0), "a rotating door keeps its angles");
+    assert!(
+        near(seen[0].1, Vec3::Y),
+        "angle 90 points along +y: {seen:?}"
+    );
+    assert_eq!(
+        (seen[1].0, seen[1].1),
+        (Vec3::ZERO, Vec3::Z),
+        "angle -1 is up"
+    );
+    assert_eq!(
+        (seen[2].0, seen[2].1),
+        (Vec3::ZERO, -Vec3::Z),
+        "angle -2 is down"
+    );
+    assert!(
+        near(seen[3].1, Vec3::X),
+        "angle 0 points along +x: {seen:?}"
+    );
+    assert_eq!(
+        seen[4].0,
+        Vec3::new(0.0, 90.0, 0.0),
+        "a rotating door keeps its angles"
+    );
 }
 
 #[test]

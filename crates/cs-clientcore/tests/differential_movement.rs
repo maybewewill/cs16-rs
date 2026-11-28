@@ -15,7 +15,9 @@ use cs_proto48::crypto::md5_hex;
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_transport::{PeerAddr, UdpTransport};
 use cs_vfs::{Vfs, VfsConfig};
-use predict_support::{IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, Loop, map_entities, server_map, walk};
+use predict_support::{
+    IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, Loop, map_entities, server_map, walk,
+};
 
 const IN_BACK: u16 = 1 << 4;
 const IN_MOVERIGHT: u16 = 1 << 10;
@@ -104,7 +106,10 @@ fn maneuver_cmd(tick: usize) -> GoldSrcUserCmd {
 
 fn load_dust2_or_stub() -> (ServerMap, Arc<WorldCollision>) {
     if let Ok(vfs) = Vfs::discover(None, VfsConfig::default())
-        && let (Ok(bsp), Ok(raw)) = (BspMap::load(&vfs, "de_dust2"), vfs.read_bytes("maps/de_dust2.bsp"))
+        && let (Ok(bsp), Ok(raw)) = (
+            BspMap::load(&vfs, "de_dust2"),
+            vfs.read_bytes("maps/de_dust2.bsp"),
+        )
     {
         let bsp = Arc::new(bsp);
         let world = Arc::new(WorldCollision::from_bsp(&bsp));
@@ -167,11 +172,7 @@ fn differential_60s_movement_trace_matches_server_within_protocol_tolerance() {
     let mean_origin = origins.iter().sum::<f32>() / origins.len().max(1) as f32;
     let p99_vel = vels.get((vels.len() * 99) / 100).copied().unwrap_or(0.0);
 
-    let first_10s: Vec<f32> = samples
-        .iter()
-        .filter(|s| s.0 < 1000)
-        .map(|s| s.1)
-        .collect();
+    let first_10s: Vec<f32> = samples.iter().filter(|s| s.0 < 1000).map(|s| s.1).collect();
     let final_10s: Vec<f32> = samples
         .iter()
         .filter(|s| s.0 >= TRACE_TICKS - 1000)
@@ -240,10 +241,7 @@ fn differential_60s_pmove_direct_matches_server_zero_drift() {
             for _ in 0..5 {
                 l.step(None);
             }
-            let out = std::rc::Rc::new(std::cell::Cell::new((
-                glam::Vec3::ZERO,
-                glam::Vec3::ZERO,
-            )));
+            let out = std::rc::Rc::new(std::cell::Cell::new((glam::Vec3::ZERO, glam::Vec3::ZERO)));
             let sink = std::rc::Rc::clone(&out);
             l.server.game_mut().actions.push(Box::new(move |_, eng| {
                 let e = eng.ent(eng.client_edict(0)).unwrap();
@@ -274,7 +272,10 @@ fn differential_60s_pmove_direct_matches_server_zero_drift() {
         s.iter().sum::<f32>() / s.len().max(1) as f32
     };
 
-    assert_eq!(teleports, 0, "65s direct pmove trace had {teleports} teleports");
+    assert_eq!(
+        teleports, 0,
+        "65s direct pmove trace had {teleports} teleports"
+    );
     assert!(
         worst_origin <= MAX_ORIGIN_TOLERANCE,
         "65s direct worst origin error {worst_origin:.5} > {MAX_ORIGIN_TOLERANCE}"
@@ -344,7 +345,11 @@ fn differential_60s_movement_trace_against_hlds() {
                 && last_menu.as_deref() != Some(text.as_str())
             {
                 menus += 1;
-                let choice = if text.to_lowercase().contains("team") { "2" } else { "1" };
+                let choice = if text.to_lowercase().contains("team") {
+                    "2"
+                } else {
+                    "1"
+                };
                 last_menu = Some(text);
                 conn.send_stringcmd(&format!("menuselect {choice}"));
                 conn.fx_mut().hud.menu = None;

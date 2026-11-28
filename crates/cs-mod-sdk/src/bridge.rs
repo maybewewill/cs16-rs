@@ -74,10 +74,7 @@ pub fn encode_lang_args(args: &[(&str, &str)]) -> String {
 
 /// Parses the tab-delimited `"{rank}\t{total}\t{score}\t{payload}"` line returned by
 /// `cs16_mod::leaderboard_rank`.
-pub fn parse_leaderboard_rank_row(
-    key: &str,
-    raw: &str,
-) -> Option<(LeaderboardEntry, usize)> {
+pub fn parse_leaderboard_rank_row(key: &str, raw: &str) -> Option<(LeaderboardEntry, usize)> {
     let mut parts = raw.splitn(4, '\t');
     let rank = parts.next()?.parse::<usize>().ok()?;
     let total = parts.next()?.parse::<usize>().ok()?;
@@ -103,8 +100,7 @@ pub fn parse_leaderboard_top_rows(raw: &str) -> Vec<LeaderboardEntry> {
             continue;
         }
         let mut parts = line.splitn(4, '\t');
-        let (Some(rank_s), Some(key), Some(score_s)) =
-            (parts.next(), parts.next(), parts.next())
+        let (Some(rank_s), Some(key), Some(score_s)) = (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
@@ -464,14 +460,7 @@ pub trait HostBridge {
     fn hud_draw_rect(&mut self, _x: f32, _y: f32, _w: f32, _h: f32, _rgba: [u8; 4]) -> i32 {
         0
     }
-    fn hud_draw_text(
-        &mut self,
-        _x: f32,
-        _y: f32,
-        _size: f32,
-        _rgba: [u8; 4],
-        _text: &str,
-    ) -> i32 {
+    fn hud_draw_text(&mut self, _x: f32, _y: f32, _size: f32, _rgba: [u8; 4], _text: &str) -> i32 {
         0
     }
     fn hud_draw_bar(
@@ -564,7 +553,12 @@ pub trait HostBridge {
     fn leaderboard_rank(&self, _table: &str, _key: &str) -> Option<(LeaderboardEntry, usize)> {
         None
     }
-    fn leaderboard_top(&self, _table: &str, _offset: usize, _limit: usize) -> Vec<LeaderboardEntry> {
+    fn leaderboard_top(
+        &self,
+        _table: &str,
+        _offset: usize,
+        _limit: usize,
+    ) -> Vec<LeaderboardEntry> {
         Vec::new()
     }
 

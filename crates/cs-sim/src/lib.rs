@@ -18,7 +18,9 @@ mod tests {
     use cs_vfs::{Vfs, VfsConfig};
     use glam::Vec3;
 
-    use crate::pmove::{MoveInputCmd, MoveParams, PlayerMoveState, snap_spawn_to_floor, step_player_move};
+    use crate::pmove::{
+        MoveInputCmd, MoveParams, PlayerMoveState, snap_spawn_to_floor, step_player_move,
+    };
     use crate::rules::{MatchConfig, MatchWorld, PlayerInput, RoundPhase, TICK_DT};
     use crate::trace::{BspCollision, HitGroup, Hull, raycast_player_hitboxes};
     use crate::weapons::{WeaponId, compute_cs16_damage};
@@ -26,15 +28,48 @@ mod tests {
     #[test]
     fn ak47_headshot_kills_through_helmet_and_usp_respects_armor() {
         let ak = WeaponId::Ak47.spec();
-        let (hp, armor) = compute_cs16_damage(ak.damage, 400.0, ak.range_modifier, HitGroup::Head, ak.armor_ratio, 100.0, true);
-        assert!(hp >= 100.0, "AK-47 headshot should one-tap helmet, got {hp}");
+        let (hp, armor) = compute_cs16_damage(
+            ak.damage,
+            400.0,
+            ak.range_modifier,
+            HitGroup::Head,
+            ak.armor_ratio,
+            100.0,
+            true,
+        );
+        assert!(
+            hp >= 100.0,
+            "AK-47 headshot should one-tap helmet, got {hp}"
+        );
         assert!(armor > 0.0);
 
         let awp = WeaponId::Awp.spec();
-        let (awp_chest, _) = compute_cs16_damage(awp.damage, 600.0, awp.range_modifier, HitGroup::Chest, awp.armor_ratio, 100.0, true);
-        let (awp_leg, leg_armor) = compute_cs16_damage(awp.damage, 600.0, awp.range_modifier, HitGroup::LeftLeg, awp.armor_ratio, 100.0, true);
-        assert!(awp_chest >= 100.0, "AWP chest shot should one-tap, got {awp_chest}");
-        assert!(awp_leg < 100.0, "AWP leg shot should not kill, got {awp_leg}");
+        let (awp_chest, _) = compute_cs16_damage(
+            awp.damage,
+            600.0,
+            awp.range_modifier,
+            HitGroup::Chest,
+            awp.armor_ratio,
+            100.0,
+            true,
+        );
+        let (awp_leg, leg_armor) = compute_cs16_damage(
+            awp.damage,
+            600.0,
+            awp.range_modifier,
+            HitGroup::LeftLeg,
+            awp.armor_ratio,
+            100.0,
+            true,
+        );
+        assert!(
+            awp_chest >= 100.0,
+            "AWP chest shot should one-tap, got {awp_chest}"
+        );
+        assert!(
+            awp_leg < 100.0,
+            "AWP leg shot should not kill, got {awp_leg}"
+        );
         assert_eq!(leg_armor, 0.0, "Leg shots bypass armor");
     }
 
@@ -42,13 +77,31 @@ mod tests {
     fn hitbox_raycast_distinguishes_head_chest_and_legs() {
         let origin = Vec3::new(100.0, 0.0, 36.0);
         // Shoot head (z = 36 + 26 = 62)
-        let head = raycast_player_hitboxes(Vec3::new(0.0, 0.0, 62.0), Vec3::new(200.0, 0.0, 62.0), origin, 0.0, false);
+        let head = raycast_player_hitboxes(
+            Vec3::new(0.0, 0.0, 62.0),
+            Vec3::new(200.0, 0.0, 62.0),
+            origin,
+            0.0,
+            false,
+        );
         assert_eq!(head.map(|h| h.2), Some(HitGroup::Head));
         // Shoot chest (z = 36 + 10 = 46)
-        let chest = raycast_player_hitboxes(Vec3::new(0.0, 0.0, 46.0), Vec3::new(200.0, 0.0, 46.0), origin, 0.0, false);
+        let chest = raycast_player_hitboxes(
+            Vec3::new(0.0, 0.0, 46.0),
+            Vec3::new(200.0, 0.0, 46.0),
+            origin,
+            0.0,
+            false,
+        );
         assert_eq!(chest.map(|h| h.2), Some(HitGroup::Chest));
         // Shoot legs (z = 36 - 20 = 16)
-        let leg = raycast_player_hitboxes(Vec3::new(0.0, 0.0, 16.0), Vec3::new(200.0, 0.0, 16.0), origin, 0.0, false);
+        let leg = raycast_player_hitboxes(
+            Vec3::new(0.0, 0.0, 16.0),
+            Vec3::new(200.0, 0.0, 16.0),
+            origin,
+            0.0,
+            false,
+        );
         assert_eq!(leg.map(|h| h.2), Some(HitGroup::LeftLeg));
     }
 
@@ -78,7 +131,10 @@ mod tests {
         for _ in 0..20 {
             step_player_move(&mut pm, &idle, 250.0, &params, &collision, TICK_DT);
         }
-        assert!(pm.on_ground, "player should stand solidly on de_dust2 CT spawn");
+        assert!(
+            pm.on_ground,
+            "player should stand solidly on de_dust2 CT spawn"
+        );
         let start_z = pm.origin.z;
 
         // Jump and verify apex ~45 units above floor
@@ -108,10 +164,17 @@ mod tests {
                 ..MatchConfig::default()
             },
         );
-        assert!(world.nav.nodes.len() > 80, "auto BSP nav graph should cover de_dust2, got {}", world.nav.nodes.len());
+        assert!(
+            world.nav.nodes.len() > 80,
+            "auto BSP nav graph should cover de_dust2, got {}",
+            world.nav.nodes.len()
+        );
 
         let me = world.add_player("Player", SpawnTeam::CounterTerrorist, false);
-        assert!(world.buy_item(me, "deagle").is_ok(), "should buy Deagle with $800 in CT buyzone");
+        assert!(
+            world.buy_item(me, "deagle").is_ok(),
+            "should buy Deagle with $800 in CT buyzone"
+        );
         world.set_bot_quota(9);
         world.start_new_round();
         assert_eq!(world.players.len(), 10);

@@ -61,10 +61,26 @@ fn leaf(contents: i32) -> Leaf {
 /// Real flat floor BSP (`z < 0` solid across all 4 hulls) for deterministic KZ movement & LJStats.
 fn flat_floor_bsp(entities: Vec<Entity>) -> ServerMap {
     let planes = vec![
-        Plane { normal: Vec3::Z, dist: 0.0, plane_type: 2 },
-        Plane { normal: Vec3::Z, dist: 36.0, plane_type: 2 },
-        Plane { normal: Vec3::Z, dist: 32.0, plane_type: 2 },
-        Plane { normal: Vec3::Z, dist: 18.0, plane_type: 2 },
+        Plane {
+            normal: Vec3::Z,
+            dist: 0.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 36.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 32.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 18.0,
+            plane_type: 2,
+        },
     ];
     let nodes = vec![
         Node {
@@ -85,10 +101,22 @@ fn flat_floor_bsp(entities: Vec<Entity>) -> ServerMap {
         },
     ];
     let clipnodes = vec![
-        ClipNode { plane: 1, children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16] },
-        ClipNode { plane: 2, children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16] },
-        ClipNode { plane: 3, children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16] },
-        ClipNode { plane: 3, children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16] },
+        ClipNode {
+            plane: 1,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 2,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 3,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 3,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
     ];
     let leafs = vec![leaf(CONTENTS_SOLID), leaf(CONTENTS_EMPTY)];
     let models = vec![
@@ -249,7 +277,10 @@ fn kz_checkpoints_and_map_timer_workflow() {
             eng.set_origin(id, Vec3::new(i as f32, 0.0, 36.0));
             game.client_command(eng, 0, &["cp".into()]);
         }
-        assert_eq!(game.state().kz.players[0].checkpoints.len(), MAX_KZ_CHECKPOINTS);
+        assert_eq!(
+            game.state().kz.players[0].checkpoints.len(),
+            MAX_KZ_CHECKPOINTS
+        );
     });
 
     // Advance 120 frames (~1.2s) and press `counter_off` -> records top-10 run!
@@ -289,7 +320,16 @@ fn kz_non_lethal_fall_damage() {
     });
     for _ in 0..80 {
         b.run(|game, eng| {
-            run_cmd(game, eng, 0, &GoldSrcUserCmd { msec: 10, ..Default::default() }, 0);
+            run_cmd(
+                game,
+                eng,
+                0,
+                &GoldSrcUserCmd {
+                    msec: 10,
+                    ..Default::default()
+                },
+                0,
+            );
         });
     }
     b.run(|game, _| {
@@ -318,8 +358,14 @@ fn kz_teleport_keeps_velocity_and_invalidates_jumpstats() {
         assert!(game.spawn_player(eng, 0, Team::Ct, 0));
         game.end_freeze_period(eng);
         let id = eng.client_edict(0);
-        let tp = eng.find_by_classname(None, "trigger_teleport").expect("trigger_teleport");
-        eng.set_size(tp, Vec3::new(-64.0, -64.0, -64.0), Vec3::new(64.0, 64.0, 64.0));
+        let tp = eng
+            .find_by_classname(None, "trigger_teleport")
+            .expect("trigger_teleport");
+        eng.set_size(
+            tp,
+            Vec3::new(-64.0, -64.0, -64.0),
+            Vec3::new(64.0, 64.0, 64.0),
+        );
 
         // 1. Vanilla default (`sv_kz_keep_teleport_vel 0`) zeroes velocity.
         eng.ent_mut(id).unwrap().velocity = Vec3::new(350.0, 40.0, 120.0);

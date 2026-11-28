@@ -90,8 +90,14 @@ permissions = ["rpc", "storage", "commands"]
     .expect("load wasm caller");
 
     let mods = host.list_mods();
-    assert!(mods.iter().any(|m| m.id == "vip_rpc" && m.status == ModStatus::Active));
-    assert!(mods.iter().any(|m| m.id == "wasm_caller" && m.status == ModStatus::Active));
+    assert!(
+        mods.iter()
+            .any(|m| m.id == "vip_rpc" && m.status == ModStatus::Active)
+    );
+    assert!(
+        mods.iter()
+            .any(|m| m.id == "wasm_caller" && m.status == ModStatus::Active)
+    );
 
     // Modify Python file on disk -> poll_autoreload picks it up and updates version to 2.0.0
     let py_v2 = r#"
@@ -111,7 +117,11 @@ def vip_bonus(base):
     let reloaded = host.poll_autoreload(2.0, true);
     assert_eq!(reloaded.len(), 1);
     assert_eq!(reloaded[0].0, "vip_rpc");
-    assert!(reloaded[0].1.is_ok(), "autoreload failed: {:?}", reloaded[0].1);
+    assert!(
+        reloaded[0].1.is_ok(),
+        "autoreload failed: {:?}",
+        reloaded[0].1
+    );
     assert!(
         host.list_mods()
             .iter()

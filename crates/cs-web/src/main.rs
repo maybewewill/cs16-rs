@@ -7,5 +7,7 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    println!("cs-web targets wasm32-unknown-unknown. Build the web bundle with: cargo xtask web-build");
+    println!(
+        "cs-web targets wasm32-unknown-unknown. Build the web bundle with: cargo xtask web-build"
+    );
 }

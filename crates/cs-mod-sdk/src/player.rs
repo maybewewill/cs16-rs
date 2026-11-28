@@ -265,7 +265,13 @@ impl Player {
     }
 
     pub fn clear_rendering(self, host: &mut impl HostBridge) -> i32 {
-        host.player_set_rendering(self.0, render_fx::NONE, [255, 255, 255], render_mode::NORMAL, 255)
+        host.player_set_rendering(
+            self.0,
+            render_fx::NONE,
+            [255, 255, 255],
+            render_mode::NORMAL,
+            255,
+        )
     }
 
     pub fn set_model(self, host: &mut impl HostBridge, model: &str) -> i32 {

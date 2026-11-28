@@ -41,8 +41,7 @@ mod native {
     use cs_proto48::delta::GoldSrcUserCmd;
     use cs_transport::{PeerAddr, UdpTransport};
 
-    pub const USAGE: &str =
-        "usage: cs-probe --connect <ip:port> [--name N] [--seconds S] [--capture FILE] [--walk] \
+    pub const USAGE: &str = "usage: cs-probe --connect <ip:port> [--name N] [--seconds S] [--capture FILE] [--walk] \
          [--cmd \"<line>\"]... [--cmd-gap N]\n       cs-probe --dump CAPTURE [--from S] [--to S] \
          [--no-entities]\n       cs-probe --diff A B [--no-entities]";
 
@@ -99,7 +98,9 @@ mod native {
                 "--cmd" => {
                     let v = value()?;
                     if v.is_empty() || v.len() > MAX_CMD_LEN {
-                        return Err(format!("--cmd: a line of 1 to {MAX_CMD_LEN} bytes is needed"));
+                        return Err(format!(
+                            "--cmd: a line of 1 to {MAX_CMD_LEN} bytes is needed"
+                        ));
                     }
                     cmds.push(v);
                 }
@@ -351,7 +352,13 @@ mod tests {
         let v = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(parse_offline(&v(&["--connect", "127.0.0.1:1"])).is_none());
         assert_eq!(
-            parse_offline(&v(&["--dump", "a.cs48cap", "--from", "1.5", "--no-entities"])),
+            parse_offline(&v(&[
+                "--dump",
+                "a.cs48cap",
+                "--from",
+                "1.5",
+                "--no-entities"
+            ])),
             Some(Ok(Offline::Dump {
                 path: "a.cs48cap".into(),
                 from: Some(1.5),
@@ -416,9 +423,7 @@ mod tests {
             assert!(parse_args_for_tests(args(&list)).is_err(), "{extra:?}");
         }
         let long = "x".repeat(256);
-        assert!(
-            parse_args_for_tests(args(&["--connect", "127.0.0.1:1", "--cmd", &long])).is_err()
-        );
+        assert!(parse_args_for_tests(args(&["--connect", "127.0.0.1:1", "--cmd", &long])).is_err());
         assert_eq!(
             parse_args_for_tests(args(&["--connect", "127.0.0.1:1"])).unwrap(),
             (Vec::new(), 10)

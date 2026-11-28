@@ -29,7 +29,10 @@ const PLAYER_FREEZE_TIME_OVER: i32 = 1 << 1;
 
 /// Every weapon id that has a behaviour (the guns, the knife, the grenades and the C4).
 fn all_weapons() -> Vec<WeaponId> {
-    (1..=30).filter_map(WeaponId::from_i32).filter(|id| new_weapon(*id).is_some()).collect()
+    (1..=30)
+        .filter_map(WeaponId::from_i32)
+        .filter(|id| new_weapon(*id).is_some())
+        .collect()
 }
 
 /// One command with `buttons`, as the engine runs it (`v.button` is set before `CmdStart`).
@@ -40,7 +43,11 @@ fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: u16) {
         game,
         eng,
         0,
-        &GoldSrcUserCmd { msec: 10, buttons, ..Default::default() },
+        &GoldSrcUserCmd {
+            msec: 10,
+            buttons,
+            ..Default::default()
+        },
         0,
     );
 }
@@ -141,11 +148,18 @@ fn weapon_data_round_trip_per_weapon() {
         let mut checked = 0;
         for (wid, w) in &states {
             let got = &data[*wid as usize];
-            assert_eq!(*got, expected(w), "weapon {wid:?}: the data is the server's state");
+            assert_eq!(
+                *got,
+                expected(w),
+                "weapon {wid:?}: the data is the server's state"
+            );
             checked += 1;
         }
         assert_eq!(checked, states.len());
-        assert!(checked >= ids.len(), "every weapon the player carries is in the list");
+        assert!(
+            checked >= ids.len(),
+            "every weapon the player carries is in the list"
+        );
     }
     // The unused entries are zero.
     let data = weapon_data(&mut b);
@@ -177,17 +191,31 @@ fn weapon_data_floors_the_timers_and_leaves_the_rest() {
     let ak = &data[WeaponId::Ak47 as usize];
     assert_eq!(ak.m_fl_next_primary_attack, -0.001);
     assert_eq!(ak.m_fl_next_secondary_attack, -0.001);
-    assert_eq!(ak.m_fl_time_weapon_idle, 1000.0, "the idle of 1000 is sent as it is");
+    assert_eq!(
+        ak.m_fl_time_weapon_idle, 1000.0,
+        "the idle of 1000 is sent as it is"
+    );
     assert_eq!(ak.m_fl_next_reload, 0.25);
-    assert_eq!(ak.m_fl_pump_time, 0.0, "m_flPumpTime is not part of GetWeaponData");
+    assert_eq!(
+        ak.m_fl_pump_time, 0.0,
+        "m_flPumpTime is not part of GetWeaponData"
+    );
 }
 
 #[test]
 fn weapon_data_of_a_slot_with_no_player_is_empty() {
     let mut b = arena(&[]);
     let data = b.run(|game, eng| {
-        let mut out = Box::new([GoldSrcWeaponData { m_i_id: 9, ..Default::default() }; 64]);
-        assert!(game.get_weapon_data(eng, 1, &mut out), "C returns 1 for no player too");
+        let mut out = Box::new(
+            [GoldSrcWeaponData {
+                m_i_id: 9,
+                ..Default::default()
+            }; 64],
+        );
+        assert!(
+            game.get_weapon_data(eng, 1, &mut out),
+            "C returns 1 for no player too"
+        );
         out
     });
     assert!(data.iter().all(|e| *e == GoldSrcWeaponData::default()));
@@ -202,7 +230,14 @@ impl WeaponBehavior for AnimGun {
         WeaponId::Glock18
     }
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
-        w.default_deploy(&*self, "models/v_usp.mdl", "models/p_usp.mdl", 6, "onehanded", true)
+        w.default_deploy(
+            &*self,
+            "models/v_usp.mdl",
+            "models/p_usp.mdl",
+            6,
+            "onehanded",
+            true,
+        )
     }
     fn primary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
         w.send_weapon_anim(3, true);
@@ -243,13 +278,21 @@ fn skiplocal_weapon_anims_skip_lw_clients() {
         });
         b.step(2);
         let skiplocal_sent = weapon_anims(&b).contains(&(3, 5));
-        assert_eq!(skiplocal_sent, expect_skiplocal_sent, "cl_lw {lw}: the skiplocal animation");
+        assert_eq!(
+            skiplocal_sent, expect_skiplocal_sent,
+            "cl_lw {lw}: the skiplocal animation"
+        );
         let weaponanim = b.run(|_game, eng| eng.ent(eng.client_edict(0)).unwrap().weaponanim);
-        assert_eq!(weaponanim, 3, "the weapon's animation is recorded for the client data");
+        assert_eq!(
+            weaponanim, 3,
+            "the weapon's animation is recorded for the client data"
+        );
 
         b.probe.clear_messages();
         b.run(|game, eng| {
-            game.weapon_mut(0, WeaponId::Glock18).unwrap().next_secondary_attack = 0.0;
+            game.weapon_mut(0, WeaponId::Glock18)
+                .unwrap()
+                .next_secondary_attack = 0.0;
             // IN_ATTACK2.
             press(game, eng, 1 << 11);
         });
@@ -264,7 +307,11 @@ fn skiplocal_weapon_anims_skip_lw_clients() {
 /// The ammo slot of `name` and the reserve the player of slot 0 has of it.
 fn reserve(game: &mut CsGame, name: &str) -> (i32, i32) {
     let index = ammo_index(name);
-    (index, game.player_ammo(0, usize::try_from(index).unwrap()).unwrap())
+    (
+        index,
+        game.player_ammo(0, usize::try_from(index).unwrap())
+            .unwrap(),
+    )
 }
 
 #[test]
@@ -287,21 +334,48 @@ fn client_data_weapon_fields() {
     );
     assert!(reserve_45 > 0 && usp_index >= 0);
     // The legacy counters: `ammo_45acp` in `vuser2.y`.
-    assert_eq!(data.vuser2, Vec3::new(tabulated[4] as f32, tabulated[5] as f32, tabulated[6] as f32));
-    assert_eq!(data.vuser2.y, reserve_45 as f32);
-    assert_eq!(data.vuser3, Vec3::new(tabulated[7] as f32, tabulated[8] as f32, tabulated[9] as f32));
     assert_eq!(
-        (data.ammo_shells, data.ammo_nails, data.ammo_cells, data.ammo_rockets),
+        data.vuser2,
+        Vec3::new(
+            tabulated[4] as f32,
+            tabulated[5] as f32,
+            tabulated[6] as f32
+        )
+    );
+    assert_eq!(data.vuser2.y, reserve_45 as f32);
+    assert_eq!(
+        data.vuser3,
+        Vec3::new(
+            tabulated[7] as f32,
+            tabulated[8] as f32,
+            tabulated[9] as f32
+        )
+    );
+    assert_eq!(
+        (
+            data.ammo_shells,
+            data.ammo_nails,
+            data.ammo_cells,
+            data.ammo_rockets
+        ),
         (tabulated[0], tabulated[1], tabulated[2], tabulated[3])
     );
     // `weapons`: the suit, the knife and the USP.
     assert_eq!(data.weapons, (1 << 31) | (1 << 29) | (1 << 16));
     let view = b.run(|_game, eng| {
         let v = eng.ent(eng.client_edict(0)).unwrap();
-        (i32::from(v.viewmodel), v.weaponanim, eng.model_index("models/v_usp.mdl"))
+        (
+            i32::from(v.viewmodel),
+            v.weaponanim,
+            eng.model_index("models/v_usp.mdl"),
+        )
     });
     assert_eq!(data.viewmodel, view.0);
-    assert_eq!(Some(data.viewmodel), view.2.map(i32::from), "the USP's view model");
+    assert_eq!(
+        Some(data.viewmodel),
+        view.2.map(i32::from),
+        "the USP's view model"
+    );
     assert_eq!(data.weaponanim, view.1);
     // CAN_SHOOT (the freeze period is over) and no FREEZE bit.
     assert_eq!(data.iuser3 & PLAYER_CAN_SHOOT, PLAYER_CAN_SHOOT);
@@ -336,7 +410,11 @@ fn a_knife_has_no_ammo_in_the_client_data() {
         game.update_client_data(eng, 0)
     });
     assert_eq!(data.m_i_id, 29);
-    assert_eq!(data.vuser4, Vec3::new(-1.0, 0.0, 0.0), "no ammo type: -1 and 0");
+    assert_eq!(
+        data.vuser4,
+        Vec3::new(-1.0, 0.0, 0.0),
+        "no ammo type: -1 and 0"
+    );
 }
 
 /// The values of the HLDS capture after `jointeam 2`, `joinclass 5` (the golden join, the first
@@ -349,11 +427,14 @@ fn golden_values_after_joinclass() {
     // With the game's models (the animation lookups need the player model), when it is installed.
     let vfs = discover().map(Arc::new);
     if vfs.is_none() {
-        eprintln!("NOTE: the installed game was not found; the golden sequence numbers are not checked");
+        eprintln!(
+            "NOTE: the installed game was not found; the golden sequence numbers are not checked"
+        );
     }
     if let Some(vfs) = &vfs {
         let vfs = Arc::clone(vfs);
-        b.server.set_model_loader(Arc::new(move |name| vfs.read_bytes(name).ok()));
+        b.server
+            .set_model_loader(Arc::new(move |name| vfs.read_bytes(name).ok()));
     }
     join(&mut b, 0, 2, 5);
     // The freeze period is over (the capture's  is the USP's, not the frozen 1).
@@ -372,7 +453,11 @@ fn golden_values_after_joinclass() {
     assert_eq!(cd.weaponanim, 14, "HLDS: the unsilenced USP's draw");
     let view = b.run(|_game, eng| eng.model_index("models/v_usp.mdl"));
     assert_eq!(Some(cd.viewmodel as u16), view);
-    assert!(cd.m_fl_next_attack >= 0.0 && cd.m_fl_next_attack <= 0.75, "{}", cd.m_fl_next_attack);
+    assert!(
+        cd.m_fl_next_attack >= 0.0 && cd.m_fl_next_attack <= 0.75,
+        "{}",
+        cd.m_fl_next_attack
+    );
     // HLDS: `weapon16.m_iClip=12 weapon16.m_iId=16 weapon29.m_iClip=-1 weapon29.m_iId=29`, the
     // timers at -0.001 and the idle counting down from 1.5.
     let usp = &wd[&16];
@@ -387,9 +472,18 @@ fn golden_values_after_joinclass() {
     assert_eq!(wd.len(), 2, "only the weapons the player carries");
     // The player's own entity carries what the animation and the deploy wrote (HLDS:
     // `sequence=19 gaitsequence=1 framerate=1 weaponmodel=168`, the model of `p_usp.mdl`).
-    let player = b.probe.entities().get(&1).expect("the player's entity").clone();
+    let player = b
+        .probe
+        .entities()
+        .get(&1)
+        .expect("the player's entity")
+        .clone();
     let weapon_model = b.run(|_game, eng| eng.model_index("models/p_usp.mdl"));
-    assert_eq!(Some(player.weaponmodel), weapon_model, "the USP's third-person model");
+    assert_eq!(
+        Some(player.weaponmodel),
+        weapon_model,
+        "the USP's third-person model"
+    );
     assert_ne!(player.weaponmodel, 0);
     if vfs.is_some() {
         assert_eq!(player.framerate, 1.0);
@@ -412,7 +506,8 @@ fn with_model() -> Option<(Bench, StudioPoseData)> {
     let bytes = vfs.read_bytes("models/player.mdl").ok()?;
     let model = StudioPoseData::parse(&bytes).expect("the player model parses");
     let mut b = arena(&[]);
-    b.server.set_model_loader(Arc::new(move |name| vfs.read_bytes(name).ok()));
+    b.server
+        .set_model_loader(Arc::new(move |name| vfs.read_bytes(name).ok()));
     Some((b, model))
 }
 
@@ -441,10 +536,7 @@ struct Pev {
 
 /// Runs `f` as the game, and reads the animation of the player right after it, in the same
 /// frame (the next one's `PostThink` would animate the player again).
-fn animate(
-    b: &mut Bench,
-    f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) + 'static,
-) -> Pev {
+fn animate(b: &mut Bench, f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) + 'static) -> Pev {
     b.run(move |game, eng| {
         f(game, eng);
         let v = eng.ent(eng.client_edict(0)).unwrap();
@@ -482,11 +574,17 @@ fn set_animation_picks_the_source_sequence() {
     let spawned = animate(&mut b, |game, eng| {
         game.respawn_player(eng, 0);
     });
-    assert_eq!(activity_of(&model, spawned.sequence), 1, "an ACT_IDLE sequence");
+    assert_eq!(
+        activity_of(&model, spawned.sequence),
+        1,
+        "an ACT_IDLE sequence"
+    );
 
     // Standing, shooting with a one-handed gun: `ref_shoot_onehanded`, from frame 0, at
     // `framerate` 1, `animtime` now; `m_Activity` is `ACT_RANGE_ATTACK1`.
-    let shot = animate(&mut b, |game, eng| game.set_animation(eng, 0, PlayerAnim::Attack1, 0));
+    let shot = animate(&mut b, |game, eng| {
+        game.set_animation(eng, 0, PlayerAnim::Attack1, 0)
+    });
     assert_eq!(shot.sequence, index_of(&model, "ref_shoot_onehanded"));
     assert_eq!((shot.frame, shot.framerate), (0.0, 1.0));
     assert!(shot.animtime > 0.0);
@@ -498,7 +596,10 @@ fn set_animation_picks_the_source_sequence() {
         eng.ent_mut(id).unwrap().flags |= FL_DUCKING;
         game.set_animation(eng, 0, PlayerAnim::Attack1, 0);
     });
-    assert_eq!(crouch_shot.sequence, index_of(&model, "crouch_shoot_onehanded"));
+    assert_eq!(
+        crouch_shot.sequence,
+        index_of(&model, "crouch_shoot_onehanded")
+    );
 
     // A reload: the reload sequence, from frame 0, and `EF_NOINTERP` (the sequence does not loop).
     let reload = animate(&mut b, |game, eng| {
@@ -509,7 +610,11 @@ fn set_animation_picks_the_source_sequence() {
     assert_eq!(reload.activity, 32, "m_Activity: ACT_RELOAD");
     assert_eq!(reload.sequence, index_of(&model, "crouch_reload_onehanded"));
     assert_eq!(reload.frame, 0.0);
-    assert_eq!(reload.effects & 32, 32, "EF_NOINTERP: the reload does not loop");
+    assert_eq!(
+        reload.effects & 32,
+        32,
+        "EF_NOINTERP: the reload does not loop"
+    );
 
     // The animation set of another weapon: the rifle's.
     let rifle = animate(&mut b, |game, eng| {
@@ -616,7 +721,9 @@ fn a_jump_is_the_hop_gait_and_death_depends_on_the_hit_group() {
     assert_eq!(jump.activity, 7);
 
     // Death by a shot in the head: an `ACT_DIE_HEADSHOT` sequence, no gait, frame 0.
-    let head = animate(&mut b, |game, eng| game.set_animation(eng, 0, PlayerAnim::Die, 1));
+    let head = animate(&mut b, |game, eng| {
+        game.set_animation(eng, 0, PlayerAnim::Die, 1)
+    });
     assert_eq!(activity_of(&model, head.sequence), 66, "ACT_DIE_HEADSHOT");
     assert_eq!((head.gait, head.frame), (0, 0.0));
     assert_eq!(head.activity, 36, "m_Activity: ACT_DIESIMPLE");
@@ -626,7 +733,11 @@ fn a_jump_is_the_hop_gait_and_death_depends_on_the_hit_group() {
             respawn(game, eng, "onehanded");
             game.set_animation(eng, 0, PlayerAnim::Die, group);
         });
-        assert_eq!(activity_of(&model, died.sequence), activity, "hit group {group}");
+        assert_eq!(
+            activity_of(&model, died.sequence),
+            activity,
+            "hit group {group}"
+        );
     }
     // The left arm: the sequence called `left`; the right arm `right`.
     for (group, label) in [(4, "left"), (5, "right")] {
@@ -653,13 +764,21 @@ fn a_flinch_is_the_head_or_the_gut_flinch() {
     let Some((mut b, model)) = with_model() else {
         return;
     };
-    for (group, label) in [(1, "head_flinch"), (2, "head_flinch"), (3, "gut_flinch"), (6, "gut_flinch")]
-    {
+    for (group, label) in [
+        (1, "head_flinch"),
+        (2, "head_flinch"),
+        (3, "gut_flinch"),
+        (6, "gut_flinch"),
+    ] {
         let flinch = animate(&mut b, move |game, eng| {
             respawn(game, eng, "onehanded");
             game.set_animation(eng, 0, PlayerAnim::Flinch, group);
         });
-        assert_eq!(flinch.sequence, index_of(&model, label), "hit group {group}");
+        assert_eq!(
+            flinch.sequence,
+            index_of(&model, label),
+            "hit group {group}"
+        );
         assert_eq!(flinch.activity, 77, "m_Activity: ACT_FLINCH");
     }
 }
@@ -680,7 +799,10 @@ fn the_frame_advances_in_post_think_and_the_gait_blends_follow_the_view() {
         let v = eng.ent(eng.client_edict(0)).unwrap();
         (v.frame, v.animtime, v.sequence)
     });
-    assert!(v.0 != shot.frame || v.2 != shot.sequence as u16, "the frame moved: {v:?}");
+    assert!(
+        v.0 != shot.frame || v.2 != shot.sequence as u16,
+        "the frame moved: {v:?}"
+    );
     assert!(v.1 > shot.animtime, "the animation time moved: {v:?}");
 
     // Looking down 60 degrees, level, up 60: the pitch blend (`pev->blending[1]`) of
@@ -744,20 +866,36 @@ fn the_death_animation_plays_before_the_body_is_dead() {
     // The first command after the kill: the death sequence, from its start.
     let died = b.run(|game, eng| {
         let v = eng.ent(eng.client_edict(0)).unwrap();
-        (i32::from(v.sequence), v.deadflag, v.frame, game.anim_state(0).unwrap())
+        (
+            i32::from(v.sequence),
+            v.deadflag,
+            v.frame,
+            game.anim_state(0).unwrap(),
+        )
     });
     // (`TakeDamage` of the world leaves `m_LastHitGroup` generic: one of the random picks.)
     let activity = activity_of(&model, died.0);
-    assert!(matches!(activity, 36..=38 | 66..=69), "a death sequence: {activity}");
+    assert!(
+        matches!(activity, 36..=38 | 66..=69),
+        "a death sequence: {activity}"
+    );
     assert_eq!(died.1, DEAD_DYING);
     // One second on: still dying, the frame is part of the way through the sequence (the
     // sequence is not finished, `PlayerDeathThink` goes on animating).
     b.step(100);
     let mid = b.run(|game, eng| {
         let v = eng.ent(eng.client_edict(0)).unwrap();
-        (v.deadflag, v.frame, v.framerate, game.anim_state(0).unwrap().2)
+        (
+            v.deadflag,
+            v.frame,
+            v.framerate,
+            game.anim_state(0).unwrap().2,
+        )
     });
-    assert_eq!(mid.0, DEAD_DYING, "the death animation is not over after a second");
+    assert_eq!(
+        mid.0, DEAD_DYING,
+        "the death animation is not over after a second"
+    );
     assert!(mid.1 > 0.0 && mid.1 < 255.0, "mid-sequence: {}", mid.1);
     assert_eq!((mid.2, mid.3), (1.0, false));
     // The animation ends (the sequence is a second and a half long): the body is dead, the
@@ -765,7 +903,12 @@ fn the_death_animation_plays_before_the_body_is_dead() {
     b.step(150);
     let dead = b.run(|game, eng| {
         let v = eng.ent(eng.client_edict(0)).unwrap();
-        (v.deadflag, v.frame, v.framerate, game.anim_state(0).unwrap().2)
+        (
+            v.deadflag,
+            v.frame,
+            v.framerate,
+            game.anim_state(0).unwrap().2,
+        )
     });
     assert_eq!(dead, (DEAD_DEAD, 255.0, 0.0, true));
     // Three seconds after it, the corpse is sent with the sequence and the time the animation
@@ -775,14 +918,24 @@ fn the_death_animation_plays_before_the_body_is_dead() {
         .messages()
         .into_iter()
         .find_map(|m| match m {
-            cs_proto48::usermsg::CsUserMsg::ClCorpse { sequence, time_diff, .. } => {
-                Some((sequence, time_diff))
-            }
+            cs_proto48::usermsg::CsUserMsg::ClCorpse {
+                sequence,
+                time_diff,
+                ..
+            } => Some((sequence, time_diff)),
             _ => None,
         })
         .expect("a ClCorpse was sent");
-    assert_eq!(i32::from(corpse.0), died.0, "the corpse lies in the death sequence");
-    assert!(corpse.1 < 0, "the animation stopped before the corpse was sent: {}", corpse.1);
+    assert_eq!(
+        i32::from(corpse.0),
+        died.0,
+        "the corpse lies in the death sequence"
+    );
+    assert!(
+        corpse.1 < 0,
+        "the animation stopped before the corpse was sent: {}",
+        corpse.1
+    );
 }
 
 #[test]
@@ -872,7 +1025,10 @@ fn synthetic_player_model() -> Vec<u8> {
 }
 
 fn synthetic_index(label: &str) -> i32 {
-    SYNTHETIC.iter().position(|s| s.0 == label).expect("a label of the fixture") as i32
+    SYNTHETIC
+        .iter()
+        .position(|s| s.0 == label)
+        .expect("a label of the fixture") as i32
 }
 
 /// The same checks as the real model's, on the fixture: they run whether the game is installed
@@ -961,7 +1117,14 @@ fn hostile_angles_and_speeds_never_panic_the_animation() {
     b.run(|game, eng| {
         respawn(game, eng, "onehanded");
         let id = eng.client_edict(0);
-        for value in [f32::MAX, -f32::MAX, 1.0e30, -1.0e30, 720.5, f32::MIN_POSITIVE] {
+        for value in [
+            f32::MAX,
+            -f32::MAX,
+            1.0e30,
+            -1.0e30,
+            720.5,
+            f32::MIN_POSITIVE,
+        ] {
             let v = eng.ent_mut(id).unwrap();
             v.angles = Vec3::new(value, value, value);
             v.velocity = Vec3::new(value, -value, value);
@@ -974,7 +1137,12 @@ fn hostile_angles_and_speeds_never_panic_the_animation() {
                 ..Default::default()
             };
             common::run_cmd(game, eng, 0, &cmd, 0);
-            for anim in [PlayerAnim::Walk, PlayerAnim::Idle, PlayerAnim::Attack1, PlayerAnim::Jump] {
+            for anim in [
+                PlayerAnim::Walk,
+                PlayerAnim::Idle,
+                PlayerAnim::Attack1,
+                PlayerAnim::Jump,
+            ] {
                 game.set_animation(eng, 0, anim, 0);
             }
         }

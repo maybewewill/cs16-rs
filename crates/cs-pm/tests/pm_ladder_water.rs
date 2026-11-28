@@ -14,14 +14,23 @@ fn assert_close(a: f32, b: f32, tol: f32, what: &str) {
 }
 
 fn wade_sounds(w: &BoxWorld) -> Vec<&str> {
-    w.sounds.iter().map(|s| s.sample.as_str()).filter(|s| s.starts_with("player/pl_wade")).collect()
+    w.sounds
+        .iter()
+        .map(|s| s.sample.as_str())
+        .filter(|s| s.starts_with("player/pl_wade"))
+        .collect()
 }
 
 /// The floor of `with_floor` (top z = 0) with a water volume above it, `top` units deep, and a
 /// walker standing on the floor (origin z = 36: feet probe z = 1, waist probe z = 36, eye z = 53).
 fn pool(top: f32) -> (PlayerMove, PmShared, BoxWorld) {
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, top), CONTENTS_WATER, CONTENTS_WATER);
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, top),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
     let (mut pm, sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     (pm, sh, w)
@@ -31,7 +40,11 @@ fn pool(top: f32) -> (PlayerMove, PmShared, BoxWorld) {
 /// spanning z 0..200. The ladder box expanded by the hull contains the origin.
 fn at_ladder() -> (PlayerMove, PmShared, BoxWorld) {
     let mut w = BoxWorld::with_floor();
-    w.ladder(Vec3::new(20.0, -16.0, 0.0), Vec3::new(24.0, 16.0, 200.0), Vec3::new(-1.0, 0.0, 0.0));
+    w.ladder(
+        Vec3::new(20.0, -16.0, 0.0),
+        Vec3::new(24.0, 16.0, 200.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    );
     let (mut pm, sh) = standing_player(Vec3::new(10.0, 0.0, 100.0));
     pm.maxspeed = 250.0;
     (pm, sh, w)
@@ -75,10 +88,20 @@ fn jumps_off_a_ladder_along_its_normal() {
     pm.cmd.buttons = IN_JUMP as u16;
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     assert_eq!(pm.movetype, MOVETYPE_WALK);
-    assert_close(pm.velocity.x, -270.0, 1e-3, "jump velocity along the normal");
+    assert_close(
+        pm.velocity.x,
+        -270.0,
+        1e-3,
+        "jump velocity along the normal",
+    );
     assert_close(pm.velocity.y, 0.0, 1e-3, "no sideways component");
     // PM_AirMove moves by velocity * frametime in the same frame: -270 * 0.01 = -2.7.
-    assert_close(pm.origin.x, 10.0 - 2.7, 1e-3, "displacement away from the ladder");
+    assert_close(
+        pm.origin.x,
+        10.0 - 2.7,
+        1e-3,
+        "displacement away from the ladder",
+    );
 }
 
 #[test]
@@ -103,7 +126,11 @@ fn the_first_of_two_overlapping_ladders_wins() {
     // Both ladders contain the player; PM_Ladder returns the first (moveent 0), so only its
     // bounds are asked for and its normal (-x) gives the jump velocity.
     let (mut pm, mut sh, mut w) = at_ladder();
-    w.ladder(Vec3::new(20.0, -16.0, 0.0), Vec3::new(24.0, 16.0, 200.0), Vec3::new(0.0, -1.0, 0.0));
+    w.ladder(
+        Vec3::new(20.0, -16.0, 0.0),
+        Vec3::new(24.0, 16.0, 200.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
     pm.cmd.buttons = IN_JUMP as u16;
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     let calls = w.calls();
@@ -135,7 +162,11 @@ fn water_levels_one_two_three() {
         let (mut pm, mut sh, mut w) = pool(top);
         run_cmd(&mut pm, &mut sh, &mut w, 10);
         assert_eq!(pm.waterlevel, level, "water top {top}");
-        let expected_type = if level == 0 { CONTENTS_EMPTY } else { CONTENTS_WATER };
+        let expected_type = if level == 0 {
+            CONTENTS_EMPTY
+        } else {
+            CONTENTS_WATER
+        };
         assert_eq!(pm.watertype, expected_type, "water top {top}");
     }
 }
@@ -170,7 +201,10 @@ fn swimming_sinks_and_is_slower() {
     }
     assert_eq!(pm.waterlevel, 3);
     assert_close(pm.velocity.x, 200.0, 1e-3, "terminal swim speed");
-    assert!(pm.velocity.x < pm.maxspeed, "swimming is slower than maxspeed");
+    assert!(
+        pm.velocity.x < pm.maxspeed,
+        "swimming is slower than maxspeed"
+    );
     assert_close(pm.velocity.z, 0.0, 1e-3, "no drift while moving");
 }
 
@@ -182,8 +216,17 @@ fn water_jump_lifts_out_at_a_ledge() {
     // 44 + (36 - 8) = 72 clears the top (60) -> water jump:
     // waterjumptime 2000, velocity.z 225, movedir = -50 * normal = (50, 0, 0), FL_WATERJUMP.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 45.0), CONTENTS_WATER, CONTENTS_WATER);
-    w.solid(Vec3::new(20.0, -200.0, -100.0), Vec3::new(200.0, 200.0, 60.0), "LEDGE");
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 45.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
+    w.solid(
+        Vec3::new(20.0, -200.0, -100.0),
+        Vec3::new(200.0, 200.0, 60.0),
+        "LEDGE",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.cmd.forwardmove = 250.0;
@@ -219,8 +262,17 @@ fn water_jump_lifts_out_at_a_ledge() {
 fn no_water_jump_when_the_wall_is_too_high_or_the_player_backs_in() {
     // Wall top z = 100 is above the second probe (72): blocked, no jump, but movedir was written.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 45.0), CONTENTS_WATER, CONTENTS_WATER);
-    w.solid(Vec3::new(20.0, -200.0, -100.0), Vec3::new(200.0, 200.0, 100.0), "WALL");
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 45.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
+    w.solid(
+        Vec3::new(20.0, -200.0, -100.0),
+        Vec3::new(200.0, 200.0, 100.0),
+        "WALL",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.cmd.forwardmove = 250.0;
@@ -228,12 +280,25 @@ fn no_water_jump_when_the_wall_is_too_high_or_the_player_backs_in() {
     assert_eq!(pm.waterlevel, 2);
     assert_eq!(pm.waterjumptime, 0.0);
     assert_eq!(pm.flags & FL_WATERJUMP, 0);
-    assert_eq!(pm.movedir, Vec3::new(50.0, 0.0, 0.0), "movedir is written before the second probe");
+    assert_eq!(
+        pm.movedir,
+        Vec3::new(50.0, 0.0, 0.0),
+        "movedir is written before the second probe"
+    );
 
     // Backing into the ledge (moving against the facing direction) returns early.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 45.0), CONTENTS_WATER, CONTENTS_WATER);
-    w.solid(Vec3::new(20.0, -200.0, -100.0), Vec3::new(200.0, 200.0, 60.0), "LEDGE");
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 45.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
+    w.solid(
+        Vec3::new(20.0, -200.0, -100.0),
+        Vec3::new(200.0, 200.0, 60.0),
+        "LEDGE",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.velocity = Vec3::new(-50.0, 0.0, 0.0);
@@ -242,8 +307,17 @@ fn no_water_jump_when_the_wall_is_too_high_or_the_player_backs_in() {
 
     // Falling fast (just jumped in): velocity.z < -180 returns early.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 45.0), CONTENTS_WATER, CONTENTS_WATER);
-    w.solid(Vec3::new(20.0, -200.0, -100.0), Vec3::new(200.0, 200.0, 60.0), "LEDGE");
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 45.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
+    w.solid(
+        Vec3::new(20.0, -200.0, -100.0),
+        Vec3::new(200.0, 200.0, 60.0),
+        "LEDGE",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.cmd.forwardmove = 250.0;
@@ -270,7 +344,12 @@ fn currents_push_through_basevelocity() {
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     assert_eq!(pm.waterlevel, 3);
     assert_close(pm.origin.x, 1.44, 1e-3, "carried by the current");
-    assert_close(pm.velocity.x, -6.0, 1e-3, "velocity after the base velocity is taken out");
+    assert_close(
+        pm.velocity.x,
+        -6.0,
+        1e-3,
+        "velocity after the base velocity is taken out",
+    );
 }
 
 #[test]
@@ -280,7 +359,12 @@ fn entering_and_leaving_water_plays_wade() {
     // and waist are wet (level 2, surface 50) while oldwaterlevel (taken after the first
     // categorize) is 0. RandomLong(0, 3) = 2 -> pl_wade3 on CHAN_BODY at VOL_NORM/ATTN_NORM.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(0.05, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 50.0), CONTENTS_WATER, CONTENTS_WATER);
+    w.water_volume(
+        Vec3::new(0.05, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 50.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.movevars.accelerate = 5.0;
@@ -290,13 +374,25 @@ fn entering_and_leaving_water_plays_wade() {
     assert_eq!(pm.oldwaterlevel, 0);
     assert_eq!(pm.waterlevel, 2);
     assert_eq!(wade_sounds(&w), ["player/pl_wade3.wav"]);
-    let s = w.sounds.iter().find(|s| s.sample.starts_with("player/pl_wade")).unwrap();
-    assert_eq!((s.channel, s.volume, s.attenuation, s.flags, s.pitch), (CHAN_BODY, VOL_NORM, ATTN_NORM, 0, PITCH_NORM));
+    let s = w
+        .sounds
+        .iter()
+        .find(|s| s.sample.starts_with("player/pl_wade"))
+        .unwrap();
+    assert_eq!(
+        (s.channel, s.volume, s.attenuation, s.flags, s.pitch),
+        (CHAN_BODY, VOL_NORM, ATTN_NORM, 0, PITCH_NORM)
+    );
 
     // Leaving: the water ends at x = 0.05 (surface 10: feet wet only, level 1); the player starts
     // inside and moves 0.125 out. old = 1, new = 0 -> pl_wade1 (RandomLong = 0).
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(0.05, 1000.0, 10.0), CONTENTS_WATER, CONTENTS_WATER);
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(0.05, 1000.0, 10.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.movevars.accelerate = 5.0;
@@ -310,7 +406,12 @@ fn entering_and_leaving_water_plays_wade() {
     // Staying in the water (level 1 before and after) or on dry land is silent and draws no
     // random number.
     let mut w = BoxWorld::with_floor();
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 10.0), CONTENTS_WATER, CONTENTS_WATER);
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 10.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     w.random_values.push_back(3);
     run_cmd(&mut pm, &mut sh, &mut w, 10);
@@ -381,7 +482,11 @@ fn chasing_spectator_takes_the_target_origin() {
     for mode in [OBS_CHASE_LOCKED, OBS_CHASE_FREE, OBS_IN_EYE] {
         let (mut pm, mut sh) = standing_player(Vec3::new(1.0, 2.0, 3.0));
         let mut w = BoxWorld::new();
-        w.infos.push((7, Vec3::new(100.0, 200.0, 300.0), Vec3::new(10.0, 20.0, 30.0)));
+        w.infos.push((
+            7,
+            Vec3::new(100.0, 200.0, 300.0),
+            Vec3::new(10.0, 20.0, 30.0),
+        ));
         pm.iuser1 = mode;
         pm.iuser2 = 7;
         pm.velocity = Vec3::new(5.0, 5.0, 5.0);
@@ -394,7 +499,8 @@ fn chasing_spectator_takes_the_target_origin() {
     // No target (iuser2 <= 0): nothing changes and the world is not asked.
     let (mut pm, mut sh) = standing_player(Vec3::new(1.0, 2.0, 3.0));
     let mut w = BoxWorld::new();
-    w.infos.push((7, Vec3::new(100.0, 200.0, 300.0), Vec3::ZERO));
+    w.infos
+        .push((7, Vec3::new(100.0, 200.0, 300.0), Vec3::ZERO));
     pm.iuser1 = OBS_CHASE_LOCKED;
     pm.iuser2 = 0;
     pm.velocity = Vec3::new(5.0, 5.0, 5.0);

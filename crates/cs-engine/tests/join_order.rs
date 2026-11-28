@@ -11,7 +11,12 @@ use cs_engine::{ClientState, MsgDest};
 use cs_probe::ProbeState;
 use cs_proto48::messages::{SvcMessage, svc};
 
-fn joined_with(game: TestGame) -> (Harness, cs_probe::ProbeClient<cs_transport::LoopbackEndpoint>) {
+fn joined_with(
+    game: TestGame,
+) -> (
+    Harness,
+    cs_probe::ProbeClient<cs_transport::LoopbackEndpoint>,
+) {
     let mut h = Harness::with_game(4, game);
     let mut p = h.add_probe("A");
     h.step(&mut [&mut p], 200);
@@ -23,8 +28,14 @@ fn joined_with(game: TestGame) -> (Harness, cs_probe::ProbeClient<cs_transport::
 /// The opcodes of the `spawn` answer: from the spawn baselines to `svc_voiceinit`.
 fn spawn_answer(p: &cs_probe::ProbeClient<cs_transport::LoopbackEndpoint>) -> Vec<u8> {
     let log = p.opcode_log();
-    let start = log.iter().position(|&op| op == svc::SPAWNBASELINE).expect("baselines");
-    let end = log.iter().position(|&op| op == svc::VOICEINIT).expect("voiceinit");
+    let start = log
+        .iter()
+        .position(|&op| op == svc::SPAWNBASELINE)
+        .expect("baselines");
+    let end = log
+        .iter()
+        .position(|&op| op == svc::VOICEINIT)
+        .expect("voiceinit");
     log[start..=end].to_vec()
 }
 
@@ -88,14 +99,26 @@ fn a_forced_view_goes_out_once_with_the_client_data() {
         .filter(|m| matches!(m, SvcMessage::SetAngle(_)))
         .collect();
     assert_eq!(views.len(), 2, "{views:?}");
-    let SvcMessage::SetAngle(forced) = views[1] else { unreachable!() };
-    assert!((forced.x - 10.0).abs() < 0.01 && (forced.y - 90.0).abs() < 0.01, "{forced:?}");
-    assert!((forced.z - 5.0).abs() < 0.01, "the roll of `angles` is sent: {forced:?}");
+    let SvcMessage::SetAngle(forced) = views[1] else {
+        unreachable!()
+    };
+    assert!(
+        (forced.x - 10.0).abs() < 0.01 && (forced.y - 90.0).abs() < 0.01,
+        "{forced:?}"
+    );
+    assert!(
+        (forced.z - 5.0).abs() < 0.01,
+        "the roll of `angles` is sent: {forced:?}"
+    );
     let id = h.server.edicts().client(0);
     assert_eq!(h.server.edicts().get(id).unwrap().vars.fixangle, 0);
     p.clear_messages();
     h.step(&mut [&mut p], 30);
-    assert!(!p.messages().iter().any(|m| matches!(m, SvcMessage::SetAngle(_))));
+    assert!(
+        !p.messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::SetAngle(_)))
+    );
 }
 
 #[test]
@@ -115,7 +138,9 @@ fn a_turn_of_two_is_sent_as_addangle_and_zeroed() {
         .filter(|m| matches!(m, SvcMessage::AddAngle(_)))
         .collect();
     assert_eq!(turns.len(), 1, "{turns:?}");
-    let SvcMessage::AddAngle(yaw) = turns[0] else { unreachable!() };
+    let SvcMessage::AddAngle(yaw) = turns[0] else {
+        unreachable!()
+    };
     assert!((yaw - 45.0).abs() < 0.01, "{yaw}");
     let id = h.server.edicts().client(0);
     let vars = &h.server.edicts().get(id).unwrap().vars;
@@ -146,14 +171,31 @@ fn what_the_game_sends_the_joiner_in_put_in_server_is_thrown_away() {
 /// `UpdateClientData` run, so what it sends the client alone follows the answer.
 #[test]
 fn what_update_client_data_sends_follows_the_spawn_answer() {
-    let game = TestGame { print_in_update_client_data: true, ..TestGame::default() };
+    let game = TestGame {
+        print_in_update_client_data: true,
+        ..TestGame::default()
+    };
     let (_h, p) = joined_with(game);
     // Not inside the answer (baselines to the voice codec), but right behind it.
-    assert!(!spawn_answer(&p).contains(&svc::PRINT), "no print inside the answer");
+    assert!(
+        !spawn_answer(&p).contains(&svc::PRINT),
+        "no print inside the answer"
+    );
     let log = p.opcode_log();
-    let voiceinit = log.iter().position(|&op| op == svc::VOICEINIT).expect("voiceinit");
-    assert_eq!(log[voiceinit + 1], svc::PRINT, "the print follows the answer");
-    assert!(p.messages().iter().any(|m| *m == SvcMessage::Print(CLIENTDATA_PRINT.to_string())));
+    let voiceinit = log
+        .iter()
+        .position(|&op| op == svc::VOICEINIT)
+        .expect("voiceinit");
+    assert_eq!(
+        log[voiceinit + 1],
+        svc::PRINT,
+        "the print follows the answer"
+    );
+    assert!(
+        p.messages()
+            .iter()
+            .any(|m| *m == SvcMessage::Print(CLIENTDATA_PRINT.to_string()))
+    );
 }
 
 #[test]

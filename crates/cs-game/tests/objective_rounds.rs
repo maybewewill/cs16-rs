@@ -213,9 +213,9 @@ fn plant_bomb_by_slot(b: &mut Bench, slot: u8) -> cs_engine::EdictId {
 }
 
 fn has_center_text(b: &Bench, text: &str) -> bool {
-    b.messages().iter().any(
-        |m| matches!(m, CsUserMsg::TextMsg { dest: 4, message, .. } if message == text),
-    )
+    b.messages()
+        .iter()
+        .any(|m| matches!(m, CsUserMsg::TextMsg { dest: 4, message, .. } if message == text))
 }
 
 fn has_audio(b: &Bench, code: &str) -> bool {
@@ -239,7 +239,10 @@ fn bomb_exploded_wins_for_terrorists() {
         game.damage_player(eng, 0, Some(1), 500.0, dmg::BULLET);
     });
     b.step(2);
-    assert_eq!(b.server.game().game.state().rules.win_status(), WinStatus::None);
+    assert_eq!(
+        b.server.game().game.state().rules.win_status(),
+        WinStatus::None
+    );
 
     // Wait out the 10-second C4 timer until detonation.
     b.probe.clear_messages();
@@ -247,7 +250,10 @@ fn bomb_exploded_wins_for_terrorists() {
     let state = b.server.game().game.state();
     assert_eq!(state.rules.win_status(), WinStatus::Terrorists);
     assert_eq!(state.num_terrorist_wins, 1);
-    assert_eq!(state.rules.economy().account_terrorist(), REWARD_TARGET_BOMB);
+    assert_eq!(
+        state.rules.economy().account_terrorist(),
+        REWARD_TARGET_BOMB
+    );
     assert!(has_center_text(&b, "#Target_Bombed"));
     assert!(has_audio(&b, "%!MRAD_terwin"));
 
@@ -255,7 +261,10 @@ fn bomb_exploded_wins_for_terrorists() {
     let ct_before = state.players[1].as_ref().unwrap().money;
     b.step(frames(5.5));
     let state = b.server.game().game.state();
-    assert_eq!(state.players[0].as_ref().unwrap().money, t_before + REWARD_TARGET_BOMB);
+    assert_eq!(
+        state.players[0].as_ref().unwrap().money,
+        t_before + REWARD_TARGET_BOMB
+    );
     assert_eq!(
         state.players[1].as_ref().unwrap().money,
         ct_before + REWARD_LOSER_BONUS_DEFAULT
@@ -293,7 +302,10 @@ fn bomb_defused_wins_for_cts() {
     assert_eq!(state.rules.win_status(), WinStatus::Cts);
     assert_eq!(state.num_ct_wins, 1);
     assert_eq!(state.rules.economy().account_ct(), REWARD_BOMB_DEFUSED);
-    assert_eq!(state.rules.economy().account_terrorist(), REWARD_BOMB_PLANTED);
+    assert_eq!(
+        state.rules.economy().account_terrorist(),
+        REWARD_BOMB_PLANTED
+    );
     assert!(has_center_text(&b, "#Bomb_Defused"));
     assert!(has_audio(&b, "%!MRAD_ctwin"));
 
@@ -301,7 +313,10 @@ fn bomb_defused_wins_for_cts() {
     let ct_before = state.players[1].as_ref().unwrap().money;
     b.step(frames(5.5));
     let state = b.server.game().game.state();
-    assert_eq!(state.players[1].as_ref().unwrap().money, ct_before + REWARD_BOMB_DEFUSED);
+    assert_eq!(
+        state.players[1].as_ref().unwrap().money,
+        ct_before + REWARD_BOMB_DEFUSED
+    );
     assert_eq!(
         state.players[0].as_ref().unwrap().money,
         t_before + REWARD_BOMB_PLANTED + REWARD_LOSER_BONUS_DEFAULT
@@ -332,7 +347,10 @@ fn time_up_on_a_bomb_map_is_target_saved() {
     b.step(frames(50.0));
     let _bomb = plant_bomb_by_slot(&mut b, bomber);
     b.step(frames(12.0));
-    assert_eq!(b.server.game().game.state().rules.win_status(), WinStatus::None);
+    assert_eq!(
+        b.server.game().game.state().rules.win_status(),
+        WinStatus::None
+    );
 
     // Part B: fresh round without a planted bomb; kill slot 2 (T) before expiry, keep slot 0 alive.
     let mut b = setup_match(bomb_map_entities(), &[0, 2], &[1]);
@@ -345,9 +363,18 @@ fn time_up_on_a_bomb_map_is_target_saved() {
         game.damage_player(eng, 2, Some(1), 500.0, dmg::BULLET);
     });
     b.step(5);
-    let t_alive_before = b.server.game().game.state().players[0].as_ref().unwrap().money;
-    let t_dead_before = b.server.game().game.state().players[2].as_ref().unwrap().money;
-    let ct_before = b.server.game().game.state().players[1].as_ref().unwrap().money;
+    let t_alive_before = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money;
+    let t_dead_before = b.server.game().game.state().players[2]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct_before = b.server.game().game.state().players[1]
+        .as_ref()
+        .unwrap()
+        .money;
 
     b.probe.clear_messages();
     b.step(frames(61.0));
@@ -357,8 +384,18 @@ fn time_up_on_a_bomb_map_is_target_saved() {
     assert_eq!(state.rules.economy().account_ct(), REWARD_TARGET_BOMB_SAVED);
     assert!(has_center_text(&b, "#Target_Saved"));
     assert!(has_audio(&b, "%!MRAD_ctwin"));
-    assert!(state.players[0].as_ref().unwrap().receives_no_money_next_round);
-    assert!(!state.players[2].as_ref().unwrap().receives_no_money_next_round);
+    assert!(
+        state.players[0]
+            .as_ref()
+            .unwrap()
+            .receives_no_money_next_round
+    );
+    assert!(
+        !state.players[2]
+            .as_ref()
+            .unwrap()
+            .receives_no_money_next_round
+    );
 
     b.step(frames(5.5));
     let state = b.server.game().game.state();
@@ -435,7 +472,10 @@ fn all_hostages_rescued_wins_for_cts() {
     b.step(10);
     let state = b.server.game().game.state();
     assert_eq!(state.rules.win_status(), WinStatus::Cts);
-    assert_eq!(state.rules.economy().account_ct(), REWARD_ALL_HOSTAGES_RESCUED + 100);
+    assert_eq!(
+        state.rules.economy().account_ct(),
+        REWARD_ALL_HOSTAGES_RESCUED + 100
+    );
     assert!(has_center_text(&b, "#All_Hostages_Rescued"));
     assert!(has_audio(&b, "%!MRAD_ctwin"));
 
@@ -459,7 +499,10 @@ fn all_hostages_rescued_wins_for_cts() {
         kill_hostage(game, eng, t, h1);
         kill_hostage(game, eng, t, h2);
     });
-    assert_eq!(b.server.game().game.state().rules.win_status(), WinStatus::None);
+    assert_eq!(
+        b.server.game().game.state().rules.win_status(),
+        WinStatus::None
+    );
 }
 
 #[test]
@@ -483,20 +526,42 @@ fn time_up_on_a_hostage_map_wins_for_terrorists() {
         game.damage_player(eng, 2, Some(0), 500.0, dmg::BULLET);
     });
     b.step(5);
-    let t_before = b.server.game().game.state().players[0].as_ref().unwrap().money;
-    let ct_alive_before = b.server.game().game.state().players[1].as_ref().unwrap().money;
-    let ct_dead_before = b.server.game().game.state().players[2].as_ref().unwrap().money;
+    let t_before = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct_alive_before = b.server.game().game.state().players[1]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct_dead_before = b.server.game().game.state().players[2]
+        .as_ref()
+        .unwrap()
+        .money;
 
     b.probe.clear_messages();
     b.step(frames(61.0));
     let state = b.server.game().game.state();
     assert_eq!(state.rules.win_status(), WinStatus::Terrorists);
     assert_eq!(state.num_terrorist_wins, 1);
-    assert_eq!(state.rules.economy().account_terrorist(), REWARD_HOSTAGE_NOT_RESCUED);
+    assert_eq!(
+        state.rules.economy().account_terrorist(),
+        REWARD_HOSTAGE_NOT_RESCUED
+    );
     assert!(has_center_text(&b, "#Hostages_Not_Rescued"));
     assert!(has_audio(&b, "%!MRAD_terwin"));
-    assert!(state.players[1].as_ref().unwrap().receives_no_money_next_round);
-    assert!(!state.players[2].as_ref().unwrap().receives_no_money_next_round);
+    assert!(
+        state.players[1]
+            .as_ref()
+            .unwrap()
+            .receives_no_money_next_round
+    );
+    assert!(
+        !state.players[2]
+            .as_ref()
+            .unwrap()
+            .receives_no_money_next_round
+    );
 
     b.step(frames(5.5));
     let state = b.server.game().game.state();
@@ -529,8 +594,14 @@ fn objective_money_as_regamedll() {
         game.state_mut().rules.hostages_rescued = 2;
         game.damage_player(eng, 1, Some(0), 500.0, dmg::BULLET);
     });
-    let t_before = b.server.game().game.state().players[0].as_ref().unwrap().money;
-    let ct_before = b.server.game().game.state().players[1].as_ref().unwrap().money;
+    let t_before = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct_before = b.server.game().game.state().players[1]
+        .as_ref()
+        .unwrap()
+        .money;
     b.run(|game, eng| game.restart_round_now(eng));
     let state = b.server.game().game.state();
     // 14 solid hostages counted before `acct_tmp >= 2000` break -> 14 * 150 = 2100 to T winner.
@@ -550,7 +621,13 @@ fn objective_money_as_regamedll() {
         game.restart_round_now(eng);
     });
     assert_eq!(
-        b.server.game().game.state().rules.economy().consecutive_ct_loses(),
+        b.server
+            .game()
+            .game
+            .state()
+            .rules
+            .economy()
+            .consecutive_ct_loses(),
         2
     );
     assert_eq!(
@@ -634,20 +711,35 @@ fn round_rewards_on_a_bomb_map() {
     b.run(|game, eng| {
         game.damage_player(eng, 0, Some(1), 500.0, dmg::BULLET);
     });
-    assert_eq!(b.server.game().game.state().rules.win_status(), WinStatus::Cts);
+    assert_eq!(
+        b.server.game().game.state().rules.win_status(),
+        WinStatus::Cts
+    );
     assert_eq!(
         b.server.game().game.state().rules.economy().account_ct(),
         REWARD_BOMB_DEFUSED
     );
-    let t0 = b.server.game().game.state().players[0].as_ref().unwrap().money;
-    let ct0 = b.server.game().game.state().players[1].as_ref().unwrap().money;
+    let t0 = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct0 = b.server.game().game.state().players[1]
+        .as_ref()
+        .unwrap()
+        .money;
     b.run(|game, eng| game.restart_round_now(eng));
     assert_eq!(
-        b.server.game().game.state().players[1].as_ref().unwrap().money,
+        b.server.game().game.state().players[1]
+            .as_ref()
+            .unwrap()
+            .money,
         ct0 + REWARD_BOMB_DEFUSED
     );
     assert_eq!(
-        b.server.game().game.state().players[0].as_ref().unwrap().money,
+        b.server.game().game.state().players[0]
+            .as_ref()
+            .unwrap()
+            .money,
         t0 + REWARD_LOSER_BONUS_DEFAULT
     );
 
@@ -669,15 +761,27 @@ fn round_rewards_on_a_bomb_map() {
             .account_terrorist(),
         REWARD_BOMB_EXPLODED
     );
-    let t1 = b.server.game().game.state().players[0].as_ref().unwrap().money;
-    let ct1 = b.server.game().game.state().players[1].as_ref().unwrap().money;
+    let t1 = b.server.game().game.state().players[0]
+        .as_ref()
+        .unwrap()
+        .money;
+    let ct1 = b.server.game().game.state().players[1]
+        .as_ref()
+        .unwrap()
+        .money;
     b.run(|game, eng| game.restart_round_now(eng));
     assert_eq!(
-        b.server.game().game.state().players[0].as_ref().unwrap().money,
+        b.server.game().game.state().players[0]
+            .as_ref()
+            .unwrap()
+            .money,
         t1 + REWARD_BOMB_EXPLODED
     );
     assert_eq!(
-        b.server.game().game.state().players[1].as_ref().unwrap().money,
+        b.server.game().game.state().players[1]
+            .as_ref()
+            .unwrap()
+            .money,
         ct1 + REWARD_LOSER_BONUS_DEFAULT
     );
 }

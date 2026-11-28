@@ -6,9 +6,7 @@ mod common;
 use common::{Bench, command, enter, join, spawns};
 use cs_engine::{EngineApi, EntVars, GameDll};
 use cs_game::CsGame;
-use cs_game::observer::{
-    OBS_CHASE_FREE, OBS_IN_EYE, OBS_MAP_FREE, OBS_NONE, OBS_ROAMING,
-};
+use cs_game::observer::{OBS_CHASE_FREE, OBS_IN_EYE, OBS_MAP_FREE, OBS_NONE, OBS_ROAMING};
 use cs_game::player::{DEAD_NO, DEAD_RESPAWNABLE, dmg};
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::messages::SvcMessage;
@@ -463,7 +461,11 @@ fn a_late_joiner_watches_from_a_spawn_point() {
     // has them at x = 100, 300, ..., y 0, z 0, looking along y 90), and `StartObserver` kept
     // that origin and took the point's angles.
     assert_eq!((v.origin.y, v.origin.z), (0.0, 1.0));
-    assert!(v.origin.x > 0.0 && v.origin.x % 200.0 == 100.0, "{:?}", v.origin);
+    assert!(
+        v.origin.x > 0.0 && v.origin.x % 200.0 == 100.0,
+        "{:?}",
+        v.origin
+    );
     assert_eq!(v.angles, Vec3::new(0.0, 90.0, 0.0));
 }
 
@@ -539,7 +541,12 @@ fn with_fadetoblack_a_respawn_clears_the_death_fade() {
     let msgs = b.messages();
     assert_eq!(
         fades(&msgs),
-        [CsUserMsg::ScreenFade { duration: 4, hold_time: 0, flags: 0, color: [0, 0, 0, 0] }]
+        [CsUserMsg::ScreenFade {
+            duration: 4,
+            hold_time: 0,
+            flags: 0,
+            color: [0, 0, 0, 0]
+        }]
     );
     let fade = msgs
         .iter()

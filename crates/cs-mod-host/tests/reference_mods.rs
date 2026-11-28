@@ -120,7 +120,11 @@ fn pump_pair(
 
 #[test]
 fn all_six_reference_mods_discover_and_repack_cleanly_as_csmod() {
-    assert_eq!(count_wat_files(&mods_dir()), 0, "zero raw .wat files may remain in mods/");
+    assert_eq!(
+        count_wat_files(&mods_dir()),
+        0,
+        "zero raw .wat files may remain in mods/"
+    );
 
     let pkgs = discover_packages(&mods_dir()).unwrap();
     let ids: Vec<&str> = pkgs.iter().map(|p| p.manifest.id.as_str()).collect();
@@ -134,7 +138,10 @@ fn all_six_reference_mods_discover_and_repack_cleanly_as_csmod() {
         "zombie_plague",
         "semiclip",
     ] {
-        assert!(ids.contains(&expected), "missing showcase mod {expected} in {ids:?}");
+        assert!(
+            ids.contains(&expected),
+            "missing showcase mod {expected} in {ids:?}"
+        );
     }
     for pkg in pkgs {
         let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -155,7 +162,10 @@ fn all_six_reference_mods_discover_and_repack_cleanly_as_csmod() {
         for (k, v) in &pkg.assets {
             entries.push((format!("assets/{k}"), v.clone()));
         }
-        let refs: Vec<(&str, &[u8])> = entries.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect();
         let zip = CsModArchive::write_zip(refs).unwrap();
         let reparsed = load_package_csmod(&zip, None).unwrap();
         assert_eq!(reparsed.manifest.id, pkg.manifest.id);
@@ -172,12 +182,16 @@ fn ref_mod_deathmatch_respawns_and_announces() {
     );
     conn.send_stringcmd("dm_respawn");
     pump_pair(&mut server, &mut hub, &mut conn, &mut now, 10);
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }
 
 #[test]
 fn ref_mod_gungame_tracks_levels_and_announces_victory() {
-    let (mut server, mut hub, mut conn, mut now) = connect_player("gamemodes/gungame", false, false);
+    let (mut server, mut hub, mut conn, mut now) =
+        connect_player("gamemodes/gungame", false, false);
     for _ in 0..3 {
         conn.send_stringcmd("gg_kill");
         pump_pair(&mut server, &mut hub, &mut conn, &mut now, 10);
@@ -189,7 +203,10 @@ fn ref_mod_gungame_tracks_levels_and_announces_victory() {
             .iter()
             .any(|c| c.text.contains("[GunGame]") && c.text.contains("Level"))
     );
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }
 
 #[test]
@@ -205,7 +222,10 @@ fn ref_mod_zombie_infects_and_boosts_health() {
     pump_pair(&mut server, &mut hub, &mut conn, &mut now, 10);
     let menu = conn.fx().hud.menu.as_ref().expect("ZP shop menu opened");
     assert!(menu.text.contains("Golden AK-47"), "{}", menu.text);
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }
 
 #[test]
@@ -244,7 +264,10 @@ fn ref_mod_player_stats_persists_and_answers_rank() {
     );
     conn.send_stringcmd("top15");
     pump_pair(&mut server, &mut hub, &mut conn, &mut now, 10);
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }
 
 #[test]
@@ -272,11 +295,15 @@ fn ref_mod_custom_hud_auto_downloads_overlays_assets_and_draws_hud() {
         }
     }
 
-    assert_eq!(client_host.status("zombie_plague"), Some(&ClientModStatus::Active));
+    assert_eq!(
+        client_host.status("zombie_plague"),
+        Some(&ClientModStatus::Active)
+    );
     assert!(vfs.exists("sprites/zp_biohazard.txt"));
     let cmds = client_host.render_hud(16, 100, 100, 800);
     assert!(
-        cmds.iter().any(|c| matches!(c, HudDrawCmd::Panel { title, .. } if title == "BIOHAZARD ZP")),
+        cmds.iter()
+            .any(|c| matches!(c, HudDrawCmd::Panel { title, .. } if title == "BIOHAZARD ZP")),
         "expected VGUI2 BIOHAZARD ZP panel in {cmds:?}"
     );
 }
@@ -284,9 +311,15 @@ fn ref_mod_custom_hud_auto_downloads_overlays_assets_and_draws_hud() {
 #[test]
 fn ref_mod_go_mapmanager_instantiates_and_runs_rtv_and_nominate() {
     let (mut server, mut hub, mut conn, mut now) = connect_player("std/mapmanager", false, false);
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 
     conn.send_stringcmd("say \"/maps\"");
     pump_pair(&mut server, &mut hub, &mut conn, &mut now, 10);
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }

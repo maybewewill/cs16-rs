@@ -157,7 +157,10 @@ fn round_rewards_as_regamedll() {
     // The first round pays nothing but the starting money.
     assert_eq!((money(&b, 0), money(&b, 1), money(&b, 2)), (800, 800, 800));
     assert_eq!(economy(&b, |e| e.loser_bonus()), 1400);
-    assert_eq!(economy(&b, |e| (e.account_ct(), e.account_terrorist())), (0, 0));
+    assert_eq!(
+        economy(&b, |e| (e.account_ct(), e.account_terrorist())),
+        (0, 0)
+    );
 
     // The terrorists win: they are paid 3000, the counter-terrorists the loser bonus of 1400,
     // when the next round starts.
@@ -173,8 +176,14 @@ fn round_rewards_as_regamedll() {
     assert_eq!((money(&b, 0), money(&b, 1)), (800, 800));
     b.probe.clear_messages();
     b.step(frames(5.3));
-    assert_eq!((money(&b, 0), money(&b, 1), money(&b, 2)), (3800, 2200, 2200));
-    assert_eq!(economy(&b, |e| (e.account_ct(), e.account_terrorist())), (0, 0));
+    assert_eq!(
+        (money(&b, 0), money(&b, 1), money(&b, 2)),
+        (3800, 2200, 2200)
+    );
+    assert_eq!(
+        economy(&b, |e| (e.account_ct(), e.account_terrorist())),
+        (0, 0)
+    );
     // The terrorist probe was told, flashing the change.
     assert!(money_msgs(&b).contains(&(3800, true)));
     // One round lost is no streak: the bonus stays.
@@ -188,7 +197,10 @@ fn round_rewards_as_regamedll() {
         .receives_no_money_next_round = true;
     play_round(&mut b, true, &[0], &[1, 2]);
     // Slot 1 got nothing, slot 2 the grown bonus of 1900; the terrorist 3000 again.
-    assert_eq!((money(&b, 0), money(&b, 1), money(&b, 2)), (6800, 2200, 4100));
+    assert_eq!(
+        (money(&b, 0), money(&b, 1), money(&b, 2)),
+        (6800, 2200, 4100)
+    );
     assert!(
         !b.server.game().game.state().players[1]
             .as_ref()
@@ -202,7 +214,10 @@ fn round_rewards_as_regamedll() {
     assert_eq!(economy(&b, |e| e.loser_bonus()), 1500);
     assert_eq!(economy(&b, |e| e.consecutive_ct_loses()), 0);
     assert_eq!(economy(&b, |e| e.consecutive_terrorist_loses()), 1);
-    assert_eq!((money(&b, 0), money(&b, 1), money(&b, 2)), (8300, 5200, 7100));
+    assert_eq!(
+        (money(&b, 0), money(&b, 1), money(&b, 2)),
+        (8300, 5200, 7100)
+    );
 
     // A complete reset (`sv_restartround`) forgets all of it: starting money, default bonus.
     b.run(|_, eng| eng.set_cvar("sv_restartround", "1"));
@@ -226,7 +241,10 @@ fn kill_reward_and_teamkill_penalty() {
     assert_eq!(money(&b, 0), 5300);
     assert!(money_msgs(&b).contains(&(5300, true)));
     assert_eq!(
-        b.server.game().game.state().players[0].as_ref().unwrap().frags,
+        b.server.game().game.state().players[0]
+            .as_ref()
+            .unwrap()
+            .frags,
         1
     );
 
@@ -334,7 +352,12 @@ fn team_kill_is_punished_at_the_next_round() {
             .iter()
             .any(|m| matches!(m, SvcMessage::StuffText(t) if t == "kill\n"))
     );
-    assert!(!b.server.game().game.state().players[0].as_ref().unwrap().punished_for_tk);
+    assert!(
+        !b.server.game().game.state().players[0]
+            .as_ref()
+            .unwrap()
+            .punished_for_tk
+    );
 }
 
 #[test]
@@ -364,7 +387,10 @@ fn the_third_team_kill_is_kicked() {
     }
     assert_eq!(b.probe.state(), &ProbeState::InGame);
     assert_eq!(
-        b.server.game().game.state().players[0].as_ref().unwrap().team_kills,
+        b.server.game().game.state().players[0]
+            .as_ref()
+            .unwrap()
+            .team_kills,
         4
     );
 }

@@ -121,7 +121,10 @@ fn weapon_data_follows_changes_over_acked_deltas() {
     h.server.game_mut().weapon_list = Some(vec![(28, rifle())]);
     h.step(&mut [&mut lw, &mut no_lw], 50);
     let got = lw.weapon_data();
-    assert_eq!(got.get(&17).copied().unwrap_or_default(), GoldSrcWeaponData::default());
+    assert_eq!(
+        got.get(&17).copied().unwrap_or_default(),
+        GoldSrcWeaponData::default()
+    );
     assert_eq!(got[&28], rifle());
 }
 
@@ -135,7 +138,14 @@ fn clientdata_round_trip(
     let schema = ctx.deltas.get("clientdata_t").unwrap().clone();
     let wschema = ctx.deltas.get("weapon_data_t").unwrap().clone();
     let mut w = MsgWriter::new();
-    write_svc_clientdata_with_weapons(&mut w, &schema, from, &GoldSrcClientData::default(), weapons, 1.0);
+    write_svc_clientdata_with_weapons(
+        &mut w,
+        &schema,
+        from,
+        &GoldSrcClientData::default(),
+        weapons,
+        1.0,
+    );
     let messages = parse_svc_stream(w.as_slice(), ctx).expect("parse");
     let [SvcMessage::ClientData { weapon_deltas, .. }] = &messages[..] else {
         panic!("one clientdata, got {messages:?}");
@@ -163,7 +173,11 @@ fn weapon_data_round_trip_on_the_wire() {
     let got = clientdata_round_trip(
         &mut ctx,
         None,
-        Some(WeaponDelta { schema: &wschema, from: &baseline, to: &to }),
+        Some(WeaponDelta {
+            schema: &wschema,
+            from: &baseline,
+            to: &to,
+        }),
     );
     let mut expected_last = pistol();
     expected_last.iuser2 = 0;
@@ -190,7 +204,11 @@ fn weapon_data_deltas_against_the_acked_frame() {
     let got = clientdata_round_trip(
         &mut ctx,
         None,
-        Some(WeaponDelta { schema: &wschema, from: &baseline, to: &first }),
+        Some(WeaponDelta {
+            schema: &wschema,
+            from: &baseline,
+            to: &first,
+        }),
     );
     assert_eq!(got.len(), 2);
 
@@ -202,7 +220,11 @@ fn weapon_data_deltas_against_the_acked_frame() {
     let got = clientdata_round_trip(
         &mut ctx,
         Some((1, &from_rec)),
-        Some(WeaponDelta { schema: &wschema, from: &first, to: &second }),
+        Some(WeaponDelta {
+            schema: &wschema,
+            from: &first,
+            to: &second,
+        }),
     );
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0], (17, list[17]));
@@ -214,7 +236,11 @@ fn weapon_data_deltas_against_the_acked_frame() {
         &schema,
         Some((1, &from_rec)),
         &GoldSrcClientData::default(),
-        Some(WeaponDelta { schema: &wschema, from: &second, to: &second }),
+        Some(WeaponDelta {
+            schema: &wschema,
+            from: &second,
+            to: &second,
+        }),
         1.0,
     );
     let mut bare = MsgWriter::new();
@@ -256,7 +282,10 @@ fn weapon_data_schema_matches_the_installed_delta_lst() {
     }
     // The clientdata ammo fields too.
     let installed_cd = parse_delta_lst(&text).unwrap();
-    let installed_cd = installed_cd.iter().find(|s| s.name == "clientdata_t").unwrap();
+    let installed_cd = installed_cd
+        .iter()
+        .find(|s| s.name == "clientdata_t")
+        .unwrap();
     for name in ["ammo_nails", "ammo_shells", "ammo_cells", "ammo_rockets"] {
         assert!(installed_cd.field_index(name).is_some(), "{name}");
     }
@@ -273,7 +302,10 @@ fn clientdata_ammo_fields_round_trip() {
         ammo_rockets: 511,
         ..Default::default()
     };
-    assert_eq!(GoldSrcClientData::from_delta(&data.to_delta(&schema), &schema), data);
+    assert_eq!(
+        GoldSrcClientData::from_delta(&data.to_delta(&schema), &schema),
+        data
+    );
     let mut w = MsgWriter::new();
     write_svc_clientdata_with_weapons(&mut w, &schema, None, &data, None, 1.0);
     let messages = parse_svc_stream(w.as_slice(), &mut ctx).expect("parse");
@@ -351,7 +383,10 @@ fn random_seed_follows_rehlds_and_halves_share_it() {
     let run = select_cmds_with_seeds(&cmds[..1], 0, 0, &cmd(99), 0);
     assert_eq!(run[0].1, 0);
     let run = select_cmds_with_seeds(&cmds, 0, 0, &cmd(99), 1);
-    assert_eq!(run.iter().map(|(_, s)| *s).collect::<Vec<_>>(), [u32::MAX, 0, 1]);
+    assert_eq!(
+        run.iter().map(|(_, s)| *s).collect::<Vec<_>>(),
+        [u32::MAX, 0, 1]
+    );
 }
 
 #[test]

@@ -5,8 +5,8 @@
 mod common;
 
 use common::{Harness, TestGame};
-use cs_probe::ProbeState;
 use cs_engine::{EdictId, EngineApi, MAX_TOUCHES_PER_FRAME, ServerConfig, consts};
+use cs_probe::ProbeState;
 use glam::Vec3;
 
 const SOLID_TRIGGER: u8 = consts::SOLID_TRIGGER;
@@ -51,8 +51,20 @@ fn linking_into_a_trigger_touches_it_once() {
     let log = h.server.game().touch_log.clone();
     assert_eq!(log.len(), 1, "{log:?}");
     let (toucher, other) = log[0];
-    let class = |i| h.server.edicts().by_index(i).unwrap().1.vars.classname.clone();
-    assert_eq!((class(toucher).as_str(), class(other).as_str()), ("trigger", "ent"));
+    let class = |i| {
+        h.server
+            .edicts()
+            .by_index(i)
+            .unwrap()
+            .1
+            .vars
+            .classname
+            .clone()
+    };
+    assert_eq!(
+        (class(toucher).as_str(), class(other).as_str()),
+        ("trigger", "ent")
+    );
     // Nothing stays queued for later frames.
     h.step(&mut [], 5);
     assert_eq!(h.server.game().touch_log.len(), 1);
@@ -95,7 +107,16 @@ fn touches_inside_touch_are_dispatched_in_the_same_frame() {
     h.step(&mut [], 1);
     let log = h.server.game().touch_log.clone();
     assert_eq!(log.len(), 2, "{log:?}");
-    let class = |i| h.server.edicts().by_index(i).unwrap().1.vars.classname.clone();
+    let class = |i| {
+        h.server
+            .edicts()
+            .by_index(i)
+            .unwrap()
+            .1
+            .vars
+            .classname
+            .clone()
+    };
     assert_eq!(class(log[0].1), "mover");
     assert_eq!(class(log[1].1), "follower");
     assert_eq!(log[0].0, log[1].0, "both by the one trigger");
@@ -219,7 +240,12 @@ fn settle_pass_touch_is_in_the_baseline() {
     };
     let mut h = harness(game);
     // One touch per settle pass (a single player slot runs two).
-    assert_eq!(h.server.game().touch_log.len(), 2, "{:?}", h.server.game().touch_log);
+    assert_eq!(
+        h.server.game().touch_log.len(),
+        2,
+        "{:?}",
+        h.server.game().touch_log
+    );
     let mut probe = h.add_probe("Player");
     h.step(&mut [&mut probe], 200);
     assert_eq!(probe.state(), &ProbeState::InGame);

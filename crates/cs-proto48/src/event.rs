@@ -48,14 +48,20 @@ impl EventArgs {
         rec.set_i32(schema, "entindex", self.entindex);
         rec.set_i32(schema, "bparam1", self.bparam1);
         rec.set_i32(schema, "bparam2", self.bparam2);
-        for (i, name) in ["origin[0]", "origin[1]", "origin[2]"].into_iter().enumerate() {
+        for (i, name) in ["origin[0]", "origin[1]", "origin[2]"]
+            .into_iter()
+            .enumerate()
+        {
             rec.set_f32(schema, name, self.origin[i]);
         }
         rec.set_f32(schema, "fparam1", self.fparam1);
         rec.set_f32(schema, "fparam2", self.fparam2);
         rec.set_i32(schema, "iparam1", self.iparam1);
         rec.set_i32(schema, "iparam2", self.iparam2);
-        for (i, name) in ["angles[0]", "angles[1]", "angles[2]"].into_iter().enumerate() {
+        for (i, name) in ["angles[0]", "angles[1]", "angles[2]"]
+            .into_iter()
+            .enumerate()
+        {
             rec.set_f32(schema, name, self.angles[i]);
         }
         rec.set_i32(schema, "ducking", self.ducking);

@@ -285,7 +285,10 @@ fn planting_freezes_progresses_and_plants_after_three_seconds() {
             break;
         }
     }
-    assert!(saw_drop, "expected C4_DROP placement animation before finish");
+    assert!(
+        saw_drop,
+        "expected C4_DROP placement animation before finish"
+    );
     let bomb = planted.expect("bomb spawned after 3 seconds");
     b.step(10);
 
@@ -298,12 +301,14 @@ fn planting_freezes_progresses_and_plants_after_three_seconds() {
         audio_code: "%!MRAD_BOMBPL".to_string(),
         pitch: 100,
     }));
-    assert!(msgs.iter().any(|m| matches!(
-        m,
-        CsUserMsg::BombDrop { planted: true, .. }
-    )));
     assert!(
-        text_msgs(&b).iter().any(|(d, t)| *d == 4 && t == "#Bomb_Planted"),
+        msgs.iter()
+            .any(|m| matches!(m, CsUserMsg::BombDrop { planted: true, .. }))
+    );
+    assert!(
+        text_msgs(&b)
+            .iter()
+            .any(|(d, t)| *d == 4 && t == "#Bomb_Planted"),
         "{:?}",
         text_msgs(&b)
     );
@@ -314,7 +319,11 @@ fn planting_freezes_progresses_and_plants_after_three_seconds() {
         assert!(!game.state().rules.bomb_dropped);
         let player = eng.ent(eng.client_edict(0)).unwrap();
         assert_eq!(player.body, 0);
-        assert!(player.max_speed >= 240.0, "max_speed restored: {}", player.max_speed);
+        assert!(
+            player.max_speed >= 240.0,
+            "max_speed restored: {}",
+            player.max_speed
+        );
         // C4 was retired and destroyed.
         assert!(
             game.weapon_mut(0, WeaponId::C4).is_none(),
@@ -418,11 +427,20 @@ fn c4_beeps_blinks_and_detonates_at_c4timer() {
     let beep1 = sound_id(&mut b, "weapons/c4_beep1.wav");
     let explode1 = sound_id(&mut b, "weapons/c4_explode1.wav");
     let sounds = sound_indices(&b);
-    assert!(sounds.contains(&(beep1, CHAN_VOICE)), "missing c4_beep1 in {sounds:?}");
-    assert!(sounds.contains(&(explode1, CHAN_WEAPON)), "missing c4_explode1 in {sounds:?}");
+    assert!(
+        sounds.contains(&(beep1, CHAN_VOICE)),
+        "missing c4_beep1 in {sounds:?}"
+    );
+    assert!(
+        sounds.contains(&(explode1, CHAN_WEAPON)),
+        "missing c4_explode1 in {sounds:?}"
+    );
 
     let tes = temp_entities(&b);
-    assert!(tes.contains(&te::GLOWSPRITE), "expected TE_GLOWSPRITE blink: {tes:?}");
+    assert!(
+        tes.contains(&te::GLOWSPRITE),
+        "expected TE_GLOWSPRITE blink: {tes:?}"
+    );
     assert_eq!(
         tes.iter().filter(|&&t| t == te::SPRITE).count(),
         4,
@@ -431,8 +449,14 @@ fn c4_beeps_blinks_and_detonates_at_c4timer() {
 
     let msgs = b.messages();
     assert!(msgs.contains(&CsUserMsg::BombPickup));
-    assert!(msgs.iter().any(|m| matches!(m, CsUserMsg::Scenario { active: false, .. })));
-    assert!(msgs.iter().any(|m| matches!(m, CsUserMsg::ScreenShake { .. })));
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, CsUserMsg::Scenario { active: false, .. }))
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, CsUserMsg::ScreenShake { .. }))
+    );
 
     b.run(move |game, eng| {
         assert!(game.state().rules.target_bombed);
@@ -486,7 +510,10 @@ fn bomb_explosion_uses_map_radius_times_three_point_five() {
         let p1 = game.state().players[1].as_ref().unwrap();
         let p2 = game.state().players[2].as_ref().unwrap();
         assert!(!p0.alive, "planter next to bomb should die");
-        assert_eq!(p0.deaths, 0, "vanilla killed_by_bomb skips PlayerKilled / deaths++");
+        assert_eq!(
+            p0.deaths, 0,
+            "vanilla killed_by_bomb skips PlayerKilled / deaths++"
+        );
         assert!(
             p1.health < 100.0 && p1.health > 0.0,
             "600 < 700 should take falloff dmg: {}",
@@ -495,7 +522,9 @@ fn bomb_explosion_uses_map_radius_times_three_point_five() {
         assert_eq!(p2.health, 100.0, "750 > 700 must take zero damage");
     });
     assert!(
-        !b.messages().iter().any(|m| matches!(m, CsUserMsg::DeathMsg { .. })),
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::DeathMsg { .. })),
         "killed_by_bomb sends no DeathMsg"
     );
 }
@@ -623,7 +652,10 @@ fn bomb_in_water_vanishes_without_exploding() {
     assert!(!sound_indices(&b).contains(&(explode1, CHAN_WEAPON)));
     assert!(!temp_entities(&b).contains(&te::SPRITE));
     b.run(move |game, eng| {
-        assert!(!game.state().rules.target_bombed, "vanilla water bomb does not explode");
+        assert!(
+            !game.state().rules.target_bombed,
+            "vanilla water bomb does not explode"
+        );
         assert!(eng.ent(bomb).is_none(), "vanilla water bomb is deleted");
     });
 }

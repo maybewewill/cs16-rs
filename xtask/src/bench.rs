@@ -353,7 +353,11 @@ pub fn run_bench_with_config(cfg: &BenchConfig) -> Result<BenchReport, String> {
 }
 
 fn run_bench_inner(cfg: &BenchConfig) -> Result<BenchReport, String> {
-    let profile = if cfg!(debug_assertions) { "dev" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
     let server = if cfg.runs_server() {
         Some(run_server_bench(cfg)?)
     } else {
@@ -502,7 +506,8 @@ fn run_server_bench(cfg: &BenchConfig) -> Result<ServerBenchReport, String> {
         conn.pump(now);
         server.frame(&mut net, now);
         if bot_count == 0
-            || (server.game().bot_nav_built() && server.fake_client_count() >= usize::from(bot_count))
+            || (server.game().bot_nav_built()
+                && server.fake_client_count() >= usize::from(bot_count))
         {
             break;
         }
@@ -775,9 +780,7 @@ fn run_delta_bench(cfg: &BenchConfig) -> Result<DeltaBenchReport, String> {
     let cd_schema = reg
         .get("clientdata_t")
         .ok_or("missing clientdata_t schema")?;
-    let cmd_schema = reg
-        .get("usercmd_t")
-        .ok_or("missing usercmd_t schema")?;
+    let cmd_schema = reg.get("usercmd_t").ok_or("missing usercmd_t schema")?;
 
     let DeltaFixtures {
         base_player,
@@ -1005,7 +1008,11 @@ fn run_client_bench(cfg: &BenchConfig) -> Result<ClientBenchReport, String> {
 
     let base_origin = bsp_arc
         .as_ref()
-        .and_then(|m| m.spawns.first().map(|s| s.position + Vec3::new(0.0, 0.0, 36.0)))
+        .and_then(|m| {
+            m.spawns
+                .first()
+                .map(|s| s.position + Vec3::new(0.0, 0.0, 36.0))
+        })
         .or_else(|| conn.client_data().map(|c| c.origin))
         .unwrap_or(Vec3::new(0.0, 0.0, 64.0));
 
@@ -1340,7 +1347,9 @@ fn run_gpu_bench(cfg: &BenchConfig) -> Result<GpuBenchReport, String> {
         .exists("models/p_ak47.mdl")
         .then(|| registry.resolve(6))
         .flatten();
-    let smoke_handle = registry.resolve(7).ok_or("gas_puff_01.spr handle missing")?;
+    let smoke_handle = registry
+        .resolve(7)
+        .ok_or("gas_puff_01.spr handle missing")?;
     renderer.set_model_registry(registry);
 
     let (cam_pos, base_yaw) = map
@@ -1366,7 +1375,11 @@ fn run_gpu_bench(cfg: &BenchConfig) -> Result<GpuBenchReport, String> {
         let dist = 190.0 + row * 105.0;
         let lateral = col * 42.0;
         let origin = cam_pos + cam_fwd * dist + cam_right * lateral + Vec3::new(0.0, 0.0, -28.0);
-        let mut ent = RenderEntity::new((i + 1) as u16, player_handles[i % player_handles.len()], origin);
+        let mut ent = RenderEntity::new(
+            (i + 1) as u16,
+            player_handles[i % player_handles.len()],
+            origin,
+        );
         ent.angles = Vec3::new(0.0, (base_yaw + 180.0 + col * 10.0).rem_euclid(360.0), 0.0);
         ent.player = true;
         ent.sequence = 4;
@@ -1621,7 +1634,10 @@ pub fn run_bench(args: impl Iterator<Item = String>) -> Result<ExitCode, String>
             );
         }
         if let Some(ref d) = r.delta {
-            println!("[suite: delta] ops: {} (player/entity/clientdata/usercmd)", d.ops);
+            println!(
+                "[suite: delta] ops: {} (player/entity/clientdata/usercmd)",
+                d.ops
+            );
             println!(
                 "  encode / decode / sum  : {:.2} / {:.2} / {:.2} ns/op",
                 d.encode_ns_per_op, d.decode_ns_per_op, d.total_ns_per_op
@@ -1634,7 +1650,13 @@ pub fn run_bench(args: impl Iterator<Item = String>) -> Result<ExitCode, String>
         if let Some(ref c) = r.client {
             println!(
                 "[suite: client] map: {} [{}], frames: {}, unacked: {}, studio: {}, tempents: {}, decals: {}",
-                c.map, c.map_source, c.frames, c.unacked_cmds, c.studio_players, c.tempents, c.decals
+                c.map,
+                c.map_source,
+                c.frames,
+                c.unacked_cmds,
+                c.studio_players,
+                c.tempents,
+                c.decals
             );
             println!("  client_cpu_avg_us      : {:.2} us/frame", c.cpu_avg_us);
             println!(

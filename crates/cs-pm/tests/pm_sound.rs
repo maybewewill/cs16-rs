@@ -9,13 +9,18 @@ use cs_pm::pm::{PlayerMove, PmShared, TextureTable, pm_find_texture_type, pm_ini
 use glam::Vec3;
 use pm_support::{BoxWorld, Call, run_cmd};
 
-const MATERIALS: &[u8] = b"// comment\nM METAL1\nD DIRT1\nV VENT1\nG GRATE1\nT TILE1\nS SLOSH1\nN SNOW1\nW WOOD1\n";
+const MATERIALS: &[u8] =
+    b"// comment\nM METAL1\nD DIRT1\nV VENT1\nG GRATE1\nT TILE1\nS SLOSH1\nN SNOW1\nW WOOD1\n";
 
 /// A world with one floor box (ent 0, top z = 0) with the given texture, and a runner standing on
 /// it at 200 units/s (above the 150 threshold of `PM_UpdateStepSound`), the step timer expired.
 fn runner(texture: &str) -> (PlayerMove, PmShared, BoxWorld) {
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(-1000.0, -1000.0, -100.0), Vec3::new(1000.0, 1000.0, 0.0), texture);
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, -100.0),
+        Vec3::new(1000.0, 1000.0, 0.0),
+        texture,
+    );
     let pm = PlayerMove {
         origin: Vec3::new(0.0, 0.0, 36.0),
         velocity: Vec3::new(200.0, 0.0, 0.0),
@@ -72,8 +77,16 @@ fn materials_parse_like_pm_init_texture_types() {
     // Names are cut to 16 characters; lookups compare 16 characters, so a longer query matches too.
     let t = TextureTable::parse(b"G 0123456789ABCDEFGHIJ\n");
     assert_eq!(find(&t, "0123456789ABCDEF"), b'G');
-    assert_eq!(find(&t, "0123456789abcdefXYZ"), b'G', "case-insensitive, 16 characters");
-    assert_eq!(find(&t, "0123456789ABCDE"), b'C', "a 15 character prefix is a different name");
+    assert_eq!(
+        find(&t, "0123456789abcdefXYZ"),
+        b'G',
+        "case-insensitive, 16 characters"
+    );
+    assert_eq!(
+        find(&t, "0123456789ABCDE"),
+        b'C',
+        "a 15 character prefix is a different name"
+    );
 
     // QUIRK of memfgets: a line is read in chunks of at most 510 bytes. A long name line is cut:
     // the first chunk ends inside the name (no character after it -> skipped); the rest of the
@@ -83,7 +96,11 @@ fn materials_parse_like_pm_init_texture_types() {
     long.push(b'\n');
     let t = TextureTable::parse(&long);
     assert_eq!(t.len(), 1);
-    assert_eq!(find(&t, "aaaaaaaaaaaaaaaa"), b'A', "type = first letter of the tail chunk");
+    assert_eq!(
+        find(&t, "aaaaaaaaaaaaaaaa"),
+        b'A',
+        "type = first letter of the tail chunk"
+    );
 
     // At most 1024 entries (MAX_TEXTURES) are read.
     let mut many = Vec::new();
@@ -97,7 +114,13 @@ fn materials_parse_like_pm_init_texture_types() {
 
     // Binary search over a table sorted with a case-insensitive compare, whatever the file order.
     let t = TextureTable::parse(b"M zebra\nD Apple\nV mango\nG BANANA\nT cherry\n");
-    for (n, ty) in [("ZEBRA", b'M'), ("apple", b'D'), ("MANGO", b'V'), ("banana", b'G'), ("Cherry", b'T')] {
+    for (n, ty) in [
+        ("ZEBRA", b'M'),
+        ("apple", b'D'),
+        ("MANGO", b'V'),
+        ("banana", b'G'),
+        ("Cherry", b'T'),
+    ] {
         assert_eq!(find(&t, n), ty, "{n}");
     }
 
@@ -106,7 +129,10 @@ fn materials_parse_like_pm_init_texture_types() {
     assert_eq!(find(&TextureTable::parse(b""), "METAL1"), b'C');
     assert!(TextureTable::default().is_empty());
     assert_eq!(pm_find_texture_type(&pm_init(None), "METAL1"), b'C');
-    assert_eq!(pm_find_texture_type(&pm_init(Some(b"M METAL1\n")), "METAL1"), b'M');
+    assert_eq!(
+        pm_find_texture_type(&pm_init(Some(b"M METAL1\n")), "METAL1"),
+        b'M'
+    );
 }
 
 #[test]
@@ -225,7 +251,10 @@ fn step_sounds_alternate_feet_by_material() {
         }
         // call 1: left=1, irand 0+2 = 2 -> 2;  call 2: left=0, irand 1 -> 3;
         // call 3: left=1, irand 0+2 = 2 -> 2;  call 4: left=0, irand 1 -> 3.
-        let want: Vec<String> = ["2", "3", "2", "3"].iter().map(|n| format!("player/pl_{family}{n}.wav")).collect();
+        let want: Vec<String> = ["2", "3", "2", "3"]
+            .iter()
+            .map(|n| format!("player/pl_{family}{n}.wav"))
+            .collect();
         assert_eq!(samples(&w), want, "{texture}");
     }
 
@@ -237,11 +266,19 @@ fn step_sounds_alternate_feet_by_material() {
 
     // Volume per material: dirt 0.55 and vent 0.7 (double constants stored into floats), the rest
     // 0.5; the step timer is 300 ms for all of them; channel body, attenuation 0.8, pitch 100.
-    for (texture, vol) in [("DIRT1", 0.55_f64 as f32), ("VENT1", 0.7_f64 as f32), ("METAL1", 0.5), ("FLOORX", 0.5)] {
+    for (texture, vol) in [
+        ("DIRT1", 0.55_f64 as f32),
+        ("VENT1", 0.7_f64 as f32),
+        ("METAL1", 0.5),
+        ("FLOORX", 0.5),
+    ] {
         let (mut pm, mut sh, mut w) = runner(texture);
         step(&mut pm, &mut sh, &mut w);
         let s = &w.sounds[0];
-        assert_eq!((s.volume, s.channel, s.attenuation, s.flags, s.pitch), (vol, CHAN_BODY, ATTN_NORM, 0, PITCH_NORM));
+        assert_eq!(
+            (s.volume, s.channel, s.attenuation, s.flags, s.pitch),
+            (vol, CHAN_BODY, ATTN_NORM, 0, PITCH_NORM)
+        );
         assert_eq!(pm.fl_time_step_sound, 300, "{texture}");
     }
 
@@ -252,8 +289,20 @@ fn step_sounds_alternate_feet_by_material() {
     step(&mut pm, &mut sh, &mut w);
     assert_eq!(samples(&w), ["player/pl_tile2.wav", "player/pl_tile5.wav"]);
     // The RNG draws are (0,1) then (0,4) per step.
-    let draws: Vec<Call> = w.calls().into_iter().filter(|c| matches!(c, Call::RandomLong(..))).collect();
-    assert_eq!(draws, [Call::RandomLong(0, 1), Call::RandomLong(0, 4), Call::RandomLong(0, 1), Call::RandomLong(0, 4)]);
+    let draws: Vec<Call> = w
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::RandomLong(..)))
+        .collect();
+    assert_eq!(
+        draws,
+        [
+            Call::RandomLong(0, 1),
+            Call::RandomLong(0, 4),
+            Call::RandomLong(0, 1),
+            Call::RandomLong(0, 4)
+        ]
+    );
 }
 
 #[test]
@@ -263,10 +312,23 @@ fn step_timing_and_volume_as_source() {
     let (mut pm, mut sh, mut w) = runner("METAL1");
     step(&mut pm, &mut sh, &mut w);
     let kinds = w.call_kinds();
-    let tt = kinds.iter().position(|k| *k == "TT").expect("texture trace");
+    let tt = kinds
+        .iter()
+        .position(|k| *k == "TT")
+        .expect("texture trace");
     assert_eq!(&kinds[tt..tt + 4], ["TT", "PC", "PC", "RL"]);
     // knee = z - 0.3 * 72 = 14.4, feet = z - 0.5 * 72 = 0 (origin z is 36 on the floor).
-    let probes: Vec<Vec3> = w.calls().into_iter().filter_map(|c| if let Call::PointContents(p) = c { Some(p) } else { None }).collect();
+    let probes: Vec<Vec3> = w
+        .calls()
+        .into_iter()
+        .filter_map(|c| {
+            if let Call::PointContents(p) = c {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
     let knee = probes.iter().find(|p| (p.z - 14.4).abs() < 1e-3).is_some();
     assert!(knee, "knee probe at origin - 0.3 * height: {probes:?}");
 
@@ -304,7 +366,12 @@ fn wade_skips_three_of_four() {
     // words a call at counter 0 never plays: one skip in four calls (the plan's "3 of 4" counts
     // the plays).
     let (mut pm, mut sh, mut w) = runner("FLOORX");
-    w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 20.0), CONTENTS_WATER, CONTENTS_WATER);
+    w.water_volume(
+        Vec3::new(-1000.0, -1000.0, 0.0),
+        Vec3::new(1000.0, 1000.0, 20.0),
+        CONTENTS_WATER,
+        CONTENTS_WATER,
+    );
     for _ in 0..8 {
         step(&mut pm, &mut sh, &mut w);
         assert_eq!(pm.fl_time_step_sound, 600);
@@ -379,7 +446,12 @@ fn landing(fall: f32, waterlevel_water: bool) -> (PlayerMove, BoxWorld) {
     pm.fl_fall_velocity = fall;
     if waterlevel_water {
         // Feet in water (waterlevel 1), the knee of a standing hull is not what matters here.
-        w.water_volume(Vec3::new(-1000.0, -1000.0, 0.0), Vec3::new(1000.0, 1000.0, 10.0), CONTENTS_WATER, CONTENTS_WATER);
+        w.water_volume(
+            Vec3::new(-1000.0, -1000.0, 0.0),
+            Vec3::new(1000.0, 1000.0, 10.0),
+            CONTENTS_WATER,
+            CONTENTS_WATER,
+        );
     }
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     (pm, w)
@@ -412,7 +484,11 @@ fn landing_volume_thresholds() {
                 assert_eq!(w.sounds[0].volume, v, "fall {fall}");
                 // timer 300; punch z = fall * 0.013 (double product stored into a float).
                 assert_eq!(pm.fl_time_step_sound, 300, "fall {fall}");
-                assert_eq!(pm.punchangle[2], (f64::from(fall) * 0.013) as f32, "fall {fall}");
+                assert_eq!(
+                    pm.punchangle[2],
+                    (f64::from(fall) * 0.013) as f32,
+                    "fall {fall}"
+                );
             }
             None => {
                 assert!(w.sounds.is_empty(), "fall {fall}");

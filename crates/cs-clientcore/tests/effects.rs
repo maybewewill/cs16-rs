@@ -11,9 +11,7 @@ use std::path::Path;
 use cs_clientcore::{ClientEffects, FxEnv, NoWorld, PrecacheTables, SoundCommand};
 use cs_proto48::CONNECTIONLESS_HEADER;
 use cs_proto48::delta::GoldSrcEntityState;
-use cs_proto48::messages::{
-    SvcMessage, SvcParseContext, entity_schema_name, parse_svc_stream,
-};
+use cs_proto48::messages::{SvcMessage, SvcParseContext, entity_schema_name, parse_svc_stream};
 use cs_proto48::netchan::{FRAGMENT_C2S_SIZE, NetChan, SplitPacketAssembler};
 
 const MAGIC: &[u8; 8] = b"CS48CAP1";
@@ -186,13 +184,12 @@ fn golden_sounds_become_commands_with_their_names() {
         let mut r = replay(&bytes);
         // Only the sound-start/stop/fade messages are counted in `sounds_seen`; `svc_roomtype`
         // and `svc_cdtrack` also become commands (room DSP, music) and are left out here.
-        let commands: Vec<_> = r
-            .fx
-            .sounds
-            .drain()
-            .into_iter()
-            .filter(|c| !matches!(c, SoundCommand::RoomType(_) | SoundCommand::CdTrack { .. }))
-            .collect();
+        let commands: Vec<_> =
+            r.fx.sounds
+                .drain()
+                .into_iter()
+                .filter(|c| !matches!(c, SoundCommand::RoomType(_) | SoundCommand::CdTrack { .. }))
+                .collect();
         assert_eq!(
             commands.len() + r.fx.sounds.unknown_sounds as usize,
             r.sounds_seen,
@@ -213,13 +210,12 @@ fn golden_sounds_become_commands_with_their_names() {
     };
     let mut r = replay(&bytes);
     // The join also carries `svc_cdtrack 0 0` (stop music); only the entity sounds are read here.
-    let commands: Vec<_> = r
-        .fx
-        .sounds
-        .drain()
-        .into_iter()
-        .filter(|c| matches!(c, SoundCommand::Start(_) | SoundCommand::Ambient(_)))
-        .collect();
+    let commands: Vec<_> =
+        r.fx.sounds
+            .drain()
+            .into_iter()
+            .filter(|c| matches!(c, SoundCommand::Start(_) | SoundCommand::Ambient(_)))
+            .collect();
     let SoundCommand::Start(first) = &commands[0] else {
         panic!("{:?}", commands[0]);
     };
@@ -242,4 +238,3 @@ fn golden_temp_entities_stay_within_the_pool() {
         assert!(r.fx.tempents.active().len() <= cs_clientcore::tempents::MAX_TEMP_ENTITIES);
     }
 }
-

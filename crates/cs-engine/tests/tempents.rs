@@ -9,14 +9,13 @@ use std::rc::Rc;
 use common::{Harness, TestGame};
 use cs_engine::{
     ClientState, MAX_DECALS, MAX_MODELS, MAX_SOUNDS, MsgDest, PrecacheTables, ServerMap,
-    decal_names_from_wads, res_type,
-    wad_lump_names,
+    decal_names_from_wads, res_type, wad_lump_names,
 };
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::messages::{
     SND_FL_CHANGE_PITCH, SND_FL_CHANGE_VOL, SND_FL_STOP, SoundMsg, SvcMessage, SvcParseContext,
-    write_svc_centerprint, write_svc_temp_entity, parse_svc_stream,
+    parse_svc_stream, write_svc_centerprint, write_svc_temp_entity,
 };
 use cs_proto48::tempent::{self, TempEntity, explflag, te};
 use cs_transport::LoopbackEndpoint;
@@ -154,7 +153,9 @@ fn te_builders_match_the_wire_layout() {
         ),
     ];
     // The numbers of `const.h`.
-    let numbers = [2, 9, 3, 5, 22, 27, 25, 115, 101, 109, 104, 118, 116, 117, 17, 23];
+    let numbers = [
+        2, 9, 3, 5, 22, 27, 25, 115, 101, 109, 104, 118, 116, 117, 17, 23,
+    ];
     assert_eq!(cases.len(), numbers.len());
     for ((built, want_type, want_payload), number) in cases.iter().zip(numbers) {
         assert_eq!(built.te_type, number);
@@ -198,7 +199,10 @@ fn temp_entities_reach_their_destinations() {
         t.sort_unstable();
         t
     };
-    assert_eq!(types(&a), vec![te::EXPLOSION, te::SPARKS, te::GUNSHOTDECAL, te::WORLDDECAL]);
+    assert_eq!(
+        types(&a),
+        vec![te::EXPLOSION, te::SPARKS, te::GUNSHOTDECAL, te::WORLDDECAL]
+    );
     assert_eq!(types(&b), vec![te::EXPLOSION, te::SPARKS, te::WORLDDECAL]);
 }
 
@@ -231,23 +235,37 @@ fn decal_index_follows_decals_wad() {
     // Lump names are lowercased and cut at 16 bytes as `W_CleanupName` does.
     let wad = wad_with(&["{Shot1", "{SHOT2", "{blood1", "0123456789ABCDEFGH"]);
     let names = wad_lump_names(&wad).expect("a WAD3");
-    assert_eq!(names, strings(&["{shot1", "{shot2", "{blood1", "0123456789abcdef"]));
+    assert_eq!(
+        names,
+        strings(&["{shot1", "{shot2", "{blood1", "0123456789abcdef"])
+    );
     assert_eq!(wad_lump_names(b"WAD2\0\0\0\0\0\0\0\0"), None);
-    assert_eq!(wad_lump_names(&wad[..wad.len() - 1]), None, "directory cut short");
+    assert_eq!(
+        wad_lump_names(&wad[..wad.len() - 1]),
+        None,
+        "directory cut short"
+    );
 
     // One wad: the file's order.
     assert_eq!(decal_names_from_wads(std::slice::from_ref(&names)), names);
     // Two wads: the first reversed, a replaced lump keeps its place, a new lump is in front.
     let first = strings(&["a", "b", "c"]);
     let second = strings(&["B", "d"]);
-    assert_eq!(decal_names_from_wads(&[first.clone(), second]), strings(&["d", "c", "B", "a"]));
+    assert_eq!(
+        decal_names_from_wads(&[first.clone(), second]),
+        strings(&["d", "c", "B", "a"])
+    );
     // The same file twice (what the stock valve and cstrike directories give): reversed.
-    assert_eq!(decal_names_from_wads(&[first.clone(), first]), strings(&["c", "b", "a"]));
+    assert_eq!(
+        decal_names_from_wads(&[first.clone(), first]),
+        strings(&["c", "b", "a"])
+    );
     assert!(decal_names_from_wads(&[]).is_empty());
 
     // The engine call, and the list surviving a map change.
     let (mut h, mut a, mut b) = two_active(TestGame::default());
-    h.server.set_decals(strings(&["{shot1", "{shot2", "{Blood1"]));
+    h.server
+        .set_decals(strings(&["{shot1", "{shot2", "{Blood1"]));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
     h.server.game_mut().act(move |eng| {
@@ -264,7 +282,9 @@ fn decal_index_follows_decals_wad() {
     h.server.change_map(ServerMap::stub("second"));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
-    h.server.game_mut().act(move |eng| sink.borrow_mut().push(eng.decal_index("{shot2")));
+    h.server
+        .game_mut()
+        .act(move |eng| sink.borrow_mut().push(eng.decal_index("{shot2")));
     h.step(&mut [&mut a, &mut b], 5);
     assert_eq!(*seen.borrow(), vec![1]);
 
@@ -291,7 +311,15 @@ fn decal_index_follows_decals_wad() {
     // Each name the weapons use is there, at the index the list gives it.
     let mut tables = PrecacheTables::new("maps/x.bsp", 1);
     tables.set_decals(merged.clone());
-    for name in ["{shot1", "{shot5", "{bigshot1", "{break1", "{blood1", "{yblood1", "{smscorch1"] {
+    for name in [
+        "{shot1",
+        "{shot5",
+        "{bigshot1",
+        "{break1",
+        "{blood1",
+        "{yblood1",
+        "{smscorch1",
+    ] {
         let index = tables.decal_index(name);
         assert!(index >= 0, "{name} is a decal");
         assert_eq!(merged[index as usize], name);
@@ -303,13 +331,28 @@ fn decal_index_follows_decals_wad() {
 /// `UTIL_DecalTrace`: an index of 256 and up is the HIGH message with `index - 256`.
 #[test]
 fn decal_helpers_choose_the_high_messages() {
-    assert_eq!(tempent::decal_for(POS, 255, 7), Some(tempent::decal(POS, 255, 7)));
-    assert_eq!(tempent::decal_for(POS, 256, 7), Some(tempent::decal_high(POS, 0, 7)));
-    assert_eq!(tempent::decal_for(POS, 511, 7), Some(tempent::decal_high(POS, 255, 7)));
+    assert_eq!(
+        tempent::decal_for(POS, 255, 7),
+        Some(tempent::decal(POS, 255, 7))
+    );
+    assert_eq!(
+        tempent::decal_for(POS, 256, 7),
+        Some(tempent::decal_high(POS, 0, 7))
+    );
+    assert_eq!(
+        tempent::decal_for(POS, 511, 7),
+        Some(tempent::decal_high(POS, 255, 7))
+    );
     assert_eq!(tempent::decal_for(POS, 512, 7), None);
     assert_eq!(tempent::decal_for(POS, -1, 7), None);
-    assert_eq!(tempent::world_decal_for(POS, 0), Some(tempent::world_decal(POS, 0)));
-    assert_eq!(tempent::world_decal_for(POS, 300), Some(tempent::world_decal_high(POS, 44)));
+    assert_eq!(
+        tempent::world_decal_for(POS, 0),
+        Some(tempent::world_decal(POS, 0))
+    );
+    assert_eq!(
+        tempent::world_decal_for(POS, 300),
+        Some(tempent::world_decal_high(POS, 44))
+    );
     assert_eq!(tempent::world_decal_for(POS, 1000), None);
     assert_eq!(tempent::world_decal_for(POS, -5), None);
 }
@@ -395,7 +438,9 @@ fn ambient_sound_from_a_point() {
     h.step(&mut [&mut a, &mut b], 30);
     assert_eq!(
         *results.borrow(),
-        vec![true, true, true, true, false, false, false, false, false, false]
+        vec![
+            true, true, true, true, false, false, false, false, false, false
+        ]
     );
     // It is a static sound, not an entity sound: no `svc_sound`, and both clients get it.
     for probe in [&a, &b] {
@@ -437,7 +482,10 @@ fn sound_flags_reach_the_wire() {
         emit(1, f32::NAN, 0, 100);
     });
     h.step(&mut [&mut a, &mut b], 30);
-    assert_eq!(*results.borrow(), vec![true, true, true, true, true, true, false]);
+    assert_eq!(
+        *results.borrow(),
+        vec![true, true, true, true, true, true, false]
+    );
     for probe in [&a, &b] {
         let heard = sounds(probe);
         assert_eq!(heard.len(), 6, "the shooter hears its own sound: {heard:?}");
@@ -445,12 +493,25 @@ fn sound_flags_reach_the_wire() {
         // for are ORed in. A stop goes on the reliable stream, so the order is not fixed.
         let mut flags: Vec<u16> = heard.iter().map(|s| s.flags).collect();
         flags.sort_unstable();
-        let mut want = vec![0x02, 0x02 | 0x01 | 0x40, 0x02 | 0x08 | 0x80, 0x02 | 0x20, 0x02, 0x02 | 0x08];
+        let mut want = vec![
+            0x02,
+            0x02 | 0x01 | 0x40,
+            0x02 | 0x08 | 0x80,
+            0x02 | 0x20,
+            0x02,
+            0x02 | 0x08,
+        ];
         want.sort_unstable();
         assert_eq!(flags, want);
         let channels: Vec<(u8, u8)> = heard.iter().map(|s| (s.channel, s.pitch)).collect();
-        assert!(channels.contains(&(0, 100)), "channel -3 is 0: {channels:?}");
-        assert!(channels.contains(&(4, 255)), "channel 9 is 4, pitch 300 is 255: {channels:?}");
+        assert!(
+            channels.contains(&(0, 100)),
+            "channel -3 is 0: {channels:?}"
+        );
+        assert!(
+            channels.contains(&(4, 255)),
+            "channel 9 is 4, pitch 300 is 255: {channels:?}"
+        );
     }
 }
 

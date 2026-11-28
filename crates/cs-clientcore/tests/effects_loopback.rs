@@ -58,7 +58,11 @@ fn the_connection_feeds_the_effect_modules() {
     );
     let mut hub = LoopbackHub::new();
     let endpoint = hub.connect();
-    let cfg = ConnectionConfig::new("core", 76_561_197_960_265_730, &md5_hex(b"effects loopback"));
+    let cfg = ConnectionConfig::new(
+        "core",
+        76_561_197_960_265_730,
+        &md5_hex(b"effects loopback"),
+    );
     let mut conn = Connection::new(endpoint, PeerAddr::Loopback(0), cfg);
     conn.connect();
 

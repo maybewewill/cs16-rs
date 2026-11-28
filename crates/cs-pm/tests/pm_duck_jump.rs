@@ -42,7 +42,12 @@ fn press(pm: &mut PlayerMove, buttons: i32) {
 }
 
 /// Runs 10 ms commands with `buttons` until the player is on the ground; returns the count.
-fn fall_until_landed(pm: &mut PlayerMove, sh: &mut PmShared, w: &mut BoxWorld, buttons: i32) -> usize {
+fn fall_until_landed(
+    pm: &mut PlayerMove,
+    sh: &mut PmShared,
+    w: &mut BoxWorld,
+    buttons: i32,
+) -> usize {
     for n in 1..=300 {
         press(pm, buttons);
         run_cmd(pm, sh, w, 10);
@@ -109,7 +114,11 @@ fn duck_in_the_air_is_immediate() {
 fn unduck_is_blocked_under_a_low_ceiling() {
     // Ceiling bottom at 60: the standing hull needs origin 36 + 36 = 72 of headroom.
     let mut w = BoxWorld::with_floor();
-    w.solid(Vec3::new(-1000.0, -1000.0, 60.0), Vec3::new(1000.0, 1000.0, 100.0), "CEIL");
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, 60.0),
+        Vec3::new(1000.0, 1000.0, 100.0),
+        "CEIL",
+    );
     let (mut pm, mut sh, mut w) = ducked_on_floor(w);
     pm.fl_time_step_sound = 250;
     press(&mut pm, 0);
@@ -124,7 +133,11 @@ fn unduck_is_blocked_under_a_low_ceiling() {
 
     // Ceiling bottom at 80: the player stands up, 100 ms of step-sound timer are given back.
     let mut w = BoxWorld::with_floor();
-    w.solid(Vec3::new(-1000.0, -1000.0, 80.0), Vec3::new(1000.0, 1000.0, 120.0), "CEIL");
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, 80.0),
+        Vec3::new(1000.0, 1000.0, 120.0),
+        "CEIL",
+    );
     let (mut pm, mut sh, mut w) = ducked_on_floor(w);
     pm.fl_time_step_sound = 250;
     pm.fl_duck_time = 500.0;
@@ -168,7 +181,11 @@ fn jump_speed_is_268_and_stamina_reduces_the_next() {
     press(&mut pm, IN_JUMP);
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     let expect = 268.328_15_f64 * ratio - 8.0;
-    assert!((f64::from(pm.velocity[2]) - expect).abs() < 1e-2, "{} vs {expect}", pm.velocity[2]);
+    assert!(
+        (f64::from(pm.velocity[2]) - expect).abs() < 1e-2,
+        "{} vs {expect}",
+        pm.velocity[2]
+    );
     assert!(pm.velocity[2] < first);
     assert_eq!(pm.fuser2, 1_315.789_4_f32);
 }
@@ -211,7 +228,12 @@ fn mega_bunny_jumping_is_capped() {
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     assert_eq!(pm.onground, -1);
     let spd = (400.0f64 * 400.0 + 16.0).sqrt();
-    assert_close(pm.velocity[0], (400.0 * (300.0 / spd) * 0.8) as f32, 1e-3, "vx after the cropped jump");
+    assert_close(
+        pm.velocity[0],
+        (400.0 * (300.0 / spd) * 0.8) as f32,
+        1e-3,
+        "vx after the cropped jump",
+    );
     assert!(pm.velocity[0] < 240.0);
 
     // Under the limit (sqrt(299^2 + 4^2) = 299.03 <= 300) nothing is cropped.
@@ -276,7 +298,12 @@ fn duck_jump_rules_as_source() {
 /// A player at the origin of a huge liquid volume of type `contents` (waterlevel 3).
 fn in_liquid(contents: i32) -> (PlayerMove, PmShared, BoxWorld) {
     let mut w = BoxWorld::new();
-    w.water_volume(Vec3::splat(-5000.0), Vec3::splat(5000.0), contents, contents);
+    w.water_volume(
+        Vec3::splat(-5000.0),
+        Vec3::splat(5000.0),
+        contents,
+        contents,
+    );
     let (pm, sh) = standing_player(Vec3::ZERO);
     (pm, sh, w)
 }
@@ -300,7 +327,11 @@ fn jumping_in_deep_water_swims_up() {
     // The wade sound: RandomLong(0, 3) picks `pl_wade<n+1>`; once per second of flSwimTime
     // (1000, counted down by PM_ReduceTimers, 50 ms per command: the 21st command plays again).
     let wades = |w: &BoxWorld| -> Vec<String> {
-        w.sounds.iter().filter(|s| s.sample.starts_with("player/pl_wade")).map(|s| s.sample.clone()).collect()
+        w.sounds
+            .iter()
+            .filter(|s| s.sample.starts_with("player/pl_wade"))
+            .map(|s| s.sample.clone())
+            .collect()
     };
     let (mut pm, mut sh, mut w) = in_liquid(CONTENTS_WATER);
     w.random_values.extend([0, 1]);
@@ -316,5 +347,8 @@ fn jumping_in_deep_water_swims_up() {
     run_cmd(&mut pm, &mut sh, &mut w, 50);
     assert_eq!(wades(&w), ["player/pl_wade1.wav", "player/pl_wade2.wav"]);
     let s = &w.sounds[w.sounds.len() - 1];
-    assert_eq!((s.channel, s.volume, s.attenuation, s.flags, s.pitch), (CHAN_BODY, 1.0, 0.8, 0, 100));
+    assert_eq!(
+        (s.channel, s.volume, s.attenuation, s.flags, s.pitch),
+        (CHAN_BODY, 1.0, 0.8, 0, 100)
+    );
 }

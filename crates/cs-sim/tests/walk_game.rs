@@ -13,9 +13,7 @@ use cs_proto48::delta::{DeltaRegistry, GoldSrcUserCmd};
 use cs_proto48::info::InfoString;
 use cs_sim::pmove::{MoveParams, VEC_VIEW, snap_spawn_to_floor};
 use cs_sim::trace::{BspCollision, CONTENTS_SOLID, Hull};
-use cs_sim::walk_game::{
-    WALK_MAX_SPEED, WalkGame, WorldAnswer, WorldQuery, buttons, ent_flags,
-};
+use cs_sim::walk_game::{WALK_MAX_SPEED, WalkGame, WorldAnswer, WorldQuery, buttons, ent_flags};
 use cs_transport::{LoopbackEndpoint, LoopbackHub, PeerAddr};
 use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
@@ -160,9 +158,7 @@ fn clear_yaw_for(collision: &BspCollision, start: Vec3, spawn_yaw: f32, run: f32
             let tr = collision.trace_hull(from, to, Hull::Standing);
             !tr.start_solid && !tr.all_solid && tr.fraction >= 1.0
         })
-        .unwrap_or_else(|| {
-            panic!("no clear {run}-unit run from {start:?} (spawn yaw {spawn_yaw})")
-        })
+        .unwrap_or_else(|| panic!("no clear {run}-unit run from {start:?} (spawn yaw {spawn_yaw})"))
 }
 
 /// Distance from `origin` down to the floor under the standing hull, looking at most 64 units
@@ -424,7 +420,10 @@ impl World {
                 return;
             }
         }
-        panic!("did not get back in the game on {name}: {:?}", probe.state());
+        panic!(
+            "did not get back in the game on {name}: {:?}",
+            probe.state()
+        );
     }
 }
 
@@ -564,7 +563,8 @@ fn find_brush_run(vfs: &Vfs) -> Option<BrushRun> {
                 let lateral = centre - dir * dir.dot(centre);
                 // Floor under the run's first point, found from just above the brush's base.
                 let above = Vec3::new(lateral.x, lateral.y, b.mins.z + 40.0) + dir * (stop - GAP);
-                let down = collision.trace_hull(above, above - Vec3::new(0.0, 0.0, 128.0), Hull::Standing);
+                let down =
+                    collision.trace_hull(above, above - Vec3::new(0.0, 0.0, 128.0), Hull::Standing);
                 if down.start_solid || down.fraction >= 1.0 {
                     continue;
                 }
@@ -631,14 +631,28 @@ fn solid_brush_entities_block_movement() {
 
     let mut probe = w.join("Walker", &mut []);
     assert!(w.server.game_mut().set_player_origin(0, run.start));
-    w.run_cmds(&mut probe, (0..150).map(|_| cmd(run.yaw, WALK_MAX_SPEED, 0)));
+    w.run_cmds(
+        &mut probe,
+        (0..150).map(|_| cmd(run.yaw, WALK_MAX_SPEED, 0)),
+    );
     let v = w.vars(0);
     let along = run.dir.dot(v.origin);
-    println!("ended {:?}, {along} along the run, stop {}", v.origin, run.stop);
+    println!(
+        "ended {:?}, {along} along the run, stop {}",
+        v.origin, run.stop
+    );
     // Reached the brush ...
-    assert!(along >= run.stop - 2.0, "stopped short: {along} vs {}", run.stop);
+    assert!(
+        along >= run.stop - 2.0,
+        "stopped short: {along} vs {}",
+        run.stop
+    );
     // ... and was stopped by it.
-    assert!(along <= run.stop + 0.1, "went into the brush: {along} vs {}", run.stop);
+    assert!(
+        along <= run.stop + 0.1,
+        "went into the brush: {along} vs {}",
+        run.stop
+    );
 
     // The movement's touches reached the engine: the brush entity is still the same live one,
     // and the game was told the player and the brush touched (the brush's half comes first).
@@ -677,7 +691,13 @@ fn ladder_check_matches_the_overlap_test_on_spread_bounds() {
             // The box edges of the overlap test: just inside and just outside each face.
             let ext = hull.half_extents() + Vec3::new(3.0, 3.0, 0.0);
             let axis = |lo: f32, hi: f32, e: f32| {
-                [(lo + hi) * 0.5, lo - e - 0.5, lo - e + 0.5, hi + e - 0.5, hi + e + 0.5]
+                [
+                    (lo + hi) * 0.5,
+                    lo - e - 0.5,
+                    lo - e + 0.5,
+                    hi + e - 0.5,
+                    hi + e + 0.5,
+                ]
             };
             for x in axis(lo.x, hi.x, ext.x) {
                 for y in axis(lo.y, hi.y, ext.y) {
@@ -707,7 +727,11 @@ fn ladder_check_matches_the_overlap_test_on_spread_bounds() {
 /// A point inside the first `func_breakable` of de_dust2 whose centre is solid only because of
 /// the brush, found with the legacy collision, and the brush's model number.
 fn point_inside_breakable(bsp: &BspMap, collision: &BspCollision) -> (Vec3, usize) {
-    for b in bsp.brush_entities.iter().filter(|b| b.classname == "func_breakable") {
+    for b in bsp
+        .brush_entities
+        .iter()
+        .filter(|b| b.classname == "func_breakable")
+    {
         let mut open = collision.clone();
         open.disabled_models.insert(b.model_index);
         let c = (b.mins + b.maxs) * 0.5;
@@ -794,7 +818,10 @@ fn adapter_mirrors_legacy_inside_a_solid_brush() {
 fn on_floor(collision: &BspCollision, at: Vec3) -> Vec3 {
     let above = at + Vec3::new(0.0, 0.0, 40.0);
     let down = collision.trace_hull(above, above - Vec3::new(0.0, 0.0, 128.0), Hull::Standing);
-    assert!(!down.start_solid && down.fraction < 1.0, "no floor under {at:?}");
+    assert!(
+        !down.start_solid && down.fraction < 1.0,
+        "no floor under {at:?}"
+    );
     down.end_pos + Vec3::new(0.0, 0.0, 0.5)
 }
 
@@ -846,7 +873,10 @@ fn players_block_each_other() {
     }
     println!("closest {closest}, last {}", gap(&w));
     // The boxes are 32 wide: players never get closer than one body width.
-    assert!(closest >= 32.0 - TOLERANCE, "walked through each other: {closest}");
+    assert!(
+        closest >= 32.0 - TOLERANCE,
+        "walked through each other: {closest}"
+    );
     assert!(closest < 40.0, "never met: {closest}");
 }
 
@@ -925,11 +955,21 @@ fn legacy_numbers_unchanged() {
     let mut legacy = cs_sim::pmove::PlayerMoveState::at_spawn(start);
     let params = MoveParams::default();
     for _ in 0..200 {
-        cs_sim::pmove::step_player_move(&mut legacy, &input, WALK_MAX_SPEED, &params, &w.collision, 0.01);
+        cs_sim::pmove::step_player_move(
+            &mut legacy,
+            &input,
+            WALK_MAX_SPEED,
+            &params,
+            &w.collision,
+            0.01,
+        );
     }
     let (engine, expected) = (w.vars(s).origin, legacy.origin);
     println!("engine {engine:?} legacy {expected:?}");
-    assert!((engine - expected).abs().max_element() <= TOLERANCE, "{engine:?} vs {expected:?}");
+    assert!(
+        (engine - expected).abs().max_element() <= TOLERANCE,
+        "{engine:?} vs {expected:?}"
+    );
 }
 
 /// Players are solid: a player who joins must not spawn inside another. Slot 0 stands on the

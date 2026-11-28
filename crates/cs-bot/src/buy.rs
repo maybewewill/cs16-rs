@@ -388,7 +388,9 @@ pub fn decide_bot_buy(ctx: &BuyContext<'_>) -> BuyPlan {
                 plan_pistol_round(ctx, &mut budget, &mut total_cost, &mut items);
             } else {
                 // Upgrade pistol only if we can keep >= $1600 for next round, or if forced on eco.
-                if ctx.has_secondary.is_none_or(|p| matches!(p, BotWeapon::Glock18 | BotWeapon::Usp))
+                if ctx
+                    .has_secondary
+                    .is_none_or(|p| matches!(p, BotWeapon::Glock18 | BotWeapon::Usp))
                     && ctx.restrictions.allow_pistols
                     && budget >= 2100
                     && let Some(pistol) = pick_preferred_pistol(ctx, budget - 1400)
@@ -431,11 +433,8 @@ pub fn decide_bot_buy(ctx: &BuyContext<'_>) -> BuyPlan {
             let mut bought_primary = ctx.has_primary.is_some() || ctx.has_shield;
 
             if !bought_primary
-                && let Some(weapon) = pick_primary_weapon(
-                    ctx,
-                    (budget - reserve_for_armor).max(0),
-                    false,
-                )
+                && let Some(weapon) =
+                    pick_primary_weapon(ctx, (budget - reserve_for_armor).max(0), false)
             {
                 let c = weapon_cost(weapon);
                 if spend(
@@ -505,9 +504,7 @@ pub fn decide_bot_buy(ctx: &BuyContext<'_>) -> BuyPlan {
             let weapon_budget = (budget - armor_reserve - defuser_reserve).max(budget / 2);
 
             let mut bought_primary = ctx.has_primary.is_some() || ctx.has_shield;
-            if !bought_primary
-                && let Some(weapon) = pick_primary_weapon(ctx, weapon_budget, true)
-            {
+            if !bought_primary && let Some(weapon) = pick_primary_weapon(ctx, weapon_budget, true) {
                 let c = weapon_cost(weapon);
                 if spend(
                     BuyItem::Weapon(weapon),
@@ -557,7 +554,11 @@ pub fn decide_bot_buy(ctx: &BuyContext<'_>) -> BuyPlan {
             if bought_primary && !ctx.has_shield {
                 items.push(BuyItem::PrimaryAmmo);
             }
-            if ctx.needs_secondary_ammo || items.iter().any(|i| matches!(i, BuyItem::Weapon(w) if w.is_pistol())) {
+            if ctx.needs_secondary_ammo
+                || items
+                    .iter()
+                    .any(|i| matches!(i, BuyItem::Weapon(w) if w.is_pistol()))
+            {
                 items.push(BuyItem::SecondaryAmmo);
             }
 
@@ -637,14 +638,21 @@ fn plan_pistol_round(
     }
 
     // Standard pistol round: Kevlar ($650) or Defuser + Grenades.
-    if ctx.armor < 50.0 && *budget >= KEVLAR_PRICE && (ctx.team == BotTeam::Terrorist || (mix64(ctx.seed) & 1) == 0) {
+    if ctx.armor < 50.0
+        && *budget >= KEVLAR_PRICE
+        && (ctx.team == BotTeam::Terrorist || (mix64(ctx.seed) & 1) == 0)
+    {
         *budget -= KEVLAR_PRICE;
         *total_cost += KEVLAR_PRICE;
         items.push(BuyItem::Vest);
         return;
     }
 
-    if ctx.is_bomb_map && ctx.team == BotTeam::CounterTerrorist && !ctx.has_defuser && *budget >= DEFUSEKIT_PRICE {
+    if ctx.is_bomb_map
+        && ctx.team == BotTeam::CounterTerrorist
+        && !ctx.has_defuser
+        && *budget >= DEFUSEKIT_PRICE
+    {
         *budget -= DEFUSEKIT_PRICE;
         *total_cost += DEFUSEKIT_PRICE;
         items.push(BuyItem::Defuser);
@@ -722,7 +730,8 @@ fn is_legal_candidate(ctx: &BuyContext<'_>, w: BotWeapon, budget: i32) -> bool {
     if ctx.has_primary == Some(w) || ctx.has_secondary == Some(w) {
         return false;
     }
-    if w == BotWeapon::ShieldGun && (ctx.has_shield || ctx.has_secondary == Some(BotWeapon::Elite)) {
+    if w == BotWeapon::ShieldGun && (ctx.has_shield || ctx.has_secondary == Some(BotWeapon::Elite))
+    {
         return false;
     }
     if w == BotWeapon::Elite && ctx.has_shield {
@@ -736,7 +745,8 @@ fn is_legal_candidate(ctx: &BuyContext<'_>, w: BotWeapon, budget: i32) -> bool {
 fn pick_primary_weapon(ctx: &BuyContext<'_>, budget: i32, full_buy: bool) -> Option<BotWeapon> {
     // 1. Honor WeaponPreference order from BotProfile.db.
     for &pref in &ctx.profile.weapon_preferences {
-        if (pref.is_primary() || pref == BotWeapon::ShieldGun) && is_legal_candidate(ctx, pref, budget)
+        if (pref.is_primary() || pref == BotWeapon::ShieldGun)
+            && is_legal_candidate(ctx, pref, budget)
         {
             return Some(pref);
         }
@@ -842,7 +852,10 @@ mod tests {
     use super::*;
     use crate::profile::BotDifficulty;
 
-    fn base_ctx<'a>(profile: &'a BotProfile, restrictions: &'a WeaponRestrictions) -> BuyContext<'a> {
+    fn base_ctx<'a>(
+        profile: &'a BotProfile,
+        restrictions: &'a WeaponRestrictions,
+    ) -> BuyContext<'a> {
         BuyContext {
             team: BotTeam::CounterTerrorist,
             money: 800,
@@ -928,7 +941,9 @@ mod tests {
         let plan = decide_bot_buy(&ctx);
         assert_eq!(plan.tier, BuyTier::ForceBuy);
         assert!(
-            plan.items.iter().any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary())),
+            plan.items
+                .iter()
+                .any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary())),
             "force buy should include a primary weapon: {plan:?}"
         );
         assert!(plan.total_cost <= 2900);
@@ -950,8 +965,16 @@ mod tests {
 
             let sniper_plan = decide_bot_buy(&ctx);
             assert!(sniper_plan.items.contains(&BuyItem::Weapon(BotWeapon::Awp)));
-            assert!(!sniper_plan.items.contains(&BuyItem::Weapon(BotWeapon::Deagle)));
-            assert!(!sniper_plan.items.contains(&BuyItem::Weapon(BotWeapon::HeGrenade)));
+            assert!(
+                !sniper_plan
+                    .items
+                    .contains(&BuyItem::Weapon(BotWeapon::Deagle))
+            );
+            assert!(
+                !sniper_plan
+                    .items
+                    .contains(&BuyItem::Weapon(BotWeapon::HeGrenade))
+            );
         }
 
         restrictions.pistols_only();
@@ -962,8 +985,17 @@ mod tests {
             ctx.money = 6500;
             ctx.team_avg_money = 6500;
             let pistol_plan = decide_bot_buy(&ctx);
-            assert!(pistol_plan.items.contains(&BuyItem::Weapon(BotWeapon::Deagle)));
-            assert!(!pistol_plan.items.iter().any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary())));
+            assert!(
+                pistol_plan
+                    .items
+                    .contains(&BuyItem::Weapon(BotWeapon::Deagle))
+            );
+            assert!(
+                !pistol_plan
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary()))
+            );
         }
 
         restrictions.knives_only();
@@ -990,8 +1022,16 @@ mod tests {
         ctx.money = 6500;
         ctx.team_avg_money = 6500;
         let only_pistol_and_nades = decide_bot_buy(&ctx);
-        assert!(only_pistol_and_nades.items.contains(&BuyItem::Weapon(BotWeapon::Deagle)));
-        assert!(only_pistol_and_nades.items.contains(&BuyItem::Weapon(BotWeapon::HeGrenade)));
+        assert!(
+            only_pistol_and_nades
+                .items
+                .contains(&BuyItem::Weapon(BotWeapon::Deagle))
+        );
+        assert!(
+            only_pistol_and_nades
+                .items
+                .contains(&BuyItem::Weapon(BotWeapon::HeGrenade))
+        );
     }
 
     #[test]
@@ -1007,7 +1047,12 @@ mod tests {
         // CTs cannot buy AWP on as_* maps; falls back to legal CT weapon.
         let ct_plan = decide_bot_buy(&ctx);
         assert!(!ct_plan.items.contains(&BuyItem::Weapon(BotWeapon::Awp)));
-        assert!(ct_plan.items.iter().any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary())));
+        assert!(
+            ct_plan
+                .items
+                .iter()
+                .any(|i| matches!(i, BuyItem::Weapon(w) if w.is_primary()))
+        );
 
         // The VIP themselves cannot buy anything.
         ctx.is_vip = true;

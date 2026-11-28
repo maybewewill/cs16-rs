@@ -10,11 +10,11 @@ use cs_hltv::delay::DEFAULT_TV_DELAY_SECS;
 use cs_hltv::proxy::HltvConfig;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::{Duration, Instant};
-#[cfg(not(target_arch = "wasm32"))]
 use cs_hltv::proxy::{HltvProxy, UpstreamState};
 #[cfg(not(target_arch = "wasm32"))]
 use cs_transport::PeerAddr;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 use tracing::{error, info};
 

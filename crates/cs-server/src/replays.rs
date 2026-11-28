@@ -335,10 +335,7 @@ impl Round2dTimeline {
         while json.len() > max_bytes && stride <= 16 {
             let mut thinned = self.clone();
             for (idx, frame) in thinned.frames.iter_mut().enumerate() {
-                if idx != 0
-                    && idx + 1 != self.frames.len()
-                    && idx % stride != 0
-                {
+                if idx != 0 && idx + 1 != self.frames.len() && idx % stride != 0 {
                     frame.players.clear();
                 }
             }
@@ -986,8 +983,7 @@ impl RoundReplayStore {
     pub fn begin_round(&mut self, map_name: &str, map_crc: u32, now_secs: f64) {
         let round_number = self.next_round;
         self.next_round = self.next_round.saturating_add(1);
-        let recorder =
-            DemoRecorder::new(map_name, DEFAULT_GAME_DIR, map_crc, PROTO48_NET_PROTOCOL);
+        let recorder = DemoRecorder::new(map_name, DEFAULT_GAME_DIR, map_crc, PROTO48_NET_PROTOCOL);
         self.active = Some(ActiveRoundRecording {
             round_number,
             map_name: map_name.to_string(),
@@ -1029,7 +1025,9 @@ impl RoundReplayStore {
         weapon: u8,
     ) {
         if let Some(active) = &mut self.active {
-            active.timeline.record_shot(now_secs, slot, from, to, weapon);
+            active
+                .timeline
+                .record_shot(now_secs, slot, from, to, weapon);
         }
     }
 
@@ -1061,12 +1059,7 @@ impl RoundReplayStore {
     }
 
     /// Records a C4 state transition in the active round's 2D timeline.
-    pub fn record_timeline_bomb(
-        &mut self,
-        now_secs: f64,
-        state: TimelineBombState,
-        pos: [f32; 3],
-    ) {
+    pub fn record_timeline_bomb(&mut self, now_secs: f64, state: TimelineBombState, pos: [f32; 3]) {
         if let Some(active) = &mut self.active {
             active.timeline.record_bomb(now_secs, state, pos);
         }
@@ -1202,10 +1195,7 @@ impl RoundReplayStore {
             return Err("replay bytes do not begin with HLDEMO magic".to_string());
         }
         if demo_bytes.len() > MAX_SINGLE_REPLAY_BYTES || demo_bytes.len() > self.max_total_bytes {
-            return Err(format!(
-                "replay size {} exceeds limit",
-                demo_bytes.len()
-            ));
+            return Err(format!("replay size {} exceeds limit", demo_bytes.len()));
         }
         meta.byte_len = demo_bytes.len();
 
@@ -1268,7 +1258,10 @@ impl RoundReplayStore {
         if !valid_replay_id(id) {
             return None;
         }
-        self.rounds.iter().find(|r| r.meta.id == id).map(|r| &r.meta)
+        self.rounds
+            .iter()
+            .find(|r| r.meta.id == id)
+            .map(|r| &r.meta)
     }
 
     #[allow(dead_code)]
@@ -1492,7 +1485,12 @@ impl MatchStatsTracker {
 
     fn ensure_player_mut(&mut self, key: &str) -> &mut PlayerMatchStats {
         self.players.entry(key.to_string()).or_insert_with(|| {
-            PlayerMatchStats::new(key.to_string(), key.to_string(), TeamSide::Unassigned, false)
+            PlayerMatchStats::new(
+                key.to_string(),
+                key.to_string(),
+                TeamSide::Unassigned,
+                false,
+            )
         })
     }
 
@@ -1553,20 +1551,17 @@ impl MatchStatsTracker {
 
         let chosen_assist = match explicit_assist_key {
             Some(a) if Some(a) != killer_key && a != victim_key => Some(a.to_string()),
-            _ => self
-                .damage_to_victim
-                .get(victim_key)
-                .and_then(|contribs| {
-                    contribs
-                        .iter()
-                        .filter(|(k, dmg)| {
-                            Some(k.as_str()) != killer_key
-                                && k.as_str() != victim_key
-                                && **dmg >= ASSIST_DAMAGE_THRESHOLD
-                        })
-                        .max_by(|(ka, da), (kb, db)| da.cmp(db).then_with(|| kb.cmp(ka)))
-                        .map(|(k, _)| k.clone())
-                }),
+            _ => self.damage_to_victim.get(victim_key).and_then(|contribs| {
+                contribs
+                    .iter()
+                    .filter(|(k, dmg)| {
+                        Some(k.as_str()) != killer_key
+                            && k.as_str() != victim_key
+                            && **dmg >= ASSIST_DAMAGE_THRESHOLD
+                    })
+                    .max_by(|(ka, da), (kb, db)| da.cmp(db).then_with(|| kb.cmp(ka)))
+                    .map(|(k, _)| k.clone())
+            }),
         };
         self.damage_to_victim.remove(victim_key);
 
@@ -1745,7 +1740,8 @@ impl MatchStatsTracker {
     /// Exports match summary, sorted player leaderboard, and per-round history as JSON.
     pub fn to_json(&self) -> String {
         let players = self.leaderboard();
-        let mut out = String::with_capacity(512 + players.len() * 220 + self.round_history.len() * 140);
+        let mut out =
+            String::with_capacity(512 + players.len() * 220 + self.round_history.len() * 140);
         let _ = write!(
             out,
             "{{\"map\":{},\"current_round\":{},\"score_ct\":{},\"score_t\":{},\"players\":[",
@@ -1917,12 +1913,7 @@ mod tests {
         tracker.record_damage(Some("p1"), "t1", 45);
         tracker.record_kill(Some("p1"), "t1", None, true, false);
         tracker.record_bomb_defuse("p1");
-        let summary = tracker.end_round(
-            RoundWinner::CounterTerrorist,
-            "Bomb Defused",
-            42.5,
-            None,
-        );
+        let summary = tracker.end_round(RoundWinner::CounterTerrorist, "Bomb Defused", 42.5, None);
 
         assert_eq!(summary.score_ct, 1);
         assert_eq!(summary.score_t, 0);
@@ -2030,18 +2021,43 @@ mod tests {
             let t = 100.0 + f64::from(step) * 0.01;
             store.sample_timeline_if_due(t, &[sample_a, sample_b]);
         }
-        store.record_timeline_shot(100.12, 1, [-223.0, 1097.0, -175.0], [120.5, 640.0, -105.0], 22);
-        store.record_timeline_grenade_pos(100.15, 77, TimelineGrenadeKind::Smoke, [-200.0, 1000.0, -170.0]);
-        store.record_timeline_grenade_pos(100.25, 77, TimelineGrenadeKind::Smoke, [0.0, 800.0, -180.0]);
+        store.record_timeline_shot(
+            100.12,
+            1,
+            [-223.0, 1097.0, -175.0],
+            [120.5, 640.0, -105.0],
+            22,
+        );
+        store.record_timeline_grenade_pos(
+            100.15,
+            77,
+            TimelineGrenadeKind::Smoke,
+            [-200.0, 1000.0, -170.0],
+        );
+        store.record_timeline_grenade_pos(
+            100.25,
+            77,
+            TimelineGrenadeKind::Smoke,
+            [0.0, 800.0, -180.0],
+        );
         store.detonate_timeline_grenade(100.25, 77, Some([0.0, 800.0, -180.0]));
         store.record_timeline_bomb(100.20, TimelineBombState::Planted, [100.0, 650.0, -120.0]);
         store.record_timeline_kill(100.22, Some(1), 2, "m4a1", true);
 
         let meta = store
-            .finish_round(RoundWinner::CounterTerrorist, "Bomb Defused", 100.3, 1, 0, Some("Alice".into()))
+            .finish_round(
+                RoundWinner::CounterTerrorist,
+                "Bomb Defused",
+                100.3,
+                1,
+                0,
+                Some("Alice".into()),
+            )
             .unwrap()
             .unwrap();
-        let tl_json = store.get_timeline_json(&meta.id).expect("timeline JSON stored");
+        let tl_json = store
+            .get_timeline_json(&meta.id)
+            .expect("timeline JSON stored");
         assert!(tl_json.len() <= MAX_TIMELINE_BYTES);
         assert!(tl_json.contains("\"sample_rate_hz\":10"));
         assert!(tl_json.contains("\"frames\":["));
@@ -2095,7 +2111,8 @@ mod tests {
     #[test]
     fn overview_bmp_png_conversion_chromakeys_index_255_and_falls_back_to_bsp_bounds() {
         let bmp = build_8bit_overview_bmp_with_index_255_green();
-        let bsp = build_minimal_bsp_v30_with_bounds([-1500.0, -1200.0, -256.0], [1800.0, 2100.0, 512.0]);
+        let bsp =
+            build_minimal_bsp_v30_with_bounds([-1500.0, -1200.0, -256.0], [1800.0, 2100.0, 512.0]);
         let overview_txt = b"global { ZOOM 1.50 ORIGIN -223 1097 -192 ROTATED 0 }\nlayer { IMAGE \"overviews/de_test.bmp\" HEIGHT -192 }\n".to_vec();
 
         let vfs = Vfs::from_memory([
@@ -2130,7 +2147,8 @@ mod tests {
         assert!(ov_json.contains("\"image_url\":\"/api/map-overview/de_test.png\""));
 
         // Map without overview BMP/TXT falls back to BSP world bounds for wireframe radar.
-        let fallback = load_map_overview_from_vfs(&vfs, "fy_wireframe", None).expect("wireframe fallback");
+        let fallback =
+            load_map_overview_from_vfs(&vfs, "fy_wireframe", None).expect("wireframe fallback");
         assert!(!fallback.has_overview);
         assert!(fallback.png_bytes.is_none());
         assert_eq!(fallback.mins, [-1500.0, -1200.0, -256.0]);

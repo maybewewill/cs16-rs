@@ -56,7 +56,11 @@ fn the_resources_the_original_server_precaches_are_there() {
     ] {
         index_of(&list, SOUND, name);
     }
-    for name in ["sprites/voiceicon.spr", "sprites/smoke.spr", "models/v_c4.mdl"] {
+    for name in [
+        "sprites/voiceicon.spr",
+        "sprites/smoke.spr",
+        "models/v_c4.mdl",
+    ] {
         index_of(&list, MODEL, name);
     }
     for name in [
@@ -82,16 +86,28 @@ fn the_precache_order_is_the_originals() {
     let sound = |n: &str| index_of(&list, SOUND, n);
     assert!(model("sprites/voiceicon.spr") < model("models/w_kevlar.mdl"));
     assert_eq!(model("models/v_c4.mdl") + 1, model("models/w_backpack.mdl"));
-    assert_eq!(model("models/shield/v_shield_smokegrenade.mdl") + 1, model("models/v_c4.mdl"));
+    assert_eq!(
+        model("models/shield/v_shield_smokegrenade.mdl") + 1,
+        model("models/v_c4.mdl")
+    );
     assert!(model("models/player.mdl") < model("models/w_flashbang.mdl"));
     assert!(model("models/w_flashbang.mdl") > model("models/p_knife.mdl"));
-    assert_eq!(model("sprites/rifle_smoke3.spr") + 1, model("sprites/smoke.spr"));
+    assert_eq!(
+        model("sprites/rifle_smoke3.spr") + 1,
+        model("sprites/smoke.spr")
+    );
     assert_eq!(model("sprites/smoke.spr") + 1, model("models/hgibs.mdl"));
     assert_eq!(sound("buttons/bell1.wav") + 11, sound("common/null.wav"));
     // `WeaponsPrecache`'s sounds, in the source's order: the explosion debris, the grenades, the
     // bullets, the dropped weapon.
-    assert_eq!(sound("weapons/debris1.wav") + 6, sound("weapons/bullet_hit1.wav"));
-    assert_eq!(sound("weapons/bullet_hit2.wav") + 1, sound("items/weapondrop1.wav"));
+    assert_eq!(
+        sound("weapons/debris1.wav") + 6,
+        sound("weapons/bullet_hit1.wav")
+    );
+    assert_eq!(
+        sound("weapons/bullet_hit2.wav") + 1,
+        sound("items/weapondrop1.wav")
+    );
     // The armoury's models are its entities' to precache, not `WeaponsPrecache`'s: this map has
     // none, so the grenades' `w_` models come once, from `ClientPrecache`.
     assert!(model("models/player.mdl") < model("models/w_hegrenade.mdl"));
@@ -117,7 +133,9 @@ fn a_metal_breakable_precaches_its_sounds_and_the_models_of_the_map() {
     assert_eq!(index_of(&list, SOUND, "debris/metal3.wav"), bust + 4);
     index_of(&list, MODEL, "models/mil_crategibs.mdl");
     assert!(
-        !list.iter().any(|r| r.filename == "models/metalplategibs.mdl"),
+        !list
+            .iter()
+            .any(|r| r.filename == "models/metalplategibs.mdl"),
         "the map's `gibmodel` replaces the material's"
     );
 }
@@ -130,7 +148,11 @@ fn bench_with_briefings(map_name: &str, files: &[&str]) -> Bench {
         map_name,
         vec![entity(&[("classname", "worldspawn")])],
     );
-    let cfg = cs_engine::ServerConfig { max_clients: 2, max_edicts: 256, ..Default::default() };
+    let cfg = cs_engine::ServerConfig {
+        max_clients: 2,
+        max_edicts: 256,
+        ..Default::default()
+    };
     Bench::with_game(map, cfg, &[], true, &[], game)
 }
 
@@ -145,7 +167,11 @@ fn the_map_briefing_or_the_default_one_is_precached() {
     let b = bench_with_briefings("other", &["maps/default.txt"]);
     index_of(&resources(&b), GENERIC, "maps/default.txt");
     let b = bench_with_briefings("other", &[]);
-    assert!(!resources(&b).iter().any(|r| r.res_type == GENERIC && r.filename.starts_with("maps/")));
+    assert!(
+        !resources(&b)
+            .iter()
+            .any(|r| r.res_type == GENERIC && r.filename.starts_with("maps/"))
+    );
 }
 
 /// A `func_breakable` with no `material` is glass, one with a bad `material` is wood

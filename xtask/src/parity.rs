@@ -362,9 +362,7 @@ pub fn cited_fns(evidence: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = evidence;
     while let Some(at) = rest.find(".rs::") {
-        let start = rest[..at]
-            .rfind(|c: char| !is_path(c))
-            .map_or(0, |i| i + 1);
+        let start = rest[..at].rfind(|c: char| !is_path(c)).map_or(0, |i| i + 1);
         let file = format!("{}.rs", &rest[start..at]);
         let mut tail = &rest[at + ".rs::".len()..];
         loop {
@@ -692,7 +690,10 @@ status = \"tested\"
         .unwrap();
         assert_eq!(
             missing_cited_fns(&cat, &dir.0),
-            ["cat/i: crates/a/t.rs::gone_test", "cat/i: crates/a/none.rs::x_test"]
+            [
+                "cat/i: crates/a/t.rs::gone_test",
+                "cat/i: crates/a/none.rs::x_test"
+            ]
         );
     }
 
@@ -705,8 +706,14 @@ status = \"tested\"
             .iter()
             .flat_map(|c| missing_cited_fns(c, &root))
             .collect();
-        assert!(missing.is_empty(), "evidence cites missing functions:
-{}", missing.join("
-"));
+        assert!(
+            missing.is_empty(),
+            "evidence cites missing functions:
+{}",
+            missing.join(
+                "
+"
+            )
+        );
     }
 }

@@ -16,8 +16,8 @@ use std::sync::Arc;
 use common::{Harness, TestGame};
 use cs_assets::bsp::BspMap;
 use cs_engine::consts::{
-    FL_CLIENT, FL_CONVEYOR, FL_ONGROUND, MOVETYPE_FLY, MOVETYPE_NONE, MOVETYPE_PUSH,
-    MOVETYPE_WALK, SOLID_BBOX, SOLID_BSP, SOLID_SLIDEBOX,
+    FL_CLIENT, FL_CONVEYOR, FL_ONGROUND, MOVETYPE_FLY, MOVETYPE_NONE, MOVETYPE_PUSH, MOVETYPE_WALK,
+    SOLID_BBOX, SOLID_BSP, SOLID_SLIDEBOX,
 };
 use cs_engine::{EdictId, EngineApi, EntVars, ServerConfig, ServerMap};
 use cs_vfs::{Vfs, VfsConfig};
@@ -99,13 +99,23 @@ fn pusher_moves_by_velocity_on_ltime() {
     // Both are due to stop at ltime 0.055; only the first has a `nextthink` to run until.
     let (runs, idle) = run(&mut h, |eng| {
         let runs = pusher(eng, Vec3::ZERO, 16.0, Vec3::new(100.0, 0.0, 0.0), 0.055);
-        let idle = pusher(eng, Vec3::new(0.0, 500.0, 0.0), 16.0, Vec3::new(100.0, 0.0, 0.0), 0.0);
+        let idle = pusher(
+            eng,
+            Vec3::new(0.0, 500.0, 0.0),
+            16.0,
+            Vec3::new(100.0, 0.0, 0.0),
+            0.0,
+        );
         (runs, idle)
     });
     // The frame that created them ran their physics too: 5 more frames bring `ltime` to 0.06
     // minus what is left until `nextthink`, so the think is due only in the last of them.
     h.step(&mut [], 4);
-    assert!(h.server.game().think_log.is_empty(), "{:?}", h.server.game().think_log);
+    assert!(
+        h.server.game().think_log.is_empty(),
+        "{:?}",
+        h.server.game().think_log
+    );
     let before = vars(&h, runs);
     assert!((before.ltime - 0.05).abs() < 1e-6, "{}", before.ltime);
     h.step(&mut [], 1);
@@ -143,7 +153,11 @@ fn rider_moves_with_the_pusher() {
     let moved = vars(&h, p).origin;
     assert!(moved.x > 0.5, "the pusher moved: {moved:?}");
     let rv = vars(&h, r);
-    assert!(near(rv.origin, moved + Vec3::new(0.0, 0.0, 40.0), 1e-4), "{:?}", rv.origin);
+    assert!(
+        near(rv.origin, moved + Vec3::new(0.0, 0.0, 40.0), 1e-4),
+        "{:?}",
+        rv.origin
+    );
     // A non-player that was pushed is no longer on the ground.
     assert_eq!(rv.flags & FL_ONGROUND, 0);
     assert_eq!(vars(&h, bystander).origin, Vec3::new(500.0, 0.0, 40.0));
@@ -161,7 +175,11 @@ fn rider_moves_with_the_pusher() {
     let moved = vars(&h, p).origin;
     let rv = vars(&h, r);
     assert!(moved.x > 4.0, "{moved:?}");
-    assert!(near(rv.origin, moved + Vec3::new(0.0, 0.0, 40.0), 1e-3), "{:?}", rv.origin);
+    assert!(
+        near(rv.origin, moved + Vec3::new(0.0, 0.0, 40.0), 1e-3),
+        "{:?}",
+        rv.origin
+    );
 }
 
 #[test]
@@ -176,7 +194,11 @@ fn an_entity_in_the_way_is_shoved_aside() {
     let moved = vars(&h, p).origin;
     assert!(moved.x > 0.5, "{moved:?}");
     let sv = vars(&h, shoved);
-    assert!(near(sv.origin, moved + Vec3::new(24.5, 0.0, 0.0), 1e-4), "{:?}", sv.origin);
+    assert!(
+        near(sv.origin, moved + Vec3::new(24.5, 0.0, 0.0), 1e-4),
+        "{:?}",
+        sv.origin
+    );
     assert!(h.server.game().blocked_log.is_empty());
 }
 
@@ -260,7 +282,10 @@ fn crushed_rider_reverts_the_push() {
     assert_eq!(vars(&h, wall).origin, Vec3::new(40.0, 0.0, 0.0));
     for id in [p, free, crushed, wall] {
         let v = vars(&h, id);
-        assert!(v.origin.is_finite() && v.absmin.is_finite() && v.absmax.is_finite(), "{v:?}");
+        assert!(
+            v.origin.is_finite() && v.absmin.is_finite() && v.absmax.is_finite(),
+            "{v:?}"
+        );
     }
     // The game stopped it, so the next frames do not push again.
     h.step(&mut [], 5);
@@ -322,7 +347,11 @@ fn rotating_pusher_carries_and_rotates() {
     }
     let pv = vars(&h, p);
     let yaw = pv.angles.y;
-    assert!((yaw - 90.0 * pv.ltime as f32).abs() < 1e-3, "{yaw} at ltime {}", pv.ltime);
+    assert!(
+        (yaw - 90.0 * pv.ltime as f32).abs() < 1e-3,
+        "{yaw} at ltime {}",
+        pv.ltime
+    );
     assert!(yaw > 8.0, "it turned: {yaw}");
     assert_eq!(pv.origin, origin, "a rotation does not translate");
 
@@ -330,8 +359,16 @@ fn rotating_pusher_carries_and_rotates() {
     let (sin, cos) = yaw.to_radians().sin_cos();
     let expect = origin + Vec3::new(20.0 * cos, 20.0 * sin, 40.0);
     let rv = vars(&h, r);
-    assert!(near(rv.origin, expect, 0.02), "{:?} not {expect:?}", rv.origin);
-    assert!((rv.angles.y - yaw).abs() < 1e-3, "{} not {yaw}", rv.angles.y);
+    assert!(
+        near(rv.origin, expect, 0.02),
+        "{:?} not {expect:?}",
+        rv.origin
+    );
+    assert!(
+        (rv.angles.y - yaw).abs() < 1e-3,
+        "{} not {yaw}",
+        rv.angles.y
+    );
     assert!(h.server.game().blocked_log.is_empty());
 }
 
@@ -373,7 +410,11 @@ fn a_player_is_carried_and_keeps_its_ground() {
         v.solid = SOLID_SLIDEBOX;
         v.flags = FL_CLIENT | FL_ONGROUND;
         v.groundentity = Some(p);
-        eng.set_size(player, Vec3::new(-16.0, -16.0, -36.0), Vec3::new(16.0, 16.0, 36.0));
+        eng.set_size(
+            player,
+            Vec3::new(-16.0, -16.0, -36.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
         eng.set_origin(player, Vec3::new(0.0, 0.0, 68.0));
         (p, player)
     });
@@ -381,7 +422,11 @@ fn a_player_is_carried_and_keeps_its_ground() {
     let moved = vars(&h, p).origin;
     assert!(moved.x > 2.0, "{moved:?}");
     let pv = vars(&h, player);
-    assert!(near(pv.origin, moved + Vec3::new(0.0, 0.0, 68.0), 1e-3), "{:?}", pv.origin);
+    assert!(
+        near(pv.origin, moved + Vec3::new(0.0, 0.0, 68.0), 1e-3),
+        "{:?}",
+        pv.origin
+    );
     // A walking entity keeps `FL_ONGROUND`: the player's own movement owns it.
     assert_ne!(pv.flags & FL_ONGROUND, 0);
     assert_eq!(pv.fixangle, 0);
@@ -400,7 +445,11 @@ fn a_rotating_pusher_turns_the_players_view() {
         v.solid = SOLID_SLIDEBOX;
         v.flags = FL_CLIENT | FL_ONGROUND;
         v.groundentity = Some(p);
-        eng.set_size(player, Vec3::new(-16.0, -16.0, -36.0), Vec3::new(16.0, 16.0, 36.0));
+        eng.set_size(
+            player,
+            Vec3::new(-16.0, -16.0, -36.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
         eng.set_origin(player, Vec3::new(0.0, 0.0, 68.0));
         (p, player)
     });
@@ -441,7 +490,11 @@ fn a_conveyor_gives_base_velocity_that_is_folded_in_afterwards() {
     h.step(&mut [], 1);
     let v = vars(&h, rider);
     assert_eq!(v.basevelocity, Vec3::ZERO);
-    assert!((v.velocity.x - 100.0 * (0.01 * 0.5 + 1.0)).abs() < 1e-3, "{:?}", v.velocity);
+    assert!(
+        (v.velocity.x - 100.0 * (0.01 * 0.5 + 1.0)).abs() < 1e-3,
+        "{:?}",
+        v.velocity
+    );
     let _ = belt;
 }
 
@@ -499,10 +552,19 @@ fn brush_pusher_of_a_real_map_carries_its_rider() {
         v.solid = SOLID_SLIDEBOX;
         v.flags = FL_CLIENT | FL_ONGROUND;
         v.groundentity = Some(p);
-        eng.set_size(player, Vec3::new(-16.0, -16.0, -36.0), Vec3::new(16.0, 16.0, 36.0));
+        eng.set_size(
+            player,
+            Vec3::new(-16.0, -16.0, -36.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
         eng.set_origin(player, Vec3::new(center.x, center.y, top + 36.0 + 1.0));
         // Not on the brush and far above where it can reach.
-        let apart = body(eng, "apart", Vec3::new(center.x, center.y, top + 600.0), 8.0);
+        let apart = body(
+            eng,
+            "apart",
+            Vec3::new(center.x, center.y, top + 600.0),
+            8.0,
+        );
         (p, player, apart)
     });
     h.step(&mut [], 2);
@@ -542,7 +604,13 @@ fn the_world_as_a_pusher_only_runs_its_clock_and_thinks() {
     assert_eq!(after.origin, before.origin);
     assert_eq!(after.angles, before.angles);
     // One think of the world, which cleared `nextthink`; the clock stopped where it was due.
-    let world_thinks = h.server.game().think_log.iter().filter(|(i, _)| *i == 0).count();
+    let world_thinks = h
+        .server
+        .game()
+        .think_log
+        .iter()
+        .filter(|(i, _)| *i == 0)
+        .count();
     assert_eq!(world_thinks, 1, "{:?}", h.server.game().think_log);
     assert_eq!(after.nextthink, 0.0);
     assert!((after.ltime - 0.05).abs() < 1e-9, "ltime {}", after.ltime);
@@ -613,7 +681,10 @@ fn blocked_may_remove_the_blocker_of_a_rotation() {
         (p, r, wall)
     });
     assert_eq!(h.server.game().blocked_log, [(p.index, r.index)]);
-    assert!(h.server.edicts().get(r).is_none(), "the blocker was removed");
+    assert!(
+        h.server.edicts().get(r).is_none(),
+        "the blocker was removed"
+    );
     let pv = vars(&h, p);
     assert_eq!(pv.angles, Vec3::ZERO);
     assert!(pv.ltime.abs() < 1e-12);

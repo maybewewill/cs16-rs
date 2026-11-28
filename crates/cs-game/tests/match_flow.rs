@@ -79,7 +79,10 @@ fn two_teams_play_a_round() {
     });
     assert!(menu_seen, "the team menu reached the probe");
     let p = player(&b, 0);
-    assert_eq!((p.team, p.menu, p.alive), (Team::Unassigned, Menu::ChooseTeam, false));
+    assert_eq!(
+        (p.team, p.menu, p.alive),
+        (Team::Unassigned, Menu::ChooseTeam, false)
+    );
     assert!(!rules(&b).game_started());
     b.probe.clear_messages();
 
@@ -90,7 +93,10 @@ fn two_teams_play_a_round() {
     b.probe.send_stringcmd("joinclass 1");
     b.step(5);
     let p = player(&b, 0);
-    assert_eq!((p.team, p.class, p.menu, p.alive), (Team::Terrorist, 1, Menu::Off, true));
+    assert_eq!(
+        (p.team, p.class, p.menu, p.alive),
+        (Team::Terrorist, 1, Menu::Off, true)
+    );
     // The rest of the players: a second terrorist and two counter-terrorists.
     enter(&mut b, 1);
     join(&mut b, 1, 1, 1);
@@ -111,7 +117,11 @@ fn two_teams_play_a_round() {
         assert_eq!(money(&b, usize::from(slot)), 800);
         assert_eq!(max_speed(&mut b, slot), 1.0);
     }
-    assert!(b.messages().iter().any(|m| matches!(m, CsUserMsg::RoundTime(t) if (1..=2).contains(t))));
+    assert!(
+        b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::RoundTime(t) if (1..=2).contains(t)))
+    );
 
     // The freeze period ends: the round runs for `mp_roundtime` and the players can move.
     b.probe.clear_messages();
@@ -159,11 +169,21 @@ fn two_teams_play_a_round() {
     // line of the probe with its lost frag and its death (slot 0 is player id 1).
     assert!(msgs.iter().any(|m| matches!(
         m,
-        CsUserMsg::DeathMsg { killer_id: 1, victim_id: 1, .. }
+        CsUserMsg::DeathMsg {
+            killer_id: 1,
+            victim_id: 1,
+            ..
+        }
     )));
     assert!(msgs.iter().any(|m| matches!(
         m,
-        CsUserMsg::ScoreInfo { player_id: 1, frags: -1, deaths: 1, team_id: 1, .. }
+        CsUserMsg::ScoreInfo {
+            player_id: 1,
+            frags: -1,
+            deaths: 1,
+            team_id: 1,
+            ..
+        }
     )));
     let p = player(&b, 0);
     assert_eq!((p.frags, p.deaths), (-1, 1));
@@ -181,15 +201,22 @@ fn two_teams_play_a_round() {
     for slot in 0..4usize {
         assert!(player(&b, slot).alive, "slot {slot} respawned");
     }
-    let expected_ct = 800 + if rules(&b).map_has_bomb_target() { 3250 } else { 3000 };
+    let expected_ct = 800
+        + if rules(&b).map_has_bomb_target() {
+            3250
+        } else {
+            3000
+        };
     assert_eq!((money(&b, 2), money(&b, 3)), (expected_ct, expected_ct));
     assert_eq!((money(&b, 0), money(&b, 1)), (2200, 2200));
     assert_eq!(rules(&b).total_rounds_played(), 1);
-    assert!(
-        b.messages()
-            .iter()
-            .any(|m| matches!(m, CsUserMsg::Money { amount: 2200, flash: true }))
-    );
+    assert!(b.messages().iter().any(|m| matches!(
+        m,
+        CsUserMsg::Money {
+            amount: 2200,
+            flash: true
+        }
+    )));
     assert_eq!(max_speed(&mut b, 0), 1.0);
     let s = b.server.game().game.state();
     assert_eq!((s.num_terrorist_wins, s.num_ct_wins), (0, 1));

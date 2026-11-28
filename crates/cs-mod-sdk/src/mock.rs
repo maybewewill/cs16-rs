@@ -361,7 +361,8 @@ impl HostBridge for MockHostBridge {
     }
 
     fn show_menu(&mut self, slot: u8, keys_mask: u16, time_sec: i8, text: &str) {
-        self.menus.push((slot, keys_mask, time_sec, text.to_string()));
+        self.menus
+            .push((slot, keys_mask, time_sec, text.to_string()));
     }
 
     fn set_health(&mut self, ent_index: u16, health: f32) {
@@ -645,13 +646,7 @@ impl HostBridge for MockHostBridge {
         0
     }
 
-    fn player_damage(
-        &mut self,
-        victim: u8,
-        attacker: Option<u8>,
-        damage: f32,
-        bits: u32,
-    ) -> i32 {
+    fn player_damage(&mut self, victim: u8, attacker: Option<u8>, damage: f32, bits: u32) -> i32 {
         self.damages.push((victim, attacker, damage, bits));
         if let Some(p) = self.players.get_mut(&victim)
             && !p.godmode
@@ -1039,15 +1034,7 @@ impl HostBridge for MockHostBridge {
         0
     }
 
-    fn hud_draw_bar(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        frac: f32,
-        rgba: [u8; 4],
-    ) -> i32 {
+    fn hud_draw_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, rgba: [u8; 4]) -> i32 {
         self.hud_cmds.push(HudDrawCmd::ProgressBar {
             x,
             y,
@@ -1059,15 +1046,7 @@ impl HostBridge for MockHostBridge {
         0
     }
 
-    fn hud_panel(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        rgba: [u8; 4],
-        title: &str,
-    ) -> i32 {
+    fn hud_panel(&mut self, x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4], title: &str) -> i32 {
         self.hud_cmds.push(HudDrawCmd::Panel {
             x,
             y,
@@ -1098,7 +1077,11 @@ impl HostBridge for MockHostBridge {
             .lang_tables
             .get(&code)
             .and_then(|m| m.get(key))
-            .or_else(|| self.lang_tables.get(&self.server_lang).and_then(|m| m.get(key)))
+            .or_else(|| {
+                self.lang_tables
+                    .get(&self.server_lang)
+                    .and_then(|m| m.get(key))
+            })
             .or_else(|| self.lang_tables.get("en").and_then(|m| m.get(key)))
             .map(String::as_str)
             .unwrap_or(key);

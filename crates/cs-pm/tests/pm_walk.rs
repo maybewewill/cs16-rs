@@ -26,7 +26,10 @@ fn assert_close(a: f32, b: f32, tol: f32, what: &str) {
 /// The world calls of the commands so far, without the ladder queries (`PM_Ladder`, Task 6, asks
 /// the world for moveents and its answers change the log; here the scene has no ladders).
 fn core_calls(w: &BoxWorld) -> Vec<&'static str> {
-    w.call_kinds().into_iter().filter(|k| !matches!(*k, "NME" | "LC" | "MB" | "MO" | "TM")).collect()
+    w.call_kinds()
+        .into_iter()
+        .filter(|k| !matches!(*k, "NME" | "LC" | "MB" | "MO" | "TM"))
+        .collect()
 }
 
 #[test]
@@ -106,7 +109,12 @@ fn friction_uses_stopspeed_control() {
     assert_close(pm.velocity.x, 71.0, 1e-4, "after one command");
     for n in 2..=5 {
         run_cmd(&mut pm, &mut sh, &mut w, 10);
-        assert_close(pm.velocity.x, 75.0 - 4.0 * n as f32, 1e-3, "after n commands");
+        assert_close(
+            pm.velocity.x,
+            75.0 - 4.0 * n as f32,
+            1e-3,
+            "after n commands",
+        );
     }
 
     // Above stopspeed the control is the speed itself: 200 -> 200 - 4 * (200 * 0.01) = 192.
@@ -122,7 +130,11 @@ fn edge_friction_applies_over_a_drop() {
     // (fraction 1) friction is multiplied by edgefriction (2): speed 100 -> 100 - 8 * (100 * 0.01) = 92.
     // Floor ends at x = -8 (its hull-expanded edge is x = 8), the probe hull at x = 16 is clear.
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(-1000.0, -1000.0, -100.0), Vec3::new(-8.0, 1000.0, 0.0), "FLOOR");
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, -100.0),
+        Vec3::new(-8.0, 1000.0, 0.0),
+        "FLOOR",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.movevars.accelerate = 5.0;
@@ -141,7 +153,11 @@ fn edge_friction_applies_over_a_drop() {
 /// face is at x = 4).
 fn run_into_step(h: f32) -> PlayerMove {
     let (mut pm, mut sh, mut w) = on_floor();
-    w.solid(Vec3::new(20.0, -100.0, 0.0), Vec3::new(200.0, 100.0, h), "STEP");
+    w.solid(
+        Vec3::new(20.0, -100.0, 0.0),
+        Vec3::new(200.0, 100.0, h),
+        "STEP",
+    );
     pm.velocity = Vec3::new(250.0, 0.0, 0.0);
     pm.cmd.forwardmove = 250.0;
     run_cmd(&mut pm, &mut sh, &mut w, 50);
@@ -154,7 +170,11 @@ fn steps_up_to_stepsize_and_not_higher() {
     // (origin z = 36 + 18) and the player moves on over it.
     let pm = run_into_step(18.0);
     assert_close(pm.origin.z, 54.0, 1e-3, "z on the 18 step");
-    assert!(pm.origin.x > 4.0, "the player got over the step: x = {}", pm.origin.x);
+    assert!(
+        pm.origin.x > 4.0,
+        "the player got over the step: x = {}",
+        pm.origin.x
+    );
     assert_eq!(pm.onground, 1);
 
     // 19 is too high: the up-and-over attempt is blocked, the slide result stands and the
@@ -162,7 +182,11 @@ fn steps_up_to_stepsize_and_not_higher() {
     let pm = run_into_step(19.0);
     // (The press-down trace stops DIST_EPSILON = 0.03125 above the floor, as the engine does.)
     assert_close(pm.origin.z, 36.0, 0.0313, "z at the 19 step");
-    assert!(pm.origin.x < 4.0, "blocked by the step: x = {}", pm.origin.x);
+    assert!(
+        pm.origin.x < 4.0,
+        "blocked by the step: x = {}",
+        pm.origin.x
+    );
     assert_eq!(pm.onground, 0);
 }
 
@@ -172,7 +196,11 @@ fn wall_slide_clips_velocity() {
     // (WALK, onground -1) clips with overbounce 1 + bounce * (1 - friction) = 1 along the normal
     // (-1, 0, 0): vx = 200 - (-1) * (-200) = 0, vy stays 200.
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(100.0, -1000.0, -100.0), Vec3::new(110.0, 1000.0, 500.0), "WALL");
+    w.solid(
+        Vec3::new(100.0, -1000.0, -100.0),
+        Vec3::new(110.0, 1000.0, 500.0),
+        "WALL",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 200.0));
     pm.velocity = Vec3::new(200.0, 200.0, 0.0);
     let mut hit = false;
@@ -185,7 +213,12 @@ fn wall_slide_clips_velocity() {
     }
     assert!(hit, "never reached the wall");
     assert_eq!(pm.velocity.y, 200.0);
-    assert_close(pm.origin.x, 84.0 - 0.03125, 1e-3, "stopped a DIST_EPSILON before the face");
+    assert_close(
+        pm.origin.x,
+        84.0 - 0.03125,
+        1e-3,
+        "stopped a DIST_EPSILON before the face",
+    );
 }
 
 #[test]
@@ -255,7 +288,11 @@ fn stuck_player_is_nudged_by_the_table() {
     // table offsets are tried in order: z = -0.125 .. 0 are still inside, table[18] = (0, 0, 1)
     // lands exactly on the plane (empty side).
     let plate = |w: &mut BoxWorld| {
-        w.solid(Vec3::new(-1000.0, -1000.0, -100.0), Vec3::new(1000.0, 1000.0, -33.0), "PLATE");
+        w.solid(
+            Vec3::new(-1000.0, -1000.0, -100.0),
+            Vec3::new(1000.0, 1000.0, -33.0),
+            "PLATE",
+        );
     };
 
     // Client side: the first free offset is taken at once (the world, ent 0, is the obstacle).
@@ -358,7 +395,10 @@ fn check_parameters_scales_and_rolls() {
     pm.cmd.forwardmove = 200.0;
     pm.cmd.sidemove = 50.0;
     run_cmd(&mut pm, &mut sh, &mut w, 10);
-    assert_eq!((pm.cmd.forwardmove, pm.cmd.sidemove, pm.cmd.upmove), (0.0, 0.0, 0.0));
+    assert_eq!(
+        (pm.cmd.forwardmove, pm.cmd.sidemove, pm.cmd.upmove),
+        (0.0, 0.0, 0.0)
+    );
 
     // Angles = view angles + punch; the yaw is wrapped to <= 180; roll from the sideways speed:
     // velocity (0, 100, 0) at yaw 0 has right = (0, -1, 0), side = -100 (< rollspeed 200):
@@ -485,15 +525,30 @@ fn touches_are_recorded_once_per_entity() {
     // Sliding into the corner of two walls (ents 1 and 2) in one command hits entity 1 first and
     // then entity 2; the touch list holds each once, with the velocity at the impact.
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(-1000.0, -1000.0, -1000.0), Vec3::new(-999.0, -999.0, -999.0), "WORLD");
-    w.solid(Vec3::new(100.0, -1000.0, -100.0), Vec3::new(110.0, 1000.0, 500.0), "WALL A");
-    w.solid(Vec3::new(-1000.0, 100.0, -100.0), Vec3::new(1000.0, 110.0, 500.0), "WALL B");
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, -1000.0),
+        Vec3::new(-999.0, -999.0, -999.0),
+        "WORLD",
+    );
+    w.solid(
+        Vec3::new(100.0, -1000.0, -100.0),
+        Vec3::new(110.0, 1000.0, 500.0),
+        "WALL A",
+    );
+    w.solid(
+        Vec3::new(-1000.0, 100.0, -100.0),
+        Vec3::new(1000.0, 110.0, 500.0),
+        "WALL B",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(80.0, 80.0, 200.0));
     pm.velocity = Vec3::new(200.0, 200.0, 0.0);
     run_cmd(&mut pm, &mut sh, &mut w, 50);
     let ents: Vec<i32> = pm.touchindex.iter().map(|t| t.ent).collect();
     assert_eq!(ents, [1, 2]);
-    assert_eq!(pm.touchindex[0].deltavelocity.x, 200.0, "velocity at the first impact");
+    assert_eq!(
+        pm.touchindex[0].deltavelocity.x, 200.0,
+        "velocity at the first impact"
+    );
 
     // The list is rebuilt every command: numtouch = 0 at the start of PM_PlayerMove.
     run_cmd(&mut pm, &mut sh, &mut w, 50);
@@ -504,34 +559,65 @@ fn touches_are_recorded_once_per_entity() {
 
     // Standing on an entity other than the world touches it (CategorizePosition: tr.ent > 0).
     let (mut pm, mut sh, mut w) = on_floor();
-    let crate_ent = w.solid(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(50.0, 50.0, 10.0), "CRATE");
+    let crate_ent = w.solid(
+        Vec3::new(-50.0, -50.0, 0.0),
+        Vec3::new(50.0, 50.0, 10.0),
+        "CRATE",
+    );
     pm.origin.z = 46.0;
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     assert_eq!(pm.onground, crate_ent);
-    assert_eq!(pm.touchindex.iter().filter(|t| t.ent == crate_ent).count(), 1);
+    assert_eq!(
+        pm.touchindex.iter().filter(|t| t.ent == crate_ent).count(),
+        1
+    );
 }
 
 #[test]
 fn hostile_cmds_do_not_break_the_move() {
     // NaN, +-1e30, infinities, buttons 0xFFFF, msec 0 / 1 / 255: no panic, finite origin and
     // velocity after every command.
-    let values = [f32::NAN, 1e30, -1e30, f32::INFINITY, f32::NEG_INFINITY, 0.0, 250.0];
+    let values = [
+        f32::NAN,
+        1e30,
+        -1e30,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        250.0,
+    ];
     let msecs = [0u8, 1, 50, 255];
     let mut commands = 0;
     for &f in &values {
         for &s in &values {
             for &msec in &msecs {
                 let (mut pm, mut sh, mut w) = on_floor();
-                w.solid(Vec3::new(100.0, -1000.0, 0.0), Vec3::new(110.0, 1000.0, 200.0), "WALL");
+                w.solid(
+                    Vec3::new(100.0, -1000.0, 0.0),
+                    Vec3::new(110.0, 1000.0, 200.0),
+                    "WALL",
+                );
                 for step in 0..3 {
                     pm.cmd.forwardmove = f;
                     pm.cmd.sidemove = s;
                     pm.cmd.upmove = if step == 1 { f } else { 0.0 };
                     pm.cmd.buttons = 0xFFFF;
-                    pm.cmd.viewangles = if step == 2 { Vec3::new(f, s, f) } else { Vec3::new(0.0, 45.0, 0.0) };
+                    pm.cmd.viewangles = if step == 2 {
+                        Vec3::new(f, s, f)
+                    } else {
+                        Vec3::new(0.0, 45.0, 0.0)
+                    };
                     run_cmd(&mut pm, &mut sh, &mut w, msec);
-                    assert!(pm.origin.is_finite(), "origin {:?} (f {f}, s {s}, msec {msec})", pm.origin);
-                    assert!(pm.velocity.is_finite(), "velocity {:?} (f {f}, s {s}, msec {msec})", pm.velocity);
+                    assert!(
+                        pm.origin.is_finite(),
+                        "origin {:?} (f {f}, s {s}, msec {msec})",
+                        pm.origin
+                    );
+                    assert!(
+                        pm.velocity.is_finite(),
+                        "velocity {:?} (f {f}, s {s}, msec {msec})",
+                        pm.velocity
+                    );
                     commands += 1;
                 }
             }
@@ -540,7 +626,16 @@ fn hostile_cmds_do_not_break_the_move() {
     assert_eq!(commands, 7 * 7 * 4 * 3);
 
     // Every movetype and the observer branch survive the same garbage.
-    for movetype in [MOVETYPE_NONE, MOVETYPE_WALK, MOVETYPE_FLY, MOVETYPE_TOSS, MOVETYPE_NOCLIP, MOVETYPE_BOUNCE, 99, -5] {
+    for movetype in [
+        MOVETYPE_NONE,
+        MOVETYPE_WALK,
+        MOVETYPE_FLY,
+        MOVETYPE_TOSS,
+        MOVETYPE_NOCLIP,
+        MOVETYPE_BOUNCE,
+        99,
+        -5,
+    ] {
         let (mut pm, mut sh, mut w) = on_floor();
         pm.movetype = movetype;
         pm.cmd.forwardmove = f32::NAN;
@@ -596,7 +691,11 @@ fn fly_move_bounce_branch_uses_entity_friction() {
     // Airborne WALK player, first plane a wall, entity friction 0.5: overbounce
     // 1 + bounce * (1 - friction) = 1.5, so vx = 200 - (-1) * (-200 * 1.5) = -100.
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(100.0, -1000.0, -100.0), Vec3::new(110.0, 1000.0, 500.0), "WALL");
+    w.solid(
+        Vec3::new(100.0, -1000.0, -100.0),
+        Vec3::new(110.0, 1000.0, 500.0),
+        "WALL",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(0.0, 0.0, 200.0));
     pm.friction = 0.5;
     pm.velocity = Vec3::new(200.0, 0.0, 0.0);
@@ -641,16 +740,28 @@ fn air_accelerate_caps_wishspeed_at_30_and_enables_air_strafe() {
     pm.cmd.sidemove = 250.0;
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     assert_close(pm.velocity.x, 250.0, 1e-4, "no ground friction in air");
-    assert_close(pm.velocity.y, -25.0, 1e-4, "perpendicular air-strafe impulse");
+    assert_close(
+        pm.velocity.y,
+        -25.0,
+        1e-4,
+        "perpendicular air-strafe impulse",
+    );
     let horiz = Vec3::new(pm.velocity.x, pm.velocity.y, 0.0).length();
-    assert!(horiz > 251.2, "air-strafe should increase horizontal speed: {horiz}");
+    assert!(
+        horiz > 251.2,
+        "air-strafe should increase horizontal speed: {horiz}"
+    );
 }
 
 #[test]
 fn edge_friction_and_multi_tick_move_stability() {
     // Running off a ledge at x = 100 triggers edgefriction (2.0) when the 16u lookahead probe misses.
     let mut w = BoxWorld::new();
-    w.solid(Vec3::new(-1000.0, -1000.0, -100.0), Vec3::new(100.0, 1000.0, 0.0), "LEDGE_FLOOR");
+    w.solid(
+        Vec3::new(-1000.0, -1000.0, -100.0),
+        Vec3::new(100.0, 1000.0, 0.0),
+        "LEDGE_FLOOR",
+    );
     let (mut pm, mut sh) = standing_player(Vec3::new(112.0, 0.0, 36.0));
     pm.maxspeed = 250.0;
     pm.movevars.accelerate = 5.0;
@@ -658,7 +769,12 @@ fn edge_friction_and_multi_tick_move_stability() {
     pm.velocity = Vec3::new(100.0, 0.0, 0.0);
     run_cmd(&mut pm, &mut sh, &mut w, 10);
     // Double friction drops speed by 8.0 instead of 4.0 (100 -> 92).
-    assert_close(pm.velocity.x, 92.0, 1e-3, "edgefriction doubles ground drop");
+    assert_close(
+        pm.velocity.x,
+        92.0,
+        1e-3,
+        "edgefriction doubles ground drop",
+    );
 
     // Multi-tick movement off the ledge stays finite and transitions cleanly to airborne.
     pm.cmd.forwardmove = 250.0;

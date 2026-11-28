@@ -59,8 +59,14 @@ pub struct SoundEvent {
 /// One call into the world, in call order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-    PlayerTrace { start: Vec3, end: Vec3, usehull: i32 },
-    TestPlayerPosition { pos: Vec3 },
+    PlayerTrace {
+        start: Vec3,
+        end: Vec3,
+        usehull: i32,
+    },
+    TestPlayerPosition {
+        pos: Vec3,
+    },
     PointContents(Vec3),
     NumMoveents,
     LadderContains(usize),
@@ -147,24 +153,42 @@ impl BoxWorld {
     /// A world with one big floor (ent 0): top at z = 0, x/y in -1000..1000, texture "FLOOR".
     pub fn with_floor() -> Self {
         let mut w = Self::new();
-        w.solid(Vec3::new(-1000.0, -1000.0, -100.0), Vec3::new(1000.0, 1000.0, 0.0), "FLOOR");
+        w.solid(
+            Vec3::new(-1000.0, -1000.0, -100.0),
+            Vec3::new(1000.0, 1000.0, 0.0),
+            "FLOOR",
+        );
         w
     }
 
     /// Adds a solid box and returns its entity number.
     pub fn solid(&mut self, mins: Vec3, maxs: Vec3, texture: &str) -> i32 {
-        self.boxes.push(SolidBox { mins, maxs, texture: texture.to_string() });
+        self.boxes.push(SolidBox {
+            mins,
+            maxs,
+            texture: texture.to_string(),
+        });
         (self.boxes.len() - 1) as i32
     }
 
     /// Adds a water volume.
     pub fn water_volume(&mut self, mins: Vec3, maxs: Vec3, contents: i32, truecontents: i32) {
-        self.water.push(WaterVolume { mins, maxs, contents, truecontents });
+        self.water.push(WaterVolume {
+            mins,
+            maxs,
+            contents,
+            truecontents,
+        });
     }
 
     /// Adds a ladder moveent and returns its moveent index.
     pub fn ladder(&mut self, mins: Vec3, maxs: Vec3, normal: Vec3) -> usize {
-        self.ladders.push(LadderEnt { mins, maxs, origin: Vec3::ZERO, normal });
+        self.ladders.push(LadderEnt {
+            mins,
+            maxs,
+            origin: Vec3::ZERO,
+            normal,
+        });
         self.ladders.len() - 1
     }
 
@@ -250,7 +274,12 @@ struct Sweep {
 /// `startsolid` with fraction 0 (`allsolid` when the end is inside too).
 fn sweep(emins: Vec3, emaxs: Vec3, start: Vec3, end: Vec3) -> Option<Sweep> {
     if inside(emins, emaxs, start) {
-        return Some(Sweep { fraction: 0.0, normal: Vec3::ZERO, startsolid: true, allsolid: inside(emins, emaxs, end) });
+        return Some(Sweep {
+            fraction: 0.0,
+            normal: Vec3::ZERO,
+            startsolid: true,
+            allsolid: inside(emins, emaxs, end),
+        });
     }
     let mut f_enter = -1.0f32;
     let mut f_exit = f32::INFINITY;
@@ -285,12 +314,28 @@ fn sweep(emins: Vec3, emaxs: Vec3, start: Vec3, end: Vec3) -> Option<Sweep> {
     if f_enter < 0.0 || f_enter >= f_exit || f_enter >= 1.0 {
         return None;
     }
-    Some(Sweep { fraction: f_enter, normal, startsolid: false, allsolid: false })
+    Some(Sweep {
+        fraction: f_enter,
+        normal,
+        startsolid: false,
+        allsolid: false,
+    })
 }
 
 impl PmWorld for BoxWorld {
-    fn player_trace(&mut self, start: Vec3, end: Vec3, usehull: i32, _trace_flags: i32, ignore_pe: i32) -> PmTrace {
-        self.record(Call::PlayerTrace { start, end, usehull });
+    fn player_trace(
+        &mut self,
+        start: Vec3,
+        end: Vec3,
+        usehull: i32,
+        _trace_flags: i32,
+        ignore_pe: i32,
+    ) -> PmTrace {
+        self.record(Call::PlayerTrace {
+            start,
+            end,
+            usehull,
+        });
         self.trace_boxes(start, end, usehull, ignore_pe)
     }
 
@@ -331,14 +376,19 @@ impl PmWorld for BoxWorld {
             return false;
         };
         let h = self.hull(usehull);
-        inside(l.mins + l.origin - self.hull_maxs[h], l.maxs + l.origin - self.hull_mins[h], origin)
+        inside(
+            l.mins + l.origin - self.hull_maxs[h],
+            l.maxs + l.origin - self.hull_mins[h],
+            origin,
+        )
     }
 
     fn moveent_bounds(&self, moveent: usize) -> (Vec3, Vec3) {
         self.record(Call::MoveentBounds(moveent));
-        self.ladders.get(moveent).map_or((Vec3::ZERO, Vec3::ZERO), |l| (l.mins, l.maxs))
+        self.ladders
+            .get(moveent)
+            .map_or((Vec3::ZERO, Vec3::ZERO), |l| (l.mins, l.maxs))
     }
-
 
     fn trace_model(&mut self, moveent: usize, start: Vec3, end: Vec3) -> (f32, Vec3) {
         self.record(Call::TraceModel(moveent));
@@ -357,9 +407,24 @@ impl PmWorld for BoxWorld {
         (!b.texture.is_empty()).then(|| b.texture.clone())
     }
 
-    fn play_sound(&mut self, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
+    fn play_sound(
+        &mut self,
+        channel: i32,
+        sample: &str,
+        volume: f32,
+        attenuation: f32,
+        flags: i32,
+        pitch: i32,
+    ) {
         self.record(Call::PlaySound(sample.to_string()));
-        self.sounds.push(SoundEvent { channel, sample: sample.to_string(), volume, attenuation, flags, pitch });
+        self.sounds.push(SoundEvent {
+            channel,
+            sample: sample.to_string(),
+            volume,
+            attenuation,
+            flags,
+            pitch,
+        });
     }
 
     fn random_long(&mut self, low: i32, high: i32) -> i32 {
@@ -374,7 +439,10 @@ impl PmWorld for BoxWorld {
 
     fn physent_by_info(&self, info: i32) -> Option<(Vec3, Vec3)> {
         self.record(Call::PhysentByInfo(info));
-        self.infos.iter().find(|(i, _, _)| *i == info).map(|&(_, o, a)| (o, a))
+        self.infos
+            .iter()
+            .find(|(i, _, _)| *i == info)
+            .map(|&(_, o, a)| (o, a))
     }
 
     fn physent_is_player(&self, ent: i32) -> bool {
@@ -388,7 +456,12 @@ impl PmWorld for BoxWorld {
 
 /// A standing walker at `origin`, server side, no input; a fresh `PmShared` without materials.
 pub fn standing_player(origin: Vec3) -> (PlayerMove, PmShared) {
-    let pm = PlayerMove { origin, server: true, multiplayer: true, ..PlayerMove::default() };
+    let pm = PlayerMove {
+        origin,
+        server: true,
+        multiplayer: true,
+        ..PlayerMove::default()
+    };
     (pm, pm_init(None))
 }
 

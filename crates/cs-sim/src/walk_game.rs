@@ -285,7 +285,11 @@ fn team_spawns(spawns: &[SpawnPoint], slot: u8) -> Vec<&SpawnPoint> {
     };
     let of = |t: SpawnTeam| -> Vec<&SpawnPoint> { spawns.iter().filter(|s| s.team == t).collect() };
     let candidates = of(team);
-    if candidates.is_empty() { of(other) } else { candidates }
+    if candidates.is_empty() {
+        of(other)
+    } else {
+        candidates
+    }
 }
 
 /// Spawn of `slot` when nothing is in the way: the `slot / 2`th spawn of its team (wrapping).
@@ -427,11 +431,14 @@ impl GameDll for WalkGame {
             // zero-length player trace starts inside that player (a brush or the world does
             // not count: the position is snapped to the floor anyway).
             let taken = |spawn: &SpawnPoint| {
-                let hit = eng.trace_player_move(player, spawn.position, spawn.position, Hull::Standing);
+                let hit =
+                    eng.trace_player_move(player, spawn.position, spawn.position, Hull::Standing);
                 hit.trace.start_solid
                     && hit.ent.is_some_and(|e| {
                         e != eng.world()
-                            && eng.ent(e).is_some_and(|v| v.flags & ent_flags::FL_CLIENT != 0)
+                            && eng
+                                .ent(e)
+                                .is_some_and(|v| v.flags & ent_flags::FL_CLIENT != 0)
                     })
             };
             match free_spawn_for(&self.spawns, slot, taken) {

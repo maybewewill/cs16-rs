@@ -453,8 +453,16 @@ fn a_walk_into_a_trigger_is_delivered_as_a_touch() {
     ] {
         let mut h = stub_harness();
         let (trigger, w) = run(&mut h, move |eng| {
-            slab(eng, Vec3::new(-200.0, -200.0, -16.0), Vec3::new(200.0, 200.0, 0.0));
-            let trigger = slab(eng, Vec3::new(30.0, -50.0, 0.0), Vec3::new(60.0, 50.0, 80.0));
+            slab(
+                eng,
+                Vec3::new(-200.0, -200.0, -16.0),
+                Vec3::new(200.0, 200.0, 0.0),
+            );
+            let trigger = slab(
+                eng,
+                Vec3::new(30.0, -50.0, 0.0),
+                Vec3::new(60.0, 50.0, 80.0),
+            );
             eng.ent_mut(trigger).unwrap().solid = SOLID_TRIGGER;
             eng.set_origin(trigger, Vec3::ZERO);
             let w = walker(eng, Vec3::new(0.0, 0.0, 36.0), FL_ONGROUND);
@@ -506,7 +514,11 @@ fn flier_follows_the_enemy_height_and_retries_flat() {
         assert!(near(origin(eng, f).z, 100.0));
 
         // A ceiling just above blocks the rising move; the second pass flies level.
-        slab(eng, Vec3::new(-300.0, -300.0, 140.0), Vec3::new(300.0, 300.0, 200.0));
+        slab(
+            eng,
+            Vec3::new(-300.0, -300.0, 140.0),
+            Vec3::new(300.0, 300.0, 200.0),
+        );
         let (f, _) = flier_with_enemy(eng, 400.0);
         eng.set_origin(f, Vec3::new(0.0, 100.0, 100.0));
         assert!(eng.walk_move(f, 0.0, 10.0, WalkMoveMode::Normal));
@@ -543,7 +555,11 @@ fn hostile_numbers_never_reach_a_flier() {
 
         // A NaN `ideal_yaw` is no success and writes nothing that is not finite.
         for flags in [FL_FLY, FL_ONGROUND] {
-            slab(eng, Vec3::new(-300.0, -300.0, -16.0), Vec3::new(500.0, 400.0, 0.0));
+            slab(
+                eng,
+                Vec3::new(-300.0, -300.0, -16.0),
+                Vec3::new(500.0, 400.0, 0.0),
+            );
             let w = walker(eng, Vec3::new(0.0, 200.0, 36.0), flags);
             eng.ent_mut(w).unwrap().ideal_yaw = f32::NAN;
             eng.move_to_origin(w, Vec3::new(100.0, 200.0, 36.0), 10.0, MOVE_NORMAL);

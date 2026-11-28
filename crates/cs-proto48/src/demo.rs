@@ -419,7 +419,9 @@ fn parse_section_frames(section: &[u8]) -> Result<Vec<DemoFrame>, ProtoError> {
     let mut frames = Vec::new();
     while r.remaining() > 0 {
         if frames.len() >= MAX_DEMO_FRAMES_PER_SECTION {
-            return Err(ProtoError::InvalidPayload("demo section frame limit exceeded".into()));
+            return Err(ProtoError::InvalidPayload(
+                "demo section frame limit exceeded".into(),
+            ));
         }
         let frame_type_raw = r.read_u8()?;
         let time = r.read_f32()?;
@@ -493,7 +495,9 @@ fn parse_section_frames(section: &[u8]) -> Result<Vec<DemoFrame>, ProtoError> {
                     .ok()
                     .filter(|&n| n <= MAX_SOUND_SAMPLE_BYTES)
                     .ok_or_else(|| {
-                        ProtoError::InvalidPayload(format!("invalid demo sound sample len {sample_len_i32}"))
+                        ProtoError::InvalidPayload(format!(
+                            "invalid demo sound sample len {sample_len_i32}"
+                        ))
                     })?;
                 let sample = r.read_bytes(sample_len)?.to_vec();
                 let attenuation = r.read_f32()?;
@@ -846,9 +850,8 @@ pub fn write_demo(demo: &DemoFile) -> Result<Vec<u8>, ProtoError> {
     let dir_offset = i32::try_from(cursor)
         .map_err(|_| ProtoError::InvalidPayload("directory offset overflow".into()))?;
 
-    let mut out = MsgWriter::with_capacity(
-        cursor + 4 + demo.directory.len() * DEMO_DIR_ENTRY_BYTES,
-    );
+    let mut out =
+        MsgWriter::with_capacity(cursor + 4 + demo.directory.len() * DEMO_DIR_ENTRY_BYTES);
     out.write_bytes(&DEMO_MAGIC);
     out.write_i32(DEMO_PROTOCOL);
     out.write_i32(demo.header.net_protocol);

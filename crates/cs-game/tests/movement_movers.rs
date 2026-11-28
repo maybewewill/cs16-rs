@@ -25,11 +25,19 @@ fn player_pushes_and_rides_func_pushable() {
     b.step(4);
     let crate_id = b.run(|game, eng| {
         let floor = eng.find_by_classname(None, "func_plat").unwrap();
-        eng.set_size(floor, Vec3::new(-500.0, -500.0, -16.0), Vec3::new(500.0, 500.0, 0.0));
+        eng.set_size(
+            floor,
+            Vec3::new(-500.0, -500.0, -16.0),
+            Vec3::new(500.0, 500.0, 0.0),
+        );
         eng.set_origin(floor, Vec3::ZERO);
 
         let id = eng.find_by_classname(None, "func_pushable").unwrap();
-        eng.set_size(id, Vec3::new(-24.0, -24.0, -36.0), Vec3::new(24.0, 24.0, 36.0));
+        eng.set_size(
+            id,
+            Vec3::new(-24.0, -24.0, -36.0),
+            Vec3::new(24.0, 24.0, 36.0),
+        );
         eng.set_origin(id, Vec3::new(46.0, 0.0, 36.0));
         game.spawn_player(eng, 0, Team::Ct, 0);
         game.end_freeze_period(eng);
@@ -95,7 +103,11 @@ fn player_rides_func_plat_and_func_train() {
     b.step(4);
     let plat_id = b.run(|game, eng| {
         let id = eng.find_by_classname(None, "func_plat").unwrap();
-        eng.set_size(id, Vec3::new(-64.0, -64.0, -16.0), Vec3::new(64.0, 64.0, 0.0));
+        eng.set_size(
+            id,
+            Vec3::new(-64.0, -64.0, -16.0),
+            Vec3::new(64.0, 64.0, 0.0),
+        );
         game.spawn_player(eng, 0, Team::Ct, 0);
         game.end_freeze_period(eng);
         game.place_player(eng, 0, Vec3::new(0.0, 0.0, 36.0));
@@ -108,8 +120,14 @@ fn player_rides_func_plat_and_func_train() {
         let cz = eng.ent(eng.client_edict(0)).unwrap().origin.z;
         (pz, cz)
     });
-    assert!(plat_z > 50.0, "plat should rise from z=0 toward z=200 (got {plat_z})");
-    assert!(player_z > 86.0, "player riding plat should rise with it (got {player_z})");
+    assert!(
+        plat_z > 50.0,
+        "plat should rise from z=0 toward z=200 (got {plat_z})"
+    );
+    assert!(
+        player_z > 86.0,
+        "player riding plat should rise with it (got {player_z})"
+    );
 
     // 2. `func_train` drives between `path_corner` waypoints and carries a riding player.
     let mut train_ents = stub_spawns();
@@ -136,7 +154,11 @@ fn player_rides_func_plat_and_func_train() {
     tb.step(4);
     let train_id = tb.run(|game, eng| {
         let id = eng.find_by_classname(None, "func_train").unwrap();
-        eng.set_size(id, Vec3::new(-64.0, -64.0, -16.0), Vec3::new(64.0, 64.0, 0.0));
+        eng.set_size(
+            id,
+            Vec3::new(-64.0, -64.0, -16.0),
+            Vec3::new(64.0, 64.0, 0.0),
+        );
         eng.set_origin(id, Vec3::ZERO);
         game.spawn_player(eng, 0, Team::Ct, 0);
         game.end_freeze_period(eng);
@@ -150,8 +172,14 @@ fn player_rides_func_plat_and_func_train() {
             eng.ent(eng.client_edict(0)).unwrap().origin.x,
         )
     });
-    assert!(train_x > 40.0, "func_train should travel along path_corner toward x=300 (got {train_x})");
-    assert!(rider_x > 40.0, "player standing on train should be carried (got {rider_x})");
+    assert!(
+        train_x > 40.0,
+        "func_train should travel along path_corner toward x=300 (got {train_x})"
+    );
+    assert!(
+        rider_x > 40.0,
+        "player standing on train should be carried (got {rider_x})"
+    );
 }
 
 #[test]
@@ -168,7 +196,11 @@ fn player_is_carried_by_func_conveyor() {
     b.step(4);
     b.run(|game, eng| {
         let id = eng.find_by_classname(None, "func_conveyor").unwrap();
-        eng.set_size(id, Vec3::new(-256.0, -64.0, -16.0), Vec3::new(256.0, 64.0, 0.0));
+        eng.set_size(
+            id,
+            Vec3::new(-256.0, -64.0, -16.0),
+            Vec3::new(256.0, 64.0, 0.0),
+        );
         eng.set_origin(id, Vec3::ZERO);
         game.spawn_player(eng, 0, Team::Ct, 0);
         game.end_freeze_period(eng);
@@ -176,5 +208,8 @@ fn player_is_carried_by_func_conveyor() {
     });
     b.step(40);
     let x = b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().origin.x);
-    assert!(x > 20.0, "conveyor should carry standing player along +x (got {x})");
+    assert!(
+        x > 20.0,
+        "conveyor should carry standing player along +x (got {x})"
+    );
 }

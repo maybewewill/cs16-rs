@@ -378,11 +378,22 @@ pub fn steam_root_candidates_with(env: &PlatformEnv) -> Vec<PathBuf> {
             if let Some(home) = env.home.as_ref().filter(|p| !p.as_os_str().is_empty()) {
                 push_unique(join_parts(platform, home, &[".local", "share", "Steam"]));
                 push_unique(join_parts(platform, home, &[".steam", "steam"]));
-                push_unique(join_parts(platform, home, &[".steam", "debian-installation"]));
                 push_unique(join_parts(
                     platform,
                     home,
-                    &[".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"],
+                    &[".steam", "debian-installation"],
+                ));
+                push_unique(join_parts(
+                    platform,
+                    home,
+                    &[
+                        ".var",
+                        "app",
+                        "com.valvesoftware.Steam",
+                        ".local",
+                        "share",
+                        "Steam",
+                    ],
                 ));
                 push_unique(join_parts(
                     platform,
@@ -434,7 +445,11 @@ pub fn candidate_steam_half_life_dirs_with(
         let vdf = join_parts(platform, &root, &["steamapps", "libraryfolders.vdf"]);
         if let Some(content) = read_vdf(&vdf) {
             for lib in parse_library_folders_vdf(&content) {
-                push_unique(join_parts(platform, &lib, &["steamapps", "common", "Half-Life"]));
+                push_unique(join_parts(
+                    platform,
+                    &lib,
+                    &["steamapps", "common", "Half-Life"],
+                ));
             }
         }
         push_unique(join_parts(
@@ -481,11 +496,9 @@ pub fn discover_steam_half_life_dirs() -> Vec<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let env = PlatformEnv::from_host();
-        discover_steam_half_life_dirs_with(
-            &env,
-            &|p| std::fs::read_to_string(p).ok(),
-            &|p| p.is_dir(),
-        )
+        discover_steam_half_life_dirs_with(&env, &|p| std::fs::read_to_string(p).ok(), &|p| {
+            p.is_dir()
+        })
     }
 }
 
@@ -544,11 +557,15 @@ mod tests {
         };
         assert_eq!(
             config_dir_with(&macos, "cs16-rs"),
-            Some(PathBuf::from("/Users/alice/Library/Application Support/cs16-rs"))
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/cs16-rs"
+            ))
         );
         assert_eq!(
             data_dir_with(&macos, "cs16-rs"),
-            Some(PathBuf::from("/Users/alice/Library/Application Support/cs16-rs"))
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/cs16-rs"
+            ))
         );
 
         let windows = PlatformEnv {
@@ -596,7 +613,10 @@ mod tests {
         };
         assert_eq!(config_dir_with(&wasm, "cs16-rs"), None);
         assert_eq!(data_dir_with(&wasm, "cs16-rs"), None);
-        assert_eq!(nav_cache_path_with(&wasm, "cs16-rs", "fy_pool_day", 0x1234abcd), None);
+        assert_eq!(
+            nav_cache_path_with(&wasm, "cs16-rs", "fy_pool_day", 0x1234abcd),
+            None
+        );
         assert_eq!(config_dir_with(&linux_default, "../escape"), None);
 
         assert_eq!(
@@ -606,7 +626,9 @@ mod tests {
         assert_eq!(nav_cache_filename("../evil", 1), None);
         assert_eq!(
             nav_cache_path_with(&linux_xdg, "cs16-rs", "fy_pool_day", 0x0a1b2c3d),
-            Some(PathBuf::from("/mnt/data/cs16-rs/nav_cache/fy_pool_day_0a1b2c3d.nav"))
+            Some(PathBuf::from(
+                "/mnt/data/cs16-rs/nav_cache/fy_pool_day_0a1b2c3d.nav"
+            ))
         );
         assert_eq!(
             nav_cache_path_with(&windows, "cs16-rs", "awp_india", 0xdeadbeef),
@@ -644,7 +666,9 @@ mod tests {
         };
         assert!(is_steam_deck_with(&steamos_marker));
 
-        assert!(parse_os_release_is_steamos("NAME=\"SteamOS\"\nID=steamos\nVARIANT_ID=steamdeck\n"));
+        assert!(parse_os_release_is_steamos(
+            "NAME=\"SteamOS\"\nID=steamos\nVARIANT_ID=steamdeck\n"
+        ));
         assert!(!parse_os_release_is_steamos("NAME=\"Ubuntu\"\nID=ubuntu\n"));
 
         let mac = PlatformEnv {

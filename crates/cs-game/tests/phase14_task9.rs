@@ -45,11 +45,23 @@ fn leaf(contents: i32) -> Leaf {
 fn wallbang_bsp_map(entities: Vec<Entity>) -> ServerMap {
     let planes = vec![
         // Plane 0: wall front face at x = 128
-        Plane { normal: Vec3::X, dist: 128.0, plane_type: 0 },
+        Plane {
+            normal: Vec3::X,
+            dist: 128.0,
+            plane_type: 0,
+        },
         // Plane 1: wall back face at x = 152
-        Plane { normal: Vec3::X, dist: 152.0, plane_type: 0 },
+        Plane {
+            normal: Vec3::X,
+            dist: 152.0,
+            plane_type: 0,
+        },
         // Plane 2: floor at z = 0
-        Plane { normal: Vec3::Z, dist: 0.0, plane_type: 2 },
+        Plane {
+            normal: Vec3::Z,
+            dist: 0.0,
+            plane_type: 2,
+        },
     ];
     let nodes = vec![
         // Node 0: split by x = 128; front (x>=128) -> Node 1, back (x<128) -> Node 2
@@ -216,7 +228,10 @@ fn cheats_gating_and_practice_aids() {
     });
     b.step(2);
     let prints = collected_prints(&b).join("\n");
-    assert!(prints.contains("sv_cheats"), "expected refusal print: {prints}");
+    assert!(
+        prints.contains("sv_cheats"),
+        "expected refusal print: {prints}"
+    );
     assert!(!prints.contains("[wallbang]"));
 
     // Now enable sv_cheats 1 and verify wallbang entry/exit, give_all, ammo_full, and sv_showhitboxes.
@@ -228,9 +243,18 @@ fn cheats_gating_and_practice_aids() {
         assert_eq!(p.armor, 100.0);
         assert_eq!(p.kevlar, ArmorType::VestHelm);
         assert!(p.has_defuser);
-        assert_eq!(game.player_ammo(0, ammo_index("HEGrenade") as usize), Some(1));
-        assert_eq!(game.player_ammo(0, ammo_index("Flashbang") as usize), Some(2));
-        assert_eq!(game.player_ammo(0, ammo_index("SmokeGrenade") as usize), Some(1));
+        assert_eq!(
+            game.player_ammo(0, ammo_index("HEGrenade") as usize),
+            Some(1)
+        );
+        assert_eq!(
+            game.player_ammo(0, ammo_index("Flashbang") as usize),
+            Some(2)
+        );
+        assert_eq!(
+            game.player_ammo(0, ammo_index("SmokeGrenade") as usize),
+            Some(1)
+        );
 
         let bullet = Bullet {
             src: Vec3::new(0.0, 0.0, 53.0),
@@ -251,13 +275,20 @@ fn cheats_gating_and_practice_aids() {
             .iter()
             .find(|i| i.wallbang_line.is_some())
             .expect("wallbang recorded");
-        assert!((wb.origin.x - 128.0).abs() < 0.5, "entry at x=128: {:?}", wb.origin);
+        assert!(
+            (wb.origin.x - 128.0).abs() < 0.5,
+            "entry at x=128: {:?}",
+            wb.origin
+        );
         let exit = wb.exit.expect("exit recorded");
         assert!((exit.x - 152.0).abs() < 0.5, "exit at x=152: {exit:?}");
     });
     b.step(2);
     let prints = collected_prints(&b).join("\n");
-    assert!(prints.contains("[wallbang] ak47 penetrated 1 wall (24."), "{prints}");
+    assert!(
+        prints.contains("[wallbang] ak47 penetrated 1 wall (24."),
+        "{prints}"
+    );
     let tes = collected_temp_types(&b);
     assert!(tes.contains(&te::BOX));
     assert!(tes.contains(&te::LINE));
@@ -273,19 +304,48 @@ fn rethrow_spawns_identical_grenade_trajectory() {
         game.end_freeze_period(eng);
         let id = eng.client_edict(0);
         eng.set_origin(id, Vec3::new(-100.0, 0.0, 36.0));
-        assert!(game.give_weapon(eng, 0, new_weapon(WeaponId::HeGrenade).unwrap(), WEAPON_NOCLIP, 1));
+        assert!(game.give_weapon(
+            eng,
+            0,
+            new_weapon(WeaponId::HeGrenade).unwrap(),
+            WEAPON_NOCLIP,
+            1
+        ));
         assert!(game.select_weapon(eng, 0, WeaponId::HeGrenade));
         game.set_next_attack(0, 0.0);
         let w = game.weapon_mut(0, WeaponId::HeGrenade).unwrap();
         w.next_primary_attack = 0.0;
         w.time_weapon_idle = 0.0;
         eng.ent_mut(id).unwrap().button = i32::from(IN_ATTACK);
-        common::run_cmd(game, eng, 0, &GoldSrcUserCmd { msec: 10, buttons: IN_ATTACK, ..Default::default() }, 0);
-        game.weapon_mut(0, WeaponId::HeGrenade).unwrap().time_weapon_idle = 0.0;
+        common::run_cmd(
+            game,
+            eng,
+            0,
+            &GoldSrcUserCmd {
+                msec: 10,
+                buttons: IN_ATTACK,
+                ..Default::default()
+            },
+            0,
+        );
+        game.weapon_mut(0, WeaponId::HeGrenade)
+            .unwrap()
+            .time_weapon_idle = 0.0;
         eng.ent_mut(id).unwrap().button = 0;
-        common::run_cmd(game, eng, 0, &GoldSrcUserCmd { msec: 10, ..Default::default() }, 0);
+        common::run_cmd(
+            game,
+            eng,
+            0,
+            &GoldSrcUserCmd {
+                msec: 10,
+                ..Default::default()
+            },
+            0,
+        );
 
-        let g = eng.find_by_classname(None, "grenade").expect("thrown grenade");
+        let g = eng
+            .find_by_classname(None, "grenade")
+            .expect("thrown grenade");
         let gv = eng.ent(g).unwrap();
         (gv.origin, gv.velocity)
     });
@@ -296,7 +356,9 @@ fn rethrow_spawns_identical_grenade_trajectory() {
 
     let (re_origin, re_vel) = b.run(|game, eng| {
         game.client_command(eng, 0, &["rethrow".into()]);
-        let g = eng.find_by_classname(None, "grenade").expect("rethrown grenade");
+        let g = eng
+            .find_by_classname(None, "grenade")
+            .expect("rethrown grenade");
         let gv = eng.ent(g).unwrap();
         (gv.origin, gv.velocity)
     });
@@ -344,9 +406,23 @@ fn sv_damage_print_reports_damage_on_death_and_round_end() {
         assert!(game.spawn_player(eng, 1, Team::Terrorist, 0));
         game.end_freeze_period(eng);
         // Slot 0 deals 45 damage to slot 1, then slot 1 kills slot 0 with a headshot (112 dmg).
-        game.test_damage_with_weapon(eng, 1, Some(0), Some(WeaponId::Ak47), 45.0, cs_game::player::dmg::BULLET);
+        game.test_damage_with_weapon(
+            eng,
+            1,
+            Some(0),
+            Some(WeaponId::Ak47),
+            45.0,
+            cs_game::player::dmg::BULLET,
+        );
         game.set_last_hit_group(0, 1);
-        game.test_damage_with_weapon(eng, 0, Some(1), Some(WeaponId::Ak47), 112.0, cs_game::player::dmg::BULLET);
+        game.test_damage_with_weapon(
+            eng,
+            0,
+            Some(1),
+            Some(WeaponId::Ak47),
+            112.0,
+            cs_game::player::dmg::BULLET,
+        );
     });
     b.step(2);
     let prints = collected_prints(&b).join("\n");
@@ -398,7 +474,14 @@ fn mp_knife_round_stay_and_switch_trigger_lo3() {
         // CT (slot 0) kills T (slot 1) to win the knife round.
         let alive_still = game.damage_player(eng, 1, Some(0), 500.0, cs_game::player::dmg::BULLET);
         let p1 = game.state().players[1].as_ref().unwrap();
-        assert!(!alive_still && !p1.alive, "p1 survived? hp={} armor={} takes_dmg={} knife={:?}", p1.health, p1.armor, p1.takes_damage, game.state().rules.knife_round());
+        assert!(
+            !alive_still && !p1.alive,
+            "p1 survived? hp={} armor={} takes_dmg={} knife={:?}",
+            p1.health,
+            p1.armor,
+            p1.takes_damage,
+            game.state().rules.knife_round()
+        );
     });
     b.step(2);
     b.run(|game, eng| {
@@ -408,12 +491,19 @@ fn mp_knife_round_stay_and_switch_trigger_lo3() {
             "game_started={} rws={:?} team0={:?} team1={:?}",
             game.state().rules.game_started(),
             game.state().rules.win_status(),
-            game.state().players[0].as_ref().map(|p| (p.team, p.alive, p.menu)),
-            game.state().players[1].as_ref().map(|p| (p.team, p.alive, p.menu)),
+            game.state().players[0]
+                .as_ref()
+                .map(|p| (p.team, p.alive, p.menu)),
+            game.state().players[1]
+                .as_ref()
+                .map(|p| (p.team, p.alive, p.menu)),
         );
         // Winner CT types `.switch` in chat -> swaps sides and fires `lo3`!
         game.client_command(eng, 0, &["say".into(), ".switch".into()]);
-        assert_eq!(game.state().players[0].as_ref().unwrap().team, Team::Terrorist);
+        assert_eq!(
+            game.state().players[0].as_ref().unwrap().team,
+            Team::Terrorist
+        );
         assert_eq!(game.state().players[1].as_ref().unwrap().team, Team::Ct);
         assert_eq!(game.state().rules.knife_round(), KnifeRoundState::Inactive);
         assert_eq!(game.state().rules.lo3_state(), Lo3State::Restart1);

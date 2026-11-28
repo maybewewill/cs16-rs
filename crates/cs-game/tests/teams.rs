@@ -770,7 +770,10 @@ fn the_first_joining_think_resets_the_menu_hides_the_defuser_and_sends_the_item_
         .iter()
         .position(|m| is_team_menu(m, 0b11_0011))
         .expect("the team menu");
-    assert!(reset < defuser && defuser < items && items < menu, "{reset} {defuser} {items} {menu}");
+    assert!(
+        reset < defuser && defuser < items && items < menu,
+        "{reset} {defuser} {items} {menu}"
+    );
 }
 
 #[test]
@@ -808,7 +811,16 @@ fn joining_the_spectators_broadcasts_the_scoreboard_line_unreliably() {
     let msgs = b.messages();
     let info = msgs
         .iter()
-        .position(|m| matches!(m, CsUserMsg::ScoreInfo { player_id: 1, team_id: 0, .. }))
+        .position(|m| {
+            matches!(
+                m,
+                CsUserMsg::ScoreInfo {
+                    player_id: 1,
+                    team_id: 0,
+                    ..
+                }
+            )
+        })
         .expect("the scoreboard line");
     let team = msgs
         .iter()

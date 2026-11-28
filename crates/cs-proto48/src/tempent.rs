@@ -793,13 +793,7 @@ pub fn bubble_trail(
 }
 
 /// `TE_PROJECTILE`: `coord x3` origin, `coord x3` velocity, `short` model, `byte` life, `byte` owner.
-pub fn projectile(
-    position: Vec3,
-    velocity: Vec3,
-    model: u16,
-    life: u8,
-    owner: u8,
-) -> TempEntity {
+pub fn projectile(position: Vec3, velocity: Vec3, model: u16, life: u8, owner: u8) -> TempEntity {
     TempEntity::new(te::PROJECTILE, |w| {
         coords(w, position);
         coords(w, velocity);
@@ -905,13 +899,7 @@ pub fn multi_gunshot(
 }
 
 /// `TE_USERTRACER`: `coord x3` origin, `coord x3` velocity, `byte` life, `byte` color index, `byte` length.
-pub fn user_tracer(
-    origin: Vec3,
-    velocity: Vec3,
-    life: u8,
-    color: u8,
-    length: u8,
-) -> TempEntity {
+pub fn user_tracer(origin: Vec3, velocity: Vec3, life: u8, color: u8, length: u8) -> TempEntity {
     TempEntity::new(te::USERTRACER, |w| {
         coords(w, origin);
         coords(w, velocity);
@@ -1286,7 +1274,10 @@ pub enum TempEffect {
     /// An effect this reader has no typed variant for; the payload is complete. Valid only
     /// for types that passed the stream parser (`parse_svc_stream`), which knows the length of
     /// every `TE_*` it accepts; `parse` itself does not check the length of an untyped effect.
-    Other { te_type: u8, payload: Vec<u8> },
+    Other {
+        te_type: u8,
+        payload: Vec<u8>,
+    },
 }
 
 fn read_vec(r: &mut MsgReader<'_>) -> Result<Vec3, ProtoError> {
@@ -1717,7 +1708,9 @@ impl TempEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::{SvcMessage, SvcParseContext, parse_svc_stream, write_svc_choke, write_svc_temp_entity};
+    use crate::messages::{
+        SvcMessage, SvcParseContext, parse_svc_stream, write_svc_choke, write_svc_temp_entity,
+    };
 
     const P: Vec3 = Vec3::new(1.0, -2.5, 100.0);
     const Q: Vec3 = Vec3::new(-8.0, 0.125, 64.0);
@@ -1865,10 +1858,7 @@ mod tests {
                     decal: 40,
                 },
             ),
-            (
-                tracer(P, Q),
-                TempEffect::Tracer { start: P, end: Q },
-            ),
+            (tracer(P, Q), TempEffect::Tracer { start: P, end: Q }),
             (
                 beam_points(P, Q, &BEAM),
                 TempEffect::BeamPoints {
@@ -1952,10 +1942,7 @@ mod tests {
                     flags: 9,
                 },
             ),
-            (
-                tar_explosion(P),
-                TempEffect::TarExplosion { position: P },
-            ),
+            (tar_explosion(P), TempEffect::TarExplosion { position: P }),
             (
                 lightning(P, Q, 10, 20, 30, 55),
                 TempEffect::Lightning {
@@ -2428,7 +2415,11 @@ mod tests {
                 assert!(union.insert(id), "duplicate category for TE {id}");
             }
         }
-        assert_eq!(union.len(), 59, "expected all 59 active TE_* IDs, got {union:?}");
+        assert_eq!(
+            union.len(),
+            59,
+            "expected all 59 active TE_* IDs, got {union:?}"
+        );
     }
 
     #[test]
@@ -2460,10 +2451,18 @@ mod tests {
         for (te, _) in cases() {
             let mut short = te.payload.clone();
             short.pop();
-            assert!(TempEffect::parse(te.te_type, &short).is_err(), "short {}", te.te_type);
+            assert!(
+                TempEffect::parse(te.te_type, &short).is_err(),
+                "short {}",
+                te.te_type
+            );
             let mut long = te.payload.clone();
             long.push(0);
-            assert!(TempEffect::parse(te.te_type, &long).is_err(), "long {}", te.te_type);
+            assert!(
+                TempEffect::parse(te.te_type, &long).is_err(),
+                "long {}",
+                te.te_type
+            );
         }
     }
 

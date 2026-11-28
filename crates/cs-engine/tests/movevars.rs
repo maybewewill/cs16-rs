@@ -142,7 +142,9 @@ fn new_movement_cvars_have_rehlds_defaults() {
         ("sv_skyvec_z", "0", false),
     ];
     for (name, default, is_server) in cases {
-        let cvar = reg.get(name).unwrap_or_else(|| panic!("{name} is registered"));
+        let cvar = reg
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is registered"));
         assert_eq!(cvar.value, default, "{name}");
         assert_eq!(cvar.flags.contains(server), is_server, "{name} flags");
     }
@@ -169,7 +171,9 @@ fn changed_movevars_are_resent_once() {
     assert_eq!(newmovevars_count(&probe), 1, "sent at the new stage");
     assert_eq!(last_movevars(&probe).gravity, 800.0);
 
-    h.server.game_mut().act(|eng| eng.set_cvar("sv_gravity", "600"));
+    h.server
+        .game_mut()
+        .act(|eng| eng.set_cvar("sv_gravity", "600"));
     h.step(&mut [&mut probe], 50);
     assert_eq!(newmovevars_count(&probe), 2, "resent once after the change");
     let mv = last_movevars(&probe);
@@ -177,7 +181,9 @@ fn changed_movevars_are_resent_once() {
     assert_eq!(mv, move_vars_after(&[("sv_gravity", "600")]));
 
     // Another field changes: once more; a third frame set later adds nothing.
-    h.server.game_mut().act(|eng| eng.set_cvar("edgefriction", "3"));
+    h.server
+        .game_mut()
+        .act(|eng| eng.set_cvar("edgefriction", "3"));
     h.step(&mut [&mut probe], 50);
     assert_eq!(newmovevars_count(&probe), 3);
     assert_eq!(last_movevars(&probe).edgefriction, 3.0);
@@ -219,7 +225,9 @@ fn only_clients_in_the_game_are_resent_and_a_signing_on_client_gets_the_new_valu
         ClientState::Signon(SignonStage::AwaitNew)
     );
 
-    h.server.game_mut().act(|eng| eng.set_cvar("sv_gravity", "700"));
+    h.server
+        .game_mut()
+        .act(|eng| eng.set_cvar("sv_gravity", "700"));
     h.step(&mut [&mut a], 50);
     assert_eq!(newmovevars_count(&a), 2, "A: exactly one extra message");
     assert_eq!(last_movevars(&a).gravity, 700.0);
@@ -243,14 +251,15 @@ fn every_client_in_the_game_is_resent_exactly_once() {
     assert_eq!(newmovevars_count(&a), 1);
     assert_eq!(newmovevars_count(&b), 1);
 
-    h.server.game_mut().act(|eng| eng.set_cvar("sv_gravity", "650"));
+    h.server
+        .game_mut()
+        .act(|eng| eng.set_cvar("sv_gravity", "650"));
     h.step(&mut [&mut a, &mut b], 100);
     assert_eq!(newmovevars_count(&a), 2);
     assert_eq!(newmovevars_count(&b), 2);
     assert_eq!(last_movevars(&a).gravity, 650.0);
     assert_eq!(last_movevars(&b).gravity, 650.0);
 }
-
 
 #[test]
 fn a_client_sending_no_commands_is_resent_with_its_next_command() {
@@ -262,7 +271,9 @@ fn a_client_sending_no_commands_is_resent_with_its_next_command() {
 
     probe.suppress_moves(true);
     h.step(&mut [&mut probe], 20);
-    h.server.game_mut().act(|eng| eng.set_cvar("sv_gravity", "640"));
+    h.server
+        .game_mut()
+        .act(|eng| eng.set_cvar("sv_gravity", "640"));
     h.step(&mut [&mut probe], 100);
     assert_eq!(newmovevars_count(&probe), 1, "no command, no resend");
 

@@ -169,7 +169,8 @@ impl JumpTracker {
     /// Processes one movement step and returns [`JumpStats`] when a valid jump lands `>= min_distance`.
     pub fn observe(&mut self, input: JumpFrameInput) -> Option<JumpStats> {
         let floor_z = Self::floor_z(input.origin, input.ducking);
-        let speed_2d = (input.velocity.x * input.velocity.x + input.velocity.y * input.velocity.y).sqrt();
+        let speed_2d =
+            (input.velocity.x * input.velocity.x + input.velocity.y * input.velocity.y).sqrt();
 
         let env_invalid = !input.origin.is_finite()
             || !input.velocity.is_finite()

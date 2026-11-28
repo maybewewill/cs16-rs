@@ -324,14 +324,18 @@ mod tests {
         let mut mem = MemoryStorage::default();
         assert!(mem.load("config.cfg").is_none());
         mem.save("config.cfg", "sensitivity \"2.5\"\n").unwrap();
-        assert_eq!(mem.load("config.cfg").as_deref(), Some("sensitivity \"2.5\"\n"));
+        assert_eq!(
+            mem.load("config.cfg").as_deref(),
+            Some("sensitivity \"2.5\"\n")
+        );
         assert!(mem.save("../escape.cfg", "bad").is_err());
         mem.remove("config.cfg").unwrap();
         assert!(mem.load("config.cfg").is_none());
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let dir = std::env::temp_dir().join(format!("cs16-platform-test-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("cs16-platform-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let mut fs_store = NativeFileStorage::new(&dir);
             fs_store.save("config.cfg", "name \"WebPlayer\"\n").unwrap();

@@ -109,7 +109,9 @@ fn centre_texts(b: &Bench) -> Vec<String> {
     b.messages()
         .into_iter()
         .filter_map(|m| match m {
-            CsUserMsg::TextMsg { dest: 4, message, .. } => Some(message),
+            CsUserMsg::TextMsg {
+                dest: 4, message, ..
+            } => Some(message),
             _ => None,
         })
         .collect()

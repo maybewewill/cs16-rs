@@ -589,5 +589,9 @@ fn trace_entity_of_the_world_hits_the_world_model() {
         )
     });
     assert_eq!(t.ent, Some(world()));
-    assert!(t.trace.fraction < 1.0 && t.trace.fraction > 0.0, "{:?}", t.trace);
+    assert!(
+        t.trace.fraction < 1.0 && t.trace.fraction > 0.0,
+        "{:?}",
+        t.trace
+    );
 }

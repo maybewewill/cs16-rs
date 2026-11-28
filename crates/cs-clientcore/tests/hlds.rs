@@ -112,7 +112,12 @@ struct Player {
 }
 
 impl Player {
-    fn new(name: &str, peer: std::net::SocketAddr, world: Arc<WorldCollision>, walks: bool) -> Self {
+    fn new(
+        name: &str,
+        peer: std::net::SocketAddr,
+        world: Arc<WorldCollision>,
+        walks: bool,
+    ) -> Self {
         let transport = UdpTransport::bind("0.0.0.0:0").expect("socket");
         let steam_id = 76_561_197_960_265_728 + u64::from(std::process::id()) + u64::from(!walks);
         let cfg = ConnectionConfig::new(name, steam_id, &md5_hex(name.as_bytes()));
@@ -192,7 +197,10 @@ impl Player {
             if walking {
                 if c.error > 0.1 {
                     let at = now - self.walk_started.unwrap_or(now);
-                    println!("  check ack {} at walk +{at:.2} s: error {:.3} teleport {}", c.ack, c.error, c.teleport);
+                    println!(
+                        "  check ack {} at walk +{at:.2} s: error {:.3} teleport {}",
+                        c.ack, c.error, c.teleport
+                    );
                 }
                 r.checks.push(c.error);
                 r.teleports += usize::from(c.teleport);
@@ -210,8 +218,16 @@ impl Player {
         {
             r.menus += 1;
             // CT for both (the observer must be near the player's shots).
-            let choice = if text.to_lowercase().contains("team") { "2" } else { "1" };
-            println!("menu {}: {:?} -> menuselect {choice}", r.menus, text.lines().next());
+            let choice = if text.to_lowercase().contains("team") {
+                "2"
+            } else {
+                "1"
+            };
+            println!(
+                "menu {}: {:?} -> menuselect {choice}",
+                r.menus,
+                text.lines().next()
+            );
             self.last_menu = Some(text);
             conn.send_stringcmd(&format!("menuselect {choice}"));
             conn.fx_mut().hud.menu = None;
@@ -219,7 +235,9 @@ impl Player {
 
         let mut c = cmd(0, 0.0, 0.0, 0.0);
         let alive = conn.fx().hud.health > 0
-            && cd.as_ref().is_some_and(|d| d.deadflag == 0 && d.health > 0.0);
+            && cd
+                .as_ref()
+                .is_some_and(|d| d.deadflag == 0 && d.health > 0.0);
         if alive && self.walks && go {
             let ws = *self.walk_started.get_or_insert(now);
             let t = now - ws;
@@ -255,7 +273,10 @@ impl Player {
         let hud = &self.conn.fx().hud;
         println!("---- {label} ----");
         println!("state: {:?}", self.conn.state());
-        println!("signon: in game at {:?} s, menus answered {}", r.ingame_at, r.menus);
+        println!(
+            "signon: in game at {:?} s, menus answered {}",
+            r.ingame_at, r.menus
+        );
         println!("parse_errors: {}", stats.parse_errors);
         println!(
             "datagrams: {} in, full updates {}, delta updates {}, updates in the last second {}, \
@@ -288,12 +309,20 @@ impl Player {
             hud.health, r.max_health, hud.money, hud.armor, hud.current_weapon
         );
         let ammo: BTreeMap<_, _> = hud.ammo.iter().filter(|(_, n)| **n > 0).collect();
-        println!("ammo {ammo:?}, players on the scoreboard {}", hud.players.len());
+        println!(
+            "ammo {ammo:?}, players on the scoreboard {}",
+            hud.players.len()
+        );
         println!(
             "effects: events {} {:?}, peak tempents {}, sounds {} {:?}",
             r.events, r.event_names, r.peak_tempents, r.sounds, r.sound_names
         );
-        println!("server: {:?}", self.conn.server_info().map(|i| (&i.map_path, i.max_clients)));
+        println!(
+            "server: {:?}",
+            self.conn
+                .server_info()
+                .map(|i| (&i.map_path, i.max_clients))
+        );
     }
 }
 
@@ -358,7 +387,11 @@ fn headless_client_against_a_real_server() {
     observer.conn.execute_local("disconnect");
     assert_eq!(state, ConnState::InGame, "{last_message:?}");
     assert_eq!(player.conn.stats().parse_errors, 0, "every datagram parsed");
-    assert_eq!(observer.conn.stats().parse_errors, 0, "every observer datagram parsed");
+    assert_eq!(
+        observer.conn.stats().parse_errors,
+        0,
+        "every observer datagram parsed"
+    );
     assert!(report.max_entities > 0, "entities arrive");
     assert_eq!(report.max_health, 100, "joined and alive with 100 health");
     assert_eq!(report.teleports, 0, "no teleports during the walk");
@@ -372,12 +405,25 @@ fn headless_client_against_a_real_server() {
     // `PM_HullPointContents` returns `CONTENTS_SOLID`, triggering `PM_CheckStuck` `-0.125` brush
     // nudges (~2.8-6.8 u ledge spikes) or the 50 ms `PM_CHECKSTUCK_MINTIME` cooldown against player
     // bounding boxes (~8.3 u) on both servers while keeping mean < 0.05 and 0 teleports.
-    let limit: f32 = std::env::var("CS16_HLDS_MAX_ERROR").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0);
-    assert!(worst < limit, "prediction error worst {worst} (limit {limit})");
+    let limit: f32 = std::env::var("CS16_HLDS_MAX_ERROR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10.0);
+    assert!(
+        worst < limit,
+        "prediction error worst {worst} (limit {limit})"
+    );
     assert!(mean < 0.05, "prediction error mean {mean} (limit 0.05)");
-    assert!(over_1 <= max_over_1, "spikes over 1.0 unit: {over_1} (limit {max_over_1})");
+    assert!(
+        over_1 <= max_over_1,
+        "spikes over 1.0 unit: {over_1} (limit {max_over_1})"
+    );
     assert!(observer.report.events > 0, "the observer saw the shots");
-    assert!(report.checks.len() > 200, "the server acked the walk: {}", report.checks.len());
+    assert!(
+        report.checks.len() > 200,
+        "the server acked the walk: {}",
+        report.checks.len()
+    );
 }
 
 struct VfsFiles(Vfs);

@@ -197,7 +197,10 @@ fn oversized_frame_drops_the_whole_unreliable_part_as_hlds() {
     assert!(probe.entities().is_empty(), "the entity block never fits");
     // The one client data there is came with the `spawn` answer (`SV_WriteSpawn`).
     let client_data = |p: &ProbeClient<_>| {
-        p.opcode_log().iter().filter(|&&op| op == svc::CLIENTDATA).count()
+        p.opcode_log()
+            .iter()
+            .filter(|&&op| op == svc::CLIENTDATA)
+            .count()
     };
     assert_eq!(client_data(&probe), 1, "client data goes with the entities");
     assert!(probe.stats().largest_datagram <= MAX_UDP_PACKET);
@@ -375,7 +378,10 @@ fn low_rate_client_still_receives_updates() {
     let seen = probe.entities()[&entity_number(&probe)].origin;
     assert!(seen.x > 100.0, "the entity view follows too: {seen:?}");
     let limit = rate * 10 + MAX_UDP_PACKET as u64;
-    assert!(bytes <= limit, "{bytes} bytes in ten seconds, limit {limit}");
+    assert!(
+        bytes <= limit,
+        "{bytes} bytes in ten seconds, limit {limit}"
+    );
     assert_eq!(probe.stats().parse_errors, 0);
 }
 
@@ -415,7 +421,10 @@ fn choked_updates_are_announced_in_the_next_update() {
     // chokes.
     let new_datagrams = probe.stats().datagrams_in - datagrams;
     assert_eq!(new_datagrams, entity_updates(&probe) - updates);
-    assert!(new_datagrams < 150, "{new_datagrams} updates in three seconds at 1000 bytes/s");
+    assert!(
+        new_datagrams < 150,
+        "{new_datagrams} updates in three seconds at 1000 bytes/s"
+    );
     assert_eq!(probe.stats().parse_errors, 0);
 }
 
@@ -511,9 +520,18 @@ fn reliable_flood_does_not_exceed_the_rate() {
     }
     let bytes = probe.stats().bytes_in - bytes_before;
     let limit = rate * 3 + MAX_UDP_PACKET as u64;
-    assert!(bytes <= limit, "{bytes} bytes in three seconds, limit {limit}");
-    assert!(dropped_at.is_some(), "the reliable backlog cap drops the client");
-    assert!(last_origin > origin + 10.0, "client data kept coming: {origin} -> {last_origin}");
+    assert!(
+        bytes <= limit,
+        "{bytes} bytes in three seconds, limit {limit}"
+    );
+    assert!(
+        dropped_at.is_some(),
+        "the reliable backlog cap drops the client"
+    );
+    assert!(
+        last_origin > origin + 10.0,
+        "client data kept coming: {origin} -> {last_origin}"
+    );
     assert_eq!(probe.stats().parse_errors, 0);
 }
 
@@ -538,7 +556,10 @@ fn withheld_reliable_ack_is_not_amplified() {
     let bytes = probe.stats().bytes_in - bytes_before;
     assert!(bytes > 0, "the server keeps resending");
     let limit = rate * 2 + MAX_UDP_PACKET as u64;
-    assert!(bytes <= limit, "{bytes} bytes in two seconds, limit {limit}");
+    assert!(
+        bytes <= limit,
+        "{bytes} bytes in two seconds, limit {limit}"
+    );
 }
 
 #[test]

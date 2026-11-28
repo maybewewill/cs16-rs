@@ -37,7 +37,12 @@ pub enum PyError {
 }
 
 impl PyError {
-    pub fn syntax(file: impl Into<String>, line: usize, col: usize, msg: impl Into<String>) -> Self {
+    pub fn syntax(
+        file: impl Into<String>,
+        line: usize,
+        col: usize,
+        msg: impl Into<String>,
+    ) -> Self {
         Self::Syntax {
             file: file.into(),
             line,

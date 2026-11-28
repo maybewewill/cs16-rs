@@ -90,7 +90,10 @@ fn frame_order_is_packets_then_physics_then_time() {
 
     // The command ran before this frame's physics: the think of this frame saw its result.
     let seen = *game.think_player_x.last().unwrap();
-    assert!((seen - (x_before + 2.5)).abs() < 1e-3, "{seen} vs {x_before}");
+    assert!(
+        (seen - (x_before + 2.5)).abs() < 1e-3,
+        "{seen} vs {x_before}"
+    );
 
     // It ran before the frame's time advance, but at the client's `svtimebase`: the frame's
     // simulation time plus the frame time minus the duration of the commands, plus the
@@ -99,7 +102,10 @@ fn frame_order_is_packets_then_physics_then_time() {
     // `start_frame` (at the simulation time before the advance) is one frame earlier.
     let at_cmd = *game.usercmd_times.last().unwrap();
     let at_start = *game.start_frame_times.last().unwrap();
-    assert!((at_cmd - at_start - FRAME).abs() < EPS, "{at_cmd} vs {at_start}");
+    assert!(
+        (at_cmd - at_start - FRAME).abs() < EPS,
+        "{at_cmd} vs {at_start}"
+    );
     h.step(&mut [&mut probe], 1);
     let next_start = *h.server.game().start_frame_times.last().unwrap();
     assert!((next_start - at_start - FRAME).abs() < EPS, "{next_start}");
@@ -223,7 +229,9 @@ fn follow_tracks_aiment() {
     assert_eq!(f.angles, Vec3::new(0.0, 90.0, 0.0));
 
     // It follows when the parent moves.
-    run(&mut h, move |eng| eng.set_origin(parent, Vec3::new(-50.0, 0.0, 0.0)));
+    run(&mut h, move |eng| {
+        eng.set_origin(parent, Vec3::new(-50.0, 0.0, 0.0))
+    });
     h.step(&mut [], 1);
     assert_eq!(vars(&h, follower).origin, Vec3::new(-49.0, 2.0, 3.0));
 
@@ -337,7 +345,10 @@ fn non_finite_and_huge_velocities_keep_noclip_follow_and_push_finite() {
             let v = vars(&h, id);
             assert!(v.origin.is_finite(), "{bad}: {:?} {:?}", id, v.origin);
             assert!(v.angles.is_finite(), "{bad}: {:?} {:?}", id, v.angles);
-            assert!(v.velocity.is_finite() && v.avelocity.is_finite(), "{bad}: {id:?}");
+            assert!(
+                v.velocity.is_finite() && v.avelocity.is_finite(),
+                "{bad}: {id:?}"
+            );
         }
     }
 }
@@ -400,7 +411,9 @@ fn force_retouch_relinks_stationary_entities_and_counts_down() {
     let id = run(&mut h, |eng| spawn_box(eng, Vec3::ZERO));
     // Moved without a link: the absolute box is stale.
     let move_to = |h: &mut Harness, x: f32| {
-        run(h, move |eng| eng.ent_mut(id).unwrap().origin = Vec3::new(x, 0.0, 0.0));
+        run(h, move |eng| {
+            eng.ent_mut(id).unwrap().origin = Vec3::new(x, 0.0, 0.0)
+        });
     };
     move_to(&mut h, 500.0);
     assert!(vars(&h, id).absmax.x < 100.0, "stale without a retouch");

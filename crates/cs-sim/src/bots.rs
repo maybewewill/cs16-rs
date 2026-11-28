@@ -132,10 +132,8 @@ impl NavGraph {
                             ok = false;
                             break;
                         }
-                        let tr_d = world.trace_standing(
-                            tr_h.end_pos,
-                            tr_h.end_pos - Vec3::new(0.0, 0.0, 36.0),
-                        );
+                        let tr_d = world
+                            .trace_standing(tr_h.end_pos, tr_h.end_pos - Vec3::new(0.0, 0.0, 36.0));
                         if tr_d.all_solid || tr_d.fraction >= 1.0 || tr_d.plane_normal.z < 0.7 {
                             ok = false;
                             break;
@@ -398,7 +396,13 @@ pub fn think_bot_with<W: BotWorld + ?Sized>(
                     dec.duck = obs.difficulty >= 2 && dist > 750.0;
                 } else {
                     dec.right = brain.strafe_dir * 0.7;
-                    dec.forward = if dist > 500.0 { 0.4 } else if dist < 160.0 { -0.5 } else { 0.0 };
+                    dec.forward = if dist > 500.0 {
+                        0.4
+                    } else if dist < 160.0 {
+                        -0.5
+                    } else {
+                        0.0
+                    };
                 }
             }
         } else {
@@ -410,7 +414,11 @@ pub fn think_bot_with<W: BotWorld + ?Sized>(
     brain.reaction_timer = 0.0;
 
     // 3. Objective logic: plant C4 (Terrorist with bomb) or defuse C4 (CT near planted bomb)
-    if obs.team == SpawnTeam::Terrorist && obs.has_c4 && obs.in_bomb_zone && obs.bomb_planted_pos.is_none() {
+    if obs.team == SpawnTeam::Terrorist
+        && obs.has_c4
+        && obs.in_bomb_zone
+        && obs.bomb_planted_pos.is_none()
+    {
         dec.want_c4 = true;
         dec.attack = true;
         dec.duck = true;
@@ -424,8 +432,16 @@ pub fn think_bot_with<W: BotWorld + ?Sized>(
         if dist < 52.0 {
             let d = bomb_pos - obs.eye;
             let h = (d.x * d.x + d.y * d.y).sqrt().max(0.001);
-            dec.yaw_deg = step_angle(obs.yaw_deg, d.y.atan2(d.x).to_degrees().rem_euclid(360.0), 720.0 * dt);
-            dec.pitch_deg = step_angle(obs.pitch_deg, (-d.z.atan2(h).to_degrees()).clamp(-80.0, 80.0), 720.0 * dt);
+            dec.yaw_deg = step_angle(
+                obs.yaw_deg,
+                d.y.atan2(d.x).to_degrees().rem_euclid(360.0),
+                720.0 * dt,
+            );
+            dec.pitch_deg = step_angle(
+                obs.pitch_deg,
+                (-d.z.atan2(h).to_degrees()).clamp(-80.0, 80.0),
+                720.0 * dt,
+            );
             dec.use_key = true;
             dec.duck = true;
             return dec;
@@ -433,8 +449,16 @@ pub fn think_bot_with<W: BotWorld + ?Sized>(
         if dist < 96.0 && world.has_line_of_sight(obs.eye, bomb_pos) {
             let d = bomb_pos - obs.eye;
             let h = (d.x * d.x + d.y * d.y).sqrt().max(0.001);
-            dec.yaw_deg = step_angle(obs.yaw_deg, d.y.atan2(d.x).to_degrees().rem_euclid(360.0), 540.0 * dt);
-            dec.pitch_deg = step_angle(obs.pitch_deg, (-d.z.atan2(h).to_degrees()).clamp(-80.0, 80.0), 540.0 * dt);
+            dec.yaw_deg = step_angle(
+                obs.yaw_deg,
+                d.y.atan2(d.x).to_degrees().rem_euclid(360.0),
+                540.0 * dt,
+            );
+            dec.pitch_deg = step_angle(
+                obs.pitch_deg,
+                (-d.z.atan2(h).to_degrees()).clamp(-80.0, 80.0),
+                540.0 * dt,
+            );
             dec.forward = 0.7;
             return dec;
         }

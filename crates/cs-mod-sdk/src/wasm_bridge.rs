@@ -74,20 +74,60 @@ macro_rules! cs16_wasm_host_bridge {
                 pub safe fn change_level(ptr: i32, len: i32) -> i32;
 
                 // Raw menu, timers, traces, sound, storage, client HUD (v1)
-                pub safe fn show_menu(slot: i32, keys: i32, time_sec: i32, ptr: i32, len: i32) -> i32;
+                pub safe fn show_menu(
+                    slot: i32,
+                    keys: i32,
+                    time_sec: i32,
+                    ptr: i32,
+                    len: i32,
+                ) -> i32;
                 pub safe fn timer_after(delay_ms: i32, cb_id: i32, arg: i32) -> i32;
                 pub safe fn timer_repeat(interval_ms: i32, cb_id: i32, arg: i32) -> i32;
                 pub safe fn timer_cancel(timer_id: i32) -> i32;
-                pub safe fn trace_line(x1: f32, y1: f32, z1: f32, x2: f32, y2: f32, z2: f32) -> f32;
+                pub safe fn trace_line(x1: f32, y1: f32, z1: f32, x2: f32, y2: f32, z2: f32)
+                -> f32;
                 pub safe fn precache_sound(ptr: i32, len: i32) -> i32;
-                pub safe fn emit_sound(ent_idx: i32, channel: i32, ptr: i32, len: i32, volume: f32) -> i32;
+                pub safe fn emit_sound(
+                    ent_idx: i32,
+                    channel: i32,
+                    ptr: i32,
+                    len: i32,
+                    volume: f32,
+                ) -> i32;
                 pub safe fn storage_get(key_ptr: i32, key_len: i32, out_ptr: i32, cap: i32) -> i32;
-                pub safe fn storage_set(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32;
+                pub safe fn storage_set(
+                    key_ptr: i32,
+                    key_len: i32,
+                    val_ptr: i32,
+                    val_len: i32,
+                ) -> i32;
                 pub safe fn storage_remove(key_ptr: i32, key_len: i32) -> i32;
                 pub safe fn hud_draw_rect(x: f32, y: f32, w: f32, h: f32, rgba: i32) -> i32;
-                pub safe fn hud_draw_text(x: f32, y: f32, size: f32, rgba: i32, ptr: i32, len: i32) -> i32;
-                pub safe fn hud_draw_bar(x: f32, y: f32, w: f32, h: f32, frac: f32, rgba: i32) -> i32;
-                pub safe fn hud_panel(x: f32, y: f32, w: f32, h: f32, rgba: i32, ptr: i32, len: i32) -> i32;
+                pub safe fn hud_draw_text(
+                    x: f32,
+                    y: f32,
+                    size: f32,
+                    rgba: i32,
+                    ptr: i32,
+                    len: i32,
+                ) -> i32;
+                pub safe fn hud_draw_bar(
+                    x: f32,
+                    y: f32,
+                    w: f32,
+                    h: f32,
+                    frac: f32,
+                    rgba: i32,
+                ) -> i32;
+                pub safe fn hud_panel(
+                    x: f32,
+                    y: f32,
+                    w: f32,
+                    h: f32,
+                    rgba: i32,
+                    ptr: i32,
+                    len: i32,
+                ) -> i32;
                 pub safe fn client_exec(ptr: i32, len: i32) -> i32;
 
                 // ABI v2 player & weapon natives
@@ -109,7 +149,12 @@ macro_rules! cs16_wasm_host_bridge {
                 pub safe fn player_respawn(slot: i32) -> i32;
                 pub safe fn player_slap(slot: i32, power: i32, random_dir: i32) -> i32;
                 pub safe fn player_slay(slot: i32, preserve_frags: i32) -> i32;
-                pub safe fn player_damage(victim: i32, attacker: i32, damage: f32, bits: i32) -> i32;
+                pub safe fn player_damage(
+                    victim: i32,
+                    attacker: i32,
+                    damage: f32,
+                    bits: i32,
+                ) -> i32;
                 pub safe fn player_set_godmode(slot: i32, enabled: i32) -> i32;
                 pub safe fn player_set_noclip(slot: i32, enabled: i32) -> i32;
                 pub safe fn player_set_maxspeed(slot: i32, maxspeed: f32) -> i32;
@@ -619,12 +664,7 @@ macro_rules! cs16_wasm_host_bridge {
                 $crate::ArmorKind::from_i32(raw::player_get_armor_type(i32::from(slot)))
             }
 
-            fn player_set_armor(
-                &mut self,
-                slot: u8,
-                armor: i32,
-                kind: $crate::ArmorKind,
-            ) -> i32 {
+            fn player_set_armor(&mut self, slot: u8, armor: i32, kind: $crate::ArmorKind) -> i32 {
                 raw::player_set_armor(i32::from(slot), armor, kind as i32)
             }
 
@@ -1047,7 +1087,13 @@ macro_rules! cs16_wasm_host_bridge {
                 raw::menu_create(b.as_ptr() as i32, b.len() as i32, cb_id)
             }
 
-            fn menu_add_item(&mut self, menu_id: u32, label: &str, info: &str, enabled: bool) -> i32 {
+            fn menu_add_item(
+                &mut self,
+                menu_id: u32,
+                label: &str,
+                info: &str,
+                enabled: bool,
+            ) -> i32 {
                 let lb = label.as_bytes();
                 let ib = info.as_bytes();
                 raw::menu_add_item(
@@ -1093,8 +1139,7 @@ macro_rules! cs16_wasm_host_bridge {
 
             fn hud_message(&mut self, spec: &$crate::HudMessageSpec) -> i32 {
                 let b = spec.text.as_bytes();
-                let channel_effect =
-                    i32::from(spec.channel) | (i32::from(spec.effect) << 8);
+                let channel_effect = i32::from(spec.channel) | (i32::from(spec.effect) << 8);
                 raw::hud_message(
                     Self::opt_slot(spec.slot),
                     channel_effect,
@@ -1113,8 +1158,8 @@ macro_rules! cs16_wasm_host_bridge {
 
             fn dhud_message(&mut self, spec: &$crate::DhudMessageSpec) -> i32 {
                 let b = spec.text.as_bytes();
-                let rgb_effect = ($crate::pack_rgb(spec.rgb) as u32
-                    | ((spec.effect as u32) << 24)) as i32;
+                let rgb_effect =
+                    ($crate::pack_rgb(spec.rgb) as u32 | ((spec.effect as u32) << 24)) as i32;
                 raw::dhud_message(
                     Self::opt_slot(spec.slot),
                     rgb_effect,
@@ -1177,7 +1222,14 @@ macro_rules! cs16_wasm_host_bridge {
                 text: &str,
             ) -> i32 {
                 let b = text.as_bytes();
-                raw::hud_draw_text(x, y, size, $crate::pack_rgba(rgba), b.as_ptr() as i32, b.len() as i32)
+                raw::hud_draw_text(
+                    x,
+                    y,
+                    size,
+                    $crate::pack_rgba(rgba),
+                    b.as_ptr() as i32,
+                    b.len() as i32,
+                )
             }
 
             fn hud_draw_bar(

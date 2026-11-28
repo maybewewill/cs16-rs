@@ -2,9 +2,9 @@
 //! without blocking it.
 
 use std::io::{BufRead, Read};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 
 /// Most bytes of one input line kept in memory; the rest of a longer line is dropped.
 const MAX_READ_LINE: u64 = 64 * 1024;
@@ -35,7 +35,10 @@ pub fn spawn_line_reader<R: BufRead + Send + 'static>(mut input: R) -> Receiver<
                 // it dropped, so it cannot grow memory or turn into several commands.
                 while buf.len() as u64 >= MAX_READ_LINE && buf.last() != Some(&b'\n') {
                     let mut skipped = Vec::new();
-                    match (&mut input).take(MAX_READ_LINE).read_until(b'\n', &mut skipped) {
+                    match (&mut input)
+                        .take(MAX_READ_LINE)
+                        .read_until(b'\n', &mut skipped)
+                    {
                         Ok(0) | Err(_) => break,
                         Ok(_) if skipped.last() == Some(&b'\n') => break,
                         Ok(_) => {}
@@ -75,8 +78,8 @@ mod tests {
     #[test]
     fn lines_arrive_in_order_and_eof_ends_the_stream() {
         let rx = spawn_line_reader(Cursor::new(b"status\r\nsay hi\n\nlast".to_vec()));
-        let got: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
-            .collect();
+        let got: Vec<String> =
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok()).collect();
         assert_eq!(got, ["status", "say hi", "", "last"]);
     }
 

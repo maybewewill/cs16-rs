@@ -13,7 +13,9 @@ use cs_engine::{ClientState, ConsoleOutcome, MsgDest, ServerMap, consts};
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::info::InfoString;
 use cs_proto48::messages::SvcMessage;
-use cs_proto48::query::{A2S_INFO, A2S_INFO_PAYLOAD, A2sInfoReply, decode_a2s_info_reply, encode_a2s_info_request};
+use cs_proto48::query::{
+    A2S_INFO, A2S_INFO_PAYLOAD, A2sInfoReply, decode_a2s_info_reply, encode_a2s_info_request,
+};
 use cs_transport::{LoopbackEndpoint, PacketTransport, PeerAddr};
 use glam::Vec3;
 
@@ -101,7 +103,12 @@ fn a_fake_client_takes_a_slot_without_a_peer() {
     h.step(&mut [], 1);
     let bot = made.get().unwrap();
     assert_eq!(bot, 0);
-    let strings = |values: &[&str]| values.iter().map(|s| Some(s.to_string())).collect::<Vec<_>>();
+    let strings = |values: &[&str]| {
+        values
+            .iter()
+            .map(|s| Some(s.to_string()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         *seen.borrow(),
         strings(&["Bot", "gordon", "1", "1", "1", "true", "true", "(1)Bot"])
@@ -116,7 +123,11 @@ fn a_fake_client_takes_a_slot_without_a_peer() {
     assert_eq!(h.server.client_userid(1), Some(2));
     assert_eq!(h.server.game().client_connect_calls, 0);
     assert_eq!(h.server.game().client_put_in_server_calls, 0);
-    let edict = h.server.edicts().get(h.server.edicts().client(bot)).expect("edict");
+    let edict = h
+        .server
+        .edicts()
+        .get(h.server.edicts().client(bot))
+        .expect("edict");
     assert_eq!(edict.vars.flags, consts::FL_FAKECLIENT | consts::FL_CLIENT);
 
     // A real client takes the next slot and sees the bot: its userinfo and its entity.
@@ -131,12 +142,18 @@ fn a_fake_client_takes_a_slot_without_a_peer() {
     // The server is full: the next bot is refused and so is a connecting client.
     let refused = Rc::new(Cell::new(true));
     let r = refused.clone();
-    h.server.game_mut().act(move |eng| r.set(eng.create_fake_client("Third").is_none()));
+    h.server
+        .game_mut()
+        .act(move |eng| r.set(eng.create_fake_client("Third").is_none()));
     h.step(&mut [&mut a], 1);
     assert!(refused.get());
     let mut late = h.add_probe("Late");
     h.step(&mut [&mut a, &mut late], 100);
-    assert!(matches!(late.state(), ProbeState::Rejected(_)), "{:?}", late.state());
+    assert!(
+        matches!(late.state(), ProbeState::Rejected(_)),
+        "{:?}",
+        late.state()
+    );
 
     // A kick releases the bot as any client's: the game hears `client_disconnect`.
     h.server.kick(bot, "bye");
@@ -175,7 +192,11 @@ fn run_player_move_moves_the_player() {
     // `svtimebase = host_frametime + sv.time - msec / 1000`, then the command's own time added:
     // the end of the frame.
     let sv_time = *game.start_frame_times.last().unwrap();
-    assert!((game.usercmd_times[0] - (sv_time + FRAME)).abs() < 1e-9, "{:?}", game.usercmd_times);
+    assert!(
+        (game.usercmd_times[0] - (sv_time + FRAME)).abs() < 1e-9,
+        "{:?}",
+        game.usercmd_times
+    );
     assert!((f64::from(game.usercmd_frametimes[0]) - 0.010).abs() < 1e-6);
     assert_eq!(game.post_usercmd_marks.len(), 1);
     // The game's `run_usercmd` moved the player: 250 units a second for 10 ms.
@@ -197,7 +218,13 @@ fn run_player_move_moves_the_player() {
         .collect();
     assert_eq!(
         tail,
-        vec![(50, 9, 1.0), (50, 0, 1.0), (50, 0, 1.0), (50, 0, 1.0), (20, 0, 2.0)]
+        vec![
+            (50, 9, 1.0),
+            (50, 0, 1.0),
+            (50, 0, 1.0),
+            (50, 0, 1.0),
+            (20, 0, 2.0)
+        ]
     );
     assert_eq!(game.post_usercmd_marks.len(), 6);
 
@@ -211,10 +238,23 @@ fn run_player_move_moves_the_player() {
         eng.run_player_move(31, Vec3::ZERO, 321.0, 0.0, 0.0, 0, 0, 33);
         eng.run_player_move(200, Vec3::ZERO, 321.0, 0.0, 0.0, 0, 0, 33);
         eng.run_player_move(bot, Vec3::ZERO, f32::NAN, 0.0, 0.0, 0, 0, 33);
-        eng.run_player_move(bot, Vec3::new(0.0, f32::INFINITY, 0.0), 1.0, 0.0, 0.0, 0, 0, 33);
+        eng.run_player_move(
+            bot,
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            1.0,
+            0.0,
+            0.0,
+            0,
+            0,
+            33,
+        );
     });
     h.step(&mut [&mut a], 3);
-    assert!(h.server.game().usercmd_cmds[before..].iter().all(|c| c.msec != 33));
+    assert!(
+        h.server.game().usercmd_cmds[before..]
+            .iter()
+            .all(|c| c.msec != 33)
+    );
 }
 
 #[test]
@@ -257,7 +297,10 @@ fn fake_clients_are_never_sent_or_timed_out() {
         .filter(|m| matches!(m, SvcMessage::Print(t) if t == "hello all"))
         .count();
     assert_eq!(prints, 10);
-    assert_eq!(h.server.client_state(a.player_slot().unwrap()), ClientState::Active);
+    assert_eq!(
+        h.server.client_state(a.player_slot().unwrap()),
+        ClientState::Active
+    );
 }
 
 #[test]
@@ -284,13 +327,32 @@ fn fake_clients_skip_unlag_and_events() {
         .game_mut()
         .act(move |eng| eng.run_player_move(bot, Vec3::ZERO, 100.0, 0.0, 0.0, 0, 0, 10));
     h.step(&mut [&mut a], 1);
-    assert!(h.server.game().usercmd_cmds.iter().any(|c| c.forwardmove == 100.0));
+    assert!(
+        h.server
+            .game()
+            .usercmd_cmds
+            .iter()
+            .any(|c| c.forwardmove == 100.0)
+    );
 
     // An event for everyone reaches the real client and is never queued for the bot (which
     // would never send it); a reliable one is not written to the bot's stream either.
     h.server.game_mut().act(move |eng| {
         let play = |eng: &mut cs_engine::EngineApi<'_>, flags: i32| {
-            eng.playback_event(flags, None, 1, 0.0, Vec3::ZERO, Vec3::ZERO, 0.5, 0.0, 0, 0, false, false);
+            eng.playback_event(
+                flags,
+                None,
+                1,
+                0.0,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                0.5,
+                0.0,
+                0,
+                0,
+                false,
+                false,
+            );
         };
         play(eng, FEV_GLOBAL);
         play(eng, FEV_GLOBAL | cs_engine::event_flags::FEV_RELIABLE);
@@ -323,14 +385,23 @@ fn level_change_drops_fake_clients_as_rehlds() {
     // (the bot is dropped, the game hears its disconnect) before `SV_ServerShutdown` (the
     // game's `ServerDeactivate`).
     let order = &h.server.game().call_order;
-    let disconnect = order.iter().position(|c| *c == format!("disconnect:{bot}")).expect("disconnect");
-    let deactivate = order.iter().position(|c| c == "deactivate").expect("deactivate");
+    let disconnect = order
+        .iter()
+        .position(|c| *c == format!("disconnect:{bot}"))
+        .expect("disconnect");
+    let deactivate = order
+        .iter()
+        .position(|c| c == "deactivate")
+        .expect("deactivate");
     assert!(disconnect < deactivate, "{order:?}");
     assert_eq!(h.server.client_state(bot), ClientState::Free);
     assert_eq!(h.server.fake_client_count(), 0);
     assert_eq!(h.server.game().client_disconnect_calls, 1);
     assert_eq!(h.server.game().server_deactivate_calls, deactivated + 1);
-    assert_ne!(h.server.client_state(a.player_slot().unwrap()), ClientState::Free);
+    assert_ne!(
+        h.server.client_state(a.player_slot().unwrap()),
+        ClientState::Free
+    );
     h.step(&mut [&mut a], 300);
     assert_eq!(a.state(), &ProbeState::InGame);
     // Alice came back in her own slot; nobody holds the bot's, and a new bot can take it.
@@ -352,15 +423,24 @@ fn real_clients_unchanged() {
     assert_eq!(h.server.game().client_put_in_server_calls, 1);
     // The real client's commands still run, with seeds, and its own origin moves.
     assert!(h.server.game().run_usercmd_calls > 0);
-    assert!(a.opcode_log().len() > 10, "the real client still gets updates");
+    assert!(
+        a.opcode_log().len() > 10,
+        "the real client still gets updates"
+    );
     assert!(a.entities().contains_key(&(u16::from(bot) + 1)));
 
     // `status` lists the bot as `BOT` and the client as before.
     let status = console(&mut h, "status");
     let lines: Vec<&str> = status.lines().collect();
     assert_eq!(lines.len(), 4, "{status}");
-    assert!(lines[2].starts_with("1 ") && lines[2].contains("\"Alice\"") && lines[2].contains("ms "), "{status}");
-    assert!(lines[3].starts_with("2 ") && lines[3].ends_with("\"Bot\" active 0ms BOT"), "{status}");
+    assert!(
+        lines[2].starts_with("1 ") && lines[2].contains("\"Alice\"") && lines[2].contains("ms "),
+        "{status}"
+    );
+    assert!(
+        lines[3].starts_with("2 ") && lines[3].ends_with("\"Bot\" active 0ms BOT"),
+        "{status}"
+    );
 
     // `kick` finds a bot by name.
     assert!(console(&mut h, "kick Bot gone").starts_with("Kicked \"Bot\""));
@@ -410,7 +490,10 @@ fn refused_and_dropped_moves_are_counted() {
 
     // A bot whose every move queues two more outruns the budget of a drain: the rest is
     // dropped and counted, and the work stays bounded.
-    let before = (h.server.game().usercmd_cmds.len(), h.server.net_stats().fake_moves_dropped);
+    let before = (
+        h.server.game().usercmd_cmds.len(),
+        h.server.net_stats().fake_moves_dropped,
+    );
     h.server.game_mut().usercmd_hook.set(move |eng, slot| {
         if slot == bot {
             eng.run_player_move(bot, Vec3::ZERO, 2.0, 0.0, 0.0, 0, 0, 1);

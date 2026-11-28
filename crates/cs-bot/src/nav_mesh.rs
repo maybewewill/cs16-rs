@@ -216,7 +216,9 @@ impl NavMesh {
     }
 
     pub fn ladder_up_indices(&self, area_idx: usize) -> &[usize] {
-        self.ladder_up_indices.get(area_idx).map_or(&[], Vec::as_slice)
+        self.ladder_up_indices
+            .get(area_idx)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn ladder_down_indices(&self, area_idx: usize) -> &[usize] {
@@ -346,7 +348,10 @@ impl NavMesh {
             .collect();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
         for (idx, _, cp) in &candidates {
-            if has_los(pos + Vec3::new(0.0, 0.0, 36.0), *cp + Vec3::new(0.0, 0.0, 36.0)) {
+            if has_los(
+                pos + Vec3::new(0.0, 0.0, 36.0),
+                *cp + Vec3::new(0.0, 0.0, 36.0),
+            ) {
                 return Some(*idx);
             }
         }
@@ -837,8 +842,14 @@ mod tests {
     #[test]
     fn spatial_grid_and_place_lookup() {
         let mesh = make_test_mesh();
-        assert_eq!(mesh.get_nav_area(Vec3::new(100.0, 100.0, 10.0), 120.0), Some(0));
-        assert_eq!(mesh.get_nav_area(Vec3::new(350.0, 50.0, 10.0), 120.0), Some(1));
+        assert_eq!(
+            mesh.get_nav_area(Vec3::new(100.0, 100.0, 10.0), 120.0),
+            Some(0)
+        );
+        assert_eq!(
+            mesh.get_nav_area(Vec3::new(350.0, 50.0, 10.0), 120.0),
+            Some(1)
+        );
         assert_eq!(
             mesh.get_nearest_nav_area(Vec3::new(500.0, 100.0, 0.0), true),
             Some(1)

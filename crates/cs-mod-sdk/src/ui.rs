@@ -324,7 +324,15 @@ impl HudCanvas {
         self.cmds.push(HudDrawCmd::Rect { x, y, w, h, rgba });
     }
 
-    pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4], title: impl Into<String>) {
+    pub fn panel(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rgba: [u8; 4],
+        title: impl Into<String>,
+    ) {
         self.cmds.push(HudDrawCmd::Panel {
             x,
             y,
@@ -347,7 +355,14 @@ impl HudCanvas {
         self.rect(x, y, w, py, vgui::BORDER_BRIGHT);
         self.rect(x, y, px, h, vgui::BORDER_BRIGHT);
         // Olive VGUI2 window body
-        self.panel(x + px, y + py, (w - 2.0 * px).max(0.0), (h - 2.0 * py).max(0.0), vgui::CONTROL_BG, title);
+        self.panel(
+            x + px,
+            y + py,
+            (w - 2.0 * px).max(0.0),
+            (h - 2.0 * py).max(0.0),
+            vgui::CONTROL_BG,
+            title,
+        );
     }
 
     pub fn bar(&mut self, x: f32, y: f32, w: f32, h: f32, fraction: f32, rgba: [u8; 4]) {

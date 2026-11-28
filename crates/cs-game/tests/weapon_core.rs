@@ -12,9 +12,7 @@ use cs_engine::{EngineApi, GameDll};
 use cs_game::CsGame;
 use cs_game::player::Team;
 use cs_game::weapons::core::{WeaponCtx, can_attack, has_secondary_attack_by_id};
-use cs_game::weapons::{
-    WEAPONS_PRECACHE_ORDER, WeaponBehavior, WeaponId, ammo_index, new_weapon,
-};
+use cs_game::weapons::{WEAPONS_PRECACHE_ORDER, WeaponBehavior, WeaponId, ammo_index, new_weapon};
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::usermsg::CsUserMsg;
@@ -35,7 +33,14 @@ impl WeaponBehavior for TestGun {
         self.0
     }
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
-        w.default_deploy(&*self, "models/v_usp.mdl", "models/p_usp.mdl", 6, "onehanded", true)
+        w.default_deploy(
+            &*self,
+            "models/v_usp.mdl",
+            "models/p_usp.mdl",
+            6,
+            "onehanded",
+            true,
+        )
     }
     fn primary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
         w.weapon.glock18_shots_fired += 1;
@@ -73,7 +78,14 @@ impl WeaponBehavior for TestShotgun {
         WeaponId::M3
     }
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
-        w.default_deploy(&*self, "models/v_m3.mdl", "models/p_m3.mdl", 6, "shotgun", true)
+        w.default_deploy(
+            &*self,
+            "models/v_m3.mdl",
+            "models/p_m3.mdl",
+            6,
+            "shotgun",
+            true,
+        )
     }
     fn reload(&mut self, w: &mut WeaponCtx<'_, '_>) {
         w.weapon.default_ammo += 1;
@@ -82,7 +94,10 @@ impl WeaponBehavior for TestShotgun {
 }
 
 fn cmd() -> GoldSrcUserCmd {
-    GoldSrcUserCmd { msec: 10, ..Default::default() }
+    GoldSrcUserCmd {
+        msec: 10,
+        ..Default::default()
+    }
 }
 
 /// One command with `buttons`, as the engine runs it: `v.button` is set before `CmdStart`.
@@ -93,7 +108,8 @@ fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: u16) {
 }
 
 fn weapon(game: &mut CsGame, id: WeaponId) -> &mut cs_game::weapons::Weapon {
-    game.weapon_mut(0, id).expect("the player carries the weapon")
+    game.weapon_mut(0, id)
+        .expect("the player carries the weapon")
 }
 
 fn approx(a: f32, b: f32) -> bool {
@@ -124,9 +140,16 @@ fn deploy_sets_next_attack_0_75() {
         assert!(game.spawn_player(eng, 0, Team::Ct, 0));
         game.end_freeze_period(eng);
         assert!(game.give_weapon(eng, 0, Box::new(TestGun(WeaponId::Usp)), 12, 36));
-        assert_eq!(game.player_weapon_state(0).unwrap().2, None, "nothing is selected by a give");
+        assert_eq!(
+            game.player_weapon_state(0).unwrap().2,
+            None,
+            "nothing is selected by a give"
+        );
         assert!(game.select_weapon(eng, 0, WeaponId::Usp));
-        assert!(!game.select_weapon(eng, 0, WeaponId::Usp), "it is the active item already");
+        assert!(
+            !game.select_weapon(eng, 0, WeaponId::Usp),
+            "it is the active item already"
+        );
         let now = eng.time() as f32;
         let (next_attack, _, active, fov, _) = game.player_weapon_state(0).unwrap();
         // `DefaultDeploy`: `m_flNextAttack = 0.75` (a countdown), the idle 1.5, the zoom reset.
@@ -151,7 +174,10 @@ fn item_post_frame_timeline() {
     let mut b = armed(WeaponId::Usp);
     b.run(|game, eng| {
         let ft = eng.frametime();
-        assert!((ft - 0.01).abs() < 1e-4, "the bench runs 10 ms frames: {ft}");
+        assert!(
+            (ft - 0.01).abs() < 1e-4,
+            "the bench runs 10 ms frames: {ft}"
+        );
         let usp = WeaponId::Usp;
 
         // The attack takes a timer that is spent (`<= 0`) but not one that is still running.
@@ -236,7 +262,10 @@ fn item_post_frame_timeline() {
         w.next_secondary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
         assert_eq!(weapon(game, usp).famas_shots_fired, 1);
-        assert_eq!(eng.ent(eng.client_edict(0)).unwrap().button & i32::from(IN_ATTACK2), 0);
+        assert_eq!(
+            eng.ent(eng.client_edict(0)).unwrap().button & i32::from(IN_ATTACK2),
+            0
+        );
     });
 }
 
@@ -250,10 +279,14 @@ fn can_attack_and_secondary_attack_tables() {
     assert!(!can_attack(5.1, 5.0, false));
     // `HasSecondaryAttack`: false for these, true for the rest (vanilla: the UMP45 has one).
     use WeaponId::*;
-    for id in [Ak47, Xm1014, Mac10, Elite, FiveSeven, Mp5n, M249, M3, Tmp, Deagle, P228, P90, C4, Galil] {
+    for id in [
+        Ak47, Xm1014, Mac10, Elite, FiveSeven, Mp5n, M249, M3, Tmp, Deagle, P228, P90, C4, Galil,
+    ] {
         assert!(!has_secondary_attack_by_id(id), "{id:?}");
     }
-    for id in [Ump45, Usp, Glock18, Famas, Aug, Sg552, M4a1, Scout, Awp, G3sg1, Sg550, Knife, HeGrenade] {
+    for id in [
+        Ump45, Usp, Glock18, Famas, Aug, Sg552, M4a1, Scout, Awp, G3sg1, Sg550, Knife, HeGrenade,
+    ] {
         assert!(has_secondary_attack_by_id(id), "{id:?}");
     }
 }
@@ -329,7 +362,11 @@ fn shotgun_reload_stages() {
         game.set_next_attack(0, 0.0);
         weapon(game, m3).next_primary_attack = -1.0;
         press(game, eng, IN_RELOAD);
-        assert_eq!(weapon(game, m3).in_special_reload, 1, "the idle timer still runs");
+        assert_eq!(
+            weapon(game, m3).in_special_reload,
+            1,
+            "the idle timer still runs"
+        );
         weapon(game, m3).time_weapon_idle = 0.0;
         press(game, eng, IN_RELOAD);
         let w = weapon(game, m3);
@@ -359,15 +396,16 @@ fn kick_back_as_vanilla() {
     b.run(|game, eng| {
         let usp = WeaponId::Usp;
         let id = eng.client_edict(0);
-        let fire = |game: &mut CsGame, eng: &mut EngineApi<'_>, shots_before: i32, direction: i32| {
-            eng.ent_mut(id).unwrap().punchangle = Vec3::ZERO;
-            let w = weapon(game, usp);
-            w.next_primary_attack = 0.0;
-            w.shots_fired = shots_before;
-            w.direction = direction;
-            press(game, eng, IN_ATTACK);
-            eng.ent(id).unwrap().punchangle
-        };
+        let fire =
+            |game: &mut CsGame, eng: &mut EngineApi<'_>, shots_before: i32, direction: i32| {
+                eng.ent_mut(id).unwrap().punchangle = Vec3::ZERO;
+                let w = weapon(game, usp);
+                w.next_primary_attack = 0.0;
+                w.shots_fired = shots_before;
+                w.direction = direction;
+                press(game, eng, IN_ATTACK);
+                eng.ent(id).unwrap().punchangle
+            };
         // The first shot: the bases only; direction 0 kicks to the left (negative yaw).
         let punch = fire(game, eng, 0, 0);
         assert_eq!((punch.x, punch.y), (-1.0, -0.5));
@@ -434,14 +472,19 @@ fn empty_sound_plays_while_the_flag_is_set() {
         weapon(game, usp).next_primary_attack = 0.0;
         press(game, eng, IN_ATTACK);
         assert_eq!(weapon(game, usp).glock18_shots_fired, 1);
-        assert_eq!(weapon(game, usp).next_primary_attack, 0.2_f32 - eng.frametime());
+        assert_eq!(
+            weapon(game, usp).next_primary_attack,
+            0.2_f32 - eng.frametime()
+        );
     });
     b.step(3);
     let heard = |b: &Bench, index: u16| {
         b.probe
             .messages()
             .iter()
-            .filter(|m| matches!(m, SvcMessage::Sound(s) if s.sound_index == index && s.channel == 1))
+            .filter(
+                |m| matches!(m, SvcMessage::Sound(s) if s.sound_index == index && s.channel == 1),
+            )
             .count()
     };
     assert_eq!(heard(&b, pistol), 0);
@@ -455,7 +498,10 @@ fn empty_sound_plays_while_the_flag_is_set() {
             weapon(game, usp).next_primary_attack = 0.0;
             press(game, eng, IN_ATTACK);
         }
-        assert!(weapon(game, usp).play_empty_sound, "`PlayEmptySound` does not clear the flag");
+        assert!(
+            weapon(game, usp).play_empty_sound,
+            "`PlayEmptySound` does not clear the flag"
+        );
     });
     b.step(3);
     assert_eq!(heard(&b, pistol), 2, "a pistol clicks on its own sound");
@@ -530,7 +576,14 @@ fn fov_change_sends_set_fov() {
     assert_eq!((fov, client_fov, edict_fov), (55, 55, 55.0));
     // The weapon is told the FOV changed: its `CurWeapon` goes out again.
     assert!(
-        msgs.iter().any(|m| matches!(m, CsUserMsg::CurWeapon { is_active: true, weapon_id: 16, .. })),
+        msgs.iter().any(|m| matches!(
+            m,
+            CsUserMsg::CurWeapon {
+                is_active: true,
+                weapon_id: 16,
+                ..
+            }
+        )),
         "{msgs:?}"
     );
     // Nothing more while it stays.
@@ -538,7 +591,11 @@ fn fov_change_sends_set_fov() {
     b.run(|game, eng| common::run_cmd(game, eng, 0, &cmd(), 0));
     b.step(2);
     let msgs = b.messages();
-    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::SetFov(_) | CsUserMsg::CurWeapon { .. })));
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::SetFov(_) | CsUserMsg::CurWeapon { .. }))
+    );
 }
 
 /// `CBasePlayer::UpdateClientData` runs in `PreThink` (player.cpp:4831, read 2026-11-22), on every
@@ -553,10 +610,19 @@ fn the_hud_update_belongs_to_pre_think_not_to_the_export() {
     b.run(|game, eng| {
         game.set_fov(0, 55);
         let data = game.update_client_data(eng, 0);
-        assert_eq!(data.fov, 90.0, "the structure has what the edict has, not the new FOV yet");
+        assert_eq!(
+            data.fov, 90.0,
+            "the structure has what the edict has, not the new FOV yet"
+        );
     });
     b.step(5);
-    assert!(!b.messages().iter().any(|m| matches!(m, CsUserMsg::SetFov(_))), "{:?}", b.messages());
+    assert!(
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::SetFov(_))),
+        "{:?}",
+        b.messages()
+    );
     // The next command's `PreThink` tells it and sets the edict's field.
     b.run(|game, eng| {
         common::run_cmd(game, eng, 0, &cmd(), 0);
@@ -586,7 +652,11 @@ fn cur_weapon_follows_the_clip_and_the_active_item() {
         .messages()
         .into_iter()
         .filter_map(|m| match m {
-            CsUserMsg::CurWeapon { is_active, weapon_id, clip_ammo } => Some((is_active, weapon_id, clip_ammo)),
+            CsUserMsg::CurWeapon {
+                is_active,
+                weapon_id,
+                clip_ammo,
+            } => Some((is_active, weapon_id, clip_ammo)),
             _ => None,
         })
         .collect();
@@ -629,7 +699,11 @@ fn can_shoot_after_freeze() {
         assert_eq!(weapon(game, WeaponId::Usp).glock18_shots_fired, 0, "frozen");
         let data = game.update_client_data(eng, 0);
         assert_eq!(data.iuser3 & 1, 0, "PLAYER_CAN_SHOOT is off");
-        assert_eq!(data.iuser3 & 2, 2, "PLAYER_FREEZE_TIME_OVER is set during the freeze");
+        assert_eq!(
+            data.iuser3 & 2,
+            2,
+            "PLAYER_FREEZE_TIME_OVER is set during the freeze"
+        );
 
         // `OnRoundFreezeEnd` lets everybody shoot.
         game.end_freeze_period(eng);
@@ -644,7 +718,10 @@ fn can_shoot_after_freeze() {
     // without it (a joiner) is covered by the same rule.
     b.run(|game, eng| {
         game.set_next_attack(0, 0.0);
-        let cmd = GoldSrcUserCmd { msec: 10, ..Default::default() };
+        let cmd = GoldSrcUserCmd {
+            msec: 10,
+            ..Default::default()
+        };
         common::run_cmd(game, eng, 0, &cmd, 0);
         assert!(game.player_weapon_state(0).unwrap().1);
     });
@@ -657,7 +734,11 @@ fn defusing_blocks_the_shot_and_the_can_shoot_bit() {
         game.set_defusing(0, true);
         weapon(game, WeaponId::Usp).next_primary_attack = 0.0;
         press(game, eng, IN_ATTACK);
-        assert_eq!(weapon(game, WeaponId::Usp).glock18_shots_fired, 0, "defusing");
+        assert_eq!(
+            weapon(game, WeaponId::Usp).glock18_shots_fired,
+            0,
+            "defusing"
+        );
         let data = game.update_client_data(eng, 0);
         assert_eq!(data.iuser3 & 1, 0, "PLAYER_CAN_SHOOT is off while defusing");
         game.set_defusing(0, false);
@@ -743,7 +824,10 @@ fn fire_remaining_bursts() {
         w.glock18_shots_fired = 1;
         press(game, eng, 0);
         let w = weapon(game, glock);
-        assert_eq!((w.clip, w.glock18_shots_fired, w.glock18_shoot), (0, 3, 0.0));
+        assert_eq!(
+            (w.clip, w.glock18_shots_fired, w.glock18_shoot),
+            (0, 3, 0.0)
+        );
 
         // The Famas's burst waits for the absolute time.
         game.set_next_attack(0, 0.0);
@@ -770,7 +854,11 @@ fn the_zoom_resumes_when_the_weapon_may_shoot() {
         game.set_resume_zoom(0, 90);
         weapon(game, WeaponId::Usp).next_primary_attack = 0.3;
         press(game, eng, 0);
-        assert_eq!(game.player_weapon_state(0).unwrap().3, 40, "the timer still runs");
+        assert_eq!(
+            game.player_weapon_state(0).unwrap().3,
+            40,
+            "the timer still runs"
+        );
         weapon(game, WeaponId::Usp).next_primary_attack = 0.0;
         press(game, eng, 0);
         assert_eq!(game.player_weapon_state(0).unwrap().3, 90);
@@ -793,7 +881,11 @@ fn rifles_shots_fired_decay_and_delayed_fire() {
         assert_eq!(w.shots_fired, 2);
         assert_eq!(w.decrease_shots_fired, now + 0.0225);
         press(game, eng, 0);
-        assert_eq!(weapon(game, ak).shots_fired, 2, "not before the delay is over");
+        assert_eq!(
+            weapon(game, ak).shots_fired,
+            2,
+            "not before the delay is over"
+        );
         // `m_bDelayFire`: the count is held to 15 and the decay waits 0.4 s.
         let w = weapon(game, ak);
         w.delay_fire = true;
@@ -830,7 +922,16 @@ fn reload_sound_reaches_nearby_players() {
         // Player 1 presses reload.
         let id = eng.client_edict(1);
         eng.ent_mut(id).unwrap().button = i32::from(IN_RELOAD);
-        common::run_cmd(game, eng, 1, &GoldSrcUserCmd { buttons: IN_RELOAD, ..cmd() }, 0);
+        common::run_cmd(
+            game,
+            eng,
+            1,
+            &GoldSrcUserCmd {
+                buttons: IN_RELOAD,
+                ..cmd()
+            },
+            0,
+        );
         distance
     });
     b.step(3);
@@ -874,14 +975,21 @@ fn weapons_run_through_the_engine() {
         weapon(game, WeaponId::Usp).next_primary_attack = 0.0;
     });
     b.probe.suppress_moves(false);
-    b.probe.queue_cmd(GoldSrcUserCmd { msec: 10, buttons: IN_ATTACK, ..Default::default() });
+    b.probe.queue_cmd(GoldSrcUserCmd {
+        msec: 10,
+        buttons: IN_ATTACK,
+        ..Default::default()
+    });
     b.step(1);
     let (shots, timer) = b.run(|game, _| {
         let w = weapon(game, WeaponId::Usp);
         (w.glock18_shots_fired, w.next_primary_attack)
     });
     assert!(shots >= 1, "the probe's command fired the weapon");
-    assert!(timer < 0.15, "and the engine's frame time ran the timer down: {timer}");
+    assert!(
+        timer < 0.15,
+        "and the engine's frame time ran the timer down: {timer}"
+    );
 }
 
 /// A server whose probe is a counter-terrorist out of the freeze period carrying the real
@@ -910,14 +1018,20 @@ fn underwater_clicks(id: WeaponId, attempts: usize) -> usize {
     b.run(move |game, eng| {
         // The idle (the button released) arms the click.
         press(game, eng, 0);
-        assert!(weapon(game, id).play_empty_sound, "{id:?}: the idle arms the click");
+        assert!(
+            weapon(game, id).play_empty_sound,
+            "{id:?}: the idle arms the click"
+        );
         for _ in 0..attempts {
             weapon(game, id).next_primary_attack = 0.0;
             // The stub map has no water: the movement leaves the waterlevel at 0, so it is set
             // between the movement and `PostThink`, where the weapon looks at it.
             let player = eng.client_edict(0);
             eng.ent_mut(player).unwrap().button = i32::from(IN_ATTACK);
-            let attack = GoldSrcUserCmd { buttons: IN_ATTACK, ..cmd() };
+            let attack = GoldSrcUserCmd {
+                buttons: IN_ATTACK,
+                ..cmd()
+            };
             game.run_usercmd(eng, 0, &attack, 0);
             eng.ent_mut(player).unwrap().waterlevel = 3;
             game.post_usercmd(eng, 0, &attack);
@@ -954,10 +1068,17 @@ fn mp_infinite_ammo_1_and_2_and_timeleft_fragsleft() {
         let player = eng.client_edict(0);
         eng.ent_mut(player).unwrap().waterlevel = 0;
         eng.ent_mut(player).unwrap().button = i32::from(IN_ATTACK);
-        let attack = GoldSrcUserCmd { buttons: IN_ATTACK, ..Default::default() };
+        let attack = GoldSrcUserCmd {
+            buttons: IN_ATTACK,
+            ..Default::default()
+        };
         game.run_usercmd(eng, 0, &attack, 0);
         game.post_usercmd(eng, 0, &attack);
-        assert_eq!(weapon(game, WeaponId::Usp).clip, 12, "mode 1 keeps clip at max_clip");
+        assert_eq!(
+            weapon(game, WeaponId::Usp).clip,
+            12,
+            "mode 1 keeps clip at max_clip"
+        );
     });
 
     // Mode 2: infinite reserve ammo (clip still drops on fire, reload doesn't shrink reserve).
@@ -968,10 +1089,16 @@ fn mp_infinite_ammo_1_and_2_and_timeleft_fragsleft() {
         let before = game.player_ammo(0, ammo_ix).unwrap();
         weapon(game, WeaponId::Usp).next_primary_attack = 0.0;
         eng.ent_mut(eng.client_edict(0)).unwrap().button = i32::from(IN_ATTACK);
-        let attack = GoldSrcUserCmd { buttons: IN_ATTACK, ..Default::default() };
+        let attack = GoldSrcUserCmd {
+            buttons: IN_ATTACK,
+            ..Default::default()
+        };
         game.run_usercmd(eng, 0, &attack, 0);
         game.post_usercmd(eng, 0, &attack);
-        assert!(weapon(game, WeaponId::Usp).clip < 12, "mode 2 consumes clip");
+        assert!(
+            weapon(game, WeaponId::Usp).clip < 12,
+            "mode 2 consumes clip"
+        );
         weapon(game, WeaponId::Usp).in_reload = true;
         weapon(game, WeaponId::Usp).next_reload = 0.0;
         press(game, eng, 0);

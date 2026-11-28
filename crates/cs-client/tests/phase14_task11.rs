@@ -4,9 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use cs_client::ui::screens::{
-    SpectatorRenderCtx, SpectatorVguiUi, collect_spec_sidebar_players,
-};
+use cs_client::ui::screens::{SpectatorRenderCtx, SpectatorVguiUi, collect_spec_sidebar_players};
 use cs_client::ui::vgui2::VguiRuntime;
 use cs_client::view::{ViewBuilder, ViewInputs};
 use cs_clientcore::cvars::ClientCvars;
@@ -82,10 +80,10 @@ fn spec_xray_blocked_when_alive_and_emits_team_colors_in_spec_and_demo() {
     let precache = test_precache();
     let mut fx = ClientEffects::default();
     for (id, team, team_id, attrib) in [
-        (1u8, "CT", 2i16, 0u8),         // local slot 0 (or spec)
-        (2u8, "CT", 2i16, 0u8),         // CT teammate
-        (3u8, "TERRORIST", 1i16, 0u8),  // T enemy
-        (4u8, "TERRORIST", 1i16, 1u8),  // Dead T (ScoreAttrib dead bit)
+        (1u8, "CT", 2i16, 0u8),        // local slot 0 (or spec)
+        (2u8, "CT", 2i16, 0u8),        // CT teammate
+        (3u8, "TERRORIST", 1i16, 0u8), // T enemy
+        (4u8, "TERRORIST", 1i16, 1u8), // Dead T (ScoreAttrib dead bit)
     ] {
         fx.hud.handle(
             &um(
@@ -392,8 +390,10 @@ fn spec_hud_bars_renders_ct_and_t_cards_from_hud_state() {
         );
     }
     fx.hud.handle(&um("Battery", CsUserMsg::Battery(100)), 0.1);
-    fx.hud.handle(&um("ArmorType", CsUserMsg::ArmorType(1)), 0.1);
-    fx.hud.handle(&um("ItemStatus", CsUserMsg::ItemStatus(2)), 0.1);
+    fx.hud
+        .handle(&um("ArmorType", CsUserMsg::ArmorType(1)), 0.1);
+    fx.hud
+        .handle(&um("ItemStatus", CsUserMsg::ItemStatus(2)), 0.1);
 
     let mut names = BTreeMap::new();
     names.insert(0, "AlphaCT".into());
@@ -463,5 +463,8 @@ fn spec_hud_bars_renders_ct_and_t_cards_from_hud_state() {
         out.textures_delta.clear();
         shapes = shapes.max(out.shapes.len());
     }
-    assert!(shapes > 10, "expected CT/T sidebar cards to emit egui shapes, got {shapes}");
+    assert!(
+        shapes > 10,
+        "expected CT/T sidebar cards to emit egui shapes, got {shapes}"
+    );
 }
