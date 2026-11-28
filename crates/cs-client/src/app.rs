@@ -18,6 +18,7 @@ use cs_clientcore::hud::{DeathNotice, HudState, VguiMenuState};
 use cs_clientcore::{ConnState, ConsoleCommand, SoundCommand, ViewAngleUpdate};
 use cs_cvar::{CVarRegistry, EngineAction};
 use cs_local::LocalOptions;
+use cs_mod_api::{ModManifestPacket, USERMSG_MOD_MANIFEST};
 use cs_mod_host::{ClientModHost, ClientModTransfer};
 use cs_pm::collision::WorldCollision;
 use cs_vfs::{Vfs, VfsConfig};
@@ -345,6 +346,7 @@ pub struct Cs16App {
     active_backend_cvar: String,
     mod_transfer: ClientModTransfer,
     mod_host: ClientModHost,
+    mounted_mod_ids: Vec<String>,
 
     menu_ui: MainMenuUi,
     console_ui: ConsoleUi,
@@ -618,6 +620,7 @@ impl Cs16App {
             active_backend_cvar,
             mod_transfer: ClientModTransfer::default(),
             mod_host: ClientModHost::new(),
+            mounted_mod_ids: Vec::new(),
             menu_ui,
             console_ui,
             options_ui,
@@ -1217,6 +1220,7 @@ impl Cs16App {
         self.overview_tex = None;
         self.overview_map_name.clear();
         self.scoreboard_toggled = false;
+        self.unmount_session_mod_assets();
         self.mod_transfer = ClientModTransfer::default();
         self.mod_host = ClientModHost::new();
         self.vgui_rt.invalidate_cache();
@@ -1294,10 +1298,56 @@ impl Cs16App {
         }
     }
 
+    fn ingest_mod_usermsg(&mut self, name: &str, payload: &[u8]) {
+        if name == USERMSG_MOD_MANIFEST
+            && let Some(pkt) = ModManifestPacket::decode(payload)
+            && !self.mounted_mod_ids.iter().any(|id| id == &pkt.entry.id)
+        {
+            self.mounted_mod_ids.push(pkt.entry.id);
+        }
+        if !self.mod_transfer.ingest_usermsg(
+            name,
+            payload,
+            &mut self.mod_host,
+            self.vfs.as_mut(),
+        ) {
+            self.mod_host.on_usermsg(name, payload);
+        }
+    }
+
+    /// Unmounts all `.csmod` asset overlays mounted during the active session so Server A's
+    /// custom files never leak into Server B or offline `New Game` sessions.
+    fn unmount_session_mod_assets(&mut self) -> bool {
+        let mut ids = std::mem::take(&mut self.mounted_mod_ids);
+        for pending in self.mod_transfer.pending_approvals() {
+            if !ids.iter().any(|id| id == &pending.entry.id) {
+                ids.push(pending.entry.id);
+            }
+        }
+        let mut any_unmounted = false;
+        if let Some(vfs) = &mut self.vfs {
+            for id in &ids {
+                if vfs.unmount_mod_assets(id) {
+                    any_unmounted = true;
+                }
+            }
+            if any_unmounted {
+                self.titles = TitlesTable::load(vfs);
+                self.available_maps = vfs.list_maps();
+                self.vgui_rt.invalidate_cache();
+                self.vgui_rt.load_scheme_fonts(vfs);
+            }
+        }
+        any_unmounted
+    }
+
     /// Drops the session and the map; the menu comes back.
     fn end_session(&mut self) {
         self.pending_rcon = None;
+        self.unmount_session_mod_assets();
         if !self.session.is_active() {
+            self.mod_transfer = ClientModTransfer::default();
+            self.mod_host = ClientModHost::new();
             return;
         }
         self.session.close();
@@ -2857,14 +2907,7 @@ impl Cs16App {
         self.apply_view_angle_updates();
 
         for um in self.session.drain_unknown_usermsgs() {
-            if !self.mod_transfer.ingest_usermsg(
-                &um.name,
-                &um.payload,
-                &mut self.mod_host,
-                self.vfs.as_mut(),
-            ) {
-                self.mod_host.on_usermsg(&um.name, &um.payload);
-            }
+            self.ingest_mod_usermsg(&um.name, &um.payload);
         }
         for err in self.mod_transfer.take_errors() {
             self.cvars.warn(format!("Mod download error: {err}"));
@@ -7013,6 +7056,105 @@ mod tests {
                 .iter()
                 .any(|l| l.text == "Rcon:  Empty rcon string")
         );
+    }
+
+    #[test]
+    fn gap_302_end_session_unmounts_mod_assets_before_next_session() {
+        use cs_mod_api::{
+            ClientModEntry, CsModArchive, MOD_CHUNK_MAX_DATA, ModChunkPacket, USERMSG_MOD_CHUNK,
+            sha256_hex,
+        };
+
+        fn build_csmod_archive(mod_id: &str, hud_bytes: &[u8], extra_path: &str) -> Vec<u8> {
+            let manifest = format!(
+                "id = \"{mod_id}\"\nname = \"{mod_id}\"\nversion = \"1.0.0\"\napi_version = {}\nside = \"client\"\npermissions = []\nassets = [\"sprites/hud.txt\", \"{extra_path}\"]\n",
+                cs_mod_api::ABI_VERSION
+            );
+            let mut files = BTreeMap::new();
+            files.insert("mod.toml".to_string(), manifest.into_bytes());
+            files.insert("assets/sprites/hud.txt".to_string(), hud_bytes.to_vec());
+            files.insert(format!("assets/{extra_path}"), b"mod-only-overlay".to_vec());
+            CsModArchive::write_zip(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
+                .expect("build test .csmod archive")
+        }
+
+        fn install_csmod(app: &mut Cs16App, mod_index: u8, mod_id: &str, archive: &[u8]) {
+            let manifest_pkt = ModManifestPacket {
+                mod_index,
+                total_mods: 1,
+                entry: ClientModEntry {
+                    id: mod_id.to_string(),
+                    version: "1.0.0".to_string(),
+                    sha256_hex: sha256_hex(archive),
+                    byte_len: archive.len() as u32,
+                    permissions_mask: 0,
+                },
+            };
+            let manifest_bytes = manifest_pkt.encode().expect("encode ModManifestPacket");
+            app.ingest_mod_usermsg(USERMSG_MOD_MANIFEST, &manifest_bytes);
+            assert!(app.mod_transfer.approve(mod_id), "approve {mod_id}");
+            for (chunk_idx, chunk) in archive.chunks(MOD_CHUNK_MAX_DATA).enumerate() {
+                let pkt = ModChunkPacket {
+                    mod_index,
+                    offset: (chunk_idx * MOD_CHUNK_MAX_DATA) as u32,
+                    data: chunk.to_vec(),
+                };
+                let chunk_bytes = pkt.encode().expect("encode ModChunkPacket");
+                app.ingest_mod_usermsg(USERMSG_MOD_CHUNK, &chunk_bytes);
+            }
+            let errs = app.mod_transfer.take_errors();
+            assert!(errs.is_empty(), "unexpected transfer errors: {errs:?}");
+        }
+
+        let mut app = Cs16App::new(LaunchConfig::default());
+        let base_vfs = build_instant_demo_pack().to_vfs();
+        let retail_hud = base_vfs
+            .read_bytes("sprites/hud.txt")
+            .expect("demo pack must contain base sprites/hud.txt");
+        app.vfs = Some(base_vfs);
+        app.cvars.set("bot_quota", "0");
+
+        // Session A mounts a downloaded `.csmod` overriding `sprites/hud.txt`.
+        app.start_local_map(DEMO_MAP_NAME);
+        assert!(app.session.is_active(), "session A must be active");
+        let archive_a = build_csmod_archive("server_a_hud", b"SERVER_A_HUD", "sprites/srv_a.txt");
+        install_csmod(&mut app, 0, "server_a_hud", &archive_a);
+        assert_eq!(
+            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            b"SERVER_A_HUD"
+        );
+        assert!(app.vfs.as_ref().unwrap().exists("sprites/srv_a.txt"));
+
+        // Explicit `end_session()` must unmount Server A's overlay and restore retail files.
+        app.end_session();
+        assert!(!app.session.is_active());
+        assert_eq!(
+            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            retail_hud,
+            "end_session must restore retail sprites/hud.txt"
+        );
+        assert!(
+            !app.vfs.as_ref().unwrap().exists("sprites/srv_a.txt"),
+            "end_session must remove Server A mod-only assets"
+        );
+
+        // Direct transition from a modded session into offline New Game (`start_local_map`) must
+        // also unmount previous session overlays before cloning VFS into the new LocalGame.
+        app.start_local_map(DEMO_MAP_NAME);
+        let archive_b = build_csmod_archive("server_b_hud", b"SERVER_B_HUD", "sprites/srv_b.txt");
+        install_csmod(&mut app, 0, "server_b_hud", &archive_b);
+        assert_eq!(
+            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            b"SERVER_B_HUD"
+        );
+        app.start_local_map(DEMO_MAP_NAME);
+        assert_eq!(
+            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            retail_hud,
+            "starting next local game must unmount prior session mod overlays"
+        );
+        assert!(!app.vfs.as_ref().unwrap().exists("sprites/srv_b.txt"));
+        app.end_session();
     }
 }
 

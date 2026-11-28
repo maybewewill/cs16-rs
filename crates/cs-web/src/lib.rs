@@ -6,6 +6,7 @@
 
 pub mod http_fetch;
 pub mod input_web;
+pub mod render_frame;
 pub mod state;
 
 #[cfg(target_arch = "wasm32")]

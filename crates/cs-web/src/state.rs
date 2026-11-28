@@ -45,9 +45,10 @@ use cs_client::ui::screens::buy_team_class::{
     BuyClassTeamMenuUi, BuyMenuRenderCtx, VguiMenuKind, find_button_by_hotkey,
 };
 use cs_client::ui::screens::{
-    CommandMenuUi, DemoPlayerUi, DialogRenderCtx, DisconnectErrorDialog, LoadingDialogUi,
-    MotdRenderCtx, MotdVguiUi, PlayerListDialogUi, ServerPasswordUi, SpecSidebarPlayer,
-    SpectatorMode, SpectatorRenderCtx, SpectatorVguiUi, collect_spec_sidebar_players,
+    CommandMenuUi, DemoPlayerUi, DemoTransportState, DemoUiAction, DialogRenderCtx,
+    DisconnectErrorDialog, LoadingDialogUi, MotdRenderCtx, MotdVguiUi, PlayerListDialogUi,
+    ServerPasswordUi, SpecSidebarPlayer, SpectatorMode, SpectatorRenderCtx, SpectatorVguiUi,
+    collect_spec_sidebar_players,
 };
 use cs_client::ui::server_menu::{
     draw_styled_text_menu_vgui, draw_text_menu_vgui, menu_key_enabled,
@@ -68,12 +69,12 @@ use cs_clientcore::{
     ConnState, Connection, ConnectionConfig, ConsoleCommand, SoundCommand, ViewAngleUpdate,
     VoiceEvent,
 };
-use cs_cvar::{CVarRegistry, EngineAction};
+use cs_cvar::{CVarFlags, CVarRegistry, EngineAction};
 use cs_local::{
     FRAME_SECS, LocalGame, LocalOptions, ModLogEntry, PythonReloadReport, inspect_python_plugin,
     json_escape, mod_logs_to_json, normalize_python_plugin_name,
 };
-use cs_mod_api::{HudDrawCmd, MOD_CAPABILITY_KEY};
+use cs_mod_api::{HudDrawCmd, MOD_CAPABILITY_KEY, ModManifestPacket, USERMSG_MOD_MANIFEST};
 use cs_mod_host::{ClientModHost, ClientModTransfer};
 use cs_platform::{ConfigStorage, MemoryStorage};
 use cs_pm::collision::{Hull, WorldCollision};
@@ -404,6 +405,7 @@ pub struct WebClientState {
     time_sec: f32,
     pub mod_transfer: ClientModTransfer,
     pub mod_host: ClientModHost,
+    mounted_mod_ids: Vec<String>,
     last_mod_hud: Vec<HudDrawCmd>,
     p2p_host: bool,
     pending_python_plugins: BTreeMap<String, (String, PythonReloadReport)>,
@@ -421,6 +423,7 @@ pub struct WebClientState {
     lj_tracker: JumpTracker,
     last_ljstats: Option<(f64, JumpStats)>,
     pub pending_remote_connect: Option<String>,
+    pub pending_screenshot: Option<String>,
     pub hd_models_dirty: bool,
     pub last_connect_addr: Option<String>,
 }
@@ -444,6 +447,14 @@ impl Default for WebClientState {
 impl WebClientState {
     pub fn new(storage: Box<dyn ConfigStorage>) -> Self {
         let mut cvars = CVarRegistry::new_with_defaults();
+        if cvars.get("v_idlescale").is_none() {
+            cvars.register(
+                "v_idlescale",
+                "0",
+                CVarFlags::NONE,
+                "GoldSrc V_AddIdle view sway scale",
+            );
+        }
         if let Some(cfg) = storage.load("config.cfg") {
             let _ = cvars.execute_script(&cfg);
         }
@@ -520,6 +531,7 @@ impl WebClientState {
             time_sec: 0.0,
             mod_transfer: ClientModTransfer::default(),
             mod_host: ClientModHost::new(),
+            mounted_mod_ids: Vec::new(),
             last_mod_hud: Vec::new(),
             p2p_host: false,
             pending_python_plugins: BTreeMap::new(),
@@ -537,6 +549,7 @@ impl WebClientState {
             lj_tracker: JumpTracker::default(),
             last_ljstats: None,
             pending_remote_connect: None,
+            pending_screenshot: None,
             hd_models_dirty: false,
             last_connect_addr: None,
         }
@@ -799,6 +812,7 @@ impl WebClientState {
             || self.motd_ui.open
             || self.buy_team_class_ui.active_res.is_some()
             || self.command_menu_ui.open
+            || self.loading_ui.visible
             || self.player_list_ui.open
             || self.demo_player_ui.open
             || self.password_ui.open
@@ -824,6 +838,116 @@ impl WebClientState {
     /// Takes any remote server address requested from in-canvas UI (`ServerBrowser` / `connect`).
     pub fn take_pending_remote_connect(&mut self) -> Option<String> {
         self.pending_remote_connect.take()
+    }
+
+    /// Takes any queued screenshot filename requested by `F5` (`snapshot` / `screenshot`).
+    pub fn take_pending_screenshot(&mut self) -> Option<String> {
+        self.pending_screenshot.take()
+    }
+
+    /// Forwards a DOM `pointermove` position (canvas physical pixels) to `egui::RawInput`.
+    pub fn on_ui_pointer_move(&mut self, x: f32, y: f32) {
+        self.egui_bridge.push_pointer_move(x, y);
+    }
+
+    /// Forwards a DOM `pointerdown`/`pointerup` event (canvas physical pixels) to `egui::RawInput`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_ui_pointer_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        button: u32,
+        pressed: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    ) {
+        self.egui_bridge
+            .push_pointer_button(x, y, button, pressed, ctrl, shift, alt, meta);
+    }
+
+    /// Forwards a DOM `pointerleave` event to `egui::RawInput`.
+    pub fn on_ui_pointer_gone(&mut self) {
+        self.egui_bridge.push_pointer_gone();
+    }
+
+    /// Forwards a DOM `wheel` event while UI/menus are unlocked to `egui::RawInput`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_ui_wheel(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        delta_mode: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    ) {
+        self.egui_bridge
+            .push_wheel(dx, dy, delta_mode, ctrl, shift, alt, meta);
+    }
+
+    /// Forwards direct DOM text input into `egui::RawInput`.
+    pub fn on_ui_text(&mut self, text: &str) {
+        self.egui_bridge.push_text(text);
+    }
+
+    /// Forwards a DOM `paste` clipboard payload into `egui::RawInput`.
+    pub fn on_ui_paste(&mut self, text: &str) {
+        self.egui_bridge.push_paste(text);
+    }
+
+    /// Drains queued DOM UI events into an `egui::RawInput` locked to `pixels_per_point = 1.0`.
+    pub fn take_egui_raw_input(
+        &mut self,
+        width: f32,
+        height: f32,
+        time_secs: f64,
+        dt: f32,
+    ) -> egui::RawInput {
+        self.egui_bridge
+            .take_raw_input(width, height, time_secs, dt)
+    }
+
+    /// Ingests a custom server usermsg (`CsModManifest`, `CsModChunk`, or mod-defined usermsg),
+    /// tracking every session mod ID whose `.csmod` assets may mount into [`Self::vfs`].
+    pub fn ingest_mod_usermsg(&mut self, name: &str, payload: &[u8]) {
+        if name == USERMSG_MOD_MANIFEST
+            && let Some(pkt) = ModManifestPacket::decode(payload)
+            && !self.mounted_mod_ids.iter().any(|id| id == &pkt.entry.id)
+        {
+            self.mounted_mod_ids.push(pkt.entry.id);
+        }
+        if !self
+            .mod_transfer
+            .ingest_usermsg(name, payload, &mut self.mod_host, self.vfs.as_mut())
+        {
+            self.mod_host.on_usermsg(name, payload);
+        }
+    }
+
+    /// Unmounts every `.csmod` asset overlay installed during the current session so custom
+    /// assets from Server A never leak into Server B or offline `New Game` sessions.
+    pub fn unmount_session_mod_assets(&mut self) -> bool {
+        let mut ids = std::mem::take(&mut self.mounted_mod_ids);
+        for pending in self.mod_transfer.pending_approvals() {
+            if !ids.iter().any(|id| id == &pending.entry.id) {
+                ids.push(pending.entry.id);
+            }
+        }
+        let mut any_unmounted = false;
+        if let Some(vfs) = &mut self.vfs {
+            for id in &ids {
+                if vfs.unmount_mod_assets(id) {
+                    any_unmounted = true;
+                }
+            }
+        }
+        if any_unmounted && let Some(vfs) = self.vfs.clone() {
+            self.load_vfs_resources(&vfs);
+        }
+        any_unmounted
     }
 
     /// Samples the loaded BSP world lightmap at `pos` (`R_LightPoint`) with live lightstyles.
@@ -1014,6 +1138,7 @@ impl WebClientState {
         self.motd_ui.open = false;
         self.motd_shown = false;
         self.command_menu_ui.set_open(false);
+        self.loading_ui.visible = false;
         self.disconnect_err_ui.open = false;
         self.overview_tex = None;
         self.overview_map_name.clear();
@@ -1144,6 +1269,7 @@ impl WebClientState {
         self.loaded_bsp = None;
         self.collision = None;
         self.view.reset_map();
+        self.unmount_session_mod_assets();
         self.mod_transfer = ClientModTransfer::default();
         self.mod_host = ClientModHost::new();
         self.last_mod_hud.clear();
@@ -1165,6 +1291,7 @@ impl WebClientState {
         self.motd_ui.open = false;
         self.motd_shown = false;
         self.command_menu_ui.set_open(false);
+        self.loading_ui.visible = false;
         self.overview_tex = None;
         self.overview_map_name.clear();
         self.scoreboard_toggled = false;
@@ -1611,9 +1738,13 @@ impl WebClientState {
             if repeat {
                 return true;
             }
+            let is_bound = self.cvars.bind_for_key(key_name).is_some();
             let actions = self.cvars.handle_key_bind(key_name, pressed);
             if !actions.is_empty() {
                 self.process_actions(actions);
+                return true;
+            }
+            if is_bound {
                 return true;
             }
         }
@@ -2068,6 +2199,14 @@ impl WebClientState {
                         self.pending_remote_connect = Some(addr.clone());
                         self.menu_ui.find_servers_open = false;
                         self.cvars.info(format!("Connecting to {addr}..."));
+                    }
+                    EngineAction::Screenshot(custom_path) => {
+                        let name = custom_path.unwrap_or_else(|| {
+                            let map = self.loaded_map.as_deref().unwrap_or("snapshot");
+                            format!("{map}.png")
+                        });
+                        self.cvars.info(format!("Snapshot queued: {name}"));
+                        self.pending_screenshot = Some(name);
                     }
                     EngineAction::ActionInput { name, pressed } => {
                         if name == "commandmenu" {
@@ -2702,6 +2841,75 @@ impl WebClientState {
             }
         }
 
+        // Drive LoadingDialogUi / ServerPasswordUi / DisconnectErrorDialog / S2C_REDIRECT from
+        // live `ConnState` (1-to-1 parity with desktop `Cs16App::step`).
+        if let Some(state) = self.conn_state() {
+            if state.is_terminal() {
+                let reason = match &state {
+                    ConnState::Rejected(why) => Some(("Connection Rejected", why.clone())),
+                    ConnState::Disconnected(why) => Some(("Disconnected", why.clone())),
+                    _ => None,
+                };
+                let redirect = match &state {
+                    ConnState::Redirect(addr) => Some(addr.clone()),
+                    _ => None,
+                };
+                let last_addr = self.last_connect_addr.clone();
+                self.disconnect();
+                if let Some(addr) = redirect {
+                    self.cvars
+                        .info(format!("Redirecting connection to {addr}."));
+                    self.last_connect_addr = Some(addr.clone());
+                    self.pending_remote_connect = Some(addr);
+                } else if let Some((title, why)) = reason {
+                    self.cvars.error(format!("Disconnected: {why}"));
+                    if why == cs_clientcore::connection::BAD_PASSWORD_REJECT_REASON
+                        || why.to_ascii_lowercase().contains("bad password")
+                        || why.to_ascii_lowercase().contains("invalid password")
+                    {
+                        if let Some(addr) = last_addr {
+                            self.password_ui.target_addr = addr;
+                        }
+                        self.password_ui.password.clear();
+                        self.password_ui.open = true;
+                    } else {
+                        self.disconnect_err_ui.trigger(title, why);
+                    }
+                }
+            } else if !matches!(state, ConnState::InGame) {
+                self.loading_ui.visible = true;
+                let dl_progress = match &self.session {
+                    SessionMode::Remote { conn, .. } => Some(conn.download_progress()),
+                    SessionMode::Local { game, .. } => Some(game.connection().download_progress()),
+                    SessionMode::Idle => None,
+                };
+                let (msg, prog) = match state {
+                    ConnState::AwaitChallenge => (
+                        "Establishing network connection to server...".to_string(),
+                        0.2,
+                    ),
+                    ConnState::AwaitConnection => ("Connecting to server...".to_string(), 0.45),
+                    ConnState::Signon => {
+                        if let Some((pending, cur)) = dl_progress
+                            && pending > 0
+                        {
+                            let file = cur.unwrap_or_else(|| "resources".to_string());
+                            (format!("Downloading {file} ({pending} left)..."), 0.6)
+                        } else {
+                            ("Downloading resources and precaching...".to_string(), 0.8)
+                        }
+                    }
+                    _ => ("Loading...".to_string(), 0.1),
+                };
+                self.loading_ui.status_text = msg;
+                self.loading_ui.progress = prog;
+            } else {
+                self.loading_ui.visible = false;
+            }
+        } else {
+            self.loading_ui.visible = false;
+        }
+
         // Drain allowlisted `svc_stufftext` shell commands, privilege-checked cvar mutations,
         // and connection console lines (`Con_Printf` / stufftext refusals) matching `cs-client`.
         let (shell_cmds, stuffed_cvars, conn_console_lines) = match &mut self.session {
@@ -2901,14 +3109,7 @@ impl WebClientState {
         }
 
         for um in unknown_msgs {
-            if !self.mod_transfer.ingest_usermsg(
-                &um.name,
-                &um.payload,
-                &mut self.mod_host,
-                self.vfs.as_mut(),
-            ) {
-                self.mod_host.on_usermsg(&um.name, &um.payload);
-            }
+            self.ingest_mod_usermsg(&um.name, &um.payload);
         }
         let _ = self.mod_transfer.take_errors();
         for cmd in self.mod_transfer.take_outgoing_commands() {
@@ -4900,7 +5101,7 @@ impl WebClientState {
         let vban_cmd =
             self.player_list_ui
                 .show(ctx, &mut self.vgui_rt, &names, local_slot, &dlg_ctx);
-        let _demo_actions = self.demo_player_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx);
+        let demo_actions = self.demo_player_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx);
         let pw_submit = self.password_ui.show(ctx, &mut self.vgui_rt, &dlg_ctx);
         self.disconnect_err_ui
             .show(ctx, &mut self.vgui_rt, &dlg_ctx);
@@ -4957,6 +5158,13 @@ impl WebClientState {
         if let Some(vban) = vban_cmd {
             self.send_stringcmd(&vban);
         }
+        self.apply_demo_ui_actions(demo_actions);
+        if let Some(addr) = self.menu_ui.server_browser.take_password_request() {
+            self.password_ui.target_addr = addr;
+            self.password_ui.password.clear();
+            self.password_ui.open = true;
+        }
+        self.menu_ui.server_browser.modal_open = self.password_ui.open;
         if let Some((addr, pw)) = pw_submit {
             self.cvars.set("password", &pw);
             self.pending_remote_connect = Some(addr);
@@ -4989,6 +5197,57 @@ impl WebClientState {
         }
         if self.cvars.is_dirty() {
             self.save_config();
+        }
+    }
+
+    pub fn apply_demo_ui_actions(&mut self, actions: Vec<DemoUiAction>) {
+        for act in actions {
+            match act {
+                DemoUiAction::Load(name) => {
+                    self.demo_player_ui.load_demo(&name);
+                    self.cvars.info(format!("Demo selected: {name}"));
+                }
+                DemoUiAction::TogglePause => {
+                    self.demo_player_ui.state = match self.demo_player_ui.state {
+                        DemoTransportState::Playing => DemoTransportState::Paused,
+                        DemoTransportState::Paused | DemoTransportState::Stopped => {
+                            DemoTransportState::Playing
+                        }
+                    };
+                }
+                DemoUiAction::Stop => {
+                    self.demo_player_ui.state = DemoTransportState::Stopped;
+                    self.demo_player_ui.current_secs = 0.0;
+                    self.demo_player_ui.tick = 0;
+                }
+                DemoUiAction::SetSpeed(s) => {
+                    self.demo_player_ui.speed = s.clamp(0.1, 4.0);
+                }
+                DemoUiAction::Seek(secs) => {
+                    let max_dur = self.demo_player_ui.duration_secs.max(0.0);
+                    let target = if max_dur > 0.0 {
+                        secs.clamp(0.0, max_dur)
+                    } else {
+                        secs.max(0.0)
+                    };
+                    self.demo_player_ui.current_secs = target;
+                    self.demo_player_ui.tick = (target * 100.0).round().max(0.0) as u32;
+                }
+                DemoUiAction::StepBack => {
+                    self.demo_player_ui.step_command("stepb");
+                }
+                DemoUiAction::StepForward => {
+                    self.demo_player_ui.step_command("stepf");
+                }
+                DemoUiAction::JumpStart => {
+                    self.demo_player_ui.current_secs = 0.0;
+                    self.demo_player_ui.tick = 0;
+                }
+                DemoUiAction::JumpEnd => {
+                    self.demo_player_ui.current_secs = self.demo_player_ui.duration_secs;
+                    self.demo_player_ui.tick = self.demo_player_ui.total_ticks;
+                }
+            }
         }
     }
 
