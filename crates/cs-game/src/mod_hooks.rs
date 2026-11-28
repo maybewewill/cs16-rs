@@ -304,6 +304,20 @@ pub trait CsHookSink: Send {
     ) -> HookAction {
         HookAction::Continue
     }
+
+    /// `AddToFullPack` hook (`FM_AddToFullPack` / ReAPI): inspect or mutate the outgoing
+    /// [`GoldSrcEntityState`](cs_proto48::delta::GoldSrcEntityState) for `ctx.viewer`, or return
+    /// [`HookAction::Supercede`] to omit `ctx.ent` from that viewer's packet.
+    fn on_add_to_full_pack(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _ctx: &cs_engine::FullPackCtx<'_>,
+        _state: &mut cs_proto48::delta::GoldSrcEntityState,
+    ) -> HookAction {
+        HookAction::Continue
+    }
 }
 
 /// Safely invokes `f` against `g.hook_sink` without holding a borrow on `g`.
@@ -439,20 +453,23 @@ pub fn give_custom_weapon(
     let Some(info) = item_info(base_id) else {
         return false;
     };
-    g.custom_weapons.bind_player_weapon(slot, base_id, &spec.id_name);
     let already = g
         .players
         .get(usize::from(slot))
         .and_then(Option::as_ref)
         .is_some_and(|p| inventory::has_player_item(p, base_id));
-    if !already {
-        let _ = inventory::give_named_item(g, eng, slot, info.name);
+    if !already && !inventory::give_named_item(g, eng, slot, info.name) {
+        return false;
     }
-    if let Some(clip) = spec.clip_size
-        && let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+    let key = spec.id_name.trim().to_ascii_lowercase();
+    g.custom_weapons.bind_player_weapon(slot, base_id, &key);
+    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
         && let Some((s, i)) = p.find_item(base_id)
     {
-        p.items[s][i].weapon.clip = clip.max(0);
+        p.items[s][i].custom_id = Some(key);
+        if let Some(clip) = spec.clip_size {
+            p.items[s][i].weapon.clip = clip.max(0);
+        }
     }
     if !crate::weapons::core::select_item(g, eng, slot, base_id) {
         // Already active: re-deploy so custom viewmodel/weaponmodel take effect immediately.

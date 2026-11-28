@@ -20,7 +20,7 @@
 //! `ITEM_FLAG_CUSTOM` handling aside) and the VIP's limits (neither exists), the C4 (phase 2E), the
 //! `game_player_equip` entity of `OnSpawnEquip`, bots, the tutor, and the cheat impulses (101, 102, ...).
 
-use cs_engine::consts::{FL_ONGROUND, MOVETYPE_TOSS, SOLID_BBOX, SOLID_TRIGGER};
+use cs_engine::consts::{FL_ONGROUND, MOVETYPE_TOSS, SOLID_BBOX, SOLID_NOT, SOLID_TRIGGER};
 use cs_engine::event_flags::{FEV_GLOBAL, FEV_RELIABLE};
 use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::usermsg::CsUserMsg;
@@ -757,6 +757,7 @@ pub(crate) fn try_add_player_item(
         };
     }
     add_to_player(g, eng, slot, &mut item);
+    let custom_id = item.custom_id.clone();
     let Some(p) = player_mut(g, slot) else {
         return AddResult::Refused(Box::new(item));
     };
@@ -765,6 +766,13 @@ pub(crate) fn try_add_player_item(
     }
     let owns_shield = p.owns_shield;
     p.items[slot_index].insert(0, item);
+    // Keep custom weapon registry synchronized with the item instance (rebind on pickup of a
+    // dropped custom weapon; clear any stale binding when picking up or buying a stock weapon).
+    if let Some(cid) = custom_id {
+        g.custom_weapons.bind_player_weapon(slot, id, &cid);
+    } else {
+        g.custom_weapons.clear_player_weapon(slot, id);
+    }
     if owns_shield && let Some(v) = eng.ent_mut(eng.client_edict(slot)) {
         v.gamestate = crate::player::HITGROUP_SHIELD_ENABLED;
     }
@@ -788,6 +796,7 @@ pub(crate) fn remove_player_item(
     id: WeaponId,
 ) -> Option<WeaponSlotItem> {
     let ent = eng.client_edict(slot);
+    let bound_custom = g.custom_weapons.active_name_for(slot, id).map(str::to_string);
     let p = player_mut(g, slot)?;
     let (s, i) = p.find_item(id)?;
     if p.active_item == Some(id) {
@@ -799,7 +808,12 @@ pub(crate) fn remove_player_item(
     } else if p.last_item == Some(id) {
         p.last_item = None;
     }
-    Some(p.items[s].remove(i))
+    let mut removed = p.items[s].remove(i);
+    if removed.custom_id.is_none() {
+        removed.custom_id = bound_custom;
+    }
+    g.custom_weapons.clear_player_weapon(slot, id);
+    Some(removed)
 }
 
 /// `CBasePlayer::GiveNamedItem` for a weapon class (`player.cpp` 6560): a new weapon of class
@@ -898,6 +912,7 @@ pub(crate) fn remove_all_items(
         }
     }
     remove_shield(g, eng, slot);
+    g.custom_weapons.clear_player(slot);
     let ent = eng.client_edict(slot);
     let Some(p) = player_mut(g, slot) else {
         return;
@@ -1412,6 +1427,13 @@ pub(crate) fn create_weapon_box(
     };
     // The weapon never respawns, and is nobody's now.
     item.weapon.ent = None;
+    let custom_w_model = item
+        .custom_id
+        .as_deref()
+        .and_then(|cid| g.custom_weapons.get(cid))
+        .and_then(|spec| spec.w_model.as_deref())
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
     let flags = item_info(id).map_or(0, |i| i.flags);
     let ammo1 = item_info(id).and_then(|i| i.ammo1);
     let ammo_type = item.weapon.primary_ammo_type;
@@ -1441,7 +1463,7 @@ pub(crate) fn create_weapon_box(
             }
         }
     }
-    eng.set_model(ent, model);
+    eng.set_model(ent, custom_w_model.as_deref().unwrap_or(model));
     attach(eng, ent, Box::new(weapon_box));
     Some(ent)
 }
@@ -2189,7 +2211,7 @@ pub(crate) fn spawn_thighpack(eng: &mut EngineApi<'_>, origin: Vec3) -> Option<E
         v.origin = origin;
         v.spawnflags |= SF_NORESPAWN;
     }
-    let mut item = ItemThighPack;
+    let mut item = ItemThighPack::default();
     if !item.spawn(eng, id, &[]) {
         eng.remove_entity(id);
         return None;
@@ -2198,10 +2220,22 @@ pub(crate) fn spawn_thighpack(eng: &mut EngineApi<'_>, origin: Vec3) -> Option<E
     Some(id)
 }
 
-/// `CItemThighPack` (`item_thighpack`, `items.cpp` 462-497): a dropped defusal kit. Living CTs
-/// without a defuser pick it up on touch, getting `has_defuser`, `#Got_defuser`, and
-/// `items/kevlar.wav` on `CHAN_VOICE`.
-pub(crate) struct ItemThighPack;
+/// `CItem::Respawn` (`mp.dll` `0x10081d80`) delay: `CHalfLifeMultiplay::FlItemRespawnTime`
+/// (`0x10087dd0`, `0x100d3968 = 30.0`).
+const ITEM_RESPAWN_TIME: f64 = 30.0;
+/// `EF_MUZZLEFLASH` (`2`), set by `CItem::Materialize` (`mp.dll` `0x1008172f`).
+const EF_MUZZLEFLASH: u32 = 2;
+
+/// `CItemThighPack` (`item_thighpack`, `mp.dll` `CItem::ItemTouch` `0x100815a0`,
+/// `CItemThighPack::MyTouch` `0x10081bd0`, `CItem::Respawn` `0x10081d80`, `CItem::Materialize`
+/// `0x100816d0`): a defusal kit. Living CTs without a defuser pick it up on touch, getting
+/// `has_defuser`, `#Got_defuser`, and `items/kevlar.wav` on `CHAN_VOICE`. Dropped kits
+/// (`SF_NORESPAWN`) are removed on pickup; map-placed kits (no `SF_NORESPAWN`) hide and
+/// materialize 30 s later (`CHalfLifeMultiplay::ItemShouldRespawn` `0x10089240`).
+#[derive(Default)]
+pub(crate) struct ItemThighPack {
+    respawning: bool,
+}
 
 impl GameEntity for ItemThighPack {
     fn classname(&self) -> &'static str {
@@ -2210,9 +2244,12 @@ impl GameEntity for ItemThighPack {
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
         precache_model(eng, "models/w_thighpack.mdl");
+        let _ = eng.precache_sound("items/suitchargeok1.wav");
+        self.respawning = false;
         if let Some(v) = eng.ent_mut(id) {
             v.movetype = MOVETYPE_TOSS;
             v.solid = SOLID_TRIGGER;
+            v.effects &= !EF_NODRAW;
         }
         eng.set_model(id, "models/w_thighpack.mdl");
         let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
@@ -2230,6 +2267,9 @@ impl GameEntity for ItemThighPack {
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        if self.respawning {
+            return;
+        }
         let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) else {
             return;
         };
@@ -2250,7 +2290,45 @@ impl GameEntity for ItemThighPack {
             PITCH_NORM,
         );
         crate::targets::use_targets(g, eng, id, Some(other), crate::entity::UseType::Toggle, 0.0);
-        eng.remove_entity(id);
+        // `CHalfLifeMultiplay::ItemShouldRespawn` (`mp.dll` `0x10089240`): `SF_NORESPAWN` -> remove;
+        // otherwise `CItem::Respawn` (`0x10081d80`) hides and schedules `Materialize` in 30 s.
+        let no_respawn = eng.ent(id).is_none_or(|v| v.spawnflags & SF_NORESPAWN != 0);
+        if no_respawn {
+            eng.remove_entity(id);
+        } else {
+            self.respawning = true;
+            let materialize_at = eng.time() + ITEM_RESPAWN_TIME;
+            if let Some(v) = eng.ent_mut(id) {
+                v.effects |= EF_NODRAW;
+                v.solid = SOLID_NOT;
+                v.nextthink = materialize_at;
+            }
+            eng.link_entity(id, false);
+        }
+    }
+
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.respawning {
+            return;
+        }
+        self.respawning = false;
+        // `CItem::Materialize` (`mp.dll` `0x100816d0`): play `items/suitchargeok1.wav` at pitch
+        // 150, clear `EF_NODRAW`, set `EF_MUZZLEFLASH`, and re-arm touch.
+        eng.emit_sound(
+            id,
+            crate::weapons::core::CHAN_WEAPON,
+            "items/suitchargeok1.wav",
+            1.0,
+            ATTN_NORM,
+            150,
+        );
+        if let Some(v) = eng.ent_mut(id) {
+            v.effects &= !EF_NODRAW;
+            v.effects |= EF_MUZZLEFLASH;
+            v.solid = SOLID_TRIGGER;
+            v.nextthink = 0.0;
+        }
+        eng.link_entity(id, false);
     }
 }
 

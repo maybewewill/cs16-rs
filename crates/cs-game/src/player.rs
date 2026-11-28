@@ -3521,6 +3521,21 @@ fn killed(
     throw_grenade_on_death(g, eng, slot);
 
     // CBasePlayer::Killed.
+    // Preserve custom weapon ids onto the dead player's inventory items so `PackDeadPlayerItems`
+    // transfers their custom `w_model` and identity onto the dropped `WeaponBox`, while clearing
+    // the dead player's live `(slot, WeaponId)` bindings immediately (GAP-298).
+    if let Some(p) = g.players[index].as_mut() {
+        for list in &mut p.items {
+            for item in list {
+                if item.custom_id.is_none()
+                    && let Some(cid) = g.custom_weapons.active_name_for(slot, item.weapon.id)
+                {
+                    item.custom_id = Some(cid.to_string());
+                }
+            }
+        }
+    }
+    g.custom_weapons.clear_player(slot);
     let mut punished_for_tk = false;
     if let Some(p) = g.players[index].as_mut() {
         punished_for_tk = std::mem::take(&mut p.punished_for_tk);
@@ -4230,12 +4245,37 @@ pub(crate) fn client_command(
             if !observer::command(g, eng, slot, argv)
                 && !crate::hud_misc::client_command(g, eng, slot, argv)
                 && !crate::inventory::client_command(g, eng, slot, argv)
-                && crate::buy::is_buy_command(command)
             {
-                crate::buy::client_command(g, eng, slot, argv);
+                if crate::buy::is_buy_command(command) {
+                    crate::buy::client_command(g, eng, slot, argv);
+                } else {
+                    // `ClientCommand_` (`mp.dll` `0x10063236..0x10063264`): truncate to 127 bytes
+                    // (`strncpy(..., 0x7f)`) and print `#Game_unknown_command` to console.
+                    let truncated = truncate_utf8_bytes(command, 127);
+                    eng.send_usermsg(
+                        MsgDest::One(slot),
+                        &CsUserMsg::TextMsg {
+                            dest: crate::chat::HUD_PRINTCONSOLE,
+                            message: "#Game_unknown_command".to_string(),
+                            params: vec![truncated.to_string()],
+                        },
+                    );
+                }
             }
         }
     }
+}
+
+/// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 codepoint.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 #[cfg(test)]

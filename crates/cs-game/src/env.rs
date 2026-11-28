@@ -1777,10 +1777,22 @@ impl GameEntity for Light {
     }
 }
 
-/// Directional sun light keyholder (`light_environment`, `CEnvLight`): populates `sv_skycolor_*`
-/// and `sv_skyvec_*` from `_light`, `pitch`, and `angle`/`angles`, then removes itself on `Spawn`
-/// (`REMOVE_ENTITY`) so brush/model baseline edict indices match retail HLDS.
-pub(crate) struct LightEnvironment;
+/// Directional sun light (`light_environment`, `CEnvLight`, `mp.dll` `KeyValue` `0x100823f0` &
+/// `Spawn` `0x10082930`): populates `sv_skycolor_*` (4th `_light` brightness scalar + qrad curve)
+/// and `sv_skyvec_*` from `pitch`/`angles`. Unnamed entities remove themselves on `Spawn`
+/// (`0x100829f2`); named (`targetname != ""`) switchable entities survive and toggle lightstyle
+/// like `CLight` (`0x10082a0f..0x10082a62`, `Restart` `0x10082830`).
+pub(crate) struct LightEnvironment {
+    light: Light,
+}
+
+impl Default for LightEnvironment {
+    fn default() -> Self {
+        Self {
+            light: Light::new("light_environment"),
+        }
+    }
+}
 
 /// `CEnvLight::KeyValue("_light")`: `sscanf("%d %d %d %d")`; one number is grey, four scale the
 /// colour by `v / 255`; then "qrad direct, ambient, and gamma adjustments, as well as engine
@@ -1826,12 +1838,32 @@ impl GameEntity for LightEnvironment {
         let angles = eng.ent(id).map_or(Vec3::ZERO, |v| v.angles);
         let pitch = key_str(keys, "pitch").map(atof).unwrap_or(angles.x);
         let yaw = angles.y;
-        // `CEnvLight::Spawn`: `pev->angles.x = -pitch; UTIL_MakeVectors(pev->angles);`
+        // `CEnvLight::Spawn` (`0x10082930`): `pev->angles.x = -pitch; UTIL_MakeVectors(pev->angles);`
         let (fwd, _, _) = cs_sim::pm::math::angle_vectors(Vec3::new(-pitch, yaw, 0.0));
         eng.set_cvar("sv_skyvec_x", &fwd.x.to_string());
         eng.set_cvar("sv_skyvec_y", &fwd.y.to_string());
         eng.set_cvar("sv_skyvec_z", &fwd.z.to_string());
-        false
+        // `0x100829e9`: unnamed `light_environment` removes itself; named ones stay switchable
+        // via `CLight::Spawn` / `Use` / `Restart`.
+        self.light.spawn(eng, id, keys)
+    }
+
+    fn use_(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        activator: Option<EdictId>,
+        caller: Option<EdictId>,
+        use_type: UseType,
+        value: f32,
+    ) {
+        self.light
+            .use_(g, eng, id, activator, caller, use_type, value);
+    }
+
+    fn restart(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.light.restart(g, eng, id);
     }
 }
 

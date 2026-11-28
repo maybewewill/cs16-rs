@@ -22,6 +22,15 @@
 
 use cs_engine::consts::{EF_NODRAW, FL_SKIPLOCALHOST, FL_SPECTATOR};
 use cs_engine::{EngineApi, FullPackCtx};
+use cs_mod_api::{HookAction, HookPhase};
+use cs_proto48::delta::GoldSrcEntityState;
+
+use crate::GameState;
+use crate::entity::{CLASS_MACHINE, CLASS_NONE, entity_classify};
+
+/// `EFLAG_FLESH_SOUND` (`0x02`): set in retail `mp.dll` `AddToFullPack` (`0x10060543..0x10060575`)
+/// when `pEntity->Classify()` is neither `CLASS_NONE` nor `CLASS_MACHINE`.
+const EFLAG_FLESH_SOUND: u8 = 0x02;
 
 /// `ENTITYPVSSTATUS` and `PLAYERPVSSTATUS` of the source (`g_PVSStatus`): per client, the leaves
 /// of its edict when the history was last reset, and per entity the time it was last seen in the
@@ -79,14 +88,23 @@ impl ClientPvs {
     }
 }
 
-/// `AddToFullPack` (client.cpp), the filters: whether `ctx.ent` is sent to `ctx.viewer`. The
-/// state itself is the engine's copy of the edict, which already holds what the rest of the
-/// function sets.
+/// `AddToFullPack` (`mp.dll` `0x1005ff30..0x10060580`): filters whether `ctx.ent` is sent to
+/// `ctx.viewer`, applies retail per-state fields (`spectator`, `EFLAG_FLESH_SOUND`), and forwards
+/// the mutable [`GoldSrcEntityState`] through [`crate::mod_hooks::CsHookSink::on_add_to_full_pack`].
 pub fn add_to_full_pack(
     history: &mut PvsHistory,
-    eng: &EngineApi<'_>,
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
     ctx: &FullPackCtx<'_>,
+    state: &mut GoldSrcEntityState,
 ) -> bool {
+    if crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_add_to_full_pack(g, eng, HookPhase::Pre, ctx, state)
+    }) == HookAction::Supercede
+    {
+        return false;
+    }
+
     let (Some(ent), Some(_host)) = (eng.ent(ctx.ent_id), eng.ent(ctx.viewer_id)) else {
         return false;
     };
@@ -118,7 +136,28 @@ pub fn add_to_full_pack(
         pvs.mark(usize::from(ctx.ent), now, true);
     }
 
-    !(ent.flags & FL_SKIPLOCALHOST != 0
+    if ent.flags & FL_SKIPLOCALHOST != 0
         && ctx.hostflags & 1 != 0
-        && ent.owner == Some(ctx.viewer_id))
+        && ent.owner == Some(ctx.viewer_id)
+    {
+        return false;
+    }
+
+    let is_player = ctx.ent >= 1 && ctx.ent <= u16::from(eng.max_clients());
+    if is_player {
+        // `mp.dll` `0x100604ee..0x100604f9`: `state->spectator = (ent->v.flags & FL_SPECTATOR)`.
+        state.spectator = ent.flags & FL_SPECTATOR != 0;
+    }
+
+    // `mp.dll` `0x10060543..0x10060575`: `pEntity->Classify() != CLASS_NONE && != CLASS_MACHINE`.
+    let class = entity_classify(g, eng, ctx.ent_id);
+    if class != CLASS_NONE && class != CLASS_MACHINE {
+        state.eflags |= EFLAG_FLESH_SOUND;
+    } else {
+        state.eflags &= !EFLAG_FLESH_SOUND;
+    }
+
+    crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_add_to_full_pack(g, eng, HookPhase::Post, ctx, state)
+    }) != HookAction::Supercede
 }
