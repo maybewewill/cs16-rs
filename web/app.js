@@ -7,24 +7,89 @@ import {
   mountFromFileList,
   mountFromZipFile
 } from './vfs_loader.js';
-import { WebGameTransport, WebRtcGuestTransport, WebRtcHostHub } from './transport.js';
+import { WebGameTransport, WebRtcGuestTransport, WebRtcHostHub, isRelayUrl } from './transport.js';
 import { WebInputController } from './input.js';
 import { WebAudioMixer } from './audio.js';
 
-const canvas = document.getElementById('cs16-canvas');
-const statusEl = document.getElementById('status-pill');
-const assetStatusEl = document.getElementById('asset-status');
-const mapSelect = document.getElementById('map-select');
-const botsInput = document.getElementById('bots-count');
-const wsUrlInput = document.getElementById('ws-url');
-const wsMixedHintEl = document.getElementById('ws-mixed-hint');
-const masterUrlInput = document.getElementById('master-url');
-const serverListSelect = document.getElementById('server-list');
-const p2pMaxPlayersSelect = document.getElementById('p2p-max-players');
-const panelEl = document.getElementById('control-panel');
-const hostingModeBadgeEl = document.getElementById('hosting-mode-badge');
-const onboardingCardEl = document.getElementById('onboarding-card');
-const adminLinkEl = document.getElementById('link-admin');
+const doc = typeof document !== 'undefined' ? document : null;
+const canvas = doc?.getElementById('cs16-canvas') || null;
+const topbarEl = doc?.getElementById('topbar') || null;
+const statusEl = doc?.getElementById('status-pill') || null;
+const assetStatusEl = doc?.getElementById('asset-status') || null;
+const mapSelect = doc?.getElementById('map-select') || null;
+const botsInput = doc?.getElementById('bots-count') || null;
+const wsUrlInput = doc?.getElementById('ws-url') || null;
+const wsMixedHintEl = doc?.getElementById('ws-mixed-hint') || null;
+const masterUrlInput = doc?.getElementById('master-url') || null;
+const serverListSelect = doc?.getElementById('server-list') || null;
+const p2pMaxPlayersSelect = doc?.getElementById('p2p-max-players') || null;
+const panelEl = doc?.getElementById('control-panel') || null;
+const hostingModeBadgeEl = doc?.getElementById('hosting-mode-badge') || null;
+const onboardingCardEl = doc?.getElementById('onboarding-card') || null;
+const adminLinkEl = doc?.getElementById('link-admin') || null;
+
+/**
+ * Determines whether the fixed top-left `#topbar` chrome must auto-hide so it never occludes
+ * the CS 1.6 radar during fullscreen or active in-game play (`GAP-197`).
+ */
+export function shouldHideTopbar({
+  isFullscreen = false,
+  isSessionActive = false,
+  pointerLocked = false,
+  anyModalOpen = false
+} = {}) {
+  if (isFullscreen || pointerLocked) return true;
+  if (isSessionActive && !anyModalOpen) return true;
+  return false;
+}
+
+/**
+ * Watches `window.devicePixelRatio` changes (e.g. moving window across HiDPI monitors or browser
+ * zoom changes) via `matchMedia('(resolution: <dpr>dppx)')` and invokes `onChange` cleanly.
+ */
+export function watchDevicePixelRatio(onChange, win = typeof window !== 'undefined' ? window : null) {
+  if (!win || typeof win.matchMedia !== 'function') return () => {};
+  let activeMql = null;
+  let activeHandler = null;
+  let stopped = false;
+
+  const detach = () => {
+    if (!activeMql || !activeHandler) return;
+    if (typeof activeMql.removeEventListener === 'function') {
+      activeMql.removeEventListener('change', activeHandler);
+    } else if (typeof activeMql.removeListener === 'function') {
+      activeMql.removeListener(activeHandler);
+    }
+    activeMql = null;
+    activeHandler = null;
+  };
+
+  const observe = () => {
+    if (stopped) return;
+    detach();
+    const dpr = win.devicePixelRatio || 1;
+    const mql = win.matchMedia(`(resolution: ${dpr}dppx)`);
+    if (!mql) return;
+    const handler = () => {
+      if (stopped) return;
+      onChange();
+      observe();
+    };
+    activeMql = mql;
+    activeHandler = handler;
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handler, { once: true });
+    } else if (typeof mql.addListener === 'function') {
+      mql.addListener(handler);
+    }
+  };
+
+  observe();
+  return () => {
+    stopped = true;
+    detach();
+  };
+}
 
 let cs16Web = null;
 let net = null;
@@ -173,10 +238,19 @@ async function connectToWsUrl(url, transportOpts = {}) {
   cs16Web?.unlockAudio?.();
   closeActiveTransports();
   cs16Web?.connectRemote?.();
-  const sameOriginInfo = !hostingMode.isStaticPages
-    && (window.location.protocol === 'http:' || window.location.protocol === 'https:')
-    ? `${window.location.origin}/api/server-info`
-    : null;
+  let sameOriginInfo = null;
+  if (
+    !hostingMode.isStaticPages &&
+    !isRelayUrl(trimmed) &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+  ) {
+    try {
+      const targetUrl = new URL(trimmed);
+      if (targetUrl.host === window.location.host) {
+        sameOriginInfo = `${window.location.origin}/api/server-info`;
+      }
+    } catch {}
+  }
   net = new WebGameTransport(trimmed, {
     onPacket: (pkt) => cs16Web?.pushNetPacket?.(pkt),
     onStateChange: (st) => setStatus(`Net: ${st}`),
@@ -186,6 +260,7 @@ async function connectToWsUrl(url, transportOpts = {}) {
   });
   await net.connect();
   panelEl?.classList.add('collapsed');
+  syncChromeVisibility();
   input?.lockPointer();
 }
 
@@ -203,6 +278,7 @@ async function connectToP2pRoom(room, signalOrigin) {
   });
   await net.connect();
   panelEl?.classList.add('collapsed');
+  syncChromeVisibility();
   input?.lockPointer();
 }
 
@@ -230,6 +306,7 @@ async function mountBatch(loaderPromise) {
   setAssetStatus('Mounting Half-Life folder...');
   const mounted = await loaderPromise;
   cs16Web.finishMount?.();
+  audio?.onVfsMounted?.();
   await cacheAssetsInDb(mounted);
   refreshMaps();
   setAssetStatus(`Mounted ${mounted.length} files (${cs16Web.listMaps?.().length || 0} maps)`);
@@ -239,6 +316,25 @@ async function mountBatch(loaderPromise) {
     connectToP2pRoom(p2pRoom, signalOrigin).catch((err) => {
       setStatus(`P2P invite failed: ${err.message}`);
     });
+  }
+}
+
+function syncChromeVisibility() {
+  if (!doc) return;
+  const isFullscreen = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+  const pointerLocked = Boolean(canvas && doc.pointerLockElement === canvas);
+  const isSessionActive = Boolean(cs16Web?.isSessionActive?.());
+  const anyModalOpen = Boolean(cs16Web?.anyModalOpen?.());
+  doc.body?.classList?.toggle('fullscreen', isFullscreen);
+  const hide = shouldHideTopbar({
+    isFullscreen,
+    isSessionActive,
+    pointerLocked,
+    anyModalOpen
+  });
+  topbarEl?.classList?.toggle('hidden', hide);
+  if (hide) {
+    panelEl?.classList?.add('collapsed');
   }
 }
 
@@ -288,6 +384,7 @@ async function main() {
 
   ensureSize();
   window.addEventListener('resize', ensureSize);
+  watchDevicePixelRatio(ensureSize, window);
 
   try {
     await cs16Web.init(canvas);
@@ -296,11 +393,20 @@ async function main() {
     setStatus(`GPU init failed: ${err}`);
   }
 
-  audio = new WebAudioMixer((path) => cs16Web.readFile?.(path));
+  audio = new WebAudioMixer((path) => cs16Web.readFile?.(path), {
+    onMicPcm: (samples, sampleRate) => cs16Web?.pushVoiceMicPcm?.(samples, sampleRate)
+  });
   input = new WebInputController(canvas, cs16Web, {
     onGesture: () => {
       audio.unlock();
       cs16Web.unlockAudio?.();
+    },
+    onPointerLockChange: () => {
+      syncChromeVisibility();
+    },
+    onFullscreenChange: () => {
+      ensureSize();
+      syncChromeVisibility();
     }
   });
 
@@ -310,6 +416,7 @@ async function main() {
   );
   if (cached > 0) {
     cs16Web.finishMount?.();
+    audio?.onVfsMounted?.();
     refreshMaps();
     setAssetStatus(`Restored ${cached} cached assets (${cs16Web.listMaps?.().length || 0} maps)`);
   }
@@ -351,10 +458,12 @@ async function main() {
       return;
     }
     const demoMap = res.map || 'dm_rusthouse';
+    audio?.onVfsMounted?.();
     refreshMaps(demoMap);
     const kb = Math.round((res.bytes || 0) / 1024);
     setAssetStatus(`Instant Demo active (${res.files || 0} procedural files, ${kb} KiB in ${ms} ms — zero Steam files needed)`);
     panelEl?.classList.add('collapsed');
+    syncChromeVisibility();
     input.lockPointer();
     setStatus(`Instant Demo: ${demoMap} (${bots} bots)`);
   });
@@ -363,7 +472,8 @@ async function main() {
     mountBatch(
       mountFromDirectoryPicker(
         (p, b) => cs16Web.mountFile?.(p, b),
-        (n, cur) => setAssetStatus(`Reading ${n}: ${cur}`)
+        (n, cur) => setAssetStatus(`Reading ${n}: ${cur}`),
+        (zipBytes) => cs16Web.mountZip?.(zipBytes) ?? 0
       )
     ).catch((err) => setAssetStatus(`Picker failed: ${err.message}`));
   });
@@ -501,8 +611,10 @@ async function main() {
 
   document.getElementById('btn-disconnect')?.addEventListener('click', () => {
     closeActiveTransports();
+    audio?.stopVoiceCapture?.();
     cs16Web.disconnect?.();
     panelEl?.classList.remove('collapsed');
+    syncChromeVisibility();
     setStatus('Disconnected');
   });
 
@@ -595,16 +707,22 @@ async function main() {
   }
 
   let wasSessionActive = false;
+  let wasModalOpen = true;
   function frame(nowMs) {
     input.pollGamepadAndTouch();
     cs16Web.stepAndRender?.(nowMs);
     input.syncPointerLock(false);
 
     const isSessionActive = Boolean(cs16Web.isSessionActive?.());
-    if (isSessionActive && !wasSessionActive) {
-      panelEl?.classList.add('collapsed');
+    const anyModalOpen = Boolean(cs16Web.anyModalOpen?.());
+    if (isSessionActive !== wasSessionActive || anyModalOpen !== wasModalOpen) {
+      if (isSessionActive && !wasSessionActive) {
+        panelEl?.classList.add('collapsed');
+      }
+      wasSessionActive = isSessionActive;
+      wasModalOpen = anyModalOpen;
+      syncChromeVisibility();
     }
-    wasSessionActive = isSessionActive;
 
     const pendingConnect = cs16Web.takePendingConnect?.();
     if (pendingConnect) {
@@ -633,7 +751,10 @@ async function main() {
     }
     requestAnimationFrame(frame);
   }
+  syncChromeVisibility();
   requestAnimationFrame(frame);
 }
 
-main();
+if (typeof document !== 'undefined' && document.getElementById?.('cs16-canvas')) {
+  main();
+}

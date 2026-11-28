@@ -337,6 +337,55 @@ fn is_printable_dom_key(key: &str) -> bool {
     chars.next().is_none() && !first.is_control()
 }
 
+/// GoldSrc `IN_MouseMove` custom acceleration & zoom sensitivity (`client.dll` `0x10036130..10036270`).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_mouse_move_params(
+    fx: f32,
+    fy: f32,
+    base_sens: f32,
+    zoom_sens_scale: f32,
+    m_customaccel: i32,
+    accel_scale: f32,
+    accel_max: f32,
+    accel_exp: f32,
+    m_yaw: f32,
+    m_pitch: f32,
+) -> (f32, f32, f32) {
+    let mut sens = if base_sens.is_finite() {
+        base_sens.max(0.0)
+    } else {
+        0.0
+    };
+    if (1..=3).contains(&m_customaccel) {
+        // Mode 2 weights magnitude by `m_yaw`/`m_pitch` WITHOUT modifying returned `(fx, fy)`,
+        // avoiding double-multiplication since `camera.apply_mouse_delta_clamped` applies
+        // `m_yaw`/`m_pitch` once.
+        let (mx, my) = if m_customaccel == 2 {
+            (fx * m_yaw.abs(), fy * m_pitch.abs())
+        } else {
+            (fx, fy)
+        };
+        let mag = (mx * mx + my * my).sqrt();
+        let exp = (accel_exp - 1.0).max(0.0);
+        let accel = if mag > 0.0 && mag.is_finite() {
+            let raw = mag.powf(exp) * accel_scale;
+            if raw.is_finite() { raw } else { 0.0 }
+        } else {
+            0.0
+        };
+        sens += accel;
+        if accel_max > 1e-4 && accel_max.is_finite() {
+            sens = sens.min(accel_max);
+        }
+    }
+    let zoom = if zoom_sens_scale.is_finite() {
+        zoom_sens_scale
+    } else {
+        1.0
+    };
+    (fx, fy, sens * zoom)
+}
+
 /// Action state collected from DOM keyboard/mouse/gamepad/touch events between frames.
 #[derive(Debug, Clone)]
 pub struct WebInputState {
@@ -346,6 +395,8 @@ pub struct WebInputState {
     pub impulse_actions: HashSet<String>,
     pub mouse1: bool,
     pub mouse2: bool,
+    /// Accumulated horizontal mouse-strafe sidemove (`+strafe` or `lookstrafe 1`) consumed by the next usercmd.
+    pub strafe_sidemove: f32,
     pub pending_impulse: u8,
     pub wheel_line_accum: f32,
     pub wheel_pixel_accum: f32,
@@ -370,6 +421,7 @@ impl WebInputState {
             impulse_actions: HashSet::new(),
             mouse1: false,
             mouse2: false,
+            strafe_sidemove: 0.0,
             pending_impulse: 0,
             wheel_line_accum: 0.0,
             wheel_pixel_accum: 0.0,
@@ -387,6 +439,7 @@ impl WebInputState {
         self.impulse_actions.clear();
         self.mouse1 = false;
         self.mouse2 = false;
+        self.strafe_sidemove = 0.0;
         self.wheel_line_accum = 0.0;
         self.wheel_pixel_accum = 0.0;
         self.gamepad_axes = [0.0; 4];
@@ -677,6 +730,10 @@ impl WebInputState {
         };
         let angles = Vec3::new(camera.pitch_deg, camera.yaw_deg, 0.0);
         let mut cmd = build_usercmd(&held, angles, params, speeds);
+        let strafe_delta = std::mem::take(&mut self.strafe_sidemove);
+        if strafe_delta.is_finite() {
+            cmd.sidemove += strafe_delta;
+        }
         self.impulse_actions.clear();
 
         // Apply analog stick movement when digital keys did not already saturate an axis.

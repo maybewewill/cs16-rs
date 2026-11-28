@@ -24,6 +24,7 @@ use cs_client::input::{
     ConsoleRoute, KeyboardLookParams, MoveSpeeds, code_to_goldsrc, route_unknown,
     step_inventory_cycle_mode,
 };
+use cs_client::render::InsetRequest;
 use cs_client::render::bsp_renderer::BspRenderStats;
 use cs_client::render::scene::ModelRegistry;
 use cs_client::resource_files::VfsResourceFiles;
@@ -64,7 +65,7 @@ use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
 use cs_clientcore::hud::{DeathNotice, HudState, RADIO_FLASH_DURATION_SECS, VguiMenuState};
 use cs_clientcore::sound::{PITCH_NORM, SoundStart};
 use cs_clientcore::{
-    ConnState, Connection, ConnectionConfig, SoundCommand, ViewAngleUpdate,
+    ConnState, Connection, ConnectionConfig, ConsoleCommand, SoundCommand, ViewAngleUpdate,
     VoiceEvent,
 };
 use cs_cvar::{CVarRegistry, EngineAction};
@@ -83,7 +84,7 @@ use cs_transport::{ChannelHandle, ChannelTransport, PeerAddr};
 use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
-use crate::input_web::{WebEguiBridge, WebInputState, dom_code_digit};
+use crate::input_web::{WebEguiBridge, WebInputState, compute_mouse_move_params, dom_code_digit};
 
 const MAX_STEP: f64 = 0.1;
 const WEB_ROOM_IR_SAMPLE_RATE: u32 = 22_050;
@@ -165,6 +166,73 @@ pub enum WebAudioEvent {
         samples: Vec<f32>,
         volume: f32,
     },
+    /// Starts (`true`) or stops (`false`) browser `getUserMedia` microphone capture bound to `+voicerecord`.
+    SetVoiceCapture(bool),
+}
+
+/// Safe allowlisted `svc_stufftext` actions handled by the web shell without re-parsing untrusted
+/// server arguments through `CVarRegistry::execute_script` (1-to-1 parity with `cs-client`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellStuffAction {
+    CloseMenu,
+    PlaySound(String),
+    SpeakSentence(String),
+    Mp3(Vec<String>),
+    Cd(Vec<String>),
+    StopSound,
+    Echo(String),
+}
+
+/// Allowlisted `svc_stufftext` commands handled by the shell without re-parsing through `execute_script`.
+pub fn classify_shell_command(cmd: &ConsoleCommand) -> Option<ShellStuffAction> {
+    match cmd.name.to_ascii_lowercase().as_str() {
+        "slot10" => Some(ShellStuffAction::CloseMenu),
+        "stopsound" => Some(ShellStuffAction::StopSound),
+        "echo" => Some(ShellStuffAction::Echo(cmd.args.join(" "))),
+        "mp3"
+            if matches!(
+                cmd.args.first().map(String::as_str),
+                Some("play" | "loop" | "stop")
+            ) =>
+        {
+            Some(ShellStuffAction::Mp3(cmd.args.clone()))
+        }
+        "cd" if matches!(
+            cmd.args.first().map(String::as_str),
+            Some("play" | "loop" | "stop" | "off")
+        ) =>
+        {
+            Some(ShellStuffAction::Cd(cmd.args.clone()))
+        }
+        "spk" | "speak" | "play" => {
+            if cmd.args.len() != 1 {
+                return None;
+            }
+            let sample = cmd.args[0].trim();
+            if sample.is_empty()
+                || sample.starts_with(['/', '\\'])
+                || sample.contains("..")
+                || sample.contains([';', '\n', '\r', '\0'])
+            {
+                return None;
+            }
+            if (cmd.name.eq_ignore_ascii_case("spk") || cmd.name.eq_ignore_ascii_case("speak"))
+                && !sample.to_ascii_lowercase().ends_with(".wav")
+            {
+                Some(ShellStuffAction::SpeakSentence(sample.to_string()))
+            } else {
+                Some(ShellStuffAction::PlaySound(sample.to_string()))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Planned spectator picture-in-picture inset for the current frame (`spec_pip`).
+pub struct WebInsetPlan {
+    pub plan: cs_client::spectator_inset::InsetPlan,
+    pub rect: [u32; 4],
+    pub request: Option<InsetRequest>,
 }
 
 /// Synthesizes a wet-only stereo impulse response directly from the retail GoldSrc `RoomDsp`
@@ -210,6 +278,9 @@ struct TrackedWebChannel {
     entity: u16,
     channel: u8,
     is_static: bool,
+    path: String,
+    loop_start_sec: Option<f64>,
+    loop_end_sec: Option<f64>,
     origin: Vec3,
     base_volume: f32,
     attenuation: f32,
@@ -217,6 +288,7 @@ struct TrackedWebChannel {
     last_gain: f32,
     last_pan: f32,
     last_occluded: bool,
+    started: bool,
 }
 
 /// GPU/UI texture & palette context passed into [`WebClientState::draw_ui`].
@@ -288,6 +360,10 @@ pub struct WebClientState {
     last_room_type: u16,
     last_underwater: bool,
     last_fade_gain: f32,
+    last_voice_capture: bool,
+    pending_mouse_delta: (f64, f64),
+    prev_mouse_delta: (f32, f32),
+    pub inset_texture_id: Option<egui::TextureId>,
     weapon_buckets: WeaponBucketState,
     crosshair_state: CrosshairState,
     crosshair_shots_fired: i32,
@@ -398,6 +474,10 @@ impl WebClientState {
             last_room_type: 0,
             last_underwater: false,
             last_fade_gain: 1.0,
+            last_voice_capture: false,
+            pending_mouse_delta: (0.0, 0.0),
+            prev_mouse_delta: (0.0, 0.0),
+            inset_texture_id: None,
             weapon_buckets: WeaponBucketState::default(),
             crosshair_state: CrosshairState::default(),
             crosshair_shots_fired: 0,
@@ -534,9 +614,7 @@ impl WebClientState {
                 raw_path
             } else {
                 let segs: Vec<&str> = raw_path.split('/').filter(|s| !s.is_empty()).collect();
-                if segs.len() >= 2
-                    && !SUBDIRS.iter().any(|d| segs[0].eq_ignore_ascii_case(d))
-                {
+                if segs.len() >= 2 && !SUBDIRS.iter().any(|d| segs[0].eq_ignore_ascii_case(d)) {
                     format!("cstrike/{}", segs[1..].join("/"))
                 } else {
                     format!("cstrike/{}", segs.join("/"))
@@ -1007,6 +1085,7 @@ impl WebClientState {
             "max_shells",
             "cl_observercrosshair",
             "cl_filterstuffcmd",
+            "cl_trace_stufftext",
         ];
         let mirror_vals: Vec<(&str, String)> = mirror_names
             .iter()
@@ -1093,8 +1172,16 @@ impl WebClientState {
         self.menu_ui.visible = true;
         self.cvars.set_forward_unknown(false);
         self.input.clear_held();
+        self.pending_mouse_delta = (0.0, 0.0);
+        self.prev_mouse_delta = (0.0, 0.0);
+        self.inset_texture_id = None;
         self.tracked_channels.clear();
         self.next_static_anon_chan = 128;
+        if self.last_voice_capture {
+            self.last_voice_capture = false;
+            self.queued_audio
+                .push(WebAudioEvent::SetVoiceCapture(false));
+        }
         self.queued_audio.push(WebAudioEvent::StopAll);
         self.was_modal_open = self.any_modal_open();
     }
@@ -1613,16 +1700,77 @@ impl WebClientState {
         self.process_actions(actions);
     }
 
-    /// Handles pointer-lock mouse look delta applying `sensitivity`, `m_yaw`, `m_pitch`, and zoom scale.
+    /// Accumulates pointer-lock mouse look delta for the current frame; processed in
+    /// [`Self::sample_accumulated_mouse_delta`] with `m_filter`, `m_customaccel*`,
+    /// `zoom_sensitivity_ratio`, `m_yaw`/`m_pitch`, `cl_pitchup`/`cl_pitchdown`, and `+strafe`/`lookstrafe`.
     pub fn on_mouse_move_event(&mut self, dx: f32, dy: f32) {
         if !self.wants_mouse_capture() {
             return;
         }
-        let sens = self.cvar_f32_clamped("sensitivity", 3.0, 0.1, 20.0) * self.mouse_sens_scale;
+        if dx.is_finite() {
+            self.pending_mouse_delta.0 += f64::from(dx);
+        }
+        if dy.is_finite() {
+            self.pending_mouse_delta.1 += f64::from(dy);
+        }
+    }
+
+    /// Applies the frame's accumulated raw mouse delta to `self.camera` (and `+strafe` / `lookstrafe`),
+    /// honoring `m_filter`, `m_customaccel*`, `zoom_sensitivity_ratio`, `m_yaw`/`m_pitch`,
+    /// and `cl_pitchup`/`cl_pitchdown` (1-to-1 parity with desktop `cs-client`).
+    pub fn sample_accumulated_mouse_delta(&mut self) {
+        let (raw_x64, raw_y64) = std::mem::take(&mut self.pending_mouse_delta);
+        let raw_dx = raw_x64 as f32;
+        let raw_dy = raw_y64 as f32;
+        let m_filter = self.cvars.get_bool("m_filter");
+        let (fx, fy) = if m_filter {
+            let (px, py) = self.prev_mouse_delta;
+            ((raw_dx + px) * 0.5, (raw_dy + py) * 0.5)
+        } else {
+            (raw_dx, raw_dy)
+        };
+        self.prev_mouse_delta = (raw_dx, raw_dy);
+        if fx == 0.0 && fy == 0.0 {
+            return;
+        }
+        self.apply_processed_mouse_delta(fx, fy);
+    }
+
+    fn apply_processed_mouse_delta(&mut self, fx: f32, fy: f32) {
         let m_yaw = finite_or(self.cvars.get_f32("m_yaw"), 0.022);
         let m_pitch = finite_or(self.cvars.get_f32("m_pitch"), 0.022);
-        self.input
-            .on_mouse_move_scaled(&mut self.camera, dx, dy, sens, m_yaw, m_pitch);
+        let (adj_x, adj_y, sens) = compute_mouse_move_params(
+            fx,
+            fy,
+            finite_or(self.cvars.get_f32("sensitivity"), 3.0).max(0.0),
+            self.mouse_sens_scale,
+            self.cvars.get_i32("m_customaccel"),
+            finite_or(self.cvars.get_f32("m_customaccel_scale"), 0.04).max(0.0),
+            finite_or(self.cvars.get_f32("m_customaccel_max"), 0.0).max(0.0),
+            finite_or(self.cvars.get_f32("m_customaccel_exponent"), 1.0),
+            m_yaw,
+            m_pitch,
+        );
+        let pitch_up = self.cvars.get_f32("cl_pitchup");
+        let pitch_down = self.cvars.get_f32("cl_pitchdown");
+        let strafe_mode =
+            self.input.actions.contains("strafe") || self.cvars.get_bool("lookstrafe");
+        let yaw_delta_x = if strafe_mode {
+            let m_side = finite_or(self.cvars.get_f32("m_side"), 0.8);
+            self.input.strafe_sidemove += adj_x * sens * m_side;
+            0.0
+        } else {
+            adj_x
+        };
+        self.camera.apply_mouse_delta_clamped(
+            yaw_delta_x,
+            adj_y,
+            sens,
+            m_yaw,
+            m_pitch,
+            pitch_up,
+            pitch_down,
+        );
     }
 
     /// Handles pointer-lock wheel scrolling through `mwheelup`/`mwheeldown` `CVarRegistry` binds.
@@ -1660,7 +1808,10 @@ impl WebClientState {
     /// Called when the browser exits pointer lock unexpectedly (e.g. user hit `Escape` to unlock).
     pub fn on_pointer_lock_lost(&mut self) {
         self.input.clear_held();
+        self.pending_mouse_delta = (0.0, 0.0);
+        self.prev_mouse_delta = (0.0, 0.0);
         self.egui_bridge.clear_modifiers();
+        self.sync_voice_capture_event();
         if self.wants_mouse_capture() {
             self.menu_ui.visible = true;
         }
@@ -1671,7 +1822,10 @@ impl WebClientState {
     /// `+attack`, or `Alt` never stick across Alt-Tab.
     pub fn on_blur(&mut self) {
         self.input.clear_held();
+        self.pending_mouse_delta = (0.0, 0.0);
+        self.prev_mouse_delta = (0.0, 0.0);
         self.egui_bridge.clear_modifiers();
+        self.sync_voice_capture_event();
     }
 
     /// Executes a console or chat/gameplay command (used by Playground quick-action triggers such
@@ -2062,8 +2216,7 @@ impl WebClientState {
                     }
                     EngineAction::SpecMode(args) => {
                         use cs_client::spectator_inset::{
-                            INVALID_MODE_MSG, SPEC_MODE_USAGE, SpecModeRequest, SpecState,
-                            parse_spec_mode, set_modes,
+                            SPEC_MODE_USAGE, SpecModeRequest, parse_spec_mode,
                         };
                         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                         let pip = self.cvars.get_i32("spec_pip");
@@ -2071,29 +2224,14 @@ impl WebClientState {
                             SpecModeRequest::Usage => self.cvars.info(SPEC_MODE_USAGE),
                             SpecModeRequest::Ignored => {}
                             SpecModeRequest::Set { main, inset } => {
-                                let st = SpecState {
-                                    main_mode: self.spectator_ui.mode as i32,
-                                    pip,
-                                    intermission: false,
-                                };
-                                let out = set_modes(st, main, inset);
-                                self.cvars.set("spec_pip", out.pip.to_string());
-                                if out.invalid {
-                                    self.cvars.info(INVALID_MODE_MSG);
-                                } else if let Some(mode) = out.new_main {
-                                    self.spectator_ui.mode = SpectatorMode::from_i32(mode);
-                                    if self.is_in_game() {
-                                        self.send_stringcmd(&format!("specmode {mode}"));
-                                    }
-                                }
+                                self.spec_set_modes(main, inset);
                             }
                         }
                     }
                     EngineAction::SpecToggleInset => {
-                        let main_mode = self.spectator_ui.mode as i32;
-                        let pip = self.cvars.get_i32("spec_pip");
-                        let next = cs_client::spectator_inset::toggle_inset(main_mode, pip);
-                        self.cvars.set("spec_pip", next.to_string());
+                        let st = self.spec_state();
+                        let next = cs_client::spectator_inset::toggle_inset(st.main_mode, st.pip);
+                        self.spec_set_modes(-1, next);
                     }
                     EngineAction::SpecMenu(visible) => {
                         self.spectator_ui.menu_visible = visible != 0;
@@ -2206,16 +2344,187 @@ impl WebClientState {
         }
     }
 
+    /// Returns `true` when browser microphone capture should be active (`+voicerecord` or `voice_loopback`).
+    pub fn wants_voice_capture(&self) -> bool {
+        self.cvars.get_bool("voice_enable")
+            && self.cvars.get_bool("voice_modenable")
+            && (self.input.actions.contains("voicerecord") || self.cvars.get_bool("voice_loopback"))
+    }
+
+    fn sync_voice_capture_event(&mut self) {
+        let want = self.wants_voice_capture();
+        if want != self.last_voice_capture {
+            self.last_voice_capture = want;
+            self.queued_audio.push(WebAudioEvent::SetVoiceCapture(want));
+        }
+    }
+
+    fn is_intermission(&self) -> bool {
+        match &self.session {
+            SessionMode::Idle => false,
+            SessionMode::Local { game, .. } => game.connection().fx().hud.intermission,
+            SessionMode::Remote { conn, .. } => conn.fx().hud.intermission,
+        }
+    }
+
+    fn local_team_number(&self) -> i32 {
+        let Some(slot0) = self.local_slot() else {
+            return 0;
+        };
+        self.with_hud(|h| {
+            let team = h
+                .players
+                .get(&(slot0.saturating_add(1)))
+                .map(|p| p.team.as_str())
+                .unwrap_or("");
+            if team.eq_ignore_ascii_case("TERRORIST") {
+                1
+            } else if team.eq_ignore_ascii_case("CT") {
+                2
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0)
+    }
+
+    fn spec_state(&self) -> cs_client::spectator_inset::SpecState {
+        cs_client::spectator_inset::SpecState {
+            main_mode: self.spectator_ui.mode as i32,
+            pip: self.cvars.get_i32("spec_pip"),
+            intermission: self.is_intermission(),
+        }
+    }
+
+    fn spec_set_modes(&mut self, main: i32, inset: i32) {
+        let out = cs_client::spectator_inset::set_modes(self.spec_state(), main, inset);
+        self.cvars.set("spec_pip", out.pip.to_string());
+        if out.invalid {
+            self.cvars
+                .info(cs_client::spectator_inset::INVALID_MODE_MSG);
+        } else if let Some(mode) = out.new_main {
+            self.spectator_ui.mode = SpectatorMode::from_i32(mode);
+            if self.is_in_game() {
+                self.send_stringcmd(&format!("specmode {mode}"));
+            }
+        }
+    }
+
+    /// Per-frame `CHudSpectator::CheckSettings`: keeps `spec_pip` legal for the main view and
+    /// displays `#Spec_No_PIP` when a team player in in-eye mode requests the inset.
+    pub fn spec_check_inset(&mut self, view: &FrameView, now: f64) {
+        let main_mode = view.observer_mode;
+        if view.alive || main_mode == 0 {
+            return;
+        }
+        let pip = self.cvars.get_i32("spec_pip");
+        let out =
+            cs_client::spectator_inset::check_settings(cs_client::spectator_inset::CheckInput {
+                main_mode,
+                pip,
+                intermission: self.is_intermission(),
+                team: self.local_team_number(),
+            });
+        if out.pip != pip {
+            self.cvars.set("spec_pip", out.pip.to_string());
+        }
+        if out.no_pip_message {
+            let text = format_message_with_titles(
+                "#Spec_No_PIP",
+                &[],
+                self.loc.as_ref(),
+                Some(&self.titles),
+            );
+            self.hud_center = Some((text, now));
+        }
+    }
+
+    /// Plans the spectator picture-in-picture inset (`spec_pip`) for the current frame, returning
+    /// its pixel rect and optional second-pass 3D [`InsetRequest`].
+    pub fn plan_spectator_inset(
+        &self,
+        view: &FrameView,
+        screen_w: f32,
+        screen_h: f32,
+    ) -> Option<WebInsetPlan> {
+        if view.alive || view.observer_mode == 0 {
+            return None;
+        }
+        let local_ent = self.local_slot().map_or(0, |s| u16::from(s) + 1);
+        let plan = cs_client::spectator_inset::plan_inset(
+            view.observer_mode,
+            self.cvars.get_i32("spec_pip"),
+            u16::from(view.observed_target),
+            local_ent,
+        )?;
+        let default_spec = cs_assets::vgui_scripts::OverviewSpec::parse("");
+        let spec = self
+            .overview_tex
+            .as_ref()
+            .map_or(&default_spec, |ov| &ov.spec);
+        let rect = cs_client::spectator_inset::inset_pixel_rect(spec, screen_w, screen_h);
+        let request = if plan.renders_scene {
+            view.inset_pose.map(|pose| InsetRequest {
+                camera: Camera {
+                    position: pose.eye,
+                    pitch_deg: finite_or(pose.angles.x, 0.0).clamp(-89.0, 89.0),
+                    yaw_deg: finite_or(pose.angles.y, 0.0).rem_euclid(360.0),
+                    roll_deg: 0.0,
+                },
+                width: rect[2].max(1),
+                height: rect[3].max(1),
+            })
+        } else {
+            None
+        };
+        Some(WebInsetPlan {
+            plan,
+            rect,
+            request,
+        })
+    }
+
+    /// Executes allowlisted `svc_stufftext` shell commands without ever re-parsing untrusted
+    /// server arguments through `CVarRegistry::execute_script` (matching desktop `cs-client`).
+    pub fn apply_shell_stufftext_commands(&mut self, cmds: Vec<ConsoleCommand>) {
+        let master = self.master_volume();
+        let suit = self.suit_volume();
+        for cmd in cmds {
+            match classify_shell_command(&cmd) {
+                Some(ShellStuffAction::CloseMenu) => {
+                    self.buy_team_class_ui.close();
+                    self.clear_vgui_menu();
+                    self.clear_text_menu();
+                }
+                Some(ShellStuffAction::PlaySound(sample)) => {
+                    self.push_2d_event(sample, master, PITCH_NORM, 0, 0, 0.0);
+                }
+                Some(ShellStuffAction::SpeakSentence(spec)) => {
+                    self.queue_vox_sentence(&spec, suit * master, None);
+                }
+                Some(ShellStuffAction::Mp3(args)) => self.music.handle_mp3_command(&args),
+                Some(ShellStuffAction::Cd(args)) => self.music.handle_cd_command(&args),
+                Some(ShellStuffAction::StopSound) => {
+                    self.tracked_channels.clear();
+                    self.queued_audio.push(WebAudioEvent::StopAll);
+                }
+                Some(ShellStuffAction::Echo(text)) => self.cvars.info(text),
+                None => {}
+            }
+        }
+    }
+
     /// Accepts captured mono microphone PCM from the browser (Web Audio AudioWorklet / ScriptProcessor)
     /// when `+voicerecord` is active (or during local `voice_loopback` testing).
     pub fn push_voice_mic_pcm(&mut self, samples: &[f32], sample_rate: u32) {
         if samples.is_empty() {
             return;
         }
-        let voice_enable = self.cvars.get_bool("voice_enable");
+        let voice_enable =
+            self.cvars.get_bool("voice_enable") && self.cvars.get_bool("voice_modenable");
         let voice_loopback = self.cvars.get_bool("voice_loopback");
         let recording = self.input.actions.contains("voicerecord") || voice_loopback;
-        if !recording {
+        if !voice_enable || !recording {
             return;
         }
         let avg_gain = self.cvar_f32_clamped("voice_avggain", 0.5, 0.0, 5.0);
@@ -2276,6 +2585,15 @@ impl WebClientState {
             self.last_log_seen = log_len;
         }
 
+        let multiplayer = self.current_max_clients() > 1;
+        let local_cheats =
+            matches!(self.session, SessionMode::Local { .. }) && self.cvars.get_bool("sv_cheats");
+        self.cvars.set_exec_context(cs_cvar::CvarSetContext {
+            multiplayer,
+            cheats_enabled: local_cheats,
+            trusted: false,
+        });
+
         // Sync dirty userinfo / client CVars into active session.
         self.sync_client_cvars_to_session(false);
 
@@ -2295,9 +2613,10 @@ impl WebClientState {
         // `CAM_Think` (client.dll 0x10059cd0): `thirdperson` is refused with more than one slot.
         let max_clients = match &self.session {
             SessionMode::Idle => 0,
-            SessionMode::Local { game, .. } => {
-                game.connection().server_info().map_or(0, |i| u32::from(i.max_clients))
-            }
+            SessionMode::Local { game, .. } => game
+                .connection()
+                .server_info()
+                .map_or(0, |i| u32::from(i.max_clients)),
             SessionMode::Remote { conn, .. } => {
                 conn.server_info().map_or(0, |i| u32::from(i.max_clients))
             }
@@ -2346,6 +2665,10 @@ impl WebClientState {
         self.input
             .apply_keyboard_angles(&mut self.camera, &look_params);
 
+        // Apply accumulated frame mouse delta with m_filter, m_customaccel*, zoom ratio,
+        // m_yaw/m_pitch, cl_pitchup/cl_pitchdown, and +strafe / lookstrafe right before usercmd!
+        self.sample_accumulated_mouse_delta();
+
         let speeds = MoveSpeeds {
             forward: finite_or(self.cvars.get_f32("cl_forwardspeed"), 400.0),
             back: finite_or(self.cvars.get_f32("cl_backspeed"), 400.0),
@@ -2379,17 +2702,34 @@ impl WebClientState {
             }
         }
 
-        // Mirror allowed `svc_stufftext` cvar mutations into the shell CVarRegistry through
-        // `set_from_stufftext` so retail `PRIVILEGED` / `FILTERABLE` gates apply end-to-end.
-        let stuffed_cvars = match &mut self.session {
-            SessionMode::Idle => Vec::new(),
-            SessionMode::Local { game, .. } => game.connection_mut().take_stuffed_cvars(),
-            SessionMode::Remote { conn, .. } => conn.take_stuffed_cvars(),
+        // Drain allowlisted `svc_stufftext` shell commands, privilege-checked cvar mutations,
+        // and connection console lines (`Con_Printf` / stufftext refusals) matching `cs-client`.
+        let (shell_cmds, stuffed_cvars, conn_console_lines) = match &mut self.session {
+            SessionMode::Idle => (Vec::new(), Vec::new(), Vec::new()),
+            SessionMode::Local { game, .. } => {
+                let conn = game.connection_mut();
+                (
+                    conn.take_shell_commands(),
+                    conn.take_stuffed_cvars(),
+                    conn.take_console_lines(),
+                )
+            }
+            SessionMode::Remote { conn, .. } => (
+                conn.take_shell_commands(),
+                conn.take_stuffed_cvars(),
+                conn.take_console_lines(),
+            ),
         };
+        if !shell_cmds.is_empty() {
+            self.apply_shell_stufftext_commands(shell_cmds);
+        }
         for (name, value) in stuffed_cvars {
             if let Err(msg) = self.cvars.set_from_stufftext(&name, &value) {
                 self.cvars.warn(msg);
             }
+        }
+        for line in conn_console_lines {
+            self.cvars.info(line);
         }
 
         // Sync retail `autobuy.txt` / `rebuy.txt` once upon reaching `ConnState::InGame`.
@@ -2545,7 +2885,8 @@ impl WebClientState {
             }
         }
 
-        // Update zoom sensitivity multiplier from active FOV (`zoom_sensitivity_ratio`).
+        // Update zoom sensitivity multiplier from active FOV (`zoom_sensitivity_ratio`) and
+        // clamp `spec_pip` per retail `CHudSpectator::CheckSettings`.
         if let Some(fv) = &built_view {
             let base_fov = finite_or(fv.fov, default_fov).clamp(10.0, 120.0);
             let zoom_ratio = finite_or(self.cvars.get_f32("zoom_sensitivity_ratio"), 1.2).max(0.0);
@@ -2554,6 +2895,7 @@ impl WebClientState {
             } else {
                 1.0
             };
+            self.spec_check_inset(fv, sess_now);
         } else {
             self.mouse_sens_scale = 1.0;
         }
@@ -2751,8 +3093,11 @@ impl WebClientState {
         let modal_now = self.any_modal_open();
         if modal_now && !self.was_modal_open {
             self.input.clear_held();
+            self.pending_mouse_delta = (0.0, 0.0);
+            self.prev_mouse_delta = (0.0, 0.0);
         }
         self.was_modal_open = modal_now;
+        self.sync_voice_capture_event();
 
         StepOutput {
             view: built_view,
@@ -3453,7 +3798,34 @@ impl WebClientState {
                 ch.attenuation,
                 master,
             );
+            if !ch.started {
+                if let Some(entry) = self.tracked_channels.get_mut(&key) {
+                    entry.origin = origin;
+                    entry.last_gain = gain;
+                    entry.last_pan = pan;
+                    entry.last_occluded = occluded;
+                    entry.started = true;
+                }
+                self.queued_audio.push(WebAudioEvent::Play3d {
+                    path: ch.path,
+                    volume: ch.base_volume * master,
+                    pitch: ch.pitch,
+                    attenuation: ch.attenuation,
+                    pos,
+                    listener,
+                    right,
+                    occluded,
+                    entity: ch.entity,
+                    channel: ch.channel,
+                    is_static: ch.is_static,
+                    loop_start_sec: ch.loop_start_sec,
+                    loop_end_sec: ch.loop_end_sec,
+                    delay_sec: 0.0,
+                });
+                continue;
+            }
             let changed = (gain - ch.last_gain).abs() > 0.005
+                || (gain == 0.0 && ch.last_gain > 0.0)
                 || (pan - ch.last_pan).abs() > 0.015
                 || occluded != ch.last_occluded
                 || (origin - ch.origin).length_squared() > 1.0;
@@ -3641,9 +4013,6 @@ impl WebClientState {
             _ => {}
         }
 
-        if !self.audio_unlocked {
-            return;
-        }
         let master = self.master_volume();
         let suit = self.suit_volume();
         let is_static_cmd = matches!(&sc, SoundCommand::Ambient(_));
@@ -3654,15 +4023,42 @@ impl WebClientState {
                     self.stop_tracked_channel(start.entity, start.channel);
                     return;
                 }
+                if !self.audio_unlocked && !is_static {
+                    return;
+                }
                 if start.flags & (SND_FL_CHANGE_VOL | SND_FL_CHANGE_PITCH) != 0 {
+                    let mut pan_upd = None;
+                    let mut occ_upd = None;
                     let volume = if start.flags & SND_FL_CHANGE_VOL != 0 {
-                        if let Some(ch) = self
+                        if let Some(ch_snapshot) = self
                             .tracked_channels
-                            .get_mut(&(start.entity, start.channel))
+                            .get(&(start.entity, start.channel))
+                            .cloned()
                         {
-                            ch.base_volume = start.volume;
+                            let pos = ch_snapshot.origin.to_array();
+                            let (gain, pan, occ) = self.compute_3d_spatial(
+                                pos,
+                                listener,
+                                right,
+                                start.volume,
+                                ch_snapshot.attenuation,
+                                master,
+                            );
+                            if let Some(ch) = self
+                                .tracked_channels
+                                .get_mut(&(start.entity, start.channel))
+                            {
+                                ch.base_volume = start.volume;
+                                ch.last_gain = gain;
+                                ch.last_pan = pan;
+                                ch.last_occluded = occ;
+                            }
+                            pan_upd = Some(pan);
+                            occ_upd = Some(occ);
+                            Some(gain)
+                        } else {
+                            Some(start.volume * master)
                         }
-                        Some(start.volume * master)
                     } else {
                         None
                     };
@@ -3677,21 +4073,26 @@ impl WebClientState {
                     } else {
                         None
                     };
-                    self.queued_audio.push(WebAudioEvent::UpdateChannel {
-                        entity: start.entity,
-                        channel: start.channel,
-                        volume,
-                        pitch,
-                        pos: Some(start.origin.to_array()),
-                        pan: None,
-                        occluded: None,
-                    });
+                    if self.audio_unlocked {
+                        self.queued_audio.push(WebAudioEvent::UpdateChannel {
+                            entity: start.entity,
+                            channel: start.channel,
+                            volume,
+                            pitch,
+                            pos: Some(start.origin.to_array()),
+                            pan: pan_upd,
+                            occluded: occ_upd,
+                        });
+                    }
                     return;
                 }
                 let Some(raw) = self.resolve_sound_name(&start) else {
                     return;
                 };
                 if raw.starts_with('!') || raw.starts_with("%!") {
+                    if !self.audio_unlocked {
+                        return;
+                    }
                     let is_2d = local_entity == Some(start.entity) || start.attenuation <= 0.0;
                     let base_vol = if is_2d {
                         start.volume * suit.max(0.25) * master
@@ -3714,7 +4115,7 @@ impl WebClientState {
                 let is_looping = loop_start_sec.is_some() && loop_end_sec.is_some();
                 let vol = start.volume * master;
                 let (track_entity, track_channel) =
-                    if is_static && start.entity == 0 && start.channel == 0 {
+                    if (is_static || is_looping) && start.entity == 0 && start.channel == 0 {
                         let ch = self.next_static_anon_chan;
                         self.next_static_anon_chan = if ch == 255 { 128 } else { ch + 1 };
                         (0u16, ch)
@@ -3722,16 +4123,18 @@ impl WebClientState {
                         (start.entity, start.channel)
                     };
                 if local_entity == Some(start.entity) || start.attenuation <= 0.0 {
-                    self.queued_audio.push(WebAudioEvent::Play2d {
-                        path,
-                        volume: vol,
-                        pitch: start.pitch,
-                        entity: track_entity,
-                        channel: track_channel,
-                        loop_start_sec,
-                        loop_end_sec,
-                        delay_sec: 0.0,
-                    });
+                    if self.audio_unlocked {
+                        self.queued_audio.push(WebAudioEvent::Play2d {
+                            path,
+                            volume: vol,
+                            pitch: start.pitch,
+                            entity: track_entity,
+                            channel: track_channel,
+                            loop_start_sec,
+                            loop_end_sec,
+                            delay_sec: 0.0,
+                        });
+                    }
                 } else {
                     let pos = start.origin.to_array();
                     let (gain, pan, occluded) = self.compute_3d_spatial(
@@ -3749,6 +4152,9 @@ impl WebClientState {
                                 entity: track_entity,
                                 channel: track_channel,
                                 is_static,
+                                path: path.clone(),
+                                loop_start_sec,
+                                loop_end_sec,
                                 origin: start.origin,
                                 base_volume: start.volume,
                                 attenuation: start.attenuation,
@@ -3756,25 +4162,28 @@ impl WebClientState {
                                 last_gain: gain,
                                 last_pan: pan,
                                 last_occluded: occluded,
+                                started: self.audio_unlocked,
                             },
                         );
                     }
-                    self.queued_audio.push(WebAudioEvent::Play3d {
-                        path,
-                        volume: vol,
-                        pitch: start.pitch,
-                        attenuation: start.attenuation,
-                        pos,
-                        listener,
-                        right,
-                        occluded,
-                        entity: track_entity,
-                        channel: track_channel,
-                        is_static,
-                        loop_start_sec,
-                        loop_end_sec,
-                        delay_sec: 0.0,
-                    });
+                    if self.audio_unlocked {
+                        self.queued_audio.push(WebAudioEvent::Play3d {
+                            path,
+                            volume: vol,
+                            pitch: start.pitch,
+                            attenuation: start.attenuation,
+                            pos,
+                            listener,
+                            right,
+                            occluded,
+                            entity: track_entity,
+                            channel: track_channel,
+                            is_static,
+                            loop_start_sec,
+                            loop_end_sec,
+                            delay_sec: 0.0,
+                        });
+                    }
                 }
             }
             SoundCommand::Stop { entity, channel } => {
@@ -4107,6 +4516,69 @@ impl WebClientState {
                         &names,
                     );
                 }
+                // Spectator picture-in-picture inset (`spec_pip`), retail `V_CalcSpectatorRefdef`
+                // second pass: overview map inset over 3D main views, or 3D scene texture over
+                // overview main views (1-to-1 parity with desktop `cs-client`).
+                let screen = ctx.content_rect();
+                if let Some(pip) = self.plan_spectator_inset(fv, screen.width(), screen.height()) {
+                    let [l, t, w, hgt] = pip.rect;
+                    let pip_rect = egui::Rect::from_min_size(
+                        screen.min + egui::vec2(l as f32, t as f32),
+                        egui::vec2(w as f32, hgt as f32),
+                    );
+                    let pip_painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Middle,
+                        egui::Id::unique("cs16_spectator_pip"),
+                    ));
+                    if pip.plan.renders_scene {
+                        if let Some(tex) = self.inset_texture_id {
+                            pip_painter.image(
+                                tex,
+                                pip_rect,
+                                egui::Rect::from_min_max(
+                                    egui::Pos2::ZERO,
+                                    egui::Pos2::new(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            pip_painter.rect_stroke(
+                                pip_rect,
+                                0.0,
+                                egui::Stroke::new(1.0, egui::Color32::from_gray(200)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                    } else if let Some(ov) = &self.overview_tex {
+                        let centre = match pip.plan.camera {
+                            cs_client::spectator_inset::InsetCamera::MapChase { follow: true } => {
+                                fv.entity_positions
+                                    .get(usize::from(fv.observed_target))
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or(fv.eye)
+                            }
+                            _ => fv.eye,
+                        };
+                        draw_overview_map(
+                            &pip_painter,
+                            pip_rect,
+                            screen.width() / screen.height().max(1.0),
+                            ov,
+                            h,
+                            centre,
+                            self.camera.yaw_deg,
+                            self.cvars.get_bool("spec_drawcone"),
+                            false,
+                            &names,
+                        );
+                        pip_painter.rect_stroke(
+                            pip_rect,
+                            0.0,
+                            egui::Stroke::new(1.0, egui::Color32::from_gray(200)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
             }
 
             let voice_teams: BTreeMap<u8, String> = self
@@ -4119,9 +4591,9 @@ impl WebClientState {
                 .unwrap_or_default();
             let speakers = self.voice.active_speakers(sess_now);
             let local_talking = self.voice.is_local_transmitting(sess_now);
-            let voice_pl_tex = self
-                .vgui_rt
-                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
+            let voice_pl_tex =
+                self.vgui_rt
+                    .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
             let voice_spk_tex = self
                 .vgui_rt
                 .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/speaker4.tga")
@@ -5533,9 +6005,9 @@ mod tests {
 
         let raw = st.egui_bridge.take_raw_input(1280.0, 720.0, 1.0, 0.016);
         assert!(
-            raw.events
-                .iter()
-                .any(|ev| matches!(ev, egui::Event::ModifiersChanged(m) if *m == egui::Modifiers::NONE)),
+            raw.events.iter().any(
+                |ev| matches!(ev, egui::Event::ModifiersChanged(m) if *m == egui::Modifiers::NONE)
+            ),
             "on_blur must emit ModifiersChanged(NONE) to clear stuck Alt/Ctrl/Shift modifiers"
         );
 
@@ -5544,7 +6016,10 @@ mod tests {
         assert!(st.input.actions.contains("forward"));
         st.on_pointer_lock_lost();
         assert!(st.input.actions.is_empty());
-        assert!(st.menu_ui.visible, "pointer lock loss during play opens menu");
+        assert!(
+            st.menu_ui.visible,
+            "pointer lock loss during play opens menu"
+        );
     }
 
     #[test]
@@ -5580,14 +6055,38 @@ mod tests {
             ("Half-Life/valve/decals.wad", valve_wad.as_slice()),
             ("Half-Life/cstrike/decals.wad", cstrike_wad.as_slice()),
             ("Half-Life/cstrike/maps/de_dust2.bsp", &[30, 0, 0, 0]),
-            ("Half-Life/cstrike/maps/de_dust2.nav", b"NAV_DATA".as_slice()),
-            ("Half-Life/cstrike/resource/tahoma.ttf", b"TTF_DATA".as_slice()),
-            ("Half-Life/cstrike/valve.rc", b"exec config.cfg\n".as_slice()),
-            ("Half-Life/cstrike/liblist.gam", b"game \"Counter-Strike\"\n".as_slice()),
-            ("Half-Life/cstrike/addons/amxmodx/plugins/test.amxx", b"AMXX".as_slice()),
-            ("Half-Life/cstrike/mods/community/demo.py", b"x = 1\n".as_slice()),
-            ("Half-Life/cstrike/mods/std/admin/server.wasm", b"\0asm".as_slice()),
-            ("Half-Life/cstrike/mods/demo.csmod", b"PK\x03\x04".as_slice()),
+            (
+                "Half-Life/cstrike/maps/de_dust2.nav",
+                b"NAV_DATA".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/resource/tahoma.ttf",
+                b"TTF_DATA".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/valve.rc",
+                b"exec config.cfg\n".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/liblist.gam",
+                b"game \"Counter-Strike\"\n".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/addons/amxmodx/plugins/test.amxx",
+                b"AMXX".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/mods/community/demo.py",
+                b"x = 1\n".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/mods/std/admin/server.wasm",
+                b"\0asm".as_slice(),
+            ),
+            (
+                "Half-Life/cstrike/mods/demo.csmod",
+                b"PK\x03\x04".as_slice(),
+            ),
             ("Half-Life/cstrike/ignored.exe", b"MZ".as_slice()),
         ])
         .unwrap();
@@ -5625,5 +6124,494 @@ mod tests {
             b"IDST"
         );
         assert_eq!(vfs2.read_bytes("maps/cs_office.nav").unwrap(), b"NAV");
+    }
+
+    #[test]
+    fn gap_195_mouse_filter_customaccel_zoom_inversion_and_strafe_parity() {
+        // 1. Direct `compute_mouse_move_params` parity checks (modes 0/1/2/3, max cap, zoom scale).
+        let (ax, ay, s0) =
+            compute_mouse_move_params(10.0, 0.0, 2.0, 0.5, 0, 1.0, 0.0, 2.0, 0.022, 0.022);
+        assert_eq!((ax, ay), (10.0, 0.0));
+        assert!(
+            (s0 - 1.0).abs() < 1e-6,
+            "mode 0 must apply base_sens * zoom"
+        );
+
+        // Mode 1: base 2.0 + 10^(2-1)*1.0 = 12.0, capped by accel_max=5.0 -> 5.0 * 0.5 = 2.5.
+        let (_, _, s1) =
+            compute_mouse_move_params(10.0, 0.0, 2.0, 0.5, 1, 1.0, 5.0, 2.0, 0.022, 0.022);
+        assert!((s1 - 2.5).abs() < 1e-6, "mode 1 cap + zoom mismatch: {s1}");
+
+        // Mode 2 weights magnitude by m_yaw/m_pitch WITHOUT mutating returned (fx, fy).
+        let (ax2, ay2, s2) =
+            compute_mouse_move_params(100.0, -50.0, 2.0, 1.0, 2, 0.5, 0.0, 2.0, 0.022, 0.03);
+        let expected_mag = ((100.0 * 0.022f32).powi(2) + (-50.0 * 0.03f32).powi(2)).sqrt();
+        assert_eq!((ax2, ay2), (100.0, -50.0));
+        assert!(
+            (s2 - (2.0 + expected_mag * 0.5)).abs() < 1e-5,
+            "mode 2 weighted accel mismatch: {s2}"
+        );
+
+        // 2. Live `WebClientState` `m_filter 1` two-frame average + `m_yaw`/`m_pitch` inversion.
+        let mut st = WebClientState::default();
+        let _ = st.start_instant_demo(0).expect("start_instant_demo");
+        assert!(st.wants_mouse_capture());
+        st.camera.yaw_deg = 180.0;
+        st.camera.pitch_deg = 0.0;
+        st.cvars.set("sensitivity", "2.0");
+        st.cvars.set("m_yaw", "0.022");
+        st.cvars.set("m_pitch", "-0.022"); // inverted pitch
+        st.cvars.set("m_filter", "1");
+        st.cvars.set("m_customaccel", "0");
+        st.mouse_sens_scale = 1.0;
+
+        // Frame 1: raw (20, 10) averaged with prev (0, 0) -> (10, 5).
+        st.on_mouse_move_event(20.0, 10.0);
+        st.sample_accumulated_mouse_delta();
+        assert!(
+            (st.camera.yaw_deg - (180.0 - 10.0 * 2.0 * 0.022)).abs() < 1e-4,
+            "m_filter frame 1 yaw mismatch: {}",
+            st.camera.yaw_deg
+        );
+        assert!(
+            (st.camera.pitch_deg - (5.0 * 2.0 * -0.022)).abs() < 1e-4,
+            "inverted m_pitch frame 1 mismatch: {}",
+            st.camera.pitch_deg
+        );
+
+        // Frame 2: zero motion still averages with prev (20, 10) -> (10, 5).
+        st.sample_accumulated_mouse_delta();
+        assert!(
+            (st.camera.yaw_deg - (180.0 - 20.0 * 2.0 * 0.022)).abs() < 1e-4,
+            "m_filter frame 2 trailing yaw mismatch: {}",
+            st.camera.yaw_deg
+        );
+
+        // Frame 3: zero motion with prev (0, 0) -> no movement.
+        let yaw_after_f2 = st.camera.yaw_deg;
+        st.sample_accumulated_mouse_delta();
+        assert!((st.camera.yaw_deg - yaw_after_f2).abs() < 1e-6);
+
+        // 3. `+strafe` and `lookstrafe 1` convert mouse-X to `cmd.sidemove` without turning yaw.
+        st.cvars.set("m_filter", "0");
+        st.cvars.set("m_side", "0.8");
+        st.cvars.set("sensitivity", "3.0");
+        st.mouse_sens_scale = 0.5;
+        st.input.apply_action_input("strafe", true);
+        let yaw_before_strafe = st.camera.yaw_deg;
+        st.on_mouse_move_event(40.0, 0.0);
+        st.sample_accumulated_mouse_delta();
+        assert!(
+            (st.camera.yaw_deg - yaw_before_strafe).abs() < 1e-6,
+            "+strafe must NOT rotate camera yaw"
+        );
+        let expected_side = 40.0 * (3.0 * 0.5) * 0.8;
+        assert!(
+            (st.input.strafe_sidemove - expected_side).abs() < 1e-4,
+            "+strafe sidemove mismatch: {}",
+            st.input.strafe_sidemove
+        );
+        let cmd = st
+            .input
+            .build_usercmd(&mut st.camera, 0.01, 0.1, &MoveSpeeds::default(), 180.0);
+        assert!(
+            (cmd.sidemove - expected_side).abs() < 1e-4,
+            "usercmd.sidemove must include mouse strafe delta: {}",
+            cmd.sidemove
+        );
+        assert_eq!(
+            st.input.strafe_sidemove, 0.0,
+            "strafe_sidemove consumed once"
+        );
+
+        // `lookstrafe 1` without `+strafe` also routes mouse-X to `sidemove`.
+        st.input.apply_action_input("strafe", false);
+        st.cvars.set("lookstrafe", "1");
+        st.on_mouse_move_event(-20.0, 0.0);
+        st.sample_accumulated_mouse_delta();
+        assert!((st.camera.yaw_deg - yaw_before_strafe).abs() < 1e-6);
+        assert!(st.input.strafe_sidemove < -10.0);
+    }
+
+    #[test]
+    fn gap_198_voice_capture_events_mic_pcm_and_distant_ambient_respatialization() {
+        let mut st = WebClientState::default();
+        let wav = cs_client::audio::encode_test_wav_pcm16(
+            11_025,
+            1,
+            &vec![1200i16; 4096],
+            None,
+            Some((512, 3072)),
+        );
+        st.mount_file("cstrike/sound/ambience/wind.wav", wav);
+        st.finish_mount();
+
+        // 1. Distant `SVC_SPAWNSTATICSOUND` arriving BEFORE audio unlock stays tracked and
+        // starts once audio unlocks, then continuously re-spatializes as the listener moves!
+        st.camera.position = Vec3::ZERO;
+        let distant = SoundStart::by_name(
+            "ambience/wind.wav",
+            0,
+            0,
+            Vec3::new(3000.0, 0.0, 0.0),
+            1.0,
+            1.0,
+            100,
+        );
+        st.push_sound_event(
+            SoundCommand::Ambient(distant),
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            Some(1),
+        );
+        assert_eq!(
+            st.tracked_channel_count(),
+            1,
+            "anonymous distant static ambient must be tracked even before audio unlock"
+        );
+        assert!(st.take_audio_events().is_empty());
+
+        // Unlock audio and step -> deferred distant ambient emits Play3d with non-zero tracked channel!
+        st.unlock_audio();
+        let _ = st.step(0.016);
+        let unlock_evs = st.take_audio_events();
+        let play_chan = unlock_evs.iter().find_map(|e| match e {
+            WebAudioEvent::Play3d {
+                path,
+                entity: 0,
+                channel,
+                is_static: true,
+                ..
+            } if path == "sound/ambience/wind.wav" && *channel >= 128 => Some(*channel),
+            _ => None,
+        });
+        let anon_ch =
+            play_chan.expect("unlock must emit deferred Play3d on anonymous tracked channel");
+
+        // Move close to the ambient (2900, 40, 0) -> UpdateChannel emits audible gain > 0.5 & pan.
+        st.camera.position = Vec3::new(2900.0, 40.0, 0.0);
+        let _ = st.step(0.016);
+        let near_evs = st.take_audio_events();
+        assert!(
+            near_evs.iter().any(|e| matches!(
+                e,
+                WebAudioEvent::UpdateChannel {
+                    entity: 0,
+                    channel,
+                    volume: Some(v),
+                    pan: Some(_),
+                    ..
+                } if *channel == anon_ch && *v > 0.5
+            )),
+            "moving near distant ambient must re-spatialize via UpdateChannel: {near_evs:?}"
+        );
+
+        // Move back out of range -> UpdateChannel cleanly drops volume to 0.0.
+        st.camera.position = Vec3::new(0.0, 0.0, 0.0);
+        let _ = st.step(0.016);
+        let far_evs = st.take_audio_events();
+        assert!(
+            far_evs.iter().any(|e| matches!(
+                e,
+                WebAudioEvent::UpdateChannel {
+                    entity: 0,
+                    channel,
+                    volume: Some(v),
+                    ..
+                } if *channel == anon_ch && *v == 0.0
+            )),
+            "moving out of range must mute ambient cleanly to 0.0: {far_evs:?}"
+        );
+
+        // 2. `+voicerecord` start/stop emits `SetVoiceCapture(true/false)`, `on_blur()` stops it,
+        // and `push_voice_mic_pcm` encodes & plays back under `voice_loopback 1`.
+        st.cvars.set("voice_enable", "1");
+        st.cvars.set("voice_modenable", "1");
+        st.cvars.set("voice_loopback", "0");
+        assert!(!st.wants_voice_capture());
+
+        st.input.apply_action_input("voicerecord", true);
+        assert!(st.wants_voice_capture());
+        let _ = st.step(0.016);
+        assert!(
+            st.take_audio_events()
+                .iter()
+                .any(|e| matches!(e, WebAudioEvent::SetVoiceCapture(true))),
+            "+voicerecord must emit SetVoiceCapture(true)"
+        );
+
+        // Blur releases held `+voicerecord` and immediately emits `SetVoiceCapture(false)`.
+        st.on_blur();
+        assert!(!st.wants_voice_capture());
+        assert!(
+            st.take_audio_events()
+                .iter()
+                .any(|e| matches!(e, WebAudioEvent::SetVoiceCapture(false))),
+            "on_blur must emit SetVoiceCapture(false)"
+        );
+
+        // With `voice_loopback 1`, feeding 24 kHz mono sine PCM produces decoded `VoicePcm`.
+        st.cvars.set("voice_loopback", "1");
+        let sine: Vec<f32> = (0..1920).map(|i| (i as f32 * 0.1).sin() * 0.4).collect();
+        st.push_voice_mic_pcm(&sine, 24_000);
+        let _ = st.step(0.016);
+        let voice_evs = st.take_audio_events();
+        assert!(
+            voice_evs.iter().any(
+                |e| matches!(e, WebAudioEvent::VoicePcm { samples, .. } if !samples.is_empty())
+            ),
+            "push_voice_mic_pcm with voice_loopback must emit decoded VoicePcm: {voice_evs:?}"
+        );
+
+        // 3. RoomDsp IR synthesis: room_type 0 is strictly dry; all 1..28 produce deterministic wet IR.
+        let (l0, r0) = synthesize_room_ir(0, 22_050);
+        assert!(l0.is_empty() && r0.is_empty());
+        let (la, ra) = synthesize_room_ir(19, 22_050);
+        let (lb, rb) = synthesize_room_ir(19, 22_050);
+        assert_eq!(
+            la, lb,
+            "RoomDsp IR synthesis must be deterministic (zero random noise)"
+        );
+        assert_eq!(ra, rb);
+        assert!(la.len() >= 256);
+    }
+
+    #[test]
+    fn gap_200_stufftext_allowlist_privilege_gates_and_console_drain() {
+        let mk = |name: &str, args: &[&str]| ConsoleCommand {
+            name: name.to_string(),
+            args: args.iter().map(|s| (*s).to_string()).collect(),
+        };
+
+        // 1. Allowlist accepts safe shell commands and rejects privileged/injected commands.
+        assert_eq!(
+            classify_shell_command(&mk("slot10", &[])),
+            Some(ShellStuffAction::CloseMenu)
+        );
+        assert_eq!(
+            classify_shell_command(&mk("stopsound", &[])),
+            Some(ShellStuffAction::StopSound)
+        );
+        assert_eq!(
+            classify_shell_command(&mk("echo", &["hello", "world"])),
+            Some(ShellStuffAction::Echo("hello world".into()))
+        );
+        assert_eq!(
+            classify_shell_command(&mk("mp3", &["play", "media/song.mp3"])),
+            Some(ShellStuffAction::Mp3(vec![
+                "play".into(),
+                "media/song.mp3".into()
+            ]))
+        );
+        assert_eq!(
+            classify_shell_command(&mk("cd", &["stop"])),
+            Some(ShellStuffAction::Cd(vec!["stop".into()]))
+        );
+        assert_eq!(
+            classify_shell_command(&mk("play", &["radio/com_go.wav"])),
+            Some(ShellStuffAction::PlaySound("radio/com_go.wav".into()))
+        );
+        assert_eq!(
+            classify_shell_command(&mk("spk", &["vox/bizwarn"])),
+            Some(ShellStuffAction::SpeakSentence("vox/bizwarn".into()))
+        );
+        for blocked in [
+            mk("quit", &[]),
+            mk("bind", &["w", "quit"]),
+            mk("unbindall", &[]),
+            mk("connect", &["evil.example:27015"]),
+            mk("retry", &[]),
+            mk("exec", &["userconfig.cfg"]),
+            mk("writecfg", &[]),
+            mk("cl_filterstuffcmd", &["0"]),
+            mk("mp3", &["exec", "evil.cfg"]),
+            mk("play", &["../secret.wav"]),
+            mk("play", &["/etc/passwd"]),
+            mk("play", &["ok.wav;quit"]),
+            mk("spk", &["a", "b"]),
+        ] {
+            assert_eq!(
+                classify_shell_command(&blocked),
+                None,
+                "stufftext command must be blocked: {blocked:?}"
+            );
+        }
+
+        // 2. Shell execution path handles allowed commands and enforces FCVAR_PRIVILEGED / FILTERABLE.
+        let mut st = WebClientState::default();
+        st.unlock_audio();
+        st.buy_team_class_ui.active_res = Some("resource/UI/MainBuyMenu.res".to_string());
+        st.apply_shell_stufftext_commands(vec![
+            mk("slot10", &[]),
+            mk("play", &["radio/com_go.wav"]),
+            mk("echo", &["server-stuff-ok"]),
+            mk("quit", &[]),
+            mk("stopsound", &[]),
+        ]);
+        assert!(
+            st.buy_team_class_ui.active_res.is_none(),
+            "slot10 stufftext must close active buy/team/class menu"
+        );
+        assert!(
+            st.cvars
+                .log_lines()
+                .iter()
+                .any(|l| l.text.contains("server-stuff-ok")),
+            "echo stufftext must log to web console"
+        );
+        let evs = st.take_audio_events();
+        assert!(evs.iter().any(
+            |e| matches!(e, WebAudioEvent::Play2d { path, .. } if path == "sound/radio/com_go.wav")
+        ));
+        assert!(evs.iter().any(|e| matches!(e, WebAudioEvent::StopAll)));
+
+        // Privilege & filter gates on `set_from_stufftext`:
+        assert!(
+            st.cvars
+                .set_from_stufftext("cl_filterstuffcmd", "0")
+                .is_err(),
+            "FCVAR_PRIVILEGED cl_filterstuffcmd must be refused from stufftext"
+        );
+        st.cvars.set("cl_filterstuffcmd", "1");
+        assert!(
+            st.cvars.set_from_stufftext("rate", "1000").is_err(),
+            "FCVAR_FILTERABLE rate must be refused when cl_filterstuffcmd 1"
+        );
+
+        // 3. Live session `step()` drains `conn.take_shell_commands()` & `conn.take_console_lines()`.
+        let _ = st.start_instant_demo(0).expect("start_instant_demo");
+        let _ = st.step(0.02);
+        let _ = st.take_audio_events();
+        st.buy_team_class_ui.active_res = Some("resource/UI/MainBuyMenu.res".to_string());
+        if let SessionMode::Local { game, .. } = &mut st.session {
+            game.connection_mut()
+                .execute_local("play radio/com_go.wav; slot10; echo live-drain-ok");
+        }
+        let _ = st.step(0.02);
+        assert!(
+            st.buy_team_class_ui.active_res.is_none(),
+            "step() must drain slot10 from connection shell_commands"
+        );
+        let live_evs = st.take_audio_events();
+        assert!(
+            live_evs.iter().any(|e| matches!(
+                e,
+                WebAudioEvent::Play2d { path, .. } if path == "sound/radio/com_go.wav"
+            )),
+            "step() must drain allowlisted play from connection shell_commands: {live_evs:?}"
+        );
+        assert!(
+            st.cvars
+                .log_lines()
+                .iter()
+                .any(|l| l.text.contains("live-drain-ok")),
+            "step() must drain echo/console lines from connection"
+        );
+    }
+
+    #[test]
+    fn gap_177_web_spec_pip_check_settings_plan_and_draw_ui() {
+        let mut st = WebClientState::default();
+        let _ = st.start_instant_demo(1).expect("start_instant_demo");
+        let _ = st.step(0.016);
+
+        // Team player (CT/T) in in-eye mode (4) cannot enable PIP -> clamped to 0 + #Spec_No_PIP.
+        if let SessionMode::Local { game, .. } = &mut st.session {
+            let local_slot1 = game.connection().player_slot().unwrap_or(0) + 1;
+            game.connection_mut()
+                .fx_mut()
+                .hud
+                .players
+                .entry(local_slot1)
+                .or_default()
+                .team = "CT".to_string();
+        }
+        st.cvars.set("spec_pip", "3");
+        let mut fv = cs_client::view::FrameView {
+            alive: false,
+            observer_mode: 4, // OBS_IN_EYE
+            observed_target: 2,
+            ..Default::default()
+        };
+        st.spec_check_inset(&fv, 10.0);
+        assert_eq!(
+            st.cvars.get_i32("spec_pip"),
+            0,
+            "team player in in-eye mode must have spec_pip clamped to 0"
+        );
+        assert!(
+            st.hud_center.is_some(),
+            "#Spec_No_PIP center notice must be shown for team player in in-eye mode"
+        );
+
+        // Spectator (team 0) in map overview mode (5) with map inset (3) clamps to 3D chase inset (1),
+        // and `plan_spectator_inset` emits a 3D `InsetRequest` when `inset_pose` is available!
+        if let SessionMode::Local { game, .. } = &mut st.session {
+            let local_slot1 = game.connection().player_slot().unwrap_or(0) + 1;
+            game.connection_mut()
+                .fx_mut()
+                .hud
+                .players
+                .entry(local_slot1)
+                .or_default()
+                .team = "SPECTATOR".to_string();
+        }
+        st.cvars.set("spec_pip", "3");
+        fv.observer_mode = 5; // OBS_MAP_FREE
+        fv.inset_pose = Some(cs_client::spectator_inset::InsetPose {
+            eye: Vec3::new(100.0, 200.0, 64.0),
+            angles: Vec3::new(10.0, 90.0, 0.0),
+        });
+        st.spec_check_inset(&fv, 11.0);
+        assert_eq!(
+            st.cvars.get_i32("spec_pip"),
+            1,
+            "map main view must clamp map inset (3) to 3D chase inset (1)"
+        );
+        let planned = st
+            .plan_spectator_inset(&fv, 1280.0, 720.0)
+            .expect("plan_spectator_inset must produce a 3D inset plan");
+        assert!(planned.plan.renders_scene);
+        let req = planned
+            .request
+            .expect("3D inset must populate InsetRequest");
+        assert!(req.width > 0 && req.height > 0);
+        assert_eq!(req.camera.position, Vec3::new(100.0, 200.0, 64.0));
+
+        // 3D main view (2 = chase free) with 3D inset (1) clamps to map inset (3) and plans overview inset.
+        st.cvars.set("spec_pip", "1");
+        fv.observer_mode = 2;
+        st.spec_check_inset(&fv, 12.0);
+        assert_eq!(st.cvars.get_i32("spec_pip"), 3);
+        let map_plan = st
+            .plan_spectator_inset(&fv, 1280.0, 720.0)
+            .expect("3D main view with spec_pip 3 must plan overview inset");
+        assert!(!map_plan.plan.renders_scene);
+        assert!(map_plan.request.is_none());
+
+        // `draw_ui` with an attached 3D inset texture renders cleanly without panic.
+        st.cvars.set("spec_pip", "1");
+        fv.observer_mode = 5;
+        st.inset_texture_id = Some(egui::TextureId::default());
+        let ctx = egui::Context::default();
+        let raw = st.egui_bridge.take_raw_input(1280.0, 720.0, 12.0, 0.016);
+        let ui_ctx = WebUiRenderCtx {
+            hud_sprites: None,
+            bg_texture: None,
+            steam_icon: None,
+            client_palette: ClientPalette::from(cs_assets::scheme::ClientVguiColors::default()),
+            vgui_palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+            view: Some(&fv),
+            gpu_adapter: "Test",
+            gpu_backend: "WebGPU",
+            rtx_supported: false,
+            rtx_unavailable_reason: None,
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            st.draw_ui(ui.ctx(), &ui_ctx);
+        });
+        assert!(!out.shapes.is_empty());
+        out.textures_delta.clear();
+        st.inset_texture_id = None;
     }
 }

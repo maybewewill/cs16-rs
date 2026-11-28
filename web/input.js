@@ -1,8 +1,10 @@
 export class WebInputController {
-  constructor(canvas, cs16Web, { onGesture } = {}) {
+  constructor(canvas, cs16Web, { onGesture, onPointerLockChange, onFullscreenChange } = {}) {
     this.canvas = canvas;
     this.cs16Web = cs16Web;
     this.onGesture = onGesture || (() => {});
+    this.onPointerLockChange = onPointerLockChange || (() => {});
+    this.onFullscreenChange = onFullscreenChange || (() => {});
     this.touchMove = { lx: 0, ly: 0 };
     this.touchLookDelta = { dx: 0, dy: 0 };
     this.touchButtons = 0;
@@ -49,7 +51,14 @@ export class WebInputController {
         if (maybePromise && typeof maybePromise.then === 'function') {
           maybePromise
             .then(() => {
-              this._keyboardLocked = true;
+              if (document.pointerLockElement === this.canvas) {
+                this._keyboardLocked = true;
+              } else {
+                try {
+                  navigator.keyboard?.unlock?.();
+                } catch {}
+                this._keyboardLocked = false;
+              }
             })
             .catch(() => {});
         }
@@ -134,7 +143,15 @@ export class WebInputController {
       }
       this._wasLocked = locked;
       this._lastWantedCapture = this._wantsCapture();
+      this.onPointerLockChange(locked);
     });
+
+    const handleFullscreenChange = () => {
+      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      this.onFullscreenChange(active);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
