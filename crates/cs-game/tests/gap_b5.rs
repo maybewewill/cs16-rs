@@ -772,7 +772,9 @@ fn gap_259_a_push_field_moves_the_player_about_speed_units_per_command() {
 // ------------------------------------------------------------------------ fix round (053/054)
 
 /// `KickVote` (`0x10067DA0`) runs `kick # %d` with no message: `Host_Kick_f` (hw.dll `0x102049E0`)
-/// drops the client with the reason `Kicked` (not the old invented "Kicked by server").
+/// drops the client with the reason `Kicked` (not the old invented "Kicked by server"). The
+/// `Kicked by Console` print that retail sends first is dropped by cs-engine's farewell, which
+/// clears the pending reliable data (reported as a finding).
 #[test]
 fn gap_054_a_passed_kick_vote_drops_the_player_with_the_retail_reason() {
     use cs_probe::ProbeState;
