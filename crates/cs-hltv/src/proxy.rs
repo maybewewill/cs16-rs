@@ -2211,6 +2211,7 @@ mod tests {
             spec_conn.messages().iter().any(|m| matches!(
                 m,
                 SvcMessage::Director(bytes) if bytes.first() == Some(&drc::CMD_MESSAGE)
+                    && bytes[2..6] == [50, 180, 255, 0] // [B, G, R, 0] of the orange banner
             )),
             "spectator must receive auto-director CMD_MESSAGE banner"
         );
@@ -2325,7 +2326,7 @@ mod tests {
         let (_, acc_pkt) = spec2_ep.recv().unwrap();
         assert!(matches!(
             parse_oob_packet(&acc_pkt).unwrap(),
-            OobPacket::S2cConnection { .. }
+            OobPacket::S2cConnection { build: 10210, .. }
         ));
 
         let mut clc_w = MsgWriter::new();
@@ -2418,7 +2419,7 @@ mod tests {
         let (_, acc) = ep.recv().unwrap();
         assert!(matches!(
             parse_oob_packet(&acc).unwrap(),
-            OobPacket::S2cConnection { .. }
+            OobPacket::S2cConnection { build: 10210, .. }
         ));
         assert_eq!(proxy.spectator_count(), 1);
     }

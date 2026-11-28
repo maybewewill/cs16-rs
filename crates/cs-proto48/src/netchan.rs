@@ -15,6 +15,10 @@ pub const NETCHAN_SEQUENCE_MASK: u32 = 0x3FFF_FFFF;
 
 /// Largest datagram the server sends unsplit (`NET_SendLong`: `len > 1400` is split).
 pub const SPLIT_MAX_DATAGRAM: usize = 1400;
+/// Largest payload one received split piece may carry: an Ethernet-MTU datagram. Pieces from
+/// the server are 1391 bytes; a transport with a larger path MTU (WebTransport on loopback)
+/// may send bigger ones.
+pub const MAX_SPLIT_PIECE_BYTES: usize = 1500;
 /// Bytes of a `-2` split piece before its payload: header, sequence, `index << 4 | total`.
 pub const SPLIT_HEADER_LEN: usize = 9;
 /// Most pieces a packet may be split in (`total` is a 4-bit field).
@@ -692,7 +696,7 @@ struct SplitEntry {
 /// Reassembles GoldSrc `-2` (`0xFFFF_FFFE`) split UDP datagrams (used by large A2S_RULES /
 /// multi-MTU packets), as `NET_GetLong` does but bounded against hostile input: at most
 /// [`MAX_SPLIT_IN_FLIGHT`] unfinished packets (the oldest is dropped for a new one), pieces of
-/// at most [`SPLIT_MAX_DATAGRAM`] bytes, so a packet is at most [`MAX_SPLIT_CHUNKS`] of them.
+/// at most [`MAX_SPLIT_PIECE_BYTES`] bytes, so a packet is at most [`MAX_SPLIT_CHUNKS`] of them.
 /// A piece whose index is not below its total, a piece that disagrees with its packet about
 /// the total (the packet is dropped) and a duplicate piece (the first is kept, as retail's
 /// "Ignoring duplicated split packet") never complete anything wrongly. Retail applies no BZ2
@@ -736,7 +740,7 @@ impl SplitPacketAssembler {
             return None;
         }
         let body = &packet[SPLIT_HEADER_LEN..];
-        if body.len() > SPLIT_MAX_DATAGRAM {
+        if body.len() > MAX_SPLIT_PIECE_BYTES {
             return None;
         }
         let slot = match self.in_flight.iter().position(|e| e.seq == seq_id) {
@@ -1065,7 +1069,7 @@ mod tests {
         // total 0 is refused.
         assert_eq!(rx.push(&split_piece(5, 0, 0, b"x")), None);
         // An oversized piece is refused.
-        assert_eq!(rx.push(&split_piece(6, 0, 2, &vec![0; SPLIT_MAX_DATAGRAM + 1])), None);
+        assert_eq!(rx.push(&split_piece(6, 0, 2, &vec![0; MAX_SPLIT_PIECE_BYTES + 1])), None);
         assert_eq!(rx.in_flight_count(), 0);
 
         // Out of order, with a duplicate piece (the first copy is kept).
@@ -1087,7 +1091,7 @@ mod tests {
             assert_eq!(rx.push(&split_piece(seq, 0, 2, &[7u8; 1000])), None);
         }
         assert_eq!(rx.in_flight_count(), MAX_SPLIT_IN_FLIGHT);
-        assert!(rx.buffered_bytes() <= MAX_SPLIT_IN_FLIGHT * SPLIT_MAX_DATAGRAM * MAX_SPLIT_CHUNKS);
+        assert!(rx.buffered_bytes() <= MAX_SPLIT_IN_FLIGHT * MAX_SPLIT_PIECE_BYTES * MAX_SPLIT_CHUNKS);
         // The first sequences are gone: their second piece starts a new packet, not a finish.
         assert_eq!(rx.push(&split_piece(0, 1, 2, b"late")), None);
         // A recent one still completes.

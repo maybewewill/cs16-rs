@@ -35,8 +35,8 @@
 //! Deviations kept on purpose:
 //! - BSP hulls (the world and brush entities) go through `WorldCollision::trace_local`, which
 //!   keeps the phase 2A behaviour: a trace that never leaves solid reports fraction 0 and
-//!   `end_pos = start`, and the "back up out of solid" step moves 0.05 of the segment, at most
-//!   8 times (the source: fraction 1 and `end`; 0.1 and no cap).
+//!   `end_pos = start` (the source: fraction 1 and `end`); the "back up out of solid" step is
+//!   the source's (0.1 of the segment, no cap).
 //! - Box-hull entities are new here, so they follow the source: a trace that starts and ends
 //!   inside the box is `all_solid` and `start_solid` with fraction 1 and `end_pos = end`.
 //! - `EntTrace::ent` is `None` for a miss, as the null `trace.ent` of `SV_Move` and `TraceHull`;

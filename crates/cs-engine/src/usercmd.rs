@@ -460,6 +460,10 @@ impl<G: GameDll> Server<G> {
         self.world.touch_time = Some(time);
         if solid {
             self.with_engine(|eng| eng.link_entity(player, true));
+            // The triggers the relink found run first, under the velocity the command ended
+            // with (as `SV_LinkEdict` touches them before `SV_ProcessImpacts` reads the
+            // touch list).
+            self.dispatch_touches();
             // The velocity the command ended with, put back after the impacts that ran under
             // their own `deltavelocity` (when no touch changed it since).
             let final_velocity = self.edicts.get(player).map(|e| e.vars.velocity);

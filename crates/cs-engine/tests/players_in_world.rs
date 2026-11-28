@@ -429,6 +429,61 @@ fn commands_run_at_their_clients_time_base() {
     }
 }
 
+/// GAP-004: a trigger the relink finds in the same command as a reported impact is touched
+/// under the command's end velocity, not under the impact's `deltavelocity`.
+#[test]
+fn gap_004_triggers_found_by_the_relink_run_before_and_apart_from_the_impacts() {
+    let game = TestGame {
+        spawn_origins: vec![Vec3::ZERO],
+        ..TestGame::default()
+    };
+    let mut h = harness(game);
+    let mut probe = joined(&mut h);
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "test_trigger", SOLID_TRIGGER, Vec3::ZERO, 10.0);
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+    });
+    h.step(&mut [&mut probe], 1);
+    let trigger = find(&h, "test_trigger").expect("trigger");
+    let wall = find(&h, "wall").expect("wall");
+    let me = player_id(&h);
+    // Let the idle frames' own touches of the trigger pass, then watch one command.
+    h.step(&mut [&mut probe], 3);
+    let end_velocity = Vec3::new(1.0, 2.0, 3.0);
+    h.server.game_mut().usercmd_hook.set(move |eng, slot| {
+        let id = eng.client_edict(slot);
+        eng.ent_mut(id).unwrap().velocity = end_velocity;
+        eng.player_touched_with_velocity(id, wall, Vec3::new(0.0, 321.0, 0.0));
+    });
+    let before = h.server.game().touch_log.len();
+    probe.queue_cmd(forward(10));
+    h.step(&mut [&mut probe], 1);
+    let g = h.server.game();
+    let seen: Vec<((u16, u16), Vec3)> = g.touch_log[before..]
+        .iter()
+        .copied()
+        .zip(g.touch_other_velocities[before..].iter().copied())
+        .collect();
+    let trigger_touches: Vec<Vec3> = seen
+        .iter()
+        .filter(|((t, o), _)| *t == trigger.index && *o == me.index)
+        .map(|(_, v)| *v)
+        .collect();
+    assert!(!trigger_touches.is_empty(), "the relink touched the trigger: {seen:?}");
+    assert!(
+        trigger_touches.iter().all(|v| *v == end_velocity),
+        "triggers see the command's velocity: {seen:?}"
+    );
+    // The impact (wall, player) and its mirror ran under the impact velocity.
+    let impact: Vec<Vec3> = seen
+        .iter()
+        .filter(|((t, o), _)| (*t == wall.index && *o == me.index) || (*t == me.index && *o == wall.index))
+        .map(|(_, v)| *v)
+        .collect();
+    assert!(impact.contains(&Vec3::new(0.0, 321.0, 0.0)), "{seen:?}");
+    assert_eq!(h.server.edicts().get(me).unwrap().vars.velocity, end_velocity);
+}
+
 /// GAP-004: the touches the movement reports with a `deltavelocity` are delivered while the
 /// player's velocity is that impact velocity (`SV_ProcessImpacts`), and the velocity the
 /// command ended with is back afterwards.
