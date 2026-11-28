@@ -1734,7 +1734,10 @@ impl GameEntity for Light {
             return false;
         }
         self.style = atoi(key_str(keys, "style").unwrap_or("0")).clamp(0, 63) as u8;
-        self.pattern = key_str(keys, "pattern").unwrap_or("m").to_string();
+        self.pattern = key_str(keys, "pattern")
+            .filter(|p| !p.is_empty())
+            .unwrap_or("m")
+            .to_string();
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };

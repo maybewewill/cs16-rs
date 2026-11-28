@@ -1365,6 +1365,7 @@ pub(crate) fn spawn(
     if let Some(v) = eng.ent_mut(id) {
         v.solid = SOLID_SLIDEBOX;
         v.movetype = MOVETYPE_WALK;
+        v.colormap = id.index;
         v.health = 100.0;
         v.flags &= FL_PROXY;
         v.flags |= FL_CLIENT;
