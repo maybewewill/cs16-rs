@@ -158,6 +158,12 @@ const ENT_MODE_TRANS_COLOR: f32 = 1.0;
 const ENT_MODE_ADD: f32 = 2.0;
 const ENT_MODE_TRANS_ALPHA: f32 = 3.0;
 const ENT_MODE_BLEND: f32 = 4.0;
+/// `kRenderGlow` brush: blended like `kRenderTransTexture` but never fogged.
+const ENT_MODE_GLOW: f32 = 5.0;
+/// `EntityUniforms::params.w` bit: draw without the baked lightmap (full bright).
+const ENT_FLAG_UNLIT: f32 = 1.0;
+/// `EntityUniforms::params.w` bit: no fog on this entity.
+const ENT_FLAG_NO_FOG: f32 = 2.0;
 
 /// One brush entity after `prepare_entities`, ready for `draw_entities`.
 pub struct PreparedBrushEntity {
@@ -194,10 +200,27 @@ fn entity_shader_params(
         EntRenderMode::TransColor => ([color[0], color[1], color[2], amt], ENT_MODE_TRANS_COLOR),
         EntRenderMode::TransAdd => ([1.0, 1.0, 1.0, blend], ENT_MODE_ADD),
         EntRenderMode::TransAlpha => ([1.0; 4], ENT_MODE_TRANS_ALPHA),
-        EntRenderMode::TransTexture | EntRenderMode::Glow => {
-            ([1.0, 1.0, 1.0, blend], ENT_MODE_BLEND)
-        }
+        EntRenderMode::TransTexture => ([1.0, 1.0, 1.0, blend], ENT_MODE_BLEND),
+        EntRenderMode::Glow => ([1.0, 1.0, 1.0, blend], ENT_MODE_GLOW),
     }
+}
+
+/// `EntityUniforms::params.w` of a brush entity: retail draws `kRenderTransTexture`, `kRenderGlow`
+/// and `kRenderTransAdd` brush faces without the lightmap (`R_SetRenderMode` leaves the colour
+/// at `1` / the render amount), and fogs everything except `kRenderGlow` / `kRenderTransAdd`.
+fn entity_render_flags(mode: EntRenderMode) -> f32 {
+    use crate::render::fog::{FogApplication, FogDrawClass, fog_application};
+    let mut flags = 0.0;
+    if matches!(
+        mode,
+        EntRenderMode::TransAdd | EntRenderMode::TransTexture | EntRenderMode::Glow
+    ) {
+        flags += ENT_FLAG_UNLIT;
+    }
+    if fog_application(FogDrawClass::BrushEntity(mode)) == FogApplication::None {
+        flags += ENT_FLAG_NO_FOG;
+    }
+    flags
 }
 
 fn create_entity_buffer(
@@ -488,6 +511,8 @@ pub struct BspRenderer {
     lightmap_upload_scratch: Vec<u8>,
     last_lightmap_metrics: LightmapUploadMetrics,
     frame_upload_bytes: u64,
+    /// `gl_alphamin`: alpha-test threshold of `kRenderTransAlpha` brush entities.
+    alpha_min: f32,
 }
 
 impl BspRenderer {
@@ -713,6 +738,7 @@ impl BspRenderer {
             lightmap_upload_scratch: Vec::new(),
             last_lightmap_metrics: LightmapUploadMetrics::default(),
             frame_upload_bytes: 0,
+            alpha_min: 0.25,
         }
     }
 
@@ -734,6 +760,15 @@ impl BspRenderer {
 
     pub fn lights_buffer(&self) -> &wgpu::Buffer {
         &self.lights_buf
+    }
+
+    /// `gl_alphamin` (default `0.25`).
+    pub fn set_alpha_min(&mut self, alpha_min: f32) {
+        self.alpha_min = if alpha_min.is_finite() {
+            alpha_min.clamp(0.0, 1.0)
+        } else {
+            0.25
+        };
     }
 
     pub fn rebuild_pipelines(&mut self, device: &wgpu::Device, msaa_samples: u32) {
@@ -1346,7 +1381,7 @@ impl BspRenderer {
             let u = EntityUniforms {
                 model: d.matrix.to_cols_array_2d(),
                 color,
-                params: [mode, scroll, wave_h, 0.0],
+                params: [mode, scroll, wave_h, entity_render_flags(d.mode)],
             };
             let off = i * stride;
             if off + stride > self.ent_scratch_bytes.len() {
@@ -1540,7 +1575,12 @@ impl BspRenderer {
                 params.brightness,
                 if params.software_mode { 1.0 } else { 0.0 },
             ],
-            misc_params: [params.time_sec, params.debug_mode, params.wave_height, 0.0],
+            misc_params: [
+                params.time_sec,
+                params.debug_mode,
+                params.wave_height,
+                self.alpha_min,
+            ],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         queue.write_buffer(&self.lights_buf, 0, bytemuck::bytes_of(&params.lights));
@@ -2281,9 +2321,12 @@ mod tests {
         let (_, m) = entity_shader_params(EntRenderMode::TransAlpha, 0.5, 0.5, [1.0; 3]);
         assert_eq!(m, ENT_MODE_TRANS_ALPHA);
 
-        for mode in [EntRenderMode::TransTexture, EntRenderMode::Glow] {
+        for (mode, expected) in [
+            (EntRenderMode::TransTexture, ENT_MODE_BLEND),
+            (EntRenderMode::Glow, ENT_MODE_GLOW),
+        ] {
             let (c, m) = entity_shader_params(mode, 0.4, 0.8, [1.0; 3]);
-            assert_eq!(m, ENT_MODE_BLEND);
+            assert_eq!(m, expected);
             assert_eq!(c[3], 0.4);
         }
     }
@@ -2421,5 +2464,66 @@ mod tests {
             "de_dust2 180u shot GPU lightmap upload must be < 8 KiB, got {} bytes",
             m.uploaded_bytes
         );
+    }
+}
+
+#[cfg(test)]
+mod gap_137_tests {
+    use super::*;
+
+    #[test]
+    fn gap_137_translucent_brush_modes_render_unlit_and_additive_glow_skip_fog() {
+        for mode in [
+            EntRenderMode::TransAdd,
+            EntRenderMode::TransTexture,
+            EntRenderMode::Glow,
+        ] {
+            assert_eq!(
+                entity_render_flags(mode) as u32 & 1,
+                1,
+                "{mode:?} is drawn without the baked lightmap"
+            );
+        }
+        for mode in [
+            EntRenderMode::Normal,
+            EntRenderMode::TransAlpha,
+            EntRenderMode::TransColor,
+        ] {
+            assert_eq!(entity_render_flags(mode) as u32 & 1, 0, "{mode:?} stays lit");
+        }
+        // Retail turns `GL_FOG` off for kRenderGlow / kRenderTransAdd brush entities only.
+        assert_eq!(entity_render_flags(EntRenderMode::TransAdd) as u32 & 2, 2);
+        assert_eq!(entity_render_flags(EntRenderMode::Glow) as u32 & 2, 2);
+        assert_eq!(entity_render_flags(EntRenderMode::TransTexture) as u32 & 2, 0);
+        assert_eq!(entity_render_flags(EntRenderMode::TransAlpha) as u32 & 2, 0);
+    }
+
+    #[test]
+    fn gap_137_transalpha_uses_gl_alphamin_not_the_half_cutout() {
+        let src = include_str!("shaders/bsp.wgsl");
+        // The `{` 0.5 discard is skipped for TransAlpha (ent_mode 3), which tests `gl_alphamin`
+        // (misc_params.w, default 0.25) and writes opaque pixels (blending is off in retail).
+        assert!(src.contains("albedo.a <= u.misc_params.w"));
+        assert!(src.contains("} else if (in.flags & FLAG_ALPHATEST) != 0u && albedo.a < 0.5"));
+        assert_eq!(
+            entity_shader_params(EntRenderMode::TransAlpha, 0.5, 0.5, [1.0; 3]).1,
+            ENT_MODE_TRANS_ALPHA
+        );
+        let cv = cs_cvar::CVarRegistry::new_with_defaults();
+        assert_eq!(cv.get_f32("gl_alphamin"), 0.25);
+    }
+
+    #[test]
+    fn gap_137_masked_fence_mips_keep_edges_without_black_bleed() {
+        use crate::render::lighting::build_mip_level_alpha_weighted;
+        // 2x2 block: one opaque white texel, three transparent black ones.
+        let src = [
+            255, 255, 255, 255, 0, 0, 0, 0, //
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let (w, h, mip) = build_mip_level_alpha_weighted(&src, 2, 2);
+        assert_eq!((w, h), (1, 1));
+        assert_eq!(&mip[..3], &[255, 255, 255], "opaque colour is not darkened");
+        assert_eq!(mip[3], 63, "alpha is the plain average");
     }
 }

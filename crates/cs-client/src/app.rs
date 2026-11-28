@@ -199,6 +199,7 @@ pub struct Cs16App {
     vfs: Option<Vfs>,
     available_maps: Vec<String>,
     cvars: CVarRegistry,
+    fog_sync: cs_client::render::fog::FogSync,
     palette: VguiPalette,
     loc: Option<LocalizationTable>,
     audio: AudioEngine,
@@ -432,6 +433,7 @@ impl Cs16App {
             vfs,
             available_maps,
             cvars,
+            fog_sync: cs_client::render::fog::FogSync::default(),
             palette,
             loc,
             audio,
@@ -3443,6 +3445,7 @@ impl Cs16App {
                 predicted_view_anims: self.session.drain_view_anims(),
                 cl_lw: self.cvars.get_bool("cl_lw"),
                 corpsestay,
+                tracer: cs_client::render::particles::TracerParams::from_cvars(&self.cvars),
             };
             let angles = Vec3::new(
                 finite_or(self.camera.pitch_deg, 0.0),
@@ -4570,6 +4573,10 @@ impl Cs16App {
         if let Some((sky_vec, sky_color)) = movevars_sky {
             rt.renderer.set_sky_lighting(sky_vec, sky_color);
         }
+        rt.renderer
+            .set_glow_shell_freq(self.cvars.get_f32("r_glowshellfreq"));
+        rt.renderer
+            .set_gl_alphamin(self.cvars.get_f32("gl_alphamin"));
         let _ = self.session.with_custom_sprays(|sprays| {
             if !sprays.is_empty() {
                 rt.renderer.decals.sync_custom_spray_wads(sprays);
@@ -4684,11 +4691,7 @@ impl Cs16App {
                     vm.right_hand,
                 ));
             }
-            fog = if self.cvars.get_bool("gl_fog") {
-                v.fog
-            } else {
-                None
-            };
+            fog = self.fog_sync.sync(&mut self.cvars, v.fog);
             (
                 v.beams.as_slice(),
                 v.points.as_slice(),

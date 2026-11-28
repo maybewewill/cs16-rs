@@ -5,6 +5,9 @@
 pub mod bsp_renderer;
 pub mod decal_renderer;
 pub mod fsr;
+pub mod beam_geom;
+pub mod elights;
+pub mod fog;
 pub mod fx_renderer;
 pub mod gamma;
 pub mod lighting;
@@ -441,6 +444,8 @@ pub struct Renderer {
     map_wave_height: f32,
     sky_vec: Vec3,
     sky_color: Option<[f32; 3]>,
+    /// `r_glowshellfreq`.
+    glow_shell_freq: f32,
     pub fx: FxRenderer,
     pub fsr: FsrRenderer,
     pub rtx: RtxRenderer,
@@ -665,7 +670,7 @@ impl Renderer {
         let mdl_view = MdlRenderer::new(&device, format);
         let mdl_scene = MdlRenderer::new(&device, format);
         let sprites = SpriteRenderer::new(&device, format);
-        let fx = FxRenderer::new(&device, format);
+        let fx = FxRenderer::new(&device, &queue, format);
         let fsr = FsrRenderer::new(&device, format);
         let rtx = RtxRenderer::new(&device, &queue, backend, format);
         let egui_renderer = egui_wgpu::Renderer::new(
@@ -703,6 +708,7 @@ impl Renderer {
             map_wave_height: 0.0,
             sky_vec: DEFAULT_SKY_VEC,
             sky_color: None,
+            glow_shell_freq: 2.2,
             fx,
             fsr,
             rtx,
@@ -1169,6 +1175,16 @@ impl Renderer {
     pub fn set_sky_lighting(&mut self, sky_vec: Vec3, sky_color: Option<[f32; 3]>) {
         self.sky_vec = sky_vec.normalize_or(DEFAULT_SKY_VEC);
         self.sky_color = sky_color;
+    }
+
+    /// `gl_alphamin`: alpha-test threshold of `kRenderTransAlpha` brush entities.
+    pub fn set_gl_alphamin(&mut self, alpha_min: f32) {
+        self.bsp.set_alpha_min(alpha_min);
+    }
+
+    /// `r_glowshellfreq`: how fast the glow-shell chrome origin circles the model.
+    pub fn set_glow_shell_freq(&mut self, freq: f32) {
+        self.glow_shell_freq = if freq.is_finite() { freq } else { 2.2 };
     }
 
     /// Current `(sky_vec, sky_color)` sun lighting configuration.
@@ -1660,6 +1676,7 @@ impl Renderer {
                     flip_winding: vm.flip_winding,
                     attached_model: vm.attached_model,
                     xray_color: None,
+                    entity_index: 0,
                 };
                 let vm_params = MdlPassParams {
                     view_proj: vm_vp,
@@ -1682,7 +1699,9 @@ impl Renderer {
                     min_ambient_light: 24.0,
                     sky_vec: self.sky_vec,
                     sky_color: self.sky_color,
+                    glow_shell_freq: self.glow_shell_freq,
                 };
+                self.mdl_view.set_elights(scene.elights);
                 prepared_viewmodel = Some(self.mdl_view.prepare_studio(
                     &self.device,
                     &self.queue,
@@ -1741,6 +1760,7 @@ impl Renderer {
                                     .and_then(|h| self.models.get(h))
                                     .map(|e| e.name.as_str()),
                                 xray_color: d.xray_color,
+                                entity_index: d.entity_index,
                             },
                         )
                     })
@@ -1772,8 +1792,10 @@ impl Renderer {
                     min_ambient_light: 0.0,
                     sky_vec: self.sky_vec,
                     sky_color: self.sky_color,
+                    glow_shell_freq: self.glow_shell_freq,
                 };
                 if !studio.is_empty() {
+                    self.mdl_scene.set_elights(scene.elights);
                     prepared_scene_studio = Some(self.mdl_scene.prepare_studio(
                         &self.device,
                         &self.queue,
@@ -1855,6 +1877,8 @@ impl Renderer {
             self.fx.prepare(
                 &self.device,
                 &self.queue,
+                scene.vfs,
+                &self.models,
                 &fx_params,
                 scene.beams,
                 scene.points,
