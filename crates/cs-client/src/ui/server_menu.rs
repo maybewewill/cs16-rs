@@ -6,11 +6,9 @@ use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 use cs_assets::vgui_scripts::TitlesTable;
 use cs_vfs::Vfs;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use egui::{Color32, Pos2, Rect, Vec2};
 
 use crate::ui::vgui2::{VguiRuntime, VguiTextDrawOpts};
-
-const AMBER: Color32 = Color32::from_rgb(255, 176, 0);
 
 fn resolve_inline_with_titles(
     text: &str,
@@ -37,6 +35,16 @@ fn resolve_inline_with_titles(
     cur
 }
 
+/// Retail `CHudMenu` keeps at most 511 characters of the menu text (`strncpy(.., 0x200)` with a
+/// forced terminator at the last byte).
+const MENU_TEXT_MAX: usize = 511;
+/// One drawn segment is at most 79 characters (`char Destination[80]`).
+const MENU_SEGMENT_MAX: usize = 79;
+/// Retail left margin of the menu text.
+const MENU_LEFT_X: i32 = 20;
+/// Smallest line height retail uses (`max(iCharHeight, 12)`).
+const MENU_MIN_LINE_H: i32 = 12;
+
 /// The lines of a menu text: `#Token` lines looked up, the colour escapes (`\w` white, `\y`
 /// yellow, `\r` red, `\d` grey, `\R` right-align) removed.
 pub fn menu_lines(raw: &str, loc: Option<&LocalizationTable>) -> Vec<String> {
@@ -49,20 +57,11 @@ pub fn menu_lines_with_titles(
     loc: Option<&LocalizationTable>,
     titles: Option<&TitlesTable>,
 ) -> Vec<String> {
-    let resolved = resolve_inline_with_titles(raw, loc, titles);
-    resolved
-        .lines()
+    menu_styled_lines_with_titles(raw, loc, titles)
+        .into_iter()
         .map(|line| {
-            let line = resolve_inline_with_titles(line, loc, titles);
-            let mut out = String::new();
-            let mut chars = line.chars().peekable();
-            while let Some(c) = chars.next() {
-                if c == '\\' && chars.peek().is_some_and(|n| "wyrdRWYD".contains(*n)) {
-                    chars.next();
-                } else {
-                    out.push(c);
-                }
-            }
+            let mut out: String = line.spans.iter().map(|(_, t)| t.as_str()).collect();
+            out.extend(line.right_spans.iter().map(|(_, t)| t.as_str()));
             out
         })
         .collect()
@@ -74,7 +73,8 @@ pub fn menu_key_enabled(keys: u16, digit: u8) -> bool {
     keys & (1 << bit) != 0
 }
 
-/// Parsed GoldSrc/AMX text menu span colour.
+/// Parsed GoldSrc/AMX text menu span colour (the exact `CHudMenu::Draw` RGB values of client.dll
+/// Build 10210).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuSpanColor {
     White,
@@ -86,19 +86,32 @@ pub enum MenuSpanColor {
 impl MenuSpanColor {
     pub fn to_color32(self) -> Color32 {
         match self {
-            Self::White => Color32::from_rgb(240, 240, 240),
+            Self::White => Color32::from_rgb(255, 255, 255),
             Self::Yellow => Color32::from_rgb(255, 210, 64),
-            Self::Red => Color32::from_rgb(255, 72, 56),
-            Self::Grey => Color32::from_rgb(138, 138, 138),
+            Self::Red => Color32::from_rgb(210, 24, 0),
+            Self::Grey => Color32::from_rgb(100, 100, 100),
         }
     }
 }
 
-/// One styled line of a GoldSrc/AMX Mod X menu: left colour spans plus optional `\R` right-aligned text.
+/// One styled line of a GoldSrc/AMX Mod X menu: left colour spans plus the `\R` right-aligned
+/// spans (each carrying the colour that was active where it was written).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledMenuLine {
     pub spans: Vec<(MenuSpanColor, String)>,
+    /// All right-aligned text of the line joined (`None` when the line has no `\R`).
     pub right: Option<String>,
+    pub right_spans: Vec<(MenuSpanColor, String)>,
+}
+
+impl StyledMenuLine {
+    fn empty() -> Self {
+        Self {
+            spans: Vec::new(),
+            right: None,
+            right_spans: Vec::new(),
+        }
+    }
 }
 
 /// Parse `ShowMenu` text preserving `\w` white, `\y` yellow, `\r` red, `\d` grey, and `\R` right-align.
@@ -106,152 +119,132 @@ pub fn menu_styled_lines(raw: &str, loc: Option<&LocalizationTable>) -> Vec<Styl
     menu_styled_lines_with_titles(raw, loc, None)
 }
 
-/// Parse `ShowMenu` text preserving GoldSrc/AMX colour spans while resolving `#Token`s via both
-/// `LocalizationTable` and `TitlesTable`.
+/// Parse `ShowMenu` text the way client.dll's `CHudMenu::Draw` does: the colour starts white and
+/// persists across lines; `\w \y \r \d` set it; `\R` switches the rest of the line to right
+/// aligned drawing; any other escape drops the backslash and the character after it; a segment
+/// keeps at most 79 characters and the whole text at most 511. Lines are split on `\n` exactly
+/// (a trailing newline yields a trailing empty line, which counts for vertical centring).
 pub fn menu_styled_lines_with_titles(
     raw: &str,
     loc: Option<&LocalizationTable>,
     titles: Option<&TitlesTable>,
 ) -> Vec<StyledMenuLine> {
     let resolved = resolve_inline_with_titles(raw, loc, titles);
-    let mut color = MenuSpanColor::Yellow;
-    resolved
-        .lines()
-        .map(|line| {
-            let line = resolve_inline_with_titles(line, loc, titles);
-            let mut spans: Vec<(MenuSpanColor, String)> = Vec::new();
-            let mut cur = String::new();
-            let mut right: Option<String> = None;
-            let mut chars = line.chars().peekable();
-            while let Some(c) = chars.next() {
-                if c == '\\'
-                    && let Some(&tag) = chars.peek()
-                    && "wyrdRWYD".contains(tag)
-                {
-                    chars.next();
-                    if tag == 'R' {
-                        if !cur.is_empty() {
-                            spans.push((color, std::mem::take(&mut cur)));
-                        }
-                        right = Some(String::new());
-                        continue;
-                    }
-                    let next_col = match tag {
-                        'w' | 'W' => MenuSpanColor::White,
-                        'y' | 'Y' => MenuSpanColor::Yellow,
-                        'r' => MenuSpanColor::Red,
-                        'd' | 'D' => MenuSpanColor::Grey,
-                        _ => color,
-                    };
-                    if next_col != color && !cur.is_empty() && right.is_none() {
-                        spans.push((color, std::mem::take(&mut cur)));
-                    }
-                    color = next_col;
-                } else if let Some(r) = right.as_mut() {
-                    r.push(c);
-                } else {
-                    cur.push(c);
+    let text: Vec<char> = resolved
+        .split('\n')
+        .map(|l| resolve_inline_with_titles(l, loc, titles))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(MENU_TEXT_MAX)
+        .collect();
+    let mut color = MenuSpanColor::White;
+    let mut lines = Vec::new();
+    let mut line = StyledMenuLine::empty();
+    let mut right_mode = false;
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c == '\n' {
+            lines.push(std::mem::replace(&mut line, StyledMenuLine::empty()));
+            right_mode = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            match text.get(i + 1) {
+                None => break,
+                Some('w') => color = MenuSpanColor::White,
+                Some('y') => color = MenuSpanColor::Yellow,
+                Some('r') => color = MenuSpanColor::Red,
+                Some('d') => color = MenuSpanColor::Grey,
+                Some('R') => {
+                    right_mode = true;
+                    line.right.get_or_insert_with(String::new);
                 }
+                Some(_) => {}
             }
-            if !cur.is_empty() {
-                spans.push((color, cur));
-            }
-            StyledMenuLine { spans, right }
-        })
-        .collect()
-}
-
-/// Draws the menu on the left of the screen with full AMX `\w`/`\y`/`\r`/`\d` colour spans and `\R` alignment.
-pub fn draw_styled_text_menu(ctx: &egui::Context, lines: &[StyledMenuLine], scale: f32) {
-    let screen = ctx.content_rect();
-    let font = FontId::proportional(14.0 * scale);
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("cs16_server_menu_styled"),
-    ));
-    let line_h = 18.0 * scale;
-    let width = 348.0 * scale;
-    let height = line_h * lines.len() as f32 + 20.0 * scale;
-    let rect = Rect::from_min_size(
-        Pos2::new(24.0 * scale, screen.center().y - height * 0.5),
-        Vec2::new(width, height),
-    );
-    painter.rect(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 172),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(188, 112, 0, 170)),
-        egui::StrokeKind::Inside,
-    );
-    let mut y = rect.top() + 10.0 * scale;
-    for line in lines {
-        let mut x = rect.left() + 12.0 * scale;
-        for (col, text) in &line.spans {
-            let galley = painter.layout_no_wrap(text.clone(), font.clone(), col.to_color32());
-            let adv = galley.size().x;
-            painter.galley(Pos2::new(x, y), galley, col.to_color32());
-            x += adv;
+            i += 2;
+            continue;
         }
-        if let Some(r_text) = &line.right {
-            painter.text(
-                Pos2::new(rect.right() - 12.0 * scale, y),
-                Align2::RIGHT_TOP,
-                r_text,
-                font.clone(),
-                MenuSpanColor::Yellow.to_color32(),
-            );
+        let start = i;
+        while i < text.len() && text[i] != '\n' && text[i] != '\\' {
+            i += 1;
         }
-        y += line_h;
+        let seg: String = text[start..i].iter().take(MENU_SEGMENT_MAX).collect();
+        if right_mode {
+            line.right.get_or_insert_with(String::new).push_str(&seg);
+            line.right_spans.push((color, seg));
+        } else {
+            line.spans.push((color, seg));
+        }
     }
+    lines.push(line);
+    lines
 }
 
-/// Draws the menu on the left of the screen, as the text menus of the original are.
-pub fn draw_text_menu(ctx: &egui::Context, lines: &[String], scale: f32) {
-    let screen = ctx.content_rect();
-    let font = FontId::proportional(14.0 * scale);
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("cs16_server_menu"),
-    ));
-    let line_h = 18.0 * scale;
-    let width = 330.0 * scale;
-    let height = line_h * lines.len() as f32 + 20.0 * scale;
-    let rect = Rect::from_min_size(
-        Pos2::new(24.0 * scale, screen.center().y - height * 0.5),
-        Vec2::new(width, height),
-    );
-    painter.rect(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 160),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(188, 112, 0, 160)),
-        egui::StrokeKind::Inside,
-    );
-    let mut y = rect.top() + 10.0 * scale;
+/// One positioned text run of the retail menu layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuRun {
+    pub text: String,
+    /// Left edge for left runs; right edge for right-aligned runs.
+    pub x: f32,
+    pub y: f32,
+    pub color: MenuSpanColor,
+    pub right: bool,
+}
+
+/// `CHudMenu::Draw` layout: lines start at x=20, line height `max(char_h, 12)` (+2 between lines),
+/// the block is centred as `H/2 - h*(newlines/2 + 3) - h/3`, and `\R` text is right-aligned to the
+/// screen centre (`ScreenWidth/2`), later right spans stacking leftwards.
+pub fn retail_menu_layout(
+    lines: &[StyledMenuLine],
+    screen_w: i32,
+    screen_h: i32,
+    char_h: i32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Vec<MenuRun> {
+    let h = char_h.max(MENU_MIN_LINE_H);
+    let newlines = lines.len().saturating_sub(1) as i32;
+    let mut y = screen_h / 2 - h * (newlines / 2 + 3) - h / 3;
+    let mut runs = Vec::new();
     for line in lines {
-        painter.text(
-            Pos2::new(rect.left() + 12.0 * scale, y),
-            Align2::LEFT_TOP,
-            line,
-            font.clone(),
-            AMBER,
-        );
-        y += line_h;
+        let mut x = MENU_LEFT_X as f32;
+        for (color, text) in &line.spans {
+            runs.push(MenuRun {
+                text: text.clone(),
+                x,
+                y: y as f32,
+                color: *color,
+                right: false,
+            });
+            x += measure(text);
+        }
+        let mut rx = (screen_w / 2) as f32;
+        for (color, text) in &line.right_spans {
+            runs.push(MenuRun {
+                text: text.clone(),
+                x: rx,
+                y: y as f32,
+                color: *color,
+                right: true,
+            });
+            rx -= measure(text);
+        }
+        y += h + 2;
     }
+    runs
 }
 
-/// Draws `ShowMenu` styled text using `TrackerScheme.res` `EngineFont` (`VguiFontAtlas`).
+/// Draws `ShowMenu` text exactly like retail `CHudMenu`: bare coloured text, no box, in the
+/// engine console font (`TrackerScheme.res` `EngineFont`, Mono-hinted `VguiFontAtlas`).
 pub fn draw_styled_text_menu_vgui(
     ctx: &egui::Context,
     runtime: &mut VguiRuntime,
     vfs: Option<&Vfs>,
     lines: &[StyledMenuLine],
-    scale: f32,
+    _scale: f32,
 ) {
-    if vfs.is_none() {
-        draw_styled_text_menu(ctx, lines, scale);
-        return;
-    }
     let screen = ctx.content_rect();
     let screen_h = screen.height().round().max(480.0) as u32;
     let tracker_fonts = runtime.tracker_scheme.fonts.clone();
@@ -259,138 +252,38 @@ pub fn draw_styled_text_menu_vgui(
         egui::Order::Foreground,
         egui::Id::unique("cs16_server_menu_styled"),
     ));
-    let sample_h = runtime
-        .font_atlas
+    let atlas = &mut runtime.font_atlas;
+    let char_h = atlas
         .measure_text(ctx, vfs, &tracker_fonts, "tracker", "EngineFont", screen_h, "Ay")
         .y
-        .max(18.0 * scale);
-    let line_h = sample_h.max(16.0);
-    let width = 348.0 * scale;
-    let height = line_h * lines.len() as f32 + 20.0 * scale;
-    let rect = Rect::from_min_size(
-        Pos2::new(24.0 * scale, screen.center().y - height * 0.5),
-        Vec2::new(width, height),
+        .round() as i32;
+    let runs = retail_menu_layout(
+        lines,
+        screen.width().round() as i32,
+        screen.height().round() as i32,
+        char_h,
+        |t| {
+            atlas
+                .measure_text(ctx, vfs, &tracker_fonts, "tracker", "EngineFont", screen_h, t)
+                .x
+        },
     );
-    painter.rect(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 172),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(188, 112, 0, 170)),
-        egui::StrokeKind::Inside,
-    );
-    let mut y = rect.top() + 10.0 * scale;
-    for line in lines {
-        let mut x = rect.left() + 12.0 * scale;
-        for (col, text) in &line.spans {
-            let sz = runtime.font_atlas.measure_text(
+    let line_h = char_h.max(MENU_MIN_LINE_H) as f32;
+    for run in runs {
+        let w = atlas
+            .measure_text(
                 ctx,
                 vfs,
                 &tracker_fonts,
                 "tracker",
                 "EngineFont",
                 screen_h,
-                text,
-            );
-            let span_r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(sz.x.max(4.0), line_h));
-            runtime.font_atlas.paint_text(
-                &painter,
-                ctx,
-                vfs,
-                &tracker_fonts,
-                "tracker",
-                "EngineFont",
-                screen_h,
-                span_r,
-                text,
-                col.to_color32(),
-                VguiTextDrawOpts {
-                    align: TextAlignment::NorthWest,
-                    process_hotkey: false,
-                    proportional_scale: false,
-                },
-            );
-            x += sz.x;
-        }
-        if let Some(r_text) = &line.right {
-            let r_sz = runtime.font_atlas.measure_text(
-                ctx,
-                vfs,
-                &tracker_fonts,
-                "tracker",
-                "EngineFont",
-                screen_h,
-                r_text,
-            );
-            let r_rect = Rect::from_min_size(
-                Pos2::new(rect.right() - 12.0 * scale - r_sz.x.max(4.0), y),
-                Vec2::new(r_sz.x.max(4.0), line_h),
-            );
-            runtime.font_atlas.paint_text(
-                &painter,
-                ctx,
-                vfs,
-                &tracker_fonts,
-                "tracker",
-                "EngineFont",
-                screen_h,
-                r_rect,
-                r_text,
-                MenuSpanColor::Yellow.to_color32(),
-                VguiTextDrawOpts {
-                    align: TextAlignment::NorthEast,
-                    process_hotkey: false,
-                    proportional_scale: false,
-                },
-            );
-        }
-        y += line_h;
-    }
-}
-
-/// Draws plain text `ShowMenu` fallback lines using `TrackerScheme.res` `EngineFont` (`VguiFontAtlas`).
-pub fn draw_text_menu_vgui(
-    ctx: &egui::Context,
-    runtime: &mut VguiRuntime,
-    vfs: Option<&Vfs>,
-    lines: &[String],
-    scale: f32,
-) {
-    if vfs.is_none() {
-        draw_text_menu(ctx, lines, scale);
-        return;
-    }
-    let screen = ctx.content_rect();
-    let screen_h = screen.height().round().max(480.0) as u32;
-    let tracker_fonts = runtime.tracker_scheme.fonts.clone();
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("cs16_server_menu"),
-    ));
-    let line_h = runtime
-        .font_atlas
-        .measure_text(ctx, vfs, &tracker_fonts, "tracker", "EngineFont", screen_h, "Ay")
-        .y
-        .max(18.0 * scale);
-    let width = 330.0 * scale;
-    let height = line_h * lines.len() as f32 + 20.0 * scale;
-    let rect = Rect::from_min_size(
-        Pos2::new(24.0 * scale, screen.center().y - height * 0.5),
-        Vec2::new(width, height),
-    );
-    painter.rect(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 160),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(188, 112, 0, 160)),
-        egui::StrokeKind::Inside,
-    );
-    let mut y = rect.top() + 10.0 * scale;
-    for line in lines {
-        let lr = Rect::from_min_size(
-            Pos2::new(rect.left() + 12.0 * scale, y),
-            Vec2::new(width - 24.0 * scale, line_h),
-        );
-        runtime.font_atlas.paint_text(
+                &run.text,
+            )
+            .x
+            .max(1.0);
+        let left = if run.right { run.x - w } else { run.x };
+        atlas.paint_text(
             &painter,
             ctx,
             vfs,
@@ -398,17 +291,36 @@ pub fn draw_text_menu_vgui(
             "tracker",
             "EngineFont",
             screen_h,
-            lr,
-            line,
-            AMBER,
+            Rect::from_min_size(Pos2::new(left, run.y), Vec2::new(w, line_h)),
+            &run.text,
+            run.color.to_color32(),
             VguiTextDrawOpts {
                 align: TextAlignment::NorthWest,
                 process_hotkey: false,
                 proportional_scale: false,
             },
         );
-        y += line_h;
     }
+}
+
+/// Plain-text menu fallback (a `VGUIMenu` the server sent while `_vgui_menus 0`): the same retail
+/// `CHudMenu` look as [`draw_styled_text_menu_vgui`] (white text, no box).
+pub fn draw_text_menu_vgui(
+    ctx: &egui::Context,
+    runtime: &mut VguiRuntime,
+    vfs: Option<&Vfs>,
+    lines: &[String],
+    scale: f32,
+) {
+    let styled: Vec<StyledMenuLine> = lines
+        .iter()
+        .map(|l| StyledMenuLine {
+            spans: vec![(MenuSpanColor::White, l.clone())],
+            right: None,
+            right_spans: Vec::new(),
+        })
+        .collect();
+    draw_styled_text_menu_vgui(ctx, runtime, vfs, &styled, scale);
 }
 
 #[cfg(test)]
@@ -447,5 +359,90 @@ mod tests {
         loc.insert_text("\"Tokens\"\n{\n\"Cstrike_TitlesTXT_Game_Commencing\" \"Game Commencing!\"\n}");
         let lines = menu_lines_with_titles("#Game_Commencing", Some(&loc), Some(&nested_titles));
         assert_eq!(lines, ["Game Commencing!"]);
+    }
+
+    #[test]
+    fn gap_175_parse_matches_retail_colour_state_machine() {
+        // Colour starts white and persists into the next line; `\R` right text keeps the colour
+        // active where it was written; unknown escapes swallow the backslash and the next char.
+        let l = menu_styled_lines("plain\n\\dgrey\\R\\y$100\nnext \\xhi", None);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].spans, [(MenuSpanColor::White, "plain".to_string())]);
+        assert_eq!(l[1].spans, [(MenuSpanColor::Grey, "grey".to_string())]);
+        assert_eq!(
+            l[1].right_spans,
+            [(MenuSpanColor::Yellow, "$100".to_string())]
+        );
+        // colour persists to the following line (retail never resets it mid-draw)
+        assert_eq!(
+            l[2].spans,
+            [
+                (MenuSpanColor::Yellow, "next ".to_string()),
+                (MenuSpanColor::Yellow, "hi".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn gap_175_disabled_row_price_is_grey_not_forced_yellow() {
+        let l = menu_styled_lines("\\d3. Item\\R$500", None);
+        assert_eq!(
+            l[0].right_spans,
+            [(MenuSpanColor::Grey, "$500".to_string())]
+        );
+        assert_eq!(
+            MenuSpanColor::Grey.to_color32(),
+            Color32::from_rgb(100, 100, 100)
+        );
+        assert_eq!(
+            MenuSpanColor::Red.to_color32(),
+            Color32::from_rgb(210, 24, 0)
+        );
+        assert_eq!(
+            MenuSpanColor::Yellow.to_color32(),
+            Color32::from_rgb(255, 210, 64)
+        );
+    }
+
+    #[test]
+    fn gap_175_layout_matches_chudmenu_draw() {
+        // 3 newlines -> h = max(15,12) = 15; y0 = 600/2 - 15*(3/2+3) - 15/3 = 300 - 60 - 5.
+        let l = menu_styled_lines("a\\wb\nc\\R$5\\y!\n\nd", None);
+        let runs = retail_menu_layout(&l, 800, 600, 15, |t| t.chars().count() as f32 * 7.0);
+        assert_eq!(runs[0].x, 20.0);
+        assert_eq!(runs[0].y, 235.0);
+        assert_eq!(runs[1].x, 20.0 + 7.0); // second span continues after the first
+        // line 2: right runs stack leftwards from ScreenWidth/2, one row (h + 2) lower.
+        let right: Vec<_> = runs.iter().filter(|r| r.right).collect();
+        assert_eq!(right[0].text, "$5");
+        assert_eq!(right[0].x, 400.0);
+        assert_eq!(right[0].y, 235.0 + 17.0);
+        assert_eq!(right[1].text, "!");
+        assert_eq!(right[1].x, 400.0 - 14.0);
+        // the empty line still consumes a row: "d" is two rows below line 2.
+        let d = runs.iter().find(|r| r.text == "d").unwrap();
+        assert_eq!(d.y, 235.0 + 17.0 * 3.0);
+        // tiny fonts are floored at 12px lines
+        let small = retail_menu_layout(&l, 800, 600, 8, |_| 1.0);
+        assert_eq!(small[0].y, (300 - 12 * 4 - 4) as f32);
+    }
+
+    #[test]
+    fn gap_175_segments_and_text_are_truncated_like_retail() {
+        let long = "x".repeat(200);
+        let l = menu_styled_lines(&long, None);
+        assert_eq!(l[0].spans[0].1.chars().count(), 79);
+        let big = format!("{}\n", "y".repeat(60)).repeat(20);
+        let total: usize = menu_styled_lines(&big, None)
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|(_, t)| t.chars().count())
+                    .sum::<usize>()
+                    + 1
+            })
+            .sum();
+        assert!(total <= 512 + 1, "menu text is capped at 511 chars: {total}");
     }
 }

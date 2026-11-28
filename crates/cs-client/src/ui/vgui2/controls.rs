@@ -6,10 +6,11 @@ use cs_assets::vgui_font::{MarlettGlyph, SchemeFontSet};
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
 use egui::{
-    Align, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, ScrollArea, Sense,
+    Align, Color32, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense,
     Stroke, TextureHandle, Vec2,
 };
 
+use super::font_atlas::VguiTextDrawOpts;
 use super::runtime::{VguiRuntime, VguiUiSound};
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 
@@ -33,6 +34,49 @@ pub struct VguiListPanelState {
     pub sort_col: usize,
     pub sort_dir: Option<ListSortDir>,
     pub selected_row: Option<usize>,
+}
+
+/// Orders `a` and `b` the way a VGUI2 `ListPanel` column sort does: numerically when both cells
+/// parse as numbers, otherwise case-insensitively as text.
+fn list_cell_cmp(a: &[String], b: &[String], col: usize) -> std::cmp::Ordering {
+    let va = a.get(col).map(String::as_str).unwrap_or("");
+    let vb = b.get(col).map(String::as_str).unwrap_or("");
+    match (va.parse::<f64>(), vb.parse::<f64>()) {
+        (Ok(na), Ok(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+        _ => va.to_ascii_lowercase().cmp(&vb.to_ascii_lowercase()),
+    }
+}
+
+/// The display order (indices into `rows`) of a `ListPanel` sorted on `col` (`None` keeps the
+/// insertion order). The sort is stable, as retail's `qsort`-with-index-tiebreak is.
+pub fn list_sort_order(
+    rows: &[Vec<String>],
+    sort: Option<(usize, ListSortDir)>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    if let Some((col, dir)) = sort {
+        order.sort_by(|&a, &b| {
+            let ord = list_cell_cmp(&rows[a], &rows[b], col);
+            match dir {
+                ListSortDir::Ascending => ord,
+                ListSortDir::Descending => ord.reverse(),
+            }
+        });
+    }
+    order
+}
+
+/// Header click: a new column sorts ascending, the same column toggles ascending/descending.
+pub fn next_list_sort(
+    current: Option<(usize, ListSortDir)>,
+    clicked_col: usize,
+) -> (usize, ListSortDir) {
+    match current {
+        Some((c, ListSortDir::Ascending)) if c == clicked_col => {
+            (clicked_col, ListSortDir::Descending)
+        }
+        _ => (clicked_col, ListSortDir::Ascending),
+    }
 }
 
 impl VguiListPanelState {
@@ -140,22 +184,6 @@ pub fn align_to_egui(a: TextAlignment) -> egui::Align2 {
     }
 }
 
-pub fn paint_marlett_glyph(
-    painter: &egui::Painter,
-    center: Pos2,
-    size: f32,
-    ch: char,
-    col: Color32,
-) {
-    painter.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        ch.to_string(),
-        FontId::new(size, FontFamily::Name("marlett".into())),
-        col,
-    );
-}
-
 pub fn draw_vgui_panel(
     painter: &egui::Painter,
     rect: Rect,
@@ -165,81 +193,6 @@ pub fn draw_vgui_panel(
 ) {
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     paint_vgui_bevel(painter, rect, !sunken, palette);
-}
-
-pub fn draw_vgui_label(
-    painter: &egui::Painter,
-    rect: Rect,
-    text: &str,
-    align: TextAlignment,
-    font: FontId,
-    color: Color32,
-) {
-    let anchor = align_to_egui(align);
-    let pos = match align {
-        TextAlignment::West | TextAlignment::NorthWest | TextAlignment::SouthWest => {
-            Pos2::new(rect.left() + 4.0, rect.center().y)
-        }
-        TextAlignment::East | TextAlignment::NorthEast | TextAlignment::SouthEast => {
-            Pos2::new(rect.right() - 4.0, rect.center().y)
-        }
-        _ => rect.center(),
-    };
-    painter.text(pos, anchor, text, font, color);
-}
-
-pub fn draw_vgui_button(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    text: &str,
-    default_btn: bool,
-    enabled: bool,
-    palette: VguiPalette,
-) -> egui::Response {
-    let resp = ui.allocate_rect(
-        rect,
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let down = resp.is_pointer_button_down_on();
-    let bg = if !enabled {
-        palette.control_bg
-    } else if down {
-        palette.window_bg
-    } else if resp.hovered() {
-        palette.control_dark_bg
-    } else {
-        palette.control_bg
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::ZERO, bg);
-    paint_vgui_bevel(p, rect, !down, palette);
-    if default_btn {
-        p.rect_stroke(
-            rect.shrink(2.0),
-            CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::BLACK),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let fg = if !enabled {
-        palette.dim_text
-    } else if resp.hovered() {
-        palette.bright_control_text
-    } else {
-        palette.base_text
-    };
-    p.text(
-        Pos2::new(rect.left() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(13.0),
-        fg,
-    );
-    resp
 }
 
 pub fn draw_vgui_image_panel(
@@ -260,186 +213,56 @@ pub fn draw_vgui_image_panel(
     }
 }
 
-pub fn draw_vgui_check_button(
+/// `RichText` console/log pane: newest lines stick to the bottom, drawn with the tracker scheme
+/// `Default` font from the hinted atlas (no egui galleys).
+pub fn draw_tracker_rich_text_rect(
     ui: &mut egui::Ui,
-    id: egui::Id,
-    checked: &mut bool,
-    label: &str,
-    palette: VguiPalette,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        let (box_rect, resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::click());
-        let p = ui.painter();
-        p.rect_filled(box_rect, CornerRadius::ZERO, palette.window_bg);
-        paint_vgui_bevel(p, box_rect, false, palette);
-        if resp.clicked() {
-            *checked = !*checked;
-            changed = true;
-        }
-        if *checked {
-            let fg = palette.bright_control_text;
-            let has_marlett = ui
-                .ctx()
-                .fonts(|f| f.definitions().font_data.contains_key("marlett"));
-            if has_marlett {
-                paint_marlett_glyph(p, box_rect.center(), 13.0, MarlettGlyph::CHECK, fg);
-            } else {
-                p.line_segment(
-                    [
-                        box_rect.left_top() + Vec2::new(3.0, 7.0),
-                        box_rect.center() + Vec2::new(-1.0, 3.0),
-                    ],
-                    Stroke::new(1.8, fg),
-                );
-                p.line_segment(
-                    [
-                        box_rect.center() + Vec2::new(-1.0, 3.0),
-                        box_rect.right_top() + Vec2::new(-3.0, 3.0),
-                    ],
-                    Stroke::new(1.8, fg),
-                );
-            }
-        }
-        if ui
-            .add(
-                egui::Label::new(RichText::new(label).color(palette.base_text))
-                    .sense(Sense::click()),
-            )
-            .clicked()
-        {
-            *checked = !*checked;
-            changed = true;
-        }
-    });
-    let _ = id;
-    changed
-}
-
-pub fn draw_vgui_list_panel(
-    ui: &mut egui::Ui,
-    id: &str,
-    state: &mut VguiListPanelState,
-    height: f32,
-    palette: VguiPalette,
-) -> Option<usize> {
-    let mut double_clicked = None;
-    let frame_resp = egui::Frame::NONE
-        .fill(palette.window_bg)
-        .stroke(Stroke::new(1.0, palette.border_dark))
-        .inner_margin(egui::Margin::same(2))
-        .show(ui, |ui| {
-            // Header row
-            let mut sort_req = None;
-            ui.horizontal(|ui| {
-                for (col_idx, col) in state.columns.iter().enumerate() {
-                    let marker = if state.sort_col == col_idx {
-                        match state.sort_dir {
-                            Some(ListSortDir::Ascending) => " ^",
-                            Some(ListSortDir::Descending) => " v",
-                            None => "",
-                        }
-                    } else {
-                        ""
-                    };
-                    let btn = egui::Button::new(
-                        RichText::new(format!("{}{marker}", col.name))
-                            .size(12.0)
-                            .color(palette.bright_text),
-                    )
-                    .min_size(Vec2::new(col.width as f32, 20.0))
-                    .corner_radius(CornerRadius::ZERO);
-                    if ui.add(btn).clicked() {
-                        sort_req = Some(col_idx);
-                    }
-                }
-            });
-            if let Some(col_idx) = sort_req {
-                state.sort_by(col_idx);
-            }
-            ui.separator();
-            ScrollArea::vertical()
-                .id_salt(id)
-                .max_height((height - 28.0).max(60.0))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for idx in 0..state.rows.len() {
-                        let is_sel = state.selected_row == Some(idx);
-                        let (row_rect, row_resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width().max(200.0), 19.0),
-                            Sense::click(),
-                        );
-                        if row_resp.clicked() {
-                            state.selected_row = Some(idx);
-                        }
-                        if row_resp.double_clicked() {
-                            state.selected_row = Some(idx);
-                            double_clicked = Some(idx);
-                        }
-                        if is_sel {
-                            ui.painter().rect_filled(
-                                row_rect,
-                                CornerRadius::ZERO,
-                                palette.selection_bg,
-                            );
-                        } else if row_resp.hovered() {
-                            ui.painter().rect_filled(
-                                row_rect,
-                                CornerRadius::ZERO,
-                                palette.control_dark_bg,
-                            );
-                        }
-                        let mut x = row_rect.left() + 4.0;
-                        let fg = if is_sel {
-                            palette.bright_text
-                        } else {
-                            palette.base_text
-                        };
-                        for (c_idx, col) in state.columns.iter().enumerate() {
-                            let val = state.rows[idx].get(c_idx).map(String::as_str).unwrap_or("");
-                            ui.painter().text(
-                                Pos2::new(x, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                val,
-                                FontId::proportional(12.5),
-                                fg,
-                            );
-                            x += col.width as f32 + 4.0;
-                        }
-                    }
-                });
-        });
-    paint_vgui_bevel(ui.painter(), frame_resp.response.rect, false, palette);
-    double_clicked
-}
-
-pub fn draw_vgui_rich_text(
-    ui: &mut egui::Ui,
-    id: &str,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    rect: Rect,
     state: &VguiRichTextState,
-    height: f32,
-    palette: VguiPalette,
 ) {
-    let resp = egui::Frame::NONE
-        .fill(palette.window_bg)
-        .inner_margin(egui::Margin::same(6))
-        .show(ui, |ui| {
-            ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(height.max(48.0))
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (line, [r, g, b, a]) in &state.lines {
-                        ui.label(
-                            RichText::new(line)
-                                .monospace()
-                                .color(Color32::from_rgba_unmultiplied(*r, *g, *b, *a)),
-                        );
-                    }
-                });
-        });
-    paint_vgui_bevel(ui.painter(), resp.response.rect, false, palette);
+    let r = Rect::from_min_max(
+        Pos2::new(rect.left().round(), rect.top().round()),
+        Pos2::new(rect.right().round(), rect.bottom().round()),
+    );
+    ui.painter()
+        .rect_filled(r, CornerRadius::ZERO, tc.palette.window_bg);
+    paint_tracker_bevel_rect(ui.painter(), r, false, tc.palette);
+    let inner = r.shrink((4.0 * tc.scale).round().max(2.0));
+    let fonts = rt.tracker_scheme.fonts.clone();
+    let line_h = rt
+        .font_atlas
+        .measure_text(tc.ctx, tc.vfs, &fonts, "tracker", "Default", tc.screen_h, "Ay")
+        .y
+        .max(12.0)
+        .round();
+    let max_lines = ((inner.height() / line_h).floor() as usize).max(1);
+    let first = state.lines.len().saturating_sub(max_lines);
+    let clipped = ui.painter().with_clip_rect(inner);
+    for (i, (line, [cr, cg, cb, ca])) in state.lines[first..].iter().enumerate() {
+        let row = Rect::from_min_size(
+            Pos2::new(inner.left(), inner.top() + i as f32 * line_h),
+            Vec2::new(inner.width(), line_h),
+        );
+        rt.font_atlas.paint_text(
+            &clipped,
+            tc.ctx,
+            tc.vfs,
+            &fonts,
+            "tracker",
+            "Default",
+            tc.screen_h,
+            row,
+            line,
+            Color32::from_rgba_unmultiplied(*cr, *cg, *cb, *ca),
+            VguiTextDrawOpts {
+                align: TextAlignment::NorthWest,
+                process_hotkey: false,
+                proportional_scale: false,
+            },
+        );
+    }
 }
 
 pub fn draw_vgui_progress_bar(
@@ -462,62 +285,6 @@ pub fn draw_vgui_progress_bar(
         painter.rect_filled(b, CornerRadius::ZERO, palette.bright_control_text);
         x += block_w + gap;
     }
-}
-
-pub fn draw_vgui_combo_box(
-    ui: &mut egui::Ui,
-    id: &str,
-    state: &mut VguiComboState,
-    width: f32,
-    palette: VguiPalette,
-) -> bool {
-    let mut changed = false;
-    let cur = state.selected_text().to_string();
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(RichText::new(cur).color(palette.base_text))
-        .show_ui(ui, |ui| {
-            for (i, item) in state.items.iter().enumerate() {
-                if ui.selectable_label(state.selected == i, item).clicked() {
-                    state.selected = i;
-                    changed = true;
-                }
-            }
-        });
-    changed
-}
-
-pub fn draw_vgui_slider(
-    ui: &mut egui::Ui,
-    state: &mut VguiSliderState,
-    label: &str,
-    palette: VguiPalette,
-) -> bool {
-    ui.horizontal(|ui| {
-        if !label.is_empty() {
-            ui.label(RichText::new(label).color(palette.base_text));
-        }
-        ui.add(egui::Slider::new(&mut state.value, state.min..=state.max).show_value(true))
-            .changed()
-    })
-    .inner
-}
-
-pub fn draw_vgui_text_entry(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    password: bool,
-    numeric_only: bool,
-    width: f32,
-) -> bool {
-    let te = egui::TextEdit::singleline(text)
-        .password(password)
-        .desired_width(width);
-    let resp = ui.add(te);
-    if resp.changed() && numeric_only {
-        text.retain(|c| c.is_ascii_digit() || c == '.' || c == '-');
-    }
-    resp.changed()
 }
 
 pub fn draw_vgui_property_sheet(
@@ -1465,13 +1232,67 @@ pub fn draw_tracker_list_panel_rect(
         Vec2::new((inner.width() - sb_w).max(20.0), hdr_h),
     );
     let fonts = rt.tracker_scheme.fonts.clone();
+    let list_id = ui.make_persistent_id(id_salt);
+    let sort_id = list_id.with("sort");
+    let mut sort: Option<(usize, ListSortDir)> = tc
+        .ctx
+        .data(|d| d.get_temp::<(usize, bool)>(sort_id))
+        .map(|(c, asc)| {
+            (
+                c,
+                if asc {
+                    ListSortDir::Ascending
+                } else {
+                    ListSortDir::Descending
+                },
+            )
+        });
     let mut col_x = hdr_rect.left() + (6.0 * s).round();
-    for (title, w_unscaled) in columns {
+    for (col_idx, (title, w_unscaled)) in columns.iter().enumerate() {
         let cw = (*w_unscaled * s).round();
         let crect = Rect::from_min_size(
             Pos2::new(col_x, hdr_rect.top() - 1.0),
             Vec2::new(cw, hdr_h + 2.0),
         );
+        // Retail `ListPanel` sorts on header click (ascending, then descending on a repeat).
+        let hdr_hit = ui.interact(crect, list_id.with(("hdr", col_idx)), Sense::click());
+        if hdr_hit.clicked() {
+            sort = Some(next_list_sort(sort, col_idx));
+            tc.ctx.data_mut(|d| {
+                d.insert_temp(
+                    sort_id,
+                    (
+                        sort.map_or(0, |(c, _)| c),
+                        sort.is_none_or(|(_, dir)| dir == ListSortDir::Ascending),
+                    ),
+                )
+            });
+        }
+        if let Some((sc, dir)) = sort
+            && sc == col_idx
+        {
+            let ac = Pos2::new(crect.right() - (8.0 * s).round(), crect.center().y);
+            let h = (2.5 * s).round().max(2.0);
+            let w = (3.5 * s).round().max(2.5);
+            let pts = if dir == ListSortDir::Ascending {
+                vec![
+                    Pos2::new(ac.x, ac.y - h),
+                    Pos2::new(ac.x + w, ac.y + h),
+                    Pos2::new(ac.x - w, ac.y + h),
+                ]
+            } else {
+                vec![
+                    Pos2::new(ac.x - w, ac.y - h),
+                    Pos2::new(ac.x + w, ac.y - h),
+                    Pos2::new(ac.x, ac.y + h),
+                ]
+            };
+            p.add(egui::Shape::convex_polygon(
+                pts,
+                tc.palette.bright_control_text,
+                Stroke::NONE,
+            ));
+        }
         rt.font_atlas.paint_text_with_scale(
             p,
             tc.ctx,
@@ -1492,7 +1313,7 @@ pub fn draw_tracker_list_panel_rect(
 
     let body_rect = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + hdr_h), inner.max);
     let mut double_clicked = None;
-    let list_id = ui.make_persistent_id(id_salt);
+    let order = list_sort_order(rows, sort);
     let scroll_id = list_id.with("scroll_off");
     let visible_rows = ((body_rect.height() / row_h).floor() as usize).max(1);
     let max_off = rows.len().saturating_sub(visible_rows);
@@ -1526,10 +1347,12 @@ pub fn draw_tracker_list_panel_rect(
         Pos2::new(body_rect.right() - sb_w, body_rect.bottom()),
     ));
     for vis_idx in 0..=visible_rows {
-        let r_idx = scroll_off + vis_idx;
-        if r_idx >= rows.len() {
+        let disp_idx = scroll_off + vis_idx;
+        if disp_idx >= rows.len() {
             break;
         }
+        // `selected_row` and the returned double-click are indices into `rows`, not display rows.
+        let r_idx = order[disp_idx];
         let ry = body_rect.top() + vis_idx as f32 * row_h;
         let row_r = Rect::from_min_size(
             Pos2::new(body_rect.left(), ry),
@@ -1727,4 +1550,106 @@ pub fn draw_tracker_radio_button_rect(
         s,
     );
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Vec<Vec<String>> {
+        [("b", "10"), ("a", "9"), ("c", "100")]
+            .iter()
+            .map(|(n, v)| vec![(*n).to_string(), (*v).to_string()])
+            .collect()
+    }
+
+    #[test]
+    fn gap_162_list_header_click_sorts_ascending_then_toggles_descending() {
+        let r = rows();
+        assert_eq!(list_sort_order(&r, None), [0, 1, 2]);
+        let first = next_list_sort(None, 0);
+        assert_eq!(first, (0, ListSortDir::Ascending));
+        assert_eq!(list_sort_order(&r, Some(first)), [1, 0, 2]); // a b c
+        let second = next_list_sort(Some(first), 0);
+        assert_eq!(second, (0, ListSortDir::Descending));
+        assert_eq!(list_sort_order(&r, Some(second)), [2, 0, 1]); // c b a
+        // Another column starts ascending again, numerically (9 < 10 < 100).
+        let other = next_list_sort(Some(second), 1);
+        assert_eq!(other, (1, ListSortDir::Ascending));
+        assert_eq!(list_sort_order(&r, Some(other)), [1, 0, 2]);
+    }
+
+    #[test]
+    fn gap_162_list_panel_header_click_reorders_rows_and_keeps_original_indices() {
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::new();
+        let palette = VguiPalette::from(cs_assets::scheme::VguiColors::default());
+        let data = rows();
+        let list = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0));
+        let mut selected: Option<usize> = None;
+        let mut frame = |events: Vec<egui::Event>, selected: &mut Option<usize>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let c = ui.ctx().clone();
+                let tc = TrackerCtx {
+                    ctx: &c,
+                    vfs: None,
+                    palette,
+                    screen_h: 480,
+                    scale: 1.0,
+                };
+                draw_tracker_list_panel_rect(
+                    ui,
+                    &mut rt,
+                    &tc,
+                    "t_list",
+                    list,
+                    &[("Name", 120.0), ("Value", 60.0)],
+                    &data,
+                    selected,
+                );
+            });
+            out.textures_delta.clear();
+        };
+        let click = |pos: Pos2| {
+            [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ]
+        };
+        frame(vec![], &mut selected);
+        // Click the "Name" header, then the first body row: it must be row "a" (index 1).
+        for ev in click(Pos2::new(40.0, 20.0)) {
+            frame(ev, &mut selected);
+        }
+        frame(vec![], &mut selected);
+        for ev in click(Pos2::new(40.0, 10.0 + 1.0 + 22.0 + 9.0)) {
+            frame(ev, &mut selected);
+        }
+        assert_eq!(selected, Some(1), "first sorted row is 'a' = original index 1");
+        // Second header click -> descending: the first row is now "c" (index 2).
+        for ev in click(Pos2::new(40.0, 20.0)) {
+            frame(ev, &mut selected);
+        }
+        frame(vec![], &mut selected);
+        for ev in click(Pos2::new(40.0, 10.0 + 1.0 + 22.0 + 9.0)) {
+            frame(ev, &mut selected);
+        }
+        assert_eq!(selected, Some(2));
+    }
 }

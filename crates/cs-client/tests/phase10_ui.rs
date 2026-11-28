@@ -37,7 +37,7 @@ use cs_client::ui::screens::{
     VguiMenuKind, dialogs::DemoTransportState, dialogs::PlayerListDialogUi,
 };
 use cs_client::ui::server_menu::{
-    MenuSpanColor, draw_styled_text_menu, menu_key_enabled, menu_styled_lines,
+    MenuSpanColor, menu_key_enabled, menu_styled_lines, retail_menu_layout,
 };
 use cs_client::ui::vgui_assets::ClientPalette;
 use cs_client::ui::vgui_theme::VguiPalette;
@@ -46,7 +46,7 @@ use cs_client::ui::vgui2::controls::{
 };
 use cs_client::ui::vgui2::{
     HtmlBlock, VguiEvent, VguiRuntime, client_ui_viewport, install_marlett_into_egui,
-    install_scheme_fonts_into_egui, paint_html_doc, parse_html_doc,
+    install_scheme_fonts_into_egui, paint_html_doc_vgui, parse_html_doc, VguiSchemeKind,
 };
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, draw_crosshair, draw_crosshair_vgui,
@@ -867,7 +867,7 @@ fn ui_screen_motd_html_parses_tags_colors_and_renders_res() {
     let mut rt = VguiRuntime::new();
     let out = run_egui_frame(|ctx| {
         egui::Area::new(egui::Id::unique("test_html")).show(ctx, |ui| {
-            paint_html_doc(ui, &doc);
+            paint_html_doc_vgui(ui, &doc, &mut rt, None, VguiSchemeKind::Tracker, 768);
         });
         let closed = motd.show(
             ctx,
@@ -1307,17 +1307,15 @@ fn ui_hud_text_menus_showmenu_parses_amx_colors_and_right_align() {
     let lines = menu_styled_lines("\\yAMX Mod\\n\n\\w1. \\rAK-47\\R$2500", None);
     assert_eq!(
         lines[0].spans[0],
-        (MenuSpanColor::Yellow, "AMX Mod\\n".into())
+        (MenuSpanColor::Yellow, "AMX Mod".into())
     );
     assert!(lines[1].spans.iter().any(|(c, _)| *c == MenuSpanColor::Red));
     assert_eq!(lines[1].right.as_deref(), Some("$2500"));
     assert!(menu_key_enabled(0b11, 1));
     assert!(!menu_key_enabled(0b11, 3));
 
-    let out = run_egui_frame(|ctx| {
-        draw_styled_text_menu(ctx, &lines, 1.0);
-    });
-    assert!(out > 0);
+    let runs = retail_menu_layout(&lines, 1024, 768, 14, |t| t.len() as f32 * 6.0);
+    assert!(runs.iter().any(|r| r.right && r.text == "$2500"));
 }
 
 #[test]
@@ -2111,4 +2109,137 @@ fn ui_main_buy_menu_ammo_captions_fit_single_line_without_clipping() {
             );
         }
     }
+}
+
+/// Counts egui text shapes that would actually be visible (non-transparent): the smooth,
+/// anti-aliased `FontId`/`RichText` rendering retail never has.
+fn visible_egui_text(out: &egui::FullOutput) -> Vec<String> {
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t)
+                if t.override_text_color != Some(egui::Color32::TRANSPARENT)
+                    && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0) =>
+            {
+                Some(t.galley.text().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gap_162_main_screens_emit_no_visible_egui_text() {
+    let palette = palette();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::new(1280.0, 720.0),
+        )),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut rt = VguiRuntime::new();
+    let mut cvars = CVarRegistry::new_with_defaults();
+    cvars.info("log line");
+    let maps = vec!["de_dust2".to_string()];
+
+    let mut console = ConsoleUi::default();
+    console.open();
+    let mut opts = OptionsUi::default();
+    opts.open = true;
+    opts.tab = OptionsTab::Multiplayer;
+    let mut menu = MainMenuUi::default();
+    menu.new_game_open = true;
+    let mut browser = ServerBrowserUi::default();
+    browser.open = true;
+    browser.tab = ServerBrowserTab::Favorites;
+    browser.add_favorite(ServerBrowserEntry {
+        addr: "10.0.0.1:27015".into(),
+        name: "Test server".into(),
+        game: "Counter-Strike".into(),
+        map: "de_dust2".into(),
+        players: 3,
+        max_players: 16,
+        ping_ms: 40,
+        password: true,
+        vac: true,
+        spectate_port: false,
+    });
+    let mut password = ServerPasswordUi {
+        open: true,
+        target_addr: "10.0.0.1:27015".into(),
+        password: String::new(),
+    };
+    let mut loading = LoadingDialogUi {
+        visible: true,
+        status_text: "Connecting".into(),
+        ..Default::default()
+    };
+
+    let mut out = ctx.run_ui(raw, |ui| {
+        let c = ui.ctx();
+        console.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &ConsoleRenderCtx {
+                vfs: None,
+                loc: None,
+                available_maps: &maps,
+                palette,
+                steam_icon: None,
+            },
+        );
+        opts.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &OptionsRenderCtx {
+                vfs: None,
+                loc: None,
+                palette,
+                steam_icon: None,
+            },
+        );
+        menu.show(
+            c,
+            &mut rt,
+            &mut cvars,
+            &MainMenuRenderCtx {
+                vfs: None,
+                loc: None,
+                available_maps: &maps,
+                in_game: false,
+                bg_texture: None,
+                steam_icon: None,
+                palette,
+            },
+        );
+        browser.show(
+            c,
+            &mut rt,
+            &cs_client::ui::screens::ServerBrowserRenderCtx {
+                vfs: None,
+                loc: None,
+                palette,
+                steam_icon: None,
+            },
+        );
+        let d = DialogRenderCtx {
+            vfs: None,
+            loc: None,
+            palette,
+            steam_icon: None,
+        };
+        password.show(c, &mut rt, &d);
+        loading.show(c, &mut rt, &d);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() > 50, "screens must actually draw");
+    let leaked = visible_egui_text(&out);
+    assert!(
+        leaked.is_empty(),
+        "visible smooth egui text leaked on screens: {leaked:?}"
+    );
 }

@@ -199,16 +199,21 @@ pub fn vgui_tab(ui: &mut egui::Ui, label: &str, selected: bool, palette: VguiPal
     } else {
         palette.window_bg
     };
-    let btn = egui::Button::new(egui::RichText::new(label).color(text_color))
-        .fill(fill)
-        .corner_radius(CornerRadius::ZERO)
-        .stroke(Stroke::new(
-            1.0,
-            if selected {
+    crate::ui::vgui2::fallback_text::button(
+        ui,
+        label,
+        13.0,
+        crate::ui::vgui2::fallback_text::ButtonStyle {
+            text: text_color,
+            fill,
+            fill_hover: palette.control_dark_bg,
+            border: if selected {
                 palette.border_bright
             } else {
                 palette.border_dark
             },
-        ));
-    ui.add(btn).clicked()
+        },
+        egui::Vec2::new(0.0, 20.0),
+    )
+    .clicked()
 }

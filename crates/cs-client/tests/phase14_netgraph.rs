@@ -82,11 +82,14 @@ fn run_frame(mut draw: impl FnMut(&egui::Context)) -> CapturedOutput {
         texts: Vec::new(),
         rects: Vec::new(),
     };
+    // Telemetry text is drawn as hinted VGUI2 glyph meshes; the painter records each run.
+    cs_client::ui::vgui2::fallback_text::set_capture(true);
     for _ in 0..2 {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 768.0))),
             ..Default::default()
         };
+        let _ = cs_client::ui::vgui2::fallback_text::take_painted();
         ctx.begin_pass(input);
         draw(&ctx);
         let mut full = ctx.end_pass();
@@ -95,6 +98,9 @@ fn run_frame(mut draw: impl FnMut(&egui::Context)) -> CapturedOutput {
         final_out.rects.clear();
         for ClippedShape { shape, .. } in &full.shapes {
             collect_shape(shape, &mut final_out);
+        }
+        for run in cs_client::ui::vgui2::fallback_text::take_painted() {
+            final_out.texts.push((run.text, run.rect.min));
         }
     }
     final_out

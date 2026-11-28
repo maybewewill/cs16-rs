@@ -19,13 +19,14 @@ use egui::{
 
 use crate::ui::vgui_theme::{VguiPalette, paint_vgui_bevel};
 use crate::ui::vgui2::controls::{
-    VguiComboState, VguiControlState, VguiListPanelState, VguiPropertySheetState,
-    VguiRichTextState, VguiSliderState, draw_vgui_check_button, draw_vgui_combo_box,
-    draw_vgui_image_panel, draw_vgui_list_panel, draw_vgui_panel, draw_vgui_progress_bar,
-    draw_vgui_property_sheet, draw_vgui_rich_text, draw_vgui_slider, draw_vgui_text_entry,
+    TrackerCtx, VguiComboState, VguiControlState, VguiListPanelState, VguiPropertySheetState,
+    VguiRichTextState, VguiSliderState, draw_tracker_check_button_rect,
+    draw_tracker_combo_box_rect, draw_tracker_list_panel_rect, draw_tracker_rich_text_rect,
+    draw_tracker_slider_rect, draw_tracker_text_entry_rect, draw_vgui_image_panel,
+    draw_vgui_panel, draw_vgui_progress_bar, draw_vgui_property_sheet,
 };
 use crate::ui::vgui2::font_atlas::{VguiFontAtlas, VguiTextDrawOpts};
-use crate::ui::vgui2::html::{paint_html_doc, parse_html_doc};
+use crate::ui::vgui2::html::{paint_html_doc_vgui, parse_html_doc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VguiSchemeKind {
@@ -317,6 +318,7 @@ impl VguiRuntime {
         self.client_scheme = VguiScheme::load_client(vfs);
         self.scheme_fonts = self.tracker_scheme.fonts.clone();
         self.font_atlas.clear();
+        super::fallback_text::configure(Some(vfs), &self.scheme_fonts);
     }
 
     pub fn scheme(&self, kind: VguiSchemeKind) -> &VguiScheme {
@@ -369,6 +371,7 @@ impl VguiRuntime {
         self.textures.clear();
         self.brand_panel_logo = None;
         self.font_atlas.clear();
+        super::fallback_text::clear();
     }
 
     /// Load or fetch cached `.res` document from VFS (automatically picks up custom server `.res` layers).
@@ -1260,6 +1263,13 @@ impl VguiRuntime {
         let specs = self.docs.get(&key).cloned();
         let screen_h = ui.ctx().content_rect().height().round().max(480.0) as u32;
         let ctx = ui.ctx().clone();
+        let tc = TrackerCtx {
+            ctx: &ctx,
+            vfs,
+            palette,
+            screen_h,
+            scale: 1.0,
+        };
         let mut out = Vec::new();
         for n in &nodes {
             if !n.visible {
@@ -1399,16 +1409,16 @@ impl VguiRuntime {
                         Some(VguiControlState::Check(b)) => *b,
                         _ => false,
                     };
-                    let mut toggled = false;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        toggled = draw_vgui_check_button(
-                            ui,
-                            egui::Id::unique(("vgui_chk", &key)),
-                            &mut checked,
-                            &n.label,
-                            palette,
-                        );
-                    });
+                    let toggled = draw_tracker_check_button_rect(
+                        ui,
+                        self,
+                        &tc,
+                        &format!("vgui_chk_{key}"),
+                        rect,
+                        &mut checked,
+                        &n.label,
+                        n.enabled,
+                    );
                     if toggled {
                         self.states.insert(key, VguiControlState::Check(checked));
                         self.ui_sounds.push(VguiUiSound::Click);
@@ -1427,10 +1437,19 @@ impl VguiRuntime {
                             max: 1.0,
                         },
                     };
-                    let mut changed = false;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        changed = draw_vgui_slider(ui, &mut st, &n.label, palette);
-                    });
+                    let (smin, smax) = (st.min, st.max);
+                    let changed = draw_tracker_slider_rect(
+                        ui,
+                        self,
+                        &tc,
+                        &format!("vgui_sld_{key}"),
+                        rect,
+                        &mut st.value,
+                        smin,
+                        smax,
+                        &n.label,
+                        "",
+                    );
                     if changed {
                         self.states.insert(key, VguiControlState::Slider(st));
                         out.push(VguiEvent::ValueChanged {
@@ -1444,10 +1463,17 @@ impl VguiRuntime {
                         Some(VguiControlState::Combo(c)) => c.clone(),
                         _ => VguiComboState::default(),
                     };
-                    let mut changed = false;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        changed = draw_vgui_combo_box(ui, &key, &mut st, rect.width(), palette);
-                    });
+                    let items = st.items.clone();
+                    let changed = draw_tracker_combo_box_rect(
+                        ui,
+                        self,
+                        &tc,
+                        &format!("vgui_cmb_{key}"),
+                        rect,
+                        &items,
+                        &mut st.selected,
+                        n.enabled,
+                    );
                     if changed {
                         self.states.insert(key, VguiControlState::Combo(st));
                         self.ui_sounds.push(VguiUiSound::Click);
@@ -1462,10 +1488,17 @@ impl VguiRuntime {
                         Some(VguiControlState::Text(s)) => s.clone(),
                         _ => String::new(),
                     };
-                    let mut changed = false;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        changed = draw_vgui_text_entry(ui, &mut txt, false, false, rect.width());
-                    });
+                    let changed = draw_tracker_text_entry_rect(
+                        ui,
+                        self,
+                        &tc,
+                        &format!("vgui_txt_{key}"),
+                        rect,
+                        &mut txt,
+                        false,
+                        false,
+                        n.enabled,
+                    );
                     if changed {
                         self.states.insert(key, VguiControlState::Text(txt));
                         out.push(VguiEvent::ValueChanged {
@@ -1479,10 +1512,23 @@ impl VguiRuntime {
                         Some(VguiControlState::List(l)) => l.clone(),
                         _ => default_list_state(&[("Item", 120)]),
                     };
-                    let mut dbl = None;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        dbl = draw_vgui_list_panel(ui, &key, &mut list, rect.height(), palette);
-                    });
+                    let cols: Vec<(String, f32)> = list
+                        .columns
+                        .iter()
+                        .map(|c| (c.name.clone(), c.width as f32))
+                        .collect();
+                    let col_refs: Vec<(&str, f32)> =
+                        cols.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+                    let dbl = draw_tracker_list_panel_rect(
+                        ui,
+                        self,
+                        &tc,
+                        &format!("vgui_lst_{key}"),
+                        rect,
+                        &col_refs,
+                        &list.rows,
+                        &mut list.selected_row,
+                    );
                     self.states.insert(key, VguiControlState::List(list));
                     if let Some(row) = dbl {
                         self.ui_sounds.push(VguiUiSound::Click);
@@ -1498,9 +1544,7 @@ impl VguiRuntime {
                         Some(VguiControlState::RichText(r)) => r.clone(),
                         _ => VguiRichTextState::default(),
                     };
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        draw_vgui_rich_text(ui, &key, &rt, rect.height(), palette);
-                    });
+                    draw_tracker_rich_text_rect(ui, self, &tc, rect, &rt);
                 }
                 ControlKind::PropertySheet => {
                     let key = n.field_name.to_ascii_lowercase();
@@ -1532,7 +1576,7 @@ impl VguiRuntime {
                     };
                     let doc = parse_html_doc(&raw);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        paint_html_doc(ui, &doc);
+                        paint_html_doc_vgui(ui, &doc, self, vfs, VguiSchemeKind::Tracker, screen_h);
                     });
                 }
                 ControlKind::Menu | ControlKind::Unknown => {}
@@ -1591,4 +1635,73 @@ pub fn client_button_text_rect(rect: Rect, align: TextAlignment) -> Rect {
             rect.bottom(),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_162_res_runtime_controls_paint_without_egui_text() {
+        fn ctl(kind: &str, name: &str, y: i32, extra: &str) -> String {
+            format!(
+                "\"{name}\"\n{{\n\"ControlName\" \"{kind}\"\n\"fieldName\" \"{name}\"\n\"xpos\" \"10\"\n\"ypos\" \"{y}\"\n\"wide\" \"240\"\n\"tall\" \"22\"\n\"visible\" \"1\"\n\"enabled\" \"1\"\n{extra}}}\n"
+            )
+        }
+        let mut res = String::from("\"t.res\"\n{\n");
+        res.push_str(&ctl("CheckButton", "Chk", 10, "\"labelText\" \"Checked\"\n"));
+        res.push_str(&ctl("Slider", "Sld", 40, "\"labelText\" \"Volume\"\n"));
+        res.push_str(&ctl("ComboBox", "Cmb", 70, ""));
+        res.push_str(&ctl("TextEntry", "Txt", 100, ""));
+        res.push_str(&ctl("ListPanel", "Lst", 130, ""));
+        res.push_str(&ctl("RichText", "Rch", 160, ""));
+        res.push_str(&ctl("HTML", "Htm", 190, "\"labelText\" \"<ul><li>one</li></ul>\"\n"));
+        res.push_str("}\n");
+
+        let mut rt = VguiRuntime::new();
+        rt.insert_res("t.res", &res);
+        rt.set_state(
+            "Cmb",
+            VguiControlState::Combo(default_combo_state(&["Alpha", "Beta"], 1)),
+        );
+        let mut rich = default_rich_text();
+        rich.lines.push(("console line".to_string(), [255, 255, 255, 255]));
+        rt.set_state("Rch", VguiControlState::RichText(rich));
+        let mut list = default_list_state(&[("Name", 120)]);
+        list.rows.push(vec!["row one".to_string()]);
+        rt.set_state("Lst", VguiControlState::List(list));
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+            ..Default::default()
+        };
+        let mut drawn = 0usize;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let origin = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+            let palette = VguiPalette::from(cs_assets::scheme::VguiColors::default());
+            rt.paint_res_controls(ui, "t.res", origin, None, None, palette);
+            drawn = ui.ctx().input(|_| 1);
+        });
+        out.textures_delta.clear();
+        assert_eq!(drawn, 1);
+        assert!(!out.shapes.is_empty());
+        // egui `TextEdit` keeps an invisible (transparent) galley for caret/hit testing; any
+        // *visible* egui text is the smooth-font leak.
+        let galleys = out
+            .shapes
+            .iter()
+            .filter(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => {
+                    t.override_text_color != Some(Color32::TRANSPARENT)
+                        && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0)
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            galleys, 0,
+            "CheckButton/Slider/ComboBox/TextEntry/ListPanel/RichText/HTML must not use egui text"
+        );
+    }
 }
