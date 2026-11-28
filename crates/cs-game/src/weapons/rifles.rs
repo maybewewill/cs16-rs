@@ -54,7 +54,9 @@ fn not_zoomed(w: &WeaponCtx<'_, '_>) -> bool {
 /// The `float` `pev->fov == DEFAULT_FOV` of the AUG's and the SG552's `PrimaryAttack`.
 fn edict_fov_is_default(w: &WeaponCtx<'_, '_>) -> bool {
     let id = w.edict();
-    w.eng.ent(id).is_some_and(|v| v.fov == f32::from(DEFAULT_FOV))
+    w.eng
+        .ent(id)
+        .is_some_and(|v| v.fov == f32::from(DEFAULT_FOV))
 }
 
 // ---------------------------------------------------------------------------------------- Galil
@@ -99,7 +101,14 @@ impl WeaponBehavior for Galil {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        w.default_deploy(&*self, "models/v_galil.mdl", "models/p_galil.mdl", GALIL_DRAW, "ak47", true)
+        w.default_deploy(
+            &*self,
+            "models/v_galil.mdl",
+            "models/p_galil.mdl",
+            GALIL_DRAW,
+            "ak47",
+            true,
+        )
     }
 
     /// `CGalil::SecondaryAttack`: nothing (the table says it has none).
@@ -159,14 +168,30 @@ fn galil_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player556mm, GALIL_DAMAGE as i32,
-        GALIL_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player556mm,
+        GALIL_DAMAGE as i32,
+        GALIL_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/galil.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x1e7(punch.x), int_x1e7(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x1e7(punch.x),
+        int_x1e7(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -252,7 +277,14 @@ impl WeaponBehavior for Famas {
         w.weapon.famas_shots_fired = 0;
         w.weapon.famas_shoot = 0.0;
         w.weapon.accuracy = 0.2;
-        w.default_deploy(&*self, "models/v_famas.mdl", "models/p_famas.mdl", FAMAS_DRAW, "carbine", true)
+        w.default_deploy(
+            &*self,
+            "models/v_famas.mdl",
+            "models/p_famas.mdl",
+            FAMAS_DRAW,
+            "carbine",
+            true,
+        )
     }
 
     /// `CFamas::SecondaryAttack`.
@@ -328,18 +360,38 @@ fn famas_fire(w: &mut WeaponCtx<'_, '_>, mut spread: f32, mut cycle_time: f32, b
     w.set_animation(PlayerAnim::Attack1);
 
     let (src, aiming) = aim(w);
-    let base_damage = if burst { FAMAS_DAMAGE_BURST } else { FAMAS_DAMAGE };
+    let base_damage = if burst {
+        FAMAS_DAMAGE_BURST
+    } else {
+        FAMAS_DAMAGE
+    };
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player556mm, base_damage as i32,
-        FAMAS_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player556mm,
+        base_damage as i32,
+        FAMAS_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/famas.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x1e7(punch.x), int_x1e7(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x1e7(punch.x),
+        int_x1e7(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -407,7 +459,14 @@ impl WeaponBehavior for Ak47 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        w.default_deploy(&*self, "models/v_ak47.mdl", "models/p_ak47.mdl", AK47_DRAW, "ak47", true)
+        w.default_deploy(
+            &*self,
+            "models/v_ak47.mdl",
+            "models/p_ak47.mdl",
+            AK47_DRAW,
+            "ak47",
+            true,
+        )
     }
 
     /// `CAK47::SecondaryAttack`: nothing.
@@ -466,14 +525,30 @@ fn ak47_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player762mm, AK47_DAMAGE as i32,
-        AK47_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player762mm,
+        AK47_DAMAGE as i32,
+        AK47_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/ak47.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -551,8 +626,19 @@ impl WeaponBehavior for M4a1 {
         w.weapon.delay_fire = true;
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        let anim = if m4a1_silenced(w.weapon) { M4A1_DRAW } else { M4A1_UNSIL_DRAW };
-        w.default_deploy(&*self, "models/v_m4a1.mdl", "models/p_m4a1.mdl", anim, "rifle", true)
+        let anim = if m4a1_silenced(w.weapon) {
+            M4A1_DRAW
+        } else {
+            M4A1_UNSIL_DRAW
+        };
+        w.default_deploy(
+            &*self,
+            "models/v_m4a1.mdl",
+            "models/p_m4a1.mdl",
+            anim,
+            "rifle",
+            true,
+        )
     }
 
     /// `CM4A1::SecondaryAttack`: puts the silencer on or takes it off (2 s in which nothing
@@ -594,7 +680,11 @@ impl WeaponBehavior for M4a1 {
         if w.player().tabulated_ammo[TAB_556NATO] <= 0 {
             return;
         }
-        let anim = if m4a1_silenced(w.weapon) { M4A1_RELOAD } else { M4A1_UNSIL_RELOAD };
+        let anim = if m4a1_silenced(w.weapon) {
+            M4A1_RELOAD
+        } else {
+            M4A1_UNSIL_RELOAD
+        };
         if w.default_reload(w.max_clip(), anim, M4A1_RELOAD_TIME) {
             w.set_animation(PlayerAnim::Reload);
             w.weapon.accuracy = 0.2;
@@ -605,7 +695,11 @@ impl WeaponBehavior for M4a1 {
 
     /// `CM4A1::WeaponIdle`.
     fn weapon_idle(&mut self, w: &mut WeaponCtx<'_, '_>) {
-        let anim = if m4a1_silenced(w.weapon) { M4A1_IDLE } else { M4A1_UNSIL_IDLE };
+        let anim = if m4a1_silenced(w.weapon) {
+            M4A1_IDLE
+        } else {
+            M4A1_UNSIL_IDLE
+        };
         weapon_idle(w, anim);
     }
 
@@ -634,19 +728,41 @@ fn m4a1_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
 
     let (src, aiming) = aim(w);
     let silenced = m4a1_silenced(w.weapon);
-    let base_damage = if silenced { M4A1_DAMAGE_SIL } else { M4A1_DAMAGE };
+    let base_damage = if silenced {
+        M4A1_DAMAGE_SIL
+    } else {
+        M4A1_DAMAGE
+    };
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir;
     if silenced {
         dir = w.fire_bullets3(
-            src, aiming, spread, 8192.0, 2, BulletType::Player556mm, base_damage as i32,
-            M4A1_RANGE_MODIFER_SIL, Some(edict), false, seed,
+            src,
+            aiming,
+            spread,
+            8192.0,
+            2,
+            BulletType::Player556mm,
+            base_damage as i32,
+            M4A1_RANGE_MODIFER_SIL,
+            Some(edict),
+            false,
+            seed,
         );
     } else {
         dir = w.fire_bullets3(
-            src, aiming, spread, 8192.0, 2, BulletType::Player556mm, base_damage as i32,
-            M4A1_RANGE_MODIFER, Some(edict), false, seed,
+            src,
+            aiming,
+            spread,
+            8192.0,
+            2,
+            BulletType::Player556mm,
+            base_damage as i32,
+            M4A1_RANGE_MODIFER,
+            Some(edict),
+            false,
+            seed,
         );
         muzzle_flash(w);
     }
@@ -656,7 +772,14 @@ fn m4a1_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let punch = punch(w);
     let event = event_index(w, "events/m4a1.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), silenced, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        silenced,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -719,7 +842,14 @@ impl WeaponBehavior for Aug {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        w.default_deploy(&*self, "models/v_aug.mdl", "models/p_aug.mdl", AUG_DRAW, "carbine", true)
+        w.default_deploy(
+            &*self,
+            "models/v_aug.mdl",
+            "models/p_aug.mdl",
+            AUG_DRAW,
+            "carbine",
+            true,
+        )
     }
 
     /// `CAUG::SecondaryAttack`: the scope, 90 to 55 and back, and 0.3 s before the next
@@ -736,7 +866,11 @@ impl WeaponBehavior for Aug {
     /// `CAUG::PrimaryAttack`: the cycle time is 0.0825 s unscoped and 0.135 s scoped (the test
     /// reads the edict's `fov`, a float).
     fn primary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
-        let cycle_time = if edict_fov_is_default(w) { 0.0825 } else { 0.135 };
+        let cycle_time = if edict_fov_is_default(w) {
+            0.0825
+        } else {
+            0.135
+        };
         let accuracy = f64::from(w.weapon.accuracy);
         let s = stance(w);
         if !s.on_ground {
@@ -795,14 +929,30 @@ fn aug_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player556mm, AUG_DAMAGE as i32,
-        AUG_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player556mm,
+        AUG_DAMAGE as i32,
+        AUG_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/aug.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -840,7 +990,11 @@ pub struct Sg552;
 
 /// Refreshes the SG552's answer to `GetMaxSpeed` from `m_iFOV` (see the module notes).
 fn sg552_sync_speed(w: &mut WeaponCtx<'_, '_>) {
-    w.weapon.max_speed = if not_zoomed(w) { SG552_MAX_SPEED } else { SG552_MAX_SPEED_ZOOM };
+    w.weapon.max_speed = if not_zoomed(w) {
+        SG552_MAX_SPEED
+    } else {
+        SG552_MAX_SPEED_ZOOM
+    };
 }
 
 impl WeaponBehavior for Sg552 {
@@ -871,8 +1025,14 @@ impl WeaponBehavior for Sg552 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        let deployed =
-            w.default_deploy(&*self, "models/v_sg552.mdl", "models/p_sg552.mdl", SG552_DRAW, "mp5", true);
+        let deployed = w.default_deploy(
+            &*self,
+            "models/v_sg552.mdl",
+            "models/p_sg552.mdl",
+            SG552_DRAW,
+            "mp5",
+            true,
+        );
         sg552_sync_speed(w);
         deployed
     }
@@ -890,7 +1050,11 @@ impl WeaponBehavior for Sg552 {
 
     /// `CSG552::PrimaryAttack`: 0.0825 s unscoped, 0.135 s scoped.
     fn primary_attack(&mut self, w: &mut WeaponCtx<'_, '_>) {
-        let cycle_time = if edict_fov_is_default(w) { 0.0825 } else { 0.135 };
+        let cycle_time = if edict_fov_is_default(w) {
+            0.0825
+        } else {
+            0.135
+        };
         let accuracy = f64::from(w.weapon.accuracy);
         let s = stance(w);
         if !s.on_ground {
@@ -932,7 +1096,11 @@ impl WeaponBehavior for Sg552 {
     /// `CSG552::GetMaxSpeed`: 235, or 200 while `m_iFOV` is not 90 (the mirror in
     /// `Weapon::max_speed`; a fresh weapon, whose mirror is 0, is not scoped).
     fn max_speed(&self, w: &Weapon) -> f32 {
-        if w.max_speed == SG552_MAX_SPEED_ZOOM { SG552_MAX_SPEED_ZOOM } else { SG552_MAX_SPEED }
+        if w.max_speed == SG552_MAX_SPEED_ZOOM {
+            SG552_MAX_SPEED_ZOOM
+        } else {
+            SG552_MAX_SPEED
+        }
     }
 }
 
@@ -956,14 +1124,30 @@ fn sg552_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player556mm, SG552_DAMAGE as i32,
-        SG552_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player556mm,
+        SG552_DAMAGE as i32,
+        SG552_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/sg552.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), true, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        true,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -1028,7 +1212,14 @@ impl WeaponBehavior for M249 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
-        w.default_deploy(&*self, "models/v_m249.mdl", "models/p_m249.mdl", M249_DRAW, "m249", true)
+        w.default_deploy(
+            &*self,
+            "models/v_m249.mdl",
+            "models/p_m249.mdl",
+            M249_DRAW,
+            "m249",
+            true,
+        )
     }
 
     /// `CM249::PrimaryAttack`.
@@ -1084,14 +1275,30 @@ fn m249_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 2, BulletType::Player556mm, M249_DAMAGE as i32,
-        M249_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        2,
+        BulletType::Player556mm,
+        M249_DAMAGE as i32,
+        M249_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/m249.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);

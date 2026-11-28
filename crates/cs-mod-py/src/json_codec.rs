@@ -318,10 +318,14 @@ impl JsonParser {
         }
         let s: String = self.chars[start..self.pos].iter().collect();
         if is_float {
-            let f = s.parse::<f64>().map_err(|_| format!("Invalid JSON float `{s}`"))?;
+            let f = s
+                .parse::<f64>()
+                .map_err(|_| format!("Invalid JSON float `{s}`"))?;
             Ok(PyVal::Float(f))
         } else {
-            let n = s.parse::<i64>().map_err(|_| format!("Invalid JSON int `{s}`"))?;
+            let n = s
+                .parse::<i64>()
+                .map_err(|_| format!("Invalid JSON int `{s}`"))?;
             Ok(PyVal::Int(n))
         }
     }

@@ -238,7 +238,12 @@ fn gap_084_single_player_triggers_leave_and_the_landmark_stays() {
 }
 
 /// Makes and spawns an entity of `class` now (the bench runs about a second before a test body).
-fn spawn_now(game: &mut CsGame, eng: &mut EngineApi<'_>, class: &str, keys: &[(&str, &str)]) -> EdictId {
+fn spawn_now(
+    game: &mut CsGame,
+    eng: &mut EngineApi<'_>,
+    class: &str,
+    keys: &[(&str, &str)],
+) -> EdictId {
     let keys: Vec<(String, String)> = keys
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -264,7 +269,10 @@ fn gap_084_airtank_gives_air_refills_and_explodes_when_shot() {
         let now = eng.time();
         game.touch(eng, tank, p0);
         let air = eng.ent(p0).unwrap().air_finished;
-        assert!(f64::from(air) > now + 11.0, "12 more seconds of air: {air} at {now}");
+        assert!(
+            f64::from(air) > now + 11.0,
+            "12 more seconds of air: {air} at {now}"
+        );
         // The tank is empty for 30 s: the next touch only makes the swim sound.
         let before = eng.ent(tank).unwrap().nextthink;
         assert!(before > now + 29.0);
@@ -283,7 +291,10 @@ fn gap_084_airtank_gives_air_refills_and_explodes_when_shot() {
             350.0,
             cs_game::player::dmg::EXPLOSION,
         );
-        assert!(eng.ent(tank).unwrap().model.is_empty(), "the explosion hides the tank");
+        assert!(
+            eng.ent(tank).unwrap().model.is_empty(),
+            "the explosion hides the tank"
+        );
     });
     b.step(60);
     b.run(|_, eng| assert!(gone(eng, "item_airtank")));
@@ -306,9 +317,12 @@ fn gap_084_mortar_draws_its_beam_explodes_and_goes_away() {
     });
     b.step(20);
     // TE_BEAMPOINTS (0) from the sky to the shell.
-    assert!(b.probe.messages().iter().any(
-        |m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == 0)
-    ));
+    assert!(
+        b.probe
+            .messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == 0))
+    );
     b.step(60);
     b.run(|_, eng| assert!(gone(eng, "monster_mortar")));
 }
@@ -317,7 +331,12 @@ fn gap_084_mortar_draws_its_beam_explodes_and_goes_away() {
 fn gap_084_dead_hev_is_a_short_lived_corpse_with_the_pose_sequence() {
     let mut b = setup(vec![]);
     b.run(|game, eng| {
-        let e = spawn_now(game, eng, "monster_hevsuit_dead", &[("pose", "2"), ("origin", "300 0 100")]);
+        let e = spawn_now(
+            game,
+            eng,
+            "monster_hevsuit_dead",
+            &[("pose", "2"), ("origin", "300 0 100")],
+        );
         let v = eng.ent(e).unwrap();
         assert_eq!(v.health, 8.0);
         assert_eq!(v.deadflag, 2);
@@ -380,7 +399,15 @@ fn gap_084_player_loadsaved_fades_everybody_then_shows_the_message() {
     ])]);
     b.run(|game, eng| {
         let me = eng.client_edict(0);
-        fire_targets(game.state_mut(), eng, "ls", Some(me), Some(me), UseType::Toggle, 0.0);
+        fire_targets(
+            game.state_mut(),
+            eng,
+            "ls",
+            Some(me),
+            Some(me),
+            UseType::Toggle,
+            0.0,
+        );
     });
     b.step(2);
     let msgs = b.messages();
@@ -391,7 +418,10 @@ fn gap_084_player_loadsaved_fades_everybody_then_shows_the_message() {
         )),
         "FFADE_OUT with the entity colour: {msgs:?}"
     );
-    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::HudText { .. })), "not yet");
+    assert!(
+        !msgs.iter().any(|m| matches!(m, CsUserMsg::HudText { .. })),
+        "not yet"
+    );
     b.step(40);
     assert!(
         b.messages()
@@ -433,10 +463,17 @@ fn gap_084_item_sodacan_is_a_class_and_env_beverage_dispenses_through_it() {
         game.test_use_entity_by(eng, disp, p0);
         assert_eq!(count_class(eng, "item_sodacan"), 1);
         let v = eng.ent(disp).unwrap();
-        assert_eq!((v.health, v.frags), (1.0, 1.0), "one can used, the latch is set");
+        assert_eq!(
+            (v.health, v.frags),
+            (1.0, 1.0),
+            "one can used, the latch is set"
+        );
         let can = find(eng, "item_sodacan");
         assert_eq!(eng.ent(can).unwrap().owner, Some(disp));
-        assert!(eng.ent(can).unwrap().skin < 6, "skin 6 picks one of the first six");
+        assert!(
+            eng.ent(can).unwrap().skin < 6,
+            "skin 6 picks one of the first six"
+        );
         // Latched: a second use before the can is taken does nothing.
         game.test_use_entity_by(eng, disp, p0);
         assert_eq!(count_class(eng, "item_sodacan"), 1);
@@ -452,15 +489,26 @@ fn gap_084_item_sodacan_is_a_class_and_env_beverage_dispenses_through_it() {
         let disp = find(eng, "env_beverage");
         let p0 = eng.client_edict(0);
         let can = find(eng, "item_sodacan");
-        assert_eq!(eng.ent(can).unwrap().solid, cs_engine::consts::SOLID_TRIGGER);
+        assert_eq!(
+            eng.ent(can).unwrap().solid,
+            cs_engine::consts::SOLID_TRIGGER
+        );
         // A non-player does not take it.
         game.touch(eng, can, disp);
         assert_eq!(count_class(eng, "item_sodacan"), 1);
         assert_eq!(eng.ent(disp).unwrap().frags, 1.0);
         game.state_mut().players[0].as_mut().unwrap().health = 50.0;
         game.touch(eng, can, p0);
-        assert_eq!(game.state().players[0].as_ref().unwrap().health, 51.0, "+1 HP");
-        assert_eq!(eng.ent(disp).unwrap().frags, 0.0, "the dispenser's latch is free again");
+        assert_eq!(
+            game.state().players[0].as_ref().unwrap().health,
+            51.0,
+            "+1 HP"
+        );
+        assert_eq!(
+            eng.ent(disp).unwrap().frags,
+            0.0,
+            "the dispenser's latch is free again"
+        );
     });
     b.step(2);
     b.run(|game, eng| {
@@ -492,16 +540,14 @@ fn gap_084_item_sodacan_is_a_class_and_env_beverage_dispenses_through_it() {
 #[test]
 fn gap_084_mortar_field_makes_monster_mortar_shells_that_explode_later() {
     use cs_proto48::messages::SvcMessage;
-    let mut b = setup(vec![
-        entity(&[
-            ("classname", "func_mortar_field"),
-            ("targetname", "field"),
-            ("origin", "0 0 128"),
-            ("m_iCount", "3"),
-            ("m_flSpread", "0"),
-            ("m_fControl", "1"),
-        ]),
-    ]);
+    let mut b = setup(vec![entity(&[
+        ("classname", "func_mortar_field"),
+        ("targetname", "field"),
+        ("origin", "0 0 128"),
+        ("m_iCount", "3"),
+        ("m_flSpread", "0"),
+        ("m_fControl", "1"),
+    ])]);
     b.run(|game, eng| {
         let field = find(eng, "func_mortar_field");
         let p0 = eng.client_edict(0);
@@ -517,11 +563,17 @@ fn gap_084_mortar_field_makes_monster_mortar_shells_that_explode_later() {
             let v = eng.ent(m).unwrap();
             assert_eq!(v.owner, Some(p0));
             assert_eq!((v.origin.x, v.origin.y), (at.x, at.y));
-            assert!(v.origin.z < at.z, "the shell is on the ground under the start");
+            assert!(
+                v.origin.z < at.z,
+                "the shell is on the ground under the start"
+            );
             times.push(v.nextthink - now);
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert!((times[0] - 2.5).abs() < 0.05, "first shell after 2.5 s: {times:?}");
+        assert!(
+            (times[0] - 2.5).abs() < 0.05,
+            "first shell after 2.5 s: {times:?}"
+        );
         // One danger sound (`bits_SOUND_DANGER`, volume 400) at the first shell's landing
         // point, for 0.3 s: not one per shell.
         let sounds = game.test_world_sounds();
@@ -530,8 +582,14 @@ fn gap_084_mortar_field_makes_monster_mortar_shells_that_explode_later() {
         assert_eq!((kind, volume), (1 << 5, 400));
         assert!((expiry - (now + 0.3)).abs() < 0.05);
         assert_eq!((origin.x, origin.y), (at.x, at.y));
-        assert!(times[1] - times[0] >= 0.19 && times[1] - times[0] <= 0.51, "{times:?}");
-        assert!(times[2] - times[1] >= 0.19 && times[2] - times[1] <= 0.51, "{times:?}");
+        assert!(
+            times[1] - times[0] >= 0.19 && times[1] - times[0] <= 0.51,
+            "{times:?}"
+        );
+        assert!(
+            times[2] - times[1] >= 0.19 && times[2] - times[1] <= 0.51,
+            "{times:?}"
+        );
     });
     b.probe.clear_messages();
     // Nothing explodes at once: no beam from the sky yet.
@@ -614,7 +672,10 @@ fn gap_084_test_effect_grows_beams_for_three_seconds_then_removes_them() {
     b.step(35);
     b.run(|_, eng| {
         let n = count_class(eng, "beam");
-        assert!((2..=4).contains(&n), "about one beam per tenth of a second: {n}");
+        assert!(
+            (2..=4).contains(&n),
+            "about one beam per tenth of a second: {n}"
+        );
         let beam = find(eng, "beam");
         let v = eng.ent(beam).unwrap();
         assert_ne!(v.flags & cs_engine::consts::FL_CUSTOMENTITY, 0);
@@ -639,7 +700,13 @@ fn gap_084_test_effect_grows_beams_for_three_seconds_then_removes_them() {
         assert!(levels.iter().max().unwrap() > levels.iter().min().unwrap());
     });
     b.step(80);
-    b.run(|_, eng| assert_eq!(count_class(eng, "beam"), 0, "the beams are removed after 3 s"));
+    b.run(|_, eng| {
+        assert_eq!(
+            count_class(eng, "beam"),
+            0,
+            "the beams are removed after 3 s"
+        )
+    });
     // Quiet after it ended: no new beams without another use.
     b.step(50);
     b.run(|_, eng| assert_eq!(count_class(eng, "beam"), 0));

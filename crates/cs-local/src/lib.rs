@@ -15,8 +15,8 @@ use cs_assets::bsp::BspMap;
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
 use cs_cvar::CVarRegistry;
 use cs_engine::{
-    ConsoleOutcome, GameDll, Server, ServerConfig, ServerFileProvider, ServerMap, decal_names_from_wads,
-    wad_lump_names,
+    ConsoleOutcome, GameDll, Server, ServerConfig, ServerFileProvider, ServerMap,
+    decal_names_from_wads, wad_lump_names,
 };
 use cs_game::CsGame;
 use cs_mod_host::{ModdedGame, ServerModHost};
@@ -408,7 +408,9 @@ impl ServerFileProvider for VfsFileProvider {
         if !Self::is_safe_rel_path(rel_path) {
             return None;
         }
-        self.0.file_size(rel_path).and_then(|n| u32::try_from(n).ok())
+        self.0
+            .file_size(rel_path)
+            .and_then(|n| u32::try_from(n).ok())
     }
 }
 
@@ -1446,7 +1448,9 @@ mod tests {
             CsGame::new(),
             &vfs,
         );
-        let provider = server.file_provider().expect("a file provider is installed");
+        let provider = server
+            .file_provider()
+            .expect("a file provider is installed");
         assert_eq!(provider.read_file("models/test.mdl").unwrap(), b"IDST-data");
         assert_eq!(provider.read_file("Models/Test.MDL").unwrap(), b"IDST-data");
         assert!(provider.read_file("models/missing.mdl").is_none());
@@ -1461,7 +1465,10 @@ mod tests {
                 "listenserver.cfg".to_string(),
                 b"sv_gravity 333\nmp_freezetime 6\n".to_vec(),
             ),
-            ("maps/de_dust2_load.cfg".to_string(), b"mp_buytime 3\n".to_vec()),
+            (
+                "maps/de_dust2_load.cfg".to_string(),
+                b"mp_buytime 3\n".to_vec(),
+            ),
         ]);
         let opts = LocalOptions {
             max_clients: 4,
@@ -1483,9 +1490,9 @@ mod tests {
     #[test]
     fn gap_296_local_game_p2p_host_bridges_steam_opus_and_csvo_adpcm_two_ways() {
         use cs_engine::voice_bridge::{
-            CSVO_CODEC_ADPCM, SteamChunk, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE,
-            decode_ima_adpcm, encode_csvo_packet, encode_ima_adpcm, encode_steam_opus_frames,
-            parse_csvo_packet, parse_steam_voice_packet,
+            CSVO_CODEC_ADPCM, SteamChunk, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE, decode_ima_adpcm,
+            encode_csvo_packet, encode_ima_adpcm, encode_steam_opus_frames, parse_csvo_packet,
+            parse_steam_voice_packet,
         };
 
         let opts = LocalOptions {
@@ -1504,7 +1511,11 @@ mod tests {
         let mut guest = Connection::new(
             guest_tr,
             PeerAddr::Web(0),
-            ConnectionConfig::new("P2PWebGuest", 76_561_197_960_265_901, &md5_hex(b"p2p-voice")),
+            ConnectionConfig::new(
+                "P2PWebGuest",
+                76_561_197_960_265_901,
+                &md5_hex(b"p2p-voice"),
+            ),
         );
         guest.connect();
 

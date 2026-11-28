@@ -1805,7 +1805,12 @@ mod tests {
         let reg = UserMsgRegistry::cs16_default();
         assert_eq!(reg.iter().count(), 85);
         for name in [
-            "TutorText", "TutorLine", "TutorState", "TutorClose", "CZCareer", "CZCareerHUD",
+            "TutorText",
+            "TutorLine",
+            "TutorState",
+            "TutorClose",
+            "CZCareer",
+            "CZCareerHUD",
             "Logo",
         ] {
             assert!(reg.id_for_name(name).is_some(), "{name} missing");
@@ -1818,11 +1823,30 @@ mod tests {
         );
         // The messages the old 73-entry table silently dropped now serialize.
         let mut w = crate::bitbuf::MsgWriter::new();
-        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "TutorText", b"hello"));
-        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "CZCareerHUD", b"x"));
-        assert!(crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"1"));
-        assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "Logo", b"12"));
-        assert!(!crate::messages::write_svc_raw_usermsg(&mut w, &reg, "NoSuchMsg", b""));
+        assert!(crate::messages::write_svc_raw_usermsg(
+            &mut w,
+            &reg,
+            "TutorText",
+            b"hello"
+        ));
+        assert!(crate::messages::write_svc_raw_usermsg(
+            &mut w,
+            &reg,
+            "CZCareerHUD",
+            b"x"
+        ));
+        assert!(crate::messages::write_svc_raw_usermsg(
+            &mut w, &reg, "Logo", b"1"
+        ));
+        assert!(!crate::messages::write_svc_raw_usermsg(
+            &mut w, &reg, "Logo", b"12"
+        ));
+        assert!(!crate::messages::write_svc_raw_usermsg(
+            &mut w,
+            &reg,
+            "NoSuchMsg",
+            b""
+        ));
     }
 
     #[test]
@@ -1903,7 +1927,9 @@ mod tests {
         assert_eq!(parsed.len(), cases.len());
         for (idx, (svc_msg, expected)) in parsed.iter().zip(&cases).enumerate() {
             match svc_msg {
-                SvcMessage::UserMsg { id, name, decoded, .. } => {
+                SvcMessage::UserMsg {
+                    id, name, decoded, ..
+                } => {
                     assert_eq!(decoded, expected, "case {idx}");
                     if let CsUserMsg::HudTextPro { .. } = expected {
                         assert_eq!(name, "HudTextPro");

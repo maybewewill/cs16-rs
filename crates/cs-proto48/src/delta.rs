@@ -925,7 +925,11 @@ impl<'a> DeltaMarks<'a> {
     #[inline]
     pub fn set_mask(&mut self, bits: u64) {
         let len = self.schema.fields.len().min(64);
-        let valid = if len >= 64 { u64::MAX } else { (1u64 << len) - 1 };
+        let valid = if len >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << len) - 1
+        };
         self.mask |= bits & valid;
     }
 
@@ -1796,9 +1800,9 @@ pub fn parse_delta_lst(source: &str) -> Result<Vec<DeltaSchema>, ProtoError> {
             }
             let field_name = args[0].to_string();
             let field_type = parse_dt_flags(args[1])?;
-            let significant_bits: u8 = args[2]
-                .parse()
-                .map_err(|_| ProtoError::Delta(format!("bad bits '{}' in {field_name}", args[2])))?;
+            let significant_bits: u8 = args[2].parse().map_err(|_| {
+                ProtoError::Delta(format!("bad bits '{}' in {field_name}", args[2]))
+            })?;
             let premultiply: f32 = args[3].parse().map_err(|_| {
                 ProtoError::Delta(format!("bad premultiply '{}' in {field_name}", args[3]))
             })?;
@@ -1930,9 +1934,7 @@ fn to_delta_via_plan<T: DeltaStruct>(val: &T, schema: &DeltaSchema) -> DeltaReco
         );
     }
     for field in schema.fields.iter().skip(plan.len) {
-        values.push(
-            DeltaFieldRef::zero_for(field.base_type(), field.is_signed()).to_delta_value(),
-        );
+        values.push(DeltaFieldRef::zero_for(field.base_type(), field.is_signed()).to_delta_value());
     }
     DeltaRecord { values }
 }
@@ -2127,9 +2129,7 @@ impl DeltaStruct for GoldSrcClientData {
             ClientDataFieldId::IUser4 => DeltaFieldRef::int_for(self.iuser4, signed),
             ClientDataFieldId::PhysInfo => DeltaFieldRef::Str(self.physinfo.as_str()),
             ClientDataFieldId::FlSwimTime => DeltaFieldRef::int_for(self.fl_swim_time, signed),
-            ClientDataFieldId::WaterJumpTime => {
-                DeltaFieldRef::int_for(self.waterjumptime, signed)
-            }
+            ClientDataFieldId::WaterJumpTime => DeltaFieldRef::int_for(self.waterjumptime, signed),
             ClientDataFieldId::PushMsec => DeltaFieldRef::int_for(self.pushmsec, signed),
             ClientDataFieldId::FUser1 => DeltaFieldRef::Float(self.fuser1),
             ClientDataFieldId::FUser2 => DeltaFieldRef::Float(self.fuser2),
@@ -2299,9 +2299,7 @@ impl DeltaStruct for GoldSrcWeaponData {
         match id {
             WeaponDataFieldId::MId => self.m_i_id = val.as_i32(),
             WeaponDataFieldId::MClip => self.m_i_clip = val.as_i32(),
-            WeaponDataFieldId::MFlNextPrimaryAttack => {
-                self.m_fl_next_primary_attack = val.as_f32()
-            }
+            WeaponDataFieldId::MFlNextPrimaryAttack => self.m_fl_next_primary_attack = val.as_f32(),
             WeaponDataFieldId::MFlNextSecondaryAttack => {
                 self.m_fl_next_secondary_attack = val.as_f32()
             }
@@ -2559,7 +2557,12 @@ impl GoldSrcEntityState {
         to_delta_via_plan(self, schema)
     }
 
-    pub fn from_delta(number: u16, entity_type: u8, rec: &DeltaRecord, schema: &DeltaSchema) -> Self {
+    pub fn from_delta(
+        number: u16,
+        entity_type: u8,
+        rec: &DeltaRecord,
+        schema: &DeltaSchema,
+    ) -> Self {
         from_delta_via_plan(
             Self {
                 number,
@@ -2845,7 +2848,10 @@ mod tests {
             ..Default::default()
         };
         // In memory: `to_delta` then `from_delta`.
-        assert_eq!(GoldSrcClientData::from_delta(&data.to_delta(schema), schema), data);
+        assert_eq!(
+            GoldSrcClientData::from_delta(&data.to_delta(schema), schema),
+            data
+        );
         // A zero record leaves them all zero.
         let zero = GoldSrcClientData::from_delta(&schema.zero_record(), schema);
         assert_eq!(zero, GoldSrcClientData::default());
@@ -2893,7 +2899,11 @@ mod tests {
         let decoded_schema = read_delta_description(&mut r).unwrap();
         assert_eq!(decoded_schema.name, player_schema.name);
         assert_eq!(decoded_schema.fields.len(), player_schema.fields.len());
-        for (a, b) in player_schema.fields.iter().zip(decoded_schema.fields.iter()) {
+        for (a, b) in player_schema
+            .fields
+            .iter()
+            .zip(decoded_schema.fields.iter())
+        {
             assert_eq!(a.name, b.name);
             assert_eq!(a.field_type, b.field_type);
             assert_eq!(a.significant_bits, b.significant_bits);
@@ -3001,7 +3011,9 @@ mod tests {
                 assert_eq!(got.eflags, 1);
                 assert_eq!(got.startpos, full.startpos);
                 assert_eq!(got.endpos, full.endpos);
-                assert!((got.impacttime - 12.5).abs() < 0.02 && (got.starttime - 11.25).abs() < 0.02);
+                assert!(
+                    (got.impacttime - 12.5).abs() < 0.02 && (got.starttime - 11.25).abs() < 0.02
+                );
             }
         }
     }
@@ -3090,7 +3102,12 @@ mod tests {
         assert!(on_wire.fields.iter().all(|f| f.field_size == 1));
         let entity = reg.get("entity_state_player_t").unwrap();
         assert_eq!(
-            entity.fields.iter().find(|f| f.name == "modelindex").unwrap().field_offset,
+            entity
+                .fields
+                .iter()
+                .find(|f| f.name == "modelindex")
+                .unwrap()
+                .field_offset,
             40
         );
     }
@@ -3108,7 +3125,12 @@ mod tests {
             let mut offsets: Vec<u16> = schema.fields.iter().map(|f| f.field_offset).collect();
             offsets.sort_unstable();
             offsets.dedup();
-            assert_eq!(offsets.len(), schema.fields.len(), "{} reuses an offset", schema.name);
+            assert_eq!(
+                offsets.len(),
+                schema.fields.len(),
+                "{} reuses an offset",
+                schema.name
+            );
         }
     }
 
@@ -3145,7 +3167,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next_u32(&mut self) -> u32 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (self.0 >> 32) as u32
         }
         fn f32_range(&mut self, lo: f32, hi: f32) -> f32 {
@@ -3420,8 +3445,15 @@ mod tests {
                     time_base,
                 );
                 w_hybrid.end_bit_writing();
-                assert_eq!(changed_hybrid, changed_legacy, "{schema_name} hybrid iter {iter}");
-                assert_eq!(w_hybrid.as_slice(), w_legacy.as_slice(), "{schema_name} hybrid wire");
+                assert_eq!(
+                    changed_hybrid, changed_legacy,
+                    "{schema_name} hybrid iter {iter}"
+                );
+                assert_eq!(
+                    w_hybrid.as_slice(),
+                    w_legacy.as_slice(),
+                    "{schema_name} hybrid wire"
+                );
 
                 // Conditional encoder check using stack DeltaMarks bitmask helpers.
                 let mut w_enc_legacy = MsgWriter::new();
@@ -3445,14 +3477,13 @@ mod tests {
 
                 let mut w_enc_fast = MsgWriter::new();
                 w_enc_fast.start_bit_writing();
-                let mut enc_f = |_: &GoldSrcEntityState,
-                                 _: &GoldSrcEntityState,
-                                 marks: &mut DeltaMarks<'_>| {
-                    marks.unset_mask(marks.entity_origin_mask());
-                    if iter % 3 == 0 {
-                        marks.set_mask(marks.entity_angles_mask());
-                    }
-                };
+                let mut enc_f =
+                    |_: &GoldSrcEntityState, _: &GoldSrcEntityState, marks: &mut DeltaMarks<'_>| {
+                        marks.unset_mask(marks.entity_origin_mask());
+                        if iter % 3 == 0 {
+                            marks.set_mask(marks.entity_angles_mask());
+                        }
+                    };
                 let c_ef = write_struct_delta_encoded(
                     &mut w_enc_fast,
                     schema,
@@ -3472,8 +3503,7 @@ mod tests {
                     r_legacy.start_bit_reading();
                     let dec_rec = read_delta(&mut r_legacy, schema, &prev_rec, time_base).unwrap();
                     r_legacy.end_bit_reading().unwrap();
-                    let dec_legacy =
-                        GoldSrcEntityState::from_delta(7, ent_type, &dec_rec, schema);
+                    let dec_legacy = GoldSrcEntityState::from_delta(7, ent_type, &dec_rec, schema);
 
                     let mut r_fast = MsgReader::new(w_fast.as_slice());
                     r_fast.start_bit_reading();
@@ -3481,12 +3511,16 @@ mod tests {
                         read_struct_delta(&mut r_fast, schema, &prev_state, time_base).unwrap();
                     r_fast.end_bit_reading().unwrap();
 
-                    assert_eq!(dec_fast, dec_legacy, "{schema_name} decode mismatch iter {iter}");
+                    assert_eq!(
+                        dec_fast, dec_legacy,
+                        "{schema_name} decode mismatch iter {iter}"
+                    );
                     // Also verify hybrid `write_struct_delta_from_record` against raw decoded
                     // `DeltaRecord` (`dec_rec`) directly.
                     let mut w_rec_l = MsgWriter::new();
                     w_rec_l.start_bit_writing();
-                    let cl_dec = write_delta(&mut w_rec_l, schema, &dec_rec, &to_rec, force, time_base);
+                    let cl_dec =
+                        write_delta(&mut w_rec_l, schema, &dec_rec, &to_rec, force, time_base);
                     w_rec_l.end_bit_writing();
                     let mut w_rec_f = MsgWriter::new();
                     w_rec_f.start_bit_writing();
@@ -3529,12 +3563,22 @@ mod tests {
 
                 let mut w_fast = MsgWriter::new();
                 w_fast.start_bit_writing();
-                let c_f =
-                    write_struct_delta(&mut w_fast, schema, &prev_state, &to_state, force, time_base);
+                let c_f = write_struct_delta(
+                    &mut w_fast,
+                    schema,
+                    &prev_state,
+                    &to_state,
+                    force,
+                    time_base,
+                );
                 w_fast.end_bit_writing();
 
                 assert_eq!(c_f, c_l, "clientdata_t iter {iter}");
-                assert_eq!(w_fast.as_slice(), w_legacy.as_slice(), "clientdata_t wire iter {iter}");
+                assert_eq!(
+                    w_fast.as_slice(),
+                    w_legacy.as_slice(),
+                    "clientdata_t wire iter {iter}"
+                );
 
                 if c_l || force {
                     let mut r_l = MsgReader::new(w_legacy.as_slice());
@@ -3545,7 +3589,8 @@ mod tests {
 
                     let mut r_f = MsgReader::new(w_fast.as_slice());
                     r_f.start_bit_reading();
-                    let dec_f = read_struct_delta(&mut r_f, schema, &prev_state, time_base).unwrap();
+                    let dec_f =
+                        read_struct_delta(&mut r_f, schema, &prev_state, time_base).unwrap();
                     r_f.end_bit_reading().unwrap();
 
                     assert_eq!(dec_f, dec_l, "clientdata_t decode iter {iter}");
@@ -3576,12 +3621,22 @@ mod tests {
 
                 let mut w_fast = MsgWriter::new();
                 w_fast.start_bit_writing();
-                let c_f =
-                    write_struct_delta(&mut w_fast, schema, &prev_state, &to_state, force, time_base);
+                let c_f = write_struct_delta(
+                    &mut w_fast,
+                    schema,
+                    &prev_state,
+                    &to_state,
+                    force,
+                    time_base,
+                );
                 w_fast.end_bit_writing();
 
                 assert_eq!(c_f, c_l, "weapon_data_t iter {iter}");
-                assert_eq!(w_fast.as_slice(), w_legacy.as_slice(), "weapon_data_t wire iter {iter}");
+                assert_eq!(
+                    w_fast.as_slice(),
+                    w_legacy.as_slice(),
+                    "weapon_data_t wire iter {iter}"
+                );
 
                 if c_l || force {
                     let mut r_l = MsgReader::new(w_legacy.as_slice());
@@ -3592,7 +3647,8 @@ mod tests {
 
                     let mut r_f = MsgReader::new(w_fast.as_slice());
                     r_f.start_bit_reading();
-                    let dec_f = read_struct_delta(&mut r_f, schema, &prev_state, time_base).unwrap();
+                    let dec_f =
+                        read_struct_delta(&mut r_f, schema, &prev_state, time_base).unwrap();
                     r_f.end_bit_reading().unwrap();
 
                     assert_eq!(dec_f, dec_l, "weapon_data_t decode iter {iter}");
@@ -3628,7 +3684,11 @@ mod tests {
                 w_fast.end_bit_writing();
 
                 assert_eq!(c_f, c_l, "usercmd_t iter {iter}");
-                assert_eq!(w_fast.as_slice(), w_legacy.as_slice(), "usercmd_t wire iter {iter}");
+                assert_eq!(
+                    w_fast.as_slice(),
+                    w_legacy.as_slice(),
+                    "usercmd_t wire iter {iter}"
+                );
 
                 if c_l || force {
                     let mut r_l = MsgReader::new(w_legacy.as_slice());
@@ -3708,12 +3768,16 @@ mod tests {
 
         let mut w_l = MsgWriter::new();
         w_l.start_bit_writing();
-        assert!(write_delta(&mut w_l, &custom, &from_rec, &to_rec, false, 0.0));
+        assert!(write_delta(
+            &mut w_l, &custom, &from_rec, &to_rec, false, 0.0
+        ));
         w_l.end_bit_writing();
 
         let mut w_f = MsgWriter::new();
         w_f.start_bit_writing();
-        assert!(write_struct_delta(&mut w_f, &custom, &from, &to, false, 0.0));
+        assert!(write_struct_delta(
+            &mut w_f, &custom, &from, &to, false, 0.0
+        ));
         w_f.end_bit_writing();
 
         assert_eq!(w_f.as_slice(), w_l.as_slice());
@@ -3723,7 +3787,14 @@ mod tests {
         rec_with_tag.set_str(&custom, "mod_custom_tag", "hello_mod");
         let mut w_tag = MsgWriter::new();
         w_tag.start_bit_writing();
-        assert!(write_delta(&mut w_tag, &custom, &from_rec, &rec_with_tag, false, 0.0));
+        assert!(write_delta(
+            &mut w_tag,
+            &custom,
+            &from_rec,
+            &rec_with_tag,
+            false,
+            0.0
+        ));
         w_tag.end_bit_writing();
 
         let mut r = MsgReader::new(w_tag.as_slice());
@@ -3739,7 +3810,11 @@ mod tests {
         let mut rec = schema.zero_record();
         for (i, v) in rec.values.iter_mut().enumerate() {
             // One-bit fields (booleans such as `spectator`) can only hold 1.
-            let n = if schema.fields[i].significant_bits == 1 { 1 } else { (i as i32) + 1 };
+            let n = if schema.fields[i].significant_bits == 1 {
+                1
+            } else {
+                (i as i32) + 1
+            };
             *v = match v {
                 DeltaValue::Float(_) => DeltaValue::Float(n as f32 * 0.5),
                 DeltaValue::Int(_) => DeltaValue::Int(n),
@@ -3766,7 +3841,11 @@ mod tests {
             ),
         }
         for (label, reg) in &registries {
-            for name in ["entity_state_t", "entity_state_player_t", "custom_entity_state_t"] {
+            for name in [
+                "entity_state_t",
+                "entity_state_player_t",
+                "custom_entity_state_t",
+            ] {
                 let schema = reg.get(name).unwrap();
                 let rec = gap_025_distinct_record(schema);
                 let st = GoldSrcEntityState::from_delta(5, 0, &rec, schema);
@@ -3775,7 +3854,11 @@ mod tests {
             let schema = reg.get("clientdata_t").unwrap();
             let rec = gap_025_distinct_record(schema);
             let cd = GoldSrcClientData::from_delta(&rec, schema);
-            assert_eq!(cd.to_delta(schema), rec, "{label} clientdata_t drops a field");
+            assert_eq!(
+                cd.to_delta(schema),
+                rec,
+                "{label} clientdata_t drops a field"
+            );
             let schema = reg.get("usercmd_t").unwrap();
             let rec = gap_025_distinct_record(schema);
             let uc = GoldSrcUserCmd::from_delta(&rec, schema);
@@ -3783,11 +3866,25 @@ mod tests {
             let schema = reg.get("weapon_data_t").unwrap();
             let rec = gap_025_distinct_record(schema);
             let wd = GoldSrcWeaponData::from_delta(&rec, schema);
-            assert_eq!(wd.to_delta(schema), rec, "{label} weapon_data_t drops a field");
+            assert_eq!(
+                wd.to_delta(schema),
+                rec,
+                "{label} weapon_data_t drops a field"
+            );
             // The fields the audit named are not on the retail entity wire at all.
             let ent = reg.get("entity_state_t").unwrap();
-            for absent in ["team", "playerclass", "iuser1", "iuser2", "iuser3", "fuser1"] {
-                assert!(ent.field_index(absent).is_none(), "{label}: {absent} is on the wire");
+            for absent in [
+                "team",
+                "playerclass",
+                "iuser1",
+                "iuser2",
+                "iuser3",
+                "fuser1",
+            ] {
+                assert!(
+                    ent.field_index(absent).is_none(),
+                    "{label}: {absent} is on the wire"
+                );
             }
         }
     }
@@ -3809,7 +3906,9 @@ mod tests {
         // Test both record-based (`write_delta`/`read_delta`) and compiled struct paths.
         let mut w = MsgWriter::new();
         w.start_bit_writing();
-        assert!(write_struct_delta(&mut w, ent_schema, &from, &to, false, time_base));
+        assert!(write_struct_delta(
+            &mut w, ent_schema, &from, &to, false, time_base
+        ));
         w.end_bit_writing();
 
         let mut r1 = MsgReader::new(w.as_slice());
@@ -3842,7 +3941,9 @@ mod tests {
         b_to.set_f32(ent_schema, "impacttime", 12.10);
         let mut wb = MsgWriter::new();
         wb.start_bit_writing();
-        assert!(write_delta(&mut wb, ent_schema, &b_from, &b_to, false, time_base));
+        assert!(write_delta(
+            &mut wb, ent_schema, &b_from, &b_to, false, time_base
+        ));
         wb.end_bit_writing();
         let mut rb = MsgReader::new(wb.as_slice());
         rb.start_bit_reading();
@@ -3872,7 +3973,12 @@ mod tests {
             "retail swds.dll:0x101c0159 compares DT_FLOAT by 32-bit word (-0.0 != +0.0)"
         );
         assert_ne!(
-            delta_mask(ent_schema, &pos_zero.to_delta(ent_schema), &neg_zero.to_delta(ent_schema), None),
+            delta_mask(
+                ent_schema,
+                &pos_zero.to_delta(ent_schema),
+                &neg_zero.to_delta(ent_schema),
+                None
+            ),
             0
         );
 
@@ -3891,7 +3997,12 @@ mod tests {
             "DT_TIMEWINDOW_8 equal centiseconds must not mark dirty"
         );
         assert_eq!(
-            delta_mask(ent_schema, &tw8_a.to_delta(ent_schema), &tw8_b.to_delta(ent_schema), None),
+            delta_mask(
+                ent_schema,
+                &tw8_a.to_delta(ent_schema),
+                &tw8_b.to_delta(ent_schema),
+                None
+            ),
             0
         );
 
@@ -3910,7 +4021,12 @@ mod tests {
             "DT_TIMEWINDOW_BIG equal milliseconds must not mark dirty"
         );
         assert_eq!(
-            delta_mask(ent_schema, &twb_a.to_delta(ent_schema), &twb_b.to_delta(ent_schema), None),
+            delta_mask(
+                ent_schema,
+                &twb_a.to_delta(ent_schema),
+                &twb_b.to_delta(ent_schema),
+                None
+            ),
             0
         );
         let twb_c = GoldSrcEntityState {
@@ -3923,7 +4039,12 @@ mod tests {
             "DT_TIMEWINDOW_BIG distinct milliseconds must mark dirty"
         );
         assert_ne!(
-            delta_mask(ent_schema, &twb_a.to_delta(ent_schema), &twb_c.to_delta(ent_schema), None),
+            delta_mask(
+                ent_schema,
+                &twb_a.to_delta(ent_schema),
+                &twb_c.to_delta(ent_schema),
+                None
+            ),
             0
         );
     }

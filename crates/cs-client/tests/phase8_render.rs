@@ -8,7 +8,7 @@ use cs_assets::bsp::{
     BspMap, DecalFacePoly, FaceLightmapInfo, LightmapAtlas, SURF_FLAG_SCROLL, TextureAnimTable,
 };
 use cs_assets::mdl::{
-    BoneEvalParams, MdlBone, MdlBodyPart, MdlMesh, MdlSeqEvent, MdlSequence, MdlSubModel,
+    BoneEvalParams, MdlBodyPart, MdlBone, MdlMesh, MdlSeqEvent, MdlSequence, MdlSubModel,
     MdlTexture, STUDIO_NF_ADDITIVE, STUDIO_NF_CHROME, STUDIO_NF_FLATSHADE, STUDIO_NF_MASKED,
     StudioModel,
 };
@@ -20,8 +20,7 @@ use cs_client::render::decal_renderer::{DecalRenderer, project_decal_onto_faces}
 use cs_client::render::fx_renderer::FxRenderer;
 use cs_client::render::gamma::{GammaParams, apply_goldsrc_gamma_rgb};
 use cs_client::render::lighting::{
-    DLightPool, GpuLightsUniform, TextureFilterMode, local_flashlight_dlight,
-    generate_mipmaps_rgba,
+    DLightPool, GpuLightsUniform, TextureFilterMode, generate_mipmaps_rgba, local_flashlight_dlight,
 };
 use cs_client::render::mdl_renderer::MdlRenderer;
 use cs_client::render::particles::{BeamSystem, ParticleSystem};
@@ -41,8 +40,8 @@ use cs_client::view_effects::{
     underwater_tint_and_fov,
 };
 use cs_clientcore::hud::{
-    FFADE_MODULATE, FFADE_OUT, FFADE_STAYOUT, ScreenFade, ScreenShake,
-    default_lightstyles, evaluate_lightstyles,
+    FFADE_MODULATE, FFADE_OUT, FFADE_STAYOUT, ScreenFade, ScreenShake, default_lightstyles,
+    evaluate_lightstyles,
 };
 use cs_clientcore::tempents::{DynamicLight, ParticleEffect};
 use cs_pm::collision::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, WorldCollision};
@@ -213,8 +212,14 @@ fn software_mode_4x4_bayer_rgb565_dither() {
 
 #[test]
 fn texture_filter_modes_and_pot_mipmaps() {
-    assert_eq!(TextureFilterMode::parse("GL_NEAREST"), TextureFilterMode::Nearest);
-    assert_eq!(TextureFilterMode::parse("GL_LINEAR"), TextureFilterMode::Linear);
+    assert_eq!(
+        TextureFilterMode::parse("GL_NEAREST"),
+        TextureFilterMode::Nearest
+    );
+    assert_eq!(
+        TextureFilterMode::parse("GL_LINEAR"),
+        TextureFilterMode::Linear
+    );
     assert_eq!(
         TextureFilterMode::parse("GL_NEAREST_MIPMAP_NEAREST"),
         TextureFilterMode::NearestMipmapNearest
@@ -288,7 +293,7 @@ fn lightstyles_and_atlas_rebuild() {
 
     let lighting = vec![
         100u8, 100, 100, // style 0
-        200, 100, 50,    // style 32
+        200, 100, 50, // style 32
     ];
     let rects = vec![FaceLightmapInfo {
         face_index: 0,
@@ -317,8 +322,12 @@ fn lightstyles_and_atlas_rebuild() {
 #[test]
 fn bsp_animated_toggleable_and_scroll_textures() {
     let textures: Vec<cs_assets::wad::DecodedTexture> = [
-        "+0btn", "+1btn", "+Abtn",
-        "+0loop", "+1loop", "+2loop",
+        "+0btn",
+        "+1btn",
+        "+Abtn",
+        "+0loop",
+        "+1loop",
+        "+2loop",
         "scrollconveyor",
     ]
     .into_iter()
@@ -372,8 +381,18 @@ fn rendermodes_blend_and_alpha_sorting() {
     };
     let lists = build_draw_lists_tracked(&frame, &reg, None);
     assert_eq!(lists.studio.len(), 4);
-    assert!(lists.studio.iter().any(|d| d.mode == EntRenderMode::TransAdd));
-    assert!(lists.studio.iter().any(|d| d.mode == EntRenderMode::TransColor));
+    assert!(
+        lists
+            .studio
+            .iter()
+            .any(|d| d.mode == EntRenderMode::TransAdd)
+    );
+    assert!(
+        lists
+            .studio
+            .iter()
+            .any(|d| d.mode == EntRenderMode::TransColor)
+    );
 }
 
 #[test]
@@ -425,10 +444,24 @@ fn renderfx_all_modes_and_fade_tracker() {
         shadows: Vec::new(),
     };
     let lists0 = build_draw_lists_tracked(&frame0, &reg, Some(&mut tracker));
-    assert!(lists0.studio.len() >= 8, "expected >= 8 visible renderfx draws, got {}", lists0.studio.len());
+    assert!(
+        lists0.studio.len() >= 8,
+        "expected >= 8 visible renderfx draws, got {}",
+        lists0.studio.len()
+    );
     assert!(lists0.studio.iter().all(|s| s.blend.is_finite()));
-    let fade_0 = lists0.studio.iter().find(|s| s.renderfx == RENDERFX_FADE_FAST).unwrap().blend;
-    let solid_0 = lists0.studio.iter().find(|s| s.renderfx == RENDERFX_SOLID_FAST).unwrap().blend;
+    let fade_0 = lists0
+        .studio
+        .iter()
+        .find(|s| s.renderfx == RENDERFX_FADE_FAST)
+        .unwrap()
+        .blend;
+    let solid_0 = lists0
+        .studio
+        .iter()
+        .find(|s| s.renderfx == RENDERFX_SOLID_FAST)
+        .unwrap()
+        .blend;
 
     for fx in [RENDERFX_STROBE_FAST, RENDERFX_FLICKER_FAST] {
         let mut probe = RenderEntity::new(30, h_mdl, Vec3::new(150.0, 0.0, 0.0));
@@ -440,7 +473,10 @@ fn renderfx_all_modes_and_fade_tracker() {
             .map(|t| fx_blend(&probe, t, &view))
             .collect();
         assert!(samples.contains(&0), "fx {fx} never went off: {samples:?}");
-        assert!(samples.iter().any(|&v| v > 0), "fx {fx} never lit up: {samples:?}");
+        assert!(
+            samples.iter().any(|&v| v > 0),
+            "fx {fx} never lit up: {samples:?}"
+        );
     }
 
     let frame1 = SceneFrame {
@@ -450,8 +486,18 @@ fn renderfx_all_modes_and_fade_tracker() {
         shadows: Vec::new(),
     };
     let lists1 = build_draw_lists_tracked(&frame1, &reg, Some(&mut tracker));
-    let fade_1 = lists1.studio.iter().find(|s| s.renderfx == RENDERFX_FADE_FAST).unwrap().blend;
-    let solid_1 = lists1.studio.iter().find(|s| s.renderfx == RENDERFX_SOLID_FAST).unwrap().blend;
+    let fade_1 = lists1
+        .studio
+        .iter()
+        .find(|s| s.renderfx == RENDERFX_FADE_FAST)
+        .unwrap()
+        .blend;
+    let solid_1 = lists1
+        .studio
+        .iter()
+        .find(|s| s.renderfx == RENDERFX_SOLID_FAST)
+        .unwrap()
+        .blend;
     assert!(fade_1 < fade_0);
     assert!(solid_1 > solid_0);
 }
@@ -517,7 +563,10 @@ fn mdl_bone_controllers_and_attachments() {
         controller: [128, 0, 0, 0],
         ..BoneEvalParams::default()
     });
-    let atts = mdl.evaluate_attachments(glam::Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0)), &bones);
+    let atts = mdl.evaluate_attachments(
+        glam::Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0)),
+        &bones,
+    );
     assert!((atts[0] - Vec3::new(20.0, 10.0, 5.0)).length() < 1e-4);
 }
 
@@ -584,7 +633,10 @@ fn decals_wad_clipping_and_custom_sprays() {
             && let Ok(wad) = WadArchive::parse(wad_bytes)
             && let Some(&first) = wad.entry_names().first()
         {
-            let decoded = wad.decode_decal(first).expect("decode decal").expect("entry");
+            let decoded = wad
+                .decode_decal(first)
+                .expect("decode decal")
+                .expect("entry");
             assert!(decoded.width > 0 && decoded.height > 0);
         }
 
@@ -615,7 +667,12 @@ fn particles_and_weather_system() {
             count: 16,
         },
     );
-    ps.spawn_effect(1.0, &ParticleEffect::TarExplosion { position: Vec3::ZERO });
+    ps.spawn_effect(
+        1.0,
+        &ParticleEffect::TarExplosion {
+            position: Vec3::ZERO,
+        },
+    );
     ps.step_weather(1.0, 0.05, 2, Vec3::ZERO);
     assert!(!ps.is_empty());
 }
@@ -664,9 +721,16 @@ fn view_bob_roll_punch_and_viewmodel_lag() {
             max_step_delta = max_step_delta.max((b - prev_bob).abs());
         }
         prev_bob = b;
-        let _ = lag.update(Vec3::new((t * 0.5).cos(), (t * 0.5).sin(), 0.0), 1.0 / 300.0, 1.0);
+        let _ = lag.update(
+            Vec3::new((t * 0.5).cos(), (t * 0.5).sin(), 0.0),
+            1.0 / 300.0,
+            1.0,
+        );
     }
-    assert!(max_step_delta < 0.2, "300 FPS bob step must be smooth: {max_step_delta}");
+    assert!(
+        max_step_delta < 0.2,
+        "300 FPS bob step must be smooth: {max_step_delta}"
+    );
     assert!(calc_roll(0.0, Vec3::new(0.0, -200.0, 0.0), 2.0, 200.0).abs() > 1.9);
 }
 
@@ -770,13 +834,15 @@ fn skybox_6face_and_fog_uniforms_if_installed() {
 fn msaa_and_anisotropy_pipeline_if_installed() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .ok() else {
+    let Some(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .ok()
+    else {
         return;
     };
     let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -809,13 +875,15 @@ fn screenshot_gpu_offscreen_readback_if_installed() {
     };
     let _gpu = cs_client::render::headless_gpu_test_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .ok() else {
+    let Some(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .ok()
+    else {
         return;
     };
     let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

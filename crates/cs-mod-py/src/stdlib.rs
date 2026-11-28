@@ -106,12 +106,20 @@ pub fn install_builtins_and_stdlib(vm: &mut PyVm) -> Result<(), PyError> {
         name: "math".to_string(),
         attrs: math_attrs,
     }))?;
-    vm.modules.insert("math".to_string(), PyVal::Handle(math_id));
+    vm.modules
+        .insert("math".to_string(), PyVal::Handle(math_id));
 
     // `random` module
     let mut rand_attrs = BTreeMap::new();
     for f in [
-        "seed", "random", "randint", "randrange", "uniform", "choice", "shuffle", "sample",
+        "seed",
+        "random",
+        "randint",
+        "randrange",
+        "uniform",
+        "choice",
+        "shuffle",
+        "sample",
     ] {
         let fid = vm.alloc(HeapObj::NativeFn(format!("random.{f}")))?;
         rand_attrs.insert(f.to_string(), PyVal::Handle(fid));
@@ -133,7 +141,8 @@ pub fn install_builtins_and_stdlib(vm: &mut PyVm) -> Result<(), PyError> {
         name: "json".to_string(),
         attrs: json_attrs,
     }))?;
-    vm.modules.insert("json".to_string(), PyVal::Handle(json_id));
+    vm.modules
+        .insert("json".to_string(), PyVal::Handle(json_id));
 
     Ok(())
 }
@@ -237,14 +246,20 @@ pub fn call_native_fn(
                     let t = s.trim();
                     let parsed = if let Some(b) = base {
                         if !(2..=36).contains(&b) && b != 0 {
-                            return Err(vm.runtime_err("ValueError", "int() base must be >= 2 and <= 36"));
+                            return Err(
+                                vm.runtime_err("ValueError", "int() base must be >= 2 and <= 36")
+                            );
                         }
                         let (rad, slice) = if b == 0 {
                             if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
                                 (16, h)
-                            } else if let Some(o) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
+                            } else if let Some(o) =
+                                t.strip_prefix("0o").or_else(|| t.strip_prefix("0O"))
+                            {
                                 (8, o)
-                            } else if let Some(bi) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+                            } else if let Some(bi) =
+                                t.strip_prefix("0b").or_else(|| t.strip_prefix("0B"))
+                            {
                                 (2, bi)
                             } else {
                                 (10, t)
@@ -256,9 +271,9 @@ pub fn call_native_fn(
                     } else {
                         t.replace('_', "").parse::<i64>()
                     };
-                    parsed
-                        .map(PyVal::Int)
-                        .map_err(|_| vm.runtime_err("ValueError", format!("invalid literal for int(): '{s}'")))
+                    parsed.map(PyVal::Int).map_err(|_| {
+                        vm.runtime_err("ValueError", format!("invalid literal for int(): '{s}'"))
+                    })
                 }
                 _ => Err(vm.runtime_err("TypeError", "int() argument must be a string or number")),
             }
@@ -271,12 +286,15 @@ pub fn call_native_fn(
                 PyVal::Float(f) => Ok(PyVal::Float(*f)),
                 PyVal::Int(n) => Ok(PyVal::Float(*n as f64)),
                 PyVal::Bool(b) => Ok(PyVal::Float(if *b { 1.0 } else { 0.0 })),
-                PyVal::Str(s) => s
-                    .trim()
-                    .parse::<f64>()
-                    .map(PyVal::Float)
-                    .map_err(|_| vm.runtime_err("ValueError", format!("could not convert string to float: '{s}'"))),
-                _ => Err(vm.runtime_err("TypeError", "float() argument must be a string or number")),
+                PyVal::Str(s) => s.trim().parse::<f64>().map(PyVal::Float).map_err(|_| {
+                    vm.runtime_err(
+                        "ValueError",
+                        format!("could not convert string to float: '{s}'"),
+                    )
+                }),
+                _ => {
+                    Err(vm.runtime_err("TypeError", "float() argument must be a string or number"))
+                }
             }
         }
         "str" => {
@@ -459,7 +477,10 @@ pub fn call_native_fn(
             } else if args.len() > 1 {
                 args
             } else {
-                return Err(vm.runtime_err("TypeError", format!("{b_fn}() expected at least 1 argument")));
+                return Err(vm.runtime_err(
+                    "TypeError",
+                    format!("{b_fn}() expected at least 1 argument"),
+                ));
             };
             if items.is_empty() {
                 return default_val.ok_or_else(|| {
@@ -468,13 +489,23 @@ pub fn call_native_fn(
             }
             let mut best = items[0].clone();
             let mut best_key = match &key_fn {
-                Some(kf) => vm.call_value(kf.clone(), vec![best.clone()], BTreeMap::new(), host.as_deref_mut())?,
+                Some(kf) => vm.call_value(
+                    kf.clone(),
+                    vec![best.clone()],
+                    BTreeMap::new(),
+                    host.as_deref_mut(),
+                )?,
                 None => best.clone(),
             };
             for item in items.into_iter().skip(1) {
                 vm.consume_fuel(1)?;
                 let item_key = match &key_fn {
-                    Some(kf) => vm.call_value(kf.clone(), vec![item.clone()], BTreeMap::new(), host.as_deref_mut())?,
+                    Some(kf) => vm.call_value(
+                        kf.clone(),
+                        vec![item.clone()],
+                        BTreeMap::new(),
+                        host.as_deref_mut(),
+                    )?,
                     None => item.clone(),
                 };
                 let ord = vm.val_cmp(&item_key, &best_key)?;
@@ -583,8 +614,9 @@ pub fn call_native_fn(
                 let rem = vm.remaining_memory_bytes().saturating_sub(out_bytes);
                 let mut row_bytes = 24usize;
                 for v in &vecs {
-                    let (_, eb) = approx_val_budget(&v[i], MAX_SEQ_LEN, rem.saturating_sub(row_bytes))
-                        .ok_or_else(|| vm.memory_limit_err())?;
+                    let (_, eb) =
+                        approx_val_budget(&v[i], MAX_SEQ_LEN, rem.saturating_sub(row_bytes))
+                            .ok_or_else(|| vm.memory_limit_err())?;
                     row_bytes = row_bytes.saturating_add(eb);
                 }
                 out_bytes = out_bytes.saturating_add(row_bytes);
@@ -605,10 +637,11 @@ pub fn call_native_fn(
                 if out.len() >= MAX_SEQ_LEN {
                     return Err(vm.runtime_err("MemoryError", "map() length limit exceeded"));
                 }
-                let val = vm.call_value(f.clone(), vec![it], BTreeMap::new(), host.as_deref_mut())?;
+                let val =
+                    vm.call_value(f.clone(), vec![it], BTreeMap::new(), host.as_deref_mut())?;
                 let rem = vm.remaining_memory_bytes().saturating_sub(out_bytes);
-                let (_, vb) =
-                    approx_val_budget(&val, MAX_SEQ_LEN, rem).ok_or_else(|| vm.memory_limit_err())?;
+                let (_, vb) = approx_val_budget(&val, MAX_SEQ_LEN, rem)
+                    .ok_or_else(|| vm.memory_limit_err())?;
                 out_bytes = out_bytes.saturating_add(vb);
                 out.push(val);
             }
@@ -718,7 +751,12 @@ pub fn call_native_fn(
         }
         "pow" => {
             check_argc(vm, "pow", &args, 2, 3)?;
-            let base = vm.eval_binop(crate::ast::BinOp::Pow, args[0].clone(), args[1].clone(), None)?;
+            let base = vm.eval_binop(
+                crate::ast::BinOp::Pow,
+                args[0].clone(),
+                args[1].clone(),
+                None,
+            )?;
             if let Some(m) = args.get(2) {
                 vm.eval_binop(crate::ast::BinOp::Mod, base, m.clone(), None)
             } else {
@@ -727,8 +765,18 @@ pub fn call_native_fn(
         }
         "divmod" => {
             check_argc(vm, "divmod", &args, 2, 2)?;
-            let q = vm.eval_binop(crate::ast::BinOp::FloorDiv, args[0].clone(), args[1].clone(), None)?;
-            let r = vm.eval_binop(crate::ast::BinOp::Mod, args[0].clone(), args[1].clone(), None)?;
+            let q = vm.eval_binop(
+                crate::ast::BinOp::FloorDiv,
+                args[0].clone(),
+                args[1].clone(),
+                None,
+            )?;
+            let r = vm.eval_binop(
+                crate::ast::BinOp::Mod,
+                args[0].clone(),
+                args[1].clone(),
+                None,
+            )?;
             Ok(PyVal::Tuple(vec![q, r]))
         }
         "hasattr" => {
@@ -885,7 +933,9 @@ fn call_str_method(
                              vm: &PyVm|
              -> Result<(), PyError> {
                 if parts.len() >= MAX_SEQ_LEN {
-                    return Err(vm.runtime_err("MemoryError", "split result exceeds sequence limit"));
+                    return Err(
+                        vm.runtime_err("MemoryError", "split result exceeds sequence limit")
+                    );
                 }
                 let add = 24usize.saturating_add(piece.len());
                 if bytes.saturating_add(add) > vm.remaining_memory_bytes() {
@@ -952,7 +1002,9 @@ fn call_str_method(
                              vm: &PyVm|
              -> Result<(), PyError> {
                 if parts.len() >= MAX_SEQ_LEN {
-                    return Err(vm.runtime_err("MemoryError", "rsplit result exceeds sequence limit"));
+                    return Err(
+                        vm.runtime_err("MemoryError", "rsplit result exceeds sequence limit")
+                    );
                 }
                 let add = 24usize.saturating_add(piece.len());
                 if bytes.saturating_add(add) > vm.remaining_memory_bytes() {
@@ -1054,16 +1106,26 @@ fn call_str_method(
             check_argc(vm, "str.startswith", &args, 1, 1)?;
             Ok(PyVal::Bool(match &args[0] {
                 PyVal::Str(p) => s.starts_with(p.as_str()),
-                PyVal::Tuple(ts) => ts.iter().any(|t| t.as_str().is_some_and(|p| s.starts_with(p))),
-                _ => return Err(vm.runtime_err("TypeError", "startswith expects str or tuple of str")),
+                PyVal::Tuple(ts) => ts
+                    .iter()
+                    .any(|t| t.as_str().is_some_and(|p| s.starts_with(p))),
+                _ => {
+                    return Err(
+                        vm.runtime_err("TypeError", "startswith expects str or tuple of str")
+                    );
+                }
             }))
         }
         "endswith" => {
             check_argc(vm, "str.endswith", &args, 1, 1)?;
             Ok(PyVal::Bool(match &args[0] {
                 PyVal::Str(p) => s.ends_with(p.as_str()),
-                PyVal::Tuple(ts) => ts.iter().any(|t| t.as_str().is_some_and(|p| s.ends_with(p))),
-                _ => return Err(vm.runtime_err("TypeError", "endswith expects str or tuple of str")),
+                PyVal::Tuple(ts) => ts
+                    .iter()
+                    .any(|t| t.as_str().is_some_and(|p| s.ends_with(p))),
+                _ => {
+                    return Err(vm.runtime_err("TypeError", "endswith expects str or tuple of str"));
+                }
             }))
         }
         "find" => {
@@ -1124,10 +1186,18 @@ fn call_str_method(
             }
             Ok(PyVal::Str(out))
         }
-        "isdigit" => Ok(PyVal::Bool(!s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))),
-        "isalpha" => Ok(PyVal::Bool(!s.is_empty() && s.chars().all(char::is_alphabetic))),
-        "isalnum" => Ok(PyVal::Bool(!s.is_empty() && s.chars().all(char::is_alphanumeric))),
-        "isspace" => Ok(PyVal::Bool(!s.is_empty() && s.chars().all(char::is_whitespace))),
+        "isdigit" => Ok(PyVal::Bool(
+            !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()),
+        )),
+        "isalpha" => Ok(PyVal::Bool(
+            !s.is_empty() && s.chars().all(char::is_alphabetic),
+        )),
+        "isalnum" => Ok(PyVal::Bool(
+            !s.is_empty() && s.chars().all(char::is_alphanumeric),
+        )),
+        "isspace" => Ok(PyVal::Bool(
+            !s.is_empty() && s.chars().all(char::is_whitespace),
+        )),
         "isupper" => Ok(PyVal::Bool(
             s.chars().any(char::is_uppercase) && !s.chars().any(char::is_lowercase),
         )),
@@ -1318,12 +1388,10 @@ fn call_list_method(
         }
         "clear" => {
             let freed = match vm.heap.get(id) {
-                Some(HeapObj::List(items)) => approx_slice_budget(
-                    items,
-                    MAX_SEQ_LEN,
-                    vm.heap.max_bytes(),
-                )
-                .map_or(0, |(_, b)| b),
+                Some(HeapObj::List(items)) => {
+                    approx_slice_budget(items, MAX_SEQ_LEN, vm.heap.max_bytes())
+                        .map_or(0, |(_, b)| b)
+                }
                 _ => 0,
             };
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
@@ -1359,12 +1427,9 @@ fn call_list_method(
         }
         "copy" => {
             if let Some(HeapObj::List(it)) = vm.heap.get(id) {
-                let (_, bytes) = crate::vm::approx_slice_budget(
-                    it,
-                    MAX_SEQ_LEN,
-                    vm.remaining_memory_bytes(),
-                )
-                .ok_or_else(|| vm.memory_limit_err())?;
+                let (_, bytes) =
+                    crate::vm::approx_slice_budget(it, MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                        .ok_or_else(|| vm.memory_limit_err())?;
                 vm.check_memory_budget(48usize.saturating_add(bytes))?;
             }
             let items = match vm.heap.get(id) {
@@ -1387,7 +1452,10 @@ fn call_list_method(
             }
             Ok(PyVal::None)
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("'list' has no attribute '{method}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("'list' has no attribute '{method}'"),
+        )),
     }
 }
 
@@ -1538,12 +1606,9 @@ fn call_dict_method(
                     if cur_len.saturating_add(other.len()) > MAX_SEQ_LEN {
                         return Err(vm.runtime_err("MemoryError", "dict size limit exceeded"));
                     }
-                    let (_, ob) = approx_dict_budget(
-                        other,
-                        MAX_SEQ_LEN,
-                        vm.remaining_memory_bytes(),
-                    )
-                    .ok_or_else(|| vm.memory_limit_err())?;
+                    let (_, ob) =
+                        approx_dict_budget(other, MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                            .ok_or_else(|| vm.memory_limit_err())?;
                     add_bytes = add_bytes.saturating_add(ob);
                     Some((*oid, add_bytes))
                 } else {
@@ -1566,12 +1631,9 @@ fn call_dict_method(
                                         vm.runtime_err("MemoryError", "dict size limit exceeded")
                                     );
                                 }
-                                let (_, kb) = approx_key_budget(
-                                    &k,
-                                    MAX_SEQ_LEN,
-                                    vm.remaining_memory_bytes(),
-                                )
-                                .ok_or_else(|| vm.memory_limit_err())?;
+                                let (_, kb) =
+                                    approx_key_budget(&k, MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                                        .ok_or_else(|| vm.memory_limit_err())?;
                                 let (_, vb) = approx_val_budget(
                                     &kv[1],
                                     MAX_SEQ_LEN,
@@ -1641,7 +1703,10 @@ fn call_dict_method(
             let nid = vm.alloc(HeapObj::Dict(entries))?;
             Ok(PyVal::Handle(nid))
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("'dict' has no attribute '{method}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("'dict' has no attribute '{method}'"),
+        )),
     }
 }
 
@@ -1933,7 +1998,10 @@ fn call_set_method(
                 }
             }
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("'set' has no attribute '{method}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("'set' has no attribute '{method}'"),
+        )),
     }
 }
 
@@ -1960,7 +2028,10 @@ fn call_tuple_method(
                 .ok_or_else(|| vm.runtime_err("ValueError", "tuple.index(x): x not in tuple"))?;
             Ok(PyVal::Int(pos as i64))
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("'tuple' has no attribute '{method}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("'tuple' has no attribute '{method}'"),
+        )),
     }
 }
 
@@ -2015,9 +2086,9 @@ fn call_math_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, Py
                 return Err(vm.runtime_err("ValueError", "math domain error"));
             }
             if let Some(b) = args.get(1) {
-                let bf = b
-                    .as_float()
-                    .ok_or_else(|| vm.runtime_err("TypeError", "math.log() base must be a number"))?;
+                let bf = b.as_float().ok_or_else(|| {
+                    vm.runtime_err("TypeError", "math.log() base must be a number")
+                })?;
                 Ok(PyVal::Float(x.log(bf)))
             } else {
                 Ok(PyVal::Float(x.ln()))
@@ -2041,12 +2112,19 @@ fn call_math_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, Py
             let p = vm.to_vec(&args[0])?;
             let q = vm.to_vec(&args[1])?;
             if p.len() != q.len() {
-                return Err(vm.runtime_err("ValueError", "both points must have the same number of dimensions"));
+                return Err(vm.runtime_err(
+                    "ValueError",
+                    "both points must have the same number of dimensions",
+                ));
             }
             let mut sum = 0.0f64;
             for (a, b) in p.iter().zip(q.iter()) {
-                let af = a.as_float().ok_or_else(|| vm.runtime_err("TypeError", "point coordinates must be numeric"))?;
-                let bf = b.as_float().ok_or_else(|| vm.runtime_err("TypeError", "point coordinates must be numeric"))?;
+                let af = a.as_float().ok_or_else(|| {
+                    vm.runtime_err("TypeError", "point coordinates must be numeric")
+                })?;
+                let bf = b.as_float().ok_or_else(|| {
+                    vm.runtime_err("TypeError", "point coordinates must be numeric")
+                })?;
                 let d = af - bf;
                 sum += d * d;
             }
@@ -2079,7 +2157,10 @@ fn call_math_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, Py
             let (x, y) = f2(vm, &args)?;
             Ok(PyVal::Float(x.copysign(y)))
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("module 'math' has no attribute '{name}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("module 'math' has no attribute '{name}'"),
+        )),
     }
 }
 
@@ -2148,8 +2229,12 @@ fn call_random_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, 
         }
         "uniform" => {
             check_argc(vm, "uniform", &args, 2, 2)?;
-            let a = args[0].as_float().ok_or_else(|| vm.runtime_err("TypeError", "uniform() expects numbers"))?;
-            let b = args[1].as_float().ok_or_else(|| vm.runtime_err("TypeError", "uniform() expects numbers"))?;
+            let a = args[0]
+                .as_float()
+                .ok_or_else(|| vm.runtime_err("TypeError", "uniform() expects numbers"))?;
+            let b = args[1]
+                .as_float()
+                .ok_or_else(|| vm.runtime_err("TypeError", "uniform() expects numbers"))?;
             let t = (vm.next_rand_u64() >> 11) as f64 / ((1u64 << 53) as f64);
             Ok(PyVal::Float(a + (b - a) * t))
         }
@@ -2188,7 +2273,9 @@ fn call_random_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, 
             let mut pool = vm.to_vec(&args[0])?;
             let k = require_int(vm, &args[1], "sample")?;
             if k < 0 || (k as usize) > pool.len() {
-                return Err(vm.runtime_err("ValueError", "sample larger than population or negative"));
+                return Err(
+                    vm.runtime_err("ValueError", "sample larger than population or negative")
+                );
             }
             let mut out = Vec::with_capacity(k as usize);
             for _ in 0..(k as usize) {
@@ -2198,7 +2285,10 @@ fn call_random_fn(vm: &mut PyVm, name: &str, args: Vec<PyVal>) -> Result<PyVal, 
             let id = vm.alloc(HeapObj::List(out))?;
             Ok(PyVal::Handle(id))
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("module 'random' has no attribute '{name}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("module 'random' has no attribute '{name}'"),
+        )),
     }
 }
 
@@ -2215,9 +2305,7 @@ fn call_json_fn(
                 .get("indent")
                 .and_then(PyVal::as_int)
                 .map(|n| n.clamp(0, 16) as usize);
-            let sort_keys = kwargs
-                .get("sort_keys")
-                .is_some_and(|v| vm.is_truthy(v));
+            let sort_keys = kwargs.get("sort_keys").is_some_and(|v| vm.is_truthy(v));
             let s = json_dumps(&vm.heap, &args[0], indent, sort_keys).map_err(|e| {
                 if let Some(msg) = e.strip_prefix("MemoryError: ") {
                     vm.runtime_err("MemoryError", msg)
@@ -2239,7 +2327,10 @@ fn call_json_fn(
                 }
             })
         }
-        _ => Err(vm.runtime_err("AttributeError", format!("module 'json' has no attribute '{name}'"))),
+        _ => Err(vm.runtime_err(
+            "AttributeError",
+            format!("module 'json' has no attribute '{name}'"),
+        )),
     }
 }
 
@@ -2277,7 +2368,12 @@ fn sort_py_items(
     for item in items {
         vm.consume_fuel(1)?;
         let k = match &key_fn {
-            Some(kf) => vm.call_value(kf.clone(), vec![item.clone()], BTreeMap::new(), host.as_deref_mut())?,
+            Some(kf) => vm.call_value(
+                kf.clone(),
+                vec![item.clone()],
+                BTreeMap::new(),
+                host.as_deref_mut(),
+            )?,
             None => item.clone(),
         };
         keyed.push((k, item));
@@ -2328,12 +2424,24 @@ fn check_isinstance(vm: &PyVm, val: &PyVal, ty: &PyVal) -> bool {
                     "float" => matches!(val, PyVal::Float(_)),
                     "str" => matches!(val, PyVal::Str(_)),
                     "tuple" => matches!(val, PyVal::Tuple(_)),
-                    "list" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::List(_)))),
-                    "dict" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Dict(_)))),
-                    "set" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Set(_)))),
-                    "cs16.Player" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::Player(_))))),
-                    "cs16.Menu" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::Menu(_))))),
-                    "cs16.CustomWeapon" => matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::CustomWeapon(_))))),
+                    "list" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::List(_))))
+                    }
+                    "dict" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Dict(_))))
+                    }
+                    "set" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Set(_))))
+                    }
+                    "cs16.Player" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::Player(_)))))
+                    }
+                    "cs16.Menu" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::Menu(_)))))
+                    }
+                    "cs16.CustomWeapon" => {
+                        matches!(val, PyVal::Handle(id) if matches!(vm.heap.get(*id), Some(HeapObj::Native(NativeObjKind::CustomWeapon(_)))))
+                    }
                     _ => false,
                 };
             }
@@ -2486,8 +2594,16 @@ pub fn format_py_val(vm: &PyVm, val: &PyVal, spec: &str) -> Result<String, PyErr
         let diff = width - char_len;
         let is_num = val.as_float().is_some();
         let eff_align = align.unwrap_or(if is_num { '>' } else { '<' });
-        let eff_fill = if zero_pad && align.is_none() { '0' } else { fill };
-        if body.len().saturating_add(diff.saturating_mul(eff_fill.len_utf8())) > MAX_STR_LEN {
+        let eff_fill = if zero_pad && align.is_none() {
+            '0'
+        } else {
+            fill
+        };
+        if body
+            .len()
+            .saturating_add(diff.saturating_mul(eff_fill.len_utf8()))
+            > MAX_STR_LEN
+        {
             return Err(vm.runtime_err("MemoryError", "formatted string exceeds limit"));
         }
         body = match eff_align {
@@ -2577,7 +2693,9 @@ pub fn printf_percent_format(vm: &PyVm, fmt: &str, rhs: &PyVal) -> Result<PyVal,
             }
             if j < chars.len() && matches!(chars[j], 's' | 'd' | 'i' | 'f' | 'r' | 'x' | 'X') {
                 let Some(val) = args.get(arg_idx) else {
-                    return Err(vm.runtime_err("TypeError", "not enough arguments for format string"));
+                    return Err(
+                        vm.runtime_err("TypeError", "not enough arguments for format string")
+                    );
                 };
                 arg_idx += 1;
                 let ty = chars[j];
@@ -2680,7 +2798,10 @@ fn check_argc(
     if args.len() < min || args.len() > max {
         Err(vm.runtime_err(
             "TypeError",
-            format!("{name}() expected {min}..={max} arguments, got {}", args.len()),
+            format!(
+                "{name}() expected {min}..={max} arguments, got {}",
+                args.len()
+            ),
         ))
     } else {
         Ok(())

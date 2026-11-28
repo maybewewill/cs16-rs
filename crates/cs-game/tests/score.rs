@@ -6,9 +6,9 @@
 mod common;
 
 use common::{Bench, command, enter, join, spawns, stub_spawns};
+use cs_engine::EdictId;
 use cs_engine::GameDll;
 use cs_game::player::{Team, dmg};
-use cs_engine::EdictId;
 use cs_proto48::usermsg::{CsUserMsg, encode_cs_usermsg};
 
 /// The messages of the scoreboard the probe has received, as `(name, bytes)`.
@@ -239,10 +239,7 @@ fn team_score_after_round() {
     };
     assert_eq!(team_scores, vec![team("CT", 0), team("TERRORIST", 1)]);
     assert_eq!(
-        b.run(|game, _| (
-            game.state().num_terrorist_wins,
-            game.state().num_ct_wins
-        )),
+        b.run(|game, _| (game.state().num_terrorist_wins, game.state().num_ct_wins)),
         (1, 0)
     );
 }
@@ -276,9 +273,21 @@ fn weapon_name_is_the_inflictors_classname_without_its_prefix() {
         notice
     };
     // An inflictor that is not the killer names itself: `weapon_`, `func_` and `monster_` go.
-    assert_eq!(kill_with(&mut b, "weapon_knife"), Some(death_bytes(2, 1, 0, "knife")));
-    assert_eq!(kill_with(&mut b, "func_door"), Some(death_bytes(2, 1, 0, "door")));
-    assert_eq!(kill_with(&mut b, "monster_zombie"), Some(death_bytes(2, 1, 0, "zombie")));
+    assert_eq!(
+        kill_with(&mut b, "weapon_knife"),
+        Some(death_bytes(2, 1, 0, "knife"))
+    );
+    assert_eq!(
+        kill_with(&mut b, "func_door"),
+        Some(death_bytes(2, 1, 0, "door"))
+    );
+    assert_eq!(
+        kill_with(&mut b, "monster_zombie"),
+        Some(death_bytes(2, 1, 0, "zombie"))
+    );
     // Any other classname stays as it is.
-    assert_eq!(kill_with(&mut b, "grenade"), Some(death_bytes(2, 1, 0, "grenade")));
+    assert_eq!(
+        kill_with(&mut b, "grenade"),
+        Some(death_bytes(2, 1, 0, "grenade"))
+    );
 }

@@ -2,8 +2,8 @@
 //! Ported from ReGameDLL_CS `regamedll/pm_shared/pm_shared.cpp` (vanilla branch), read 2026-11-22.
 
 use super::consts::{
-    FL_DUCKING, HALF_HUMAN_HEIGHT, IN_DUCK, PLAYER_DUCKING_MULTIPLIER, PM_VEC_DUCK_HULL_MIN, PM_VEC_DUCK_VIEW,
-    PM_VEC_HULL_MIN, PM_VEC_VIEW, STUCK_MOVEUP, TIME_TO_DUCK,
+    FL_DUCKING, HALF_HUMAN_HEIGHT, IN_DUCK, PLAYER_DUCKING_MULTIPLIER, PM_VEC_DUCK_HULL_MIN,
+    PM_VEC_DUCK_VIEW, PM_VEC_HULL_MIN, PM_VEC_VIEW, STUCK_MOVEUP, TIME_TO_DUCK,
 };
 use super::position::pm_categorize_position;
 use super::types::PmCtx;
@@ -50,7 +50,9 @@ pub(crate) fn pm_duck(c: &mut PmCtx<'_>) {
 
         if c.pm.b_in_duck {
             // Finish ducking immediately if duck time is over or not on ground
-            if (f64::from(c.pm.fl_duck_time) / 1000.0) <= (1.0 - TIME_TO_DUCK) || c.pm.onground == -1 {
+            if (f64::from(c.pm.fl_duck_time) / 1000.0) <= (1.0 - TIME_TO_DUCK)
+                || c.pm.onground == -1
+            {
                 c.pm.usehull = 1;
                 c.pm.view_ofs[2] = PM_VEC_DUCK_VIEW;
                 c.pm.flags |= FL_DUCKING;
@@ -77,7 +79,8 @@ pub(crate) fn pm_duck(c: &mut PmCtx<'_>) {
 
                 let f_more: f32 = PM_VEC_DUCK_HULL_MIN - PM_VEC_HULL_MIN;
 
-                c.pm.view_ofs[2] = ((PM_VEC_DUCK_VIEW - f_more) * duck_fraction) + (PM_VEC_VIEW * (1.0 - duck_fraction));
+                c.pm.view_ofs[2] = ((PM_VEC_DUCK_VIEW - f_more) * duck_fraction)
+                    + (PM_VEC_VIEW * (1.0 - duck_fraction));
             }
         }
     }
@@ -227,10 +230,20 @@ mod tests {
     }
 
     fn crouch_fix(free_z: f32) -> Vec3 {
-        let mut pm = PlayerMove { origin: Vec3::ZERO, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            origin: Vec3::ZERO,
+            ..PlayerMove::default()
+        };
         let mut sh = pm_init(None);
         let mut w = Ceiling { free_z };
-        pm_fix_player_crouch_stuck(&mut PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w }, STUCK_MOVEUP);
+        pm_fix_player_crouch_stuck(
+            &mut PmCtx {
+                pm: &mut pm,
+                sh: &mut sh,
+                w: &mut w,
+            },
+            STUCK_MOVEUP,
+        );
         pm.origin
     }
 
@@ -259,7 +272,11 @@ mod tests {
         pm.cmd.buttons = IN_DUCK as u16;
         let mut sh = pm_init(None);
         let mut w = Ceiling { free_z: 0.0 };
-        pm_duck(&mut PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w });
+        pm_duck(&mut PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        });
         assert_eq!(pm.view_ofs[2], -374.0);
         assert!(pm.b_in_duck);
     }

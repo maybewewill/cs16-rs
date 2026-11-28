@@ -45,8 +45,8 @@ use cs_client::ui::vgui2::controls::{
     ListSortDir, VguiControlState, VguiSliderState, align_to_egui,
 };
 use cs_client::ui::vgui2::{
-    HtmlBlock, VguiEvent, VguiRuntime, client_ui_viewport, install_marlett_into_egui,
-    install_scheme_fonts_into_egui, paint_html_doc_vgui, parse_html_doc, VguiSchemeKind,
+    HtmlBlock, VguiEvent, VguiRuntime, VguiSchemeKind, client_ui_viewport,
+    install_marlett_into_egui, install_scheme_fonts_into_egui, paint_html_doc_vgui, parse_html_doc,
 };
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, draw_crosshair, draw_crosshair_vgui,
@@ -1306,10 +1306,7 @@ fn ui_hud_player_id_status_bar_formats_friend_enemy_hostage_hp() {
 #[test]
 fn ui_hud_text_menus_showmenu_parses_amx_colors_and_right_align() {
     let lines = menu_styled_lines("\\yAMX Mod\\n\n\\w1. \\rAK-47\\R$2500", None);
-    assert_eq!(
-        lines[0].spans[0],
-        (MenuSpanColor::Yellow, "AMX Mod".into())
-    );
+    assert_eq!(lines[0].spans[0], (MenuSpanColor::Yellow, "AMX Mod".into()));
     assert!(lines[1].spans.iter().any(|(c, _)| *c == MenuSpanColor::Red));
     assert_eq!(lines[1].right.as_deref(), Some("$2500"));
     assert!(menu_key_enabled(0b11, 1));
@@ -2121,7 +2118,11 @@ fn visible_egui_text(out: &egui::FullOutput) -> Vec<String> {
         .filter_map(|s| match &s.shape {
             egui::epaint::Shape::Text(t)
                 if t.override_text_color != Some(egui::Color32::TRANSPARENT)
-                    && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0) =>
+                    && t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|sec| sec.format.color.a() > 0) =>
             {
                 Some(t.galley.text().to_string())
             }

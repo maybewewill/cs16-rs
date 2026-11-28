@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cs_assets::bsp::Entity;
 use cs_clientcore::frames::FrameEntity;
-use cs_clientcore::{Frame, PlayerPose, PredictInputs, Predictor, PrecacheTables};
+use cs_clientcore::{Frame, PlayerPose, PrecacheTables, PredictInputs, Predictor};
 use cs_pm::collision::WorldCollision;
 use cs_pm::pm::MoveVars;
 use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
@@ -14,7 +14,9 @@ use glam::Vec3;
 use predict_support::*;
 
 fn world() -> Arc<WorldCollision> {
-    Arc::new(WorldCollision::from_bsp(&synthetic_bsp(Vec::<Entity>::new())))
+    Arc::new(WorldCollision::from_bsp(&synthetic_bsp(
+        Vec::<Entity>::new(),
+    )))
 }
 
 fn frame(origin: Vec3, iuser1: i32, movetype: u8) -> Frame {

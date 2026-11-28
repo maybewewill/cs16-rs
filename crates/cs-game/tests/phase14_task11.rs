@@ -3,7 +3,6 @@
 
 mod common;
 
-
 use cs_assets::bsp::Entity;
 use cs_cvar::CVarRegistry;
 use cs_engine::consts::FL_PROXY;
@@ -201,13 +200,22 @@ fn gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observ
         assert!(account_of(msgs, ct_id).contains(&150), "{label}: {msgs:?}");
     }
     // An enemy only ever gets -1 (it is told that the update happened, not what it says).
-    assert!(health_of(&t_msgs, ct_id).iter().all(|h| *h == -1), "{t_msgs:?}");
+    assert!(
+        health_of(&t_msgs, ct_id).iter().all(|h| *h == -1),
+        "{t_msgs:?}"
+    );
     assert!(account_of(&t_msgs, ct_id).iter().all(|a| *a == -1));
-    assert!(health_of(&ct_msgs, t_id).iter().all(|h| *h == -1), "{ct_msgs:?}");
+    assert!(
+        health_of(&ct_msgs, t_id).iter().all(|h| *h == -1),
+        "{ct_msgs:?}"
+    );
     assert!(health_of(&dead_msgs, t_id).iter().all(|h| *h == -1));
     // With the default 3 a spectator or the proxy is no teammate of anybody.
     for (label, msgs) in [("spectator", &spec_msgs), ("hltv", &hltv_msgs)] {
-        assert!(health_of(msgs, ct_id).iter().all(|h| *h == -1), "{label}: {msgs:?}");
+        assert!(
+            health_of(msgs, ct_id).iter().all(|h| *h == -1),
+            "{label}: {msgs:?}"
+        );
         assert!(health_of(msgs, t_id).iter().all(|h| *h == -1), "{label}");
     }
 
@@ -226,7 +234,9 @@ fn gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observ
     );
     let ct_after = b.usermsgs(ct_live);
     assert!(
-        health_of(&ct_after[seen[0]..], t_id).iter().all(|h| *h == -1),
+        health_of(&ct_after[seen[0]..], t_id)
+            .iter()
+            .all(|h| *h == -1),
         "but not the enemy team"
     );
 }

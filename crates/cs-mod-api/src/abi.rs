@@ -670,7 +670,10 @@ mod tests {
         assert_eq!(HookAction::from_i32(2), HookAction::Override);
         assert_eq!(HookAction::from_i32(3), HookAction::Supercede);
         assert_eq!(HookId::from_name("start_frame"), Some(HookId::StartFrame));
-        assert_eq!(HookId::from_name("eng_emit_sound"), Some(HookId::EngEmitSound));
+        assert_eq!(
+            HookId::from_name("eng_emit_sound"),
+            Some(HookId::EngEmitSound)
+        );
         assert_eq!(
             HookId::from_name("player_take_damage"),
             Some(HookId::PlayerTakeDamage)

@@ -259,9 +259,15 @@ fn say_is_sanitized_and_bounded() {
         heard(&mut b, 1, "\u{1}a\u{2}\n b\t\u{7f} ").as_deref(),
         Some("a b\u{7f}\n")
     );
-    assert_eq!(heard(&mut b, 1, "  \u{202e}hi \u{200b}").as_deref(), Some("hi\n"));
+    assert_eq!(
+        heard(&mut b, 1, "  \u{202e}hi \u{200b}").as_deref(),
+        Some("hi\n")
+    );
     // The quotes of a quoted line are removed (and the last character with them).
-    assert_eq!(heard(&mut b, 1, "\"hi there\"").as_deref(), Some("hi there\n"));
+    assert_eq!(
+        heard(&mut b, 1, "\"hi there\"").as_deref(),
+        Some("hi there\n")
+    );
     // Nothing to say: nothing is sent.
     for text in ["", " ", "\u{1}\u{2}", "\t\n", "\"", "\u{200b}"] {
         assert_eq!(heard(&mut b, 1, text), None, "{text:?}");
@@ -325,8 +331,16 @@ fn spectators_and_unassigned_players_chat_as_the_dead() {
     kill(&mut b, 1);
     command(&mut b, 1, "jointeam 6");
     command(&mut b, 0, "jointeam 6");
-    let team = |b: &Bench, s: usize| b.server.game().game.state().players[s].as_ref().unwrap().team;
-    assert_eq!((team(&b, 0), team(&b, 1)), (Team::Spectator, Team::Spectator));
+    let team = |b: &Bench, s: usize| {
+        b.server.game().game.state().players[s]
+            .as_ref()
+            .unwrap()
+            .team
+    };
+    assert_eq!(
+        (team(&b, 0), team(&b, 1)),
+        (Team::Spectator, Team::Spectator)
+    );
     // Slot 2 stays a terrorist and alive: the spectator probe does not hear it.
     assert!(say(&mut b, 2, &["say", "alive"]).is_empty());
     let got = say(&mut b, 1, &["say", "spec"]);

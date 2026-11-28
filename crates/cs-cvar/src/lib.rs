@@ -435,7 +435,10 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("writecfg", "Save archived CVars and binds to config.cfg"),
     ("connect", "Connect to a server ip:port"),
     ("screenshot", "Save a PNG screenshot of the current frame"),
-    ("snapshot", "Save a screenshot to <map>NNNN.bmp in the game directory"),
+    (
+        "snapshot",
+        "Save a screenshot to <map>NNNN.bmp in the game directory",
+    ),
     ("buy", "Open the weapon buy menu (or buy <item>)"),
     ("buyequip", "Open the equipment buy menu"),
     ("buyammo1", "Buy one primary ammo clip"),
@@ -469,7 +472,10 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("invprev", "Select previous weapon in inventory"),
     ("drawradar", "Show the radar"),
     ("hideradar", "Hide the radar"),
-    ("+nvgadjust", "Brighten the night vision overlay by 10 (max 220)"),
+    (
+        "+nvgadjust",
+        "Brighten the night vision overlay by 10 (max 220)",
+    ),
     ("-nvgadjust", "Dim the night vision overlay by 10 (min 30)"),
     ("sizeup", "Increase the view size by 10"),
     ("sizedown", "Decrease the view size by 10"),
@@ -568,7 +574,10 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("stopdemo", "Stop recording or playing the active demo file"),
     ("timedemo", "Benchmark playback of a .dem demo file"),
     ("dem_jump", "Jump to a time (seconds) in the viewed demo"),
-    ("dem_forcehltv", "Force HLTV-style playback of the viewed demo"),
+    (
+        "dem_forcehltv",
+        "Force HLTV-style playback of the viewed demo",
+    ),
     ("dem_pause", "Pause or resume the viewed demo"),
     ("dem_speed", "Set the replay speed of the viewed demo"),
     ("dem_start", "Jump back to the start of the viewed demo"),
@@ -576,9 +585,15 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("rcon", "Send an RCON command to a remote server"),
     ("setmaster", "Configure master server endpoints"),
     ("spec_mode", "Switch spectator camera mode"),
-    ("spec_toggleinset", "Step the spectator picture-in-picture inset"),
+    (
+        "spec_toggleinset",
+        "Step the spectator picture-in-picture inset",
+    ),
     ("spec_menu", "Show or hide spectator menu bar"),
-    ("thirdperson", "Switch to the third-person camera (single-player only)"),
+    (
+        "thirdperson",
+        "Switch to the third-person camera (single-player only)",
+    ),
     ("firstperson", "Switch back to the first-person view"),
     ("toggleconsole", "Open or close the developer console"),
     ("cancelselect", "Toggle pause menu"),
@@ -1035,7 +1050,11 @@ impl CVarRegistry {
 
     /// Whether `name` is blocked from mutation via `svc_stufftext` (`hw.dll` `Cvar_Command`
     /// `0x101bda50..0x101bdb0a`), using an explicit `filter_enabled` (`cl_filterstuffcmd > 0`) flag.
-    pub fn is_privileged_for_stufftext_with_filter(&self, name: &str, filter_enabled: bool) -> bool {
+    pub fn is_privileged_for_stufftext_with_filter(
+        &self,
+        name: &str,
+        filter_enabled: bool,
+    ) -> bool {
         let key = name.to_ascii_lowercase();
         let Some(cvar) = self.vars.get(&key) else {
             return false;
@@ -1609,10 +1628,7 @@ impl CVarRegistry {
                 // The password is read from `rcon_password` by the host when it builds the
                 // packet; it is never part of the command line that reaches a server as a
                 // plain stringcmd (`rcon` stays in NEVER_FORWARDED).
-                let raw = self
-                    .cur_raw_args
-                    .take()
-                    .unwrap_or_else(|| args.join(" "));
+                let raw = self.cur_raw_args.take().unwrap_or_else(|| args.join(" "));
                 actions.push(EngineAction::RconCommand(raw));
             }
             "toggle" => {
@@ -1744,7 +1760,11 @@ impl CVarRegistry {
             "delta_stats" => actions.push(EngineAction::DeltaStats),
             "delta_clear" => actions.push(EngineAction::DeltaClear),
             // `quit prompt` (F10 in retail config.cfg) asks first; plain `quit` exits at once.
-            "quit" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("prompt")) => {
+            "quit"
+                if args
+                    .first()
+                    .is_some_and(|a| a.eq_ignore_ascii_case("prompt")) =>
+            {
                 actions.push(EngineAction::QuitPrompt)
             }
             "quit" | "exit" => actions.push(EngineAction::Quit),
@@ -2129,8 +2149,8 @@ impl CVarRegistry {
             "toggleconsole" => actions.push(EngineAction::ToggleConsole),
             "cancelselect" => actions.push(EngineAction::ToggleMenu),
             "heartbeat" | "reload" | "soundfade" | "key_rotate" | "viewframe" | "viewmodel"
-            | "viewnext" | "viewprev" | "stuffcmds" | "_set_vid_level"
-            | "_setgamedir" | "_sethdmodels" | "_setrenderer" | "_setvideomode" => {
+            | "viewnext" | "viewprev" | "stuffcmds" | "_set_vid_level" | "_setgamedir"
+            | "_sethdmodels" | "_setrenderer" | "_setvideomode" => {
                 // Handled/accepted legacy and compatibility commands (no unknown-command warning).
             }
             _ => {
@@ -2518,7 +2538,9 @@ mod tests {
     #[test]
     fn gap_030_wait_in_a_released_alias_defers_the_tail_to_later_frames() {
         let mut reg = CVarRegistry::new_with_defaults();
-        reg.execute_script(r#"alias +cjump "+jump; +duck"; alias -cjump "-duck; wait; -jump"; bind k +cjump"#);
+        reg.execute_script(
+            r#"alias +cjump "+jump; +duck"; alias -cjump "-duck; wait; -jump"; bind k +cjump"#,
+        );
         let down = reg.handle_key_bind("k", true);
         assert_eq!(down.len(), 2);
         let up = reg.handle_key_bind("k", false);
@@ -2530,7 +2552,11 @@ mod tests {
             }],
             "only the part before `wait` runs on the release frame"
         );
-        assert_eq!(reg.pending_wait_count(), 1, "`-jump` is kept, not discarded");
+        assert_eq!(
+            reg.pending_wait_count(),
+            1,
+            "`-jump` is kept, not discarded"
+        );
         let next = reg.tick_wait_queue();
         assert_eq!(
             next,
@@ -2586,9 +2612,16 @@ mod tests {
         reg.execute_script("alias greet");
         let before = reg.log_lines().len();
         assert!(reg.execute_script("greet").is_empty());
-        assert_eq!(reg.log_lines().len(), before, "an emptied alias prints nothing");
+        assert_eq!(
+            reg.log_lines().len(),
+            before,
+            "an emptied alias prints nothing"
+        );
         assert!(
-            !reg.log_lines().iter().skip(before).any(|l| l.text.contains("Unknown")),
+            !reg.log_lines()
+                .iter()
+                .skip(before)
+                .any(|l| l.text.contains("Unknown")),
             "still a defined alias, not an unknown command"
         );
         reg.execute_script("alias");
@@ -2597,10 +2630,18 @@ mod tests {
         assert!(lines.contains(&"greet : "));
         // Over-long names are refused.
         reg.execute_script(&format!("alias {} echo x", "n".repeat(32)));
-        assert!(reg.log_lines().iter().any(|l| l.text == "Alias name is too long"));
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text == "Alias name is too long")
+        );
         // A cvar name cannot be shadowed by an alias.
         reg.execute_script("alias sensitivity echo x");
-        assert!(reg.log_lines().iter().any(|l| l.text == "Alias name is invalid"));
+        assert!(
+            reg.log_lines()
+                .iter()
+                .any(|l| l.text == "Alias name is invalid")
+        );
         assert_eq!(reg.get_str("sensitivity"), "3.0");
         assert!(reg.execute_script("sensitivity 2").is_empty());
         assert_eq!(reg.get_str("sensitivity"), "2");
@@ -2722,24 +2763,72 @@ mod tests {
     fn gap_032_default_binds_cover_every_retail_config_cfg_bind() {
         // Retail Build 10210 `cstrike/config.cfg` (`bind "KEY" "cmd"`), key names lowercased.
         let retail: &[(&str, &str)] = &[
-            ("tab", "+showscores"), ("enter", "+attack"), ("escape", "cancelselect"),
-            ("space", "+jump"), ("'", "+moveup"), ("+", "sizeup"), (",", "buyammo1"),
-            ("-", "sizedown"), (".", "buyammo2"), ("/", "+movedown"), ("0", "slot10"),
-            ("1", "slot1"), ("2", "slot2"), ("3", "slot3"), ("4", "slot4"), ("5", "slot5"),
-            ("6", "slot6"), ("7", "slot7"), ("8", "slot8"), ("9", "slot9"), (";", "+mlook"),
-            ("=", "sizeup"), ("[", "invprev"), ("]", "invnext"), ("`", "toggleconsole"),
-            ("a", "+moveleft"), ("b", "buy"), ("c", "radio3"), ("d", "+moveright"),
-            ("e", "+use"), ("f", "impulse 100"), ("g", "drop"), ("h", "+commandmenu"),
-            ("i", "showbriefing"), ("k", "+voicerecord"), ("m", "chooseteam"),
-            ("n", "nightvision"), ("o", "buyequip"), ("q", "lastinv"), ("r", "+reload"),
-            ("s", "+back"), ("t", "impulse 201"), ("u", "messagemode2"), ("w", "+forward"),
-            ("x", "radio2"), ("y", "messagemode"), ("z", "radio1"),
-            ("uparrow", "+forward"), ("downarrow", "+back"), ("leftarrow", "+left"),
-            ("rightarrow", "+right"), ("alt", "+strafe"), ("ctrl", "+duck"),
-            ("shift", "+speed"), ("f1", "autobuy"), ("f2", "rebuy"), ("f5", "snapshot"),
-            ("f10", "quit prompt"), ("ins", "+klook"), ("pgdn", "+lookdown"),
-            ("pgup", "+lookup"), ("end", "force_centerview"), ("mwheeldown", "invnext"),
-            ("mwheelup", "invprev"), ("mouse1", "+attack"), ("mouse2", "+attack2"),
+            ("tab", "+showscores"),
+            ("enter", "+attack"),
+            ("escape", "cancelselect"),
+            ("space", "+jump"),
+            ("'", "+moveup"),
+            ("+", "sizeup"),
+            (",", "buyammo1"),
+            ("-", "sizedown"),
+            (".", "buyammo2"),
+            ("/", "+movedown"),
+            ("0", "slot10"),
+            ("1", "slot1"),
+            ("2", "slot2"),
+            ("3", "slot3"),
+            ("4", "slot4"),
+            ("5", "slot5"),
+            ("6", "slot6"),
+            ("7", "slot7"),
+            ("8", "slot8"),
+            ("9", "slot9"),
+            (";", "+mlook"),
+            ("=", "sizeup"),
+            ("[", "invprev"),
+            ("]", "invnext"),
+            ("`", "toggleconsole"),
+            ("a", "+moveleft"),
+            ("b", "buy"),
+            ("c", "radio3"),
+            ("d", "+moveright"),
+            ("e", "+use"),
+            ("f", "impulse 100"),
+            ("g", "drop"),
+            ("h", "+commandmenu"),
+            ("i", "showbriefing"),
+            ("k", "+voicerecord"),
+            ("m", "chooseteam"),
+            ("n", "nightvision"),
+            ("o", "buyequip"),
+            ("q", "lastinv"),
+            ("r", "+reload"),
+            ("s", "+back"),
+            ("t", "impulse 201"),
+            ("u", "messagemode2"),
+            ("w", "+forward"),
+            ("x", "radio2"),
+            ("y", "messagemode"),
+            ("z", "radio1"),
+            ("uparrow", "+forward"),
+            ("downarrow", "+back"),
+            ("leftarrow", "+left"),
+            ("rightarrow", "+right"),
+            ("alt", "+strafe"),
+            ("ctrl", "+duck"),
+            ("shift", "+speed"),
+            ("f1", "autobuy"),
+            ("f2", "rebuy"),
+            ("f5", "snapshot"),
+            ("f10", "quit prompt"),
+            ("ins", "+klook"),
+            ("pgdn", "+lookdown"),
+            ("pgup", "+lookup"),
+            ("end", "force_centerview"),
+            ("mwheeldown", "invnext"),
+            ("mwheelup", "invprev"),
+            ("mouse1", "+attack"),
+            ("mouse2", "+attack2"),
             ("pause", "pause"),
         ];
         let reg = CVarRegistry::new_with_defaults();
@@ -2833,10 +2922,12 @@ mod tests {
         }
         assert_eq!(reg.get_f32("viewsize"), 30.0, "clamped at the minimum");
         // F10 in retail config.cfg is `quit prompt`: asks, plain `quit` does not.
-        assert_eq!(reg.execute_script("quit prompt"), vec![EngineAction::QuitPrompt]);
+        assert_eq!(
+            reg.execute_script("quit prompt"),
+            vec![EngineAction::QuitPrompt]
+        );
         assert_eq!(reg.execute_script("quit"), vec![EngineAction::Quit]);
     }
-
 
     #[test]
     fn executes_cvars_binds_aliases_and_roundtrips_config() {
@@ -3214,7 +3305,10 @@ mod tests {
             reg.execute_script("dem_forcehltv 1"),
             vec![EngineAction::DemoForceHltv(true)]
         );
-        assert_eq!(reg.execute_script("dem_start"), vec![EngineAction::DemoStart]);
+        assert_eq!(
+            reg.execute_script("dem_start"),
+            vec![EngineAction::DemoStart]
+        );
         assert_eq!(
             reg.execute_script("dem_save mydemo"),
             vec![EngineAction::DemoSave("mydemo".into())]
@@ -3228,7 +3322,9 @@ mod tests {
     fn gap_248_cancelselect_command_and_escape_bind_dispatch_toggle_menu() {
         let mut reg = CVarRegistry::new_with_defaults();
         assert!(
-            KNOWN_COMMANDS.iter().any(|(name, _)| *name == "cancelselect"),
+            KNOWN_COMMANDS
+                .iter()
+                .any(|(name, _)| *name == "cancelselect"),
             "cancelselect must be in KNOWN_COMMANDS"
         );
         assert_eq!(

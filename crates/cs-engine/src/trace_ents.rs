@@ -54,8 +54,8 @@ use crate::edict::{EdictId, EntVars};
 use crate::game::EngineApi;
 use crate::studio::StudioHull;
 use crate::world::consts::{
-    FL_MONSTER, FL_MONSTERCLIP, FL_WORLDBRUSH, MOVETYPE_PUSH, MOVETYPE_PUSHSTEP, SOLID_BSP, SOLID_NOT,
-    SOLID_TRIGGER,
+    FL_MONSTER, FL_MONSTERCLIP, FL_WORLDBRUSH, MOVETYPE_PUSH, MOVETYPE_PUSHSTEP, SOLID_BSP,
+    SOLID_NOT, SOLID_TRIGGER,
 };
 
 /// How a trace treats monsters (`MOVE_NORMAL`, `MOVE_NOMONSTERS`, `MOVE_MISSILE`).

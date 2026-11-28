@@ -240,7 +240,8 @@ impl Parser {
                 TokenKind::DoubleStar => {
                     self.bump();
                     let name = self.expect_ident()?;
-                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen {
+                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen
+                    {
                         self.bump();
                         let _ann = self.parse_expr()?;
                     }
@@ -254,7 +255,8 @@ impl Parser {
                         continue;
                     }
                     let name = self.expect_ident()?;
-                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen {
+                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen
+                    {
                         self.bump();
                         let _ann = self.parse_expr()?;
                     }
@@ -266,7 +268,8 @@ impl Parser {
                 }
                 _ => {
                     let name = self.expect_ident()?;
-                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen {
+                    if matches!(self.peek_kind(), TokenKind::Colon) && end_tok == TokenKind::RParen
+                    {
                         self.bump();
                         let _ann = self.parse_expr()?;
                     }
@@ -1679,7 +1682,12 @@ fn expr_to_target(mut expr: Expr, file: &str) -> Result<Target, PyError> {
             Ok(Target::Tuple(targets))
         }
         ExprKind::Starred(inner) => Ok(Target::Starred(Box::new(expr_to_target(*inner, file)?))),
-        _ => Err(PyError::syntax(file, line, 1, "cannot assign to expression")),
+        _ => Err(PyError::syntax(
+            file,
+            line,
+            1,
+            "cannot assign to expression",
+        )),
     }
 }
 

@@ -415,7 +415,8 @@ mod tests {
 
     /// Retail `hhea` metrics (unitsPerEm 2048) of the faces `TrackerScheme.res` names:
     /// `(family, ascent, descent)`.
-    const RETAIL_FACES: [(&str, f32, f32); 2] = [("Tahoma", 2049.0, 423.0), ("Verdana", 2059.0, 430.0)];
+    const RETAIL_FACES: [(&str, f32, f32); 2] =
+        [("Tahoma", 2049.0, 423.0), ("Verdana", 2059.0, 430.0)];
 
     #[test]
     fn gap_162_em_to_cell_height_follows_the_face_metrics_not_a_constant() {

@@ -36,8 +36,8 @@ use cs_engine::consts::{
     EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, FL_SPECTATOR, MOVETYPE_FLY, SOLID_NOT,
 };
 use cs_engine::{EdictId, EngineApi, MoveFilter, MsgDest};
-use cs_proto48::usermsg::CsUserMsg;
 use cs_platform::ConfigStorage;
+use cs_proto48::usermsg::CsUserMsg;
 use cs_sim::pm::consts::{
     IN_ATTACK, IN_ATTACK2, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT,
     IN_RELOAD, IN_USE, PITCH_NORM,
@@ -406,7 +406,9 @@ impl Default for BotManager {
 impl BotManager {
     /// `CBasePlayer::IsBot()` (the virtual only a ZBot answers `true` to) for `slot`.
     pub(crate) fn is_zbot(&self, slot: u8) -> bool {
-        self.slots.get(usize::from(slot)).is_some_and(Option::is_some)
+        self.slots
+            .get(usize::from(slot))
+            .is_some_and(Option::is_some)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -448,7 +450,10 @@ impl BotManager {
         if let Some(text) = read("BotChatter.db")
             && let Err(err) = db.load_bank(&text, 0)
         {
-            tracing::warn!(?err, "error parsing BotChatter.db, keeping the phrases read before it");
+            tracing::warn!(
+                ?err,
+                "error parsing BotChatter.db, keeping the phrases read before it"
+            );
         }
         let mut banks = vec![String::from("BotChatter.db")];
         for profile in &self.profile_db.profiles {
@@ -1418,7 +1423,9 @@ fn advance_smoke_clouds(
     now: f32,
 ) -> Vec<SmokeCloud> {
     for cloud in tracked.iter_mut() {
-        let alive = live.iter().any(|&(id, c)| id == cloud.entity && c == cloud.center);
+        let alive = live
+            .iter()
+            .any(|&(id, c)| id == cloud.entity && c == cloud.center);
         if !alive && cloud.gone_at.is_none() {
             cloud.gone_at = Some(now + SMOKE_LINGER_SECS);
         }
@@ -1429,7 +1436,11 @@ fn advance_smoke_clouds(
             .iter()
             .any(|c| c.entity == id && c.center == center && c.gone_at.is_none())
         {
-            tracked.push(TrackedSmoke { entity: id, center, gone_at: None });
+            tracked.push(TrackedSmoke {
+                entity: id,
+                center,
+                gone_at: None,
+            });
         }
     }
     tracked
@@ -2832,13 +2843,11 @@ fn bot_speak(
     };
     // Retail passes the count of enemies seen for `EnemySpotted`; the radio call carries none, so
     // the samples for many enemies and those with no count are the ones that fit.
-    let Some((file, duration)) = g.bots.chatter_db.speakable(
-        name,
-        bank,
-        out_radio.place_name.as_deref(),
-        4,
-        &wav_ms,
-    ) else {
+    let Some((file, duration)) =
+        g.bots
+            .chatter_db
+            .speakable(name, bank, out_radio.place_name.as_deref(), 4, &wav_ms)
+    else {
         return false;
     };
     crate::hud_misc::radio_with_place(
@@ -2852,9 +2861,17 @@ fn bot_speak(
         false,
     );
     let bot_index = eng.client_edict(slot).index.min(u16::from(u8::MAX)) as u8;
-    let team = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team);
+    let team = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .map(|p| p.team);
     for listener in 0..eng.max_clients() {
-        let Some(other) = g.players.get(usize::from(listener)).and_then(Option::as_ref) else {
+        let Some(other) = g
+            .players
+            .get(usize::from(listener))
+            .and_then(Option::as_ref)
+        else {
             continue;
         };
         let hears = if eng
@@ -2872,7 +2889,10 @@ fn bot_speak(
         if hears {
             eng.send_usermsg(
                 MsgDest::One(listener),
-                &CsUserMsg::BotVoice { active: true, player: bot_index },
+                &CsUserMsg::BotVoice {
+                    active: true,
+                    player: bot_index,
+                },
             );
         }
     }
@@ -2894,7 +2914,10 @@ fn stop_finished_voices(g: &mut GameState, eng: &mut EngineApi<'_>, now: f64) {
             let bot_index = eng.client_edict(slot as u8).index.min(u16::from(u8::MAX)) as u8;
             eng.send_usermsg(
                 MsgDest::All,
-                &CsUserMsg::BotVoice { active: false, player: bot_index },
+                &CsUserMsg::BotVoice {
+                    active: false,
+                    player: bot_index,
+                },
             );
         }
     }
@@ -4996,32 +5019,78 @@ mod gap_092_tests {
     fn gap_092_duck_window_follows_the_retail_jump_crouch_timing() {
         let mut since = None;
         // The tick of the jump command: the jump goes out, nothing to crouch yet.
-        assert_eq!(jump_crouch_step(&mut since, true, true, 10.0), (true, false));
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 10.0),
+            (true, false)
+        );
         // Retail Upkeep: crouch from 0.05 s to 0.6 s after the jump, stand after that.
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.04), (false, false));
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.06), (false, true));
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.59), (false, true));
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.61), (false, false));
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.74), (false, false));
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.04),
+            (false, false)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.06),
+            (false, true)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.59),
+            (false, true)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.61),
+            (false, false)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.74),
+            (false, false)
+        );
         // The flag clears after 0.75 s; a fall (no jump) never crouches, a new jump re-arms.
-        assert_eq!(jump_crouch_step(&mut since, false, false, 10.76), (false, false));
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 10.76),
+            (false, false)
+        );
         assert!(since.is_none());
-        assert_eq!(jump_crouch_step(&mut since, false, false, 11.0), (false, false));
-        assert_eq!(jump_crouch_step(&mut since, true, true, 12.0), (true, false));
-        assert_eq!(jump_crouch_step(&mut since, false, false, 12.3), (false, true));
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 11.0),
+            (false, false)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 12.0),
+            (true, false)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, false, false, 12.3),
+            (false, true)
+        );
     }
 
     #[test]
     fn gap_092_jump_is_refused_while_the_jump_crouch_flag_is_set() {
         let mut since = None;
-        assert_eq!(jump_crouch_step(&mut since, true, true, 20.0), (true, false));
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 20.0),
+            (true, false)
+        );
         // Retail `Jump` (0x100248f0) returns 0 at once while `m_isJumpCrouching`: a second
         // request on the ground, even one that lands inside the window, does nothing.
-        assert_eq!(jump_crouch_step(&mut since, true, true, 20.3), (false, true));
-        assert_eq!(jump_crouch_step(&mut since, true, true, 20.7), (false, false));
-        assert_eq!(since, Some(20.0), "the refused jump does not re-stamp the time");
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 20.3),
+            (false, true)
+        );
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 20.7),
+            (false, false)
+        );
+        assert_eq!(
+            since,
+            Some(20.0),
+            "the refused jump does not re-stamp the time"
+        );
         // After 0.75 s the flag is gone and the jump goes out again.
-        assert_eq!(jump_crouch_step(&mut since, true, true, 20.76), (true, false));
+        assert_eq!(
+            jump_crouch_step(&mut since, true, true, 20.76),
+            (true, false)
+        );
         assert_eq!(since, Some(20.76));
     }
 }
@@ -5046,10 +5115,16 @@ mod gap_262_tests {
         let origin = Vec3::new(10.0, 20.0, 4.0);
         let clouds = advance_smoke_clouds(&mut tracked, &[(edict(9), origin)], 100.0);
         assert_eq!(clouds.len(), 1);
-        assert_eq!(clouds[0].center, origin, "the sphere sits on m_vSmokeDetonate, z + 0");
+        assert_eq!(
+            clouds[0].center, origin,
+            "the sphere sits on m_vSmokeDetonate, z + 0"
+        );
         assert_eq!(clouds[0].radius, 115.0);
         // Still there while the entity lives.
-        assert_eq!(advance_smoke_clouds(&mut tracked, &[(edict(9), origin)], 120.0).len(), 1);
+        assert_eq!(
+            advance_smoke_clouds(&mut tracked, &[(edict(9), origin)], 120.0).len(),
+            1
+        );
         // The entity is gone at t = 121.1: the cloud stays 4 more seconds.
         assert_eq!(advance_smoke_clouds(&mut tracked, &[], 121.1).len(), 1);
         assert_eq!(advance_smoke_clouds(&mut tracked, &[], 125.0).len(), 1);
@@ -5064,7 +5139,10 @@ mod gap_262_tests {
         let a = Vec3::new(0.0, 0.0, 0.0);
         let b = Vec3::new(500.0, 0.0, 0.0);
         advance_smoke_clouds(&mut tracked, &[(edict(9), a)], 10.0);
-        let reused = EdictId { index: 9, serial: 2 };
+        let reused = EdictId {
+            index: 9,
+            serial: 2,
+        };
         let clouds = advance_smoke_clouds(&mut tracked, &[(reused, b)], 11.0);
         assert_eq!(clouds.len(), 2);
         let clouds = advance_smoke_clouds(&mut tracked, &[(reused, b)], 15.5);

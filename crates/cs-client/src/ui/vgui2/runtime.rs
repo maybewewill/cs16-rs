@@ -22,8 +22,8 @@ use crate::ui::vgui2::controls::{
     TrackerCtx, VguiComboState, VguiControlState, VguiListPanelState, VguiPropertySheetState,
     VguiRichTextState, VguiSliderState, draw_tracker_check_button_rect,
     draw_tracker_combo_box_rect, draw_tracker_list_panel_rect, draw_tracker_rich_text_rect,
-    draw_tracker_slider_rect, draw_tracker_text_entry_rect, draw_vgui_image_panel,
-    draw_vgui_panel, draw_vgui_progress_bar, draw_vgui_property_sheet,
+    draw_tracker_slider_rect, draw_tracker_text_entry_rect, draw_vgui_image_panel, draw_vgui_panel,
+    draw_vgui_progress_bar, draw_vgui_property_sheet,
 };
 use crate::ui::vgui2::font_atlas::{VguiFontAtlas, VguiTextDrawOpts};
 use crate::ui::vgui2::html::{paint_html_doc_vgui, parse_html_doc};
@@ -1654,7 +1654,6 @@ mod tests {
         assert_eq!(ui_texture_options(32, 128), egui::TextureOptions::LINEAR);
     }
 
-
     use super::*;
 
     #[test]
@@ -1665,13 +1664,23 @@ mod tests {
             )
         }
         let mut res = String::from("\"t.res\"\n{\n");
-        res.push_str(&ctl("CheckButton", "Chk", 10, "\"labelText\" \"Checked\"\n"));
+        res.push_str(&ctl(
+            "CheckButton",
+            "Chk",
+            10,
+            "\"labelText\" \"Checked\"\n",
+        ));
         res.push_str(&ctl("Slider", "Sld", 40, "\"labelText\" \"Volume\"\n"));
         res.push_str(&ctl("ComboBox", "Cmb", 70, ""));
         res.push_str(&ctl("TextEntry", "Txt", 100, ""));
         res.push_str(&ctl("ListPanel", "Lst", 130, ""));
         res.push_str(&ctl("RichText", "Rch", 160, ""));
-        res.push_str(&ctl("HTML", "Htm", 190, "\"labelText\" \"<ul><li>one</li></ul>\"\n"));
+        res.push_str(&ctl(
+            "HTML",
+            "Htm",
+            190,
+            "\"labelText\" \"<ul><li>one</li></ul>\"\n",
+        ));
         res.push_str("}\n");
 
         let mut rt = VguiRuntime::new();
@@ -1681,7 +1690,8 @@ mod tests {
             VguiControlState::Combo(default_combo_state(&["Alpha", "Beta"], 1)),
         );
         let mut rich = default_rich_text();
-        rich.lines.push(("console line".to_string(), [255, 255, 255, 255]));
+        rich.lines
+            .push(("console line".to_string(), [255, 255, 255, 255]));
         rt.set_state("Rch", VguiControlState::RichText(rich));
         let mut list = default_list_state(&[("Name", 120)]);
         list.rows.push(vec!["row one".to_string()]);
@@ -1710,7 +1720,11 @@ mod tests {
             .filter(|s| match &s.shape {
                 egui::epaint::Shape::Text(t) => {
                     t.override_text_color != Some(Color32::TRANSPARENT)
-                        && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0)
+                        && t.galley
+                            .job
+                            .sections
+                            .iter()
+                            .any(|sec| sec.format.color.a() > 0)
                 }
                 _ => false,
             })

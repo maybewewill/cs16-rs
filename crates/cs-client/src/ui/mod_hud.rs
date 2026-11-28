@@ -32,7 +32,10 @@ pub fn draw_mod_hud(ctx: &egui::Context, cmds: &[HudDrawCmd]) {
             (rect.left() + x * rect.width()).floor(),
             (rect.top() + y * rect.height()).floor(),
         );
-        let size = egui::vec2((w * rect.width()).max(0.0).round(), (h * rect.height()).max(0.0).round());
+        let size = egui::vec2(
+            (w * rect.width()).max(0.0).round(),
+            (h * rect.height()).max(0.0).round(),
+        );
         Rect::from_min_size(min, size)
     };
     let color = |rgba: [u8; 4]| Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
@@ -188,8 +191,7 @@ pub fn draw_mod_approval_prompt(
                         13.0,
                         palette.bright_text,
                     );
-                    let sha_preview: String =
-                        first.entry.sha256_hex.chars().take(16).collect();
+                    let sha_preview: String = first.entry.sha256_hex.chars().take(16).collect();
                     fallback_text::label(
                         ui,
                         &format!("SHA-256: {sha_preview}..."),

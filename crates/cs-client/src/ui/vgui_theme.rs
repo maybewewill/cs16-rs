@@ -1,7 +1,9 @@
 //! Authentic Valve Steam 2003 / VGUI2 visual theme driven by `TrackerScheme.res`.
 
 use cs_assets::scheme::VguiColors;
-use egui::{Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, Style, TextStyle, Visuals};
+use egui::{
+    Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, Style, TextStyle, Visuals,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct VguiPalette {
@@ -19,7 +21,8 @@ pub struct VguiPalette {
 
 impl From<VguiColors> for VguiPalette {
     fn from(c: VguiColors) -> Self {
-        let to_c32 = |rgba: [u8; 4]| Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+        let to_c32 =
+            |rgba: [u8; 4]| Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
         Self {
             control_bg: to_c32(c.control_bg),
             control_dark_bg: to_c32(c.control_dark_bg),
@@ -97,11 +100,23 @@ pub fn apply_vgui2_theme(ctx: &egui::Context, palette: VguiPalette) {
         ..Style::default()
     };
     style.text_styles = [
-        (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+        (
+            TextStyle::Small,
+            FontId::new(11.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(15.0, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(13.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Heading,
+            FontId::new(15.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        ),
     ]
     .into();
     style.spacing.item_spacing = egui::vec2(6.0, 5.0);

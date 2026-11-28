@@ -7,7 +7,8 @@ use cs_transport::{PacketTransport, PeerAddr, UdpTransport};
 #[test]
 fn setmaster_console_commands_manage_list() {
     let mut h = Harness::new(4);
-    let ConsoleOutcome::Output(out) = h.server.console_command("setmaster add 127.0.0.1:27010") else {
+    let ConsoleOutcome::Output(out) = h.server.console_command("setmaster add 127.0.0.1:27010")
+    else {
         panic!("expected output");
     };
     assert!(out.contains("127.0.0.1:27010"), "{out}");
@@ -23,7 +24,8 @@ fn setmaster_console_commands_manage_list() {
     h.server.console_command("setmaster enable");
     assert!(h.server.masters().enabled);
 
-    let ConsoleOutcome::Output(rem) = h.server.console_command("setmaster remove 127.0.0.1:27010") else {
+    let ConsoleOutcome::Output(rem) = h.server.console_command("setmaster remove 127.0.0.1:27010")
+    else {
         panic!("expected output");
     };
     assert!(rem.contains("Removed"), "{rem}");
@@ -61,7 +63,10 @@ fn server_emits_master_heartbeat_challenge_update_and_shutdown() {
     h.server.frame(&mut srv_udp, 1.1);
     let (_, update_pkt) = master_udp.recv().expect("expected heartbeat 0\\n packet");
     let update = String::from_utf8(update_pkt).expect("utf8 heartbeat");
-    assert!(update.starts_with("0\n\\protocol\\48\\challenge\\305419896\\"), "{update}");
+    assert!(
+        update.starts_with("0\n\\protocol\\48\\challenge\\305419896\\"),
+        "{update}"
+    );
     assert!(update.contains("\\map\\test\\"), "{update}");
     assert!(update.contains("\\password\\1\\"), "{update}");
     assert!(update.contains("\\max\\8\\"), "{update}");

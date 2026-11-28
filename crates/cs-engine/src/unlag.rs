@@ -239,7 +239,9 @@ impl<G: GameDll> Server<G> {
             return;
         };
         let newer = frames.newer.and_then(|seq| client.frames.get(seq));
-        let frac = newer.map_or(0.0, |n| calc_unlag_fraction(older.sent_at, n.sent_at, target));
+        let frac = newer.map_or(0.0, |n| {
+            calc_unlag_fraction(older.sent_at, n.sent_at, target)
+        });
         let newer = newer.unwrap_or(older);
         let mut rewinds = Vec::new();
         for p in &older.players {

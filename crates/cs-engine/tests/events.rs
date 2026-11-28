@@ -11,8 +11,8 @@ use cs_engine::event_flags::*;
 use cs_engine::{ClientState, EngineApi, ServerConfig, ServerMap};
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::event::{EventArgs, WireEvent};
-use cs_proto48::messages::SvcMessage;
 use cs_proto48::messages::ResourceEntry;
+use cs_proto48::messages::SvcMessage;
 use cs_transport::LoopbackEndpoint;
 use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
@@ -167,7 +167,11 @@ fn playback_reaches_pas_clients_not_the_shooter_with_lw() {
     assert!(fired_a.get() && fired_b.get(), "both slots ran a usercmd");
     // A skipped event 1 (its own `SV_RunCmd` with `cl_lw 1`), and received event 2 from B.
     let a_ids: Vec<u16> = events_of(&a).iter().map(|e| e.index).collect();
-    assert_eq!(a_ids, vec![2], "A predicts its own shot (1) and hears B's (2)");
+    assert_eq!(
+        a_ids,
+        vec![2],
+        "A predicts its own shot (1) and hears B's (2)"
+    );
     // B heard event 1 from A and also heard its own event 2 because B has `cl_lw 0`.
     let b_ids: Vec<u16> = events_of(&b).iter().map(|e| e.index).collect();
     assert_eq!(b_ids, vec![1, 2], "B hears A's shot and its own (cl_lw 0)");
@@ -204,7 +208,10 @@ fn event_args_round_trip_on_the_wire() {
     assert_eq!(ev.packet_index, Some(0));
     assert_eq!(ev.fire_time, None);
     let args = ev.args.expect("the arguments differ from zero");
-    assert_eq!(args.ducking, 0, "an invoker in the packet gives its ducking by itself");
+    assert_eq!(
+        args.ducking, 0,
+        "an invoker in the packet gives its ducking by itself"
+    );
     assert_eq!(args.origin, Vec3::new(100.5, -20.25, 30.125));
     assert_eq!(args.angles, Vec3::new(1.5, -2.5, 3.5));
     assert_eq!((args.fparam1, args.fparam2), (0.5, -0.25));
@@ -344,7 +351,11 @@ fn update_replaces_the_queued_event_and_hostonly_keeps_to_the_invoker() {
     });
     h.step(&mut [&mut a, &mut b], 30);
     let at_b = events_of(&b);
-    assert_eq!(at_b.len(), 1, "one update event, and the host-only one is not B's");
+    assert_eq!(
+        at_b.len(),
+        1,
+        "one update event, and the host-only one is not B's"
+    );
     assert_eq!(at_b[0].args.unwrap().fparam1, 2.0);
     let at_a = events_of(&a);
     assert_eq!(at_a.iter().map(|e| e.index).collect::<Vec<_>>(), vec![1, 2]);
@@ -367,7 +378,18 @@ fn bad_event_index_is_refused_quietly() {
         }
         // A stale invoker, non-finite numbers, and a client-only event.
         eng.playback_event(
-            0, Some(stale), 1, 0.0, Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0, 0, false, false,
+            0,
+            Some(stale),
+            1,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0.0,
+            0.0,
+            0,
+            0,
+            false,
+            false,
         );
         for (origin, delay, f1) in [
             (Vec3::splat(f32::NAN), 0.0, 0.0),
@@ -375,7 +397,18 @@ fn bad_event_index_is_refused_quietly() {
             (Vec3::ZERO, 0.0, f32::NAN),
         ] {
             eng.playback_event(
-                0, Some(shooter), 1, delay, origin, Vec3::ZERO, f1, 0.0, 0, 0, false, false,
+                0,
+                Some(shooter),
+                1,
+                delay,
+                origin,
+                Vec3::ZERO,
+                f1,
+                0.0,
+                0,
+                0,
+                false,
+                false,
             );
         }
         play(eng, FEV_CLIENT, 0, 1);
@@ -458,9 +491,7 @@ fn events_follow_the_pas_unless_global() {
     assert_eq!(events_of(&ct).len(), 1);
     assert!(events_of(&t).is_empty(), "outside the PAS of the shooter");
 
-    h.server
-        .game_mut()
-        .act(|eng| play(eng, FEV_GLOBAL, 1, 2));
+    h.server.game_mut().act(|eng| play(eng, FEV_GLOBAL, 1, 2));
     h.step(&mut [&mut t, &mut ct], 30);
     assert_eq!(events_of(&ct).len(), 2);
     assert_eq!(events_of(&t).len(), 1, "a global event reaches everyone");

@@ -6,9 +6,9 @@
 use glam::Vec3;
 
 use super::consts::{
-    CONTENTS_CURRENT_0, CONTENTS_CURRENT_DOWN, CONTENTS_EMPTY, CONTENTS_TRANSLUCENT, CONTENTS_WATER, FL_FROZEN,
-    FL_ONTRAIN, PM_DEAD_VIEWHEIGHT, PM_PLAYER_FALL_PUNCH_THRESHHOLD, PM_PLAYER_MAX_SAFE_FALL_SPEED,
-    PM_PLAYER_MIN_BOUNCE_SPEED,
+    CONTENTS_CURRENT_0, CONTENTS_CURRENT_DOWN, CONTENTS_EMPTY, CONTENTS_TRANSLUCENT,
+    CONTENTS_WATER, FL_FROZEN, FL_ONTRAIN, PM_DEAD_VIEWHEIGHT, PM_PLAYER_FALL_PUNCH_THRESHHOLD,
+    PM_PLAYER_MAX_SAFE_FALL_SPEED, PM_PLAYER_MIN_BOUNCE_SPEED,
 };
 use super::math::{PITCH, ROLL, YAW, angle_vectors, dot, vector_normalize, vector_scale};
 use super::sound::{pm_catagorize_texture_type, pm_map_texture_type_step_type, pm_play_step_sound};
@@ -50,13 +50,19 @@ pub(crate) fn pm_drop_punch_angle(c: &mut PmCtx<'_>) {
 /// roll) from the view angles plus the punch, and sets the dead view height.
 pub(crate) fn pm_check_parameters(c: &mut PmCtx<'_>) {
     let cmd = c.pm.cmd;
-    let spd = (cmd.sidemove * cmd.sidemove + cmd.forwardmove * cmd.forwardmove + cmd.upmove * cmd.upmove).sqrt();
+    let spd =
+        (cmd.sidemove * cmd.sidemove + cmd.forwardmove * cmd.forwardmove + cmd.upmove * cmd.upmove)
+            .sqrt();
 
     let maxspeed = c.pm.clientmaxspeed;
 
     // Q_min(a, b) is `a < b ? a : b`.
     if maxspeed != 0.0 {
-        c.pm.maxspeed = if maxspeed < c.pm.maxspeed { maxspeed } else { c.pm.maxspeed };
+        c.pm.maxspeed = if maxspeed < c.pm.maxspeed {
+            maxspeed
+        } else {
+            c.pm.maxspeed
+        };
     }
 
     if spd != 0.0 && spd > c.pm.maxspeed {
@@ -80,7 +86,12 @@ pub(crate) fn pm_check_parameters(c: &mut PmCtx<'_>) {
         let v_angle = c.pm.cmd.viewangles + c.pm.punchangle;
 
         // Set up view angles.
-        c.pm.angles[ROLL] = pm_calc_roll(v_angle, c.pm.velocity, c.pm.movevars.rollangle, c.pm.movevars.rollspeed) * 4.0;
+        c.pm.angles[ROLL] = pm_calc_roll(
+            v_angle,
+            c.pm.velocity,
+            c.pm.movevars.rollangle,
+            c.pm.movevars.rollspeed,
+        ) * 4.0;
         c.pm.angles[PITCH] = v_angle[PITCH];
         c.pm.angles[YAW] = v_angle[YAW];
     } else {

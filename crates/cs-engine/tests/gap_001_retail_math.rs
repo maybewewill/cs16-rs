@@ -67,8 +67,18 @@ fn angle_matrix(a: [f64; 3], origin: [f64; 3]) -> Mat {
     let (sy, cy) = a[1].to_radians().sin_cos();
     let (sr, cr) = a[2].to_radians().sin_cos();
     [
-        [cp * cy, sr * sp * cy + cr * -sy, cr * sp * cy + -sr * -sy, origin[0]],
-        [cp * sy, sr * sp * sy + cr * cy, cr * sp * sy + -sr * cy, origin[1]],
+        [
+            cp * cy,
+            sr * sp * cy + cr * -sy,
+            cr * sp * cy + -sr * -sy,
+            origin[0],
+        ],
+        [
+            cp * sy,
+            sr * sp * sy + cr * cy,
+            cr * sp * sy + -sr * cy,
+            origin[1],
+        ],
         [-sp, sr * cp, cr * cp, origin[2]],
     ]
 }
@@ -165,7 +175,10 @@ struct Set {
 
 fn calc_set(m: &StudioPoseData, base: usize, adj: &[f64; 8]) -> Set {
     let n = m.bones.len();
-    let mut set = Set { q: vec![[0.0; 4]; n], pos: vec![[0.0; 3]; n] };
+    let mut set = Set {
+        q: vec![[0.0; 4]; n],
+        pos: vec![[0.0; 3]; n],
+    };
     for b in 0..n {
         set.pos[b] = [
             channel(m, base, b, 0, adj),
@@ -272,7 +285,11 @@ fn oracle(m: &StudioPoseData, i: &Inputs) -> Vec<[f64; 3]> {
     } else {
         pitch -= end / 3.0;
     }
-    let yaw = if i.gait_yaw < 0.0 { i.gait_yaw + 360.0 } else { i.gait_yaw };
+    let yaw = if i.gait_yaw < 0.0 {
+        i.gait_yaw + 360.0
+    } else {
+        i.gait_yaw
+    };
     let root = angle_matrix([-pitch, yaw, 0.0], i.origin);
 
     let mut world: Vec<Mat> = Vec::with_capacity(n);
@@ -358,8 +375,15 @@ fn engine(h: &mut Harness, i: &Inputs) -> Vec<[f64; 3]> {
                 gait_yaw: yaw,
             };
         }
-        eng.set_size(id, Vec3::new(-16.0, -16.0, -36.0), Vec3::new(16.0, 16.0, 36.0));
-        eng.set_origin(id, Vec3::new(origin[0] as f32, origin[1] as f32, origin[2] as f32));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, -36.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
+        eng.set_origin(
+            id,
+            Vec3::new(origin[0] as f32, origin[1] as f32, origin[2] as f32),
+        );
         let boxes = eng.studio_hitbox_boxes(id).expect("posed");
         *sink.borrow_mut() = boxes
             .iter()
@@ -404,7 +428,11 @@ fn gap_001_player_hitboxes_equal_the_retail_math_to_a_hundredth() {
         .set_model_loader(Arc::new(move |_name| Some(bytes.clone())));
     let aim = label(&m, "ref_aim_knife");
     let crouch_aim = label(&m, "crouch_aim_knife");
-    let (idle, run, crouch_idle) = (label(&m, "idle1"), label(&m, "run"), label(&m, "crouch_idle"));
+    let (idle, run, crouch_idle) = (
+        label(&m, "idle1"),
+        label(&m, "run"),
+        label(&m, "crouch_idle"),
+    );
     let origin = [100.0, -40.0, 30.0];
     let cases: &[Case] = &[
         // (what, sequence, blend x/y, gait sequence, gait yaw, view pitch)
@@ -417,15 +445,36 @@ fn gap_001_player_hitboxes_equal_the_retail_math_to_a_hundredth() {
         ("quadrant x<127 y>127", aim, [60.0, 220.0], idle, 0.0, -30.0),
         ("gait yaw 37", aim, [128.0, 127.0], run, 37.0, 0.0),
         ("gait yaw -50", aim, [90.0, 170.0], run, -50.0, 15.0),
-        ("gait yaw 170 and pitch", aim, [128.0, 30.0], idle, 170.0, 40.0),
+        (
+            "gait yaw 170 and pitch",
+            aim,
+            [128.0, 30.0],
+            idle,
+            170.0,
+            40.0,
+        ),
         ("crouch", crouch_aim, [128.0, 127.0], crouch_idle, 0.0, 0.0),
-        ("crouch, yawed, aiming down", crouch_aim, [180.0, 230.0], crouch_idle, 65.0, -35.0),
+        (
+            "crouch, yawed, aiming down",
+            crouch_aim,
+            [180.0, 230.0],
+            crouch_idle,
+            65.0,
+            -35.0,
+        ),
     ];
     for &(what, sequence, blend, gait_sequence, gait_yaw, pitch) in cases {
         check(
             &mut h,
             &m,
-            &Inputs { sequence, blend, gait_sequence, gait_yaw, pitch, origin },
+            &Inputs {
+                sequence,
+                blend,
+                gait_sequence,
+                gait_yaw,
+                pitch,
+                origin,
+            },
             what,
         );
     }
@@ -452,13 +501,35 @@ fn gap_001_the_retail_math_tells_the_gait_and_the_yaw_apart() {
     let spread = |b: &[[f64; 3]]| {
         a.iter()
             .zip(b)
-            .map(|(p, q)| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+            .map(|(p, q)| {
+                ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            })
             .fold(0.0, f64::max)
     };
-    let run = oracle(&m, &Inputs { gait_sequence: label(&m, "run"), ..base_clone(&base) });
-    let yawed = oracle(&m, &Inputs { gait_yaw: 30.0, ..base_clone(&base) });
-    assert!(spread(&run) > 0.5, "legs of another gait differ: {}", spread(&run));
-    assert!(spread(&yawed) > 5.0, "a turned model differs: {}", spread(&yawed));
+    let run = oracle(
+        &m,
+        &Inputs {
+            gait_sequence: label(&m, "run"),
+            ..base_clone(&base)
+        },
+    );
+    let yawed = oracle(
+        &m,
+        &Inputs {
+            gait_yaw: 30.0,
+            ..base_clone(&base)
+        },
+    );
+    assert!(
+        spread(&run) > 0.5,
+        "legs of another gait differ: {}",
+        spread(&run)
+    );
+    assert!(
+        spread(&yawed) > 5.0,
+        "a turned model differs: {}",
+        spread(&yawed)
+    );
 }
 
 fn base_clone(i: &Inputs) -> Inputs {

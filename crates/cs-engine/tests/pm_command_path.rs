@@ -9,9 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use common::{Harness, TestGame};
-use cs_assets::bsp::{
-    BspMap, BspModel, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo,
-};
+use cs_assets::bsp::{BspMap, BspModel, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo};
 use cs_assets::wad::DecodedTexture;
 use cs_engine::consts::{FL_BASEVELOCITY, FL_CONVEYOR, FL_ONGROUND};
 use cs_engine::{EdictId, EngineApi, ServerConfig, ServerMap};
@@ -67,12 +65,16 @@ fn zero_msec_commands_reach_the_game() {
     let game = h.server.game();
     let calls = game.run_usercmd_calls - before;
     assert!(calls > 0, "no command reached the game");
-    assert!(game.usercmd_msecs[game.usercmd_msecs.len() - calls..]
-        .iter()
-        .all(|&ms| ms == 0));
-    assert!(game.usercmd_frametimes[game.usercmd_frametimes.len() - calls..]
-        .iter()
-        .all(|&ft| ft == 0.0));
+    assert!(
+        game.usercmd_msecs[game.usercmd_msecs.len() - calls..]
+            .iter()
+            .all(|&ms| ms == 0)
+    );
+    assert!(
+        game.usercmd_frametimes[game.usercmd_frametimes.len() - calls..]
+            .iter()
+            .all(|&ft| ft == 0.0)
+    );
 }
 
 #[test]
@@ -80,7 +82,14 @@ fn a_zero_msec_command_takes_nothing_from_the_budget() {
     let mut h = Harness::new(2);
     let mut probe = joined(&mut h, "Player");
     h.step(&mut [&mut probe], 30);
-    let start = h.server.edicts().get(h.server.edicts().client(0)).unwrap().vars.origin.x;
+    let start = h
+        .server
+        .edicts()
+        .get(h.server.edicts().client(0))
+        .unwrap()
+        .vars
+        .origin
+        .x;
     // The idle zero-ms commands left the bank alone: 100 ms in one go all run.
     let before = h.server.game().usercmd_msecs.len();
     probe.queue_cmd(GoldSrcUserCmd {
@@ -94,7 +103,15 @@ fn a_zero_msec_command_takes_nothing_from_the_budget() {
         .map(|&ms| u32::from(ms))
         .sum();
     assert_eq!(ran, 100);
-    let moved = h.server.edicts().get(h.server.edicts().client(0)).unwrap().vars.origin.x - start;
+    let moved = h
+        .server
+        .edicts()
+        .get(h.server.edicts().client(0))
+        .unwrap()
+        .vars
+        .origin
+        .x
+        - start;
     assert!((moved - 25.0).abs() <= 0.01, "moved {moved}");
 }
 
@@ -215,7 +232,13 @@ fn a_base_velocity_nothing_renewed_is_folded_into_the_velocity() {
     // `velocity += basevelocity * (frametime * 0.5 + 1)`, the base velocity cleared.
     let scale = 0.01f32 * 0.5 + 1.0;
     assert_eq!(first.0, Vec3::ZERO);
-    assert!((first.1 - Vec3::new(10.0 * scale, 5.0, 0.0)).abs().max_element() < 1e-4, "{first:?}");
+    assert!(
+        (first.1 - Vec3::new(10.0 * scale, 5.0, 0.0))
+            .abs()
+            .max_element()
+            < 1e-4,
+        "{first:?}"
+    );
 }
 
 // --- PM_SV_PlaySound ---------------------------------------------------------------------
@@ -253,14 +276,29 @@ fn pm_sound_skips_the_mover() {
     assert_eq!(results, (true, true, (false, false)));
     h.step(&mut [&mut a, &mut b], 30);
 
-    assert!(sounds(&a).is_empty(), "the mover's own client got {:?}", sounds(&a));
+    assert!(
+        sounds(&a).is_empty(),
+        "the mover's own client got {:?}",
+        sounds(&a)
+    );
     let heard = sounds(&b);
     assert_eq!(heard.len(), 2, "{heard:?}");
-    assert_eq!((heard[0].entity, heard[0].channel, heard[0].volume), (1, 4, 127));
+    assert_eq!(
+        (heard[0].entity, heard[0].channel, heard[0].volume),
+        (1, 4, 127)
+    );
     assert_eq!(heard[0].pitch, 100);
-    assert!((heard[0].origin - Vec3::new(100.0, -50.0, 24.0)).abs().max_element() <= 0.125);
+    assert!(
+        (heard[0].origin - Vec3::new(100.0, -50.0, 24.0))
+            .abs()
+            .max_element()
+            <= 0.125
+    );
     // Channel 99 is 4, volume 9.0 is 255, pitch -5 is 0.
-    assert_eq!((heard[1].channel, heard[1].volume, heard[1].pitch), (4, 255, 0));
+    assert_eq!(
+        (heard[1].channel, heard[1].volume, heard[1].pitch),
+        (4, 255, 0)
+    );
 }
 
 #[test]
@@ -309,8 +347,14 @@ fn an_ordinary_sound_still_reaches_the_emitter() {
     });
     h.step(&mut [&mut a, &mut b], 30);
     // `emit_sound` rounds the volume: 127.5 is 128.
-    assert_eq!(sounds(&a).iter().map(|s| s.volume).collect::<Vec<_>>(), vec![128]);
-    assert_eq!(sounds(&b).iter().map(|s| s.volume).collect::<Vec<_>>(), vec![128]);
+    assert_eq!(
+        sounds(&a).iter().map(|s| s.volume).collect::<Vec<_>>(),
+        vec![128]
+    );
+    assert_eq!(
+        sounds(&b).iter().map(|s| s.volume).collect::<Vec<_>>(),
+        vec![128]
+    );
 }
 
 #[test]
@@ -406,10 +450,7 @@ fn two_face_map() -> ServerMap {
         visibility: Vec::new(),
         nodes: vec![node(0, 0), node(1, 1)],
         // The floor's texture space is (x, y), the wall's is (y, z).
-        texinfos: vec![
-            texinfo(Vec3::X, Vec3::Y, 0),
-            texinfo(Vec3::Y, Vec3::Z, 1),
-        ],
+        texinfos: vec![texinfo(Vec3::X, Vec3::Y, 0), texinfo(Vec3::Y, Vec3::Z, 1)],
         faces: vec![face(0, 0), face(1, 4)],
         lighting: Vec::new(),
         clipnodes: Vec::new(),
@@ -462,9 +503,17 @@ fn trace_texture_names_the_face_the_line_crosses() {
     let world = world_of(&h);
     let (down, beside) = run(&mut h, move |eng| {
         (
-            eng.trace_texture(world, Vec3::new(32.0, 32.0, 10.0), Vec3::new(32.0, 32.0, -10.0)),
+            eng.trace_texture(
+                world,
+                Vec3::new(32.0, 32.0, 10.0),
+                Vec3::new(32.0, 32.0, -10.0),
+            ),
             // Past the 64 x 64 face of the floor.
-            eng.trace_texture(world, Vec3::new(100.0, 32.0, 10.0), Vec3::new(100.0, 32.0, -10.0)),
+            eng.trace_texture(
+                world,
+                Vec3::new(100.0, 32.0, 10.0),
+                Vec3::new(100.0, 32.0, -10.0),
+            ),
         )
     });
     assert_eq!(down.as_deref(), Some("floor"));
@@ -561,5 +610,8 @@ fn trace_texture_names_the_floor() {
     });
     let name = found.expect("the floor under a spawn has a texture");
     assert!(!name.is_empty() && name.len() <= 15, "{name:?}");
-    assert!(names.contains(&name), "{name:?} is not a texture of the map");
+    assert!(
+        names.contains(&name),
+        "{name:?} is not a texture of the map"
+    );
 }

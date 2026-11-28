@@ -1,11 +1,10 @@
 //! Integration test verifying `AmxxGame<CsGame>` (`AmxxCsHooks` impl on real `CsGame`).
 
-
-use cs_assets::bsp::Entity;
 use cs_amxx::AmxxGame;
 use cs_amxx::amxxfile::build_test_amxx_plugin;
 use cs_amxx::natives::PLUGIN_HANDLED;
 use cs_amxx::vm::op::*;
+use cs_assets::bsp::Entity;
 use cs_cvar::CVarRegistry;
 use cs_engine::{ConsoleOutcome, Server, ServerConfig, ServerMap};
 use cs_game::CsGame;
@@ -78,11 +77,7 @@ impl CodeBuilder {
     }
 
     fn build(&self, data: &DataBuilder) -> Vec<u8> {
-        let pubs: Vec<(&str, u32)> = self
-            .publics
-            .iter()
-            .map(|(n, o)| (n.as_str(), *o))
-            .collect();
+        let pubs: Vec<(&str, u32)> = self.publics.iter().map(|(n, o)| (n.as_str(), *o)).collect();
         let nats: Vec<&str> = self.natives.iter().map(String::as_str).collect();
         build_test_amxx_plugin(&pubs, &nats, &[], &self.cells, &data.0, 4096, 0)
     }
@@ -103,7 +98,10 @@ fn spawn_map() -> ServerMap {
             },
             Entity {
                 properties: vec![
-                    ("classname".to_string(), "info_player_deathmatch".to_string()),
+                    (
+                        "classname".to_string(),
+                        "info_player_deathmatch".to_string(),
+                    ),
                     ("origin".to_string(), "-128 0 0".to_string()),
                 ],
             },
@@ -178,7 +176,10 @@ fn amxx_plugin_mutates_real_cs_game_player_via_hooks() {
         server.console_command("amx_strip"),
         ConsoleOutcome::Output(_)
     ));
-    assert_eq!(server.game().inner().player_weapon_state(0).unwrap().2, None);
+    assert_eq!(
+        server.game().inner().player_weapon_state(0).unwrap().2,
+        None
+    );
 }
 
 /// GAP-297: stock AMXX semantics through the real natives. Fakemeta `set_pev(id, pev_health, 0)`

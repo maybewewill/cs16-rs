@@ -659,7 +659,11 @@ impl DemoPlayer {
 
     /// The player entities (1..=maxclients) in the latest entity update, in order.
     pub fn hltv_players(&self) -> Vec<u16> {
-        let max = self.state.server_info.as_ref().map_or(32, |i| u16::from(i.max_clients));
+        let max = self
+            .state
+            .server_info
+            .as_ref()
+            .map_or(32, |i| u16::from(i.max_clients));
         self.state
             .latest_entities
             .keys()
@@ -739,7 +743,11 @@ impl DemoPlayer {
             return;
         };
         let len = players.len();
-        let next = if forward { (i + 1) % len } else { (i + len - 1) % len };
+        let next = if forward {
+            (i + 1) % len
+        } else {
+            (i + len - 1) % len
+        };
         if let Some(cam) = self.hltv.as_mut() {
             cam.target = players[next];
         }
@@ -759,7 +767,11 @@ impl DemoPlayer {
                 .is_some_and(|m| self.hltv_set_mode(m)),
             Some("follownext") => {
                 // `follownext 1` goes backwards (ReGameDLL `follownext <prev>`).
-                let prev = words.next().and_then(|w| w.parse::<i32>().ok()).unwrap_or(0) != 0;
+                let prev = words
+                    .next()
+                    .and_then(|w| w.parse::<i32>().ok())
+                    .unwrap_or(0)
+                    != 0;
                 self.hltv_follow(!prev);
                 true
             }
@@ -1622,7 +1634,10 @@ mod tests {
         };
         // Not roaming: movement commands do nothing (chase camera sits on its target).
         player.hltv_fly(&cmd(400.0, 0.0, 0.0, 0.0));
-        assert_eq!(player.hltv_client_data().unwrap().origin, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(
+            player.hltv_client_data().unwrap().origin,
+            Vec3::new(10.0, 0.0, 0.0)
+        );
 
         // Roaming starts where the chase camera was and flies with +forward along the view.
         assert!(player.hltv_command("specmode 3"));
@@ -1653,6 +1668,9 @@ mod tests {
 
         // Leaving and re-entering roaming restarts at the followed player, not the old spot.
         assert!(player.hltv_command("specmode 2"));
-        assert_eq!(player.hltv_client_data().unwrap().origin, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(
+            player.hltv_client_data().unwrap().origin,
+            Vec3::new(10.0, 0.0, 0.0)
+        );
     }
 }

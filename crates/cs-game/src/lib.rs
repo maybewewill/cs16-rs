@@ -27,13 +27,13 @@ pub mod fullpack;
 pub mod gibs;
 pub mod grenade;
 mod hint;
+pub mod hl_items;
 pub mod hostage;
 pub mod hostage_localnav;
 pub mod hud_misc;
 pub mod intro;
 pub mod inventory;
 pub mod io;
-pub mod hl_items;
 pub mod items;
 pub mod kz;
 pub mod mapcycle;
@@ -54,8 +54,8 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
-mod vote;
 mod voice;
+mod vote;
 pub mod weapons;
 pub mod world;
 pub mod zones;
@@ -1314,8 +1314,9 @@ impl GameDll for CsGame {
             self.state
                 .rules
                 .init_allow_spectators(eng.cvar_f32("allow_spectators"));
-            self.state.display_title =
-                eng.ent(id).is_some_and(|v| v.spawnflags & world::SF_WORLD_TITLE != 0);
+            self.state.display_title = eng
+                .ent(id)
+                .is_some_and(|v| v.spawnflags & world::SF_WORLD_TITLE != 0);
             if let Some((_, title)) = keys.iter().find(|(k, _)| k == "chaptertitle") {
                 env::spawn_chapter_title(&mut self.state, eng, title);
             }

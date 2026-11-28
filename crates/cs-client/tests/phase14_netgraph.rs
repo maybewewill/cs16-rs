@@ -3,9 +3,7 @@
 
 use cs_assets::scheme::VguiColors;
 use cs_client::ui::vgui_theme::VguiPalette;
-use cs_client::ui::{
-    FrameTelemetry, draw_net_graph_with_telemetry, draw_r_speeds, draw_showpos,
-};
+use cs_client::ui::{FrameTelemetry, draw_net_graph_with_telemetry, draw_r_speeds, draw_showpos};
 use cs_clientcore::{NetGraphTelemetry, PacketSampleStatus};
 use cs_cvar::CVarRegistry;
 use egui::epaint::{ClippedShape, Shape};
@@ -34,7 +32,15 @@ fn sample_net_graph_telemetry() -> NetGraphTelemetry {
     // Outgoing commands across interpolation & extrapolation range.
     for seq in 1..=20u32 {
         let cmd_lerp = if seq % 5 == 0 { 1.4 } else { 0.45 };
-        ng.record_outgoing(seq, 80 + (seq as usize) * 2, 1.0 + f64::from(seq) * 0.01, true, cmd_lerp, 50, 100.0);
+        ng.record_outgoing(
+            seq,
+            80 + (seq as usize) * 2,
+            1.0 + f64::from(seq) * 0.01,
+            true,
+            cmd_lerp,
+            50,
+            100.0,
+        );
     }
     // Incoming packets: valid, dropped gap (seq 5), choked (seq 8), invalid delta (seq 10).
     ng.record_incoming(1, 0, 1, 210, 1.040, 60.0);
@@ -117,13 +123,36 @@ fn net_graph_3_renders_compact_four_row_text_only() {
         draw_net_graph_with_telemetry(ctx, &cvars, &t, Some(&ng), palette());
     });
 
-    assert!(out.rects.is_empty(), "net_graph 3 must not draw graph bar rects");
-    let joined: String = out.texts.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(joined.contains("fps") && joined.contains("ms"), "row 1 missing fps/ms: {joined}");
-    assert!(joined.contains("in :") && joined.contains("k/s") && joined.contains("/s"), "row 2 missing in stats: {joined}");
-    assert!(joined.contains("out:") && joined.contains("k/s") && joined.contains("/s"), "row 3 missing out stats: {joined}");
-    assert!(joined.contains("loss:") && joined.contains("choke:"), "row 4 missing loss/choke: {joined}");
-    assert!(joined.contains("312"), "expected last_in_bytes 312 in {joined}");
+    assert!(
+        out.rects.is_empty(),
+        "net_graph 3 must not draw graph bar rects"
+    );
+    let joined: String = out
+        .texts
+        .iter()
+        .map(|(s, _)| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("fps") && joined.contains("ms"),
+        "row 1 missing fps/ms: {joined}"
+    );
+    assert!(
+        joined.contains("in :") && joined.contains("k/s") && joined.contains("/s"),
+        "row 2 missing in stats: {joined}"
+    );
+    assert!(
+        joined.contains("out:") && joined.contains("k/s") && joined.contains("/s"),
+        "row 3 missing out stats: {joined}"
+    );
+    assert!(
+        joined.contains("loss:") && joined.contains("choke:"),
+        "row 4 missing loss/choke: {joined}"
+    );
+    assert!(
+        joined.contains("312"),
+        "expected last_in_bytes 312 in {joined}"
+    );
 }
 
 #[test]
@@ -143,21 +172,38 @@ fn net_graph_1_and_2_render_timelane_bars_above_four_text_rows() {
             draw_net_graph_with_telemetry(ctx, &cvars, &t, Some(&ng), palette());
         });
 
-        assert!(!out.rects.is_empty(), "net_graph {mode} must emit graph bar rects");
+        assert!(
+            !out.rects.is_empty(),
+            "net_graph {mode} must emit graph bar rects"
+        );
 
         // Verify red drop spike, yellow choke bar, and blue cl_cmdrate dot are all emitted.
-        let has_red_drop = out.rects.iter().any(|(_, c)| *c == Color32::from_rgb(255, 0, 0));
-        let has_yellow_choke = out.rects.iter().any(|(_, c)| *c == Color32::from_rgb(255, 255, 0));
-        let has_blue_cmd = out.rects.iter().any(|(_, c)| *c == Color32::from_rgb(70, 150, 255));
+        let has_red_drop = out
+            .rects
+            .iter()
+            .any(|(_, c)| *c == Color32::from_rgb(255, 0, 0));
+        let has_yellow_choke = out
+            .rects
+            .iter()
+            .any(|(_, c)| *c == Color32::from_rgb(255, 255, 0));
+        let has_blue_cmd = out
+            .rects
+            .iter()
+            .any(|(_, c)| *c == Color32::from_rgb(70, 150, 255));
         assert!(has_red_drop, "net_graph {mode} missing red drop spike");
-        assert!(has_yellow_choke, "net_graph {mode} missing yellow choke bar");
+        assert!(
+            has_yellow_choke,
+            "net_graph {mode} missing yellow choke bar"
+        );
         assert!(has_blue_cmd, "net_graph {mode} missing blue cl_cmdrate dot");
 
         // Verify the graph bars sit strictly above the 4 text rows.
         let text_top = out
             .texts
             .iter()
-            .filter(|(s, _)| s.contains("fps") || s.contains("in :") || s.contains("out:") || s.contains("loss:"))
+            .filter(|(s, _)| {
+                s.contains("fps") || s.contains("in :") || s.contains("out:") || s.contains("loss:")
+            })
             .map(|(_, p)| p.y)
             .fold(f32::INFINITY, f32::min);
         let max_graph_bottom = out
@@ -185,15 +231,27 @@ fn net_graphpos_aligns_right_center_and_left() {
         let out = run_frame(|ctx| {
             draw_net_graph_with_telemetry(ctx, &cvars, &t, Some(&ng), palette());
         });
-        out.rects.iter().map(|(r, _)| r.left()).fold(f32::INFINITY, f32::min)
+        out.rects
+            .iter()
+            .map(|(r, _)| r.left())
+            .fold(f32::INFINITY, f32::min)
     };
 
     let x_right = min_x_for_pos("1");
     let x_center = min_x_for_pos("2");
     let x_left = min_x_for_pos("3");
-    assert!(x_left < 20.0, "net_graphpos 3 should be left-aligned, got {x_left}");
-    assert!((x_center - (1024.0 - 192.0) * 0.5).abs() < 2.0, "net_graphpos 2 should be centered, got {x_center}");
-    assert!(x_right > 800.0, "net_graphpos 1 should be right-aligned, got {x_right}");
+    assert!(
+        x_left < 20.0,
+        "net_graphpos 3 should be left-aligned, got {x_left}"
+    );
+    assert!(
+        (x_center - (1024.0 - 192.0) * 0.5).abs() < 2.0,
+        "net_graphpos 2 should be centered, got {x_center}"
+    );
+    assert!(
+        x_right > 800.0,
+        "net_graphpos 1 should be right-aligned, got {x_right}"
+    );
 }
 
 #[test]
@@ -206,11 +264,28 @@ fn cl_showpos_and_r_speeds_render_separate_telemetry() {
         draw_showpos(ctx, &cv_pos, &t);
         draw_r_speeds(ctx, &cv_pos, &t);
     });
-    let joined_pos: String = out_pos.texts.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(joined_pos.contains("pos: 128.25 -256.50 64.00"), "missing pos: {joined_pos}");
-    assert!(joined_pos.contains("ang: -12.25 135.50 0.00"), "missing ang: {joined_pos}");
-    assert!(joined_pos.contains("vel: 250.00"), "missing vel: {joined_pos}");
-    assert!(!joined_pos.contains("batches:"), "r_speeds should be off: {joined_pos}");
+    let joined_pos: String = out_pos
+        .texts
+        .iter()
+        .map(|(s, _)| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined_pos.contains("pos: 128.25 -256.50 64.00"),
+        "missing pos: {joined_pos}"
+    );
+    assert!(
+        joined_pos.contains("ang: -12.25 135.50 0.00"),
+        "missing ang: {joined_pos}"
+    );
+    assert!(
+        joined_pos.contains("vel: 250.00"),
+        "missing vel: {joined_pos}"
+    );
+    assert!(
+        !joined_pos.contains("batches:"),
+        "r_speeds should be off: {joined_pos}"
+    );
 
     let mut cv_rs = CVarRegistry::new_with_defaults();
     cv_rs.set("r_speeds", "1");
@@ -218,10 +293,24 @@ fn cl_showpos_and_r_speeds_render_separate_telemetry() {
         draw_showpos(ctx, &cv_rs, &t);
         draw_r_speeds(ctx, &cv_rs, &t);
     });
-    let joined_rs: String = out_rs.texts.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(joined_rs.contains("batches: 77"), "missing batches: {joined_rs}");
-    assert!(joined_rs.contains("tris: 24500"), "missing tris: {joined_rs}");
-    assert!(!joined_rs.contains("pos:"), "cl_showpos should be off: {joined_rs}");
+    let joined_rs: String = out_rs
+        .texts
+        .iter()
+        .map(|(s, _)| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined_rs.contains("batches: 77"),
+        "missing batches: {joined_rs}"
+    );
+    assert!(
+        joined_rs.contains("tris: 24500"),
+        "missing tris: {joined_rs}"
+    );
+    assert!(
+        !joined_rs.contains("pos:"),
+        "cl_showpos should be off: {joined_rs}"
+    );
 }
 
 #[test]
@@ -255,7 +344,12 @@ fn net_graph_honors_width_height_solid_and_net_scale_cvars() {
         .iter()
         .map(|(r, _)| r.height())
         .fold(0.0f32, f32::max);
-    assert!(max_bar_h_solid > 4.0, "solid bars should have >4px height, got {max_bar_h_solid}");
-    assert!(max_bar_h_hollow <= 2.5, "non-solid mode should emit <=2px dots, got {max_bar_h_hollow}");
+    assert!(
+        max_bar_h_solid > 4.0,
+        "solid bars should have >4px height, got {max_bar_h_solid}"
+    );
+    assert!(
+        max_bar_h_hollow <= 2.5,
+        "non-solid mode should emit <=2px dots, got {max_bar_h_hollow}"
+    );
 }
-

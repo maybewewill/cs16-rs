@@ -1135,14 +1135,22 @@ mod tests {
 
         // IPv4-translated SIIT (::ffff:0:0:0/96)
         assert!(is_forbidden_ssrf_ip("::ffff:0:127.0.0.1".parse().unwrap()));
-        assert!(is_forbidden_ssrf_ip("::ffff:0:169.254.169.254".parse().unwrap()));
+        assert!(is_forbidden_ssrf_ip(
+            "::ffff:0:169.254.169.254".parse().unwrap()
+        ));
         assert!(is_forbidden_ssrf_ip("::ffff:0:8.8.8.8".parse().unwrap()));
 
         // Normal global IPv6 still allowed
-        assert!(!is_forbidden_ssrf_ip("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!is_forbidden_ssrf_ip(
+            "2606:4700:4700::1111".parse().unwrap()
+        ));
 
         // IPv6 host allowlist must NOT match an unbracketed IPv6 address that happens to end in `:<port>`.
-        assert!(!is_host_allowed(&["2001:db8::443".to_string()], "2001:db8:", 443));
+        assert!(!is_host_allowed(
+            &["2001:db8::443".to_string()],
+            "2001:db8:",
+            443
+        ));
         assert!(is_host_allowed(
             &["[2001:db8::1]:443".to_string()],
             "2001:db8::1",

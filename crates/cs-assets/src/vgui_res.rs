@@ -52,9 +52,10 @@ impl ControlKind {
             "richtext" => Self::RichText,
             "combobox" | "clabeledcommandcombobox" => Self::ComboBox,
             "slider" | "ccvarslider" => Self::Slider,
-            "checkbutton" | "ccvarnegatedcheckbutton" | "ccvartogglecheckbutton" | "radiobutton" => {
-                Self::CheckButton
-            }
+            "checkbutton"
+            | "ccvarnegatedcheckbutton"
+            | "ccvartogglecheckbutton"
+            | "radiobutton" => Self::CheckButton,
             "textentry" | "ccvartextentry" => Self::TextEntry,
             "propertysheet" | "propertydialog" => Self::PropertySheet,
             "html" => Self::Html,
@@ -510,10 +511,18 @@ fn parse_one_control(key: String, tokens: &[String], cursor: &mut usize) -> Vgui
         field_name,
         control_name: control_name.clone(),
         kind,
-        xpos: props.get("xpos").map_or(VguiCoord::Abs(0.0), |s| VguiCoord::parse(s)),
-        ypos: props.get("ypos").map_or(VguiCoord::Abs(0.0), |s| VguiCoord::parse(s)),
-        wide: props.get("wide").map_or(VguiCoord::Abs(64.0), |s| VguiCoord::parse(s)),
-        tall: props.get("tall").map_or(VguiCoord::Abs(24.0), |s| VguiCoord::parse(s)),
+        xpos: props
+            .get("xpos")
+            .map_or(VguiCoord::Abs(0.0), |s| VguiCoord::parse(s)),
+        ypos: props
+            .get("ypos")
+            .map_or(VguiCoord::Abs(0.0), |s| VguiCoord::parse(s)),
+        wide: props
+            .get("wide")
+            .map_or(VguiCoord::Abs(64.0), |s| VguiCoord::parse(s)),
+        tall: props
+            .get("tall")
+            .map_or(VguiCoord::Abs(24.0), |s| VguiCoord::parse(s)),
         zpos: get("zpos").parse().unwrap_or(0),
         visible: !is_build_dialog && get("visible") != "0",
         enabled: get("enabled") != "0",

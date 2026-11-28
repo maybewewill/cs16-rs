@@ -53,7 +53,11 @@ fn gap_253_ip_ban_applies_to_a_proxy_connect() {
     h.server
         .console_command(&format!("addip 0 loopback:{}", p.transport().id()));
     run(&mut h, &mut [&mut p], 60);
-    assert!(matches!(p.state(), ProbeState::Rejected(_)), "{:?}", p.state());
+    assert!(
+        matches!(p.state(), ProbeState::Rejected(_)),
+        "{:?}",
+        p.state()
+    );
 }
 
 #[test]
@@ -75,7 +79,11 @@ fn gap_291_sv_proxies_limit_is_enforced() {
     h2.server.console_command("sv_proxies 0");
     let mut p = proxy_probe(&mut h2, "NoSlots");
     run(&mut h2, &mut [&mut p], 60);
-    assert!(matches!(p.state(), ProbeState::Rejected(_)), "{:?}", p.state());
+    assert!(
+        matches!(p.state(), ProbeState::Rejected(_)),
+        "{:?}",
+        p.state()
+    );
     // A normal player is not affected by sv_proxies.
     let mut normal = h2.add_probe("Normal");
     run(&mut h2, &mut [&mut normal], 200);
@@ -101,7 +109,13 @@ fn gap_291_proxy_cannot_join_a_team_or_send_usercmds() {
         .flags;
     assert_ne!(flags & cs_engine::consts::FL_PROXY, 0, "FL_PROXY set");
 
-    for cmd in ["jointeam 2", "joinclass 1", "menuselect 1", "buy ak47", "say hello"] {
+    for cmd in [
+        "jointeam 2",
+        "joinclass 1",
+        "menuselect 1",
+        "buy ak47",
+        "say hello",
+    ] {
         proxy.send_stringcmd(cmd);
     }
     run(&mut h, &mut [&mut proxy], 60);
@@ -121,7 +135,12 @@ fn gap_291_proxy_cannot_join_a_team_or_send_usercmds() {
     run(&mut h, &mut [&mut proxy, &mut player], 200);
     player.send_stringcmd("jointeam 2");
     run(&mut h, &mut [&mut proxy, &mut player], 60);
-    assert_eq!(h.server.game().commands.len(), 1, "{:?}", h.server.game().commands);
+    assert_eq!(
+        h.server.game().commands.len(),
+        1,
+        "{:?}",
+        h.server.game().commands
+    );
     assert!(h.server.game().run_usercmd_calls > 0);
 }
 

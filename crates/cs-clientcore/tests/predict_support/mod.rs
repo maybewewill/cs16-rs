@@ -4,9 +4,7 @@
 
 use std::sync::Arc;
 
-use cs_assets::bsp::{
-    BspMap, BspModel, ClipNode, Entity, Leaf, LightmapAtlas, Node, Plane,
-};
+use cs_assets::bsp::{BspMap, BspModel, ClipNode, Entity, Leaf, LightmapAtlas, Node, Plane};
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
 use cs_cvar::CVarRegistry;
 use cs_engine::{EdictId, EngineApi, GameDll, Server, ServerConfig, ServerMap};
@@ -84,12 +82,7 @@ fn world_tree(e: Vec3) -> Tree {
             0,
             STEP_X.1 + e.x,
             Tree::Leaf(EMPTY),
-            split(
-                2,
-                STEP_Z + e.z,
-                Tree::Leaf(EMPTY),
-                Tree::Leaf(SOLID),
-            ),
+            split(2, STEP_Z + e.z, Tree::Leaf(EMPTY), Tree::Leaf(SOLID)),
         ),
         Tree::Leaf(EMPTY),
     );
@@ -394,7 +387,8 @@ impl GameDll for Rig {
         to: &cs_proto48::delta::GoldSrcEntityState,
         marks: &mut cs_proto48::delta::DeltaMarks<'_>,
     ) {
-        self.game.delta_encode(encoder, current_player, from, to, marks);
+        self.game
+            .delta_encode(encoder, current_player, from, to, marks);
     }
 }
 

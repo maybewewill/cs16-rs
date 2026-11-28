@@ -13,7 +13,10 @@
 use std::collections::BTreeMap;
 
 use cs_amxx::amxxfile::build_test_amxx_plugin;
-use cs_amxx::natives::{AS_ADD, CS_ARMOR_VESTHELM, ET_CONTINUE, FP_CELL, FP_STRING, HAM_HANDLED, HamFunction, reapi_member};
+use cs_amxx::natives::{
+    AS_ADD, CS_ARMOR_VESTHELM, ET_CONTINUE, FP_CELL, FP_STRING, HAM_HANDLED, HamFunction,
+    reapi_member,
+};
 use cs_amxx::vm::op::*;
 use cs_assets::bsp::Entity;
 use cs_clientcore::{ConnState, Connection, ConnectionConfig};
@@ -168,11 +171,8 @@ impl CodeBuilder {
     }
 
     fn build(&self, data: &DataBuilder) -> Vec<u8> {
-        let pub_refs: Vec<(&str, u32)> = self
-            .publics
-            .iter()
-            .map(|(n, o)| (n.as_str(), *o))
-            .collect();
+        let pub_refs: Vec<(&str, u32)> =
+            self.publics.iter().map(|(n, o)| (n.as_str(), *o)).collect();
         let nat_refs: Vec<&str> = self.natives.iter().map(String::as_str).collect();
         build_test_amxx_plugin(&pub_refs, &nat_refs, &[], &self.cells, &data.bytes, 4096, 0)
     }
@@ -286,7 +286,11 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
     code.begin_public("plugin_init");
     code.call_native(
         "register_plugin",
-        &[Arg::Const(s_title as i32), Arg::Const(s_ver as i32), Arg::Const(s_auth as i32)],
+        &[
+            Arg::Const(s_title as i32),
+            Arg::Const(s_ver as i32),
+            Arg::Const(s_auth as i32),
+        ],
     );
     code.call_native(
         "register_native",
@@ -298,7 +302,10 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
     );
     code.call_native(
         "register_clcmd",
-        &[Arg::Const(s_cmd_menu as i32), Arg::Const(s_cb_menu_cmd as i32)],
+        &[
+            Arg::Const(s_cmd_menu as i32),
+            Arg::Const(s_cb_menu_cmd as i32),
+        ],
     );
     code.call_native(
         "register_clcmd",
@@ -316,12 +323,19 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
     code.store_pri(g_fwd);
     code.call_native(
         "menu_create",
-        &[Arg::Const(s_menu_title as i32), Arg::Const(s_menu_handler as i32)],
+        &[
+            Arg::Const(s_menu_title as i32),
+            Arg::Const(s_menu_handler as i32),
+        ],
     );
     code.store_pri(g_menu_id);
     code.call_native(
         "menu_additem",
-        &[Arg::Mem(g_menu_id), Arg::Const(s_item0 as i32), Arg::Const(s_info0 as i32)],
+        &[
+            Arg::Mem(g_menu_id),
+            Arg::Const(s_item0 as i32),
+            Arg::Const(s_info0 as i32),
+        ],
     );
     code.ret_const(0);
 
@@ -409,7 +423,11 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
     code.call_native("nvault_open", &[Arg::Const(s_vault_name as i32)]);
     code.call_native(
         "nvault_set",
-        &[Arg::Pri, Arg::Const(s_vkey as i32), Arg::Const(s_vval as i32)],
+        &[
+            Arg::Pri,
+            Arg::Const(s_vkey as i32),
+            Arg::Const(s_vval as i32),
+        ],
     );
     code.call_native(
         "ExecuteForward",
@@ -622,7 +640,10 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
         panic!("expected mod_list output");
     };
     assert!(mod_list.contains("unified_wasm"), "mod_list={mod_list}");
-    assert!(mod_list.contains("amxx plugins loaded: 1"), "mod_list={mod_list}");
+    assert!(
+        mod_list.contains("amxx plugins loaded: 1"),
+        "mod_list={mod_list}"
+    );
     let ConsoleOutcome::Output(amxx_list) = srv.console_command("amxx plugins") else {
         panic!("expected amxx plugins output");
     };
@@ -662,7 +683,11 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
         "AMXX menu callback should fire for slot 0, prints={prints:?}"
     );
     assert!(
-        c1.fx().hud.chat.iter().any(|l| l.text.contains("WASM_MENU_OK")),
+        c1.fx()
+            .hud
+            .chat
+            .iter()
+            .any(|l| l.text.contains("WASM_MENU_OK")),
         "WASM menu callback should fire for slot 1, chat={:?}",
         c1.fx().hud.chat
     );
@@ -705,7 +730,11 @@ fn unified_server_shares_menus_lang_admins_storage_and_bidirectional_rpc_between
         srv.frame(&mut hub, now);
     }
     assert!(
-        c0.fx().hud.chat.iter().any(|l| l.text.contains("WASM_CHECK_OK")),
+        c0.fx()
+            .hud
+            .chat
+            .iter()
+            .any(|l| l.text.contains("WASM_CHECK_OK")),
         "WASM should pass all cross-runtime checks (RPC int+str, nvault, admin, lang), chat={:?}",
         c0.fx().hud.chat
     );
@@ -776,16 +805,29 @@ fn unified_cs_game_runs_amxx_ham_reapi_csx_alongside_wasm_and_plugins_toml() {
     code.begin_public("cmd_reapi_kit");
     code.call_native(
         "rg_add_account",
-        &[Arg::Param(0), Arg::Const(2500), Arg::Const(AS_ADD), Arg::Const(1)],
+        &[
+            Arg::Param(0),
+            Arg::Const(2500),
+            Arg::Const(AS_ADD),
+            Arg::Const(1),
+        ],
     );
     code.call_native(
         "rg_set_user_armor",
-        &[Arg::Param(0), Arg::Const(100), Arg::Const(CS_ARMOR_VESTHELM)],
+        &[
+            Arg::Param(0),
+            Arg::Const(100),
+            Arg::Const(CS_ARMOR_VESTHELM),
+        ],
     );
     code.call_native("rg_give_item", &[Arg::Param(0), Arg::Const(s_ak as i32)]);
     code.call_native(
         "set_member",
-        &[Arg::Param(0), Arg::Const(reapi_member::M_B_HAS_DEFUSER), Arg::Const(1)],
+        &[
+            Arg::Param(0),
+            Arg::Const(reapi_member::M_B_HAS_DEFUSER),
+            Arg::Const(1),
+        ],
     );
     code.call_native(
         "get_member",
@@ -843,10 +885,7 @@ fn unified_cs_game_runs_amxx_ham_reapi_csx_alongside_wasm_and_plugins_toml() {
     "#;
 
     // Test loading BOTH through a temporary `configs/plugins.toml`!
-    let tmp = std::env::temp_dir().join(format!(
-        "cs16_rs_unified_toml_{}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("cs16_rs_unified_toml_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let cfg_dir = tmp.join("configs");
     let mods_dir = tmp.join("mods").join("hit_wasm");
@@ -948,7 +987,10 @@ fn unified_cs_game_runs_amxx_ham_reapi_csx_alongside_wasm_and_plugins_toml() {
         assert!(p0.has_defuser);
     }
     let prints = srv.game().host.amxx_server_prints();
-    assert!(prints.iter().any(|p| p == "KIT_MONEY:3300"), "prints={prints:?}");
+    assert!(
+        prints.iter().any(|p| p == "KIT_MONEY:3300"),
+        "prints={prints:?}"
+    );
 
     // Slot 1 runs WASM `hit0` dealing 60 dmg to slot 0 -> AMXX `Ham_TakeDamage` overrides to 15.0!
     // With 100 VestHelm, 50% Kevlar absorption => 7.5 HP damage (100 -> 92.5)!
@@ -970,6 +1012,12 @@ fn unified_cs_game_runs_amxx_ham_reapi_csx_alongside_wasm_and_plugins_toml() {
         "AMXX csx client_damage & get_statsnum should observe post-armor damage (7) and leaderboard entry, prints={prints:?}"
     );
     // And WASM / host can read the EXACT same `"csx"` leaderboard from `SharedPlatformServices`!
-    let top = srv.game().host.services().lock().leaderboards.top("csx", 0, 5);
+    let top = srv
+        .game()
+        .host
+        .services()
+        .lock()
+        .leaderboards
+        .top("csx", 0, 5);
     assert_eq!(top.len(), 1);
 }

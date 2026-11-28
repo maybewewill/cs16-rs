@@ -1083,7 +1083,10 @@ mod tests {
         };
 
         let vfs = Vfs::from_memory([
-            ("fonts/LiberationSans-Regular.ttf".to_string(), ttf_bytes.clone()),
+            (
+                "fonts/LiberationSans-Regular.ttf".to_string(),
+                ttf_bytes.clone(),
+            ),
             ("fonts/LiberationMono-Regular.ttf".to_string(), ttf_bytes),
         ]);
 
@@ -1194,8 +1197,14 @@ mod tests {
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
 
-        assert!(sz_t.x > 30.0 && sz_t.y == 16.0, "Tahoma fallback sz={sz_t:?}");
-        assert!(sz_c.x > 30.0 && sz_c.y == 16.0, "Courier fallback sz={sz_c:?}");
+        assert!(
+            sz_t.x > 30.0 && sz_t.y == 16.0,
+            "Tahoma fallback sz={sz_t:?}"
+        );
+        assert!(
+            sz_c.x > 30.0 && sz_c.y == 16.0,
+            "Courier fallback sz={sz_c:?}"
+        );
         let mesh_count = out
             .shapes
             .iter()

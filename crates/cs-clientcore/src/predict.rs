@@ -1943,7 +1943,10 @@ mod tests {
         w.post_run_cmd(10);
         w.post_run_cmd(10);
         w.post_run_cmd(10);
-        assert_eq!(w.weapons[&25].m_fl_pump_time, -0.001, "floored, not negative drift");
+        assert_eq!(
+            w.weapons[&25].m_fl_pump_time, -0.001,
+            "floored, not negative drift"
+        );
         assert_eq!(w.weapons[&21].m_fl_pump_time, PUMP_TIME_IDLE);
         // A timer already below its floor is raised to it (the original clamps after the
         // subtraction without testing the old value).

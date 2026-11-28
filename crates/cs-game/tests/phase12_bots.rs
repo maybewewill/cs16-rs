@@ -260,7 +260,10 @@ fn match_5v5_quota_10_multi_round_and_commands() {
     // Step active match and slay Terrorist bots to force a round win + round 2 reset.
     b.step(50);
     let killed = console_text(b.server.console_command("bot_kill t"));
-    assert!(killed.contains("Killed"), "unexpected bot_kill output: {killed}");
+    assert!(
+        killed.contains("Killed"),
+        "unexpected bot_kill output: {killed}"
+    );
 
     for _ in 0..100 {
         b.step(10);
@@ -303,14 +306,27 @@ fn match_5v5_quota_10_multi_round_and_commands() {
         );
         (g.state().rules.total_rounds_played(), alive, d)
     });
-    assert!(rounds >= 1, "expected round restart after wiping T team ({diag})");
-    assert_eq!(alive_r2, 10, "all 10 bots should respawn alive in round 2 ({diag})");
+    assert!(
+        rounds >= 1,
+        "expected round restart after wiping T team ({diag})"
+    );
+    assert_eq!(
+        alive_r2, 10,
+        "all 10 bots should respawn alive in round 2 ({diag})"
+    );
 
     let kick_ct = console_text(b.server.console_command("bot_kick ct"));
-    assert!(kick_ct.contains("Kicked 5"), "expected 5 CT bots kicked: {kick_ct}");
+    assert!(
+        kick_ct.contains("Kicked 5"),
+        "expected 5 CT bots kicked: {kick_ct}"
+    );
     let kick_all = console_text(b.server.console_command("bot_kick"));
-    assert!(kick_all.contains("Kicked"), "expected remaining bots kicked: {kick_all}");
-    let (remaining, quota_after) = b.run(|_, eng| (bot_slots(eng).len(), eng.cvar_f32("bot_quota")));
+    assert!(
+        kick_all.contains("Kicked"),
+        "expected remaining bots kicked: {kick_all}"
+    );
+    let (remaining, quota_after) =
+        b.run(|_, eng| (bot_slots(eng).len(), eng.cvar_f32("bot_quota")));
     assert_eq!(remaining, 0);
     assert_eq!(quota_after, 0.0);
 }
@@ -407,10 +423,8 @@ fn nav_vfs_load_generate_edit_and_save_roundtrip() {
         "expected clean nav links: {consistency}"
     );
 
-    let tmp_path = std::env::temp_dir().join(format!(
-        "cs16_rs_phase12_nav_{}.nav",
-        std::process::id()
-    ));
+    let tmp_path =
+        std::env::temp_dir().join(format!("cs16_rs_phase12_nav_{}.nav", std::process::id()));
     let _ = std::fs::remove_file(&tmp_path);
     let save_out = console_text(
         b.server
@@ -462,7 +476,10 @@ Elite UnitAlpha
 End
 ";
     let vfs = Vfs::from_layered_memory(
-        vec![("cstrike/BotProfile.db".to_string(), custom_db.as_bytes().to_vec())],
+        vec![(
+            "cstrike/BotProfile.db".to_string(),
+            custom_db.as_bytes().to_vec(),
+        )],
         VfsConfig::default(),
     );
     b.run(move |g, _| g.load_bot_assets(&vfs));
@@ -561,7 +578,8 @@ fn gap_101_bots_say_the_chatter_db_sample_and_announce_it_with_botvoice() {
 End
 Boris
 End
-".to_vec(),
+"
+                .to_vec(),
             ),
             (
                 "cstrike/BotChatter.db".to_string(),
@@ -570,7 +588,8 @@ Chatter Affirmative
  Radio EVENT_RADIO_AFFIRMATIVE
  plain_a.wav
 End
-".to_vec(),
+"
+                .to_vec(),
             ),
             (
                 "cstrike/Deep.db".to_string(),
@@ -578,10 +597,17 @@ End
 Chatter Affirmative
  deep_a.wav
 End
-".to_vec(),
+"
+                .to_vec(),
             ),
-            ("cstrike/sound/radio/bot/plain_a.wav".to_string(), silent_wav(1000)),
-            ("cstrike/sound/radio/bot/deep_a.wav".to_string(), silent_wav(2000)),
+            (
+                "cstrike/sound/radio/bot/plain_a.wav".to_string(),
+                silent_wav(1000),
+            ),
+            (
+                "cstrike/sound/radio/bot/deep_a.wav".to_string(),
+                silent_wav(2000),
+            ),
         ],
         VfsConfig::default(),
     );
@@ -610,9 +636,11 @@ End
         )),
         "{msgs:?}"
     );
-    assert!(msgs.iter().any(
-        |m| matches!(m, CsUserMsg::BotVoice { active: true, player } if *player == bot + 1)
-    ));
+    assert!(
+        msgs.iter().any(
+            |m| matches!(m, CsUserMsg::BotVoice { active: true, player } if *player == bot + 1)
+        )
+    );
     // A phrase is said without the radio icon over the head (`0x1009D140` with its icon
     // argument 0) and without a chat line.
     assert!(
@@ -625,14 +653,18 @@ End
         "no radio icon over the bot for a spoken sample (the human's own call has one)"
     );
     assert!(
-        !msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { active: false, .. })),
+        !msgs
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::BotVoice { active: false, .. })),
         "the 2 s sample plus the 1 s tail has not ended yet"
     );
     // It ends 3 s after it began (the sample's 2 s from its WAV, plus 1 s).
     b.step(320);
-    assert!(b.messages().iter().any(
-        |m| matches!(m, CsUserMsg::BotVoice { active: false, player } if *player == bot + 1)
-    ));
+    assert!(
+        b.messages().iter().any(
+            |m| matches!(m, CsUserMsg::BotVoice { active: false, player } if *player == bot + 1)
+        )
+    );
 
     // Radio only keeps the radio message and says no sample.
     let _ = b.server.console_command("bot_chatter radio");
@@ -643,7 +675,10 @@ End
     command(&mut b, 0, "followme");
     b.step(60);
     let msgs = b.messages();
-    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { .. })), "{msgs:?}");
+    assert!(
+        !msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { .. })),
+        "{msgs:?}"
+    );
     assert!(msgs.iter().any(
         |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code.contains("%!MRAD_"))
     ));
@@ -666,9 +701,17 @@ fn gap_102_with_a_profile_db_bots_are_added_strictly_and_without_one_the_builtin
     let _ = b.server.console_command("bot_add_ct");
     assert_eq!(count(&mut b), 1);
     let _ = b.server.console_command("bot_add_ct");
-    assert_eq!(count(&mut b), 1, "Cathy is the only CT profile and she is in the game");
+    assert_eq!(
+        count(&mut b),
+        1,
+        "Cathy is the only CT profile and she is in the game"
+    );
     let _ = b.server.console_command("bot_add_t Nobody");
-    assert_eq!(count(&mut b), 1, "no profile of that name: nothing is invented");
+    assert_eq!(
+        count(&mut b),
+        1,
+        "no profile of that name: nothing is invented"
+    );
     let _ = b.server.console_command("bot_add_t Cathy");
     assert_eq!(count(&mut b), 1, "Cathy is a CT profile");
     let _ = b.server.console_command("bot_add_t Terry");
@@ -676,7 +719,10 @@ fn gap_102_with_a_profile_db_bots_are_added_strictly_and_without_one_the_builtin
     // An empty file is still the roster: no bots.
     let mut b = Bench::with_slots(floor_bsp(spawns(2, 2)), 6);
     let vfs = Vfs::from_layered_memory(
-        vec![("cstrike/BotProfile.db".to_string(), b"// nothing\n".to_vec())],
+        vec![(
+            "cstrike/BotProfile.db".to_string(),
+            b"// nothing\n".to_vec(),
+        )],
         VfsConfig::default(),
     );
     b.run(move |g, _| g.load_bot_assets(&vfs));
@@ -713,11 +759,15 @@ fn weapon_restrictions_presets_and_buy() {
     b.step(120);
 
     let any_primary_knives = b.run(|g, eng| {
-        bot_slots(eng)
-            .into_iter()
-            .any(|s| g.weapons_mask(s).is_some_and(|(_, has_primary)| has_primary))
+        bot_slots(eng).into_iter().any(|s| {
+            g.weapons_mask(s)
+                .is_some_and(|(_, has_primary)| has_primary)
+        })
     });
-    assert!(!any_primary_knives, "bots must not buy primaries under bot_knives_only");
+    assert!(
+        !any_primary_knives,
+        "bots must not buy primaries under bot_knives_only"
+    );
 
     let _ = b.server.console_command("bot_pistols_only");
     assert_eq!(b.run(|_, eng| eng.cvar_f32("bot_allow_pistols")), 1.0);
@@ -742,13 +792,17 @@ fn weapon_restrictions_presets_and_buy() {
         .iter()
         .all(|c| eng.cvar_f32(c) != 0.0)
     });
-    assert!(all_allowed, "bot_all_weapons must re-enable all 8 weapon restriction cvars");
+    assert!(
+        all_allowed,
+        "bot_all_weapons must re-enable all 8 weapon restriction cvars"
+    );
 
     b.run(|g, eng| g.restart_round_now(eng));
     b.step(120);
     let bought_primary_or_shield = b.run(|g, eng| {
         bot_slots(eng).into_iter().any(|s| {
-            g.weapons_mask(s).is_some_and(|(_, has_primary)| has_primary)
+            g.weapons_mask(s)
+                .is_some_and(|(_, has_primary)| has_primary)
                 || g.state().players[usize::from(s)]
                     .as_ref()
                     .is_some_and(|p| p.owns_shield)
@@ -801,7 +855,10 @@ fn radio_chatter_and_human_coordination() {
             .filter_map(|s| eng.ent(eng.client_edict(s)).map(|v| (s, v.origin)))
             .collect::<Vec<_>>()
     });
-    assert_eq!(pos_before, pos_after, "bot_stop 1 must freeze bot positions");
+    assert_eq!(
+        pos_before, pos_after,
+        "bot_stop 1 must freeze bot positions"
+    );
 
     let before_audio = b
         .messages()
@@ -816,7 +873,10 @@ fn radio_chatter_and_human_coordination() {
         .into_iter()
         .filter(|m| matches!(m, CsUserMsg::SendAudio { .. }))
         .count();
-    assert_eq!(before_audio, after_audio, "bot_chatter off must suppress bot SendAudio");
+    assert_eq!(
+        before_audio, after_audio,
+        "bot_chatter off must suppress bot SendAudio"
+    );
 }
 
 #[test]
@@ -840,7 +900,11 @@ fn vip_escort_and_safety_zone_escape() {
     b.run(|g, eng| {
         g.restart_round_now(eng);
         if let Some(zid) = eng.find_by_classname(None, "func_vip_safetyzone") {
-            eng.set_size(zid, Vec3::new(-128.0, -128.0, -36.0), Vec3::new(128.0, 128.0, 96.0));
+            eng.set_size(
+                zid,
+                Vec3::new(-128.0, -128.0, -36.0),
+                Vec3::new(128.0, 128.0, 96.0),
+            );
             eng.set_origin(zid, Vec3::new(650.0, 0.0, 36.0));
         }
     });
@@ -897,8 +961,14 @@ fn vip_escort_and_safety_zone_escape() {
         }
     }
 
-    assert!(escaped_or_won, "expected VIP bot to reach func_vip_safetyzone and win");
-    assert!(escort_moved, "expected non-VIP CT escort bot to navigate along with VIP");
+    assert!(
+        escaped_or_won,
+        "expected VIP bot to reach func_vip_safetyzone and win"
+    );
+    assert!(
+        escort_moved,
+        "expected non-VIP CT escort bot to navigate along with VIP"
+    );
 }
 
 #[test]
@@ -933,9 +1003,10 @@ fn bomb_plant_guard_and_defuse_synthetic_arena() {
             }
             false
         });
-        let planted_msg = b.messages().into_iter().any(|m| {
-            matches!(m, CsUserMsg::BombDrop { planted: true, .. })
-        });
+        let planted_msg = b
+            .messages()
+            .into_iter()
+            .any(|m| matches!(m, CsUserMsg::BombDrop { planted: true, .. }));
         if planted_ent || planted_msg {
             saw_planted = true;
             break;

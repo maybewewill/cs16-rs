@@ -1484,7 +1484,11 @@ pub fn is_exact_font_source(family: &str, bold: bool, italic: bool, source: &str
 /// Ordered exact + Linux/free metric-compatible TrueType font filenames for the real retail CS 1.6
 /// VGUI2 scheme families (`Tahoma`, `Verdana`, `Trebuchet MS`, `Courier`/`Courier New`, `Arial`,
 /// `Marlett`).
-pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'static [&'static str] {
+pub fn metric_fallback_candidates(
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> &'static [&'static str] {
     let lower = family.trim().to_ascii_lowercase();
     match lower.as_str() {
         "tahoma" => {
@@ -1496,11 +1500,7 @@ pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'s
                     "LiberationSans-Bold.ttf",
                 ]
             } else {
-                &[
-                    "tahoma.ttf",
-                    "DejaVuSans.ttf",
-                    "LiberationSans-Regular.ttf",
-                ]
+                &["tahoma.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"]
             }
         }
         "verdana" | "verdana bold" => {
@@ -1552,11 +1552,7 @@ pub fn metric_fallback_candidates(family: &str, bold: bool, italic: bool) -> &'s
                     "DejaVuSans-Oblique.ttf",
                 ]
             } else {
-                &[
-                    "trebuc.ttf",
-                    "LiberationSans-Regular.ttf",
-                    "DejaVuSans.ttf",
-                ]
+                &["trebuc.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf"]
             }
         }
         "courier" | "courier new" => {
@@ -2106,7 +2102,12 @@ mod tests {
         }
 
         // Exact vs fallback source detection.
-        assert!(is_exact_font_source("Tahoma", false, false, r"C:\Windows\Fonts\tahoma.ttf"));
+        assert!(is_exact_font_source(
+            "Tahoma",
+            false,
+            false,
+            r"C:\Windows\Fonts\tahoma.ttf"
+        ));
         assert!(!is_exact_font_source(
             "Tahoma",
             false,
@@ -2140,10 +2141,8 @@ mod tests {
             eprintln!("SKIPPED: no local TTF available for real fallback parse");
             return;
         };
-        let vfs = Vfs::from_memory([(
-            "resource/LiberationSans-Regular.ttf".to_string(),
-            ttf_bytes,
-        )]);
+        let vfs =
+            Vfs::from_memory([("resource/LiberationSans-Regular.ttf".to_string(), ttf_bytes)]);
         let variant = SchemeFontVariant {
             name: "Tahoma".to_string(),
             tall: 16.0,

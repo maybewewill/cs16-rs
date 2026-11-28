@@ -42,7 +42,10 @@ impl ClientState {
     /// `sv.reliable_datagram` (`MsgDest::All`, the userinfo updates) and the reliable broadcasts
     /// of sounds reach.
     pub(crate) fn is_in_game(self) -> bool {
-        matches!(self, ClientState::Signon(SignonStage::AwaitSendEnts) | ClientState::Active)
+        matches!(
+            self,
+            ClientState::Signon(SignonStage::AwaitSendEnts) | ClientState::Active
+        )
     }
 }
 
@@ -327,7 +330,11 @@ mod tests {
         for _ in 0..60 {
             c.note_packet_loss(1);
         }
-        assert!((45..=55).contains(&c.loss_percent()), "{}", c.loss_percent());
+        assert!(
+            (45..=55).contains(&c.loss_percent()),
+            "{}",
+            c.loss_percent()
+        );
         // Old loss ages out of the window.
         for _ in 0..1000 {
             c.note_packet_loss(0);

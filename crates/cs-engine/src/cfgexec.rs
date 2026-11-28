@@ -113,7 +113,11 @@ impl<G: GameDll> Server<G> {
     /// The startup config: `servercfgfile` (`server.cfg`) on a dedicated server, `lservercfgfile`
     /// (`listenserver.cfg`) on a listen server. Returns the console output.
     pub fn exec_startup_config(&mut self, listen: bool) -> String {
-        let cvar = if listen { "lservercfgfile" } else { "servercfgfile" };
+        let cvar = if listen {
+            "lservercfgfile"
+        } else {
+            "servercfgfile"
+        };
         let file = self.cvars.get_str(cvar).trim().to_string();
         if file.is_empty() {
             return String::new();

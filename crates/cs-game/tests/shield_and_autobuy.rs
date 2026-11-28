@@ -252,10 +252,22 @@ fn shield_variants_work_for_pistols_knife_and_grenades() {
 
     for (buy_cmd, select_cmd, expected_vm) in [
         ("usp", "weapon_usp", "models/shield/v_shield_usp.mdl"),
-        ("deagle", "weapon_deagle", "models/shield/v_shield_deagle.mdl"),
-        ("glock", "weapon_glock18", "models/shield/v_shield_glock18.mdl"),
+        (
+            "deagle",
+            "weapon_deagle",
+            "models/shield/v_shield_deagle.mdl",
+        ),
+        (
+            "glock",
+            "weapon_glock18",
+            "models/shield/v_shield_glock18.mdl",
+        ),
         ("p228", "weapon_p228", "models/shield/v_shield_p228.mdl"),
-        ("fiveseven", "weapon_fiveseven", "models/shield/v_shield_fiveseven.mdl"),
+        (
+            "fiveseven",
+            "weapon_fiveseven",
+            "models/shield/v_shield_fiveseven.mdl",
+        ),
     ] {
         command(&mut b, 0, buy_cmd);
         command(&mut b, 0, select_cmd);
@@ -289,7 +301,10 @@ fn shield_variants_work_for_pistols_knife_and_grenades() {
         ("weapon_knife", "models/shield/v_shield_knife.mdl"),
         ("weapon_hegrenade", "models/shield/v_shield_hegrenade.mdl"),
         ("weapon_flashbang", "models/shield/v_shield_flashbang.mdl"),
-        ("weapon_smokegrenade", "models/shield/v_shield_smokegrenade.mdl"),
+        (
+            "weapon_smokegrenade",
+            "models/shield/v_shield_smokegrenade.mdl",
+        ),
     ] {
         command(&mut b, 0, select_cmd);
         b.step(85);
@@ -474,13 +489,23 @@ fn gap_056_cl_autobuy_ignores_its_arguments_like_retail() {
     // Retail mp.dll (0x100610e0, "cl_autobuy" -> 0x100941f0) runs `AutoBuy()` without looking at
     // the command's arguments: the list from `cl_setautobuy` decides what is bought.
     let mut b = setup_bench(zone_map(), 2);
-    command_argv(&mut b, 0, &["cl_setautobuy", "usp", "deagle", "glock", "famas"]);
+    command_argv(
+        &mut b,
+        0,
+        &["cl_setautobuy", "usp", "deagle", "glock", "famas"],
+    );
     ct_in_zone(&mut b);
     command_argv(&mut b, 0, &["cl_autobuy", "ak47", "awp"]);
     b.run(|game, _| {
         let p = game.state().players[0].as_ref().unwrap();
-        assert!(cs_game::inventory::has_player_item(p, WeaponId::Famas), "list wins");
-        assert!(!cs_game::inventory::has_player_item(p, WeaponId::Awp), "arguments ignored");
+        assert!(
+            cs_game::inventory::has_player_item(p, WeaponId::Famas),
+            "list wins"
+        );
+        assert!(
+            !cs_game::inventory::has_player_item(p, WeaponId::Awp),
+            "arguments ignored"
+        );
     });
 }
 
@@ -540,7 +565,11 @@ fn gap_056_held_deagle_is_replaced_by_the_first_pistol_of_the_list() {
     command(&mut b, 0, "autobuy");
     assert!(has(&mut b, WeaponId::Usp));
     assert!(!has(&mut b, WeaponId::Deagle) && !has(&mut b, WeaponId::Glock18));
-    assert_eq!(before - money_of(&mut b), 500, "one USP and no other pistol");
+    assert_eq!(
+        before - money_of(&mut b),
+        500,
+        "one USP and no other pistol"
+    );
 }
 
 #[test]
@@ -587,7 +616,17 @@ fn gap_056_autobuy_ignores_tokens_that_are_not_in_the_retail_table() {
     // `primaryammo`, `nvg` and `hegrenade` are rebuy names, not autobuy aliases (the table at
     // mp.dll 0x100f7000 has `primammo`, `nvgs`, `hegren`): nothing is bought.
     let mut b = setup_bench(zone_map(), 2);
-    command_argv(&mut b, 0, &["cl_setautobuy", "primaryammo", "nvg", "hegrenade", "idfdefender"]);
+    command_argv(
+        &mut b,
+        0,
+        &[
+            "cl_setautobuy",
+            "primaryammo",
+            "nvg",
+            "hegrenade",
+            "idfdefender",
+        ],
+    );
     ct_in_zone(&mut b);
     command(&mut b, 0, "autobuy");
     assert_eq!(money_of(&mut b), 16000);
@@ -665,14 +704,21 @@ fn gap_056_rebuy_tops_grenades_up_to_the_stored_count() {
 #[test]
 fn gap_056_rebuy_buys_a_defuser_only_when_the_player_has_none() {
     let mut map = zone_map();
-    map.push(entity(&[("classname", "func_bomb_target"), ("origin", "0 0 0")]));
+    map.push(entity(&[
+        ("classname", "func_bomb_target"),
+        ("origin", "0 0 0"),
+    ]));
     let mut b = setup_bench(map, 2);
     command_argv(&mut b, 0, &["cl_setrebuy", "Defuser"]);
     ct_in_zone(&mut b);
     command(&mut b, 0, "defuser");
     let before = money_of(&mut b);
     command(&mut b, 0, "rebuy");
-    assert_eq!(money_of(&mut b), before, "already holds a kit: not bought twice");
+    assert_eq!(
+        money_of(&mut b),
+        before,
+        "already holds a kit: not bought twice"
+    );
     b.run(|game, _| game.test_set_defuser(0, false));
     command(&mut b, 0, "rebuy");
     assert_eq!(money_of(&mut b), before - 200);

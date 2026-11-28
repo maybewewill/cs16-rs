@@ -121,10 +121,7 @@ pub enum VfxOp {
         slot: Option<u8>,
     },
     /// `TE_KILLBEAM` removes all beams attached to an entity index.
-    KillBeam {
-        ent_index: u16,
-        slot: Option<u8>,
-    },
+    KillBeam { ent_index: u16, slot: Option<u8> },
     /// `TE_DLIGHT` dynamic point glow (VIP/leader/zombie aura).
     AuraLight {
         origin: [f32; 3],
@@ -135,10 +132,7 @@ pub enum VfxOp {
         slot: Option<u8>,
     },
     /// `TE_SPARKS` metallic spark shower.
-    Sparks {
-        origin: [f32; 3],
-        slot: Option<u8>,
-    },
+    Sparks { origin: [f32; 3], slot: Option<u8> },
     /// `TE_IMPLOSION` inward-moving particle burst.
     Implosion {
         origin: [f32; 3],
@@ -148,15 +142,9 @@ pub enum VfxOp {
         slot: Option<u8>,
     },
     /// `TE_TELEPORT` classic Quake/GoldSrc teleport particles.
-    TeleportSplash {
-        origin: [f32; 3],
-        slot: Option<u8>,
-    },
+    TeleportSplash { origin: [f32; 3], slot: Option<u8> },
     /// `TE_LAVASPLASH` classic red/orange particle fountain.
-    LavaSplash {
-        origin: [f32; 3],
-        slot: Option<u8>,
-    },
+    LavaSplash { origin: [f32; 3], slot: Option<u8> },
     /// `TE_EXPLOSION` fireball + particles + dlight.
     Explosion {
         origin: [f32; 3],

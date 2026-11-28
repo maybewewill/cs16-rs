@@ -97,7 +97,9 @@ fn run_mod_new(mut args: impl Iterator<Item = String>) -> Result<ExitCode, Strin
             }
             pos => {
                 if id.is_some() {
-                    return Err(format!("unexpected positional argument `{pos}`\n{MOD_USAGE}"));
+                    return Err(format!(
+                        "unexpected positional argument `{pos}`\n{MOD_USAGE}"
+                    ));
                 }
                 id = Some(pos.to_string());
             }
@@ -136,7 +138,9 @@ fn run_mod_build_args(mut args: impl Iterator<Item = String>) -> Result<ExitCode
             }
             pos => {
                 if got_dir {
-                    return Err(format!("unexpected positional argument `{pos}`\n{MOD_USAGE}"));
+                    return Err(format!(
+                        "unexpected positional argument `{pos}`\n{MOD_USAGE}"
+                    ));
                 }
                 source_dir = PathBuf::from(pos);
                 got_dir = true;
@@ -175,14 +179,17 @@ fn run_mod_replay_args(mut args: impl Iterator<Item = String>) -> Result<ExitCod
             }
             pos => {
                 if dump_path.is_some() {
-                    return Err(format!("unexpected positional argument `{pos}`\n{MOD_USAGE}"));
+                    return Err(format!(
+                        "unexpected positional argument `{pos}`\n{MOD_USAGE}"
+                    ));
                 }
                 dump_path = Some(PathBuf::from(pos));
             }
         }
     }
 
-    let dump_path = dump_path.ok_or_else(|| format!("mod replay requires <dump.json>\n{MOD_USAGE}"))?;
+    let dump_path =
+        dump_path.ok_or_else(|| format!("mod replay requires <dump.json>\n{MOD_USAGE}"))?;
     let report = replay_dump_file(&dump_path, mod_override.as_deref())?;
     if json_out {
         println!("{}", report.to_json());
@@ -252,7 +259,12 @@ pub fn replay_dump_file(
             dump.permissions(),
             max_mem,
         )
-        .map_err(|e| format!("failed to load Python plugin `{}`: {e}", script_path.display()))?;
+        .map_err(|e| {
+            format!(
+                "failed to load Python plugin `{}`: {e}",
+                script_path.display()
+            )
+        })?;
         let services = hydrate_services_from_snapshot(&dump.snapshot);
         inst.configure_v2(services, dump.http_hosts.clone(), None);
         if dump.trigger != InvocationTrigger::Init {
@@ -650,8 +662,8 @@ def on_hello(player, args):
                 ),
             );
             let pyi_src = repo_root.join("sdk").join("python").join("cs16.pyi");
-            let pyi_text = fs::read_to_string(&pyi_src)
-                .unwrap_or_else(|_| FALLBACK_CS16_PYI.to_string());
+            let pyi_text =
+                fs::read_to_string(&pyi_src).unwrap_or_else(|_| FALLBACK_CS16_PYI.to_string());
             files.insert("cs16.pyi".to_string(), pyi_text);
             files.insert(
                 "pyrightconfig.json".to_string(),
@@ -692,8 +704,7 @@ fn build_mods_in_with_options(
     if source_dir.is_file() {
         if source_dir.extension().and_then(|e| e.to_str()) == Some("py") {
             let src = fs::read_to_string(source_dir).map_err(|e| io_err(source_dir, &e))?;
-            validate_python_syntax(&src)
-                .map_err(|e| format!("{}: {e}", source_dir.display()))?;
+            validate_python_syntax(&src).map_err(|e| format!("{}: {e}", source_dir.display()))?;
             let id = source_dir
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -808,8 +819,7 @@ fn build_and_pack_mod_dir(
             .unwrap_or_else(|| "main.py".to_string());
         let py_path = dir.join(&entry_rel);
         let py_src = fs::read_to_string(&py_path).map_err(|e| io_err(&py_path, &e))?;
-        validate_python_syntax(&py_src)
-            .map_err(|e| format!("{}: {e}", py_path.display()))?;
+        validate_python_syntax(&py_src).map_err(|e| format!("{}: {e}", py_path.display()))?;
         manifest.entry_server = Some(entry_rel.clone());
         entries.push(("mod.toml".to_string(), manifest.to_toml().into_bytes()));
         entries.push((entry_rel, py_src.into_bytes()));
@@ -855,8 +865,7 @@ fn build_and_pack_mod_dir(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_slice()))
         .collect();
-    let zip = CsModArchive::write_zip(refs)
-        .map_err(|e| format!("package {}: {e}", manifest.id))?;
+    let zip = CsModArchive::write_zip(refs).map_err(|e| format!("package {}: {e}", manifest.id))?;
     let sha = sha256_hex(&zip);
     let dst = out_dir.join(format!("{}.csmod", manifest.id));
     fs::write(&dst, &zip).map_err(|e| io_err(&dst, &e))?;
@@ -990,10 +999,7 @@ fn unique_temp_wasm_path(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "cs16_{tag}_{}_{nanos}.wasm",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("cs16_{tag}_{}_{nanos}.wasm", std::process::id()))
 }
 
 fn build_go_wasm(
@@ -1093,15 +1099,14 @@ fn build_cpp_wasm(
     let _ = fs::remove_file(&tmp_path);
 
     let mut cmd = Command::new(compiler);
-    cmd.current_dir(dir)
-        .args([
-            "--target=wasm32",
-            std_flag,
-            "-O2",
-            "-nostdlib",
-            "-Wl,--no-entry",
-            "-Wl,--export-dynamic",
-        ]);
+    cmd.current_dir(dir).args([
+        "--target=wasm32",
+        std_flag,
+        "-O2",
+        "-nostdlib",
+        "-Wl,--no-entry",
+        "-Wl,--export-dynamic",
+    ]);
     if !is_c {
         cmd.arg("-fno-exceptions");
     }
@@ -1252,10 +1257,8 @@ mod tests {
     use super::*;
 
     fn temp_test_dir(tag: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!(
-            "cs16_xtask_mod_cli_{tag}_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("cs16_xtask_mod_cli_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         base
@@ -1290,8 +1293,15 @@ mod tests {
 
         // Rejects unsafe IDs
         assert!(
-            scaffold_project(&tmp.join("bad"), "../escape", "Bad", ModLang::Rust, ModSide::Server, &root)
-                .is_err()
+            scaffold_project(
+                &tmp.join("bad"),
+                "../escape",
+                "Bad",
+                ModLang::Rust,
+                ModSide::Server,
+                &root
+            )
+            .is_err()
         );
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1304,8 +1314,15 @@ mod tests {
 
         // 1. Python mod builds cleanly into .csmod
         let py_dir = tmp.join("py_demo");
-        scaffold_project(&py_dir, "py_demo", "Py Demo", ModLang::Python, ModSide::Server, &root)
-            .unwrap();
+        scaffold_project(
+            &py_dir,
+            "py_demo",
+            "Py Demo",
+            ModLang::Python,
+            ModSide::Server,
+            &root,
+        )
+        .unwrap();
         let py_built = build_mods_in(&py_dir, &out, &root).unwrap();
         assert_eq!(py_built.len(), 1);
         assert!(out.join("py_demo.csmod").is_file());
@@ -1321,8 +1338,15 @@ mod tests {
 
         // 2. C++ mod with verified prebuilt `.wasm` packs cleanly even when clang++ is absent
         let cpp_dir = tmp.join("cpp_demo");
-        scaffold_project(&cpp_dir, "cpp_demo", "Cpp Demo", ModLang::Cpp, ModSide::Server, &root)
-            .unwrap();
+        scaffold_project(
+            &cpp_dir,
+            "cpp_demo",
+            "Cpp Demo",
+            ModLang::Cpp,
+            ModSide::Server,
+            &root,
+        )
+        .unwrap();
         // Minimal valid empty WASM binary header (`\0asm` v1)
         let minimal_wasm = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
         fs::write(cpp_dir.join("server.wasm"), minimal_wasm).unwrap();
@@ -1462,10 +1486,16 @@ def on_dmg(ev):
         fs::write(&dump_path, dump.to_bounded_json().1).unwrap();
 
         let rep_buggy = replay_dump_file(&dump_path, None).unwrap();
-        assert!(rep_buggy.outcome.is_fault(), "expected fault on buggy.py: {rep_buggy}");
+        assert!(
+            rep_buggy.outcome.is_fault(),
+            "expected fault on buggy.py: {rep_buggy}"
+        );
 
         let rep_fixed = replay_dump_file(&dump_path, Some(&fixed_py)).unwrap();
-        assert!(rep_fixed.outcome.is_pass(), "expected pass on fixed.py: {rep_fixed}");
+        assert!(
+            rep_fixed.outcome.is_pass(),
+            "expected pass on fixed.py: {rep_fixed}"
+        );
         assert_eq!(rep_fixed.override_f32, Some(25.0));
 
         let _ = fs::remove_dir_all(&tmp);

@@ -13,9 +13,9 @@ use cs_game::CsGame;
 use cs_game::player::{Team, dmg};
 use cs_game::weapons::WeaponId;
 use cs_proto48::delta::GoldSrcUserCmd;
-use cs_proto48::usermsg::CsUserMsg;
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::tempent::te;
+use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 
 fn stub_bench(extra: Vec<cs_assets::bsp::Entity>) -> Bench {
@@ -424,7 +424,11 @@ fn gap_239_cycler_weapon_attacks_play_the_model_sequences() {
     b.step(120);
     b.probe.clear_messages();
     press(&mut b, IN_ATTACK);
-    assert_eq!(anims(&b), [0], "PrimaryAttack: SendWeaponAnim(pev->sequence)");
+    assert_eq!(
+        anims(&b),
+        [0],
+        "PrimaryAttack: SendWeaponAnim(pev->sequence)"
+    );
     // `m_flNextPrimaryAttack = time + 0.3`: ten frames later it is still closed.
     b.step(10);
     press(&mut b, IN_ATTACK);
@@ -439,7 +443,11 @@ fn gap_239_cycler_weapon_attacks_play_the_model_sequences() {
     }
     b.probe.clear_messages();
     press(&mut b, IN_ATTACK);
-    assert_eq!(anims(&b), [3], "the primary attack shows the chosen sequence");
+    assert_eq!(
+        anims(&b),
+        [3],
+        "the primary attack shows the chosen sequence"
+    );
     b.step(35);
     for expected in [4u8, 5, 6, 7, 0, 1] {
         b.probe.clear_messages();

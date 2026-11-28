@@ -21,8 +21,15 @@ pub struct HtmlSpan {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HtmlBlock {
-    Heading { level: u8, spans: Vec<HtmlSpan>, centered: bool },
-    Paragraph { spans: Vec<HtmlSpan>, centered: bool },
+    Heading {
+        level: u8,
+        spans: Vec<HtmlSpan>,
+        centered: bool,
+    },
+    Paragraph {
+        spans: Vec<HtmlSpan>,
+        centered: bool,
+    },
     BulletItem(Vec<HtmlSpan>),
     HorizontalRule,
 }
@@ -181,13 +188,17 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
 
             match (name.as_str(), is_close) {
                 ("body", false) => {
-                    if let Some(bg) = extract_attr(attrs, "bgcolor").and_then(|v| parse_hex_color(&v)) {
+                    if let Some(bg) =
+                        extract_attr(attrs, "bgcolor").and_then(|v| parse_hex_color(&v))
+                    {
                         doc.bg_color = Some(bg);
                     }
-                    if let Some(fg) = extract_attr(attrs, "text").and_then(|v| parse_hex_color(&v)) {
+                    if let Some(fg) = extract_attr(attrs, "text").and_then(|v| parse_hex_color(&v))
+                    {
                         doc.text_color = fg;
                     }
-                    if let Some(lc) = extract_attr(attrs, "link").and_then(|v| parse_hex_color(&v)) {
+                    if let Some(lc) = extract_attr(attrs, "link").and_then(|v| parse_hex_color(&v))
+                    {
                         doc.link_color = lc;
                     }
                 }
@@ -208,17 +219,41 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
                     }
                 }
                 ("hr", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     doc.blocks.push(HtmlBlock::HorizontalRule);
                 }
                 ("p" | "div" | "tr", true) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                 }
                 ("p" | "div", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                 }
                 ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     let lvl = name[1..].parse::<u8>().unwrap_or(1);
                     heading_level = Some(lvl);
                     size_stack.push(match lvl {
@@ -229,27 +264,57 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
                     });
                 }
                 ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     heading_level = None;
                     if size_stack.len() > 1 {
                         size_stack.pop();
                     }
                 }
                 ("li", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     in_li = true;
                 }
                 ("li", true) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     in_li = false;
                 }
                 ("pre", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     pre_depth += 1;
                     pre_skip_nl = true;
                 }
                 ("pre", true) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     pre_depth = pre_depth.saturating_sub(1);
                     pre_skip_nl = false;
                 }
@@ -258,21 +323,36 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
                 ("i" | "em", false) => italic_depth += 1,
                 ("i" | "em", true) => italic_depth = italic_depth.saturating_sub(1),
                 ("center", false) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     center_depth += 1;
                 }
                 ("center", true) => {
-                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    flush(
+                        &mut doc.blocks,
+                        &mut current_spans,
+                        heading_level,
+                        in_li,
+                        center_depth > 0,
+                    );
                     center_depth = center_depth.saturating_sub(1);
                 }
                 ("font", false) => {
                     let mut pushed_color = false;
                     let mut pushed_size = false;
-                    if let Some(c) = extract_attr(attrs, "color").and_then(|v| parse_hex_color(&v)) {
+                    if let Some(c) = extract_attr(attrs, "color").and_then(|v| parse_hex_color(&v))
+                    {
                         color_stack.push(c);
                         pushed_color = true;
                     }
-                    if let Some(sz) = extract_attr(attrs, "size").and_then(|v| v.parse::<f32>().ok()) {
+                    if let Some(sz) =
+                        extract_attr(attrs, "size").and_then(|v| v.parse::<f32>().ok())
+                    {
                         let px = if sz <= 7.0 { 10.0 + sz * 2.0 } else { sz };
                         size_stack.push(px.clamp(10.0, 28.0));
                         pushed_size = true;
@@ -317,7 +397,13 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
             (heading_level, in_li, center_depth > 0),
         );
     }
-    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+    flush(
+        &mut doc.blocks,
+        &mut current_spans,
+        heading_level,
+        in_li,
+        center_depth > 0,
+    );
     doc
 }
 
@@ -481,9 +567,10 @@ pub fn paint_html_doc_vgui(
                 ui.separator();
                 continue;
             }
-            HtmlBlock::Heading { spans, centered, .. } | HtmlBlock::Paragraph { spans, centered } => {
-                (spans.as_slice(), *centered)
+            HtmlBlock::Heading {
+                spans, centered, ..
             }
+            | HtmlBlock::Paragraph { spans, centered } => (spans.as_slice(), *centered),
             HtmlBlock::BulletItem(spans) => {
                 bullet_spans = std::iter::once(HtmlSpan {
                     text: "\u{2022} ".to_string(),
@@ -526,18 +613,16 @@ pub fn paint_html_doc_vgui(
                             .map_or(16.0, |v| v.tall.max(8.0));
                         let tall_scale = (sp.size / (base_tall * 0.82)).clamp(0.6, 3.0);
                         let mut measure_v = |text: &str| {
-                            runtime
-                                .font_atlas
-                                .measure_text_with_scale(
-                                    &ctx,
-                                    vfs,
-                                    &scheme_fonts,
-                                    scheme_tag,
-                                    font_name,
-                                    screen_h,
-                                    text,
-                                    tall_scale,
-                                )
+                            runtime.font_atlas.measure_text_with_scale(
+                                &ctx,
+                                vfs,
+                                &scheme_fonts,
+                                scheme_tag,
+                                font_name,
+                                screen_h,
+                                text,
+                                tall_scale,
+                            )
                         };
                         // Width of one space (`"a a"` minus `"aa"`): measuring a trailing space
                         // directly is unreliable for a hinted glyph atlas.
@@ -552,10 +637,16 @@ pub fn paint_html_doc_vgui(
                             let sz = Vec2::new((word_w + *spaces as f32 * space_w).max(1.0), row_h);
                             let (rect, resp) = ui.allocate_exact_size(
                                 sz,
-                                if sp.link.is_some() { Sense::click() } else { Sense::hover() },
+                                if sp.link.is_some() {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                },
                             );
-                            let word_rect =
-                                egui::Rect::from_min_size(rect.min, Vec2::new(*word_w, rect.height()));
+                            let word_rect = egui::Rect::from_min_size(
+                                rect.min,
+                                Vec2::new(*word_w, rect.height()),
+                            );
                             if let Some(ref url) = sp.link {
                                 let id = format!("html_link_{b_idx}_{s_idx}_{t_idx}");
                                 runtime.track_interactive(&id, &resp);
@@ -583,11 +674,20 @@ pub fn paint_html_doc_vgui(
                                         tall_scale,
                                     );
                                 }
-                                let draw_ul = if resp.hovered() { doc.link_hover_underline } else { doc.link_underline };
+                                let draw_ul = if resp.hovered() {
+                                    doc.link_hover_underline
+                                } else {
+                                    doc.link_underline
+                                };
                                 if draw_ul && !word.is_empty() {
-                                    let y = (rect.center().y + row_h * 0.34).round().min(rect.bottom() - 1.0);
+                                    let y = (rect.center().y + row_h * 0.34)
+                                        .round()
+                                        .min(rect.bottom() - 1.0);
                                     ui.painter().line_segment(
-                                        [egui::Pos2::new(word_rect.left(), y), egui::Pos2::new(word_rect.right(), y)],
+                                        [
+                                            egui::Pos2::new(word_rect.left(), y),
+                                            egui::Pos2::new(word_rect.right(), y),
+                                        ],
                                         Stroke::new(1.0, col),
                                     );
                                 }
@@ -660,9 +760,8 @@ fn apply_css_rules(css: &str, doc: &mut HtmlDoc) {
                                 }
                                 break;
                             }
-                            if let Some(px) = tok
-                                .strip_suffix("px")
-                                .and_then(|v| v.parse::<f32>().ok())
+                            if let Some(px) =
+                                tok.strip_suffix("px").and_then(|v| v.parse::<f32>().ok())
                             {
                                 doc.body_font_size = px.clamp(10.0, 28.0);
                                 break;
@@ -670,11 +769,7 @@ fn apply_css_rules(css: &str, doc: &mut HtmlDoc) {
                         }
                     }
                     "line-height" => {
-                        if let Ok(lh) = val
-                            .trim_end_matches("px")
-                            .trim()
-                            .parse::<f32>()
-                        {
+                        if let Ok(lh) = val.trim_end_matches("px").trim().parse::<f32>() {
                             doc.line_height = Some(lh.clamp(10.0, 40.0));
                         }
                     }
@@ -819,7 +914,10 @@ www.counter-strike.net<br>
         match &doc.blocks[3] {
             HtmlBlock::Paragraph { spans, .. } => {
                 assert_eq!(spans[0].text, "Visit Counter-Strike.net");
-                assert_eq!(spans[0].link.as_deref(), Some("http://www.counter-strike.net"));
+                assert_eq!(
+                    spans[0].link.as_deref(),
+                    Some("http://www.counter-strike.net")
+                );
             }
             other => panic!("expected link paragraph, got {other:?}"),
         }
@@ -837,8 +935,14 @@ www.counter-strike.net<br>
         };
         let mut out = ctx.run_ui(raw, |ui| draw(ui));
         let galley = out.shapes.iter().any(|s| match &s.shape {
-            egui::epaint::Shape::Text(t) => t.override_text_color != Some(egui::Color32::TRANSPARENT)
-                && t.galley.job.sections.iter().any(|sec| sec.format.color.a() > 0),
+            egui::epaint::Shape::Text(t) => {
+                t.override_text_color != Some(egui::Color32::TRANSPARENT)
+                    && t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|sec| sec.format.color.a() > 0)
+            }
             _ => false,
         });
         out.textures_delta.clear();
@@ -852,7 +956,6 @@ www.counter-strike.net<br>
             .count();
         (galley, hinted)
     }
-
 
     fn block_lines(doc: &HtmlDoc) -> Vec<String> {
         doc.blocks
@@ -870,7 +973,8 @@ www.counter-strike.net<br>
 
     #[test]
     fn gap_282_pre_keeps_newlines_indentation_and_blank_lines() {
-        let doc = parse_html_doc("<pre>\nRules:\n  1. No camping\n\n  2. Be nice\n</pre><p>after</p>");
+        let doc =
+            parse_html_doc("<pre>\nRules:\n  1. No camping\n\n  2. Be nice\n</pre><p>after</p>");
         assert_eq!(
             block_lines(&doc),
             vec!["Rules:", "  1. No camping", "", "  2. Be nice", "after"],
@@ -884,7 +988,12 @@ www.counter-strike.net<br>
         let doc = parse_html_doc("Welcome to the server\r\nRule 1:  no cheating\r\n\r\nHave fun");
         assert_eq!(
             block_lines(&doc),
-            vec!["Welcome to the server", "Rule 1:  no cheating", "", "Have fun"]
+            vec![
+                "Welcome to the server",
+                "Rule 1:  no cheating",
+                "",
+                "Have fun"
+            ]
         );
     }
 
@@ -908,8 +1017,16 @@ www.counter-strike.net<br>
         assert_eq!(by_text("big red").color, Some([255, 0, 0, 255]));
         assert_eq!(by_text("big red").size, 20.0);
         assert_eq!(by_text("still red").color, Some([255, 0, 0, 255]));
-        assert_eq!(by_text("still red").size, 14.0, "size restored after inner </font>");
-        assert_eq!(by_text("plain").color, None, "colour restored after outer </font>");
+        assert_eq!(
+            by_text("still red").size,
+            14.0,
+            "size restored after inner </font>"
+        );
+        assert_eq!(
+            by_text("plain").color,
+            None,
+            "colour restored after outer </font>"
+        );
         // A color-only font must not pop the body size stack, and a stray </font> is harmless.
         let doc = parse_html_doc("<font color=\"#0f0\">g</font></font> after");
         let HtmlBlock::Paragraph { spans, .. } = &doc.blocks[0] else {
@@ -933,8 +1050,14 @@ www.counter-strike.net<br>
             ]
         );
         let long = wrap_tokens("abcdefghij", 40.0, &mut m);
-        assert!(long.len() >= 3 && long.iter().all(|(w, _, wd)| *wd <= 40.0 && !w.is_empty()), "{long:?}");
-        assert_eq!(long.iter().map(|(w, _, _)| w.as_str()).collect::<String>(), "abcdefghij");
+        assert!(
+            long.len() >= 3 && long.iter().all(|(w, _, wd)| *wd <= 40.0 && !w.is_empty()),
+            "{long:?}"
+        );
+        assert_eq!(
+            long.iter().map(|(w, _, _)| w.as_str()).collect::<String>(),
+            "abcdefghij"
+        );
     }
 
     fn painted_height_and_width(doc: &HtmlDoc, width: f32) -> (f32, f32, Option<String>) {
@@ -942,32 +1065,40 @@ www.counter-strike.net<br>
         let mut rt = VguiRuntime::new();
         let mut used = egui::Rect::NOTHING;
         let mut clicked = None;
-        let mut frame = |events: Vec<egui::Event>, used: &mut egui::Rect, clicked: &mut Option<String>| {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::Vec2::new(640.0, 480.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(raw, |ui| {
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+        let mut frame =
+            |events: Vec<egui::Event>, used: &mut egui::Rect, clicked: &mut Option<String>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::Vec2::new(width, 480.0),
+                        egui::Vec2::new(640.0, 480.0),
                     )),
-                    |ui| {
-                        let r = paint_html_doc_vgui(ui, doc, &mut rt, None, VguiSchemeKind::Client, 480);
-                        *used = ui.min_rect();
-                        if r.is_some() {
-                            *clicked = r;
-                        }
-                    },
-                );
-            });
-            out.textures_delta.clear();
-        };
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    ui.scope_builder(
+                        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::Vec2::new(width, 480.0),
+                        )),
+                        |ui| {
+                            let r = paint_html_doc_vgui(
+                                ui,
+                                doc,
+                                &mut rt,
+                                None,
+                                VguiSchemeKind::Client,
+                                480,
+                            );
+                            *used = ui.min_rect();
+                            if r.is_some() {
+                                *clicked = r;
+                            }
+                        },
+                    );
+                });
+                out.textures_delta.clear();
+            };
         frame(vec![], &mut used, &mut clicked);
         // Click on the very first word (link).
         let p = egui::Pos2::new(3.0, 3.0);
@@ -1002,7 +1133,10 @@ www.counter-strike.net<br>
         let (w, h, _) = painted_height_and_width(&doc, 220.0);
         assert!(w <= 221.0, "wrapped text must stay inside 220px, used {w}");
         let (_, h_wide, _) = painted_height_and_width(&doc, 4000.0);
-        assert!(h > h_wide * 2.0, "narrow panel must use several rows: {h} vs {h_wide}");
+        assert!(
+            h > h_wide * 2.0,
+            "narrow panel must use several rows: {h} vs {h_wide}"
+        );
     }
 
     #[test]
@@ -1031,5 +1165,4 @@ www.counter-strike.net<br>
             assert!(hinted > 0, "hinted atlas glyph meshes expected on Windows");
         }
     }
-
 }

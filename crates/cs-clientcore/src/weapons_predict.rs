@@ -175,7 +175,10 @@ impl PredictWeaponExtras {
 /// Mirrors the extras back into the predicted `weapon_data_t` slot the way the server packs
 /// them, so a re-read of the slot (and the next reconcile) sees consistent values. The zoom
 /// state is never stored here.
-fn sync_weapon_data_from_extras(state: &mut LocalState, extras: &BTreeMap<i32, PredictWeaponExtras>) {
+fn sync_weapon_data_from_extras(
+    state: &mut LocalState,
+    extras: &BTreeMap<i32, PredictWeaponExtras>,
+) {
     for (wid, ex) in extras {
         let Ok(id) = u8::try_from(*wid) else { continue };
         if let Some(w) = state.weapon.weapons.get_mut(&id) {
@@ -2049,10 +2052,7 @@ fn predict_weapon_step_inner(
     {
         w.m_fl_next_primary_attack = 0.15;
         // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
-        if emit_fx
-            && extra.play_empty_sound
-            && matches!(spec.kind, WeaponKind::Shotgun { .. })
-        {
+        if emit_fx && extra.play_empty_sound && matches!(spec.kind, WeaponKind::Shotgun { .. }) {
             extra.play_empty_sound = false;
         }
         return;
@@ -2930,7 +2930,10 @@ mod tests {
             assert_eq!(w.m_i_clip, 10, "wid {wid} keeps its round");
             assert!(w.m_fl_next_primary_attack > 0.1, "wid {wid} waits 0.15s");
             // GAP-244: the click is the server's `svc_sound`; the client predicts no sound.
-            assert!(snd.is_empty(), "wid {wid} must not predict the dryfire click");
+            assert!(
+                snd.is_empty(),
+                "wid {wid} must not predict the dryfire click"
+            );
 
             let (state, ev, _) = gap_114_fire_once(wid, 10, |s| s.waterlevel = 2);
             assert_eq!(ev.len(), 1, "wid {wid} fires when only waist deep");
@@ -3094,7 +3097,10 @@ mod tests {
             inserted |= before == 1 && after == 2;
             assert!(snd.is_empty(), "no predicted weapon sounds, got {snd:?}");
         }
-        assert!(inserted, "the reload state machine still reaches the insert stage");
+        assert!(
+            inserted,
+            "the reload state machine still reaches the insert stage"
+        );
     }
 
     #[test]
@@ -3331,7 +3337,11 @@ mod tests {
             .unwrap()
             .reconcile_from_server(&server);
         state.weapon.weapons.insert(weapon_id::AWP as u8, server);
-        let w = state.weapon.weapons.get_mut(&(weapon_id::AWP as u8)).unwrap();
+        let w = state
+            .weapon
+            .weapons
+            .get_mut(&(weapon_id::AWP as u8))
+            .unwrap();
         w.m_fl_next_primary_attack = 0.0;
         w.m_fl_next_secondary_attack = 0.0;
         w.m_fl_time_weapon_idle = 0.0;
@@ -3389,6 +3399,9 @@ mod tests {
         assert_eq!(state.weapon.weaponanim, 7);
         let w = &state.weapon.weapons[&(weapon_id::KNIFE as u8)];
         assert_eq!(w.iuser1, 2);
-        assert_eq!(w.m_f_in_zoom, 3, "shots fired are untouched by a knife swing");
+        assert_eq!(
+            w.m_f_in_zoom, 3,
+            "shots fired are untouched by a knife swing"
+        );
     }
 }

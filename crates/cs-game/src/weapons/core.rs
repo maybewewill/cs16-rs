@@ -1501,7 +1501,9 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
     // `CanAttack(time, gpGlobals->time, UseDecrement())`: a weapon the client does not predict
     // (the `cycler_weapon`) keeps absolute times.
     let curtime = w.now();
-    if usable & IN_ATTACK2 != 0 && can_attack(w.weapon.next_secondary_attack, curtime, use_decrement) {
+    if usable & IN_ATTACK2 != 0
+        && can_attack(w.weapon.next_secondary_attack, curtime, use_decrement)
+    {
         if w.info().is_some_and(|i| i.ammo2.is_some()) && w.ammo(w.weapon.secondary_ammo_type) == 0
         {
             w.weapon.fire_on_empty = true;

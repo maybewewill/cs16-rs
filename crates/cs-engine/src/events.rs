@@ -25,7 +25,9 @@
 //!   `rehlds/engine/sv_main.cpp:4214,4234,4286,4831` (`event_state_t`, `event_state.h` not
 //!   fetched); the wire `svc_event` message carries at most 31 events per frame anyway.
 
-use cs_proto48::event::{EventArgs, FEVENT_ANGLES, FEVENT_ORIGIN, WireEvent, write_svc_event_reliable};
+use cs_proto48::event::{
+    EventArgs, FEVENT_ANGLES, FEVENT_ORIGIN, WireEvent, write_svc_event_reliable,
+};
 use glam::Vec3;
 
 use crate::client::ClientState;
@@ -281,7 +283,11 @@ impl EngineApi<'_> {
                 eargs.origin = vars.origin;
             }
             if eargs.flags & FEVENT_ANGLES == 0 {
-                eargs.angles = if vars.angles.is_finite() { vars.angles } else { Vec3::ZERO };
+                eargs.angles = if vars.angles.is_finite() {
+                    vars.angles
+                } else {
+                    Vec3::ZERO
+                };
             }
         } else {
             event_origin = eargs.origin;
@@ -318,15 +324,20 @@ impl EngineApi<'_> {
                 continue;
             }
             if flags & FEV_RELIABLE != 0 {
-                self.send_reliable_event(slot, invoker.map_or(0, |id| i32::from(id.index)), event_index, delay, eargs);
+                self.send_reliable_event(
+                    slot,
+                    invoker.map_or(0, |id| i32::from(id.index)),
+                    event_index,
+                    delay,
+                    eargs,
+                );
                 continue;
             }
             let queue = &mut self.outbox.events[slot];
             if flags & FEV_UPDATE != 0
-                && let Some(ei) = queue
-                    .ei
-                    .iter_mut()
-                    .find(|ei| ei.index == event_index && invoker.is_some() && ei.entity_index == invoker_num)
+                && let Some(ei) = queue.ei.iter_mut().find(|ei| {
+                    ei.index == event_index && invoker.is_some() && ei.entity_index == invoker_num
+                })
             {
                 ei.set(event_index, invoker_num, eargs, delay);
                 continue;
@@ -391,7 +402,10 @@ mod tests {
         let events = q.take_wire_events(&[1, 3, 9]);
         assert_eq!(events.len(), 1);
         let ev = events[0];
-        assert_eq!((ev.index, ev.packet_index, ev.fire_time), (7, Some(1), None));
+        assert_eq!(
+            (ev.index, ev.packet_index, ev.fire_time),
+            (7, Some(1), None)
+        );
         let args = ev.args.unwrap();
         assert_eq!(args.ducking, 0);
         assert_eq!((args.origin, args.angles), (Vec3::ZERO, Vec3::ZERO));

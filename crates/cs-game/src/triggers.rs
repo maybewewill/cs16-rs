@@ -1091,10 +1091,9 @@ impl GameEntity for TriggerCdAudio {
             return;
         }
         let p0 = eng.client_edict(0);
-        let (Some(p_origin), Some(my_origin)) = (
-            eng.ent(p0).map(|v| v.origin),
-            eng.ent(id).map(|v| v.origin),
-        ) else {
+        let (Some(p_origin), Some(my_origin)) =
+            (eng.ent(p0).map(|v| v.origin), eng.ent(id).map(|v| v.origin))
+        else {
             return;
         };
         if (p_origin - my_origin).length() <= self.radius {
@@ -1190,9 +1189,7 @@ impl InfoDecal {
             Some(id),
         );
         let (entity, model) = match tr.ent {
-            Some(hit) if hit.index != 0 => {
-                (hit.index, eng.ent(hit).map(|v| v.modelindex))
-            }
+            Some(hit) if hit.index != 0 => (hit.index, eng.ent(hit).map(|v| v.modelindex)),
             _ => (0, None),
         };
         Some(tempent::bsp_decal(origin, self.decal, entity, model))
@@ -1271,7 +1268,12 @@ impl GameEntity for RemovedInMultiplayer {
         self.0
     }
 
-    fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, _keys: &[(String, String)]) -> bool {
+    fn spawn(
+        &mut self,
+        _eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        _keys: &[(String, String)],
+    ) -> bool {
         false
     }
 }

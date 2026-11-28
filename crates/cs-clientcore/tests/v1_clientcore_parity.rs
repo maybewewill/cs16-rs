@@ -1022,7 +1022,10 @@ fn build_10210_brass_sg_smoke_25s_decals_and_shot_attenuations() {
     fx.update(&env, 800.0);
     let after_detonate = fx.tempents.active_smoke_puff_count();
     // GAP-118: the retail burst is 18 `CPartSmokeGrenade` puffs (+ the 19 of the second ring).
-    assert!(after_detonate == 18 || after_detonate == 18 + 19, "{after_detonate}");
+    assert!(
+        after_detonate == 18 || after_detonate == 18 + 19,
+        "{after_detonate}"
+    );
 
     // Follow-up 1Hz `SG_Smoke` tick (`first: false`, `iparam2 = 4`) MUST NOT be dropped!
     env.time = 11.0;

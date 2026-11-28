@@ -172,11 +172,7 @@ impl DiffReport {
                     Difference::OnlyInB { kind, detail } => {
                         push(format!("only in B: {kind} {detail}"));
                     }
-                    Difference::Moved {
-                        kind,
-                        pos_a,
-                        pos_b,
-                    } => {
+                    Difference::Moved { kind, pos_a, pos_b } => {
                         if moved <= MAX_MOVED_LISTED {
                             push(format!("order: {kind} is #{pos_a} in A, #{pos_b} in B"));
                         } else if !moved_shown {
@@ -233,7 +229,10 @@ fn summarise(items: &[String]) -> String {
     }
     let mut out = format!("{} items", items.len());
     if !by_type.is_empty() {
-        let list: Vec<String> = by_type.iter().map(|(t, n)| format!("type {t}: {n}")).collect();
+        let list: Vec<String> = by_type
+            .iter()
+            .map(|(t, n)| format!("type {t}: {n}"))
+            .collect();
         let _ = write!(out, " ({})", list.join(", "));
     }
     let _ = write!(out, ", first {:?}", &items[..MAX_LISTED]);
@@ -412,7 +411,10 @@ fn compare_states(
     let names: BTreeSet<&&String> = a.keys().chain(b.keys()).collect();
     let zero = "0".to_string();
     for name in names {
-        let (va, vb) = (a.get(*name).copied().unwrap_or(&zero), b.get(*name).copied().unwrap_or(&zero));
+        let (va, vb) = (
+            a.get(*name).copied().unwrap_or(&zero),
+            b.get(*name).copied().unwrap_or(&zero),
+        );
         if va != vb {
             out.push(Difference::Field {
                 kind: kind.to_string(),
@@ -641,9 +643,13 @@ mod tests {
         let make = || {
             decoded(
                 base()
-                    .server(0.2, |w, reg| write_usermsg(w, reg, &CsUserMsg::RoundTime(115)))
+                    .server(0.2, |w, reg| {
+                        write_usermsg(w, reg, &CsUserMsg::RoundTime(115))
+                    })
                     .client_stringcmd(0.3, "jointeam 2")
-                    .server(0.4, |w, reg| write_usermsg(w, reg, &CsUserMsg::HideWeapon(0))),
+                    .server(0.4, |w, reg| {
+                        write_usermsg(w, reg, &CsUserMsg::HideWeapon(0))
+                    }),
             )
         };
         let report = diff_captures(&make(), &make(), &DiffOptions::default());
@@ -658,35 +664,63 @@ mod tests {
             base()
                 .server(0.2, |w, reg| {
                     write_usermsg(w, reg, &CsUserMsg::HideWeapon(1));
-                    write_usermsg(w, reg, &CsUserMsg::Money { amount: 800, flash: false });
+                    write_usermsg(
+                        w,
+                        reg,
+                        &CsUserMsg::Money {
+                            amount: 800,
+                            flash: false,
+                        },
+                    );
                 })
                 .client_stringcmd(0.3, "jointeam 2")
-                .server(0.4, |w, reg| write_usermsg(w, reg, &CsUserMsg::RoundTime(115))),
+                .server(0.4, |w, reg| {
+                    write_usermsg(w, reg, &CsUserMsg::RoundTime(115))
+                }),
         );
         let b = decoded(
             base()
                 .server(0.2, |w, reg| {
-                    write_usermsg(w, reg, &CsUserMsg::Money { amount: 16000, flash: false });
+                    write_usermsg(
+                        w,
+                        reg,
+                        &CsUserMsg::Money {
+                            amount: 16000,
+                            flash: false,
+                        },
+                    );
                 })
                 .client_stringcmd(0.3, "jointeam 2"),
         );
         let report = diff_captures(&a, &b, &DiffOptions::default());
         let connect = &report.phases[0].differences;
-        assert!(connect.contains(&Difference::OnlyInA {
-            kind: "usermsg:HideWeapon".to_string(),
-            detail: "v=1".to_string()
-        }), "{connect:?}");
-        assert!(connect.contains(&Difference::Field {
-            kind: "usermsg:Money".to_string(),
-            name: "amount".to_string(),
-            a: "800".to_string(),
-            b: "16000".to_string()
-        }), "{connect:?}");
+        assert!(
+            connect.contains(&Difference::OnlyInA {
+                kind: "usermsg:HideWeapon".to_string(),
+                detail: "v=1".to_string()
+            }),
+            "{connect:?}"
+        );
+        assert!(
+            connect.contains(&Difference::Field {
+                kind: "usermsg:Money".to_string(),
+                name: "amount".to_string(),
+                a: "800".to_string(),
+                b: "16000".to_string()
+            }),
+            "{connect:?}"
+        );
         let join = &report.phases[1].differences;
-        assert!(matches!(&join[..], [Difference::OnlyInA { kind, .. }] if kind == "usermsg:RoundTime"), "{join:?}");
+        assert!(
+            matches!(&join[..], [Difference::OnlyInA { kind, .. }] if kind == "usermsg:RoundTime"),
+            "{join:?}"
+        );
         let text = report.format();
         assert!(text.contains("only in A: usermsg:HideWeapon v=1"), "{text}");
-        assert!(text.contains("usermsg:Money amount: A=800 B=16000"), "{text}");
+        assert!(
+            text.contains("usermsg:Money amount: A=800 B=16000"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -704,7 +738,10 @@ mod tests {
         let report = diff_captures(&a, &b, &DiffOptions::default());
         let d = &report.phases[0].differences;
         assert_eq!(d.len(), 1, "{d:?}");
-        assert!(matches!(&d[0], Difference::Moved { kind, .. } if kind == "usermsg:ResetHUD"), "{d:?}");
+        assert!(
+            matches!(&d[0], Difference::Moved { kind, .. } if kind == "usermsg:ResetHUD"),
+            "{d:?}"
+        );
     }
 
     #[test]
@@ -727,12 +764,25 @@ mod tests {
 
     #[test]
     fn a_phase_in_one_capture_only_is_reported() {
-        let a = decoded(base().client_stringcmd(0.3, "jointeam 2").server(0.4, |w, _| write_print(w, "hi")));
+        let a = decoded(
+            base()
+                .client_stringcmd(0.3, "jointeam 2")
+                .server(0.4, |w, _| write_print(w, "hi")),
+        );
         let b = decoded(base());
         let report = diff_captures(&a, &b, &DiffOptions::default());
-        let phase = report.phases.iter().find(|p| p.name == "jointeam#0").unwrap();
+        let phase = report
+            .phases
+            .iter()
+            .find(|p| p.name == "jointeam#0")
+            .unwrap();
         assert!(phase.a.present && !phase.b.present);
-        assert!(phase.differences.iter().any(|d| matches!(d, Difference::OnlyInA { kind, .. } if kind == "svc_print")));
+        assert!(
+            phase
+                .differences
+                .iter()
+                .any(|d| matches!(d, Difference::OnlyInA { kind, .. } if kind == "svc_print"))
+        );
     }
 
     #[test]
@@ -746,6 +796,9 @@ mod tests {
         }));
         let b = decoded(base().client_stringcmd(0.3, "x"));
         let text = diff_captures(&a, &b, &DiffOptions::default()).format();
-        assert!(text.contains("only in A: svc_print text=\"same\" (x2)"), "{text}");
+        assert!(
+            text.contains("only in A: svc_print text=\"same\" (x2)"),
+            "{text}"
+        );
     }
 }

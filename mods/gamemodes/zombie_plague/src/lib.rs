@@ -106,7 +106,11 @@ fn state() -> &'static Mutex<ZpState> {
 
 fn send_zp_hud(host: &mut impl HostBridge, slot: u8, zombie: bool, ap: u32) {
     let clamped = ap.min(u32::from(u16::MAX)) as u16;
-    let payload = [u8::from(zombie), (clamped & 0xFF) as u8, (clamped >> 8) as u8];
+    let payload = [
+        u8::from(zombie),
+        (clamped & 0xFF) as u8,
+        (clamped >> 8) as u8,
+    ];
     host.send_custom_usermsg(Some(slot), "zp_hud", &payload);
 }
 
@@ -114,7 +118,10 @@ fn infect_player(host: &mut impl HostBridge, slot: u8, attacker: Option<u8>) {
     let (zclass, ap) = {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         st.is_zombie[usize::from(slot)] = true;
-        (st.zclass[usize::from(slot)], st.ammo_packs[usize::from(slot)])
+        (
+            st.zclass[usize::from(slot)],
+            st.ammo_packs[usize::from(slot)],
+        )
     };
     let (_, hp, speed) = zclass.stats();
     let p = Player::new(slot);
@@ -134,7 +141,11 @@ fn infect_player(host: &mut impl HostBridge, slot: u8, attacker: Option<u8>) {
         let aname = Player::new(att).name(host);
         for s in 0..host.player_max_clients() {
             if host.player_is_active(s) {
-                Player::new(s).say_tr(host, "ZP_INFECTED", &[("victim", &vname), ("attacker", &aname)]);
+                Player::new(s).say_tr(
+                    host,
+                    "ZP_INFECTED",
+                    &[("victim", &vname), ("attacker", &aname)],
+                );
             }
         }
     }
@@ -225,9 +236,7 @@ fn tick_lasermines(host: &mut impl HostBridge) {
         }
         let zombies: Vec<u8> = (0..host.player_max_clients())
             .filter(|&s| {
-                st.is_zombie[usize::from(s)]
-                    && host.player_is_active(s)
-                    && host.player_is_alive(s)
+                st.is_zombie[usize::from(s)] && host.player_is_active(s) && host.player_is_alive(s)
             })
             .collect();
         (st.mines.clone(), zombies)
@@ -260,7 +269,16 @@ fn tick_lasermines(host: &mut impl HostBridge) {
         }
         if now - mine.last_beam_ms >= 3500 {
             mine.last_beam_ms = now;
-            vfx::laser_beam(host, mine.start, mine.end, [0, 255, 128, 255], 40, 4, 0, None);
+            vfx::laser_beam(
+                host,
+                mine.start,
+                mine.end,
+                [0, 255, 128, 255],
+                40,
+                4,
+                0,
+                None,
+            );
         }
         remaining.push(mine);
     }
@@ -408,7 +426,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                     p.set_health(host, 100.0);
                     p.set_maxspeed(host, 250.0);
                     p.set_nvg(host, false);
-                    let ap = state().lock().unwrap_or_else(|e| e.into_inner()).ammo_packs[usize::from(s)];
+                    let ap = state().lock().unwrap_or_else(|e| e.into_inner()).ammo_packs
+                        [usize::from(s)];
                     send_zp_hud(host, s, false, ap);
                     let msg = p.tr(host, "ZP_COUNTDOWN", &[("secs", "5")]);
                     p.center_print(host, &msg);
@@ -443,7 +462,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         }
         (HookId::ClientPutInServer, HookPhase::Post) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
-            let ap = state().lock().unwrap_or_else(|e| e.into_inner()).ammo_packs[usize::from(slot)];
+            let ap =
+                state().lock().unwrap_or_else(|e| e.into_inner()).ammo_packs[usize::from(slot)];
             send_zp_hud(host, slot, false, ap);
             host.timer_after(30, TIMER_WELCOME, i32::from(slot));
             HookAction::Continue
@@ -472,7 +492,10 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                 let att = attacker.clamp(0, 31) as u8;
                 let (att_z, vic_z) = {
                     let st = state().lock().unwrap_or_else(|e| e.into_inner());
-                    (st.is_zombie[usize::from(att)], st.is_zombie[usize::from(victim)])
+                    (
+                        st.is_zombie[usize::from(att)],
+                        st.is_zombie[usize::from(victim)],
+                    )
                 };
                 if att_z && !vic_z {
                     infect_player(host, victim, Some(att));
@@ -492,7 +515,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                     st.dmg_accum[usize::from(att)] += dmg;
                     while st.dmg_accum[usize::from(att)] >= 200.0 {
                         st.dmg_accum[usize::from(att)] -= 200.0;
-                        st.ammo_packs[usize::from(att)] = st.ammo_packs[usize::from(att)].saturating_add(1);
+                        st.ammo_packs[usize::from(att)] =
+                            st.ammo_packs[usize::from(att)].saturating_add(1);
                     }
                     let ap = st.ammo_packs[usize::from(att)];
                     drop(st);
@@ -546,7 +570,10 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         }
         (HookId::ClientCommand, HookPhase::Pre) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
-            let cmd = host.hook_arg_str(0).unwrap_or_default().to_ascii_lowercase();
+            let cmd = host
+                .hook_arg_str(0)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             match cmd.as_str() {
                 "zp_shop" => {
                     open_shop_menu(host, slot);
@@ -562,7 +589,12 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         (HookId::PlayerSay, HookPhase::Pre) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
             let msg = host.hook_arg_str(0).unwrap_or_default();
-            let tok = msg.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            let tok = msg
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             match tok.as_str() {
                 "/shop" | "/zp" => {
                     open_shop_menu(host, slot);
@@ -614,7 +646,10 @@ pub fn dispatch_timer(host: &mut impl HostBridge, cb_id: i32, arg: i32) -> HookA
             let slot = arg.clamp(0, 31) as u8;
             let (is_z, zclass) = {
                 let st = state().lock().unwrap_or_else(|e| e.into_inner());
-                (st.is_zombie[usize::from(slot)], st.zclass[usize::from(slot)])
+                (
+                    st.is_zombie[usize::from(slot)],
+                    st.zclass[usize::from(slot)],
+                )
             };
             let zp = Player::new(slot);
             if is_z {

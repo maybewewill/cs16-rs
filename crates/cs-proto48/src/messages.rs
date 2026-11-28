@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 
+use crate::PROTOCOL_VERSION;
 use crate::bitbuf::{MsgReader, MsgWriter, ProtoError};
 use crate::crypto::{
     com_block_sequence_crc_byte, com_munge, com_munge3, com_unmunge, com_unmunge3,
@@ -17,8 +18,9 @@ use crate::delta::{
     write_delta, write_delta_description, write_struct_delta, write_struct_delta_from_record,
     write_struct_delta_masked,
 };
-use crate::usermsg::{CsUserMsg, USERMSG_BASE_ID, UserMsgDesc, UserMsgRegistry, decode_cs_usermsg, encode_cs_usermsg};
-use crate::PROTOCOL_VERSION;
+use crate::usermsg::{
+    CsUserMsg, USERMSG_BASE_ID, UserMsgDesc, UserMsgRegistry, decode_cs_usermsg, encode_cs_usermsg,
+};
 
 pub mod svc {
     pub const BAD: u8 = 0;
@@ -363,7 +365,11 @@ impl ParticleMsg {
 
     /// The particle count: the wire byte, with 255 standing for 1024.
     pub fn effective_count(&self) -> u32 {
-        if self.count == 255 { 1024 } else { self.count as u32 }
+        if self.count == 255 {
+            1024
+        } else {
+            self.count as u32
+        }
     }
 }
 
@@ -761,11 +767,8 @@ fn parse_one_svc(
         svc::DISCONNECT => Ok(SvcMessage::Disconnect(r.read_str()?)),
         svc::EVENT => {
             r.start_bit_reading();
-            let events = crate::event::read_svc_event(
-                r,
-                ctx.deltas.get("event_t"),
-                ctx.server_time,
-            )?;
+            let events =
+                crate::event::read_svc_event(r, ctx.deltas.get("event_t"), ctx.server_time)?;
             r.end_bit_reading()?;
             Ok(SvcMessage::Event(events))
         }
@@ -918,14 +921,18 @@ fn parse_one_svc(
                 }
                 let w_idx = r.read_bits(6) as u8;
                 if let Some(ws) = w_schema.as_ref() {
-                    let from = weapons.get(&w_idx).cloned().unwrap_or_else(|| ws.zero_record());
+                    let from = weapons
+                        .get(&w_idx)
+                        .cloned()
+                        .unwrap_or_else(|| ws.zero_record());
                     let wrec = read_delta(r, ws, &from, ctx.server_time)?;
                     weapons.insert(w_idx, wrec.clone());
                     weapon_deltas.push((w_idx, wrec));
                 }
             }
             r.end_bit_reading()?;
-            ctx.weapondata_history.insert(ctx.last_incoming_seq, weapons);
+            ctx.weapondata_history
+                .insert(ctx.last_incoming_seq, weapons);
 
             ctx.clientdata_history
                 .insert(ctx.last_incoming_seq, record.clone());
@@ -1093,17 +1100,15 @@ fn parse_one_svc(
         svc::KILLEDMONSTER => Ok(SvcMessage::KilledMonster),
         svc::FOUNDSECRET => Ok(SvcMessage::FoundSecret),
         svc::INTERMISSION => Ok(SvcMessage::Intermission),
-        svc::SPAWNSTATICSOUND => {
-            Ok(SvcMessage::SpawnStaticSound(SpawnStaticSoundMsg {
-                origin: Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?),
-                sound_index: r.read_u16()?,
-                volume: r.read_u8()?,
-                attenuation: r.read_u8()?,
-                entity: r.read_u16()?,
-                pitch: r.read_u8()?,
-                flags: r.read_u8()?,
-            }))
-        }
+        svc::SPAWNSTATICSOUND => Ok(SvcMessage::SpawnStaticSound(SpawnStaticSoundMsg {
+            origin: Vec3::new(r.read_coord()?, r.read_coord()?, r.read_coord()?),
+            sound_index: r.read_u16()?,
+            volume: r.read_u8()?,
+            attenuation: r.read_u8()?,
+            entity: r.read_u16()?,
+            pitch: r.read_u8()?,
+            flags: r.read_u8()?,
+        })),
         svc::FINALE => Ok(SvcMessage::Finale(r.read_str()?)),
         svc::CUTSCENE => Ok(SvcMessage::Cutscene(r.read_str()?)),
         svc::EXEC => Ok(SvcMessage::Exec(r.read_str()?)),
@@ -2284,7 +2289,9 @@ fn entity_delta_mask_against_base(
     if let (Some(enc), Some(name)) = (encode.as_mut(), schema.encoder.as_deref()) {
         let wire_type = wire_entity_type(to.entity_type);
         let from_state = match base {
-            Some(base_rec) => GoldSrcEntityState::from_delta(to.number, wire_type, base_rec, schema),
+            Some(base_rec) => {
+                GoldSrcEntityState::from_delta(to.number, wire_type, base_rec, schema)
+            }
             None => GoldSrcEntityState {
                 number: to.number,
                 entity_type: wire_type,
@@ -2578,7 +2585,15 @@ pub fn write_svc_packetentities_full(
     entities: &[GoldSrcEntityState],
     server_time: f64,
 ) {
-    write_svc_packetentities_full_encoded(w, reg, max_clients, baselines, entities, server_time, None);
+    write_svc_packetentities_full_encoded(
+        w,
+        reg,
+        max_clients,
+        baselines,
+        entities,
+        server_time,
+        None,
+    );
 }
 
 /// [`write_svc_packetentities_full`] with the game's conditional encoders (see
@@ -2695,7 +2710,15 @@ pub fn write_svc_packetentities_delta(
     server_time: f64,
 ) {
     write_svc_packetentities_delta_encoded(
-        w, reg, max_clients, delta_seq, baselines, from, to, server_time, None,
+        w,
+        reg,
+        max_clients,
+        delta_seq,
+        baselines,
+        from,
+        to,
+        server_time,
+        None,
     );
 }
 
@@ -2715,7 +2738,16 @@ pub fn write_svc_packetentities_delta_encoded(
     encode: Option<EntityEncodeFn<'_>>,
 ) {
     write_svc_packetentities_delta_encoded_with_instances(
-        w, reg, max_clients, delta_seq, baselines, from, to, server_time, encode, &[],
+        w,
+        reg,
+        max_clients,
+        delta_seq,
+        baselines,
+        from,
+        to,
+        server_time,
+        encode,
+        &[],
     );
 }
 
@@ -2859,7 +2891,12 @@ pub fn write_svc_usermsg(w: &mut MsgWriter, reg: &UserMsgRegistry, msg: &CsUserM
 }
 
 /// Write a raw pre-encoded user message payload under a registered custom `UserMsg` name.
-pub fn write_svc_raw_usermsg(w: &mut MsgWriter, reg: &UserMsgRegistry, name: &str, payload: &[u8]) -> bool {
+pub fn write_svc_raw_usermsg(
+    w: &mut MsgWriter,
+    reg: &UserMsgRegistry,
+    name: &str,
+    payload: &[u8],
+) -> bool {
     let Some(id) = reg.id_for_name(name) else {
         return false;
     };
@@ -3334,7 +3371,10 @@ mod tests {
         );
         assert!(parsed.iter().any(|m| matches!(
             m,
-            SvcMessage::UserMsg { decoded: CsUserMsg::Money { amount: 800, .. }, .. }
+            SvcMessage::UserMsg {
+                decoded: CsUserMsg::Money { amount: 800, .. },
+                ..
+            }
         )));
         assert!(parsed.iter().any(|m| matches!(m, SvcMessage::SignonNum(1))));
 
@@ -3651,7 +3691,11 @@ mod tests {
             12.5,
             &instances,
         );
-        assert_eq!(prepared.as_slice(), full.as_slice(), "stage 2 = one-shot writer");
+        assert_eq!(
+            prepared.as_slice(),
+            full.as_slice(),
+            "stage 2 = one-shot writer"
+        );
 
         // Without instances the stream is the old one, one bit shorter per entity.
         let mut plain = MsgWriter::new();
@@ -3687,8 +3731,14 @@ mod tests {
         assert_eq!(seen[1].origin.x, 600.0);
         assert_eq!(seen[2].origin.x, 9.0);
 
-        let (count, dops) =
-            prepare_packetentities_delta_ops(&reg, max_clients, &BTreeMap::new(), &from, &moved, None);
+        let (count, dops) = prepare_packetentities_delta_ops(
+            &reg,
+            max_clients,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            None,
+        );
         let mut dprepared = MsgWriter::new();
         write_svc_packetentities_delta_prepared_with_instances(
             &mut dprepared,
@@ -3800,7 +3850,10 @@ mod tests {
             normal_ent(55, -12.5, 44), // newly visible
         ];
         let make_enc = || {
-            |name: &str, _from: &GoldSrcEntityState, to: &GoldSrcEntityState, marks: &mut DeltaMarks<'_>| {
+            |name: &str,
+             _from: &GoldSrcEntityState,
+             to: &GoldSrcEntityState,
+             marks: &mut DeltaMarks<'_>| {
                 if name == "Player_Encode" && to.number == 1 {
                     marks.unset_mask(marks.entity_origin_mask());
                 }
@@ -3880,8 +3933,13 @@ mod tests {
         let max_clients = 16;
         let seq = 7;
         let calls = std::cell::RefCell::new(Vec::new());
-        let mut encode = |name: &str, from: &GoldSrcEntityState, to: &GoldSrcEntityState, marks: &mut DeltaMarks<'_>| {
-            calls.borrow_mut().push((name.to_string(), from.origin.x, to.number, to.origin.x));
+        let mut encode = |name: &str,
+                          from: &GoldSrcEntityState,
+                          to: &GoldSrcEntityState,
+                          marks: &mut DeltaMarks<'_>| {
+            calls
+                .borrow_mut()
+                .push((name.to_string(), from.origin.x, to.number, to.origin.x));
             if to.number == 1 {
                 for field in ["origin[0]", "origin[1]", "origin[2]"] {
                     let index = marks.find_field(field).unwrap();
@@ -3894,14 +3952,27 @@ mod tests {
         let to = vec![normal_ent(1, 100.0, 12), normal_ent(20, 500.0, 30)];
         let mut w = MsgWriter::new();
         write_svc_packetentities_full_encoded(
-            &mut w, &reg, max_clients, &BTreeMap::new(), &to, 12.5, Some(&mut encode),
+            &mut w,
+            &reg,
+            max_clients,
+            &BTreeMap::new(),
+            &to,
+            12.5,
+            Some(&mut encode),
         );
         let pe = parse_entities(w.as_slice(), max_clients, &BTreeMap::new(), None);
         let seen = decode_entities(&reg, max_clients, &pe.entities);
-        assert_eq!(seen[0].origin, Vec3::ZERO, "origin of the local player not sent");
+        assert_eq!(
+            seen[0].origin,
+            Vec3::ZERO,
+            "origin of the local player not sent"
+        );
         assert_eq!(seen[0].modelindex, 12);
         assert_eq!(seen[1].origin, to[1].origin);
-        assert_eq!(calls.borrow()[0], ("Player_Encode".to_string(), 0.0, 1, 100.0));
+        assert_eq!(
+            calls.borrow()[0],
+            ("Player_Encode".to_string(), 0.0, 1, 100.0)
+        );
         assert_eq!(calls.borrow()[1].0, "Entity_Encode");
 
         // Delta: the player moved and nothing else changed: no entry for it; the other did.
@@ -3909,17 +3980,47 @@ mod tests {
         let moved = vec![normal_ent(1, 132.5, 12), normal_ent(20, 600.0, 30)];
         let mut w = MsgWriter::new();
         write_svc_packetentities_delta_encoded(
-            &mut w, &reg, max_clients, seq, &BTreeMap::new(), &from, &moved, 12.5, Some(&mut encode),
+            &mut w,
+            &reg,
+            max_clients,
+            seq,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            12.5,
+            Some(&mut encode),
         );
-        let pe = parse_entities(w.as_slice(), max_clients, &BTreeMap::new(), Some((seq, from)));
+        let pe = parse_entities(
+            w.as_slice(),
+            max_clients,
+            &BTreeMap::new(),
+            Some((seq, from)),
+        );
         let seen = decode_entities(&reg, max_clients, &pe.entities);
-        assert_eq!(seen[0].origin.x, 100.0, "entity 1: nothing left to send, the client keeps its state");
+        assert_eq!(
+            seen[0].origin.x, 100.0,
+            "entity 1: nothing left to send, the client keeps its state"
+        );
         assert_eq!(seen[1].origin.x, 600.0);
         // Without the encoder the same call sends both.
         let from = entity_records(&reg, max_clients, &to);
         let mut w = MsgWriter::new();
-        write_svc_packetentities_delta(&mut w, &reg, max_clients, seq, &BTreeMap::new(), &from, &moved, 12.5);
-        let pe = parse_entities(w.as_slice(), max_clients, &BTreeMap::new(), Some((seq, from)));
+        write_svc_packetentities_delta(
+            &mut w,
+            &reg,
+            max_clients,
+            seq,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            12.5,
+        );
+        let pe = parse_entities(
+            w.as_slice(),
+            max_clients,
+            &BTreeMap::new(),
+            Some((seq, from)),
+        );
         let seen = decode_entities(&reg, max_clients, &pe.entities);
         assert_eq!(seen[0].origin.x, 132.5);
     }
@@ -3932,26 +4033,56 @@ mod tests {
         let reg = DeltaRegistry::cs16_default();
         let max_clients = 16;
         let seq = 7;
-        let to = vec![normal_ent(1, 100.0, 12), normal_ent(20, 500.0, 30), normal_ent(21, 7.0, 30)];
+        let to = vec![
+            normal_ent(1, 100.0, 12),
+            normal_ent(20, 500.0, 30),
+            normal_ent(21, 7.0, 30),
+        ];
         let from = entity_records(&reg, max_clients, &to);
         // Entity 1 and 20 move; 21 is unchanged.
-        let moved = vec![normal_ent(1, 132.5, 12), normal_ent(20, 600.0, 30), normal_ent(21, 7.0, 30)];
+        let moved = vec![
+            normal_ent(1, 132.5, 12),
+            normal_ent(20, 600.0, 30),
+            normal_ent(21, 7.0, 30),
+        ];
 
         let calls = std::cell::Cell::new(0u32);
-        let mut count = |_: &str, _: &GoldSrcEntityState, _: &GoldSrcEntityState, _: &mut DeltaMarks<'_>| {
-            calls.set(calls.get() + 1);
-        };
+        let mut count =
+            |_: &str, _: &GoldSrcEntityState, _: &GoldSrcEntityState, _: &mut DeltaMarks<'_>| {
+                calls.set(calls.get() + 1);
+            };
         let mut w = MsgWriter::new();
         write_svc_packetentities_delta_encoded(
-            &mut w, &reg, max_clients, seq, &BTreeMap::new(), &from, &moved, 12.5, Some(&mut count),
+            &mut w,
+            &reg,
+            max_clients,
+            seq,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            12.5,
+            Some(&mut count),
         );
         // One call for each of the three entities: the unchanged one is asked once and left out,
         // the two changed ones are asked once and written.
         assert_eq!(calls.get(), 3);
 
         let mut plain = MsgWriter::new();
-        write_svc_packetentities_delta(&mut plain, &reg, max_clients, seq, &BTreeMap::new(), &from, &moved, 12.5);
-        assert_eq!(w.as_slice(), plain.as_slice(), "an encoder that edits nothing changes nothing");
+        write_svc_packetentities_delta(
+            &mut plain,
+            &reg,
+            max_clients,
+            seq,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            12.5,
+        );
+        assert_eq!(
+            w.as_slice(),
+            plain.as_slice(),
+            "an encoder that edits nothing changes nothing"
+        );
     }
 
     #[test]
@@ -4248,7 +4379,10 @@ mod tests {
     #[test]
     fn pings_are_clamped_to_their_bit_widths() {
         let mut w = MsgWriter::new();
-        write_svc_pings(&mut w, &[(1, 4096, 128), (2, u16::MAX, u8::MAX), (3, 4095, 127)]);
+        write_svc_pings(
+            &mut w,
+            &[(1, 4096, 128), (2, u16::MAX, u8::MAX), (3, 4095, 127)],
+        );
         let mut ctx = SvcParseContext::new();
         let parsed = parse_svc_stream(w.as_slice(), &mut ctx).unwrap();
         assert_eq!(
@@ -4334,7 +4468,10 @@ mod tests {
     #[test]
     fn clc_nops_are_skipped() {
         let nops = vec![clc::NOP; 10_000];
-        assert_eq!(parse_clc_stream(&nops, &usercmd_schema(), 1).unwrap(), vec![]);
+        assert_eq!(
+            parse_clc_stream(&nops, &usercmd_schema(), 1).unwrap(),
+            vec![]
+        );
         // Nops between messages leave the messages alone.
         let mut w = MsgWriter::new();
         w.write_u8(clc::NOP);
@@ -4706,21 +4843,33 @@ mod client_reader_tests {
     fn partial_parse_keeps_the_messages_before_the_bad_one() {
         let mut ctx = SvcParseContext::new();
         let mut w = MsgWriter::new();
-        write_svc_print(&mut w, "one
-");
-        write_svc_print(&mut w, "two
-");
+        write_svc_print(
+            &mut w, "one
+",
+        );
+        write_svc_print(
+            &mut w, "two
+",
+        );
         w.write_u8(200); // not an opcode and no registered user message
-        write_svc_print(&mut w, "lost
-");
+        write_svc_print(
+            &mut w, "lost
+",
+        );
         let (msgs, err) = parse_svc_stream_partial(w.as_slice(), &mut ctx);
         assert_eq!(
             msgs,
             vec![
-                SvcMessage::Print("one
-".to_string()),
-                SvcMessage::Print("two
-".to_string())
+                SvcMessage::Print(
+                    "one
+"
+                    .to_string()
+                ),
+                SvcMessage::Print(
+                    "two
+"
+                    .to_string()
+                )
             ]
         );
         assert!(err.is_some());
@@ -4734,11 +4883,7 @@ mod client_reader_tests {
         let cmds: Vec<GoldSrcUserCmd> = (0..18)
             .map(|i| GoldSrcUserCmd {
                 msec: 10 + i,
-                viewangles: Vec3::new(
-                    (i as f32) * 3.1,
-                    (i as f32) * 19.7,
-                    (i as f32) * 1.3,
-                ),
+                viewangles: Vec3::new((i as f32) * 3.1, (i as f32) * 19.7, (i as f32) * 1.3),
                 forwardmove: 250.0 - (i as f32) * 15.0,
                 sidemove: if i % 2 == 0 { 250.0 } else { -250.0 },
                 upmove: (i as f32) * 12.0,
@@ -4758,7 +4903,9 @@ mod client_reader_tests {
         assert_eq!(bytes.len(), 3 + usize::from(bytes[1]));
         let parsed = parse_clc_stream(&bytes, schema, 42).expect("valid clc_move");
         match &parsed[0] {
-            ClcMessage::Move { cmds: out, .. } => assert!(!out.is_empty() && out.len() < cmds.len()),
+            ClcMessage::Move { cmds: out, .. } => {
+                assert!(!out.is_empty() && out.len() < cmds.len())
+            }
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -4813,7 +4960,10 @@ mod client_reader_tests {
         let mut cw = MsgWriter::new();
         write_clc_voicedata(&mut cw, &[0xAA, 0xBB, 0xCC]);
         let clc_msgs = parse_clc_stream(cw.as_slice(), schema, 0).expect("valid clc stream");
-        assert_eq!(clc_msgs, vec![ClcMessage::VoiceData(vec![0xAA, 0xBB, 0xCC])]);
+        assert_eq!(
+            clc_msgs,
+            vec![ClcMessage::VoiceData(vec![0xAA, 0xBB, 0xCC])]
+        );
     }
 
     #[test]
@@ -4833,7 +4983,11 @@ mod client_reader_tests {
         write_svc_foundsecret(&mut sw);
         write_svc_intermission(&mut sw);
         write_svc_finale(&mut sw, "fin");
-        write_svc_restore(&mut sw, "save01.sav", &["de_dust2".into(), "de_nuke".into()]);
+        write_svc_restore(
+            &mut sw,
+            "save01.sav",
+            &["de_dust2".into(), "de_nuke".into()],
+        );
         write_svc_cutscene(&mut sw, "cut");
         write_svc_resourcelocation(&mut sw, "https://dl.example/cstrike/");
         write_svc_filetxferfailed(&mut sw, "models/missing.mdl");

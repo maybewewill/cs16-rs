@@ -23,9 +23,7 @@ use cs_cvar::CVarRegistry;
 use cs_engine::{Server, ServerConfig, ServerMap};
 use cs_game::CsGame;
 use cs_mod_api::ModManifest;
-use cs_mod_host::{
-    LoadedPackage, ModStatus, ModdedGame, ServerModHost, compile_wat_to_wasm,
-};
+use cs_mod_host::{LoadedPackage, ModStatus, ModdedGame, ServerModHost, compile_wat_to_wasm};
 use cs_proto48::crypto::md5_hex;
 use cs_proto48::delta::DeltaRegistry;
 use cs_sim::pmove::MoveParams;
@@ -221,14 +219,20 @@ fn v2_reapi_hooks_cs_natives_custom_weapons_and_vfx_on_real_cs_game() {
 
     // Verify PlayerTakeDamage Pre Override reduced 75 damage -> 12 damage (and 100 VestHelm
     // absorbs 50% of 12 -> 6 HP lost: 150 -> 144)!
-    let hp_before = server.game().inner.state().players[0].as_ref().unwrap().health;
+    let hp_before = server.game().inner.state().players[0]
+        .as_ref()
+        .unwrap()
+        .health;
     c0.send_stringcmd("test_dmg");
     for _ in 0..20 {
         now += 0.01;
         c0.pump(now);
         server.frame(&mut hub, now);
     }
-    let hp_after = server.game().inner.state().players[0].as_ref().unwrap().health;
+    let hp_after = server.game().inner.state().players[0]
+        .as_ref()
+        .unwrap()
+        .health;
     assert!(
         (hp_before - hp_after - 6.0).abs() < 1.0,
         "expected overridden 12 dmg * 0.5 armor = 6 hp lost; before={hp_before} after={hp_after}"
@@ -249,7 +253,10 @@ fn v2_reapi_hooks_cs_natives_custom_weapons_and_vfx_on_real_cs_game() {
         "chat={:?}",
         c0.fx().hud.chat
     );
-    assert_eq!(server.game_mut().host.list_mods()[0].status, ModStatus::Active);
+    assert_eq!(
+        server.game_mut().host.list_mods()[0].status,
+        ModStatus::Active
+    );
 }
 
 #[test]
@@ -496,8 +503,20 @@ fn paginated_menus_multilang_admins_rpc_and_leaderboards_share_platform_services
         c1.pump(now);
         server.frame(&mut hub, now);
     }
-    assert!(c0.fx().hud.chat.iter().any(|m| m.text.contains("ADMIN_YES")));
-    assert!(!c1.fx().hud.chat.iter().any(|m| m.text.contains("ADMIN_YES")));
+    assert!(
+        c0.fx()
+            .hud
+            .chat
+            .iter()
+            .any(|m| m.text.contains("ADMIN_YES"))
+    );
+    assert!(
+        !c1.fx()
+            .hud
+            .chat
+            .iter()
+            .any(|m| m.text.contains("ADMIN_YES"))
+    );
 
     // 4. Paginated menu: open 9-item menu -> page 2 via `menuselect 9` -> item 8 via `menuselect 1`
     c0.send_stringcmd("open_a");

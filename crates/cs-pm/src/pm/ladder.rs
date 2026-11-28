@@ -3,10 +3,12 @@
 use glam::Vec3;
 
 use super::consts::{
-    CONTENTS_SOLID, FL_DUCKING, IN_BACK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT, MAX_CLIMB_SPEED,
-    MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_WALK, PLAYER_DUCKING_MULTIPLIER,
+    CONTENTS_SOLID, FL_DUCKING, IN_BACK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT,
+    MAX_CLIMB_SPEED, MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_WALK, PLAYER_DUCKING_MULTIPLIER,
 };
-use super::math::{angle_vectors, cross, dot, vector_ma, vector_normalize, vector_scale, vector_subtract};
+use super::math::{
+    angle_vectors, cross, dot, vector_ma, vector_normalize, vector_scale, vector_subtract,
+};
 use super::types::PmCtx;
 
 /// `PM_Ladder` (pm_shared.cpp 2344-2375, read 2026-11-22): the index of the first moveent that is
@@ -181,14 +183,22 @@ mod tests {
     }
 
     fn world(floor_solid: bool) -> LadderWorld {
-        LadderWorld { normal: Vec3::new(-1.0, 0.0, 0.0), fraction: 0.5, floor_solid }
+        LadderWorld {
+            normal: Vec3::new(-1.0, 0.0, 0.0),
+            fraction: 0.5,
+            floor_solid,
+        }
     }
 
     #[test]
     fn ducking_scales_the_climb_speed_by_the_double_literal() {
         // flSpeed = 200 * 0.333 (double product stored to float); facing the ladder (yaw 0,
         // normal -x): velocity = (flSpeed, 0, 0) -> (0, 0, flSpeed).
-        let mut pm = PlayerMove { maxspeed: 250.0, flags: FL_DUCKING, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 250.0,
+            flags: FL_DUCKING,
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
         run(&mut pm, &mut world(false));
         let expected = (200.0f64 * 0.333) as f32;
@@ -198,7 +208,11 @@ mod tests {
     #[test]
     fn ducking_multiplier_is_the_c_double_not_the_widened_f32() {
         // 69 * 0.333 (double) rounds to a different f32 than 69 * f64::from(0.333f32).
-        let mut pm = PlayerMove { maxspeed: 69.0, flags: FL_DUCKING, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 69.0,
+            flags: FL_DUCKING,
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
         run(&mut pm, &mut world(false));
         assert_eq!(pm.velocity.z, (69.0f64 * 0.333) as f32);
@@ -206,7 +220,10 @@ mod tests {
 
     #[test]
     fn maxspeed_caps_the_climb_speed() {
-        let mut pm = PlayerMove { maxspeed: 150.0, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 150.0,
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
         run(&mut pm, &mut world(false));
         assert_eq!(pm.velocity, Vec3::new(0.0, 0.0, 150.0));
@@ -217,7 +234,11 @@ mod tests {
         // Facing away (yaw 180): vpn = (-1, ~0, 0). forward = 200 -> velocity (-200, ~0, 0);
         // normal.velocity = +200 > 0; result = lateral - 200 * (0,0,1) = (0, 0, -200), and on the
         // floor MAX_CLIMB_SPEED * normal (-200, 0, 0) is added: (-200, 0, -200).
-        let mut pm = PlayerMove { maxspeed: 250.0, angles: Vec3::new(0.0, 180.0, 0.0), ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 250.0,
+            angles: Vec3::new(0.0, 180.0, 0.0),
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
         run(&mut pm, &mut world(true));
         assert!((pm.velocity.x - -200.0).abs() < 1e-3, "{:?}", pm.velocity);
@@ -225,7 +246,11 @@ mod tests {
         assert!((pm.velocity.z - -200.0).abs() < 1e-3, "{:?}", pm.velocity);
 
         // Off the floor there is no push: the player just slides down at 200.
-        let mut pm = PlayerMove { maxspeed: 250.0, angles: Vec3::new(0.0, 180.0, 0.0), ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 250.0,
+            angles: Vec3::new(0.0, 180.0, 0.0),
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
         run(&mut pm, &mut world(false));
         assert!(pm.velocity.x.abs() < 1e-3, "{:?}", pm.velocity);
@@ -234,9 +259,16 @@ mod tests {
 
     #[test]
     fn a_missed_centre_trace_keeps_the_velocity_but_still_flies() {
-        let mut pm = PlayerMove { velocity: Vec3::new(1.0, 2.0, 3.0), ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            velocity: Vec3::new(1.0, 2.0, 3.0),
+            ..PlayerMove::default()
+        };
         pm.cmd.buttons = IN_FORWARD as u16;
-        let mut w = LadderWorld { normal: Vec3::ZERO, fraction: 1.0, floor_solid: false };
+        let mut w = LadderWorld {
+            normal: Vec3::ZERO,
+            fraction: 1.0,
+            floor_solid: false,
+        };
         run(&mut pm, &mut w);
         assert_eq!(pm.velocity, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(pm.movetype, MOVETYPE_FLY);
@@ -245,7 +277,11 @@ mod tests {
 
     #[test]
     fn noclip_does_nothing() {
-        let mut pm = PlayerMove { movetype: MOVETYPE_NOCLIP, gravity: 1.0, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            movetype: MOVETYPE_NOCLIP,
+            gravity: 1.0,
+            ..PlayerMove::default()
+        };
         run(&mut pm, &mut world(false));
         assert_eq!(pm.movetype, MOVETYPE_NOCLIP);
         assert_eq!(pm.gravity, 1.0);

@@ -17,7 +17,10 @@ pub fn external_http_url(url: &str) -> Option<String> {
     let rest = lower
         .strip_prefix("http://")
         .or_else(|| lower.strip_prefix("https://"))?;
-    if rest.is_empty() || u.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"') {
+    if rest.is_empty()
+        || u.chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+    {
         return None;
     }
     Some(u.to_string())
@@ -93,14 +96,13 @@ impl MotdVguiUi {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 ui.set_min_size(screen.size());
-                let vp_rect = runtime.paint_background_panel(
-                    ctx,
-                    ui.painter(),
-                    screen,
-                    m.vfs,
-                    "",
-                );
-                let vp = [vp_rect.left(), vp_rect.top(), vp_rect.width(), vp_rect.height()];
+                let vp_rect = runtime.paint_background_panel(ctx, ui.painter(), screen, m.vfs, "");
+                let vp = [
+                    vp_rect.left(),
+                    vp_rect.top(),
+                    vp_rect.width(),
+                    vp_rect.height(),
+                ];
                 let nodes = runtime.compute_layout_mode(
                     "resource/UI/MOTD.res",
                     vp,
@@ -136,15 +138,22 @@ impl MotdVguiUi {
                     if !n.visible {
                         continue;
                     }
-                    let r = Rect::from_min_size(Pos2::new(n.rect[0], n.rect[1]), Vec2::new(n.rect[2], n.rect[3]));
+                    let r = Rect::from_min_size(
+                        Pos2::new(n.rect[0], n.rect[1]),
+                        Vec2::new(n.rect[2], n.rect[3]),
+                    );
                     if n.field_name.eq_ignore_ascii_case("serverName") {
                         title_rect = r;
                         if !n.label.is_empty() {
                             res_title = Some(n.label.clone());
                         }
-                    } else if n.field_name.eq_ignore_ascii_case("message") || matches!(n.kind, ControlKind::Html) {
+                    } else if n.field_name.eq_ignore_ascii_case("message")
+                        || matches!(n.kind, ControlKind::Html)
+                    {
                         msg_rect = r;
-                    } else if n.field_name.eq_ignore_ascii_case("ok") || matches!(n.kind, ControlKind::Button) {
+                    } else if n.field_name.eq_ignore_ascii_case("ok")
+                        || matches!(n.kind, ControlKind::Button)
+                    {
                         ok_rect = r;
                         if !n.label.is_empty() && !n.label.starts_with('#') {
                             ok_label = n.label.clone();

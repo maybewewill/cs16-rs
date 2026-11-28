@@ -1013,15 +1013,7 @@ mod tests {
             &mut outbox,
             &mut clients,
         );
-        assert!(eng.emit_ambient_sound(
-            ent,
-            Vec3::ZERO,
-            "ambience/hum.wav",
-            0.25,
-            0.8,
-            0x20,
-            100,
-        ));
+        assert!(eng.emit_ambient_sound(ent, Vec3::ZERO, "ambience/hum.wav", 0.25, 0.8, 0x20, 100,));
         assert!(outbox.reliable_all.as_slice().is_empty());
         assert!(!outbox.unreliable[0].as_slice().is_empty());
     }

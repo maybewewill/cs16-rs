@@ -2,8 +2,8 @@
 //! Ported from ReGameDLL_CS `regamedll/pm_shared/pm_shared.cpp` (vanilla branch), read 2026-11-22.
 
 use super::consts::{
-    ATTN_NORM, BUNNYJUMP_MAX_SPEED_FACTOR, CHAN_BODY, CONTENTS_SLIME, CONTENTS_WATER, FL_DUCKING, IN_JUMP, PITCH_NORM,
-    VOL_NORM,
+    ATTN_NORM, BUNNYJUMP_MAX_SPEED_FACTOR, CHAN_BODY, CONTENTS_SLIME, CONTENTS_WATER, FL_DUCKING,
+    IN_JUMP, PITCH_NORM, VOL_NORM,
 };
 use super::math::length;
 use super::sound::{pm_catagorize_texture_type, pm_map_texture_type_step_type, pm_play_step_sound};
@@ -96,7 +96,14 @@ pub(crate) fn pm_jump(c: &mut PmCtx<'_>) {
             // The source's switch has no default: a value outside 0..=3 plays nothing.
             let n = c.w.random_long(0, 3);
             if (0..=3).contains(&n) {
-                c.w.play_sound(CHAN_BODY, &format!("player/pl_wade{}.wav", n + 1), VOL_NORM, ATTN_NORM, 0, PITCH_NORM);
+                c.w.play_sound(
+                    CHAN_BODY,
+                    &format!("player/pl_wade{}.wav", n + 1),
+                    VOL_NORM,
+                    ATTN_NORM,
+                    0,
+                    PITCH_NORM,
+                );
             }
         }
 
@@ -204,13 +211,28 @@ mod tests {
         fn trace_texture(&mut self, _g: i32, _s: Vec3, _e: Vec3) -> Option<String> {
             None
         }
-        fn play_sound(&mut self, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32) {
-            assert_eq!((channel, volume, attenuation, flags, pitch), (CHAN_BODY, 1.0, 0.8, 0, 100));
+        fn play_sound(
+            &mut self,
+            channel: i32,
+            sample: &str,
+            volume: f32,
+            attenuation: f32,
+            flags: i32,
+            pitch: i32,
+        ) {
+            assert_eq!(
+                (channel, volume, attenuation, flags, pitch),
+                (CHAN_BODY, 1.0, 0.8, 0, 100)
+            );
             self.sounds.push(sample.to_string());
         }
         fn random_long(&mut self, low: i32, high: i32) -> i32 {
             self.random_calls.push((low, high));
-            if self.random.is_empty() { low } else { self.random.remove(0) }
+            if self.random.is_empty() {
+                low
+            } else {
+                self.random.remove(0)
+            }
         }
         fn sys_float_time(&mut self) -> f64 {
             0.0
@@ -234,9 +256,21 @@ mod tests {
 
     #[test]
     fn water_jump_velocity_by_liquid_and_wade_once_per_second() {
-        for (watertype, vz) in [(CONTENTS_WATER, 100.0), (CONTENTS_SLIME, 80.0), (CONTENTS_LAVA, 50.0)] {
-            let mut pm = PlayerMove { waterlevel: 2, watertype, onground: 0, ..PlayerMove::default() };
-            let mut w = SoundWorld { random: vec![2], ..SoundWorld::default() };
+        for (watertype, vz) in [
+            (CONTENTS_WATER, 100.0),
+            (CONTENTS_SLIME, 80.0),
+            (CONTENTS_LAVA, 50.0),
+        ] {
+            let mut pm = PlayerMove {
+                waterlevel: 2,
+                watertype,
+                onground: 0,
+                ..PlayerMove::default()
+            };
+            let mut w = SoundWorld {
+                random: vec![2],
+                ..SoundWorld::default()
+            };
             run_jump(&mut pm, &mut w);
             assert_eq!(pm.velocity[2], vz);
             assert_eq!(pm.onground, -1);
@@ -257,7 +291,11 @@ mod tests {
 
     #[test]
     fn water_jump_timer_counts_down_and_blocks_the_jump() {
-        let mut pm = PlayerMove { waterjumptime: 15.0, onground: 0, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            waterjumptime: 15.0,
+            onground: 0,
+            ..PlayerMove::default()
+        };
         pm.cmd.msec = 10;
         let mut w = SoundWorld::default();
         run_jump(&mut pm, &mut w);
@@ -270,7 +308,11 @@ mod tests {
 
     #[test]
     fn dead_players_only_mark_the_button() {
-        let mut pm = PlayerMove { dead: true, onground: 0, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            dead: true,
+            onground: 0,
+            ..PlayerMove::default()
+        };
         run_jump(&mut pm, &mut SoundWorld::default());
         assert_eq!(pm.oldbuttons, IN_JUMP);
         assert_eq!(pm.velocity[2], 0.0);
@@ -280,9 +322,17 @@ mod tests {
     #[test]
     fn ground_jump_sets_speed_stamina_and_the_gravity_half_step() {
         // vz = sqrt(72000) - gravity * frametime * 0.5 = 268.3282 - 800 * 0.01 * 0.5 = 264.3282.
-        let mut pm = PlayerMove { onground: 0, frametime: 0.01, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            onground: 0,
+            frametime: 0.01,
+            ..PlayerMove::default()
+        };
         run_jump(&mut pm, &mut SoundWorld::default());
-        assert!((pm.velocity[2] - 264.328_16).abs() < 1e-3, "{}", pm.velocity[2]);
+        assert!(
+            (pm.velocity[2] - 264.328_16).abs() < 1e-3,
+            "{}",
+            pm.velocity[2]
+        );
         assert_eq!(pm.onground, -1);
         assert_eq!(pm.fuser2, 1_315.789_4);
         assert_eq!(pm.oldbuttons & IN_JUMP, IN_JUMP);
@@ -295,13 +345,27 @@ mod tests {
         assert_eq!(pm.onground, 0);
 
         // Stamina: ratio = (100 - fuser2 * 0.001 * 19) * 0.01; at 1000 it is (100 - 19) * 0.01 = 0.81.
-        let mut pm = PlayerMove { onground: 0, frametime: 0.01, fuser2: 1000.0, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            onground: 0,
+            frametime: 0.01,
+            fuser2: 1000.0,
+            ..PlayerMove::default()
+        };
         run_jump(&mut pm, &mut SoundWorld::default());
         let expect = 268.328_16_f64 * 0.81 - 4.0;
-        assert!((f64::from(pm.velocity[2]) - expect).abs() < 1e-2, "{}", pm.velocity[2]);
+        assert!(
+            (f64::from(pm.velocity[2]) - expect).abs() < 1e-2,
+            "{}",
+            pm.velocity[2]
+        );
 
         // A duck transition in progress blocks the jump and leaves oldbuttons alone.
-        let mut pm = PlayerMove { onground: 0, b_in_duck: true, flags: FL_DUCKING, ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            onground: 0,
+            b_in_duck: true,
+            flags: FL_DUCKING,
+            ..PlayerMove::default()
+        };
         run_jump(&mut pm, &mut SoundWorld::default());
         assert_eq!((pm.onground, pm.oldbuttons, pm.velocity[2]), (0, 0, 0.0));
     }
@@ -309,19 +373,35 @@ mod tests {
     #[test]
     fn mega_bunny_jumping_crops_to_point_eight_of_the_limit() {
         // limit = 1.2 * 250 = 300; at 400 the fraction is (300 / 400) * 0.8 = 0.6.
-        let mut pm = PlayerMove { maxspeed: 250.0, velocity: Vec3::new(400.0, 0.0, 0.0), ..PlayerMove::default() };
+        let mut pm = PlayerMove {
+            maxspeed: 250.0,
+            velocity: Vec3::new(400.0, 0.0, 0.0),
+            ..PlayerMove::default()
+        };
         let mut sh = pm_init(None);
         let mut w = SoundWorld::default();
-        pm_prevent_mega_bunny_jumping(&mut PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w });
+        pm_prevent_mega_bunny_jumping(&mut PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        });
         assert!((pm.velocity[0] - 240.0).abs() < 1e-3, "{}", pm.velocity[0]);
 
         // At or below the limit: untouched. Zero maxspeed: untouched (no division by zero).
         pm.velocity = Vec3::new(300.0, 0.0, 0.0);
-        pm_prevent_mega_bunny_jumping(&mut PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w });
+        pm_prevent_mega_bunny_jumping(&mut PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        });
         assert_eq!(pm.velocity[0], 300.0);
         pm.maxspeed = 0.0;
         pm.velocity = Vec3::new(500.0, 0.0, 0.0);
-        pm_prevent_mega_bunny_jumping(&mut PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w });
+        pm_prevent_mega_bunny_jumping(&mut PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        });
         assert_eq!(pm.velocity[0], 500.0);
     }
 }

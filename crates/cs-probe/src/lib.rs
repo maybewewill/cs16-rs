@@ -16,9 +16,9 @@ mod test_support;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use cs_clientcore::{Connection, ConnectionConfig, ConsistencyPolicy};
 #[cfg(not(target_arch = "wasm32"))]
 use cs_clientcore::DatagramTap;
+use cs_clientcore::{Connection, ConnectionConfig, ConsistencyPolicy};
 use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState, GoldSrcUserCmd, GoldSrcWeaponData};
 use cs_proto48::messages::{ServerInfoMsg, SvcMessage};
 use cs_transport::{PacketTransport, PeerAddr};
@@ -54,7 +54,11 @@ struct CaptureTap(CaptureWriter);
 impl DatagramTap for CaptureTap {
     fn record(&mut self, sent: bool, time: f64, data: &[u8]) -> std::io::Result<()> {
         self.0.push(&CaptureRecord {
-            dir: if sent { Direction::Sent } else { Direction::Received },
+            dir: if sent {
+                Direction::Sent
+            } else {
+                Direction::Received
+            },
             time,
             data: data.to_vec(),
         })
@@ -243,19 +247,19 @@ impl<T: PacketTransport> ProbeClient<T> {
 mod tests {
     use super::*;
     use cs_proto48::bitbuf::MsgWriter;
-    use cs_proto48::handshake::{OobPacket, lan_steam_auth_ticket, parse_oob_packet};
-    use cs_proto48::netchan::NetChan;
     use cs_proto48::crypto::{com_unmunge2, md5_hex};
     use cs_proto48::delta::DeltaRegistry;
+    use cs_proto48::handshake::{OobPacket, lan_steam_auth_ticket, parse_oob_packet};
     use cs_proto48::handshake::{encode_s2c_challenge, encode_s2c_connection, encode_s2c_reject};
     use cs_proto48::messages::{
         ClcMessage, ENTITY_NORMAL, parse_clc_stream, svc, write_svc_clientdata,
-        write_svc_disconnect, write_svc_packetentities_full, write_svc_resourcelist,
-        write_svc_resourcerequest, write_svc_serverinfo, write_svc_signonnum,
-        write_svc_print, write_svc_spawnbaseline, write_svc_stufftext, write_svc_time,
+        write_svc_disconnect, write_svc_packetentities_full, write_svc_print,
+        write_svc_resourcelist, write_svc_resourcerequest, write_svc_serverinfo,
+        write_svc_signonnum, write_svc_spawnbaseline, write_svc_stufftext, write_svc_time,
         write_svc_updateuserinfo,
     };
     use cs_proto48::netchan::FRAGMENT_S2C_MAX_SIZE;
+    use cs_proto48::netchan::NetChan;
     use cs_transport::{LoopbackEndpoint, LoopbackHub};
     use glam::Vec3;
 
@@ -610,7 +614,12 @@ mod tests {
         );
         probe.suppress_delta(true);
         let reply = exchange(&mut server, &mut probe, &mut now, &[]);
-        assert!(!reply.iter().flatten().any(|m| matches!(m, ClcMessage::Delta(_))));
+        assert!(
+            !reply
+                .iter()
+                .flatten()
+                .any(|m| matches!(m, ClcMessage::Delta(_)))
+        );
         probe.suppress_delta(false);
         let reply = exchange(&mut server, &mut probe, &mut now, &[]);
         assert!(
@@ -798,12 +807,17 @@ mod tests {
     fn message_log_keeps_the_last_1024() {
         let (_server, mut probe) = ScriptedServer::new();
         for i in 0..MESSAGE_LOG_CAPACITY + 10 {
-            probe.core_mut().log_message(&SvcMessage::Print(i.to_string()));
+            probe
+                .core_mut()
+                .log_message(&SvcMessage::Print(i.to_string()));
         }
         probe.core_mut().log_message(&SvcMessage::Nop);
         probe.core_mut().log_message(&SvcMessage::Time(2.0));
         assert_eq!(probe.messages().len(), MESSAGE_LOG_CAPACITY);
-        assert_eq!(probe.messages().front(), Some(&SvcMessage::Print("10".to_string())));
+        assert_eq!(
+            probe.messages().front(),
+            Some(&SvcMessage::Print("10".to_string()))
+        );
         assert_eq!(
             probe.messages().back(),
             Some(&SvcMessage::Print((MESSAGE_LOG_CAPACITY + 9).to_string()))

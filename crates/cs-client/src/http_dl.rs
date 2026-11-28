@@ -174,7 +174,12 @@ fn percent_encode_rel_path(rel: &str) -> String {
 fn percent_encode_base(base: &str) -> String {
     let mut out = String::with_capacity(base.len());
     for &b in base.as_bytes() {
-        if b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}') {
+        if b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+            )
+        {
             out.push(char::from(b));
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -362,7 +367,9 @@ fn connect_tls(
         .map_err(|e| format!("invalid TLS server name {}: {e}", parsed.host))?;
     let session = rustls::ClientConnection::new(config, name)
         .map_err(|e| format!("TLS session for {}: {e}", parsed.host))?;
-    Ok(Conn::Tls(Box::new(rustls::StreamOwned::new(session, stream))))
+    Ok(Conn::Tls(Box::new(rustls::StreamOwned::new(
+        session, stream,
+    ))))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -522,7 +529,9 @@ fn read_until_eof(reader: &mut impl Read, cancel: &Cancel) -> Result<Vec<u8>, St
     let mut buf = [0u8; 8192];
     loop {
         cancel.check()?;
-        let n = reader.read(&mut buf).map_err(|e| format!("read body: {e}"))?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("read body: {e}"))?;
         if n == 0 {
             break;
         }
@@ -624,8 +633,7 @@ mod tests {
         );
         routes.insert(
             "/cstrike/sound/hit.wav".to_string(),
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nRIFF\r\n0\r\n\r\n"
-                .to_vec(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nRIFF\r\n0\r\n\r\n".to_vec(),
         );
         routes.insert(
             "/cstrike/maps/huge.bsp".to_string(),
@@ -642,7 +650,10 @@ mod tests {
         assert_eq!(results.len(), 3);
         let by_path: HashMap<String, Result<Vec<u8>, String>> =
             results.into_iter().map(|r| (r.path, r.data)).collect();
-        assert_eq!(by_path["models/test.mdl"].as_deref(), Ok(b"IDST".as_slice()));
+        assert_eq!(
+            by_path["models/test.mdl"].as_deref(),
+            Ok(b"IDST".as_slice())
+        );
         assert_eq!(by_path["sound/hit.wav"].as_deref(), Ok(b"RIFF".as_slice()));
         assert!(by_path["maps/huge.bsp"].is_err());
         let _ = handle.join();
@@ -651,7 +662,11 @@ mod tests {
     #[test]
     fn gap_159_asset_urls_are_percent_encoded() {
         assert_eq!(
-            join_fastdl_url("http://cdn.example/fastdl/cstrike/", "maps/my map #1.bsp", false),
+            join_fastdl_url(
+                "http://cdn.example/fastdl/cstrike/",
+                "maps/my map #1.bsp",
+                false
+            ),
             "http://cdn.example/fastdl/cstrike/maps/my%20map%20%231.bsp"
         );
         assert_eq!(

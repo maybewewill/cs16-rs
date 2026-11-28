@@ -211,10 +211,16 @@ fn hitboxes_give_their_hitgroups_and_misses_miss() {
     assert_eq!(head.ent, Some(id));
     assert_eq!(head.trace.hitgroup, HEAD);
     // The head box is 5 wide: the near face is at x = 95, and a trace stops a little short.
-    assert!(near(head.trace.fraction, (95.0 - 0.03125) / 200.0), "{head:?}");
+    assert!(
+        near(head.trace.fraction, (95.0 - 0.03125) / 200.0),
+        "{head:?}"
+    );
     assert_eq!(chest.ent, Some(id));
     assert_eq!(chest.trace.hitgroup, CHEST);
-    assert!(near(chest.trace.fraction, (92.0 - 0.03125) / 200.0), "{chest:?}");
+    assert!(
+        near(chest.trace.fraction, (92.0 - 0.03125) / 200.0),
+        "{chest:?}"
+    );
     // Between the boxes, inside the entity's own box: a miss. The box alone would have hit.
     assert_eq!(between.trace.fraction, 1.0);
     assert_eq!(between.trace.hitgroup, 0);
@@ -248,7 +254,12 @@ fn clients_are_traced_with_a_grown_hull_and_others_with_none() {
         // so z = 72.4 is a hit and 72.6 is not; another entity's is not grown at all.
         // (A client's pose has pitch 0 and so the same boxes.)
         let _ = (client, other);
-        (at(0.0, 72.4), at(0.0, 72.6), at(100.0, 71.9), at(100.0, 72.1))
+        (
+            at(0.0, 72.4),
+            at(0.0, 72.6),
+            at(100.0, 71.9),
+            at(100.0, 72.1),
+        )
     });
     assert_eq!(client_in.1, HEAD);
     assert_eq!(client_out.1, 0);
@@ -269,7 +280,10 @@ fn sv_clienttrace_zero_traces_a_client_as_its_box() {
             FL_CLIENT,
         );
         // Between the two boxes: the hitboxes miss, the entity's box does not.
-        (id, ray(eng, Vec3::new(0.0, 0.0, 55.0), Vec3::new(200.0, 0.0, 55.0)))
+        (
+            id,
+            ray(eng, Vec3::new(0.0, 0.0, 55.0), Vec3::new(200.0, 0.0, 55.0)),
+        )
     });
     assert_eq!(t.ent, Some(id));
     assert_eq!(t.trace.hitgroup, 0);
@@ -294,12 +308,7 @@ fn the_shield_hitbox_is_left_out_while_gamestate_is_one() {
         min: [-10.0, -10.0, 0.0],
         max: [10.0, 10.0, 70.0],
     });
-    let mut h = harness_with_model(build_mdl(
-        &[BoneDef::at(-1, [0.0, 0.0, 0.0])],
-        &boxes,
-        0,
-        1,
-    ));
+    let mut h = harness_with_model(build_mdl(&[BoneDef::at(-1, [0.0, 0.0, 0.0])], &boxes, 0, 1));
     let (with_shield, without) = run(&mut h, |eng| {
         let id = studio_entity(
             eng,
@@ -344,9 +353,13 @@ fn the_pose_follows_the_blend_and_the_angles() {
     let (unturned, turned, yawed) = run(&mut h, |eng| {
         let id = studio_entity(eng, Vec3::ZERO, STANDING_MINS, STANDING_MAXS, 0);
         let along_y = |eng: &EngineApi<'_>| {
-            ray(eng, Vec3::new(0.0, -100.0, 30.0), Vec3::new(0.0, 100.0, 30.0))
-                .trace
-                .fraction
+            ray(
+                eng,
+                Vec3::new(0.0, -100.0, 30.0),
+                Vec3::new(0.0, 100.0, 30.0),
+            )
+            .trace
+            .fraction
         };
         let unturned = along_y(eng);
         eng.ent_mut(id).unwrap().blending = [255, 0];
@@ -406,10 +419,19 @@ fn a_model_is_read_once_across_map_changes() {
     }
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), first);
     let t = run(&mut h, |eng| {
-        studio_entity(eng, Vec3::new(100.0, 0.0, 0.0), STANDING_MINS, STANDING_MAXS, 0);
+        studio_entity(
+            eng,
+            Vec3::new(100.0, 0.0, 0.0),
+            STANDING_MINS,
+            STANDING_MAXS,
+            0,
+        );
         ray(eng, Vec3::new(0.0, 0.0, 66.0), Vec3::new(200.0, 0.0, 66.0))
     });
-    assert_eq!(t.trace.hitgroup, HEAD, "the cached model still traces by its hitboxes");
+    assert_eq!(
+        t.trace.hitgroup, HEAD,
+        "the cached model still traces by its hitboxes"
+    );
 }
 
 #[test]
@@ -500,7 +522,10 @@ fn bad_model_data_is_refused_quietly() {
             let v = eng.ent_mut(id).unwrap();
             v.sequence = 60_000;
             v.frame = f32::NAN;
-            (id, ray(eng, Vec3::new(0.0, 0.0, 55.0), Vec3::new(200.0, 0.0, 55.0)))
+            (
+                id,
+                ray(eng, Vec3::new(0.0, 0.0, 55.0), Vec3::new(200.0, 0.0, 55.0)),
+            )
         });
         // Between the boxes: only the entity's own box is hit, which is what a refused model
         // leaves.
@@ -613,7 +638,14 @@ fn sweep(h: &mut Harness, sequence: u16, frame: f32, shield_disabled: bool) -> V
                     Vec3::new(-100.0, 0.0, z as f32),
                     Vec3::new(100.0, 0.0, z as f32),
                 );
-                (z, if t.ent == Some(id) { t.trace.hitgroup } else { -1 })
+                (
+                    z,
+                    if t.ent == Some(id) {
+                        t.trace.hitgroup
+                    } else {
+                        -1
+                    },
+                )
             })
             .collect();
         // Gone again: the next sweep must not meet this one.
@@ -623,11 +655,19 @@ fn sweep(h: &mut Harness, sequence: u16, frame: f32, shield_disabled: bool) -> V
 }
 
 fn top_of(sweep: &[(i32, i32)], group: i32) -> Option<i32> {
-    sweep.iter().filter(|(_, g)| *g == group).map(|(z, _)| *z).max()
+    sweep
+        .iter()
+        .filter(|(_, g)| *g == group)
+        .map(|(z, _)| *z)
+        .max()
 }
 
 fn bottom_of(sweep: &[(i32, i32)], group: i32) -> Option<i32> {
-    sweep.iter().filter(|(_, g)| *g == group).map(|(z, _)| *z).min()
+    sweep
+        .iter()
+        .filter(|(_, g)| *g == group)
+        .map(|(z, _)| *z)
+        .min()
 }
 
 #[test]
@@ -642,7 +682,9 @@ fn bullet_hits_head_hitbox() {
     let head_bottom = bottom_of(&s, HEAD).unwrap();
     let chest_top = top_of(&s, CHEST).expect("the chest is hit");
     let stomach = top_of(&s, 3).expect("the stomach is hit");
-    let leg = top_of(&s, 6).or_else(|| top_of(&s, 7)).expect("a leg is hit");
+    let leg = top_of(&s, 6)
+        .or_else(|| top_of(&s, 7))
+        .expect("a leg is hit");
     // The head is the top of the player, over the chest, over the stomach, over the legs.
     assert!(head_top > chest_top, "{s:?}");
     assert!(head_bottom > stomach, "{s:?}");
@@ -712,7 +754,11 @@ fn idle1_golden_points() {
         let v = eng.ent_mut(id).unwrap();
         v.sequence = idle1;
         v.gamestate = 1;
-        let t = ray(eng, Vec3::new(-100.0, 40.0, 15.0), Vec3::new(100.0, 40.0, 15.0));
+        let t = ray(
+            eng,
+            Vec3::new(-100.0, 40.0, 15.0),
+            Vec3::new(100.0, 40.0, 15.0),
+        );
         (t.ent == Some(id), t.trace.hitgroup, t.trace.fraction)
     });
     assert_eq!(beside, (false, 0, 1.0));
@@ -724,9 +770,12 @@ fn pose_follows_sequence_and_frame() {
         return;
     };
     let stand = model.find_sequence("ref_aim_knife").expect("ref_aim_knife") as u16;
-    let crouch = model.find_sequence("crouch_aim_knife").expect("crouch_aim_knife") as u16;
+    let crouch = model
+        .find_sequence("crouch_aim_knife")
+        .expect("crouch_aim_knife") as u16;
     let death = model.find_sequence("death1").expect("death1") as u16;
-    let lowest = |sweep: &[(i32, i32)]| sweep.iter().filter(|(_, g)| *g >= 0).map(|(z, _)| *z).min();
+    let lowest =
+        |sweep: &[(i32, i32)]| sweep.iter().filter(|(_, g)| *g >= 0).map(|(z, _)| *z).min();
 
     // The crouching sequences are posed for a hull that is 18 lower: the feet are 18 higher
     // and the head top is higher relative to the origin.
@@ -740,7 +789,8 @@ fn pose_follows_sequence_and_frame() {
     assert!(top_of(&crouched, HEAD).unwrap() > top_of(&standing, HEAD).unwrap());
 
     // A death animation starts standing and ends on the floor; the frame (0..255) moves it.
-    let falling_start = top_of(&sweep(&mut h, death, 0.0, true), HEAD).expect("a head at the start");
+    let falling_start =
+        top_of(&sweep(&mut h, death, 0.0, true), HEAD).expect("a head at the start");
     let falling_middle = top_of(&sweep(&mut h, death, 128.0, true), HEAD);
     let falling_end = top_of(&sweep(&mut h, death, 255.0, true), HEAD);
     assert!(falling_start > 0, "{falling_start}");
@@ -830,11 +880,17 @@ fn flagged_model_traces_a_box_through_its_hitboxes_grown_by_half_its_size() {
     };
     let flagged = trace(0x200);
     assert_eq!(flagged.trace.hitgroup, HEAD);
-    assert!(near(flagged.trace.fraction, (91.0 - 0.03125) / 200.0), "{flagged:?}");
+    assert!(
+        near(flagged.trace.fraction, (91.0 - 0.03125) / 200.0),
+        "{flagged:?}"
+    );
     // Without the flag the same move meets the entity's own box (16 + 4 from its origin).
     let plain = trace(0);
     assert_eq!(plain.trace.hitgroup, 0);
-    assert!(near(plain.trace.fraction, (80.0 - 0.03125) / 200.0), "{plain:?}");
+    assert!(
+        near(plain.trace.fraction, (80.0 - 0.03125) / 200.0),
+        "{plain:?}"
+    );
 }
 
 #[test]
@@ -868,7 +924,9 @@ fn the_game_reads_the_sequences_of_a_precached_studio_model() {
     // read (`animation.cpp`). The fixture's one sequence has no label, activity or movement.
     let mut h = harness_with_model(two_box_model());
     let seen = run(&mut h, |eng| {
-        let index = eng.model_index("models/test.mdl").expect("the harness precaches it");
+        let index = eng
+            .model_index("models/test.mdl")
+            .expect("the harness precaches it");
         let model = eng.studio_model(index).expect("a studio model");
         let seq = &model.sequences[0];
         (
@@ -935,7 +993,11 @@ fn build_nine_model(bones: &[NineBone]) -> Vec<u8> {
         put_i32(&mut b, at + 124, anim as i32);
         for blend in 0..blends {
             for (i, bone) in bones.iter().enumerate() {
-                let value = if seq == 0 { bone.grid[blend] } else { bone.gait };
+                let value = if seq == 0 {
+                    bone.grid[blend]
+                } else {
+                    bone.gait
+                };
                 let entry = anim + (blend * n + i) * 12;
                 let run = runs + ((if seq == 0 { 0 } else { 9 }) + blend) * n * 4 + i * 4;
                 b[run] = 1;
@@ -953,11 +1015,36 @@ fn build_nine_model(bones: &[NineBone]) -> Vec<u8> {
 fn rig() -> Vec<NineBone> {
     let grid = |base: i16| -> [i16; 9] { std::array::from_fn(|k| base + 40 * k as i16) };
     vec![
-        NineBone { name: "Bip01", parent: -1, grid: grid(10), gait: 100 },
-        NineBone { name: "Bip01 Pelvis", parent: 0, grid: grid(20), gait: 200 },
-        NineBone { name: "Bip01 L Thigh", parent: 1, grid: grid(60), gait: 400 },
-        NineBone { name: "Bip01 Spine", parent: 1, grid: grid(30), gait: 300 },
-        NineBone { name: "Bip01 Head", parent: 3, grid: grid(70), gait: 500 },
+        NineBone {
+            name: "Bip01",
+            parent: -1,
+            grid: grid(10),
+            gait: 100,
+        },
+        NineBone {
+            name: "Bip01 Pelvis",
+            parent: 0,
+            grid: grid(20),
+            gait: 200,
+        },
+        NineBone {
+            name: "Bip01 L Thigh",
+            parent: 1,
+            grid: grid(60),
+            gait: 400,
+        },
+        NineBone {
+            name: "Bip01 Spine",
+            parent: 1,
+            grid: grid(30),
+            gait: 300,
+        },
+        NineBone {
+            name: "Bip01 Head",
+            parent: 3,
+            grid: grid(70),
+            gait: 500,
+        },
     ]
 }
 

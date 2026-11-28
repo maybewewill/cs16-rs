@@ -117,7 +117,11 @@ impl NetGraphTelemetry {
         while self.in_window.front().is_some_and(|&(t, _)| t <= now - 1.0) {
             self.in_window.pop_front();
         }
-        while self.out_window.front().is_some_and(|&(t, _)| t <= now - 1.0) {
+        while self
+            .out_window
+            .front()
+            .is_some_and(|&(t, _)| t <= now - 1.0)
+        {
             self.out_window.pop_front();
         }
     }
@@ -287,7 +291,8 @@ impl NetGraphTelemetry {
 
         // `NetGraph_GetFrameData` (`cl_netgraph.c:239-244`)
         let raw_loss = 100.0 * (loss_count as f32) / (UPDATE_BACKUP as f32);
-        self.loss_percent = PACKETLOSS_AVG_FRAC * self.loss_percent + (1.0 - PACKETLOSS_AVG_FRAC) * raw_loss;
+        self.loss_percent =
+            PACKETLOSS_AVG_FRAC * self.loss_percent + (1.0 - PACKETLOSS_AVG_FRAC) * raw_loss;
 
         let raw_choke = 100.0 * (choke_count as f32) / (UPDATE_BACKUP as f32);
         self.choke_percent =
@@ -427,7 +432,10 @@ mod tests {
 
         ng.mark_invalid_delta(4);
         assert_eq!(ng.total_invalid_delta(), 1);
-        assert_eq!(ng.incoming_sample(4).status, PacketSampleStatus::InvalidDelta);
+        assert_eq!(
+            ng.incoming_sample(4).status,
+            PacketSampleStatus::InvalidDelta
+        );
 
         // Pruning past 1.0 second removes old samples from rolling 1s window.
         ng.prune_windows(2.100);

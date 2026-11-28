@@ -43,7 +43,10 @@ fn local_game_starts_and_spawns_the_player() {
     let conn = game.connection();
     assert_eq!(conn.stats().parse_errors, 0);
     assert!(conn.stats().delta_updates > 0);
-    assert!(conn.server_info().is_some_and(|i| i.map_path.contains("de_dust2")));
+    assert!(
+        conn.server_info()
+            .is_some_and(|i| i.map_path.contains("de_dust2"))
+    );
 
     let player = game.server().game().state().players[usize::from(slot)]
         .as_ref()

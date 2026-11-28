@@ -86,7 +86,11 @@ pub fn vector_normalize(v: &mut Vec3) -> f32 {
 
 /// `VectorMA(veca, scale, vecb, vecc)`: `veca + scale * vecb`.
 pub fn vector_ma(a: Vec3, scale: f32, b: Vec3) -> Vec3 {
-    Vec3::new(a[0] + scale * b[0], a[1] + scale * b[1], a[2] + scale * b[2])
+    Vec3::new(
+        a[0] + scale * b[0],
+        a[1] + scale * b[1],
+        a[2] + scale * b[2],
+    )
 }
 
 /// `VectorScale(in, scale, out)`: `scale * in`.

@@ -156,7 +156,10 @@ fn pause_freezes_sv_time_and_status_full_users_work() {
     let t0 = last_time(&a);
     h.step(&mut [&mut a], 20);
     let t1 = last_time(&a);
-    assert!((t1 - t0).abs() < 1e-6, "paused sv_time advanced: {t0} -> {t1}");
+    assert!(
+        (t1 - t0).abs() < 1e-6,
+        "paused sv_time advanced: {t0} -> {t1}"
+    );
 
     assert_eq!(
         h.server.console_command("pause"),

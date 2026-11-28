@@ -413,16 +413,28 @@ function normalizeSignalBase(url) {
   return String(url || '').trim().replace(/\/+$/, '');
 }
 
-async function postJson(url, body) {
+async function postJson(url, body, extraHeaders = null) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (extraHeaders && typeof extraHeaders === 'object') {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      if (value !== undefined && value !== null && key.toLowerCase() !== 'content-type') {
+        headers[key] = value;
+      }
+    }
+  }
   const resp = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body)
   });
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} from ${url}`);
   }
-  return resp.json();
+  try {
+    return await resp.json();
+  } catch {
+    return null;
+  }
 }
 
 function toBoundedPacket(data) {
@@ -472,6 +484,11 @@ export class WebRtcHostHub {
     const secret = new Uint8Array(32);
     crypto.getRandomValues(secret);
     this.ownerToken = Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join('');
+    this.signalToken = null;
+  }
+
+  _signalHeaders() {
+    return this.signalToken ? { 'X-Lobby-Token': this.signalToken } : null;
   }
 
   async start() {
@@ -495,7 +512,7 @@ export class WebRtcHostHub {
     const loc = typeof window !== 'undefined' ? window.location : null;
     const host = (loc && loc.hostname) ? loc.hostname : 'browser-p2p';
     const port = (loc && Number(loc.port)) ? Number(loc.port) : 443;
-    await postJson(`${this.signalBaseUrl}/lobbies`, {
+    const res = await postJson(`${this.signalBaseUrl}/lobbies`, {
       room: this.room,
       host,
       port,
@@ -505,6 +522,9 @@ export class WebRtcHostHub {
       mode: 'webrtc',
       owner_token: this.ownerToken
     });
+    if (res && typeof res.signal_token === 'string' && res.signal_token) {
+      this.signalToken = res.signal_token;
+    }
   }
 
   _allocPeerId() {
@@ -520,7 +540,8 @@ export class WebRtcHostHub {
     this.polling = true;
     try {
       const url = `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal?since=${this.lastSignalId}&to=host`;
-      const resp = await fetch(url);
+      const headers = this._signalHeaders();
+      const resp = await (headers ? fetch(url, { headers }) : fetch(url));
       if (this.closed || !resp.ok) return;
       const list = await resp.json();
       if (this.closed || !Array.isArray(list)) return;
@@ -619,12 +640,16 @@ export class WebRtcHostHub {
     };
     pc.onicecandidate = (ev) => {
       if (!ev.candidate || this.closed) return;
-      postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-        from: 'host',
-        to: guestLabel,
-        kind: 'ice',
-        payload: JSON.stringify(ev.candidate)
-      }).catch(() => {});
+      postJson(
+        `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`,
+        {
+          from: 'host',
+          to: guestLabel,
+          kind: 'ice',
+          payload: JSON.stringify(ev.candidate)
+        },
+        this._signalHeaders()
+      ).catch(() => {});
     };
 
     try {
@@ -638,12 +663,16 @@ export class WebRtcHostHub {
         this._dropPeer(guestLabel);
         return;
       }
-      await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-        from: 'host',
-        to: guestLabel,
-        kind: 'offer',
-        payload: JSON.stringify(pc.localDescription)
-      });
+      await postJson(
+        `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`,
+        {
+          from: 'host',
+          to: guestLabel,
+          kind: 'offer',
+          payload: JSON.stringify(pc.localDescription)
+        },
+        this._signalHeaders()
+      );
     } catch (err) {
       this._dropPeer(guestLabel);
       throw err;
@@ -679,8 +708,9 @@ export class WebRtcHostHub {
       this._dropPeer(label);
     }
     if (this.signalBaseUrl && this.room) {
-      fetch(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}?token=${this.ownerToken}`, {
+      fetch(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}`, {
         method: 'DELETE',
+        headers: { 'X-Lobby-Token': this.ownerToken },
         keepalive: true
       }).catch(() => {});
     }
@@ -693,6 +723,7 @@ export class WebRtcGuestTransport {
   constructor(signalBaseUrl, room, {
     iceServers = DEFAULT_ICE_SERVERS,
     peerLabel,
+    signalToken = null,
     onPacket,
     onStateChange
   } = {}) {
@@ -700,6 +731,7 @@ export class WebRtcGuestTransport {
     this.room = String(room || '').trim();
     this.iceServers = Array.isArray(iceServers) && iceServers.length > 0 ? iceServers : DEFAULT_ICE_SERVERS;
     this.peerLabel = peerLabel || `guest-${Math.random().toString(36).slice(2, 10)}`;
+    this.signalToken = typeof signalToken === 'string' && signalToken.trim() ? signalToken.trim() : null;
     this.onPacket = onPacket || (() => {});
     this.onStateChange = onStateChange || (() => {});
     this.pc = null;
@@ -712,6 +744,10 @@ export class WebRtcGuestTransport {
     this.remoteDescSet = false;
     this.pendingIce = [];
     this.closed = false;
+  }
+
+  _signalHeaders() {
+    return this.signalToken ? { 'X-Lobby-Token': this.signalToken } : null;
   }
 
   async connect() {
@@ -729,12 +765,16 @@ export class WebRtcGuestTransport {
 
       pc.onicecandidate = (ev) => {
         if (!ev.candidate || this.closed) return;
-        postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-          from: this.peerLabel,
-          to: 'host',
-          kind: 'ice',
-          payload: JSON.stringify(ev.candidate)
-        }).catch(() => {});
+        postJson(
+          `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`,
+          {
+            from: this.peerLabel,
+            to: 'host',
+            kind: 'ice',
+            payload: JSON.stringify(ev.candidate)
+          },
+          this._signalHeaders()
+        ).catch(() => {});
       };
 
       const channelReady = new Promise((resolve, reject) => {
@@ -793,12 +833,16 @@ export class WebRtcGuestTransport {
       // Prevent unhandled rejection if `postJson(join)` throws before `await channelReady`.
       channelReady.catch(() => {});
 
-      await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-        from: this.peerLabel,
-        to: 'host',
-        kind: 'join',
-        payload: ''
-      });
+      await postJson(
+        `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`,
+        {
+          from: this.peerLabel,
+          to: 'host',
+          kind: 'join',
+          payload: ''
+        },
+        this._signalHeaders()
+      );
       if (this.closed) {
         throw new Error('Transport closed');
       }
@@ -830,7 +874,8 @@ export class WebRtcGuestTransport {
     this.polling = true;
     try {
       const url = `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal?since=${this.lastSignalId}&to=${encodeURIComponent(this.peerLabel)}`;
-      const resp = await fetch(url);
+      const headers = this._signalHeaders();
+      const resp = await (headers ? fetch(url, { headers }) : fetch(url));
       if (this.closed || !resp.ok) return;
       const list = await resp.json();
       if (this.closed || !Array.isArray(list)) return;
@@ -856,12 +901,16 @@ export class WebRtcGuestTransport {
             if (this.closed) break;
             await this.pc.setLocalDescription(answer);
             if (this.closed) break;
-            await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-              from: this.peerLabel,
-              to: 'host',
-              kind: 'answer',
-              payload: JSON.stringify(this.pc.localDescription)
-            });
+            await postJson(
+              `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`,
+              {
+                from: this.peerLabel,
+                to: 'host',
+                kind: 'answer',
+                payload: JSON.stringify(this.pc.localDescription)
+              },
+              this._signalHeaders()
+            );
             for (const cand of this.pendingIce) {
               if (this.closed) break;
               await this.pc.addIceCandidate(cand).catch(() => {});

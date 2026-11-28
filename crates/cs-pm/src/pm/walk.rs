@@ -97,7 +97,11 @@ pub(crate) fn pm_add_correct_gravity(c: &mut PmCtx<'_>) {
         return;
     }
 
-    let ent_gravity: f32 = if c.pm.gravity != 0.0 { c.pm.gravity } else { 1.0 };
+    let ent_gravity: f32 = if c.pm.gravity != 0.0 {
+        c.pm.gravity
+    } else {
+        1.0
+    };
 
     // Add gravity so they'll be in the correct position during movement
     // yes, this 0.5 looks wrong, but it's not.
@@ -116,7 +120,11 @@ pub(crate) fn pm_fixup_gravity_velocity(c: &mut PmCtx<'_>) {
         return;
     }
 
-    let ent_gravity: f32 = if c.pm.gravity != 0.0 { c.pm.gravity } else { 1.0 };
+    let ent_gravity: f32 = if c.pm.gravity != 0.0 {
+        c.pm.gravity
+    } else {
+        1.0
+    };
 
     // Get the correct velocity for the end of the dt
     let step = c.pm.movevars.gravity * c.pm.frametime * ent_gravity;
@@ -218,7 +226,10 @@ pub(crate) fn pm_fly_move(c: &mut PmCtx<'_>) -> i32 {
 
         // modify original_velocity so it parallels all of the clip planes
         // relfect player velocity
-        if numplanes == 1 && c.pm.movetype == MOVETYPE_WALK && (c.pm.onground == -1 || c.pm.friction != 1.0) {
+        if numplanes == 1
+            && c.pm.movetype == MOVETYPE_WALK
+            && (c.pm.onground == -1 || c.pm.friction != 1.0)
+        {
             for i in 0..numplanes {
                 if planes[i][2] > 0.7 {
                     // floor or slope
@@ -226,8 +237,10 @@ pub(crate) fn pm_fly_move(c: &mut PmCtx<'_>) -> i32 {
                     original_velocity = new_velocity;
                 } else {
                     // `1.0 + bounce * (1.0 - friction)` is a double expression, cast to the float parameter.
-                    let overbounce = 1.0 + f64::from(c.pm.movevars.bounce) * (1.0 - f64::from(c.pm.friction));
-                    new_velocity = pm_clip_velocity(original_velocity, planes[i], overbounce as f32).0;
+                    let overbounce =
+                        1.0 + f64::from(c.pm.movevars.bounce) * (1.0 - f64::from(c.pm.friction));
+                    new_velocity =
+                        pm_clip_velocity(original_velocity, planes[i], overbounce as f32).0;
                 }
             }
 
@@ -460,7 +473,8 @@ pub(crate) fn pm_walk_move(c: &mut PmCtx<'_>) {
         c.pm.up = c.pm.origin;
 
         // decide which one went farther
-        let downdist = (down[0] - original[0]) * (down[0] - original[0]) + (down[1] - original[1]) * (down[1] - original[1]);
+        let downdist = (down[0] - original[0]) * (down[0] - original[0])
+            + (down[1] - original[1]) * (down[1] - original[1]);
         let updist = (c.pm.up[0] - original[0]) * (c.pm.up[0] - original[0])
             + (c.pm.up[1] - original[1]) * (c.pm.up[1] - original[1]);
 
@@ -521,7 +535,11 @@ pub(crate) fn pm_friction(c: &mut PmCtx<'_>) {
 
         // Bleed off some speed, but if we have less than the bleed
         // threshhold, bleed the theshold amount.
-        let control = if speed < c.pm.movevars.stopspeed { c.pm.movevars.stopspeed } else { speed };
+        let control = if speed < c.pm.movevars.stopspeed {
+            c.pm.movevars.stopspeed
+        } else {
+            speed
+        };
 
         // Add the amount to t'he drop amount.
         drop += friction * (control * c.pm.frametime);

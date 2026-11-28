@@ -158,7 +158,10 @@ fn radio_menus_and_aliases_pick_the_sentences() {
     // `radio3` opens the third menu on the speaker (slot 2 has no client to see it) and key 5
     // of it speaks "in position".
     command(&mut b, 2, "radio3");
-    let menu = b.server.game().game.state().players[2].as_ref().unwrap().menu;
+    let menu = b.server.game().game.state().players[2]
+        .as_ref()
+        .unwrap()
+        .menu;
     assert_eq!(menu, cs_game::menus::Menu::Radio3);
     let got = send(&mut b, 2, "menuselect 5");
     assert_eq!(audio(&got), vec![(3, "%!MRAD_INPOS".to_string(), 100)]);
@@ -184,7 +187,11 @@ fn radio_menus_and_aliases_pick_the_sentences() {
     assert_eq!(shown, vec![(0b10_0011_1111, -1, "#RadioB".to_string())]);
 
     // Key 1 of the third menu is one of two answers; every other command is fixed.
-    for (alias, code) in [("roger", None), ("negative", Some("%!MRAD_NEGATIVE")), ("report", Some("%!MRAD_REPORTIN"))] {
+    for (alias, code) in [
+        ("roger", None),
+        ("negative", Some("%!MRAD_NEGATIVE")),
+        ("report", Some("%!MRAD_REPORTIN")),
+    ] {
         wait_out_radio(&mut b);
         let got = send(&mut b, 2, alias);
         let a = audio(&got);
@@ -217,7 +224,11 @@ fn radio_is_limited_and_silent_for_the_dead_and_the_deaf() {
     wait_out_radio(&mut b);
     assert!(audio(&send(&mut b, 2, "coverme")).is_empty());
     assert_eq!(
-        b.server.game().game.state().players[2].as_ref().unwrap().hud.radio_messages,
+        b.server.game().game.state().players[2]
+            .as_ref()
+            .unwrap()
+            .hud
+            .radio_messages,
         0
     );
 
@@ -258,7 +269,10 @@ fn radar_shows_teammates_only() {
     let origins = b.run(|game: &mut CsGame, eng: &mut EngineApi<'_>| {
         // The radar speaks of players that moved: put both far from where the radar last saw them.
         let mut origins = Vec::new();
-        for (slot, origin) in [(1u8, Vec3::new(-640.0, 320.0, 48.0)), (2, Vec3::new(960.0, -480.0, 48.0))] {
+        for (slot, origin) in [
+            (1u8, Vec3::new(-640.0, 320.0, 48.0)),
+            (2, Vec3::new(960.0, -480.0, 48.0)),
+        ] {
             game.place_player(eng, slot, origin);
             common::commands_of(game, eng, slot, 1);
             origins.push(origin);
@@ -292,7 +306,9 @@ fn radar_shows_teammates_only() {
     });
     b.step(3);
     assert!(
-        !b.messages().iter().any(|m| matches!(m, CsUserMsg::Radar { player_id: 3, .. })),
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::Radar { player_id: 3, .. })),
         "{:?}",
         b.messages()
     );
@@ -306,7 +322,11 @@ fn radar_shows_teammates_only() {
         common::commands_of(game, eng, 2, 1);
     });
     b.step(3);
-    assert!(!b.messages().iter().any(|m| matches!(m, CsUserMsg::Radar { .. })));
+    assert!(
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::Radar { .. }))
+    );
 }
 
 /// Respawns `viewer` (which makes it forget the format it was last sent, so the next sighting
@@ -328,7 +348,11 @@ fn look_at(b: &mut Bench, viewer: u8, target: u8) -> Vec<CsUserMsg> {
 fn place_pair(game: &mut CsGame, eng: &mut EngineApi<'_>, viewer: u8, target: u8) {
     // Everybody else is out of the way (a player with no client stays where it was put).
     for other in (0..4u8).filter(|&s| s != viewer && s != target) {
-        game.place_player(eng, other, Vec3::new(0.0, 6000.0 + 100.0 * f32::from(other), 100.0));
+        game.place_player(
+            eng,
+            other,
+            Vec3::new(0.0, 6000.0 + 100.0 * f32::from(other), 100.0),
+        );
     }
     game.place_player(eng, viewer, Vec3::new(0.0, 0.0, 100.0));
     game.place_player(eng, target, Vec3::new(200.0, 0.0, 100.0));
@@ -363,7 +387,11 @@ fn status_bar_names_the_teammate_under_the_crosshair() {
     // teammate, its type 1, its edict index 3 and its health in percent.
     let got = look_at(&mut b, 0, 2);
     let (text, values) = status(&got);
-    assert_eq!(text, vec![(0, "1 %c1: %p2\n2  %h: %i3%%".to_string())], "{got:?}");
+    assert_eq!(
+        text,
+        vec![(0, "1 %c1: %p2\n2  %h: %i3%%".to_string())],
+        "{got:?}"
+    );
     assert_eq!(values, vec![(1, 1), (2, 3), (3, 100)]);
 
     // Hurt, the percentage follows; the format does not change, so only the value is sent.
@@ -534,7 +562,11 @@ fn late_probe_watches(mode: &str) -> Bench {
     join(&mut b, 0, 2, 1);
     pump(&mut b, 0, 50);
     let flags = b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().flags);
-    assert_ne!(flags & cs_engine::consts::FL_SPECTATOR, 0, "waits as a spectator");
+    assert_ne!(
+        flags & cs_engine::consts::FL_SPECTATOR,
+        0,
+        "waits as a spectator"
+    );
     // Jumping makes a spectator follow the first player it finds.
     let jump = cs_proto48::delta::GoldSrcUserCmd {
         msec: 10,
@@ -631,8 +663,12 @@ fn a_dead_observer_gets_the_teammate_status_bar_from_2048_units() {
     // The format on its screen is the teammate one (it was sent while it chased the killer).
     assert_eq!(
         status(&b.messages()).0.last(),
-        Some(&(0, "1 %c1: %p2
-2  %h: %i3%%".to_string()))
+        Some(&(
+            0,
+            "1 %c1: %p2
+2  %h: %i3%%"
+                .to_string()
+        ))
     );
     b.probe.clear_messages();
     let aim = |far: f32, who: u8, away: u8| {
@@ -675,8 +711,15 @@ fn a_spectator_looks_8192_units_for_the_status_bar() {
     });
     b.step(30);
     let (text, values) = status(&b.messages());
-    assert_eq!(text, vec![(0, "1 %c1: %p2
-2  %h: %i3%%".to_string())]);
+    assert_eq!(
+        text,
+        vec![(
+            0,
+            "1 %c1: %p2
+2  %h: %i3%%"
+                .to_string()
+        )]
+    );
     assert_eq!(values, vec![(1, 2), (2, 3), (3, 100)]);
 }
 

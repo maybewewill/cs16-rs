@@ -10,8 +10,8 @@ use std::sync::Arc;
 use common::{Harness, TestGame, print_bytes};
 use cs_assets::bsp::{BspMap, Entity};
 use cs_engine::{
-    ClientState, EdictId, EngineApi, INIT_BUFFER_BUDGET, MAX_MESSAGE_TEXT, MAX_RELIABLE_BACKLOG, MsgDest,
-    ServerConfig, ServerMap, SignonStage,
+    ClientState, EdictId, EngineApi, INIT_BUFFER_BUDGET, MAX_MESSAGE_TEXT, MAX_RELIABLE_BACKLOG,
+    MsgDest, ServerConfig, ServerMap, SignonStage,
 };
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::messages::{SND_FL_STOP, SoundMsg, SvcMessage, svc};
@@ -138,7 +138,10 @@ fn pvs_message_respects_visibility() {
     // A stub map has no visibility data: everything is visible.
     let (mut h, mut a, mut b) = two_active(TestGame::default());
     h.server.game_mut().act(|eng| {
-        eng.send(MsgDest::Pvs(Vec3::new(5000.0, 5000.0, 5000.0)), &print_bytes("pvs"));
+        eng.send(
+            MsgDest::Pvs(Vec3::new(5000.0, 5000.0, 5000.0)),
+            &print_bytes("pvs"),
+        );
     });
     h.step(&mut [&mut a, &mut b], 30);
     assert_eq!(count_print(&a, "pvs"), 1);
@@ -199,12 +202,14 @@ fn usermsg_roundtrips_to_the_probe() {
             amount: 1234,
             flash: true,
         };
-        sink.borrow_mut().push(eng.send_usermsg(MsgDest::One(0), &money));
+        sink.borrow_mut()
+            .push(eng.send_usermsg(MsgDest::One(0), &money));
         let unknown = CsUserMsg::Unknown {
             name: "NotRegistered".to_string(),
             payload: vec![1, 2],
         };
-        sink.borrow_mut().push(eng.send_usermsg(MsgDest::All, &unknown));
+        sink.borrow_mut()
+            .push(eng.send_usermsg(MsgDest::All, &unknown));
     });
     h.step(&mut [&mut a, &mut b], 30);
     assert_eq!(*results.borrow(), vec![true, false]);
@@ -249,8 +254,15 @@ fn prints_and_stufftext_arrive() {
     assert_eq!(count_print(&b, "hello\n"), 0);
     assert_eq!(count_print(&a, "to everyone\n"), 1);
     assert_eq!(count_print(&b, "to everyone\n"), 1);
-    assert!(b.messages().contains(&SvcMessage::CenterPrint("centre".to_string())));
-    assert!(!a.messages().iter().any(|m| matches!(m, SvcMessage::CenterPrint(_))));
+    assert!(
+        b.messages()
+            .contains(&SvcMessage::CenterPrint("centre".to_string()))
+    );
+    assert!(
+        !a.messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::CenterPrint(_)))
+    );
     assert!(
         a.messages()
             .contains(&SvcMessage::StuffText("echo from-server\n".to_string()))
@@ -274,8 +286,14 @@ fn sound_requires_precache_and_reaches_listeners() {
     h.server.game_mut().act(move |eng| {
         let ent = eng.client_edict(0);
         let mut emit = |sample: &str, channel: u8, volume: f32, attenuation: f32, pitch: u8| {
-            sink.borrow_mut()
-                .push(eng.emit_sound(ent, channel, sample, volume, attenuation, pitch));
+            sink.borrow_mut().push(eng.emit_sound(
+                ent,
+                channel,
+                sample,
+                volume,
+                attenuation,
+                pitch,
+            ));
         };
         emit("weapons/ak47-1.wav", 1, 0.5, 0.8125, 90);
         // Out of range values are clamped.
@@ -305,9 +323,17 @@ fn sound_requires_precache_and_reaches_listeners() {
         assert_eq!((heard[0].channel, heard[0].pitch), (1, 90));
         assert_eq!(heard[0].volume, 128);
         assert_eq!(heard[0].attenuation, 0.8125);
-        assert!((heard[0].origin - Vec3::new(100.0, -50.0, 24.0)).abs().max_element() <= 0.125);
+        assert!(
+            (heard[0].origin - Vec3::new(100.0, -50.0, 24.0))
+                .abs()
+                .max_element()
+                <= 0.125
+        );
         // Volume 7.0 is 1.0, attenuation 9.0 is 3.98 (254 / 64 on the wire).
-        assert_eq!((heard[1].volume, heard[1].channel, heard[1].pitch), (255, 7, 100));
+        assert_eq!(
+            (heard[1].volume, heard[1].channel, heard[1].pitch),
+            (255, 7, 100)
+        );
         assert_eq!(heard[1].attenuation, 254.0 / 64.0);
     }
 }
@@ -406,7 +432,11 @@ fn sound_reaches_a_listener_behind_a_wall() {
         assert!(!eng.can_see(ct_ear, source - Vec3::ONE, source + Vec3::ONE));
         assert!(eng.emit_sound(ent, 1, "weapons/ak47-1.wav", 1.0, 1.0, 100));
     });
-    assert_eq!(sounds(&d.ct).len(), 1, "the PAS reaches the CT behind the wall");
+    assert_eq!(
+        sounds(&d.ct).len(),
+        1,
+        "the PAS reaches the CT behind the wall"
+    );
     assert_eq!(sounds(&d.t).len(), usize::from(t_hears));
 }
 
@@ -415,13 +445,20 @@ fn sound_outside_the_pas_is_not_sent() {
     let Some(mut d) = dust2_two_players() else {
         return;
     };
-    assert!(!d.map.can_hear_point(d.ct_spawn, d.t_spawn), "the spawns are apart");
+    assert!(
+        !d.map.can_hear_point(d.ct_spawn, d.t_spawn),
+        "the spawns are apart"
+    );
     let ct_spawn = d.ct_spawn;
     d.sound_from(ct_spawn, |eng, ent| {
         assert!(eng.emit_sound(ent, 1, "weapons/ak47-1.wav", 1.0, 1.0, 100));
     });
     assert_eq!(sounds(&d.ct).len(), 1);
-    assert_eq!(sounds(&d.t).len(), 0, "the T spawn is outside the PAS of the CT spawn");
+    assert_eq!(
+        sounds(&d.t).len(),
+        0,
+        "the T spawn is outside the PAS of the CT spawn"
+    );
 }
 
 #[test]
@@ -546,7 +583,9 @@ fn init_messages_come_from_spawn_entity_too_and_only_during_activation() {
     assert_eq!(count_print(&a, "from-spawn"), 1);
 
     // Outside activation `Init` is `All`: delivered now, never stored.
-    h.server.game_mut().act(|eng| eng.send(MsgDest::Init, &print_bytes("late-init")));
+    h.server
+        .game_mut()
+        .act(|eng| eng.send(MsgDest::Init, &print_bytes("late-init")));
     h.step(&mut [&mut a], 30);
     assert_eq!(count_print(&a, "late-init"), 1);
     let mut b = h.add_probe("B");
@@ -590,7 +629,10 @@ fn a_full_init_buffer_still_reaches_a_late_joiner() {
     assert_eq!(a.state(), &ProbeState::InGame, "{:?}", h.server.net_stats());
     assert_eq!(h.server.client_state(0), ClientState::Active);
     assert_eq!(
-        prints(&a).iter().filter(|t| t.starts_with("0") || t.starts_with("y")).count(),
+        prints(&a)
+            .iter()
+            .filter(|t| t.starts_with("0") || t.starts_with("y"))
+            .count(),
         whole + 1
     );
     assert!(worst_backlog < MAX_RELIABLE_BACKLOG, "{worst_backlog}");
@@ -813,7 +855,12 @@ fn audiences_skip_slots_that_are_not_in_game() {
     // C signs on completely; it never receives any of them.
     h.step(&mut [&mut a, &mut b, &mut c], 300);
     assert_eq!(c.state(), &ProbeState::InGame);
-    for text in ["all-pre-new", "bc-pre-new", "pvs-pre-new", "one-unrel-pre-new"] {
+    for text in [
+        "all-pre-new",
+        "bc-pre-new",
+        "pvs-pre-new",
+        "one-unrel-pre-new",
+    ] {
         assert_eq!(count_print(&c, text), 0, "{text}");
     }
 
@@ -839,7 +886,10 @@ fn audiences_skip_slots_that_are_not_in_game() {
     assert_eq!(d.state(), &ProbeState::InGame);
     for text in ["bc-signon", "pvs-signon", "one-unrel-signon"] {
         assert_eq!(count_print(&d, text), 0, "{text}");
-        assert_eq!(count_print(&a, text), if text == "one-unrel-signon" { 0 } else { 1 });
+        assert_eq!(
+            count_print(&a, text),
+            if text == "one-unrel-signon" { 0 } else { 1 }
+        );
     }
 }
 
@@ -903,8 +953,16 @@ fn sound_comes_from_the_centre_of_the_bounds() {
     let heard = sounds(&a);
     assert_eq!(heard.len(), 2, "{heard:?}");
     let near = |got: Vec3, want: Vec3| (got - want).abs().max_element() <= 0.125;
-    assert!(near(heard[0].origin, Vec3::new(120.0, 220.0, 0.0)), "{:?}", heard[0]);
-    assert!(near(heard[1].origin, Vec3::new(12.0, 22.0, 35.0)), "{:?}", heard[1]);
+    assert!(
+        near(heard[0].origin, Vec3::new(120.0, 220.0, 0.0)),
+        "{:?}",
+        heard[0]
+    );
+    assert!(
+        near(heard[1].origin, Vec3::new(12.0, 22.0, 35.0)),
+        "{:?}",
+        heard[1]
+    );
 }
 
 #[test]
@@ -931,7 +989,11 @@ fn sound_refuses_an_entity_index_the_wire_cannot_carry() {
         }
         // The pool stops at the wire limit: 2047 is the highest entity there is.
         assert_eq!(ids.iter().map(|id| id.index).max(), Some(2047));
-        let id = ids.iter().find(|id| id.index == 2047).copied().expect("edict");
+        let id = ids
+            .iter()
+            .find(|id| id.index == 2047)
+            .copied()
+            .expect("edict");
         sink.borrow_mut()
             .push(eng.emit_sound(id, 1, "doors/door1.wav", 1.0, 1.0, 100));
     });

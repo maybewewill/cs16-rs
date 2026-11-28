@@ -228,9 +228,21 @@ mod tests {
     fn gap_158_retail_launch_flags_are_parsed() {
         let cfg = parse_args_from(
             [
-                "-game", "cstrike", "-fullscreen", "-nosound", "-freq", "144", "-dev",
-                "-nomousegrab", "-noforcemaccel", "-noforcemspd", "-noforcemparms", "-width",
-                "1920", "-height", "1080",
+                "-game",
+                "cstrike",
+                "-fullscreen",
+                "-nosound",
+                "-freq",
+                "144",
+                "-dev",
+                "-nomousegrab",
+                "-noforcemaccel",
+                "-noforcemspd",
+                "-noforcemparms",
+                "-width",
+                "1920",
+                "-height",
+                "1080",
             ]
             .map(String::from),
         );

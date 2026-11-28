@@ -101,34 +101,66 @@ fn bullet_damage_falls_off_with_range() {
 fn penetration_by_material() {
     // The materials of `FireBullets3`: the power factor, the damage modifier, metal.
     let m = |c| penetration_material(c);
-    let none = PenetrationMaterial { power_factor: None, damage_modifier: None, metal: false };
+    let none = PenetrationMaterial {
+        power_factor: None,
+        damage_modifier: None,
+        metal: false,
+    };
     assert_eq!(
         m(CHAR_TEX_METAL),
-        PenetrationMaterial { power_factor: Some(0.15), damage_modifier: Some(0.2), metal: true }
+        PenetrationMaterial {
+            power_factor: Some(0.15),
+            damage_modifier: Some(0.2),
+            metal: true
+        }
     );
     assert_eq!(
         m(CHAR_TEX_CONCRETE),
-        PenetrationMaterial { power_factor: Some(0.25), damage_modifier: None, metal: false }
+        PenetrationMaterial {
+            power_factor: Some(0.25),
+            damage_modifier: None,
+            metal: false
+        }
     );
     assert_eq!(
         m(CHAR_TEX_GRATE),
-        PenetrationMaterial { power_factor: Some(0.5), damage_modifier: Some(0.4), metal: true }
+        PenetrationMaterial {
+            power_factor: Some(0.5),
+            damage_modifier: Some(0.4),
+            metal: true
+        }
     );
     assert_eq!(
         m(CHAR_TEX_VENT),
-        PenetrationMaterial { power_factor: Some(0.5), damage_modifier: Some(0.45), metal: true }
+        PenetrationMaterial {
+            power_factor: Some(0.5),
+            damage_modifier: Some(0.45),
+            metal: true
+        }
     );
     assert_eq!(
         m(CHAR_TEX_TILE),
-        PenetrationMaterial { power_factor: Some(0.65), damage_modifier: Some(0.3), metal: false }
+        PenetrationMaterial {
+            power_factor: Some(0.65),
+            damage_modifier: Some(0.3),
+            metal: false
+        }
     );
     assert_eq!(
         m(CHAR_TEX_COMPUTER),
-        PenetrationMaterial { power_factor: Some(0.4), damage_modifier: Some(0.45), metal: true }
+        PenetrationMaterial {
+            power_factor: Some(0.4),
+            damage_modifier: Some(0.45),
+            metal: true
+        }
     );
     assert_eq!(
         m(CHAR_TEX_WOOD),
-        PenetrationMaterial { power_factor: None, damage_modifier: Some(0.6), metal: false }
+        PenetrationMaterial {
+            power_factor: None,
+            damage_modifier: Some(0.6),
+            metal: false
+        }
     );
     // Dirt, glass, flesh, a texture the table does not know and none at all change nothing.
     for c in [b'D', b'Y', b'F', b'S', b'N', b'X', 0] {
@@ -195,15 +227,7 @@ fn buckshot_pellets() {
     b.run(|game, eng| {
         put(eng, 0, Vec3::ZERO);
         put(eng, 1, Vec3::new(2016.0, 0.0, 0.0));
-        game.test_fire_buckshot(
-            eng,
-            0,
-            Vec3::ZERO,
-            9,
-            eye(Vec3::ZERO),
-            Vec3::ZERO,
-            3000.0,
-        );
+        game.test_fire_buckshot(eng, 0, Vec3::ZERO, 9, eye(Vec3::ZERO), Vec3::ZERO, 3000.0);
     });
     let fraction = 2000.0_f32 / 3000.0;
     let per_pellet = ((1.0 - fraction) * 20.0).trunc();
@@ -333,9 +357,7 @@ fn armor_absorbs_as_regamedll() {
 #[test]
 fn velocity_modifier_on_hit() {
     let mut b = arena();
-    let modifier = |b: &mut Bench| {
-        b.run(|game, _| game.velocity_modifier(1).unwrap())
-    };
+    let modifier = |b: &mut Bench| b.run(|game, _| game.velocity_modifier(1).unwrap());
     assert_eq!(modifier(&mut b), 1.0);
     // An ordinary hit: no knockback, the speed modifier 0.5.
     b.run(|game, eng| {
@@ -445,7 +467,9 @@ fn spread_displaces_along_right_and_up_of_the_view() {
         (x, y)
     };
     let src = eye(Vec3::new(-100.0, 50.0, 0.0));
-    let at = |x: f32, y: f32, a: Vec3, b: Vec3| src + (forward + (x * spread) * a + (y * spread) * b) * 1000.0;
+    let at = |x: f32, y: f32, a: Vec3, b: Vec3| {
+        src + (forward + (x * spread) * a + (y * spread) * b) * 1000.0
+    };
     let outside = |p: Vec3, q: Vec3| {
         let d = (p - q).abs();
         d.x > 40.0 || d.y > 40.0 || d.z > 40.0
@@ -455,9 +479,16 @@ fn spread_displaces_along_right_and_up_of_the_view() {
         .find(|&s| {
             let (x, y) = draw(s);
             let real = at(x, y, right, up);
-            [at(y, x, right, up), at(x, y, up, right), at(-x, y, right, up), at(x, -y, right, up), at(x, y, -right, -up), src + forward * 1000.0]
-                .iter()
-                .all(|&other| outside(real, other))
+            [
+                at(y, x, right, up),
+                at(x, y, up, right),
+                at(-x, y, right, up),
+                at(x, -y, right, up),
+                at(x, y, -right, -up),
+                src + forward * 1000.0,
+            ]
+            .iter()
+            .all(|&other| outside(real, other))
         })
         .expect("a seed that separates every wrong ray");
     let (x, y) = draw(seed);
@@ -471,7 +502,10 @@ fn spread_displaces_along_right_and_up_of_the_view() {
         bullet.spread = spread;
         game.test_fire_bullets3(eng, 0, None, angles, &bullet);
     });
-    assert!(health(&mut b, 1) < 100.0, "the displaced ray hit its target");
+    assert!(
+        health(&mut b, 1) < 100.0,
+        "the displaced ray hit its target"
+    );
 }
 
 #[test]
@@ -497,7 +531,6 @@ fn hostile_bullet_input_is_refused_quietly() {
     // The shot with a huge penetration count went through the clamp and hit once or twice.
     assert!(health(&mut b, 1) < 100.0);
 }
-
 
 #[test]
 fn bullet_impact_effects_emit_blood_sparks_helmet_and_knife_streak() {
@@ -580,7 +613,11 @@ fn bullet_impact_effects_emit_blood_sparks_helmet_and_knife_streak() {
         shield_tes.contains(&te::SPARKS),
         "shield hit must emit TE_SPARKS, got {shield_tes:?}"
     );
-    assert_eq!(health(&mut b, 1), 100.0, "shield must block all frontal damage");
+    assert_eq!(
+        health(&mut b, 1),
+        100.0,
+        "shield must block all frontal damage"
+    );
 
     // 4. Gunshot decal trace on a solid obstacle -> TE_GUNSHOTDECAL.
     let mut b = arena();
@@ -644,6 +681,10 @@ fn gap_047_shield_cone_is_independent_of_the_entity_pitch_sign() {
         });
         b.step(6);
         assert!(temp_entities(&b).contains(&te::SPARKS), "pitch {pitch}");
-        assert_eq!(health(&mut b, 1), 100.0, "pitch {pitch}: shield blocks the shot");
+        assert_eq!(
+            health(&mut b, 1),
+            100.0,
+            "pitch {pitch}: shield blocks the shot"
+        );
     }
 }

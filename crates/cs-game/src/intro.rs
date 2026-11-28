@@ -186,6 +186,9 @@ mod tests {
     #[test]
     fn a_zero_direction_looks_up() {
         assert_eq!(normalized(Vec3::ZERO), Vec3::Z);
-        assert_eq!(vec_to_angles(normalized(Vec3::ZERO)), Vec3::new(90.0, 0.0, 0.0));
+        assert_eq!(
+            vec_to_angles(normalized(Vec3::ZERO)),
+            Vec3::new(90.0, 0.0, 0.0)
+        );
     }
 }

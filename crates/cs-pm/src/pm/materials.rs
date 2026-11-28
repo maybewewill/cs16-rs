@@ -165,7 +165,11 @@ impl TextureTable {
 
         while left <= right {
             let pivot = (left + right) / 2;
-            match strnicmp(name, &self.names[pivot as usize], MAX_TEXTURENAME_LENGHT - 1) {
+            match strnicmp(
+                name,
+                &self.names[pivot as usize],
+                MAX_TEXTURENAME_LENGHT - 1,
+            ) {
                 Ordering::Equal => return self.types[pivot as usize],
                 Ordering::Greater => left = pivot + 1,
                 Ordering::Less => right = pivot - 1,

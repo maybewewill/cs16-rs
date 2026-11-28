@@ -6,13 +6,13 @@ use cs_engine::{EdictId, EngineApi};
 use glam::Vec3;
 
 use crate::GameState;
+use crate::doors::LockSounds;
 use crate::entity::{
     FCAP_ACROSS_TRANSITION, FCAP_CONTINUOUS_USE, FCAP_IMPULSE_USE, GameEntity, UseType,
 };
 use crate::menus::atoi;
 use crate::player::{ATTN_NORM, CHAN_VOICE, PITCH_NORM, player_slot};
 use crate::targets::{is_master_triggered, use_targets};
-use crate::doors::LockSounds;
 use crate::world::{atof, brush_model_number, set_movedir};
 
 const SF_BUTTON_DONTMOVE: u32 = 1 << 0;

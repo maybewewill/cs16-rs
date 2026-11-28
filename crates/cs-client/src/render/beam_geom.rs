@@ -398,15 +398,18 @@ mod tests {
 
     /// A resolver over a flat origin table, attachment `n` of entity `e` at `(e, n, 7)` when
     /// `with_att`, the local player (entity 9) at view origin `(0, 0, 64)`.
-    fn resolver(
-        pos: Vec<Option<Vec3>>,
-        with_att: bool,
-    ) -> impl FnMut(u16, u8) -> Option<Vec3> {
+    fn resolver(pos: Vec<Option<Vec3>>, with_att: bool) -> impl FnMut(u16, u8) -> Option<Vec3> {
         move |ent, att| {
-            let mut attach = |e: u16, a: u8| {
-                with_att.then(|| Vec3::new(f32::from(e), f32::from(a), 7.0))
-            };
-            beam_endpoint(&pos, Some(9), Vec3::new(0.0, 0.0, 64.0), ent, att, &mut attach)
+            let mut attach =
+                |e: u16, a: u8| with_att.then(|| Vec3::new(f32::from(e), f32::from(a), 7.0));
+            beam_endpoint(
+                &pos,
+                Some(9),
+                Vec3::new(0.0, 0.0, 64.0),
+                ent,
+                att,
+                &mut attach,
+            )
         }
     }
 
@@ -441,7 +444,10 @@ mod tests {
         );
         // A missing entity falls back to the beam's own fields.
         let e = beam_entity(2, 11, 4);
-        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            entity_beam_endpoints(&e, &mut p).0,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
     }
 
     #[test]
@@ -454,11 +460,17 @@ mod tests {
         assert_eq!(en, Vec3::new(4.0, 1.0, 7.0));
         // A model without that attachment falls back to the entity origin.
         let mut p = resolver(positions(), false);
-        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(100.0, 0.0, 0.0));
+        assert_eq!(
+            entity_beam_endpoints(&e, &mut p).0,
+            Vec3::new(100.0, 0.0, 0.0)
+        );
         // Attachment 0 never asks the model.
         let mut p = resolver(positions(), true);
         let e = beam_entity(2, 3, 4);
-        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(100.0, 0.0, 0.0));
+        assert_eq!(
+            entity_beam_endpoints(&e, &mut p).0,
+            Vec3::new(100.0, 0.0, 0.0)
+        );
     }
 
     #[test]

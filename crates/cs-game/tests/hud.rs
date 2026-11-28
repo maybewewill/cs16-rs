@@ -240,32 +240,97 @@ fn entity(pairs: &[(&str, &str)]) -> Entity {
 /// `LinkUserMessages` of ReGameDLL `client.cpp` (read 2026-11-22), written out once more here,
 /// so a slip in the table of the game shows.
 const REGAMEDLL_ORDER: &[(&str, i8)] = &[
-    ("CurWeapon", 3), ("Geiger", 1), ("Flashlight", 2), ("FlashBat", 1), ("Health", 1),
-    ("Damage", 12), ("Battery", 2), ("Train", 1), ("HudTextPro", -1), ("HudText", -1),
-    ("SayText", -1), ("TextMsg", -1), ("WeaponList", -1), ("ResetHUD", 0), ("InitHUD", 0),
-    ("ViewMode", 0), ("GameTitle", 1), ("DeathMsg", -1), ("ScoreAttrib", 2), ("ScoreInfo", 9),
-    ("TeamInfo", -1), ("TeamScore", -1), ("GameMode", 1), ("MOTD", -1), ("ServerName", -1),
-    ("AmmoPickup", 2), ("WeapPickup", 1), ("ItemPickup", -1), ("HideWeapon", 1), ("SetFOV", 1),
-    ("ShowMenu", -1), ("ScreenShake", 6), ("ScreenFade", 10), ("AmmoX", 2), ("SendAudio", -1),
-    ("RoundTime", 2), ("Money", 5), ("ArmorType", 1), ("BlinkAcct", 1), ("StatusValue", -1),
-    ("StatusText", -1), ("StatusIcon", -1), ("BarTime", 2), ("ReloadSound", 2), ("Crosshair", 1),
-    ("NVGToggle", 1), ("Radar", 7), ("Spectator", 2), ("VGUIMenu", -1), ("TutorText", -1),
-    ("TutorLine", -1), ("TutorState", -1), ("TutorClose", -1), ("AllowSpec", 1), ("BombDrop", 7),
-    ("BombPickup", 0), ("ClCorpse", -1), ("HostagePos", 8), ("HostageK", 1), ("HLTV", 2),
-    ("SpecHealth", 1), ("ForceCam", 3), ("ADStop", 0), ("ReceiveW", 1), ("CZCareer", -1),
-    ("CZCareerHUD", -1), ("ShadowIdx", 4), ("TaskTime", 4), ("Scenario", -1), ("BotVoice", 2),
-    ("BuyClose", 0), ("SpecHealth2", 2), ("BarTime2", 4), ("ItemStatus", 1), ("Location", -1),
-    ("BotProgress", -1), ("Brass", -1), ("Fog", 7), ("ShowTimer", 0), ("HudTextArgs", -1),
-    ("Account", 5), ("HealthInfo", 5), ("VoiceMask", 8), ("ReqState", 0), ("Logo", 1),
+    ("CurWeapon", 3),
+    ("Geiger", 1),
+    ("Flashlight", 2),
+    ("FlashBat", 1),
+    ("Health", 1),
+    ("Damage", 12),
+    ("Battery", 2),
+    ("Train", 1),
+    ("HudTextPro", -1),
+    ("HudText", -1),
+    ("SayText", -1),
+    ("TextMsg", -1),
+    ("WeaponList", -1),
+    ("ResetHUD", 0),
+    ("InitHUD", 0),
+    ("ViewMode", 0),
+    ("GameTitle", 1),
+    ("DeathMsg", -1),
+    ("ScoreAttrib", 2),
+    ("ScoreInfo", 9),
+    ("TeamInfo", -1),
+    ("TeamScore", -1),
+    ("GameMode", 1),
+    ("MOTD", -1),
+    ("ServerName", -1),
+    ("AmmoPickup", 2),
+    ("WeapPickup", 1),
+    ("ItemPickup", -1),
+    ("HideWeapon", 1),
+    ("SetFOV", 1),
+    ("ShowMenu", -1),
+    ("ScreenShake", 6),
+    ("ScreenFade", 10),
+    ("AmmoX", 2),
+    ("SendAudio", -1),
+    ("RoundTime", 2),
+    ("Money", 5),
+    ("ArmorType", 1),
+    ("BlinkAcct", 1),
+    ("StatusValue", -1),
+    ("StatusText", -1),
+    ("StatusIcon", -1),
+    ("BarTime", 2),
+    ("ReloadSound", 2),
+    ("Crosshair", 1),
+    ("NVGToggle", 1),
+    ("Radar", 7),
+    ("Spectator", 2),
+    ("VGUIMenu", -1),
+    ("TutorText", -1),
+    ("TutorLine", -1),
+    ("TutorState", -1),
+    ("TutorClose", -1),
+    ("AllowSpec", 1),
+    ("BombDrop", 7),
+    ("BombPickup", 0),
+    ("ClCorpse", -1),
+    ("HostagePos", 8),
+    ("HostageK", 1),
+    ("HLTV", 2),
+    ("SpecHealth", 1),
+    ("ForceCam", 3),
+    ("ADStop", 0),
+    ("ReceiveW", 1),
+    ("CZCareer", -1),
+    ("CZCareerHUD", -1),
+    ("ShadowIdx", 4),
+    ("TaskTime", 4),
+    ("Scenario", -1),
+    ("BotVoice", 2),
+    ("BuyClose", 0),
+    ("SpecHealth2", 2),
+    ("BarTime2", 4),
+    ("ItemStatus", 1),
+    ("Location", -1),
+    ("BotProgress", -1),
+    ("Brass", -1),
+    ("Fog", 7),
+    ("ShowTimer", 0),
+    ("HudTextArgs", -1),
+    ("Account", 5),
+    ("HealthInfo", 5),
+    ("VoiceMask", 8),
+    ("ReqState", 0),
+    ("Logo", 1),
 ];
 
 #[test]
 fn usermsgs_registered_in_regamedll_order() {
     let reg = CsGame::new().usermsgs();
-    let got: Vec<(String, i8, u8)> = reg
-        .iter()
-        .map(|d| (d.name.clone(), d.size, d.id))
-        .collect();
+    let got: Vec<(String, i8, u8)> = reg.iter().map(|d| (d.name.clone(), d.size, d.id)).collect();
     let want: Vec<(String, i8, u8)> = REGAMEDLL_ORDER
         .iter()
         .enumerate()
@@ -277,19 +342,46 @@ fn usermsgs_registered_in_regamedll_order() {
     let samples = [
         CsUserMsg::Health(1),
         CsUserMsg::Battery(1),
-        CsUserMsg::Money { amount: 1, flash: false },
-        CsUserMsg::ScoreInfo { player_id: 1, frags: 0, deaths: 0, class_id: 0, team_id: 0 },
-        CsUserMsg::ScoreAttrib { player_id: 1, flags: 0 },
-        CsUserMsg::CurWeapon { is_active: false, weapon_id: 0, clip_ammo: 0 },
+        CsUserMsg::Money {
+            amount: 1,
+            flash: false,
+        },
+        CsUserMsg::ScoreInfo {
+            player_id: 1,
+            frags: 0,
+            deaths: 0,
+            class_id: 0,
+            team_id: 0,
+        },
+        CsUserMsg::ScoreAttrib {
+            player_id: 1,
+            flags: 0,
+        },
+        CsUserMsg::CurWeapon {
+            is_active: false,
+            weapon_id: 0,
+            clip_ammo: 0,
+        },
         CsUserMsg::RoundTime(1),
         CsUserMsg::SetFov(90),
-        CsUserMsg::Radar { player_id: 1, origin: glam::Vec3::ZERO },
-        CsUserMsg::Account { player_id: 1, amount: 800 },
-        CsUserMsg::HealthInfo { player_id: 1, health: 100 },
+        CsUserMsg::Radar {
+            player_id: 1,
+            origin: glam::Vec3::ZERO,
+        },
+        CsUserMsg::Account {
+            player_id: 1,
+            amount: 800,
+        },
+        CsUserMsg::HealthInfo {
+            player_id: 1,
+            health: 100,
+        },
     ];
     for msg in samples {
         let (name, payload) = encode_cs_usermsg(&msg);
-        let id = reg.id_for_name(name).unwrap_or_else(|| panic!("{name} registered"));
+        let id = reg
+            .id_for_name(name)
+            .unwrap_or_else(|| panic!("{name} registered"));
         let size = reg.get_by_id(id).unwrap().size;
         assert!(size < 0 || size as usize == payload.len(), "{name}");
     }
@@ -349,10 +441,38 @@ const FIRST_UPDATE: &[&str] = &[
     "Train",
     // `m_rgAmmoLast` is -1 after the `Spawn()` of the join: all 32 ammo counts, zeros too
     // (`SendAmmoUpdate`).
-    "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX",
-    "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX",
-    "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX",
-    "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX", "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
+    "AmmoX",
 ];
 
 /// What a joining client is sent up to the team menu, as ReGameDLL sends it: the `Spawn()` of
@@ -380,9 +500,11 @@ fn join_hud_messages_as_regamedll() {
     assert_eq!(names[..expected.len()], *expected);
     // What follows is the team menu and the second `FlashBat 100`: the clock of the full battery
     // runs out 0.2 s after the first (`m_flFlashLightTime = 0`), as HLDS sent it twice.
-    assert!(names[expected.len()..]
-        .iter()
-        .all(|n| n == "ShowMenu" || n == "VGUIMenu" || n == "FlashBat"));
+    assert!(
+        names[expected.len()..]
+            .iter()
+            .all(|n| n == "ShowMenu" || n == "VGUIMenu" || n == "FlashBat")
+    );
     assert_eq!(names.iter().filter(|n| *n == "FlashBat").count(), 2);
     // `RoundTime` once, from the first update (the `Spawn()` of the join sent one the engine
     // cleared); no `ShowTimer`; `HideWeapon` once, the flashlight bit only.
@@ -397,7 +519,9 @@ fn join_hud_messages_as_regamedll() {
     assert_eq!(hides, [CsUserMsg::HideWeapon(2)]);
     // The client data as the probe decoded it from the wire (the last one received, before any
     // team was chosen): no `WEAPON_SUIT` bit.
-    let data = b.probes[0].client_data().expect("the probe received client data");
+    let data = b.probes[0]
+        .client_data()
+        .expect("the probe received client data");
     assert_eq!(data.weapons & (1 << 31), 0, "WEAPON_SUIT before joining");
 }
 
@@ -410,7 +534,10 @@ fn init_hud_sequence_as_regamedll() {
     // sent at `spawn`, so all of it comes before what `ClientPutInServer` sends.
     let weapon_lists = all.iter().filter(|n| *n == "WeaponList").count();
     assert_eq!(weapon_lists, cs_game::weapons::item_infos().len());
-    assert!(all[..weapon_lists].iter().all(|n| n == "WeaponList"), "WeaponList first: {all:?}");
+    assert!(
+        all[..weapon_lists].iter().all(|n| n == "WeaponList"),
+        "WeaponList first: {all:?}"
+    );
     let names = &all[weapon_lists..];
     // What `ClientPutInServer` sends to everyone survives the engine's clearing of the joiner's
     // own messages: `TeamInfo` and `ScoreInfo` of its `Spawn()`, and `#Game_connected` to
@@ -420,19 +547,37 @@ fn init_hud_sequence_as_regamedll() {
     // ReHLDS runs them after `begin`): `PlayerPreThink` runs for every command, so the join menus
     // (`teams::pre_think`) and the first update (`UpdateClientData`, in `PreThink` too) come out
     // in it, the HUD once; the team menu is the second command's.
-    assert_eq!(names[..SPAWN_ON_CONNECT.len()], *SPAWN_ON_CONNECT, "Spawn() of ClientPutInServer");
+    assert_eq!(
+        names[..SPAWN_ON_CONNECT.len()],
+        *SPAWN_ON_CONNECT,
+        "Spawn() of ClientPutInServer"
+    );
     let names = &names[SPAWN_ON_CONNECT.len()..];
     assert_eq!(names[0], "TextMsg");
     let names = &names[1..];
-    assert_eq!(names[..FIRST_MENU.len()], *FIRST_MENU, "the first command's PreThink");
+    assert_eq!(
+        names[..FIRST_MENU.len()],
+        *FIRST_MENU,
+        "the first command's PreThink"
+    );
     let names = &names[FIRST_MENU.len()..];
-    assert_eq!(names[..FIRST_UPDATE.len()], *FIRST_UPDATE, "the first player's HUD");
-    assert_eq!(names[FIRST_UPDATE.len()], "VGUIMenu", "the second command's team menu");
+    assert_eq!(
+        names[..FIRST_UPDATE.len()],
+        *FIRST_UPDATE,
+        "the first player's HUD"
+    );
+    assert_eq!(
+        names[FIRST_UPDATE.len()],
+        "VGUIMenu",
+        "the second command's team menu"
+    );
     // The team menu, and the second `FlashBat 100` 0.2 s after the first (the golden capture of
     // HLDS has two).
-    assert!(names[FIRST_UPDATE.len()..]
-        .iter()
-        .all(|n| n == "ShowMenu" || n == "VGUIMenu" || n == "FlashBat"));
+    assert!(
+        names[FIRST_UPDATE.len()..]
+            .iter()
+            .all(|n| n == "ShowMenu" || n == "VGUIMenu" || n == "FlashBat")
+    );
     assert_eq!(names.iter().filter(|n| *n == "FlashBat").count(), 2);
 
     let msgs = b.messages(0);
@@ -445,24 +590,42 @@ fn init_hud_sequence_as_regamedll() {
     // The scoreboard line of the newcomer: edict index 1, nothing earned, unassigned.
     assert_eq!(
         find("ScoreInfo")[0],
-        CsUserMsg::ScoreInfo { player_id: 1, frags: 0, deaths: 0, class_id: 0, team_id: 0 }
+        CsUserMsg::ScoreInfo {
+            player_id: 1,
+            frags: 0,
+            deaths: 0,
+            class_id: 0,
+            team_id: 0
+        }
     );
     // Once from `Spawn()` of the join (to everyone, so it stayed), once from `InitHUD`.
-    let unassigned = CsUserMsg::TeamInfo { player_id: 1, team_name: "UNASSIGNED".into() };
+    let unassigned = CsUserMsg::TeamInfo {
+        player_id: 1,
+        team_name: "UNASSIGNED".into(),
+    };
     assert_eq!(find("TeamInfo"), [unassigned.clone(), unassigned]);
     // The terrorists' score first, then the counter-terrorists' (InitHUD), the other way
     // round in UpdateClientData.
     let scores: Vec<String> = find("TeamScore")
         .into_iter()
         .map(|m| match m {
-            CsUserMsg::TeamScore { team_name, score: 0 } => team_name,
+            CsUserMsg::TeamScore {
+                team_name,
+                score: 0,
+            } => team_name,
             other => panic!("{other:?}"),
         })
         .collect();
     assert_eq!(scores, ["TERRORIST", "CT", "CT", "TERRORIST"]);
     // The start money, no flash; the server name is the hostname; the dead mark: unassigned
     // players are not alive.
-    assert_eq!(find("Money"), [CsUserMsg::Money { amount: 800, flash: false }]);
+    assert_eq!(
+        find("Money"),
+        [CsUserMsg::Money {
+            amount: 800,
+            flash: false
+        }]
+    );
     assert_eq!(
         find("ServerName"),
         [CsUserMsg::ServerName("Counter-Strike 1.6 Rust".into())]
@@ -470,8 +633,20 @@ fn init_hud_sequence_as_regamedll() {
     // `Spawn()` shows the player alive (it is `DEAD_NO` for the length of `Spawn`), which the
     // engine cleared; `InitHUD` and the first update say dead.
     assert_eq!(find("ScoreAttrib").len(), 2);
-    assert_eq!(find("ScoreAttrib")[0], CsUserMsg::ScoreAttrib { player_id: 1, flags: 1 });
-    assert_eq!(find("ScoreAttrib")[1], CsUserMsg::ScoreAttrib { player_id: 1, flags: 1 });
+    assert_eq!(
+        find("ScoreAttrib")[0],
+        CsUserMsg::ScoreAttrib {
+            player_id: 1,
+            flags: 1
+        }
+    );
+    assert_eq!(
+        find("ScoreAttrib")[1],
+        CsUserMsg::ScoreAttrib {
+            player_id: 1,
+            flags: 1
+        }
+    );
     assert_eq!(find("SetFOV"), [CsUserMsg::SetFov(90)]);
     // A joiner's cached hide-HUD value is 0 (vanilla), and the first command's `PreThink` set
     // the flashlight bit before this first update (`flashlight_cvar_hides_the_flashlight_hud`),
@@ -507,7 +682,13 @@ fn init_hud_sequence_as_regamedll() {
     // the connect line (`#Game_connected`) and the mark of the second's first update.
     assert_eq!(
         b.names_from(0, before),
-        ["ScoreAttrib", "TeamInfo", "ScoreInfo", "TextMsg", "ScoreAttrib"]
+        [
+            "ScoreAttrib",
+            "TeamInfo",
+            "ScoreInfo",
+            "TextMsg",
+            "ScoreAttrib"
+        ]
     );
     assert_eq!(
         b.messages(0)
@@ -515,7 +696,10 @@ fn init_hud_sequence_as_regamedll() {
             .rfind(|(name, _)| name != "VoiceMask" && name != "ReqState")
             .unwrap()
             .1,
-        CsUserMsg::ScoreAttrib { player_id: 2, flags: 1 }
+        CsUserMsg::ScoreAttrib {
+            player_id: 2,
+            flags: 1
+        }
     );
 }
 
@@ -541,9 +725,25 @@ fn a_spawn_starts_the_hud_over_without_the_welcome() {
     // `Spawn()` sends `BarTime 0` (`SetProgressBarTime(0)`, 6090) and leaves `m_iClientHealth`
     // alone: the client knows the health, no `Health`.
     let mut expected: Vec<&str> = vec![
-        "NVGToggle", "BarTime", "ScoreAttrib", "ScreenFade", "RoundTime", "TeamInfo", "ScoreInfo",
-        "ResetHUD", "Money", "StatusIcon", "ScoreAttrib", "RoundTime", "TeamScore", "TeamScore",
-        "SetFOV", "Battery", "Damage", "FlashBat", "Train",
+        "NVGToggle",
+        "BarTime",
+        "ScoreAttrib",
+        "ScreenFade",
+        "RoundTime",
+        "TeamInfo",
+        "ScoreInfo",
+        "ResetHUD",
+        "Money",
+        "StatusIcon",
+        "ScoreAttrib",
+        "RoundTime",
+        "TeamScore",
+        "TeamScore",
+        "SetFOV",
+        "Battery",
+        "Damage",
+        "FlashBat",
+        "Train",
     ];
     expected.extend(std::iter::repeat_n("AmmoX", 32));
     expected.push("StatusIcon");
@@ -654,7 +854,14 @@ fn health_and_armor_follow_the_player() {
     // `UpdateClientData`s health block order: after the `Damage` that follows the `Battery`.
     assert_eq!(
         names,
-        ["Health", "Battery", "Damage", "HealthInfo", "Damage", "Geiger"]
+        [
+            "Health",
+            "Battery",
+            "Damage",
+            "HealthInfo",
+            "Damage",
+            "Geiger"
+        ]
     );
     // `ARMOR_RATIO` 0.5, `ARMOR_BONUS` 0.5: 10 points to the health (90 left), 5 to the armor.
     // The message's armor byte is always 0: nothing sets `dmg_save` in the original.
@@ -677,7 +884,12 @@ fn health_and_armor_follow_the_player() {
     }
     assert!(matches!(
         after[4].1,
-        CsUserMsg::Damage { armor_damage: 0, health_damage: 0, damage_bits: 0, .. }
+        CsUserMsg::Damage {
+            armor_damage: 0,
+            health_damage: 0,
+            damage_bits: 0,
+            ..
+        }
     ));
     let before = b.messages(0).len();
     b.step(30);
@@ -709,7 +921,11 @@ fn health_and_armor_follow_the_player() {
         .collect();
     assert_eq!(
         health,
-        [CsUserMsg::Health(0), CsUserMsg::Health(0), CsUserMsg::Health(1)]
+        [
+            CsUserMsg::Health(0),
+            CsUserMsg::Health(0),
+            CsUserMsg::Health(1)
+        ]
     );
     // The flashlight bit of `PreThink` (2) went first; `StartObserver` then sets the hidden
     // elements to the weapons and the health (1 | 8) and the next command's `PreThink` puts the
@@ -754,7 +970,11 @@ fn full_server_init_hud_fits() {
         // Every player is on the scoreboard with a score to tell.
         // Alive on a team (so `Radar` is sent), with a score to tell.
         b.run(move |game, eng| {
-            let team = if n % 2 == 0 { Team::Ct } else { Team::Terrorist };
+            let team = if n % 2 == 0 {
+                Team::Ct
+            } else {
+                Team::Terrorist
+            };
             assert!(game.spawn_player(eng, n as u8, team, 0));
             let p = game.state_mut().players[n].as_mut().unwrap();
             p.frags = n as i32;
@@ -795,7 +1015,11 @@ fn full_server_init_hud_fits() {
     assert!(welcome < cs_engine::MAX_SIGNON_BUFFER / 8);
     assert_eq!(b.server.net_stats().outbox_dropped, 0);
     for slot in 0..32 {
-        assert_eq!(b.server.client_state(slot), ClientState::Active, "slot {slot}");
+        assert_eq!(
+            b.server.client_state(slot),
+            ClientState::Active,
+            "slot {slot}"
+        );
     }
 }
 
@@ -868,7 +1092,15 @@ fn every_hit_sends_the_damage_message_with_the_integer_health_lost() {
     b.step(10);
     let first = damage(&b, before);
     assert!(!first.is_empty());
-    assert!(matches!(first[0], CsUserMsg::Damage { armor_damage: 0, health_damage: 33, damage_bits: 0, .. }));
+    assert!(matches!(
+        first[0],
+        CsUserMsg::Damage {
+            armor_damage: 0,
+            health_damage: 33,
+            damage_bits: 0,
+            ..
+        }
+    ));
     // Quiet again: nothing more is sent while nothing is hit.
     let before = b.messages(0).len();
     b.step(10);
@@ -880,7 +1112,13 @@ fn every_hit_sends_the_damage_message_with_the_integer_health_lost() {
     b.step(10);
     let second = damage(&b, before);
     assert!(!second.is_empty());
-    assert!(second.iter().all(|m| matches!(m, CsUserMsg::Damage { health_damage: 0, .. })));
+    assert!(second.iter().all(|m| matches!(
+        m,
+        CsUserMsg::Damage {
+            health_damage: 0,
+            ..
+        }
+    )));
 }
 
 /// One command as the engine runs it: `run_usercmd`, then `post_usercmd`.

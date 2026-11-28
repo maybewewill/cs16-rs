@@ -35,14 +35,8 @@ pub struct ExceptHandler {
 #[derive(Debug, Clone)]
 pub enum Target {
     Name(String),
-    Attr {
-        value: Box<Expr>,
-        attr: String,
-    },
-    Subscript {
-        value: Box<Expr>,
-        index: Box<Expr>,
-    },
+    Attr { value: Box<Expr>, attr: String },
+    Subscript { value: Box<Expr>, index: Box<Expr> },
     Tuple(Vec<Target>),
     Starred(Box<Target>),
 }

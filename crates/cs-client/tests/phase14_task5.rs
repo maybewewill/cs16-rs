@@ -332,7 +332,10 @@ fn cl_shadows_projects_blob_shadow_for_live_players_and_hostages_and_respects_cv
         "player quad: {p_sh:?}"
     );
     let h_sh = frame.scene.shadows[1];
-    assert!((h_sh.origin.z - 1.0).abs() < 0.1, "hostage shadow on the world floor: {h_sh:?}");
+    assert!(
+        (h_sh.origin.z - 1.0).abs() < 0.1,
+        "hostage shadow on the world floor: {h_sh:?}"
+    );
     assert!(
         (h_sh.radius - (1.0 - 48.0 / 150.0) * 12.0).abs() < 0.1,
         "hostage quad: {h_sh:?}"
@@ -759,12 +762,21 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
     }
 
     // Retail puffs: grey 155..175 alpha sprites, 175..225 units wide (64 pixel sprite).
-    for t in fx.tempents.active().iter().filter(|t| t.retail_puff.is_none()) {
+    for t in fx
+        .tempents
+        .active()
+        .iter()
+        .filter(|t| t.retail_puff.is_none())
+    {
         assert_eq!(t.model, ModelRef::Client(GAS_PUFF_SPRITE));
         assert_eq!(t.render_mode, RenderMode::TransAlpha);
         if t.smoke.is_some() {
             assert!((155..=175).contains(&t.render_color[0]));
-            assert!(t.scale >= 175.0 / 64.0 && t.scale <= 225.0 / 64.0, "scale={}", t.scale);
+            assert!(
+                t.scale >= 175.0 / 64.0 && t.scale <= 225.0 / 64.0,
+                "scale={}",
+                t.scale
+            );
         }
     }
 

@@ -126,7 +126,10 @@ mod tests {
     use cs_proto48::delta::{DeltaRegistry, DeltaSchema};
 
     fn schema(name: &str) -> DeltaSchema {
-        DeltaRegistry::cs16_default().get(name).expect("in delta.lst").clone()
+        DeltaRegistry::cs16_default()
+            .get(name)
+            .expect("in delta.lst")
+            .clone()
     }
 
     /// Marks with every field of `names` set.
@@ -143,7 +146,10 @@ mod tests {
     }
 
     fn state(number: u16) -> GoldSrcEntityState {
-        GoldSrcEntityState { number, ..GoldSrcEntityState::default() }
+        GoldSrcEntityState {
+            number,
+            ..GoldSrcEntityState::default()
+        }
     }
 
     const ORIGINS: [&str; 3] = ["origin[0]", "origin[1]", "origin[2]"];
@@ -153,27 +159,50 @@ mod tests {
         let schema = schema("entity_state_player_t");
         // Client slot 2 is edict 3.
         for (current, local) in [(2, true), (0, false)] {
-            let mut marks = marked(&schema, &["origin[0]", "origin[1]", "origin[2]", "angles[1]"]);
+            let mut marks = marked(
+                &schema,
+                &["origin[0]", "origin[1]", "origin[2]", "angles[1]"],
+            );
             delta_encode("Player_Encode", current, &state(3), &state(3), &mut marks);
             for name in ORIGINS {
-                assert_eq!(is_set(&marks, name), !local, "{name} for current player {current}");
+                assert_eq!(
+                    is_set(&marks, name),
+                    !local,
+                    "{name} for current player {current}"
+                );
             }
-            assert!(is_set(&marks, "angles[1]"), "the angles are the engine's to send");
+            assert!(
+                is_set(&marks, "angles[1]"),
+                "the angles are the engine's to send"
+            );
         }
     }
 
     #[test]
     fn an_entity_that_follows_another_sends_no_origin_until_it_stops() {
         let schema = schema("entity_state_t");
-        let follower = GoldSrcEntityState { movetype: MOVETYPE_FOLLOW, aiment: 5, ..state(20) };
+        let follower = GoldSrcEntityState {
+            movetype: MOVETYPE_FOLLOW,
+            aiment: 5,
+            ..state(20)
+        };
         let mut marks = marked(&schema, &ORIGINS);
         delta_encode("Entity_Encode", 0, &state(20), &follower, &mut marks);
-        assert!(ORIGINS.iter().all(|n| !is_set(&marks, n)), "following: no origin");
+        assert!(
+            ORIGINS.iter().all(|n| !is_set(&marks, n)),
+            "following: no origin"
+        );
         // It followed entity 5 and stops: the origin goes out again though it did not change.
-        let stopped = GoldSrcEntityState { aiment: 0, ..state(20) };
+        let stopped = GoldSrcEntityState {
+            aiment: 0,
+            ..state(20)
+        };
         let mut marks = DeltaMarks::new(&schema, 0);
         delta_encode("Entity_Encode", 0, &follower, &stopped, &mut marks);
-        assert!(ORIGINS.iter().all(|n| is_set(&marks, n)), "aiment changed: origin sent");
+        assert!(
+            ORIGINS.iter().all(|n| is_set(&marks, n)),
+            "aiment changed: origin sent"
+        );
         // The same aiment changes nothing.
         let mut marks = DeltaMarks::new(&schema, 0);
         delta_encode("Entity_Encode", 0, &stopped, &stopped, &mut marks);
@@ -183,14 +212,29 @@ mod tests {
     #[test]
     fn a_parametric_mover_sends_neither_origin_nor_angles() {
         let schema = schema("entity_state_t");
-        let mover = GoldSrcEntityState { impacttime: 1.0, starttime: 2.0, ..state(20) };
-        let all = ["origin[0]", "origin[1]", "origin[2]", "angles[0]", "angles[1]", "angles[2]", "frame"];
+        let mover = GoldSrcEntityState {
+            impacttime: 1.0,
+            starttime: 2.0,
+            ..state(20)
+        };
+        let all = [
+            "origin[0]",
+            "origin[1]",
+            "origin[2]",
+            "angles[0]",
+            "angles[1]",
+            "angles[2]",
+            "frame",
+        ];
         let mut marks = marked(&schema, &all);
         delta_encode("Entity_Encode", 0, &state(20), &mover, &mut marks);
         assert!(is_set(&marks, "frame"));
         assert!(all[..6].iter().all(|n| !is_set(&marks, n)));
         // Only one of the two times: the plain delta.
-        let half = GoldSrcEntityState { impacttime: 1.0, ..state(20) };
+        let half = GoldSrcEntityState {
+            impacttime: 1.0,
+            ..state(20)
+        };
         let mut marks = marked(&schema, &all);
         delta_encode("Entity_Encode", 0, &state(20), &half, &mut marks);
         assert!(all.iter().all(|n| is_set(&marks, n)));
@@ -200,12 +244,26 @@ mod tests {
     fn a_beam_sends_the_fields_its_type_uses() {
         let schema = schema("custom_entity_state_t");
         let all = [
-            "origin[0]", "origin[1]", "origin[2]", "angles[0]", "angles[1]", "angles[2]", "skin",
-            "sequence", "animtime",
+            "origin[0]",
+            "origin[1]",
+            "origin[2]",
+            "angles[0]",
+            "angles[1]",
+            "angles[2]",
+            "skin",
+            "sequence",
+            "animtime",
         ];
         let with = |beam: u8, from_animtime: f32, to_animtime: f32| {
-            let from = GoldSrcEntityState { animtime: from_animtime, ..state(30) };
-            let to = GoldSrcEntityState { rendermode: beam | 0x40, animtime: to_animtime, ..state(30) };
+            let from = GoldSrcEntityState {
+                animtime: from_animtime,
+                ..state(30)
+            };
+            let to = GoldSrcEntityState {
+                rendermode: beam | 0x40,
+                animtime: to_animtime,
+                ..state(30)
+            };
             let mut marks = marked(&schema, &all);
             delta_encode("Custom_Encode", 0, &from, &to, &mut marks);
             all.map(|n| is_set(&marks, n))
@@ -226,7 +284,10 @@ mod tests {
             [false, false, false, false, false, false, true, true, true]
         );
         // A hose (3): nothing positional, no skin.
-        assert_eq!(with(3, 0.0, 5.0), [false, false, false, false, false, false, false, false, true]);
+        assert_eq!(
+            with(3, 0.0, 5.0),
+            [false, false, false, false, false, false, false, false, true]
+        );
         // `animtime` is compared after truncation to an integer.
         assert!(!with(BEAM_POINTS, 5.2, 5.9)[8]);
         assert!(with(BEAM_POINTS, 5.9, 6.1)[8]);

@@ -82,7 +82,10 @@ fn gap_291_spoofed_sid_steamid_and_ip_userinfo_grant_no_admin_rights() {
         "the spoofed SteamID / IP of an admin must not give the admin's flags"
     );
     // What the client IS: the in-process peer, which the listen-host entry names.
-    assert!(listen_host_flag, "the server-derived id (VALVE_ID_LOOPBACK) is what matches");
+    assert!(
+        listen_host_flag,
+        "the server-derived id (VALVE_ID_LOOPBACK) is what matches"
+    );
 }
 
 #[test]

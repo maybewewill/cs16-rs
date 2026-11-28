@@ -469,11 +469,7 @@ impl AmxxRuntime {
     }
 
     /// Dispatches `plugin_end` and clears per-map registrations and scheduled tasks.
-    pub fn on_server_deactivate(
-        &mut self,
-        eng: &mut EngineApi<'_>,
-        hooks: &mut dyn AmxxCsHooks,
-    ) {
+    pub fn on_server_deactivate(&mut self, eng: &mut EngineApi<'_>, hooks: &mut dyn AmxxCsHooks) {
         self.dispatch_forward_all(eng, hooks, "plugin_end", &[]);
         self.state.tasks.clear();
         self.state.clcmds.clear();
@@ -691,7 +687,13 @@ impl AmxxRuntime {
         slot: u8,
     ) {
         let idx_slot = usize::from(slot);
-        if self.state.authorized_slots.get(idx_slot).copied().unwrap_or(true) {
+        if self
+            .state
+            .authorized_slots
+            .get(idx_slot)
+            .copied()
+            .unwrap_or(true)
+        {
             return;
         }
         if let Some(flag) = self.state.authorized_slots.get_mut(idx_slot) {
@@ -718,9 +720,13 @@ impl AmxxRuntime {
             }
             let heap_mark = plugin.vm.heap_mark();
             let auth_addr = plugin.vm.allot_string(&authid).unwrap_or(0);
-            if let Err(err) =
-                self.call_public(idx, eng, hooks, "client_authorized", &[player_id, auth_addr])
-            {
+            if let Err(err) = self.call_public(
+                idx,
+                eng,
+                hooks,
+                "client_authorized",
+                &[player_id, auth_addr],
+            ) {
                 warn!(
                     plugin = %self.plugins[idx].name,
                     error = %err,
@@ -792,11 +798,7 @@ impl AmxxRuntime {
     }
 
     /// Dispatches `server_frame()` (`engine.inc`) and `FM_StartFrame` (Pre/Post).
-    pub fn dispatch_server_frame(
-        &mut self,
-        eng: &mut EngineApi<'_>,
-        hooks: &mut dyn AmxxCsHooks,
-    ) {
+    pub fn dispatch_server_frame(&mut self, eng: &mut EngineApi<'_>, hooks: &mut dyn AmxxCsHooks) {
         let _ = self.dispatch_fm_forward(eng, hooks, fm_forward::FM_START_FRAME, false, &[]);
         for idx in 0..self.plugins.len() {
             if self.plugins[idx].is_running() && self.plugins[idx].has_server_frame {
@@ -1259,7 +1261,11 @@ impl AmxxRuntime {
             eng,
             hooks,
             "grenade_throw",
-            &[i32::from(slot) + 1, i32::from(grenade_ent), i32::from(weapon_id)],
+            &[
+                i32::from(slot) + 1,
+                i32::from(grenade_ent),
+                i32::from(weapon_id),
+            ],
         );
     }
 
@@ -2183,7 +2189,11 @@ impl AmxxRuntime {
         self.state.current_argv = argv.to_vec();
         let player_id = i32::from(slot) + 1;
         let chat_payload = if argv.len() >= 2 {
-            argv[1..].join(" ").trim().trim_matches('"').to_ascii_lowercase()
+            argv[1..]
+                .join(" ")
+                .trim()
+                .trim_matches('"')
+                .to_ascii_lowercase()
         } else {
             String::new()
         };
@@ -2200,13 +2210,7 @@ impl AmxxRuntime {
         let mut handled = false;
         for (plugin_idx, callback, req_flags, cid) in matching {
             let level = if req_flags == -1 { 0 } else { req_flags };
-            match self.call_public(
-                plugin_idx,
-                eng,
-                hooks,
-                &callback,
-                &[player_id, level, cid],
-            ) {
+            match self.call_public(plugin_idx, eng, hooks, &callback, &[player_id, level, cid]) {
                 Ok(Some(ret)) if ret >= PLUGIN_HANDLED => {
                     handled = true;
                     break;
@@ -2656,9 +2660,7 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
             .on_server_activate_precache(eng, &mut self.inner);
         self.inner.server_activate(eng);
         self.runtime.on_server_activate_init(eng, &mut self.inner);
-        let unhandled = self
-            .runtime
-            .drain_pending_server_cmds(eng, &mut self.inner);
+        let unhandled = self.runtime.drain_pending_server_cmds(eng, &mut self.inner);
         for argv in unhandled {
             let _ = self.inner.server_command(eng, &argv);
         }
@@ -2694,9 +2696,9 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
         }
         let keep = self.inner.spawn_entity(eng, id, classname, keys);
         if keep {
-            let _ = self
-                .runtime
-                .dispatch_ham_spawn(eng, &mut self.inner, id.index, classname, true);
+            let _ =
+                self.runtime
+                    .dispatch_ham_spawn(eng, &mut self.inner, id.index, classname, true);
             let _ = self
                 .runtime
                 .dispatch_pfn_spawn(eng, &mut self.inner, id.index, true);
@@ -2707,9 +2709,12 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
 
     fn client_connect(&mut self, eng: &mut EngineApi<'_>, slot: u8) -> Result<(), String> {
         let player_id = i32::from(slot) + 1;
-        let ret =
-            self.runtime
-                .dispatch_forward_stop(eng, &mut self.inner, "client_connect", &[player_id]);
+        let ret = self.runtime.dispatch_forward_stop(
+            eng,
+            &mut self.inner,
+            "client_connect",
+            &[player_id],
+        );
         if ret >= PLUGIN_HANDLED {
             return Err("Rejected by AMX Mod X plugin".to_string());
         }
@@ -2723,7 +2728,12 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
     }
 
     fn client_put_in_server(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
-        if let Some(flag) = self.runtime.state.connected_slots.get_mut(usize::from(slot)) {
+        if let Some(flag) = self
+            .runtime
+            .state
+            .connected_slots
+            .get_mut(usize::from(slot))
+        {
             *flag = true;
         }
         self.inner.client_put_in_server(eng, slot);
@@ -2755,12 +2765,8 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
 
     fn client_userinfo_changed(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
         let player_id = i32::from(slot) + 1;
-        self.runtime.dispatch_forward_all(
-            eng,
-            &mut self.inner,
-            "client_infochanged",
-            &[player_id],
-        );
+        self.runtime
+            .dispatch_forward_all(eng, &mut self.inner, "client_infochanged", &[player_id]);
         self.inner.client_userinfo_changed(eng, slot);
         self.flush_pending_events(eng);
     }
@@ -2800,9 +2806,7 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
     fn start_frame(&mut self, eng: &mut EngineApi<'_>, frametime: f32) {
         self.runtime.tick_tasks(eng, &mut self.inner);
         self.runtime.dispatch_server_frame(eng, &mut self.inner);
-        let unhandled = self
-            .runtime
-            .drain_pending_server_cmds(eng, &mut self.inner);
+        let unhandled = self.runtime.drain_pending_server_cmds(eng, &mut self.inner);
         for argv in unhandled {
             let _ = self.inner.server_command(eng, &argv);
         }
@@ -2811,10 +2815,7 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
     }
 
     fn think(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
-        let classname = eng
-            .ent(id)
-            .map(|v| v.classname.clone())
-            .unwrap_or_default();
+        let classname = eng.ent(id).map(|v| v.classname.clone()).unwrap_or_default();
         let pre_eng =
             self.runtime
                 .dispatch_engine_think(eng, &mut self.inner, id.index, &classname, false);
@@ -2823,12 +2824,16 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
                 .dispatch_ham_think(eng, &mut self.inner, id.index, &classname, false);
         if pre_eng < HAM_SUPERCEDE && pre_ham < HAM_SUPERCEDE {
             self.inner.think(eng, id);
-            let _ = self
-                .runtime
-                .dispatch_ham_think(eng, &mut self.inner, id.index, &classname, true);
-            let _ = self
-                .runtime
-                .dispatch_engine_think(eng, &mut self.inner, id.index, &classname, true);
+            let _ =
+                self.runtime
+                    .dispatch_ham_think(eng, &mut self.inner, id.index, &classname, true);
+            let _ = self.runtime.dispatch_engine_think(
+                eng,
+                &mut self.inner,
+                id.index,
+                &classname,
+                true,
+            );
         }
         self.flush_pending_events(eng);
     }

@@ -1287,12 +1287,10 @@ mod tests {
     "#;
 
     fn buy_on_map(map: &str, key: Key) -> Option<String> {
-        let vfs = Vfs::from_memory([
-            (
-                "resource/UI/BuyEquipment_CT.res".to_string(),
-                BUY_EQUIP_CT_RES.as_bytes().to_vec(),
-            ),
-        ]);
+        let vfs = Vfs::from_memory([(
+            "resource/UI/BuyEquipment_CT.res".to_string(),
+            BUY_EQUIP_CT_RES.as_bytes().to_vec(),
+        )]);
         let mut rt = VguiRuntime::new();
         rt.insert_res("resource/UI/BuyEquipment_CT.res", BUY_EQUIP_CT_RES);
         let mut menu = BuyClassTeamMenuUi::default();
@@ -1303,8 +1301,14 @@ mod tests {
 
     #[test]
     fn gap_174_defuser_is_disabled_off_de_maps_and_enabled_on_de_maps() {
-        assert_eq!(buy_on_map("de_dust2", Key::Num2).as_deref(), Some("defuser"));
-        assert_eq!(buy_on_map("maps/de_dust2.bsp", Key::Num2).as_deref(), Some("defuser"));
+        assert_eq!(
+            buy_on_map("de_dust2", Key::Num2).as_deref(),
+            Some("defuser")
+        );
+        assert_eq!(
+            buy_on_map("maps/de_dust2.bsp", Key::Num2).as_deref(),
+            Some("defuser")
+        );
         assert_eq!(buy_on_map("cs_office", Key::Num2), None);
         assert_eq!(buy_on_map("as_oilrig", Key::Num2), None);
         // Unrestricted buttons are unaffected.

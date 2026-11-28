@@ -69,7 +69,11 @@ pub(crate) fn pm_create_stuck_table() -> [Vec3; STUCK_TABLE_LEN] {
 }
 
 /// `PM_GetRandomStuckOffsets` (1695): returns the table index used and the offset.
-pub(crate) fn pm_get_random_stuck_offsets(sh: &mut PmShared, player_index: i32, server: bool) -> (usize, Vec3) {
+pub(crate) fn pm_get_random_stuck_offsets(
+    sh: &mut PmShared,
+    player_index: i32,
+    server: bool,
+) -> (usize, Vec3) {
     let last = &mut sh.stuck_last[slot(player_index)][usize::from(server)];
     let idx = *last;
     *last = last.wrapping_add(1);
@@ -165,7 +169,9 @@ pub(crate) fn pm_check_stuck(c: &mut PmCtx<'_>) -> bool {
 
     // If player is flailing while stuck in another player (should never happen), then see
     //  if we can't "unstick" them forceably.
-    if (i32::from(c.pm.cmd.buttons) & (IN_JUMP | IN_DUCK | IN_ATTACK)) != 0 && c.w.physent_is_player(hitent) {
+    if (i32::from(c.pm.cmd.buttons) & (IN_JUMP | IN_DUCK | IN_ATTACK)) != 0
+        && c.w.physent_is_player(hitent)
+    {
         let xystep = 8.0f32;
         let zstep = 18.0f32;
         let xyminmax = xystep;
@@ -197,8 +203,8 @@ pub(crate) fn pm_check_stuck(c: &mut PmCtx<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pm::types::{PlayerMove, PmTrace, PmWorld};
     use crate::pm::pm_init;
+    use crate::pm::types::{PlayerMove, PmTrace, PmWorld};
 
     #[test]
     fn stuck_table_has_the_source_order() {
@@ -239,7 +245,11 @@ mod tests {
         }
         fn test_player_position(&mut self, _o: Vec3, pos: Vec3, _h: i32) -> (i32, PmTrace) {
             self.tests += 1;
-            let hit = if self.free.contains(&pos) { -1 } else { self.hit };
+            let hit = if self.free.contains(&pos) {
+                -1
+            } else {
+                self.hit
+            };
             let mut t = PmTrace::miss(pos);
             t.ent = hit;
             (hit, t)
@@ -286,7 +296,16 @@ mod tests {
             server,
             ..PlayerMove::default()
         };
-        (pm, pm_init(None), StuckWorld { free, time: 10.0, tests: 0, hit: 3 })
+        (
+            pm,
+            pm_init(None),
+            StuckWorld {
+                free,
+                time: 10.0,
+                tests: 0,
+                hit: 3,
+            },
+        )
     }
 
     #[test]
@@ -296,14 +315,22 @@ mod tests {
         // Only table[28] is free (index >= 27: the origin is copied); attempt n tests table[n - 1].
         let (mut pm, mut sh, mut w) = setup(true, vec![base + t[28]]);
         for expected_next in 1..=29 {
-            let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+            let mut c = PmCtx {
+                pm: &mut pm,
+                sh: &mut sh,
+                w: &mut w,
+            };
             let stuck = pm_check_stuck(&mut c);
             if expected_next < 29 {
                 assert!(stuck, "attempt {expected_next}");
                 assert_eq!(sh.stuck_last[0][1], expected_next);
                 assert_eq!(pm.origin, base);
                 // A second call in the same instant is "too soon": nothing advances.
-                let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+                let mut c = PmCtx {
+                    pm: &mut pm,
+                    sh: &mut sh,
+                    w: &mut w,
+                };
                 assert!(pm_check_stuck(&mut c));
                 assert_eq!(sh.stuck_last[0][1], expected_next);
                 w.time += 0.1;
@@ -323,7 +350,11 @@ mod tests {
         let base = Vec3::new(10.0, 20.0, 30.0);
         let t = pm_create_stuck_table();
         let (mut pm, mut sh, mut w) = setup(true, vec![base + t[0]]);
-        let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+        let mut c = PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        };
         assert!(!pm_check_stuck(&mut c));
         assert_eq!(pm.origin, base, "index 0 < 27: the origin is not moved");
     }
@@ -335,14 +366,26 @@ mod tests {
         // Stuck in the world (hitent 0): the client loop finds table[19] after 20 tries.
         let (mut pm, mut sh, mut w) = setup(false, vec![base + t[19]]);
         w.hit = 0;
-        let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+        let mut c = PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        };
         assert!(!pm_check_stuck(&mut c));
         assert_eq!(pm.origin, base + t[19]);
-        assert_eq!(w.tests, 1 + 20, "one test of the origin, then table[0..=19]");
+        assert_eq!(
+            w.tests,
+            1 + 20,
+            "one test of the origin, then table[0..=19]"
+        );
 
         // Stuck in a model-less non-world entity: the client loop does not run, only the timed path.
         let (mut pm, mut sh, mut w) = setup(false, vec![base + t[19]]);
-        let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+        let mut c = PmCtx {
+            pm: &mut pm,
+            sh: &mut sh,
+            w: &mut w,
+        };
         assert!(pm_check_stuck(&mut c));
         assert_eq!(pm.origin, base);
     }

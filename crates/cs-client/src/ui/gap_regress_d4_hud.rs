@@ -403,7 +403,7 @@ fn gap_184_hud_chat_notify_killfeed_stride_no_overlap_at_1080p_1440p() {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
         let ctx = egui::Context::default();
         let _ = crate::ui::vgui2::fallback_text::take_painted();
-    ctx.begin_pass(egui::RawInput {
+        ctx.begin_pass(egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
         });

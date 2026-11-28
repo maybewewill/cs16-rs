@@ -109,10 +109,18 @@ impl PyKey {
             PyVal::Bool(b) => Some(Self::Int(i64::from(*b))),
             PyVal::Int(n) => Some(Self::Int(*n)),
             PyVal::Float(f) => {
-                if f.fract() == 0.0 && f.is_finite() && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
+                if f.fract() == 0.0
+                    && f.is_finite()
+                    && *f >= i64::MIN as f64
+                    && *f <= i64::MAX as f64
+                {
                     Some(Self::Int(*f as i64))
                 } else {
-                    let bits = if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() };
+                    let bits = if *f == 0.0 {
+                        0.0f64.to_bits()
+                    } else {
+                        f.to_bits()
+                    };
                     Some(Self::FloatBits(bits))
                 }
             }
@@ -292,10 +300,12 @@ impl HeapObj {
                     .iter()
                     .fold(0usize, |acc, v| acc.saturating_add(v.approx_size())),
             ),
-            Self::Dict(entries) => 64usize.saturating_add(entries.iter().fold(0usize, |acc, (k, v)| {
-                acc.saturating_add(k.approx_size())
-                    .saturating_add(v.approx_size())
-            })),
+            Self::Dict(entries) => {
+                64usize.saturating_add(entries.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(k.approx_size())
+                        .saturating_add(v.approx_size())
+                }))
+            }
             Self::Set(items) => 48usize.saturating_add(
                 items
                     .iter()
@@ -322,10 +332,12 @@ impl HeapObj {
                     acc.saturating_add(24usize.saturating_add(k.len()))
                         .saturating_add(v.approx_size())
                 })),
-            Self::Instance(i) => 64usize.saturating_add(i.attrs.iter().fold(0usize, |acc, (k, v)| {
-                acc.saturating_add(24usize.saturating_add(k.len()))
-                    .saturating_add(v.approx_size())
-            })),
+            Self::Instance(i) => {
+                64usize.saturating_add(i.attrs.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(24usize.saturating_add(k.len()))
+                        .saturating_add(v.approx_size())
+                }))
+            }
             Self::Native(NativeObjKind::Module { attrs, .. }) => {
                 64usize.saturating_add(attrs.iter().fold(0usize, |acc, (k, v)| {
                     acc.saturating_add(24usize.saturating_add(k.len()))

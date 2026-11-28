@@ -59,7 +59,9 @@ impl PvsTable {
         let vis_leafs = bsp
             .models
             .first()
-            .map_or(bsp.leafs.len().saturating_sub(1), |m| m.vis_leafs.max(0) as usize)
+            .map_or(bsp.leafs.len().saturating_sub(1), |m| {
+                m.vis_leafs.max(0) as usize
+            })
             .min(bsp.leafs.len().saturating_sub(1));
         if vis_leafs == 0 || vis_leafs > MAX_PVS_LEAFS {
             return None;
@@ -71,7 +73,9 @@ impl PvsTable {
         let fill_all_visible = |row: &mut [u64]| {
             row.fill(u64::MAX);
             let rem = vis_leafs & 63;
-            if rem != 0 && let Some(last) = row.last_mut() {
+            if rem != 0
+                && let Some(last) = row.last_mut()
+            {
                 *last = (1u64 << rem) - 1;
             }
         };
@@ -414,7 +418,8 @@ impl ServerMap {
     /// Size of the PAS table in bytes, and the row ORs its build did; for tests.
     #[cfg(test)]
     fn pas_size(&self) -> Option<(usize, u64)> {
-        self.pas().map(|p| (p.rows.len() * std::mem::size_of::<u64>(), p.or_rows))
+        self.pas()
+            .map(|p| (p.rows.len() * std::mem::size_of::<u64>(), p.or_rows))
     }
 
     /// A map around `bsp` without a file behind it, for tests.
@@ -676,11 +681,7 @@ mod tests {
             } else {
                 let row = row.expect("leaf with vis_offset >= 0 has a row");
                 for (n, &exp) in expected.iter().enumerate().take(table.vis_leafs) {
-                    assert_eq!(
-                        crate::world::pvs_bit(row, n),
-                        exp,
-                        "leaf {leaf} bit {n}"
-                    );
+                    assert_eq!(crate::world::pvs_bit(row, n), exp, "leaf {leaf} bit {n}");
                 }
             }
         }
@@ -699,7 +700,12 @@ mod tests {
             let pvs = bsp.decompress_pvs(from);
             for n in (0..vis_leafs).filter(|&n| pvs[n]) {
                 seen += 1;
-                assert_eq!(map.pas_leaf_audible(from, n + 1), Some(true), "leaf {from} sees {}", n + 1);
+                assert_eq!(
+                    map.pas_leaf_audible(from, n + 1),
+                    Some(true),
+                    "leaf {from} sees {}",
+                    n + 1
+                );
             }
             heard_only += (0..vis_leafs)
                 .filter(|&n| !pvs[n] && map.pas_leaf_audible(from, n + 1) == Some(true))
@@ -718,7 +724,10 @@ mod tests {
             let leafs = bsp.leafs.len();
             let (bytes, or_rows) = map.pas_size().expect("the map has visibility data");
             let max_bytes = leafs * (leafs.div_ceil(64) * std::mem::size_of::<u64>());
-            assert!(bytes <= max_bytes, "{name}: {bytes} bytes for {leafs} leafs");
+            assert!(
+                bytes <= max_bytes,
+                "{name}: {bytes} bytes for {leafs} leafs"
+            );
             println!("{name} PAS: {leafs} leafs, {bytes} bytes, {or_rows} row ORs");
         }
     }
@@ -738,7 +747,10 @@ mod tests {
         let t = origin_of("info_player_deathmatch");
         let ct = origin_of("info_player_start");
         // The PAS is not the whole map: the two spawns do not hear each other.
-        assert!(!map.can_hear_point(t, ct), "T spawn sound reaches the CT spawn");
+        assert!(
+            !map.can_hear_point(t, ct),
+            "T spawn sound reaches the CT spawn"
+        );
         assert!(!map.can_hear_point(ct, t));
         assert!(map.can_hear_point(t, t));
         // A point in solid (leaf 0) is heard everywhere.

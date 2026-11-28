@@ -164,7 +164,9 @@ fn parse_string_literal_list(attr: TokenStream, macro_name: &str) -> Result<Vec<
             }
             TokenTree::Literal(lit) => {
                 if expect_comma {
-                    return Err(format!("expected `,` between literals in #[{macro_name}(...)]"));
+                    return Err(format!(
+                        "expected `,` between literals in #[{macro_name}(...)]"
+                    ));
                 }
                 let raw = lit.to_string();
                 let parsed = parse_string_literal(&raw).ok_or_else(|| {
@@ -250,9 +252,7 @@ pub fn cs_mod_hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     let phase_raw = match groups[1].as_slice() {
         [TokenTree::Ident(id)] => id.to_string(),
         _ => {
-            return compile_error(
-                "second argument of #[cs_mod_hook] must be `pre` or `post`",
-            );
+            return compile_error("second argument of #[cs_mod_hook] must be `pre` or `post`");
         }
     };
     let priority: i32 = if groups.len() == 3 {
@@ -376,33 +376,63 @@ mod tests {
 
     #[test]
     fn canonical_hook_accepts_pascal_and_snake_case_for_all_v2_hooks() {
-        assert_eq!(canonical_hook_name("PlayerTakeDamage"), Some("player_take_damage"));
-        assert_eq!(canonical_hook_name("player_take_damage"), Some("player_take_damage"));
-        assert_eq!(canonical_hook_name("take_damage"), Some("player_take_damage"));
-        assert_eq!(canonical_hook_name("PlayersShouldCollide"), Some("players_should_collide"));
+        assert_eq!(
+            canonical_hook_name("PlayerTakeDamage"),
+            Some("player_take_damage")
+        );
+        assert_eq!(
+            canonical_hook_name("player_take_damage"),
+            Some("player_take_damage")
+        );
+        assert_eq!(
+            canonical_hook_name("take_damage"),
+            Some("player_take_damage")
+        );
+        assert_eq!(
+            canonical_hook_name("PlayersShouldCollide"),
+            Some("players_should_collide")
+        );
         assert_eq!(canonical_hook_name("CanBuyItem"), Some("can_buy_item"));
-        assert_eq!(canonical_hook_name("CanHavePlayerItem"), Some("can_have_player_item"));
+        assert_eq!(
+            canonical_hook_name("CanHavePlayerItem"),
+            Some("can_have_player_item")
+        );
         assert_eq!(canonical_hook_name("WeaponDeploy"), Some("weapon_deploy"));
-        assert_eq!(canonical_hook_name("WeaponPrimaryAttack"), Some("weapon_primary_attack"));
+        assert_eq!(
+            canonical_hook_name("WeaponPrimaryAttack"),
+            Some("weapon_primary_attack")
+        );
         assert_eq!(canonical_hook_name("WeaponReload"), Some("weapon_reload"));
         assert_eq!(canonical_hook_name("PlayerSay"), Some("player_say"));
         assert_eq!(canonical_hook_name("MenuSelect"), Some("menu_select"));
-        assert_eq!(canonical_hook_name("FreezeTimeEnd"), Some("freeze_time_end"));
+        assert_eq!(
+            canonical_hook_name("FreezeTimeEnd"),
+            Some("freeze_time_end")
+        );
         assert_eq!(canonical_hook_name("RoundStart"), Some("round_start"));
         assert_eq!(canonical_hook_name("RoundEnd"), Some("round_end"));
         assert_eq!(canonical_hook_name("BombPlanted"), Some("bomb_planted"));
         assert_eq!(canonical_hook_name("BombDefused"), Some("bomb_defused"));
-        assert_eq!(canonical_hook_name("HostageRescued"), Some("hostage_rescued"));
+        assert_eq!(
+            canonical_hook_name("HostageRescued"),
+            Some("hostage_rescued")
+        );
         assert_eq!(canonical_hook_name("GrenadeThrow"), Some("grenade_throw"));
         assert_eq!(canonical_hook_name("start_frame"), Some("start_frame"));
-        assert_eq!(canonical_hook_name("eng_emit_sound"), Some("eng_emit_sound"));
+        assert_eq!(
+            canonical_hook_name("eng_emit_sound"),
+            Some("eng_emit_sound")
+        );
         assert_eq!(canonical_hook_name("nonexistent_hook"), None);
     }
 
     #[test]
     fn string_literal_parser_handles_escapes() {
         assert_eq!(parse_string_literal("\"/guns\"").as_deref(), Some("/guns"));
-        assert_eq!(parse_string_literal("\"amx_kick\"").as_deref(), Some("amx_kick"));
+        assert_eq!(
+            parse_string_literal("\"amx_kick\"").as_deref(),
+            Some("amx_kick")
+        );
         assert_eq!(parse_string_literal("\"a\\\"b\"").as_deref(), Some("a\"b"));
         assert_eq!(parse_string_literal("123"), None);
     }

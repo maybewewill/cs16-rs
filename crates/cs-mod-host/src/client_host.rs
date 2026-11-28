@@ -47,12 +47,21 @@ impl ClientModHost {
         }
     }
 
-    pub fn load_client_mod(&mut self, manifest: ModManifest, wasm_or_wat: &[u8]) -> Result<(), String> {
+    pub fn load_client_mod(
+        &mut self,
+        manifest: ModManifest,
+        wasm_or_wat: &[u8],
+    ) -> Result<(), String> {
         let id = manifest.id.clone();
         self.unload_mod(&id);
         let mut instance = self
             .runtime
-            .instantiate(&id, wasm_or_wat, manifest.permissions, manifest.max_memory_bytes)
+            .instantiate(
+                &id,
+                wasm_or_wat,
+                manifest.permissions,
+                manifest.max_memory_bytes,
+            )
             .map_err(|e| e.to_string())?;
         let snap = EngineSnapshot::default();
         let ev = ActiveEvent::default();
@@ -105,7 +114,12 @@ impl ClientModHost {
         }
     }
 
-    fn apply_outcome(&mut self, id: &str, storage_writes: Vec<(String, Option<String>)>, ops: Vec<EngineOp>) {
+    fn apply_outcome(
+        &mut self,
+        id: &str,
+        storage_writes: Vec<(String, Option<String>)>,
+        ops: Vec<EngineOp>,
+    ) {
         if let Some(m) = self.mods.get_mut(id) {
             Self::apply_storage_writes(&mut m.storage, storage_writes);
         }

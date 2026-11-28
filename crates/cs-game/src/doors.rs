@@ -8,8 +8,7 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::entity::{
-    DoorBlockSource, FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType,
-    with_entity,
+    DoorBlockSource, FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, with_entity,
 };
 use crate::menus::atoi;
 use crate::player::{ATTN_NORM, PITCH_NORM, dmg, player_slot};
@@ -50,7 +49,13 @@ impl LockSounds {
 
     /// `PlayLockSounds(pev, &m_ls, flocked, fbutton)` (mp.dll `0x1006E7C0`): the locked or the
     /// unlocked sound on `CHAN_ITEM` at full volume, then none for 3 s (0.5 s for a button).
-    pub(crate) fn play(&mut self, eng: &mut EngineApi<'_>, id: EdictId, locked: bool, button: bool) {
+    pub(crate) fn play(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        locked: bool,
+        button: bool,
+    ) {
         let sample = if locked { self.locked } else { self.unlocked };
         let now = eng.time();
         if let Some(s) = sample
@@ -86,7 +91,9 @@ fn start_moving_sound(
     } else {
         (DoorState::GoingUp, DoorState::GoingDown)
     };
-    let silent = eng.ent(id).is_none_or(|v| v.spawnflags & SF_DOOR_SILENT != 0);
+    let silent = eng
+        .ent(id)
+        .is_none_or(|v| v.spawnflags & SF_DOOR_SILENT != 0);
     if prev != reverse
         && !silent
         && prev != same
@@ -99,7 +106,10 @@ fn start_moving_sound(
 /// `DoorHitTop` / `DoorHitBottom`: "stop the moving sound, play the arrived sound" unless
 /// the door is silent.
 fn arrived_sounds(eng: &mut EngineApi<'_>, id: EdictId, moving: Option<&str>, stop: Option<&str>) {
-    if eng.ent(id).is_none_or(|v| v.spawnflags & SF_DOOR_SILENT != 0) {
+    if eng
+        .ent(id)
+        .is_none_or(|v| v.spawnflags & SF_DOOR_SILENT != 0)
+    {
         return;
     }
     if let Some(s) = moving {

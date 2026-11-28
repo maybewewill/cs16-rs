@@ -348,23 +348,79 @@ pub fn raycast_player_hitboxes(
     // Crouched hull: z in [-18, +18], head at z in [+6, +18].
     let boxes: [(Vec3, Vec3, HitGroup); 7] = if crouched {
         [
-            (Vec3::new(-5.5, -5.5, 5.5), Vec3::new(5.5, 5.5, 18.0), HitGroup::Head),
-            (Vec3::new(-8.5, -10.5, -4.0), Vec3::new(8.5, 10.5, 5.5), HitGroup::Chest),
-            (Vec3::new(-8.0, -9.0, -10.0), Vec3::new(8.0, 9.0, -4.0), HitGroup::Stomach),
-            (Vec3::new(-5.5, 10.5, -5.0), Vec3::new(5.5, 15.5, 5.0), HitGroup::LeftArm),
-            (Vec3::new(-5.5, -15.5, -5.0), Vec3::new(5.5, -10.5, 5.0), HitGroup::RightArm),
-            (Vec3::new(-8.0, 0.0, -18.0), Vec3::new(8.0, 9.5, -10.0), HitGroup::LeftLeg),
-            (Vec3::new(-8.0, -9.5, -18.0), Vec3::new(8.0, 0.0, -10.0), HitGroup::RightLeg),
+            (
+                Vec3::new(-5.5, -5.5, 5.5),
+                Vec3::new(5.5, 5.5, 18.0),
+                HitGroup::Head,
+            ),
+            (
+                Vec3::new(-8.5, -10.5, -4.0),
+                Vec3::new(8.5, 10.5, 5.5),
+                HitGroup::Chest,
+            ),
+            (
+                Vec3::new(-8.0, -9.0, -10.0),
+                Vec3::new(8.0, 9.0, -4.0),
+                HitGroup::Stomach,
+            ),
+            (
+                Vec3::new(-5.5, 10.5, -5.0),
+                Vec3::new(5.5, 15.5, 5.0),
+                HitGroup::LeftArm,
+            ),
+            (
+                Vec3::new(-5.5, -15.5, -5.0),
+                Vec3::new(5.5, -10.5, 5.0),
+                HitGroup::RightArm,
+            ),
+            (
+                Vec3::new(-8.0, 0.0, -18.0),
+                Vec3::new(8.0, 9.5, -10.0),
+                HitGroup::LeftLeg,
+            ),
+            (
+                Vec3::new(-8.0, -9.5, -18.0),
+                Vec3::new(8.0, 0.0, -10.0),
+                HitGroup::RightLeg,
+            ),
         ]
     } else {
         [
-            (Vec3::new(-5.5, -5.5, 19.0), Vec3::new(5.5, 5.5, 34.0), HitGroup::Head),
-            (Vec3::new(-8.5, -10.5, 4.0), Vec3::new(8.5, 10.5, 19.0), HitGroup::Chest),
-            (Vec3::new(-8.0, -9.5, -6.0), Vec3::new(8.0, 9.5, 4.0), HitGroup::Stomach),
-            (Vec3::new(-5.0, 10.5, 2.0), Vec3::new(5.0, 15.5, 18.0), HitGroup::LeftArm),
-            (Vec3::new(-5.0, -15.5, 2.0), Vec3::new(5.0, -10.5, 18.0), HitGroup::RightArm),
-            (Vec3::new(-7.5, 0.0, -36.0), Vec3::new(7.5, 9.5, -6.0), HitGroup::LeftLeg),
-            (Vec3::new(-7.5, -9.5, -36.0), Vec3::new(7.5, 0.0, -6.0), HitGroup::RightLeg),
+            (
+                Vec3::new(-5.5, -5.5, 19.0),
+                Vec3::new(5.5, 5.5, 34.0),
+                HitGroup::Head,
+            ),
+            (
+                Vec3::new(-8.5, -10.5, 4.0),
+                Vec3::new(8.5, 10.5, 19.0),
+                HitGroup::Chest,
+            ),
+            (
+                Vec3::new(-8.0, -9.5, -6.0),
+                Vec3::new(8.0, 9.5, 4.0),
+                HitGroup::Stomach,
+            ),
+            (
+                Vec3::new(-5.0, 10.5, 2.0),
+                Vec3::new(5.0, 15.5, 18.0),
+                HitGroup::LeftArm,
+            ),
+            (
+                Vec3::new(-5.0, -15.5, 2.0),
+                Vec3::new(5.0, -10.5, 18.0),
+                HitGroup::RightArm,
+            ),
+            (
+                Vec3::new(-7.5, 0.0, -36.0),
+                Vec3::new(7.5, 9.5, -6.0),
+                HitGroup::LeftLeg,
+            ),
+            (
+                Vec3::new(-7.5, -9.5, -36.0),
+                Vec3::new(7.5, 0.0, -6.0),
+                HitGroup::RightLeg,
+            ),
         ]
     };
 

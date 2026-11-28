@@ -278,7 +278,13 @@ impl MenuManager {
     }
 
     /// Renders `menu_id` at `page` for `slot`, recording ownership so `menuselect` routes safely.
-    pub fn display(&mut self, slot: u8, menu_id: u32, page: u16, time_sec: i8) -> Option<RenderedMenu> {
+    pub fn display(
+        &mut self,
+        slot: u8,
+        menu_id: u32,
+        page: u16,
+        time_sec: i8,
+    ) -> Option<RenderedMenu> {
         if usize::from(slot) >= self.active.len() {
             return None;
         }
@@ -360,7 +366,10 @@ impl MenuManager {
                 if menu.no_colors {
                     text.push_str(&format!("{key_num}. {}\n", item.label));
                 } else {
-                    text.push_str(&format!("{}{key_num}.\\w {}\n", menu.number_color, item.label));
+                    text.push_str(&format!(
+                        "{}{key_num}.\\w {}\n",
+                        menu.number_color, item.label
+                    ));
                 }
             } else if menu.no_colors {
                 text.push_str(&format!("{key_num}. {}\n", item.label));
@@ -438,7 +447,11 @@ impl MenuManager {
 
     /// Processes `menuselect <choice>` (`1..=10`, where `10` is key `0`).
     pub fn handle_menuselect(&mut self, slot: u8, choice: i32) -> MenuSelectOutcome {
-        let Some(active) = self.active.get(usize::from(slot)).and_then(Option::as_ref).cloned()
+        let Some(active) = self
+            .active
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .cloned()
         else {
             return MenuSelectOutcome::NotOwned;
         };
@@ -465,17 +478,23 @@ impl MenuManager {
 
         // Key 8 = Back, Key 9 = More (when paginated)
         if choice == 8 && active.has_back {
-            if let Some(rendered) =
-                self.display(slot, active.menu_id, active.page.saturating_sub(1), active.time_sec)
-            {
+            if let Some(rendered) = self.display(
+                slot,
+                active.menu_id,
+                active.page.saturating_sub(1),
+                active.time_sec,
+            ) {
                 return MenuSelectOutcome::PageTurned(rendered);
             }
             return MenuSelectOutcome::Ignored;
         }
         if choice == 9 && active.has_next {
-            if let Some(rendered) =
-                self.display(slot, active.menu_id, active.page.saturating_add(1), active.time_sec)
-            {
+            if let Some(rendered) = self.display(
+                slot,
+                active.menu_id,
+                active.page.saturating_add(1),
+                active.time_sec,
+            ) {
                 return MenuSelectOutcome::PageTurned(rendered);
             }
             return MenuSelectOutcome::Ignored;
@@ -680,7 +699,9 @@ impl LangCatalog {
             self.slot_langs[idx] = Some(code.clone());
             code
         } else {
-            self.slot_langs[idx].clone().unwrap_or_else(|| self.server_lang.clone())
+            self.slot_langs[idx]
+                .clone()
+                .unwrap_or_else(|| self.server_lang.clone())
         }
     }
 
@@ -725,7 +746,10 @@ impl LangCatalog {
         &self.persisted_overrides
     }
 
-    pub fn load_persisted_overrides(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
+    pub fn load_persisted_overrides(
+        &mut self,
+        entries: impl IntoIterator<Item = (String, String)>,
+    ) {
         for (id, lang) in entries {
             if let Some(code) = normalize_lang_code(&lang) {
                 self.persisted_overrides.insert(id, code);
@@ -744,7 +768,10 @@ impl LangCatalog {
         if let Some(val) = self.tables.get(&self.server_lang).and_then(|m| m.get(key)) {
             return Some(val.as_str());
         }
-        self.tables.get("en").and_then(|m| m.get(key)).map(String::as_str)
+        self.tables
+            .get("en")
+            .and_then(|m| m.get(key))
+            .map(String::as_str)
     }
 
     /// Translates `key` for `slot` (`None` = server default `amx_language`) with named and/or
@@ -1056,15 +1083,16 @@ impl AdminRegistry {
             let password = tokens[1].clone();
             let access_flags = AdminFlags::parse_str(&tokens[2]);
             let acc = tokens.get(3).map(String::as_str).unwrap_or("");
-            let auth_kind = if acc.contains('c') || auth.starts_with("STEAM_") || auth.starts_with("VALVE_") {
-                AdminAuthKind::SteamId
-            } else if acc.contains('d') || is_ip_or_cidr(&auth) {
-                AdminAuthKind::IpOrCidr
-            } else if acc.contains('b') {
-                AdminAuthKind::ClanTag
-            } else {
-                AdminAuthKind::Name
-            };
+            let auth_kind =
+                if acc.contains('c') || auth.starts_with("STEAM_") || auth.starts_with("VALVE_") {
+                    AdminAuthKind::SteamId
+                } else if acc.contains('d') || is_ip_or_cidr(&auth) {
+                    AdminAuthKind::IpOrCidr
+                } else if acc.contains('b') {
+                    AdminAuthKind::ClanTag
+                } else {
+                    AdminAuthKind::Name
+                };
             let skip_password = acc.contains('e') || password.is_empty();
             let case_sensitive = acc.contains('k');
             let kick_on_bad_password = acc.contains('a');
@@ -1325,8 +1353,7 @@ fn split_quoted_tokens(line: &str) -> Vec<String> {
 
 fn is_ip_or_cidr(s: &str) -> bool {
     if let Some((ip_part, prefix_part)) = s.split_once('/') {
-        ip_part.parse::<Ipv4Addr>().is_ok()
-            && prefix_part.parse::<u8>().is_ok_and(|p| p <= 32)
+        ip_part.parse::<Ipv4Addr>().is_ok() && prefix_part.parse::<u8>().is_ok_and(|p| p <= 32)
     } else {
         s.parse::<Ipv4Addr>().is_ok()
     }
@@ -1429,7 +1456,13 @@ impl NVaultStore {
             .map(|e| (e.value.as_str(), e.timestamp))
     }
 
-    pub fn set(&mut self, handle: i32, key: impl Into<String>, value: impl Into<String>, now_ts: i64) -> bool {
+    pub fn set(
+        &mut self,
+        handle: i32,
+        key: impl Into<String>,
+        value: impl Into<String>,
+        now_ts: i64,
+    ) -> bool {
         let Some((_, map)) = self.vaults.get_mut(&handle) else {
             return false;
         };
@@ -1847,7 +1880,8 @@ impl LeaderboardTable {
             };
             self.root = AvlNode::remove(self.root.take(), &old_rk);
         }
-        self.by_key.insert(key.clone(), (score, payload_json.clone()));
+        self.by_key
+            .insert(key.clone(), (score, payload_json.clone()));
         self.root = Some(AvlNode::insert(
             self.root.take(),
             RankKey { score, key },
@@ -1930,18 +1964,16 @@ impl LeaderboardStore {
         score: f64,
         payload_json: impl Into<String>,
     ) {
-        self.tables
-            .entry(table.to_string())
-            .or_default()
-            .upsert(key.into(), score, payload_json.into());
+        self.tables.entry(table.to_string()).or_default().upsert(
+            key.into(),
+            score,
+            payload_json.into(),
+        );
         self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn remove(&mut self, table: &str, key: &str) -> bool {
-        let removed = self
-            .tables
-            .get_mut(table)
-            .is_some_and(|t| t.remove(key));
+        let removed = self.tables.get_mut(table).is_some_and(|t| t.remove(key));
         if removed {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -2265,8 +2297,7 @@ mod svc_json {
                 .get(self.pos..self.pos + 4)
                 .ok_or_else(|| "truncated \\uXXXX escape".to_string())?;
             let s = std::str::from_utf8(slice).map_err(|_| "invalid \\uXXXX escape".to_string())?;
-            let v = u16::from_str_radix(s, 16)
-                .map_err(|_| format!("invalid hex escape \\u{s}"))?;
+            let v = u16::from_str_radix(s, 16).map_err(|_| format!("invalid hex escape \\u{s}"))?;
             self.pos += 4;
             Ok(v)
         }
@@ -2666,9 +2697,21 @@ mod tests {
         let p1 = mgr.display(1, menu_b, 0, -1).unwrap();
         assert!(p0.text.contains("\\yVIP Arsenal \\r1/2\\w"));
         assert!(p0.text.contains("\\d2. Weapon 2\\w"));
-        assert_eq!(p0.keys_bitmask & (1 << 1), 0, "disabled item 2 must not accept key 2");
-        assert_ne!(p0.keys_bitmask & (1 << 8), 0, "key 9 More enabled on page 1");
-        assert_eq!(p0.keys_bitmask & (1 << 7), 0, "key 8 Back disabled on page 1");
+        assert_eq!(
+            p0.keys_bitmask & (1 << 1),
+            0,
+            "disabled item 2 must not accept key 2"
+        );
+        assert_ne!(
+            p0.keys_bitmask & (1 << 8),
+            0,
+            "key 9 More enabled on page 1"
+        );
+        assert_eq!(
+            p0.keys_bitmask & (1 << 7),
+            0,
+            "key 8 Back disabled on page 1"
+        );
         assert!(p1.text.contains("\\yAdmin Menu\\w"));
 
         // Slot 0 turns to page 2 via key 9
@@ -2678,7 +2721,11 @@ mod tests {
         };
         assert_eq!(page2.page, 1);
         assert!(page2.text.contains("1.\\w Weapon 8"));
-        assert_ne!(page2.keys_bitmask & (1 << 7), 0, "key 8 Back enabled on page 2");
+        assert_ne!(
+            page2.keys_bitmask & (1 << 7),
+            0,
+            "key 8 Back enabled on page 2"
+        );
 
         // Slot 1 selects item 1 on its OWN menu_b — never collides with slot 0's menu_a
         let sel_b = mgr.handle_menuselect(1, 1);
@@ -2734,7 +2781,11 @@ mod tests {
         );
 
         // Live `/lang ru` persists by SteamID across reconnect
-        assert_eq!(lang.set_player_lang(1, Some("STEAM_0:0:2"), "russian").as_deref(), Some("ru"));
+        assert_eq!(
+            lang.set_player_lang(1, Some("STEAM_0:0:2"), "russian")
+                .as_deref(),
+            Some("ru")
+        );
         lang.clear_slot(1);
         lang.update_player_from_userinfo(1, Some("STEAM_0:0:2"), Some("english"), None);
         assert_eq!(lang.player_lang(Some(1)), "ru");
@@ -2767,8 +2818,13 @@ mod tests {
         let f_cidr = reg.resolve_flags("STEAM_ID_LAN", "192.168.10.55:27005", "LanVip", "");
         assert!(f_cidr.has_char('t') && f_cidr.has_char('b'));
 
-        assert!(reg.authenticate("STEAM_ID_LAN", "8.8.8.8", "Boss", "wrong").is_err());
-        let f_boss = reg.authenticate("STEAM_ID_LAN", "8.8.8.8", "Boss", "secret123").unwrap();
+        assert!(
+            reg.authenticate("STEAM_ID_LAN", "8.8.8.8", "Boss", "wrong")
+                .is_err()
+        );
+        let f_boss = reg
+            .authenticate("STEAM_ID_LAN", "8.8.8.8", "Boss", "secret123")
+            .unwrap();
         assert!(f_boss.has_char('l') && f_boss.has_char('t'));
 
         let f_vip = reg.resolve_flags("STEAM_0:0:99", "8.8.8.8", "VipGuy", "");
@@ -2782,7 +2838,12 @@ mod tests {
     fn leaderboard_store_handles_large_dataset_in_log_n_and_nvault_prunes() {
         let mut lb = LeaderboardStore::new();
         for i in 0..5_000usize {
-            lb.upsert("statsx", format!("STEAM_0:0:{i}"), (i * 10) as f64, format!("{{\"k\":{i}}}"));
+            lb.upsert(
+                "statsx",
+                format!("STEAM_0:0:{i}"),
+                (i * 10) as f64,
+                format!("{{\"k\":{i}}}"),
+            );
         }
         // Update an existing entry to #1
         lb.upsert("statsx", "STEAM_0:0:42", 999_999.0, "{\"k\":999}");
@@ -2830,14 +2891,27 @@ mod tests {
             nv2.lookup(nh1, "STEAM_0:1:42"),
             Some(("tier=\"gold\"\npts=500", 1_700_000_000))
         );
-        assert_eq!(nv2.lookup(nh1, "perm_key"), Some(("emoji:\u{1F3C6}\\slash", 0)));
+        assert_eq!(
+            nv2.lookup(nh1, "perm_key"),
+            Some(("emoji:\u{1F3C6}\\slash", 0))
+        );
         let nh2 = nv2.open("closed_vault");
         assert_eq!(nv2.lookup(nh2, "k1"), Some(("v1", 999)));
 
         let mut lb = LeaderboardStore::new();
         let lrev0 = lb.revision();
-        lb.upsert("statsx", "STEAM_0:1:1", 1425.5, "{\"name\":\"Alice\",\"k\":12}");
-        lb.upsert("statsx", "STEAM_0:1:2", 980.25, "{\"name\":\"Bob\",\"k\":4}");
+        lb.upsert(
+            "statsx",
+            "STEAM_0:1:1",
+            1425.5,
+            "{\"name\":\"Alice\",\"k\":12}",
+        );
+        lb.upsert(
+            "statsx",
+            "STEAM_0:1:2",
+            980.25,
+            "{\"name\":\"Bob\",\"k\":4}",
+        );
         lb.upsert("elo", "STEAM_0:1:1", 1600.0, "{\"rank\":\"Global\"}");
         assert!(lb.revision() > lrev0);
 

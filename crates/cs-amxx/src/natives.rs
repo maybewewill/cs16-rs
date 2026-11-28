@@ -548,7 +548,10 @@ pub trait AmxxCsHooks {
         false
     }
     fn add_account(&mut self, slot: u8, eng: &mut EngineApi<'_>, delta: i32, flash: bool) {
-        let next = self.get_user_money(slot).saturating_add(delta).clamp(0, 16_000);
+        let next = self
+            .get_user_money(slot)
+            .saturating_add(delta)
+            .clamp(0, 16_000);
         self.set_user_money(slot, eng, next, flash);
     }
     fn remove_all_items(&mut self, slot: u8, eng: &mut EngineApi<'_>, _remove_suit: bool) {
@@ -695,7 +698,14 @@ impl AmxxCsHooks for NoCsHooks {
     fn get_user_deaths(&self, _slot: u8) -> i32 {
         0
     }
-    fn set_user_deaths(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _deaths: i32, _scoreboard: bool) {}
+    fn set_user_deaths(
+        &mut self,
+        _slot: u8,
+        _eng: &mut EngineApi<'_>,
+        _deaths: i32,
+        _scoreboard: bool,
+    ) {
+    }
     fn give_item(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _item: &str) -> bool {
         false
     }
@@ -1040,8 +1050,7 @@ impl AmxxHostState {
     /// Fast predicate checking whether any `register_message` hook or `set_msg_block` rule exists
     /// for `msg_id`.
     pub fn has_message_hook_or_block(&self, msg_id: i32) -> bool {
-        self.msg_blocks.contains_key(&msg_id)
-            || self.messages.iter().any(|m| m.msg_id == msg_id)
+        self.msg_blocks.contains_key(&msg_id) || self.messages.iter().any(|m| m.msg_id == msg_id)
     }
 
     /// Fast predicate checking whether any `register_event` hook exists for `event_name`.
@@ -1051,7 +1060,11 @@ impl AmxxHostState {
 
     /// Reads effective admin flags for `slot` from shared `AdminRegistry` (falling back to local).
     pub fn effective_user_flags(&self, slot: u8) -> i32 {
-        let local = self.admin_flags.get(usize::from(slot)).copied().unwrap_or(0);
+        let local = self
+            .admin_flags
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or(0);
         let shared = self.services.lock().admins.player_flags(slot).bits() as i32;
         if shared != 0 && shared != AdminFlags::USER.bits() as i32 {
             shared
@@ -1468,8 +1481,7 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
             "set_pcvar_num" => {
                 let handle = vm.param(params_addr, 1)?;
                 let val = vm.param(params_addr, 2)?;
-                self.state
-                    .set_pcvar_str(self.eng, handle, &val.to_string());
+                self.state.set_pcvar_str(self.eng, handle, &val.to_string());
                 Ok(1)
             }
             "set_pcvar_float" => {
@@ -1836,8 +1848,7 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
                 let armor_type = vm.param(params_addr, 3)?;
                 if let Some(slot) = self.valid_slot(id) {
                     self.state.armor_types[usize::from(slot)] = armor_type;
-                    self.hooks
-                        .set_user_armor(slot, self.eng, armor, armor_type);
+                    self.hooks.set_user_armor(slot, self.eng, armor, armor_type);
                     Ok(1)
                 } else {
                     Ok(0)
@@ -2275,18 +2286,16 @@ impl AmxxNativeDispatch<'_, '_> {
                 .map(Some)
         } else {
             invoke_plugin_in_slots(
-                self.peers,
-                self.state,
-                target_idx,
-                self.eng,
-                self.hooks,
-                func_name,
-                args,
+                self.peers, self.state, target_idx, self.eng, self.hooks, func_name, args,
             )
         }
     }
 
-    fn native_register_plugin(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+    fn native_register_plugin(
+        &mut self,
+        vm: &mut PawnVm,
+        params_addr: i32,
+    ) -> Result<i32, AmxError> {
         let title = vm.param_string(params_addr, 1)?;
         let version = vm.param_string(params_addr, 2)?;
         let author = vm.param_string(params_addr, 3)?;
@@ -2350,10 +2359,16 @@ impl AmxxNativeDispatch<'_, '_> {
         } else {
             0
         };
-        Ok(self.state.register_cvar(self.eng, &name, &default_val, flags))
+        Ok(self
+            .state
+            .register_cvar(self.eng, &name, &default_val, flags))
     }
 
-    fn native_register_event(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+    fn native_register_event(
+        &mut self,
+        vm: &mut PawnVm,
+        params_addr: i32,
+    ) -> Result<i32, AmxError> {
         let argc = vm.param_count(params_addr)?;
         let event_name = vm.param_string(params_addr, 1)?;
         let callback = vm.param_string(params_addr, 2)?;
@@ -2396,7 +2411,11 @@ impl AmxxNativeDispatch<'_, '_> {
         Ok(handle)
     }
 
-    fn native_get_user_msgid(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+    fn native_get_user_msgid(
+        &mut self,
+        vm: &mut PawnVm,
+        params_addr: i32,
+    ) -> Result<i32, AmxError> {
         let name = vm.param_string(params_addr, 1)?;
         if let Some(id) = self.eng.usermsg_registry().id_for_name(&name) {
             return Ok(i32::from(id));
@@ -2416,12 +2435,10 @@ impl AmxxNativeDispatch<'_, '_> {
             ..Default::default()
         };
         let mut svc = self.state.services.lock();
-        Ok(svc.menus.create_menu(
-            owner_id,
-            PluginRuntimeKind::Amxx,
-            self.plugin_idx,
-            spec,
-        ) as i32)
+        Ok(svc
+            .menus
+            .create_menu(owner_id, PluginRuntimeKind::Amxx, self.plugin_idx, spec)
+            as i32)
     }
 
     fn native_menu_additem(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
@@ -2434,16 +2451,18 @@ impl AmxxNativeDispatch<'_, '_> {
             String::new()
         };
         let mut svc = self.state.services.lock();
-        Ok(i32::from(
-            svc.menus
-                .add_item(menu_id, MenuItemSpec::selectable(name, info, true)),
-        ))
+        Ok(i32::from(svc.menus.add_item(
+            menu_id,
+            MenuItemSpec::selectable(name, info, true),
+        )))
     }
 
     fn native_menu_addblank(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
         let menu_id = u32::try_from(vm.param(params_addr, 1)?).unwrap_or(0);
         let mut svc = self.state.services.lock();
-        Ok(i32::from(svc.menus.add_item(menu_id, MenuItemSpec::blank())))
+        Ok(i32::from(
+            svc.menus.add_item(menu_id, MenuItemSpec::blank()),
+        ))
     }
 
     fn native_menu_addtext(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
@@ -2460,7 +2479,11 @@ impl AmxxNativeDispatch<'_, '_> {
         let prop = vm.param(params_addr, 2)?;
         let is_str = matches!(
             prop,
-            mprop::BACKNAME | mprop::NEXTNAME | mprop::EXITNAME | mprop::TITLE | mprop::NUMBER_COLOR
+            mprop::BACKNAME
+                | mprop::NEXTNAME
+                | mprop::EXITNAME
+                | mprop::TITLE
+                | mprop::NUMBER_COLOR
         );
         let ok = if is_str {
             let val = vm.param_string(params_addr, 3)?;
@@ -2549,7 +2572,10 @@ impl AmxxNativeDispatch<'_, '_> {
     fn native_menu_destroy(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
         let menu_id = u32::try_from(vm.param(params_addr, 1)?).unwrap_or(0);
         let mut svc = self.state.services.lock();
-        Ok(i32::from(MenuManager::destroy_menu(&mut svc.menus, menu_id)))
+        Ok(i32::from(MenuManager::destroy_menu(
+            &mut svc.menus,
+            menu_id,
+        )))
     }
 
     fn native_player_menu_info(
@@ -2660,14 +2686,17 @@ impl AmxxNativeDispatch<'_, '_> {
         let Some(entry) = entry_opt else {
             return Ok(0);
         };
-        let csx = self.state.csx_stats.get(&entry.key).cloned().unwrap_or_else(|| {
-            CsxPlayerStats {
+        let csx = self
+            .state
+            .csx_stats
+            .get(&entry.key)
+            .cloned()
+            .unwrap_or_else(|| CsxPlayerStats {
                 kills: entry.score.round() as i32,
                 name: entry.key.clone(),
                 authid: entry.key.clone(),
                 ..Default::default()
-            }
-        });
+            });
         write_csx_arrays(vm, stats_addr, bodyhits_addr, &csx)?;
         if argc >= 5 {
             let name_addr = vm.param(params_addr, 4)?;
@@ -2687,7 +2716,11 @@ impl AmxxNativeDispatch<'_, '_> {
         Ok(if next < total { next as i32 } else { 0 })
     }
 
-    fn native_get_user_stats(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+    fn native_get_user_stats(
+        &mut self,
+        vm: &mut PawnVm,
+        params_addr: i32,
+    ) -> Result<i32, AmxError> {
         let id = vm.param(params_addr, 1)?;
         let stats_addr = vm.param(params_addr, 2)?;
         let bodyhits_addr = vm.param(params_addr, 3)?;
@@ -2740,7 +2773,9 @@ impl AmxxNativeDispatch<'_, '_> {
         let ts_addr = vm.param(params_addr, 5)?;
         let found = {
             let svc = self.state.services.lock();
-            svc.nvault.lookup(handle, &key).map(|(v, ts)| (v.to_string(), ts))
+            svc.nvault
+                .lookup(handle, &key)
+                .map(|(v, ts)| (v.to_string(), ts))
         };
         if let Some((val, ts)) = found {
             vm.set_amx_string(out_addr, &val, max_len)?;
@@ -2786,7 +2821,9 @@ impl AmxxNativeDispatch<'_, '_> {
                 .state
                 .ham_hooks
                 .iter()
-                .filter(|h| h.enabled && h.function == Some(func) && !h.post && h.classname == classname)
+                .filter(|h| {
+                    h.enabled && h.function == Some(func) && !h.post && h.classname == classname
+                })
                 .map(|h| (h.plugin_idx, h.callback.clone()))
                 .collect();
             self.state.ham_param_overrides.clear();
@@ -2815,7 +2852,9 @@ impl AmxxNativeDispatch<'_, '_> {
                 .state
                 .ham_hooks
                 .iter()
-                .filter(|h| h.enabled && h.function == Some(func) && h.post && h.classname == classname)
+                .filter(|h| {
+                    h.enabled && h.function == Some(func) && h.post && h.classname == classname
+                })
                 .map(|h| (h.plugin_idx, h.callback.clone()))
                 .collect();
             for (pidx, cb) in matching_post {
@@ -2846,7 +2885,11 @@ impl AmxxNativeDispatch<'_, '_> {
         Ok(i32::from(self.hooks.give_item(slot, self.eng, &item)))
     }
 
-    fn native_rg_add_account(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+    fn native_rg_add_account(
+        &mut self,
+        vm: &mut PawnVm,
+        params_addr: i32,
+    ) -> Result<i32, AmxError> {
         let argc = vm.param_count(params_addr)?;
         let id = vm.param(params_addr, 1)?;
         let amount = vm.param(params_addr, 2)?;
@@ -3322,10 +3365,7 @@ impl AmxxNativeDispatch<'_, '_> {
                 .cvar_str("hostname")
                 .unwrap_or_else(|| "Counter-Strike 1.6".to_string())
         } else if let Some(slot) = self.valid_slot(id) {
-            self.eng
-                .client_key(slot, "name")
-                .unwrap_or("")
-                .to_string()
+            self.eng.client_key(slot, "name").unwrap_or("").to_string()
         } else {
             String::new()
         };
@@ -3372,7 +3412,12 @@ impl AmxxNativeDispatch<'_, '_> {
         let ip = if let Some(slot) = self.valid_slot(id) {
             if self.eng.is_fake_client(slot) {
                 // A bot has no transport address; AMXX reports the local one.
-                if without_port { "127.0.0.1" } else { "127.0.0.1:27005" }.to_string()
+                if without_port {
+                    "127.0.0.1"
+                } else {
+                    "127.0.0.1:27005"
+                }
+                .to_string()
             } else if without_port {
                 self.eng.client_ip(slot)
             } else {
@@ -3482,8 +3527,7 @@ impl AmxxNativeDispatch<'_, '_> {
 
         let mut count = 0i32;
         for slot in 0..self.eng.max_clients() {
-            if !(self.eng.is_client_active(slot) || self.state.connected_slots[usize::from(slot)])
-            {
+            if !(self.eng.is_client_active(slot) || self.state.connected_slots[usize::from(slot)]) {
                 continue;
             }
             let Some(vars) = self.eng.ent(self.eng.client_edict(slot)) else {
@@ -3581,8 +3625,7 @@ impl AmxxNativeDispatch<'_, '_> {
         let hay = vm.param_string(params_addr, 1)?;
         let needle = vm.param_string(params_addr, 2)?;
         let pos = if case_insensitive {
-            hay.to_ascii_lowercase()
-                .find(&needle.to_ascii_lowercase())
+            hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
         } else {
             hay.find(&needle)
         };
@@ -4402,8 +4445,7 @@ impl NativeDispatch for PureRpcDispatch<'_> {
                 let hay = vm.param_string(params_addr, 1)?;
                 let needle = vm.param_string(params_addr, 2)?;
                 let pos = if name == "containi" {
-                    hay.to_ascii_lowercase()
-                        .find(&needle.to_ascii_lowercase())
+                    hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
                 } else {
                     hay.find(&needle)
                 };
@@ -4435,14 +4477,28 @@ impl NativeDispatch for PureRpcDispatch<'_> {
                 };
                 Ok(rounded as i32)
             }
-            "floatadd" => Ok((vm.param_f32(params_addr, 1)? + vm.param_f32(params_addr, 2)?).to_bits() as i32),
-            "floatsub" => Ok((vm.param_f32(params_addr, 1)? - vm.param_f32(params_addr, 2)?).to_bits() as i32),
-            "floatmul" => Ok((vm.param_f32(params_addr, 1)? * vm.param_f32(params_addr, 2)?).to_bits() as i32),
-            "floatdiv" => Ok((vm.param_f32(params_addr, 1)? / vm.param_f32(params_addr, 2)?).to_bits() as i32),
+            "floatadd" => Ok(
+                (vm.param_f32(params_addr, 1)? + vm.param_f32(params_addr, 2)?).to_bits() as i32,
+            ),
+            "floatsub" => Ok(
+                (vm.param_f32(params_addr, 1)? - vm.param_f32(params_addr, 2)?).to_bits() as i32,
+            ),
+            "floatmul" => Ok(
+                (vm.param_f32(params_addr, 1)? * vm.param_f32(params_addr, 2)?).to_bits() as i32,
+            ),
+            "floatdiv" => Ok(
+                (vm.param_f32(params_addr, 1)? / vm.param_f32(params_addr, 2)?).to_bits() as i32,
+            ),
             "floatcmp" => {
                 let a = vm.param_f32(params_addr, 1)?;
                 let b = vm.param_f32(params_addr, 2)?;
-                Ok(if a == b { 0 } else if a > b { 1 } else { -1 })
+                Ok(if a == b {
+                    0
+                } else if a > b {
+                    1
+                } else {
+                    -1
+                })
             }
             "server_print" => {
                 let text = {
@@ -4572,7 +4628,9 @@ impl NativeDispatch for PureRpcDispatch<'_> {
                 let ts_addr = vm.param(params_addr, 5)?;
                 let found = {
                     let svc = self.state.services.lock();
-                    svc.nvault.lookup(handle, &key).map(|(v, ts)| (v.to_string(), ts))
+                    svc.nvault
+                        .lookup(handle, &key)
+                        .map(|(v, ts)| (v.to_string(), ts))
                 };
                 if let Some((val, ts)) = found {
                     vm.set_amx_string(out_addr, &val, max_len)?;
@@ -4619,7 +4677,11 @@ impl NativeDispatch for PureRpcDispatch<'_> {
                 Ok(svc.leaderboards.count("csx") as i32)
             }
             other => {
-                if let Some(res) = self.state.containers.try_call_native(vm, other, params_addr) {
+                if let Some(res) = self
+                    .state
+                    .containers
+                    .try_call_native(vm, other, params_addr)
+                {
                     return res;
                 }
                 let resolved = {

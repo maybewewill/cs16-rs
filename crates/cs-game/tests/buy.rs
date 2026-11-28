@@ -369,7 +369,11 @@ fn buy_armor_as_regamedll() {
     // 20), so how many frames it takes to arrive depends on the phase of that cycle, which the
     // spawn's longer message list shifted: wait for it instead of counting on one frame.
     b.step(5);
-    assert_eq!(purchase_log(&b), ["Battery 90"], "the HUD is told of the worn armor first");
+    assert_eq!(
+        purchase_log(&b),
+        ["Battery 90"],
+        "the HUD is told of the worn armor first"
+    );
     set_money(&mut b, 700);
     assert_eq!(
         buy(&mut b, "vest"),
@@ -613,10 +617,7 @@ fn shield_and_defuser_buy_rules() {
         [text("#Not_Enough_Money", &[]), "BlinkAcct 2".into()]
     );
     assert_eq!(buy(&mut bz, "defuser"), ["ItemStatus 2", "Money 800 true"]);
-    assert_eq!(
-        buy(&mut bz, "defuser"),
-        [text("#Already_Have_One", &[])]
-    );
+    assert_eq!(buy(&mut bz, "defuser"), [text("#Already_Have_One", &[])]);
     assert_eq!(money(&bz), 800);
     with_player(&bz, |p| assert!(p.has_defuser));
 }

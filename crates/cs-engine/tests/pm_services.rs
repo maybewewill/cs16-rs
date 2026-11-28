@@ -543,7 +543,10 @@ fn pm_trace_through_a_cyclic_hull_ends() {
             PM_NORMAL,
             -1,
         );
-        assert!(t.fraction.is_finite() && (0.0..=1.0).contains(&t.fraction), "{t:?}");
+        assert!(
+            t.fraction.is_finite() && (0.0..=1.0).contains(&t.fraction),
+            "{t:?}"
+        );
     });
 }
 
@@ -1052,7 +1055,14 @@ fn a_lag_rewound_player_is_a_physent_at_its_true_origin() {
         let at = start + (i + 1) as f64 * common::FRAME;
         if i == HOLD {
             // Where the target really is when the command runs: where the last frame left it.
-            true_x = h.server.edicts().get(h.server.edicts().client(1)).unwrap().vars.origin.x;
+            true_x = h
+                .server
+                .edicts()
+                .get(h.server.edicts().client(1))
+                .unwrap()
+                .vars
+                .origin
+                .x;
         }
         put(&mut h, at);
         h.now = at;
@@ -1068,7 +1078,11 @@ fn a_lag_rewound_player_is_a_physent_at_its_true_origin() {
     }
     let (rewound, view) = seen.borrow().expect("the command ran");
     let view = view.expect("the target is a physent");
-    assert!(rewound.x < true_x - 5.0, "rewound {} true {true_x}", rewound.x);
+    assert!(
+        rewound.x < true_x - 5.0,
+        "rewound {} true {true_x}",
+        rewound.x
+    );
     assert_eq!(view.origin.x, true_x, "the physent is at the true origin");
     assert_eq!(view.player, 2);
 }
@@ -1102,26 +1116,44 @@ fn gap_012_pm_physents_populates_visents_and_pm_trace_line_honours_flag() {
         eng.ent_mut(owned).unwrap().owner = Some(p);
 
         let pe = eng.pm_physents(p);
-        assert!(pe.num_visents() >= 3, "world + mclip + corpse: {}", pe.num_visents());
+        assert!(
+            pe.num_visents() >= 3,
+            "world + mclip + corpse: {}",
+            pe.num_visents()
+        );
         assert_eq!(pe.visent_edict_of(0), Some(eng.world()));
-        assert!(index_of(&pe, mclip).is_none(), "monsterclip brush is not a physent");
-        assert!(index_of(&pe, corpse).is_none(), "dead player is not a physent");
-        let vis_idx = |id: EdictId| {
-            (0..pe.num_visents() as i32).find(|&i| pe.visent_edict_of(i) == Some(id))
-        };
+        assert!(
+            index_of(&pe, mclip).is_none(),
+            "monsterclip brush is not a physent"
+        );
+        assert!(
+            index_of(&pe, corpse).is_none(),
+            "dead player is not a physent"
+        );
+        let vis_idx =
+            |id: EdictId| (0..pe.num_visents() as i32).find(|&i| pe.visent_edict_of(i) == Some(id));
         let mclip_vis = vis_idx(mclip).expect("monsterclip brush must be in visents");
         let corpse_vis = vis_idx(corpse).expect("dead player must be in visents");
-        assert!(vis_idx(owned).is_none(), "player-owned entity must not enter visents");
+        assert!(
+            vis_idx(owned).is_none(),
+            "player-owned entity must not enter visents"
+        );
 
         // Trace through the monsterclip brush: PHYSENTSONLY misses, ANYVISIBLE hits `mclip_vis`.
         let start = Vec3::new(-40.0, 0.0, 50.0);
         let end = Vec3::new(-160.0, 0.0, 50.0);
         let tr_phys = eng.pm_trace_line(&pe, start, end, PM_TRACELINE_PHYSENTSONLY, 2, -1);
-        assert_eq!(tr_phys.fraction, 1.0, "PHYSENTSONLY must miss monsterclip brush");
+        assert_eq!(
+            tr_phys.fraction, 1.0,
+            "PHYSENTSONLY must miss monsterclip brush"
+        );
         assert_eq!(tr_phys.ent, -1);
 
         let tr_vis = eng.pm_trace_line(&pe, start, end, PM_TRACELINE_ANYVISIBLE, 2, -1);
-        assert!(tr_vis.fraction < 1.0, "ANYVISIBLE must hit monsterclip visent");
+        assert!(
+            tr_vis.fraction < 1.0,
+            "ANYVISIBLE must hit monsterclip visent"
+        );
         assert_eq!(tr_vis.ent, mclip_vis);
 
         // Trace through the dead client: PHYSENTSONLY misses, ANYVISIBLE hits `corpse_vis`.

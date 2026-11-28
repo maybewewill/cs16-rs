@@ -107,7 +107,15 @@ fn kick_by_userid_slot_and_name() {
     let id_a = h.server.client_userid(0).unwrap();
 
     // Nobody is kicked for a bad target.
-    for line in ["kick", "kick 99", "kick 0", "kick nobody", "kick #4242", "kick #", "kick #x"] {
+    for line in [
+        "kick",
+        "kick 99",
+        "kick 0",
+        "kick nobody",
+        "kick #4242",
+        "kick #",
+        "kick #x",
+    ] {
         let text = out(&mut h, line);
         assert!(!text.is_empty() && text.ends_with('\n'), "{line}: {text:?}");
     }
@@ -233,14 +241,20 @@ fn changelevel_validates_the_name() {
 fn quit_and_exit_are_quit() {
     let mut h = Harness::new(2);
     assert_eq!(h.server.console_command("quit"), ConsoleOutcome::Quit);
-    assert_eq!(h.server.console_command("  Exit  now"), ConsoleOutcome::Quit);
+    assert_eq!(
+        h.server.console_command("  Exit  now"),
+        ConsoleOutcome::Quit
+    );
 }
 
 #[test]
 fn cvars_can_be_read_and_set() {
     let mut h = Harness::new(2);
     let before = h.server.console_command("sv_gravity");
-    assert_eq!(before, ConsoleOutcome::Output("\"sv_gravity\" is \"800\"\n".to_string()));
+    assert_eq!(
+        before,
+        ConsoleOutcome::Output("\"sv_gravity\" is \"800\"\n".to_string())
+    );
     assert_eq!(out(&mut h, "sv_gravity 600 extra ignored"), "");
     assert_eq!(out(&mut h, "SV_Gravity"), "\"sv_gravity\" is \"600\"\n");
     assert_eq!(out(&mut h, "sv_gravity \"700\""), "");
@@ -255,7 +269,11 @@ fn game_commands_are_dispatched() {
     assert_eq!(out(&mut h, "gamecmd 1 \"two words\""), "game says hi\n");
     assert_eq!(
         h.server.game().server_commands,
-        vec![vec!["gamecmd".to_string(), "1".to_string(), "two words".to_string()]]
+        vec![vec![
+            "gamecmd".to_string(),
+            "1".to_string(),
+            "two words".to_string()
+        ]]
     );
     // The game's text is cleaned of control characters but keeps its newlines.
     assert_eq!(out(&mut h, "gameesc"), "a?[31mb\nc");
@@ -265,7 +283,10 @@ fn game_commands_are_dispatched() {
     out(&mut h, "sv_gravity");
     assert!(h.server.game().server_commands.is_empty());
     // An unclaimed command is offered to the game, then reported with a cleaned name.
-    assert_eq!(out(&mut h, "bogus\x1b[1m"), "Unknown command \"bogus?[1m\"\n");
+    assert_eq!(
+        out(&mut h, "bogus\x1b[1m"),
+        "Unknown command \"bogus?[1m\"\n"
+    );
     assert_eq!(h.server.game().server_commands.len(), 1);
 }
 
@@ -336,7 +357,11 @@ fn hostile_console_input_is_harmless() {
     assert_eq!(out(&mut h, "\"\""), "");
     // The line is cut at the limit: the long `say` arrived with a bounded text.
     let said = prints(&a);
-    assert!(said.iter().all(|t| t.len() <= MAX_CONSOLE_LINE + 16), "{}", said.len());
+    assert!(
+        said.iter().all(|t| t.len() <= MAX_CONSOLE_LINE + 16),
+        "{}",
+        said.len()
+    );
 }
 
 #[test]
@@ -370,9 +395,14 @@ fn the_game_can_ask_for_a_map_change() {
 }
 
 #[test]
-fn server_admin_commands_maps_version_ping_stats_user_serverinfo_localinfo_dropclient_pause_resetrcon_tell() {
+fn server_admin_commands_maps_version_ping_stats_user_serverinfo_localinfo_dropclient_pause_resetrcon_tell()
+ {
     let mut h = Harness::new(4);
-    h.server.set_available_maps(vec!["de_dust2".into(), "cs_office".into(), "de_inferno".into()]);
+    h.server.set_available_maps(vec![
+        "de_dust2".into(),
+        "cs_office".into(),
+        "de_inferno".into(),
+    ]);
     let mut a = joined(&mut h, "Alice", &mut []);
     let mut b = joined(&mut h, "Bob", &mut [&mut a]);
     h.step(&mut [&mut a, &mut b], 5);
@@ -385,27 +415,42 @@ fn server_admin_commands_maps_version_ping_stats_user_serverinfo_localinfo_dropc
         "{maps_all}"
     );
     let maps_de = out(&mut h, "maps de_");
-    assert!(maps_de.contains("de_dust2.bsp") && !maps_de.contains("cs_office"), "{maps_de}");
+    assert!(
+        maps_de.contains("de_dust2.bsp") && !maps_de.contains("cs_office"),
+        "{maps_de}"
+    );
 
     let ver = out(&mut h, "version");
     assert!(ver.contains("Protocol version 48"), "{ver}");
 
     let ping_out = out(&mut h, "ping");
-    assert!(ping_out.contains("Alice") && ping_out.contains("Bob"), "{ping_out}");
+    assert!(
+        ping_out.contains("Alice") && ping_out.contains("Bob"),
+        "{ping_out}"
+    );
 
     let stats_out = out(&mut h, "stats");
-    assert!(stats_out.contains("CPU") && stats_out.contains("FPS"), "{stats_out}");
+    assert!(
+        stats_out.contains("CPU") && stats_out.contains("FPS"),
+        "{stats_out}"
+    );
     assert_eq!(out(&mut h, "stat"), stats_out);
 
     let user_out = out(&mut h, "user 1");
     assert!(user_out.contains("Alice"), "{user_out}");
 
     let sinfo = out(&mut h, "serverinfo");
-    assert!(sinfo.contains("sv_cheats") && sinfo.contains("sv_gravity"), "{sinfo}");
+    assert!(
+        sinfo.contains("sv_cheats") && sinfo.contains("sv_gravity"),
+        "{sinfo}"
+    );
 
     assert_eq!(out(&mut h, "localinfo nextmap de_nuke"), "");
     let linfo = out(&mut h, "localinfo");
-    assert!(linfo.contains("nextmap") && linfo.contains("de_nuke"), "{linfo}");
+    assert!(
+        linfo.contains("nextmap") && linfo.contains("de_nuke"),
+        "{linfo}"
+    );
 
     let showinfo = out(&mut h, "showinfo nextmap");
     assert!(showinfo.contains("de_nuke"), "{showinfo}");
@@ -415,7 +460,10 @@ fn server_admin_commands_maps_version_ping_stats_user_serverinfo_localinfo_dropc
     out(&mut h, "unpause");
     assert!(!h.server.is_paused());
 
-    assert!(out(&mut h, "resetrcon").contains("RCON"), "resetrcon output");
+    assert!(
+        out(&mut h, "resetrcon").contains("RCON"),
+        "resetrcon output"
+    );
 
     a.clear_messages();
     let _ = out(&mut h, "tell 1 \"secret ping\"");

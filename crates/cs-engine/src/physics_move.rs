@@ -602,7 +602,10 @@ impl<G: GameDll> Server<G> {
                     .get(id)
                     .is_some_and(|e| e.vars.flags & FL_ONGROUND != 0);
                 if on_ground && movetype == MOVETYPE_TOSS {
-                    let basevel = self.edicts.get(id).map_or(Vec3::ZERO, |e| e.vars.basevelocity);
+                    let basevel = self
+                        .edicts
+                        .get(id)
+                        .map_or(Vec3::ZERO, |e| e.vars.basevelocity);
                     if basevel == Vec3::ZERO {
                         // Stops dead on static ground; zero both velocity and spin
                         // (`swds.dll:0x1021256a..0x102125ca`).

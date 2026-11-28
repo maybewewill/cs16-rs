@@ -114,7 +114,11 @@ mod tests {
         t.feed_chunk(&[0x40; 720]);
         assert_eq!(t.mouthopen(), 0, "only 9 samples fit in 720");
         t.feed_chunk(&[0x40; 80]);
-        assert_eq!(t.mouthopen(), 64, "10th sample from the next chunk, mean 64");
+        assert_eq!(
+            t.mouthopen(),
+            64,
+            "10th sample from the next chunk, mean 64"
+        );
         // The jitter: data[i] & 0x1f widens the stride (0x5f & 0x1f = 31 -> step 111).
         let mut t = MouthTracker::default();
         let chunk = [0x5fi8; 1000];
@@ -123,7 +127,11 @@ mod tests {
         assert_eq!(t.mouthopen(), 0x5f);
         let mut t = MouthTracker::default();
         t.feed_chunk(&[0x5fi8; 999]);
-        assert_eq!(t.mouthopen(), 0, "stride 111 fits only 9 samples in 999 (not 12 as with 80)");
+        assert_eq!(
+            t.mouthopen(),
+            0,
+            "stride 111 fits only 9 samples in 999 (not 12 as with 80)"
+        );
         // Negative samples count by magnitude.
         let mut t = MouthTracker::default();
         t.feed_chunk(&[-50i8; 2000]);

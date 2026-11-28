@@ -666,7 +666,8 @@ fn signon_baseline_sizes_are_reported() {
         let Ok(raw) = vfs.read_bytes(&format!("maps/{name}.bsp")) else {
             continue;
         };
-        let bsp = std::sync::Arc::new(cs_assets::bsp::BspMap::load(&vfs, name).expect("map parses"));
+        let bsp =
+            std::sync::Arc::new(cs_assets::bsp::BspMap::load(&vfs, name).expect("map parses"));
         let mut map = ServerMap::from_bsp(name, &raw, bsp).expect("valid BSP header");
         // The test game keeps the entities it knows by class: give the brush entities that.
         for e in &mut map.entities {
@@ -685,6 +686,9 @@ fn signon_baseline_sizes_are_reported() {
         });
         let kept: Vec<_> = probe.baselines().into_iter().collect();
         let size = baseline_message_len(32, &kept);
-        eprintln!("{name}: {} brush-entity baselines, {size} bytes", kept.len());
+        eprintln!(
+            "{name}: {} brush-entity baselines, {size} bytes",
+            kept.len()
+        );
     }
 }

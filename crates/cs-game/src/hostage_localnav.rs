@@ -292,8 +292,14 @@ impl LocalNav {
                 {
                     continue;
                 }
-                if self.path_traversable(eng, hostage, step_size, candidate.loc, &mut vec_dest, no_monsters)
-                    != PathTraversable::Empty
+                if self.path_traversable(
+                    eng,
+                    hostage,
+                    step_size,
+                    candidate.loc,
+                    &mut vec_dest,
+                    no_monsters,
+                ) != PathTraversable::Empty
                 {
                     best_loc = candidate.loc;
                     best_depth = candidate.depth;
@@ -315,8 +321,14 @@ impl LocalNav {
                 );
         }
 
-        if self.path_traversable(eng, hostage, step_size, vec_source, &mut vec_dest, no_monsters)
-            != PathTraversable::Empty
+        if self.path_traversable(
+            eng,
+            hostage,
+            step_size,
+            vec_source,
+            &mut vec_dest,
+            no_monsters,
+        ) != PathTraversable::Empty
         {
             self.add_node(source, vec_dest, offset_x_abs, offset_y_abs, depth);
         }
@@ -354,7 +366,15 @@ impl LocalNav {
         no_monsters: bool,
     ) -> Option<usize> {
         let step_size = mgr.step_size;
-        if let Some(direct) = self.find_direct_path(eng, hostage, step_size, start, dest, target_radius, no_monsters) {
+        if let Some(direct) = self.find_direct_path(
+            eng,
+            hostage,
+            step_size,
+            start,
+            dest,
+            target_radius,
+            no_monsters,
+        ) {
             return Some(direct);
         }
 
@@ -399,8 +419,14 @@ impl LocalNav {
     ) -> Option<usize> {
         let path_dir = normalize_hl(dest - start);
         let mut actual_dest = dest - path_dir * target_radius;
-        if self.path_traversable(eng, hostage, step_size, start, &mut actual_dest, no_monsters)
-            == PathTraversable::Empty
+        if self.path_traversable(
+            eng,
+            hostage,
+            step_size,
+            start,
+            &mut actual_dest,
+            no_monsters,
+        ) == PathTraversable::Empty
         {
             return None;
         }
@@ -621,7 +647,8 @@ impl LocalNav {
         slope_end = tr.trace.end_pos;
         let mut drop_down = slope_end;
         drop_down.z -= step_size;
-        let (down_clear, down_tr) = self.path_clear(eng, hostage, slope_end, drop_down, no_monsters);
+        let (down_clear, down_tr) =
+            self.path_clear(eng, hostage, slope_end, drop_down, no_monsters);
         if !down_clear && down_tr.trace.start_solid {
             *dest = slope_end;
             return true;

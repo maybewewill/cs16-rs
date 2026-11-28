@@ -279,7 +279,12 @@ impl WeaponSlotItem {
     /// An item for `behavior`, with a fresh [`Weapon`] of its id.
     pub fn new(behavior: Box<dyn WeaponBehavior>) -> Self {
         let weapon = Weapon::new(behavior.id());
-        Self { weapon, behavior, custom_id: None, vacant: false }
+        Self {
+            weapon,
+            behavior,
+            custom_id: None,
+            vacant: false,
+        }
     }
 
     /// The placeholder of a checked-out item.
@@ -306,7 +311,9 @@ impl Clone for WeaponSlotItem {
 
 impl std::fmt::Debug for WeaponSlotItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WeaponSlotItem").field("weapon", &self.weapon).finish_non_exhaustive()
+        f.debug_struct("WeaponSlotItem")
+            .field("weapon", &self.weapon)
+            .finish_non_exhaustive()
     }
 }
 

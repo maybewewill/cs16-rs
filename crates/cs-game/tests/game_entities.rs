@@ -18,12 +18,12 @@ use cs_game::world::{CT_SPAWN_CLASS, T_SPAWN_CLASS, select_spawn_point};
 use cs_game::{CsGame, GameEntity};
 use cs_probe::{ProbeClient, ProbeConfig, ProbeState};
 use cs_proto48::crypto::md5_hex;
-use cs_proto48::messages::SvcMessage;
-use cs_transport::PeerAddr;
 use cs_proto48::delta::{DeltaRegistry, GoldSrcClientData, GoldSrcUserCmd};
+use cs_proto48::messages::SvcMessage;
 use cs_proto48::usermsg::UserMsgRegistry;
 use cs_sim::trace::Hull;
 use cs_transport::LoopbackHub;
+use cs_transport::PeerAddr;
 use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
@@ -153,7 +153,9 @@ impl Bench {
         self.server
             .game_mut()
             .actions
-            .push(Box::new(move |game, eng| *sink.borrow_mut() = Some(f(game, eng))));
+            .push(Box::new(move |game, eng| {
+                *sink.borrow_mut() = Some(f(game, eng))
+            }));
         self.step(1);
         let result = out.borrow_mut().take();
         result.expect("the game ran the action")
@@ -212,8 +214,14 @@ fn world_precaches_player_models_and_sounds() {
         let sounds = ["player/pl_step1.wav", "player/die1.wav", "common/null.wav"]
             .map(|s| eng.sound_index(s).is_some());
         let world = eng.ent(eng.world()).unwrap();
-        let cvars = ["sv_skyname", "sv_zmax", "sv_wateramp", "sv_gravity", "sv_maxspeed"]
-            .map(|name| eng.cvar_str(name));
+        let cvars = [
+            "sv_skyname",
+            "sv_zmax",
+            "sv_wateramp",
+            "sv_gravity",
+            "sv_maxspeed",
+        ]
+        .map(|name| eng.cvar_str(name));
         (models, sounds, world.speed, world.scale, cvars)
     });
     assert_eq!(models, [true; 5]);
@@ -275,7 +283,8 @@ fn spawn_points_come_from_the_lump_by_team() {
     let picks = b.run(|game, eng| {
         let player = eng.client_edict(0);
         let mut pick = |team| {
-            let spot = select_spawn_point(game.state_mut(), eng, player, team).expect("a spawn point");
+            let spot =
+                select_spawn_point(game.state_mut(), eng, player, team).expect("a spawn point");
             eng.ent(spot).unwrap().origin.x
         };
         // Each team cycles through its own points.
@@ -486,7 +495,10 @@ fn brush_entities_stay_solid() {
     });
     assert!(solid > 0, "de_dust2 has brush entities");
     assert!(unsolid_ok);
-    assert!(hit > 0, "a trace into one of {solid} brush entities stops at it");
+    assert!(
+        hit > 0,
+        "a trace into one of {solid} brush entities stops at it"
+    );
     assert!(illusionary_ok);
     ladders_are_moveents_on_a_ladder_map(&vfs);
 }
@@ -508,7 +520,9 @@ fn ladders_are_moveents_on_a_ladder_map(vfs: &cs_vfs::Vfs) {
         .iter()
         .filter(|e| e.classname() == "func_ladder")
         .count();
-    let raw = vfs.read_bytes(&format!("maps/{name}.bsp")).expect("read map");
+    let raw = vfs
+        .read_bytes(&format!("maps/{name}.bsp"))
+        .expect("read map");
     let map = ServerMap::from_bsp(&name, &raw, Arc::new(bsp)).expect("BSP header");
     let mut b = Bench::on(map);
     let map_name = name.clone();
@@ -527,7 +541,8 @@ fn ladders_are_moveents_on_a_ladder_map(vfs: &cs_vfs::Vfs) {
             let pe = eng.pm_physents(me);
             let in_physents = (0..pe.num_physents() as i32).any(|i| pe.edict_of(i) == Some(id));
             let info = i32::from(id.index);
-            let in_moveents = (0..pe.num_moveents()).any(|i| pe.moveent(i).is_some_and(|m| m.info == info));
+            let in_moveents =
+                (0..pe.num_moveents()).any(|i| pe.moveent(i).is_some_and(|m| m.info == info));
             assert!(!in_physents, "{name}: a ladder is not a physent");
             assert!(in_moveents, "{name}: a ladder is a moveent");
             moveents += 1;
@@ -552,7 +567,10 @@ fn probe(game: &mut CsGame, eng: &mut EngineApi<'_>) -> EdictId {
 
 /// The class of the game entity of `id`, `None` for a freed edict or one with no entity.
 fn game_class(b: &mut Bench, id: EdictId) -> Option<&'static str> {
-    b.run(move |_, eng| eng.private::<Box<dyn GameEntity>>(id).map(|e| e.classname()))
+    b.run(move |_, eng| {
+        eng.private::<Box<dyn GameEntity>>(id)
+            .map(|e| e.classname())
+    })
 }
 
 fn thinks_of(b: &Bench, id: EdictId) -> usize {
@@ -629,7 +647,10 @@ fn an_entity_may_create_another_during_its_call() {
     };
     assert_ne!(child, creator);
     // Both are still there, each with its entity, and each thought once.
-    assert_eq!(game_class(&mut b, creator), Some("test_dispatch_create_on_think"));
+    assert_eq!(
+        game_class(&mut b, creator),
+        Some("test_dispatch_create_on_think")
+    );
     assert_eq!(game_class(&mut b, child), Some("test_dispatch"));
 }
 
@@ -766,4 +787,3 @@ fn de_dust2_baselines_are_those_of_rehlds() {
     let expected: Vec<u16> = (0..=8).chain(10..=51).collect();
     assert_eq!(numbers, expected);
 }
-

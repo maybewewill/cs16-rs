@@ -1625,11 +1625,7 @@ mod tests {
         assert_eq!(frame.rgba[3], 0, "corner texel must be transparent");
 
         // Trace a real shadow and build draw lists: shader multiplies tex.rgb * draw.color.
-        let r = ModelRegistry::from_precache(&[
-            "",
-            "maps/test.bsp",
-            "sprites/shadow_circle.spr",
-        ]);
+        let r = ModelRegistry::from_precache(&["", "maps/test.bsp", "sprites/shadow_circle.spr"]);
         let sprite = r.resolve(2).unwrap();
         let world = plane_floor(Vec3::Z, 2);
         let sh = trace_retail_shadow(&world, Vec3::new(0.0, 0.0, 36.0), 20.0, sprite)
@@ -1653,8 +1649,15 @@ mod tests {
             (f32::from(center_rgba[2]) / 255.0) * draw.color[2],
         ];
         let shaded_a = (f32::from(center_rgba[3]) / 255.0) * draw.blend;
-        assert_eq!(shaded_rgb, [0.0, 0.0, 0.0], "shadow center must shade black");
-        assert!(shaded_a > 0.3 && shaded_a < 0.6, "unexpected alpha {shaded_a}");
+        assert_eq!(
+            shaded_rgb,
+            [0.0, 0.0, 0.0],
+            "shadow center must shade black"
+        );
+        assert!(
+            shaded_a > 0.3 && shaded_a < 0.6,
+            "unexpected alpha {shaded_a}"
+        );
     }
 
     #[test]
@@ -1683,14 +1686,38 @@ mod tests {
         let boxes = collect_glow_studio_boxes(std::slice::from_ref(&player), &reg, eye);
         assert_eq!(boxes.len(), 1);
         // With `r_traceglow 1` the solid player hull hides the glow behind it, not one beside it.
-        assert!(trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, glow));
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &boxes,
+            eye,
+            glow
+        ));
         let aside = Vec3::new(200.0, 80.0, 100.0);
-        assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, aside));
+        assert!(!trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &boxes,
+            eye,
+            aside
+        ));
         // Without the boxes (`r_traceglow 0`) the player never blocks.
-        assert!(!trace_glow_occlusion_with_studio(&world, &[], &[], eye, glow));
+        assert!(!trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &[],
+            eye,
+            glow
+        ));
         // A glow right at the near face counts as unobstructed (the 8 unit slack).
         let near_face = Vec3::new(86.0, 0.0, 100.0);
-        assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, near_face));
+        assert!(!trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &boxes,
+            eye,
+            near_face
+        ));
         // The viewer's own box is never an occluder.
         let mut own = player.clone();
         own.origin = eye;
@@ -1740,11 +1767,8 @@ mod tests {
         trigger_prop.solid = SOLID_TRIGGER;
         let mut glass_prop = prop.clone();
         glass_prop.rendermode = EntRenderMode::TransTexture;
-        let studio_boxes = collect_glow_studio_boxes(
-            &[hostage, prop, trigger_prop, glass_prop],
-            &reg,
-            eye,
-        );
+        let studio_boxes =
+            collect_glow_studio_boxes(&[hostage, prop, trigger_prop, glass_prop], &reg, eye);
         assert_eq!(studio_boxes.len(), 2, "only opaque solid hostage + prop");
         assert!(trace_glow_occlusion_with_studio(
             &world,
@@ -1775,7 +1799,11 @@ mod tests {
         e.renderfx = RENDERFX_PULSE_SLOW_WIDE;
         assert_eq!(fx_blend(&e, 4.0, &view()), fx_blend(&e, 4.0, &view()));
         // Explode and NoDissipation have no case in `CL_FxBlend`: they keep `renderamt`.
-        for fx in [RENDERFX_EXPLODE, RENDERFX_NO_DISSIPATION, RENDERFX_GLOW_SHELL] {
+        for fx in [
+            RENDERFX_EXPLODE,
+            RENDERFX_NO_DISSIPATION,
+            RENDERFX_GLOW_SHELL,
+        ] {
             e.renderfx = fx;
             assert_eq!(fx_blend(&e, 4.0, &view()), 100, "renderfx {fx}");
         }

@@ -8,7 +8,7 @@ use glam::Vec3;
 use crate::GameState;
 use crate::buy::{ArmorItem, give_armor_item};
 use crate::entity::GameEntity;
-use crate::player::{ArmorType, ATTN_NORM, CHAN_ITEM, EF_NODRAW, PITCH_NORM, player_slot};
+use crate::player::{ATTN_NORM, ArmorType, CHAN_ITEM, EF_NODRAW, PITCH_NORM, player_slot};
 use crate::weapons::core::give_ammo;
 use crate::weapons::max_ammo_carry;
 
@@ -58,7 +58,11 @@ impl GameEntity for AmmoPickupEntity {
         let _ = eng.precache_model(self.model);
         let _ = eng.precache_sound("items/9mmclip1.wav");
         eng.set_model(id, self.model);
-        eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 16.0),
+        );
         self.picked_up = false;
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_TRIGGER;
@@ -80,11 +84,26 @@ impl GameEntity for AmmoPickupEntity {
             return;
         }
         let max_carry = max_ammo_carry(self.ammo_name);
-        if give_ammo(g, eng, slot as u8, self.amount, Some(self.ammo_name), max_carry) == -1 {
+        if give_ammo(
+            g,
+            eng,
+            slot as u8,
+            self.amount,
+            Some(self.ammo_name),
+            max_carry,
+        ) == -1
+        {
             return;
         }
         self.picked_up = true;
-        eng.emit_sound(other, CHAN_ITEM, "items/9mmclip1.wav", 1.0, ATTN_NORM, PITCH_NORM);
+        eng.emit_sound(
+            other,
+            CHAN_ITEM,
+            "items/9mmclip1.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_NOT;
             v.effects |= EF_NODRAW;
@@ -135,7 +154,11 @@ impl GameEntity for ItemArmor {
         let _ = eng.precache_model(model);
         let _ = eng.precache_sound("items/ammopickup2.wav");
         eng.set_model(id, model);
-        eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, 0.0),
+            Vec3::new(16.0, 16.0, 16.0),
+        );
         self.picked_up = false;
         if let Some(v) = eng.ent_mut(id) {
             v.solid = SOLID_TRIGGER;

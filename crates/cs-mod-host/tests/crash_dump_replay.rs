@@ -26,9 +26,7 @@ use cs_mod_host::crash_dump::{
 };
 use cs_mod_host::natives::{ActiveEvent, ClientSnap, EngineOp, EngineSnapshot, HookRegistration};
 use cs_mod_host::runtime::{ModCallOutcome, ModExecContext, ModInstance, ModRuntime, RuntimeError};
-use cs_mod_host::{
-    LoadedPackage, ModStatus, ModdedGame, ServerModHost, compile_wat_to_wasm,
-};
+use cs_mod_host::{LoadedPackage, ModStatus, ModdedGame, ServerModHost, compile_wat_to_wasm};
 use cs_platform::MemoryStorage;
 use cs_proto48::crypto::md5_hex;
 use cs_proto48::delta::DeltaRegistry;
@@ -43,10 +41,8 @@ struct TempDirGuard(PathBuf);
 impl TempDirGuard {
     fn new(label: &str) -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "cs16-p15-t7-{label}-{}-{seq}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("cs16-p15-t7-{label}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         Self(dir)
@@ -335,12 +331,20 @@ fn player_take_damage_divide_by_zero_dump_and_replay_fix_end_to_end() {
         .expect("dump JSON present by ID");
     assert!(raw_json.len() <= MAX_FAULT_DUMP_BYTES);
     assert_eq!(
-        server.game().host.get_fault_json(&summary.file_name).as_deref(),
+        server
+            .game()
+            .host
+            .get_fault_json(&summary.file_name)
+            .as_deref(),
         Some(raw_json.as_str())
     );
 
     let disk_dump_path = fault_dir.join(&summary.file_name);
-    assert!(disk_dump_path.is_file(), "expected {}", disk_dump_path.display());
+    assert!(
+        disk_dump_path.is_file(),
+        "expected {}",
+        disk_dump_path.display()
+    );
     let disk_json = std::fs::read_to_string(&disk_dump_path).unwrap();
     assert_eq!(disk_json, raw_json);
 
@@ -382,7 +386,10 @@ fn player_take_damage_divide_by_zero_dump_and_replay_fix_end_to_end() {
     std::fs::write(&fixed_wasm_path, &fixed_wasm).unwrap();
     let fixed_report = replay_fault_dump_from_path(&disk_dump_path, Some(&fixed_wasm_path))
         .expect("replay from disk dump + override path");
-    assert_eq!(fixed_report.outcome, ReplayOutcome::Pass(HookAction::Override));
+    assert_eq!(
+        fixed_report.outcome,
+        ReplayOutcome::Pass(HookAction::Override)
+    );
     assert!(fixed_report.fuel_used > 0);
     assert_eq!(fixed_report.override_f32, Some(25.0));
     assert_eq!(
@@ -524,16 +531,33 @@ impl ModInstance for PanickingInst {
     ) -> Result<ModCallOutcome, RuntimeError> {
         panic!("unexpected nil deref in custom script runtime");
     }
-    fn call_timer(&mut self, _: i32, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_timer(
+        &mut self,
+        _: i32,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_hud(&mut self, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_hud(
+        &mut self,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_usermsg(&mut self, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_usermsg(
+        &mut self,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_input(&mut self, _: i32, _: bool, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_input(
+        &mut self,
+        _: i32,
+        _: bool,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
     fn memory_bytes(&self) -> usize {
@@ -561,16 +585,33 @@ impl ModInstance for FixedInst {
             ..Default::default()
         })
     }
-    fn call_timer(&mut self, _: i32, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_timer(
+        &mut self,
+        _: i32,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_hud(&mut self, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_hud(
+        &mut self,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_usermsg(&mut self, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_usermsg(
+        &mut self,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_input(&mut self, _: i32, _: bool, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_input(
+        &mut self,
+        _: i32,
+        _: bool,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
     fn memory_bytes(&self) -> usize {
@@ -582,7 +623,13 @@ impl ModRuntime for PanickingRuntime {
     fn name(&self) -> &'static str {
         "panicking-test-rt"
     }
-    fn instantiate(&self, _: &str, _: &[u8], _: Permissions, _: usize) -> Result<Box<dyn ModInstance>, RuntimeError> {
+    fn instantiate(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: Permissions,
+        _: usize,
+    ) -> Result<Box<dyn ModInstance>, RuntimeError> {
         Ok(Box::new(PanickingInst))
     }
 }
@@ -665,8 +712,10 @@ fn timer_trap_and_panicking_runtime_are_isolated_and_replayable() {
     );
 
     // 2. Rust panic inside a custom ModInstance is caught cleanly without crashing the server.
-    let mut panic_host =
-        ServerModHost::with_runtime(Box::new(PanickingRuntime), Box::new(MemoryStorage::default()));
+    let mut panic_host = ServerModHost::with_runtime(
+        Box::new(PanickingRuntime),
+        Box::new(MemoryStorage::default()),
+    );
     let pkg = LoadedPackage {
         manifest: ModManifest::parse_toml("id = \"script_panic\"\nversion = \"1.0\"\n").unwrap(),
         source_path: None,

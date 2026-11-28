@@ -169,8 +169,14 @@ fn bad_move_checksum_is_ignored_then_client_dropped() {
     let mut h = Harness::new(4);
     let mut probe = joined(&mut h, "Player");
     let start = origin_x(&h, 0);
-    let timed_runs =
-        |h: &Harness| h.server.game().usercmd_msecs.iter().filter(|&&ms| ms != 0).count();
+    let timed_runs = |h: &Harness| {
+        h.server
+            .game()
+            .usercmd_msecs
+            .iter()
+            .filter(|&&ms| ms != 0)
+            .count()
+    };
     let runs = timed_runs(&h);
 
     // The only command that would move the player travels in the corrupted packet.
@@ -538,7 +544,13 @@ fn repeated_refused_streams_drop_the_sender() {
 
     // The target's own probe is not pumped, so its sequences do not clash.
     let mut seq = target.outgoing_sequence().expect("connected");
-    send_bombs(&mut h, &mut target, &mut other, &mut seq, MAX_REFUSED_STREAMS - 1);
+    send_bombs(
+        &mut h,
+        &mut target,
+        &mut other,
+        &mut seq,
+        MAX_REFUSED_STREAMS - 1,
+    );
     assert_eq!(h.server.client_state(0), ClientState::Active, "one short");
     send_bombs(&mut h, &mut target, &mut other, &mut seq, 1);
     assert_eq!(h.server.client_state(0), ClientState::Free);
@@ -562,7 +574,13 @@ fn an_accepted_stream_resets_the_refused_count() {
     assert_eq!(h.server.client_state(0), ClientState::Active);
 
     let mut seq = target.outgoing_sequence().expect("connected");
-    send_bombs(&mut h, &mut target, &mut other, &mut seq, MAX_REFUSED_STREAMS - 1);
+    send_bombs(
+        &mut h,
+        &mut target,
+        &mut other,
+        &mut seq,
+        MAX_REFUSED_STREAMS - 1,
+    );
     // A completed, uncompressed one-piece stream (`clc_nop`).
     let packet = fragment_packet(seq, 1, 1, &[1]);
     seq += 1;
@@ -571,7 +589,13 @@ fn an_accepted_stream_resets_the_refused_count() {
         .send(PeerAddr::Loopback(0), &packet)
         .expect("loopback send");
     h.step(&mut [&mut other], 1);
-    send_bombs(&mut h, &mut target, &mut other, &mut seq, MAX_REFUSED_STREAMS - 1);
+    send_bombs(
+        &mut h,
+        &mut target,
+        &mut other,
+        &mut seq,
+        MAX_REFUSED_STREAMS - 1,
+    );
     assert_eq!(h.server.client_state(0), ClientState::Active);
     send_bombs(&mut h, &mut target, &mut other, &mut seq, 1);
     assert_eq!(h.server.client_state(0), ClientState::Free);
@@ -610,7 +634,11 @@ fn a_non_zero_impulse_is_stored_and_a_zero_keeps_it() {
     let mut probe = joined(&mut h, "Player");
     let impulse_of = |h: &Harness| {
         let edicts = h.server.edicts();
-        edicts.get(edicts.client(0)).expect("client edict").vars.impulse
+        edicts
+            .get(edicts.client(0))
+            .expect("client edict")
+            .vars
+            .impulse
     };
     assert_eq!(impulse_of(&h), 0);
     let with = GoldSrcUserCmd {

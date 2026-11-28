@@ -6,8 +6,8 @@ use cs_assets::vgui_font::{MarlettGlyph, SchemeFontSet};
 use cs_assets::vgui_res::TextAlignment;
 use cs_vfs::Vfs;
 use egui::{
-    Align, Color32, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense,
-    Stroke, TextureHandle, Vec2,
+    Align, Color32, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, TextureHandle,
+    Vec2,
 };
 
 use super::font_atlas::VguiTextDrawOpts;
@@ -49,10 +49,7 @@ fn list_cell_cmp(a: &[String], b: &[String], col: usize) -> std::cmp::Ordering {
 
 /// The display order (indices into `rows`) of a `ListPanel` sorted on `col` (`None` keeps the
 /// insertion order). The sort is stable, as retail's `qsort`-with-index-tiebreak is.
-pub fn list_sort_order(
-    rows: &[Vec<String>],
-    sort: Option<(usize, ListSortDir)>,
-) -> Vec<usize> {
+pub fn list_sort_order(rows: &[Vec<String>], sort: Option<(usize, ListSortDir)>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..rows.len()).collect();
     if let Some((col, dir)) = sort {
         order.sort_by(|&a, &b| {
@@ -233,7 +230,15 @@ pub fn draw_tracker_rich_text_rect(
     let fonts = rt.tracker_scheme.fonts.clone();
     let line_h = rt
         .font_atlas
-        .measure_text(tc.ctx, tc.vfs, &fonts, "tracker", "Default", tc.screen_h, "Ay")
+        .measure_text(
+            tc.ctx,
+            tc.vfs,
+            &fonts,
+            "tracker",
+            "Default",
+            tc.screen_h,
+            "Ay",
+        )
         .y
         .max(12.0)
         .round();
@@ -1823,7 +1828,11 @@ mod tests {
         for ev in click(Pos2::new(40.0, 10.0 + 1.0 + 22.0 + 9.0)) {
             frame(ev, &mut selected);
         }
-        assert_eq!(selected, Some(1), "first sorted row is 'a' = original index 1");
+        assert_eq!(
+            selected,
+            Some(1),
+            "first sorted row is 'a' = original index 1"
+        );
         // Second header click -> descending: the first row is now "c" (index 2).
         for ev in click(Pos2::new(40.0, 20.0)) {
             frame(ev, &mut selected);
@@ -1847,9 +1856,8 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut rt = VguiRuntime::new();
-        rt.tracker_scheme =
-            cs_assets::scheme::VguiScheme::load(&vfs, "resource/TrackerScheme.res")
-                .expect("retail TrackerScheme.res");
+        rt.tracker_scheme = cs_assets::scheme::VguiScheme::load(&vfs, "resource/TrackerScheme.res")
+            .expect("retail TrackerScheme.res");
         let palette = VguiPalette::from(cs_assets::scheme::VguiColors::load(&vfs));
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
 
@@ -1969,7 +1977,10 @@ mod tests {
                             &mut rt,
                             &tc,
                             &format!("t_sb_{i}"),
-                            Rect::from_min_size(Pos2::new(i as f32 * 22.0, 24.0), Vec2::splat(18.0)),
+                            Rect::from_min_size(
+                                Pos2::new(i as f32 * 22.0, 24.0),
+                                Vec2::splat(18.0),
+                            ),
                             dir,
                         );
                     }

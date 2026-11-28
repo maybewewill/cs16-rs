@@ -493,7 +493,12 @@ mod tests {
         std::fs::write(&wasm_path, b"\0asm\x01\0\0\0").unwrap();
 
         // Missing wasm-bindgen without --allow-missing MUST fail with non-zero error.
-        let missing_err = || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"));
+        let missing_err = || {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not found",
+            ))
+        };
         let err = finish_wasm_bindgen_result(
             missing_err(),
             &wasm_path,
@@ -507,14 +512,9 @@ mod tests {
         assert!(!pkg_dir.join("cs_web_raw.wasm").exists());
 
         // With --allow-missing, it stages cs_web_raw.wasm and returns ExitCode::SUCCESS.
-        let code = finish_wasm_bindgen_result(
-            missing_err(),
-            &wasm_path,
-            &pkg_dir,
-            &tmp.join("out"),
-            true,
-        )
-        .expect("missing wasm-bindgen with --allow-missing succeeds");
+        let code =
+            finish_wasm_bindgen_result(missing_err(), &wasm_path, &pkg_dir, &tmp.join("out"), true)
+                .expect("missing wasm-bindgen with --allow-missing succeeds");
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(
             std::fs::read(pkg_dir.join("cs_web_raw.wasm")).unwrap(),
@@ -583,9 +583,8 @@ mod tests {
         assert!(!release_yml.contains("cp dist/mods/*.csmod \"${STAGE}/mods/\""));
 
         // 4. scripts/visual_diff.ps1 has no hardcoded Git/Steam install paths.
-        let visual_diff_ps1 =
-            std::fs::read_to_string(repo_root.join("scripts/visual_diff.ps1"))
-                .expect("read scripts/visual_diff.ps1");
+        let visual_diff_ps1 = std::fs::read_to_string(repo_root.join("scripts/visual_diff.ps1"))
+            .expect("read scripts/visual_diff.ps1");
         assert!(!visual_diff_ps1.contains("C:\\Program Files\\Git"));
         assert!(!visual_diff_ps1.contains("D:\\SteamLibrary"));
         assert!(visual_diff_ps1.contains("Get-Command"));

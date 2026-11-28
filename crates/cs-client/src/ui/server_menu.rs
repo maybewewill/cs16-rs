@@ -254,7 +254,15 @@ pub fn draw_styled_text_menu_vgui(
     ));
     let atlas = &mut runtime.font_atlas;
     let char_h = atlas
-        .measure_text(ctx, vfs, &tracker_fonts, "tracker", "EngineFont", screen_h, "Ay")
+        .measure_text(
+            ctx,
+            vfs,
+            &tracker_fonts,
+            "tracker",
+            "EngineFont",
+            screen_h,
+            "Ay",
+        )
         .y
         .round() as i32;
     let runs = retail_menu_layout(
@@ -264,7 +272,15 @@ pub fn draw_styled_text_menu_vgui(
         char_h,
         |t| {
             atlas
-                .measure_text(ctx, vfs, &tracker_fonts, "tracker", "EngineFont", screen_h, t)
+                .measure_text(
+                    ctx,
+                    vfs,
+                    &tracker_fonts,
+                    "tracker",
+                    "EngineFont",
+                    screen_h,
+                    t,
+                )
                 .x
         },
     );
@@ -349,14 +365,14 @@ mod tests {
             "\"Tokens\"\n{\n\"Cstrike_TitlesTXT_Team_Select_Spect\" \"Select a team\\n1. Terrorist Force\\n2. Counter-Terrorist Force\"\n}",
         );
         let styled = menu_styled_lines_with_titles("\\y#Team_Select_Spect", Some(&loc), None);
-        assert_eq!(
-            styled[0].spans[0].1,
-            "Select a team"
-        );
+        assert_eq!(styled[0].spans[0].1, "Select a team");
         assert_eq!(styled[1].spans[0].1, "1. Terrorist Force");
 
-        let nested_titles = TitlesTable::parse("Game_Commencing\n{\n#Cstrike_TitlesTXT_Game_Commencing\n}\n");
-        loc.insert_text("\"Tokens\"\n{\n\"Cstrike_TitlesTXT_Game_Commencing\" \"Game Commencing!\"\n}");
+        let nested_titles =
+            TitlesTable::parse("Game_Commencing\n{\n#Cstrike_TitlesTXT_Game_Commencing\n}\n");
+        loc.insert_text(
+            "\"Tokens\"\n{\n\"Cstrike_TitlesTXT_Game_Commencing\" \"Game Commencing!\"\n}",
+        );
         let lines = menu_lines_with_titles("#Game_Commencing", Some(&loc), Some(&nested_titles));
         assert_eq!(lines, ["Game Commencing!"]);
     }
@@ -443,6 +459,9 @@ mod tests {
                     + 1
             })
             .sum();
-        assert!(total <= 512 + 1, "menu text is capped at 511 chars: {total}");
+        assert!(
+            total <= 512 + 1,
+            "menu text is capped at 511 chars: {total}"
+        );
     }
 }

@@ -42,11 +42,20 @@ fn gap_036_exec_runs_commands_comments_quotes_and_nested_files() {
 
     // The console command, refusals and recursion.
     let outcome = h.server.console_command("exec missing.cfg");
-    assert!(format!("{outcome:?}").contains("couldn't exec missing.cfg"), "{outcome:?}");
+    assert!(
+        format!("{outcome:?}").contains("couldn't exec missing.cfg"),
+        "{outcome:?}"
+    );
     let outcome = h.server.console_command("exec ../server.cfg");
-    assert!(format!("{outcome:?}").contains("invalid path"), "{outcome:?}");
+    assert!(
+        format!("{outcome:?}").contains("invalid path"),
+        "{outcome:?}"
+    );
     let outcome = h.server.console_command("exec banned.txt");
-    assert!(format!("{outcome:?}").contains("not a .cfg or .rc file"), "{outcome:?}");
+    assert!(
+        format!("{outcome:?}").contains("not a .cfg or .rc file"),
+        "{outcome:?}"
+    );
     let outcome = h.server.console_command("exec loop.cfg");
     assert!(format!("{outcome:?}").contains("nested"), "{outcome:?}");
 }
@@ -81,5 +90,8 @@ fn gap_036_a_changelevel_inside_a_config_is_queued_for_the_caller() {
     h.server
         .set_file_provider(files(&[("server.cfg", "changelevel de_dust2\n")]));
     h.server.exec_startup_config(false);
-    assert_eq!(h.server.take_pending_change_level().as_deref(), Some("de_dust2"));
+    assert_eq!(
+        h.server.take_pending_change_level().as_deref(),
+        Some("de_dust2")
+    );
 }

@@ -32,7 +32,10 @@ impl Table {
         let map = cs_engine::ServerMap::stub_with_entities("test", spawns(8, 8));
         let mut b = Bench::with_slots(map, players);
         b.idle_cmds = true;
-        let mut t = Self { b, others: Vec::new() };
+        let mut t = Self {
+            b,
+            others: Vec::new(),
+        };
         for n in 1..players {
             let endpoint = t.b.hub.connect();
             let cfg = ProbeConfig {
@@ -96,7 +99,10 @@ impl Table {
             .collect()
     }
 
-    fn run<T: 'static>(&mut self, f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) -> T + 'static) -> T {
+    fn run<T: 'static>(
+        &mut self,
+        f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) -> T + 'static,
+    ) -> T {
         self.b.run(f)
     }
 
@@ -129,11 +135,20 @@ fn table() -> Table {
     // The game commences a new round a few seconds after both teams have players: let it.
     t.step(1000);
     let teams: Vec<_> = (0..4)
-        .map(|s| t.b.server.game().game.state().players[s].as_ref().map(|p| p.team))
+        .map(|s| {
+            t.b.server.game().game.state().players[s]
+                .as_ref()
+                .map(|p| p.team)
+        })
         .collect();
     assert_eq!(
         teams,
-        [Some(Team::Ct), Some(Team::Ct), Some(Team::Terrorist), Some(Team::Ct)]
+        [
+            Some(Team::Ct),
+            Some(Team::Ct),
+            Some(Team::Terrorist),
+            Some(Team::Ct)
+        ]
     );
     t
 }

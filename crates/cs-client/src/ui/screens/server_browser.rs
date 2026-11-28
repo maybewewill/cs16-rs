@@ -701,7 +701,11 @@ impl ServerBrowserUi {
             return;
         };
         self.config = tree;
-        let key = self.config.get_str("gamelist").unwrap_or("internet").to_ascii_lowercase();
+        let key = self
+            .config
+            .get_str("gamelist")
+            .unwrap_or("internet")
+            .to_ascii_lowercase();
         if let Some(i) = FILTER_PAGES.iter().position(|(k, _)| *k == key) {
             self.tab = ServerBrowserTab::ALL[i].0;
         }
@@ -1829,7 +1833,9 @@ impl ServerBrowserUi {
                         ServerBrowserTab::Lan => {
                             "There are no servers running on your local network."
                         }
-                        ServerBrowserTab::Favorites => "You currently have no favorite servers selected.",
+                        ServerBrowserTab::Favorites => {
+                            "You currently have no favorite servers selected."
+                        }
                         _ => "No servers responded.",
                     }
                     .to_string()
@@ -2737,7 +2743,10 @@ fn draw_server_browser_list(
             let right_pad = if is_sorted { (14.0 * s).round() } else { 0.0 };
             let tr = Rect::from_min_max(
                 Pos2::new(cr.left() + (4.0 * s).round(), cr.top()),
-                Pos2::new((cr.right() - (4.0 * s).round() - right_pad).max(cr.left() + 4.0), cr.bottom()),
+                Pos2::new(
+                    (cr.right() - (4.0 * s).round() - right_pad).max(cr.left() + 4.0),
+                    cr.bottom(),
+                ),
             );
             rt.font_atlas.paint_text_with_scale(
                 &clipped,
@@ -2761,8 +2770,7 @@ fn draw_server_browser_list(
                     cs_assets::vgui_font::MarlettGlyph::SMALL_ARROW_DOWN
                 };
                 let ac = Pos2::new(cr.right() - (8.0 * s).round(), cr.center().y);
-                let arrow_r =
-                    Rect::from_center_size(ac, Vec2::splat((12.0 * s).round().max(10.0)));
+                let arrow_r = Rect::from_center_size(ac, Vec2::splat((12.0 * s).round().max(10.0)));
                 let _ = crate::ui::vgui2::controls::paint_tracker_marlett_glyph(
                     &clipped,
                     rt,
@@ -3305,7 +3313,13 @@ mod tests {
                 // A slow A2S round trip per server.
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 let _ = tx.send(RefreshMsg::Server {
-                    entry: sample_entry(&format!("10.0.0.{i}:27015"), "Counter-Strike", "de_dust2", 10, false),
+                    entry: sample_entry(
+                        &format!("10.0.0.{i}:27015"),
+                        "Counter-Strike",
+                        "de_dust2",
+                        10,
+                        false,
+                    ),
                     bots: i,
                     steam_account: true,
                 });
@@ -3321,7 +3335,10 @@ mod tests {
             sb.poll_refresh();
             !sb.internet.is_empty()
         }));
-        assert!(sb.is_refreshing(), "refresh still in progress after first row");
+        assert!(
+            sb.is_refreshing(),
+            "refresh still in progress after first row"
+        );
         assert_eq!(sb.list_state.rows.len(), sb.internet.len());
         // ... and finishes with all rows and the side data.
         assert!(wait_until(|| {
@@ -3341,7 +3358,13 @@ mod tests {
             let mut i = 0u8;
             while !stop.load(Ordering::Relaxed) {
                 let _ = tx.send(RefreshMsg::Server {
-                    entry: sample_entry(&format!("192.168.0.{i}:27015"), "Counter-Strike", "de_dust2", 5, false),
+                    entry: sample_entry(
+                        &format!("192.168.0.{i}:27015"),
+                        "Counter-Strike",
+                        "de_dust2",
+                        5,
+                        false,
+                    ),
                     bots: 0,
                     steam_account: false,
                 });
@@ -3371,10 +3394,20 @@ mod tests {
         let mut sb = ServerBrowserUi::default();
         let mut locked = sample_entry("10.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false);
         locked.password = true;
-        assert_eq!(sb.begin_join(&locked), None, "no connect before the password");
-        assert_eq!(sb.take_password_request().as_deref(), Some("10.1.1.1:27015"));
+        assert_eq!(
+            sb.begin_join(&locked),
+            None,
+            "no connect before the password"
+        );
+        assert_eq!(
+            sb.take_password_request().as_deref(),
+            Some("10.1.1.1:27015")
+        );
         assert!(sb.take_password_request().is_none());
-        assert_eq!(sb.history[0].addr, "10.1.1.1:27015", "History records the join attempt");
+        assert_eq!(
+            sb.history[0].addr, "10.1.1.1:27015",
+            "History records the join attempt"
+        );
 
         let open = sample_entry("10.1.1.2:27015", "Counter-Strike", "de_dust2", 3, false);
         assert_eq!(sb.begin_join(&open).as_deref(), Some("10.1.1.2:27015"));
@@ -3415,7 +3448,10 @@ mod tests {
             );
         });
         out.textures_delta.clear();
-        assert!(sb.open, "Escape with the password modal open must not close the browser");
+        assert!(
+            sb.open,
+            "Escape with the password modal open must not close the browser"
+        );
     }
 
     #[test]
@@ -3424,8 +3460,20 @@ mod tests {
             tab: ServerBrowserTab::Favorites,
             ..Default::default()
         };
-        sb.add_favorite(sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false));
-        sb.add_favorite(sample_entry("2.2.2.2:27016", "Counter-Strike", "cs_italy", 3, false));
+        sb.add_favorite(sample_entry(
+            "1.1.1.1:27015",
+            "Counter-Strike",
+            "de_dust2",
+            3,
+            false,
+        ));
+        sb.add_favorite(sample_entry(
+            "2.2.2.2:27016",
+            "Counter-Strike",
+            "cs_italy",
+            3,
+            false,
+        ));
         sb.record_history_at(
             sample_entry("3.3.3.3:27015", "Counter-Strike", "de_nuke", 3, false),
             1_760_801_483,
@@ -3443,12 +3491,20 @@ mod tests {
         assert_eq!(loaded.favorites.len(), 2);
         assert_eq!(loaded.favorites[1].addr, "2.2.2.2:27016");
         assert_eq!(loaded.history[0].addr, "3.3.3.3:27015");
-        assert_eq!(loaded.server_lists_vdf(), vdf, "load -> save is byte-stable");
+        assert_eq!(
+            loaded.server_lists_vdf(),
+            vdf,
+            "load -> save is byte-stable"
+        );
 
         assert!(sb.remove_favorite("1.1.1.1:27015"));
         assert!(!sb.remove_favorite("1.1.1.1:27015"));
         assert!(sb.take_favorites_dirty());
-        assert_eq!(sb.list_state.rows.len(), 1, "the list drops the row immediately");
+        assert_eq!(
+            sb.list_state.rows.len(),
+            1,
+            "the list drops the row immediately"
+        );
         let mut reloaded = ServerBrowserUi::default();
         reloaded.load_server_lists_vdf(&sb.server_lists_vdf());
         assert_eq!(reloaded.favorites.len(), 1);
@@ -3458,13 +3514,22 @@ mod tests {
     #[test]
     fn gap_170_server_browser_vdf_stays_retail_gamelist_plus_filters_only() {
         let mut sb = ServerBrowserUi::default();
-        sb.add_favorite(sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false));
+        sb.add_favorite(sample_entry(
+            "1.1.1.1:27015",
+            "Counter-Strike",
+            "de_dust2",
+            3,
+            false,
+        ));
         // Fresh file == the retail first-run file.
         assert_eq!(
             sb.config_vdf(),
             crate::ui::screens::server_browser_store::default_server_browser_config().to_text()
         );
-        assert!(!sb.config_vdf().contains("1.1.1.1"), "no server lists in ServerBrowser.vdf");
+        assert!(
+            !sb.config_vdf().contains("1.1.1.1"),
+            "no server lists in ServerBrowser.vdf"
+        );
 
         // Changing the tab + filters is reflected under the right page and survives a reload.
         sb.tab = ServerBrowserTab::Lan;
@@ -3477,11 +3542,19 @@ mod tests {
         let tree = Kv::parse(&text).unwrap();
         assert_eq!(tree.children().len(), 2, "only gamelist + Filters");
         assert_eq!(tree.get_str("gamelist"), Some("lan"));
-        let lan = tree.get_block("Filters").unwrap().get_block("LanGames").unwrap();
+        let lan = tree
+            .get_block("Filters")
+            .unwrap()
+            .get_block("LanGames")
+            .unwrap();
         assert_eq!(lan.get_str("ping"), Some("100"));
         assert_eq!(lan.get_str("NoPassword"), Some("1"));
         assert_eq!(lan.get_str("secure"), Some("2"));
-        let net = tree.get_block("Filters").unwrap().get_block("InternetGames").unwrap();
+        let net = tree
+            .get_block("Filters")
+            .unwrap()
+            .get_block("InternetGames")
+            .unwrap();
         assert_eq!(net.get_str("ping"), Some("0"));
 
         let mut loaded = ServerBrowserUi::default();
@@ -3526,7 +3599,10 @@ mod tests {
         });
         assert!(started.elapsed() < std::time::Duration::from_millis(150));
         assert!(gi.is_fetching());
-        assert_eq!(gi.entry.players, 16, "nothing applied before the answer arrives");
+        assert_eq!(
+            gi.entry.players, 16,
+            "nothing applied before the answer arrives"
+        );
         assert!(wait_until(|| gi.poll_fetch()));
         assert_eq!(gi.entry.players, 12);
         assert_eq!(gi.players.len(), 1);

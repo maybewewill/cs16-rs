@@ -89,7 +89,10 @@ fn all_25_stock_maps_load_spawn_tick_and_restart_cleanly() {
             game.client_put_in_server(eng, 1);
             eng.test_set_client_active(1, true);
             assert!(game.spawn_player(eng, 0, Team::Ct, 0), "{name}: spawn CT");
-            assert!(game.spawn_player(eng, 1, Team::Terrorist, 0), "{name}: spawn T");
+            assert!(
+                game.spawn_player(eng, 1, Team::Terrorist, 0),
+                "{name}: spawn T"
+            );
             eng.entity_ids().len()
         });
         assert!(
@@ -101,7 +104,10 @@ fn all_25_stock_maps_load_spawn_tick_and_restart_cleanly() {
         b.run(move |game, eng| {
             game.restart_round_now(eng);
             assert!(game.spawn_player(eng, 0, Team::Ct, 0), "{name}: respawn CT");
-            assert!(game.spawn_player(eng, 1, Team::Terrorist, 0), "{name}: respawn T");
+            assert!(
+                game.spawn_player(eng, 1, Team::Terrorist, 0),
+                "{name}: respawn T"
+            );
         });
         b.step(20);
         let after_restart = b.run(|_, eng| eng.entity_ids().len());
@@ -167,7 +173,11 @@ fn stock_map_spot_checks() {
         });
         b.run(move |game, eng| {
             game.restart_round_now(eng);
-            assert_ne!(eng.ent(brk).unwrap().solid, SOLID_NOT, "cs_office breakable restored");
+            assert_ne!(
+                eng.ent(brk).unwrap().solid,
+                SOLID_NOT,
+                "cs_office breakable restored"
+            );
             assert_eq!(eng.ent(brk).unwrap().effects & EF_NODRAW, 0);
         });
     }

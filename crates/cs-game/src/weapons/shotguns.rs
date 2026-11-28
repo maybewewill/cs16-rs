@@ -108,7 +108,10 @@ fn shotgun_idle(me: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>, idle: i3
 /// a shared random integer, more in the air. `SharedRandomLong(seed + 1, lo, hi)`.
 fn recoil(w: &mut WeaponCtx<'_, '_>, ground: (i32, i32), air: (i32, i32)) {
     let seed = w.player().random_seed.wrapping_add(1);
-    let on_ground = w.eng.ent(w.edict()).is_some_and(|v| v.flags & FL_ONGROUND != 0);
+    let on_ground = w
+        .eng
+        .ent(w.edict())
+        .is_some_and(|v| v.flags & FL_ONGROUND != 0);
     let (lo, hi) = if on_ground { ground } else { air };
     let mut p = punch(w);
     p.x -= shared_random_long(seed, lo, hi) as f32;
@@ -152,7 +155,14 @@ impl WeaponBehavior for M3 {
     /// `CM3::Deploy`.
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         set_shell(w, "models/shotgunshell.mdl");
-        w.default_deploy(&*self, "models/v_m3.mdl", "models/p_m3.mdl", M3_DRAW, "shotgun", true)
+        w.default_deploy(
+            &*self,
+            "models/v_m3.mdl",
+            "models/p_m3.mdl",
+            M3_DRAW,
+            "shotgun",
+            true,
+        )
     }
 
     /// `CM3::PrimaryAttack` (vanilla): nine pellets of the cone, range 3000, damage 0 (the
@@ -173,13 +183,31 @@ impl WeaponBehavior for M3 {
         let forward = view_forward(w);
         let src = gun_position(w);
         w.fire_bullets(
-            9, src, forward, M3_CONE_VECTOR, 3000.0, BulletType::PlayerBuckshot, 0, 0, None,
+            9,
+            src,
+            forward,
+            M3_CONE_VECTOR,
+            3000.0,
+            BulletType::PlayerBuckshot,
+            0,
+            0,
+            None,
         );
 
         let event = event_index(w, "events/m3.sc");
         let id = w.edict();
         w.eng.playback_event(
-            FEV_NOTHOST, Some(id), event, 0.0, Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0, 0, false,
+            FEV_NOTHOST,
+            Some(id),
+            event,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0.0,
+            0.0,
+            0,
+            0,
+            false,
             false,
         );
 
@@ -233,7 +261,11 @@ impl WeaponBehavior for Xm1014 {
         precache_model(eng, "models/v_xm1014.mdl");
         precache_model(eng, "models/w_xm1014.mdl");
         precache_model(eng, "models/shotgunshell.mdl");
-        for s in ["weapons/xm1014-1.wav", "weapons/reload1.wav", "weapons/reload3.wav"] {
+        for s in [
+            "weapons/xm1014-1.wav",
+            "weapons/reload1.wav",
+            "weapons/reload3.wav",
+        ] {
             precache_sound(eng, s);
         }
         eng.precache_event("events/xm1014.sc");
@@ -243,7 +275,12 @@ impl WeaponBehavior for Xm1014 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         set_shell(w, "models/shotgunshell.mdl");
         w.default_deploy(
-            &*self, "models/v_xm1014.mdl", "models/p_xm1014.mdl", XM1014_DRAW, "m249", true,
+            &*self,
+            "models/v_xm1014.mdl",
+            "models/p_xm1014.mdl",
+            XM1014_DRAW,
+            "m249",
+            true,
         )
     }
 
@@ -265,7 +302,15 @@ impl WeaponBehavior for Xm1014 {
         let forward = view_forward(w);
         let src = gun_position(w);
         w.fire_bullets(
-            6, src, forward, XM1014_CONE_VECTOR, 3048.0, BulletType::PlayerBuckshot, 0, 0, None,
+            6,
+            src,
+            forward,
+            XM1014_CONE_VECTOR,
+            3048.0,
+            BulletType::PlayerBuckshot,
+            0,
+            0,
+            None,
         );
 
         let event = event_index(w, "events/xm1014.sc");
@@ -273,8 +318,18 @@ impl WeaponBehavior for Xm1014 {
         let aiming = w.weapon.vec_aiming;
         let clip_empty = w.weapon.clip == 0;
         w.eng.playback_event(
-            FEV_NOTHOST, Some(id), event, 0.0, Vec3::ZERO, Vec3::ZERO, aiming.x, aiming.y, 7,
-            (aiming.x * 100.0) as i32, clip_empty, false,
+            FEV_NOTHOST,
+            Some(id),
+            event,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            aiming.x,
+            aiming.y,
+            7,
+            (aiming.x * 100.0) as i32,
+            clip_empty,
+            false,
         );
 
         if w.weapon.clip != 0 {

@@ -175,7 +175,11 @@ pub fn step_player_move<W: MoveWorld + ?Sized>(
     if state.noclip {
         let yaw = cmd.yaw_deg.to_radians();
         let pitch = cmd.pitch_deg.to_radians();
-        let fwd = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), -pitch.sin());
+        let fwd = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+        );
         let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
         let mut wish = fwd * cmd.forward + right * cmd.right;
         if cmd.jump {
@@ -285,7 +289,12 @@ pub fn step_player_move<W: MoveWorld + ?Sized>(
     if state.on_ground && !state.ducking && !cmd.walk {
         let horiz_vel = Vec3::new(state.velocity.x, state.velocity.y, 0.0).length();
         if horiz_vel > 135.0 {
-            let moved = Vec3::new(state.origin.x - prev_pos.x, state.origin.y - prev_pos.y, 0.0).length();
+            let moved = Vec3::new(
+                state.origin.x - prev_pos.x,
+                state.origin.y - prev_pos.y,
+                0.0,
+            )
+            .length();
             state.step_distance += moved;
             if state.step_distance >= 108.0 {
                 state.step_distance -= 108.0;
@@ -328,7 +337,11 @@ fn pm_duck<W: MoveWorld + ?Sized>(
         }
     }
 
-    let target_eye = if state.ducking { VEC_DUCK_VIEW } else { VEC_VIEW };
+    let target_eye = if state.ducking {
+        VEC_DUCK_VIEW
+    } else {
+        VEC_VIEW
+    };
     let blend = (dt * 18.0).min(1.0);
     state.view_ofs_z += (target_eye - state.view_ofs_z) * blend;
 }
@@ -360,8 +373,8 @@ fn categorize_position<W: MoveWorld + ?Sized>(
         if !was_grounded {
             events.landed = true;
             if state.fall_velocity > FALL_SAFE_SPEED {
-                let ratio = (state.fall_velocity - FALL_SAFE_SPEED)
-                    / (FALL_FATAL_SPEED - FALL_SAFE_SPEED);
+                let ratio =
+                    (state.fall_velocity - FALL_SAFE_SPEED) / (FALL_FATAL_SPEED - FALL_SAFE_SPEED);
                 events.fall_damage = (ratio * 100.0).clamp(1.0, 100.0);
             }
             state.fall_velocity = 0.0;
@@ -432,7 +445,11 @@ fn pm_ladder_move<W: MoveWorld + ?Sized>(
 ) {
     let yaw = cmd.yaw_deg.to_radians();
     let pitch = cmd.pitch_deg.to_radians();
-    let fwd = Vec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), -pitch.sin());
+    let fwd = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+    );
     let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
 
     if cmd.jump && !state.old_jump_held {

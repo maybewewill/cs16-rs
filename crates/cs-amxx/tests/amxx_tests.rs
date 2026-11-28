@@ -13,7 +13,9 @@ use cs_amxx::natives::{
 use cs_amxx::vm::op::*;
 use cs_amxx::{AmxxGame, AmxxRuntime, NoCsHooks};
 use cs_cvar::CVarRegistry;
-use cs_engine::{ConsoleOutcome, EdictId, EngineApi, FullPackCtx, GameDll, Server, ServerConfig, ServerMap};
+use cs_engine::{
+    ConsoleOutcome, EdictId, EngineApi, FullPackCtx, GameDll, Server, ServerConfig, ServerMap,
+};
 use cs_proto48::delta::{DeltaRegistry, GoldSrcClientData, GoldSrcEntityState, GoldSrcUserCmd};
 use cs_proto48::usermsg::UserMsgRegistry;
 use cs_transport::{PacketTransport, PeerAddr, TransportError};
@@ -158,11 +160,8 @@ impl CodeBuilder {
     }
 
     fn build(&self, data: &DataBuilder, pubvars: &[(&str, u32)]) -> Vec<u8> {
-        let pub_refs: Vec<(&str, u32)> = self
-            .publics
-            .iter()
-            .map(|(n, o)| (n.as_str(), *o))
-            .collect();
+        let pub_refs: Vec<(&str, u32)> =
+            self.publics.iter().map(|(n, o)| (n.as_str(), *o)).collect();
         let nat_refs: Vec<&str> = self.natives.iter().map(String::as_str).collect();
         build_test_amxx_plugin(
             &pub_refs,
@@ -220,7 +219,13 @@ impl AmxxCsHooks for MockCsGame {
     fn get_user_deaths(&self, slot: u8) -> i32 {
         self.deaths[usize::from(slot)]
     }
-    fn set_user_deaths(&mut self, slot: u8, _eng: &mut EngineApi<'_>, deaths: i32, _scoreboard: bool) {
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        _eng: &mut EngineApi<'_>,
+        deaths: i32,
+        _scoreboard: bool,
+    ) {
         self.deaths[usize::from(slot)] = deaths;
     }
     fn give_item(&mut self, slot: u8, _eng: &mut EngineApi<'_>, item: &str) -> bool {
@@ -289,7 +294,8 @@ impl GameDll for MockCsGame {
     }
 
     fn client_userinfo_changed(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) {}
-    fn run_usercmd(&mut self, _eng: &mut EngineApi<'_>, _slot: u8, _cmd: &GoldSrcUserCmd, _r: u32) {}
+    fn run_usercmd(&mut self, _eng: &mut EngineApi<'_>, _slot: u8, _cmd: &GoldSrcUserCmd, _r: u32) {
+    }
     fn start_frame(&mut self, _eng: &mut EngineApi<'_>, _frametime: f32) {}
     fn update_client_data(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) -> GoldSrcClientData {
         GoldSrcClientData::default()
@@ -474,10 +480,7 @@ fn lifecycle_forwards_cvars_and_server_cmd_draining() {
     c.call_native("set_pcvar_num", &[Arg::Pri, Arg::Const(99)]);
     c.call_native(
         "register_srvcmd",
-        &[
-            Arg::Const(s_srv_name as i32),
-            Arg::Const(s_srv_cb as i32),
-        ],
+        &[Arg::Const(s_srv_name as i32), Arg::Const(s_srv_cb as i32)],
     );
     c.ret_const(PLUGIN_CONTINUE);
 
@@ -499,7 +502,10 @@ fn lifecycle_forwards_cvars_and_server_cmd_draining() {
     c.call_native("server_print", &[Arg::Const(arg1_buf as i32)]);
     c.ret_const(PLUGIN_HANDLED);
 
-    let amxx = c.build(&d, &[("MaxClients", max_clients_var), ("MapName", map_name_buf)]);
+    let amxx = c.build(
+        &d,
+        &[("MaxClients", max_clients_var), ("MapName", map_name_buf)],
+    );
     let (mut server, pending) = spawn_test_server(
         vec![("lifecycle.amxx".to_string(), amxx)],
         ServerMap::stub("de_inferno"),
@@ -510,10 +516,16 @@ fn lifecycle_forwards_cvars_and_server_cmd_draining() {
     // Check `MaxClients` and `MapName` pubvars were populated.
     let vm = &server.game().game.runtime().plugins[0].vm;
     assert_eq!(vm.read_cell(max_clients_var as i32).unwrap(), 8);
-    assert_eq!(vm.get_amx_string(map_name_buf as i32).unwrap(), "de_inferno");
+    assert_eq!(
+        vm.get_amx_string(map_name_buf as i32).unwrap(),
+        "de_inferno"
+    );
 
     // Check `server_cmd("sv_gravity 250")` drained into engine CVarRegistry!
-    assert_eq!(server.console_command("sv_gravity"), ConsoleOutcome::Output("\"sv_gravity\" is \"250\"\n".to_string()));
+    assert_eq!(
+        server.console_command("sv_gravity"),
+        ConsoleOutcome::Output("\"sv_gravity\" is \"250\"\n".to_string())
+    );
 
     // Check `amxx plugins` and `amxx cvars`
     let ConsoleOutcome::Output(plugins_out) = server.console_command("amxx plugins") else {
@@ -671,7 +683,10 @@ fn clcmd_interception_and_client_lifecycle_forwards() {
     c.begin_public("plugin_init");
     c.call_native(
         "register_clcmd",
-        &[Arg::Const(s_cmd_block as i32), Arg::Const(s_cb_block as i32)],
+        &[
+            Arg::Const(s_cmd_block as i32),
+            Arg::Const(s_cb_block as i32),
+        ],
     );
     c.call_native(
         "register_clcmd",
@@ -686,10 +701,7 @@ fn clcmd_interception_and_client_lifecycle_forwards() {
         "read_argv",
         &[Arg::Const(1), Arg::Const(arg_buf as i32), Arg::Const(31)],
     );
-    c.call_native(
-        "read_args",
-        &[Arg::Const(args_buf as i32), Arg::Const(63)],
-    );
+    c.call_native("read_args", &[Arg::Const(args_buf as i32), Arg::Const(63)]);
     c.ret_const(PLUGIN_HANDLED); // blocks forwarding to inner GameDll!
 
     c.begin_public("on_ping");
@@ -849,11 +861,17 @@ fn cstrike_fun_engine_fakemeta_and_player_query_natives() {
     // Player 1 (slot 0) checks:
     c.call_native("cs_get_user_money", &[Arg::Const(1)]);
     c.store_pri(got_money);
-    c.call_native("cs_set_user_money", &[Arg::Const(1), Arg::Const(16000), Arg::Const(1)]);
+    c.call_native(
+        "cs_set_user_money",
+        &[Arg::Const(1), Arg::Const(16000), Arg::Const(1)],
+    );
     c.call_native("cs_get_user_team", &[Arg::Const(1)]);
     c.store_pri(got_team);
     c.call_native("cs_set_user_team", &[Arg::Const(1), Arg::Const(1)]);
-    c.call_native("cs_set_user_armor", &[Arg::Const(1), Arg::Const(100), Arg::Const(2)]);
+    c.call_native(
+        "cs_set_user_armor",
+        &[Arg::Const(1), Arg::Const(100), Arg::Const(2)],
+    );
     c.call_native(
         "cs_get_user_armor",
         &[Arg::Const(1), Arg::Const(armor_type_out as i32)],
@@ -878,10 +896,7 @@ fn cstrike_fun_engine_fakemeta_and_player_query_natives() {
     c.call_native("set_user_godmode", &[Arg::Const(1), Arg::Const(1)]);
 
     // Fakemeta pev / set_pev on player 1 & entity 9 (arg 0 is entity index!):
-    c.call_native(
-        "pev",
-        &[Arg::Const(1), Arg::Const(pev_const::PEV_HEALTH)],
-    );
+    c.call_native("pev", &[Arg::Const(1), Arg::Const(pev_const::PEV_HEALTH)]);
     c.store_pri(got_pev_hp);
     c.call_native(
         "set_pev",
@@ -903,7 +918,11 @@ fn cstrike_fun_engine_fakemeta_and_player_query_natives() {
     // Engine entity_set_* / entity_get_* on entity arg 0:
     c.call_native(
         "entity_set_int",
-        &[Arg::Param(0), Arg::Const(ev_const::EV_INT_IUSER2), Arg::Const(555)],
+        &[
+            Arg::Param(0),
+            Arg::Const(ev_const::EV_INT_IUSER2),
+            Arg::Const(555),
+        ],
     );
     c.call_native(
         "entity_get_int",
@@ -1038,7 +1057,10 @@ fn cstrike_fun_engine_fakemeta_and_player_query_natives() {
     assert_eq!(inner.armor_type[usize::from(bot_slot)], 2);
     assert_eq!(inner.deaths[usize::from(bot_slot)], 7);
     assert_eq!(inner.stripped_slots, vec![bot_slot]);
-    assert_eq!(inner.given_items, vec![(bot_slot, "weapon_ak47".to_string())]);
+    assert_eq!(
+        inner.given_items,
+        vec![(bot_slot, "weapon_ak47".to_string())]
+    );
 
     let bot_edict = server.edicts().by_index(u16::from(bot_slot) + 1).unwrap().1;
     assert_eq!(bot_edict.vars.health, 150.0);
@@ -1065,10 +1087,7 @@ fn cstrike_fun_engine_fakemeta_and_player_query_natives() {
         f32::from_bits(vm.read_cell(vec_out as i32).unwrap() as u32),
         10.0
     );
-    assert_eq!(
-        vm.get_amx_string(sz_out as i32).unwrap(),
-        "custom_target"
-    );
+    assert_eq!(vm.get_amx_string(sz_out as i32).unwrap(), "custom_target");
     assert_eq!(vm.read_cell(got_alive as i32).unwrap(), 1);
     assert_eq!(vm.read_cell(got_bot as i32).unwrap(), 1);
     assert_eq!(vm.read_cell(got_maxp as i32).unwrap(), 8);
@@ -1153,8 +1172,10 @@ fn hamsandwich_spawn_supercede_takedamage_and_killed() {
     c.ret_const(HAM_IGNORED);
 
     let amxx = c.build(&d, &[]);
-    let (mut server, pending) =
-        spawn_test_server(vec![("ham.amxx".to_string(), amxx)], ServerMap::stub("de_dust2"));
+    let (mut server, pending) = spawn_test_server(
+        vec![("ham.amxx".to_string(), amxx)],
+        ServerMap::stub("de_dust2"),
+    );
 
     run_with_eng(&mut server, &pending, move |g, eng| {
         let e1 = eng.create_entity("func_breakable").unwrap();
@@ -1242,13 +1263,20 @@ fn string_float_and_event_message_natives() {
     c.begin_public("run_math");
     c.call_native(
         "copy",
-        &[Arg::Const(copy_buf as i32), Arg::Const(15), Arg::Const(s_a as i32)],
+        &[
+            Arg::Const(copy_buf as i32),
+            Arg::Const(15),
+            Arg::Const(s_a as i32),
+        ],
     );
     c.call_native("equal", &[Arg::Const(s_a as i32), Arg::Const(s_b as i32)]);
     c.store_pri(out_eq);
     c.call_native("equali", &[Arg::Const(s_a as i32), Arg::Const(s_b as i32)]);
     c.store_pri(out_eqi);
-    c.call_native("containi", &[Arg::Const(s_b as i32), Arg::Const(s_sub as i32)]);
+    c.call_native(
+        "containi",
+        &[Arg::Const(s_b as i32), Arg::Const(s_sub as i32)],
+    );
     c.store_pri(out_cont);
     c.call_native("strlen", &[Arg::Const(s_a as i32)]);
     c.store_pri(out_len);
@@ -1261,22 +1289,10 @@ fn string_float_and_event_message_natives() {
 
     // ((float(3) + 2.0) * 4.0 - 2.0) / 3.0 = 18/3 = 6.0 -> floatround = 6
     c.call_native("float", &[Arg::Const(3)]);
-    c.call_native(
-        "floatadd",
-        &[Arg::Pri, Arg::Const(2.0f32.to_bits() as i32)],
-    );
-    c.call_native(
-        "floatmul",
-        &[Arg::Pri, Arg::Const(4.0f32.to_bits() as i32)],
-    );
-    c.call_native(
-        "floatsub",
-        &[Arg::Pri, Arg::Const(2.0f32.to_bits() as i32)],
-    );
-    c.call_native(
-        "floatdiv",
-        &[Arg::Pri, Arg::Const(3.0f32.to_bits() as i32)],
-    );
+    c.call_native("floatadd", &[Arg::Pri, Arg::Const(2.0f32.to_bits() as i32)]);
+    c.call_native("floatmul", &[Arg::Pri, Arg::Const(4.0f32.to_bits() as i32)]);
+    c.call_native("floatsub", &[Arg::Pri, Arg::Const(2.0f32.to_bits() as i32)]);
+    c.call_native("floatdiv", &[Arg::Pri, Arg::Const(3.0f32.to_bits() as i32)]);
     c.call_native("floatround", &[Arg::Pri, Arg::Const(0)]);
     c.store_pri(out_flt);
     c.call_native(
@@ -1416,8 +1432,14 @@ fn gap_202_repeating_set_task_and_execute_forward_do_not_leak_heap() {
     let vm = &server.game().game.runtime().plugins[0].vm;
     let ticks = vm.read_cell(tick_count as i32).unwrap();
     let fwds = vm.read_cell(fwd_count as i32).unwrap();
-    assert!(ticks >= 900, "expected >=900 repeating task ticks, got {ticks}");
-    assert_eq!(fwds, ticks, "every ExecuteForward inside on_tick should fire");
+    assert!(
+        ticks >= 900,
+        "expected >=900 repeating task ticks, got {ticks}"
+    );
+    assert_eq!(
+        fwds, ticks,
+        "every ExecuteForward inside on_tick should fire"
+    );
     assert_eq!(
         vm.heap_mark(),
         initial_hlw,

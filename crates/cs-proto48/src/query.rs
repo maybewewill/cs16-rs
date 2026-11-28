@@ -438,7 +438,10 @@ pub fn decode_a2s_info_reply(
 
 /// Query a single GoldSrc / CS 1.6 server via `A2S_INFO`, automatically handling
 /// Valve's 2020 A2S challenge-response retry.
-pub fn query_server_info(addr: SocketAddr, timeout: Duration) -> Result<ServerQueryInfo, ProtoError> {
+pub fn query_server_info(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> Result<ServerQueryInfo, ProtoError> {
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.set_read_timeout(Some(timeout))?;
 
@@ -620,7 +623,16 @@ mod tests {
         assert_eq!(detailed[4], S2A_INFO_DETAILED);
         match decode_a2s_info_reply(&detailed, "127.0.0.1:27015", 5).unwrap() {
             A2sInfoReply::Info(d) => {
-                assert_eq!((d.name.as_str(), d.map.as_str(), d.players, d.max_players, d.bots), ("CS 1.6 Legacy", "de_nuke", 8, 16, 2));
+                assert_eq!(
+                    (
+                        d.name.as_str(),
+                        d.map.as_str(),
+                        d.players,
+                        d.max_players,
+                        d.bots
+                    ),
+                    ("CS 1.6 Legacy", "de_nuke", 8, 16, 2)
+                );
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -628,13 +640,25 @@ mod tests {
         assert_eq!(old[4], S2A_INFO_OLD);
         match decode_a2s_info_reply(&old, "127.0.0.1:27015", 5).unwrap() {
             A2sInfoReply::Info(d) => {
-                assert_eq!((d.name.as_str(), d.map.as_str(), d.players, d.max_players, d.protocol), ("CS 1.6 Legacy", "de_nuke", 8, 16, 48));
+                assert_eq!(
+                    (
+                        d.name.as_str(),
+                        d.map.as_str(),
+                        d.players,
+                        d.max_players,
+                        d.protocol
+                    ),
+                    ("CS 1.6 Legacy", "de_nuke", 8, 16, 48)
+                );
             }
             other => panic!("unexpected: {other:?}"),
         }
         let infostr = encode_s2a_infostring(&info);
         assert!(infostr[4..].starts_with(b"infostringresponse\0"));
         let text = String::from_utf8_lossy(&infostr[4 + b"infostringresponse\0".len()..]);
-        assert!(text.contains("\\hostname\\CS 1.6 Legacy\\map\\de_nuke"), "{text}");
+        assert!(
+            text.contains("\\hostname\\CS 1.6 Legacy\\map\\de_nuke"),
+            "{text}"
+        );
     }
 }

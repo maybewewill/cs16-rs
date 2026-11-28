@@ -552,7 +552,10 @@ pub fn give_custom_weapon(
     }
     let key = spec.id_name.trim().to_ascii_lowercase();
     g.custom_weapons.bind_player_weapon(slot, base_id, &key);
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
         && let Some((s, i)) = p.find_item(base_id)
     {
         p.items[s][i].custom_id = Some(key);
@@ -613,7 +616,8 @@ pub fn emit_vfx(eng: &mut EngineApi<'_>, op: &VfxOp) {
         } => {
             let center = Vec3::from_array(*origin);
             let axis = Vec3::new(center.x, center.y, center.z + radius.max(1.0));
-            let sprite = sprite_index_fallback(eng, "sprites/shockwave.spr", "sprites/laserbeam.spr");
+            let sprite =
+                sprite_index_fallback(eng, "sprites/shockwave.spr", "sprites/laserbeam.spr");
             let te = tempent::beam_cylinder(
                 center,
                 axis,
@@ -727,7 +731,8 @@ pub fn emit_vfx(eng: &mut EngineApi<'_>, op: &VfxOp) {
             slot,
         } => {
             let pos = Vec3::from_array(*origin);
-            let sprite = sprite_index_fallback(eng, "sprites/zerogxplode.spr", "sprites/fexplo.spr");
+            let sprite =
+                sprite_index_fallback(eng, "sprites/zerogxplode.spr", "sprites/fexplo.spr");
             let te = tempent::explosion(pos, sprite, (*scale).max(1), 15, *flags);
             let dest = match slot {
                 Some(s) => MsgDest::One(*s),
@@ -770,7 +775,9 @@ fn fixed_signed_16(val: f32, scale: f32) -> i16 {
     if val < 0.0 && (val - (-1.0)).abs() < 0.001 {
         return -1;
     }
-    (val * scale).round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+    (val * scale)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 fn fixed_unsigned_16(val: f32, scale: f32) -> u16 {
@@ -858,7 +865,10 @@ pub fn send_dhud_message(eng: &mut EngineApi<'_>, spec: &DhudMessageSpec) {
 /// Sends an authentic CS 1.6 VGUI2 `MOTD.res` black-and-orange HTML/text MOTD window (`ServerName` + chunked `MOTD`).
 pub fn send_motd_window(eng: &mut EngineApi<'_>, spec: &ShowMotdSpec) {
     if !spec.title.is_empty() {
-        eng.send_usermsg(MsgDest::One(spec.slot), &CsUserMsg::ServerName(spec.title.clone()));
+        eng.send_usermsg(
+            MsgDest::One(spec.slot),
+            &CsUserMsg::ServerName(spec.title.clone()),
+        );
     }
     let chunks = messages::motd_chunks(spec.body.as_bytes());
     if chunks.is_empty() {
@@ -880,7 +890,14 @@ pub fn send_screen_fade(eng: &mut EngineApi<'_>, spec: &ScreenFadeSpec) {
         Some(s) => MsgDest::One(s),
         None => MsgDest::All,
     };
-    messages::screen_fade(eng, dest, spec.duration_sec, spec.hold_sec, spec.flags, spec.rgba);
+    messages::screen_fade(
+        eng,
+        dest,
+        spec.duration_sec,
+        spec.hold_sec,
+        spec.flags,
+        spec.rgba,
+    );
 }
 
 /// Sends a classic `ScreenShake` usermsg.
@@ -906,7 +923,11 @@ pub fn set_player_health(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, h
         return false;
     }
     let clamped = hp.max(0.0);
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     // A living player set to 0 HP or less dies (`CBasePlayer::Killed`), it does not stay
@@ -935,7 +956,11 @@ pub fn set_player_health_field(
     if !hp.is_finite() {
         return false;
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.health = hp;
@@ -951,7 +976,11 @@ pub fn set_player_max_health(g: &mut GameState, slot: u8, max_hp: f32) -> bool {
     if !max_hp.is_finite() || max_hp <= 0.0 {
         return false;
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.max_health = max_hp;
@@ -971,7 +1000,11 @@ pub fn set_player_armor(
         ArmorKind::Kevlar => ArmorType::Vest,
         ArmorKind::VestHelm => ArmorType::VestHelm,
     };
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.armor = clamped as f32;
@@ -995,7 +1028,11 @@ pub fn set_player_money(
     flash: bool,
 ) -> bool {
     let clamped = amount.clamp(0, money::MAX_ACCOUNT);
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.money = clamped;
@@ -1034,7 +1071,11 @@ pub fn set_player_score(
     frags: i32,
     deaths: i32,
 ) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.frags = frags;
@@ -1069,7 +1110,11 @@ pub fn set_player_team(
     // defuse kit and the VIP role (counter-terrorists).
     if had_c4 && new_team != Team::Terrorist {
         let _ = crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        if let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.has_c4 = false;
         }
     }
@@ -1077,7 +1122,11 @@ pub fn set_player_team(
         player::remove_defuser(g, eng, slot);
     }
     if was_vip && new_team != Team::Ct {
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        if let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.is_vip = false;
         }
         if g.rules.vip_slot == Some(slot) {
@@ -1085,7 +1134,11 @@ pub fn set_player_team(
         }
     }
     let class = {
-        let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
             return false;
         };
         p.team = new_team;
@@ -1140,9 +1193,18 @@ pub fn slap_player(
         v.punchangle.x += px;
         v.punchangle.y += py;
     }
-    eng.emit_sound(id, CHAN_VOICE, "player/pl_pain2.wav", 1.0, ATTN_NORM, PITCH_NORM);
+    eng.emit_sound(
+        id,
+        CHAN_VOICE,
+        "player/pl_pain2.wav",
+        1.0,
+        ATTN_NORM,
+        PITCH_NORM,
+    );
     if power > 0 {
-        let cur = g.players[usize::from(slot)].as_ref().map_or(0.0, |p| p.health);
+        let cur = g.players[usize::from(slot)]
+            .as_ref()
+            .map_or(0.0, |p| p.health);
         if cur - power as f32 <= 0.0 {
             let _ = player::kill(g, eng, slot);
         } else {
@@ -1168,7 +1230,10 @@ pub fn slay_player(
     if ok
         && preserve_frags
         && let Some(prev) = prev_frags
-        && let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+        && let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
     {
         p.frags = prev;
         let id = eng.client_edict(slot);
@@ -1197,7 +1262,11 @@ pub fn set_player_noclip(eng: &mut EngineApi<'_>, slot: u8, enabled: bool) -> bo
     let Some(v) = eng.ent_mut(id) else {
         return false;
     };
-    v.movetype = if enabled { MOVETYPE_NOCLIP } else { MOVETYPE_WALK };
+    v.movetype = if enabled {
+        MOVETYPE_NOCLIP
+    } else {
+        MOVETYPE_WALK
+    };
     true
 }
 
@@ -1210,7 +1279,11 @@ pub fn set_player_maxspeed(
     if !maxspeed.is_finite() {
         return false;
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     if maxspeed <= 0.0 {
@@ -1239,7 +1312,11 @@ pub fn set_player_gravity(eng: &mut EngineApi<'_>, slot: u8, gravity: f32) -> bo
 }
 
 pub fn set_player_footsteps(g: &mut GameState, slot: u8, silent: bool) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.silent_footsteps = silent;
@@ -1275,7 +1352,11 @@ pub fn set_player_model(
     if trimmed.is_empty() {
         return reset_player_model(g, eng, slot);
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     p.custom_model = Some(trimmed.to_string());
@@ -1292,7 +1373,11 @@ pub fn set_player_model(
 
 pub fn reset_player_model(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool {
     let (team, class) = {
-        let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
             return false;
         };
         p.custom_model = None;
@@ -1355,7 +1440,11 @@ pub fn get_weapon_clip(g: &GameState, slot: u8, weapon_id: u8) -> i32 {
 }
 
 pub fn set_weapon_clip(g: &mut GameState, slot: u8, weapon_id: u8, clip: i32) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     let wid = if weapon_id == 0 {
@@ -1378,9 +1467,11 @@ pub fn set_weapon_clip(g: &mut GameState, slot: u8, weapon_id: u8, clip: i32) ->
 
 fn bpammo_index_for_weapon(weapon_id: u8) -> Option<usize> {
     let wid = WeaponId::from_i32(i32::from(weapon_id))?;
-    let ammo_name = item_info(wid)
-        .and_then(|i| i.ammo1)
-        .or_else(|| weapon_info(wid).map(|w| w.ammo_name1).filter(|s| !s.is_empty()))?;
+    let ammo_name = item_info(wid).and_then(|i| i.ammo1).or_else(|| {
+        weapon_info(wid)
+            .map(|w| w.ammo_name1)
+            .filter(|s| !s.is_empty())
+    })?;
     usize::try_from(ammo_index(ammo_name))
         .ok()
         .filter(|&idx| idx < MAX_AMMO_SLOTS)
@@ -1409,7 +1500,11 @@ pub fn set_user_bpammo(
     weapon_id: u8,
     amount: i32,
 ) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     let idx = if let Some(i) = bpammo_index_for_weapon(weapon_id) {
@@ -1442,7 +1537,11 @@ pub fn set_user_defuser(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, ha
 
 pub fn set_user_nvg(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, has: bool) -> bool {
     let has_defuser = {
-        let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
             return false;
         };
         p.has_night_vision = has;

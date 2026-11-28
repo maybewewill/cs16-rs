@@ -13,13 +13,12 @@ use common::{Bench, spawns};
 use cs_engine::{EngineApi, EntTrace, GameDll, MoveFilter};
 use cs_game::CsGame;
 use cs_game::player::Team;
-use cs_game::weapons::knife::{find_hull_intersection, knife_hit_sample};
 use cs_game::weapons::core::TestCall;
+use cs_game::weapons::knife::{find_hull_intersection, knife_hit_sample};
 use cs_game::weapons::shotguns::{M3_CONE_VECTOR, XM1014_CONE_VECTOR};
 use cs_game::weapons::{
-    shared_random_float,
     ITEM_FLAG_NOFIREUNDERWATER, WEAPON_NOCLIP, Weapon, WeaponId, default_give, item_info,
-    new_weapon,
+    new_weapon, shared_random_float,
 };
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::event::EventArgs;
@@ -42,13 +41,18 @@ fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: u16) {
         game,
         eng,
         0,
-        &GoldSrcUserCmd { msec: 10, buttons, ..Default::default() },
+        &GoldSrcUserCmd {
+            msec: 10,
+            buttons,
+            ..Default::default()
+        },
         0,
     );
 }
 
 fn weapon(game: &mut CsGame, id: WeaponId) -> &mut Weapon {
-    game.weapon_mut(0, id).expect("the player carries the weapon")
+    game.weapon_mut(0, id)
+        .expect("the player carries the weapon")
 }
 
 fn fov(game: &CsGame) -> u8 {
@@ -99,13 +103,73 @@ fn arm(game: &mut CsGame, eng: &mut EngineApi<'_>, id: WeaponId, clip: i32, rese
 fn sniper_rows_match_source() {
     // GetItemInfo of each (slot, position, ammo, max ammo, clip, flags, weight, name), and the
     // `_MAX_SPEED`/`_DAMAGE` constants of `weapons.h`, and the cones of the shotguns.
-    type Row = (WeaponId, i32, i32, Option<&'static str>, i32, i32, i32, i32, &'static str);
+    type Row = (
+        WeaponId,
+        i32,
+        i32,
+        Option<&'static str>,
+        i32,
+        i32,
+        i32,
+        i32,
+        &'static str,
+    );
     let rows: [Row; 7] = [
-        (WeaponId::Scout, 0, 9, Some("762Nato"), 90, 10, 0, 30, "weapon_scout"),
-        (WeaponId::Awp, 0, 2, Some("338Magnum"), 30, 10, 0, 30, "weapon_awp"),
-        (WeaponId::G3sg1, 0, 3, Some("762Nato"), 90, 20, 0, 20, "weapon_g3sg1"),
-        (WeaponId::Sg550, 0, 16, Some("556Nato"), 90, 30, 0, 20, "weapon_sg550"),
-        (WeaponId::M3, 0, 5, Some("buckshot"), 32, 8, ITEM_FLAG_NOFIREUNDERWATER, 20, "weapon_m3"),
+        (
+            WeaponId::Scout,
+            0,
+            9,
+            Some("762Nato"),
+            90,
+            10,
+            0,
+            30,
+            "weapon_scout",
+        ),
+        (
+            WeaponId::Awp,
+            0,
+            2,
+            Some("338Magnum"),
+            30,
+            10,
+            0,
+            30,
+            "weapon_awp",
+        ),
+        (
+            WeaponId::G3sg1,
+            0,
+            3,
+            Some("762Nato"),
+            90,
+            20,
+            0,
+            20,
+            "weapon_g3sg1",
+        ),
+        (
+            WeaponId::Sg550,
+            0,
+            16,
+            Some("556Nato"),
+            90,
+            30,
+            0,
+            20,
+            "weapon_sg550",
+        ),
+        (
+            WeaponId::M3,
+            0,
+            5,
+            Some("buckshot"),
+            32,
+            8,
+            ITEM_FLAG_NOFIREUNDERWATER,
+            20,
+            "weapon_m3",
+        ),
         (
             WeaponId::Xm1014,
             0,
@@ -117,12 +181,31 @@ fn sniper_rows_match_source() {
             20,
             "weapon_xm1014",
         ),
-        (WeaponId::Knife, 2, 1, None, -1, WEAPON_NOCLIP, 0, 0, "weapon_knife"),
+        (
+            WeaponId::Knife,
+            2,
+            1,
+            None,
+            -1,
+            WEAPON_NOCLIP,
+            0,
+            0,
+            "weapon_knife",
+        ),
     ];
     for (id, slot, position, ammo, max_ammo, clip, flags, weight, name) in rows {
         let i = item_info(id).unwrap_or_else(|| panic!("no item info for {id:?}"));
         assert_eq!(
-            (i.slot, i.position, i.ammo1, i.max_ammo1, i.max_clip, i.flags, i.weight, i.name),
+            (
+                i.slot,
+                i.position,
+                i.ammo1,
+                i.max_ammo1,
+                i.max_clip,
+                i.flags,
+                i.weight,
+                i.name
+            ),
             (slot, position, ammo, max_ammo, clip, flags, weight, name),
             "{id:?}"
         );
@@ -174,13 +257,24 @@ fn zoom_cycle_and_resume() {
         ] {
             arm(game, eng, id, 10, 40);
             assert_eq!(fov(game), 90, "{id:?}");
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().max_speed, speed, "{id:?}");
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().max_speed,
+                speed,
+                "{id:?}"
+            );
             let frame = eng.frametime();
 
             press(game, eng, IN_ATTACK2);
             assert_eq!((fov(game), pev_fov(eng)), (40, 40.0), "{id:?}");
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().max_speed, zoom_speed, "{id:?}");
-            assert!(approx(weapon(game, id).next_secondary_attack, 0.3 - frame), "{id:?}");
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().max_speed,
+                zoom_speed,
+                "{id:?}"
+            );
+            assert!(
+                approx(weapon(game, id).next_secondary_attack, 0.3 - frame),
+                "{id:?}"
+            );
             // The timer is still running: another press does nothing.
             press(game, eng, IN_ATTACK2);
             assert_eq!(fov(game), 40, "{id:?}");
@@ -191,7 +285,11 @@ fn zoom_cycle_and_resume() {
             weapon(game, id).next_secondary_attack = 0.0;
             press(game, eng, IN_ATTACK2);
             assert_eq!((fov(game), pev_fov(eng)), (90, 90.0), "{id:?}");
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().max_speed, speed, "{id:?}");
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().max_speed,
+                speed,
+                "{id:?}"
+            );
         }
 
         // The Scout: a shot from the scope closes it (`m_iFOV` only; `pev->fov` stays) and the
@@ -259,7 +357,12 @@ fn zoom_cycle_and_resume() {
 
         // A reload in the scope closes it (the FOV is set to the last step and the zoom
         // cycle run once more): all four guns.
-        for id in [WeaponId::Scout, WeaponId::Awp, WeaponId::G3sg1, WeaponId::Sg550] {
+        for id in [
+            WeaponId::Scout,
+            WeaponId::Awp,
+            WeaponId::G3sg1,
+            WeaponId::Sg550,
+        ] {
             arm(game, eng, id, 4, 40);
             press(game, eng, IN_ATTACK2);
             assert_eq!(fov(game), 40, "{id:?}");
@@ -298,9 +401,17 @@ fn sniper_shots_by_source() {
             press(game, eng, IN_ATTACK);
             let w = weapon(game, id);
             assert_eq!(w.clip, 9, "{id:?}");
-            assert!(approx(w.next_primary_attack, cycle - frame), "{id:?} {}", w.next_primary_attack);
+            assert!(
+                approx(w.next_primary_attack, cycle - frame),
+                "{id:?} {}",
+                w.next_primary_attack
+            );
             assert!(approx(w.next_secondary_attack, cycle - frame), "{id:?}");
-            assert!(approx(w.time_weapon_idle, idle - frame), "{id:?} {}", w.time_weapon_idle);
+            assert!(
+                approx(w.time_weapon_idle, idle - frame),
+                "{id:?} {}",
+                w.time_weapon_idle
+            );
             // `int(damage * pow(range modifier, distance / 500))`, a generic hit group.
             let lost = before - health(game, 1);
             let expected = (damage * range.powf(24.0 / 500.0)) as i32 as f32;
@@ -318,7 +429,9 @@ fn shotgun_special_reload_and_pump() {
         for (id, shell, pump) in [(WeaponId::M3, 0.45_f32, 4), (WeaponId::Xm1014, 0.3, 4)] {
             let max = if id == WeaponId::M3 { 8 } else { 7 };
             arm(game, eng, id, max - 3, 20);
-            let ammo = game.player_ammo(0, cs_game::weapons::ammo_index("buckshot") as usize).unwrap();
+            let ammo = game
+                .player_ammo(0, cs_game::weapons::ammo_index("buckshot") as usize)
+                .unwrap();
             assert_eq!(ammo, 20);
             weapon(game, id).next_primary_attack = -0.5;
 
@@ -329,8 +442,15 @@ fn shotgun_special_reload_and_pump() {
             assert!(approx(w.time_weapon_idle, 0.55 - frame), "{id:?}");
             assert!(approx(w.next_secondary_attack, 0.55 - frame), "{id:?}");
             assert!(approx(w.next_primary_attack, 0.55 - frame), "{id:?}");
-            assert!(approx(game.player_weapon_state(0).unwrap().0, 0.55 - frame), "{id:?}");
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().weaponanim, 5, "start reload");
+            assert!(
+                approx(game.player_weapon_state(0).unwrap().0, 0.55 - frame),
+                "{id:?}"
+            );
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().weaponanim,
+                5,
+                "start reload"
+            );
 
             // Run on with the buttons up: a shell goes in per `shell` seconds until the clip
             // is full, then the gun pumps.
@@ -357,15 +477,27 @@ fn shotgun_special_reload_and_pump() {
             assert_eq!(clips, vec![max - 3, max - 2, max - 1, max], "{id:?}");
             assert_eq!(weapon(game, id).in_special_reload, 0, "{id:?}");
             // The shells came out of the reserve: 3 of 20.
-            let ammo = game.player_ammo(0, cs_game::weapons::ammo_index("buckshot") as usize).unwrap();
+            let ammo = game
+                .player_ammo(0, cs_game::weapons::ammo_index("buckshot") as usize)
+                .unwrap();
             assert_eq!(ammo, 17, "{id:?}");
             // Stage 1 -> 2 set the idle to the shell's delay.
-            assert!(approx(stage2_idle.unwrap(), shell - frame), "{id:?}: {stage2_idle:?}");
+            assert!(
+                approx(stage2_idle.unwrap(), shell - frame),
+                "{id:?}: {stage2_idle:?}"
+            );
             // The animations: start (5), insert (3), ..., pump (4).
-            assert!(anims.contains(&3) && anims.contains(&pump), "{id:?}: {anims:?}");
+            assert!(
+                anims.contains(&3) && anims.contains(&pump),
+                "{id:?}: {anims:?}"
+            );
             assert_eq!(*anims.last().unwrap(), pump, "{id:?}: {anims:?}");
             let w = weapon(game, id);
-            assert!(approx(w.time_weapon_idle, 1.5 - frame), "{id:?}: {}", w.time_weapon_idle);
+            assert!(
+                approx(w.time_weapon_idle, 1.5 - frame),
+                "{id:?}: {}",
+                w.time_weapon_idle
+            );
         }
 
         // A shot in the middle of the reload ends it (`m_fInSpecialReload = 0`).
@@ -389,7 +521,11 @@ fn shotgun_special_reload_and_pump() {
         press(game, eng, IN_ATTACK);
         let w = weapon(game, WeaponId::Xm1014);
         assert_eq!(w.in_special_reload, 1, "the reload started");
-        assert!(approx(w.next_primary_attack, 1.0 - frame), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 1.0 - frame),
+            "{}",
+            w.next_primary_attack
+        );
     });
 }
 
@@ -418,7 +554,10 @@ fn shotgun_fire_timing() {
             let lost = before - health(game, 1);
             assert_eq!(lost, pellets * 19.0, "{id:?}");
             // The recoil lifted the view; the brass is due.
-            assert!(eng.ent(eng.client_edict(0)).unwrap().punchangle.x < -2.0, "{id:?}");
+            assert!(
+                eng.ent(eng.client_edict(0)).unwrap().punchangle.x < -2.0,
+                "{id:?}"
+            );
         }
         // The last round: the idle is short and no pump is due.
         arm(game, eng, WeaponId::M3, 1, 20);
@@ -510,7 +649,11 @@ fn knife_slash_and_stab_damage_and_timing() {
         press(game, eng, IN_ATTACK);
         assert_eq!(hurt(game), 15.0);
         let w = weapon(game, WeaponId::Knife);
-        assert!(approx(w.next_primary_attack, 0.4 - frame), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 0.4 - frame),
+            "{}",
+            w.next_primary_attack
+        );
         assert!(approx(w.next_secondary_attack, 0.5 - frame));
         assert!(approx(w.time_weapon_idle, 2.0 - frame));
         assert_eq!(w.swing, 1);
@@ -531,7 +674,11 @@ fn knife_slash_and_stab_damage_and_timing() {
         press(game, eng, IN_ATTACK);
         assert_eq!(hurt(game), 0.0);
         let w = weapon(game, WeaponId::Knife);
-        assert!(approx(w.next_primary_attack, 0.35 - frame), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 0.35 - frame),
+            "{}",
+            w.next_primary_attack
+        );
         assert!(approx(w.next_secondary_attack, 0.5 - frame));
         assert!(approx(w.time_weapon_idle, 2.0 - frame));
         assert_eq!(w.swing, 3);
@@ -544,7 +691,11 @@ fn knife_slash_and_stab_damage_and_timing() {
         press(game, eng, IN_ATTACK2);
         assert_eq!(hurt(game), 65.0);
         let w = weapon(game, WeaponId::Knife);
-        assert!(approx(w.next_primary_attack, 1.1 - frame), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 1.1 - frame),
+            "{}",
+            w.next_primary_attack
+        );
         assert!(approx(w.next_secondary_attack, 1.1 - frame));
         assert_eq!(eng.ent(eng.client_edict(0)).unwrap().weaponanim, 4);
 
@@ -568,7 +719,11 @@ fn knife_slash_and_stab_damage_and_timing() {
         press(game, eng, IN_ATTACK2);
         assert_eq!(hurt(game), 0.0);
         let w = weapon(game, WeaponId::Knife);
-        assert!(approx(w.next_primary_attack, 1.0 - frame), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 1.0 - frame),
+            "{}",
+            w.next_primary_attack
+        );
         assert!(approx(w.next_secondary_attack, 1.0 - frame));
         assert_eq!(eng.ent(eng.client_edict(0)).unwrap().weaponanim, 5);
         // ... but the slash reaches 48 (plus the hull's 16): the near face at 50 units is in
@@ -588,7 +743,10 @@ fn knife_slash_and_stab_damage_and_timing() {
         eng.set_origin(other, Vec3::new(300.0, 0.0, 17.0));
         press(game, eng, 0);
         assert_eq!(eng.ent(eng.client_edict(0)).unwrap().weaponanim, 0);
-        assert!(approx(weapon(game, WeaponId::Knife).time_weapon_idle, 20.0 - frame));
+        assert!(approx(
+            weapon(game, WeaponId::Knife).time_weapon_idle,
+            20.0 - frame
+        ));
     });
 }
 
@@ -604,7 +762,12 @@ fn knife_hull_intersection() {
         // units along +X) passes it, the box of the head hull (16 to either side) does not.
         arm(game, eng, WeaponId::Knife, WEAPON_NOCLIP, 0);
         eng.set_origin(other, Vec3::new(40.0, 24.0, 17.0));
-        let line = eng.trace_line(src, src + Vec3::new(48.0, 0.0, 0.0), MoveFilter::Normal, Some(me));
+        let line = eng.trace_line(
+            src,
+            src + Vec3::new(48.0, 0.0, 0.0),
+            MoveFilter::Normal,
+            Some(me),
+        );
         assert_eq!(line.trace.fraction, 1.0, "the line misses");
         game.state_mut().players[1].as_mut().unwrap().health = 1000.0;
         face(eng, 180.0);
@@ -615,7 +778,12 @@ fn knife_hull_intersection() {
         // `FindHullIntersection`, a hull hit that ends beyond a victim straight ahead: the line
         // through twice the way finds it, and replaces the trace.
         eng.set_origin(other, Vec3::new(50.0, 0.0, 17.0));
-        let mut tr = eng.trace_line(src, Vec3::new(24.0, 0.0, 17.0), MoveFilter::NoMonsters, Some(me));
+        let mut tr = eng.trace_line(
+            src,
+            Vec3::new(24.0, 0.0, 17.0),
+            MoveFilter::NoMonsters,
+            Some(me),
+        );
         tr.trace.fraction = 0.5;
         tr.trace.end_pos = Vec3::new(24.0, 0.0, 17.0);
         tr.ent = None;
@@ -628,16 +796,32 @@ fn knife_hull_intersection() {
             me,
         );
         assert!(tr.trace.fraction < 1.0);
-        assert_eq!(tr.ent, Some(other), "the line through twice the way hit the victim");
-        assert!((tr.trace.end_pos.x - 34.0).abs() < 1.0, "{:?}", tr.trace.end_pos);
+        assert_eq!(
+            tr.ent,
+            Some(other),
+            "the line through twice the way hit the victim"
+        );
+        assert!(
+            (tr.trace.end_pos.x - 34.0).abs() < 1.0,
+            "{:?}",
+            tr.trace.end_pos
+        );
 
         // A victim the straight line passes but a corner of the box does not: the nearest
         // corner's hit wins (the lower one, 15.75 units from the line's height).
         eng.set_origin(other, Vec3::new(50.0, 30.0, 17.0));
-        let mut tr = EntTrace { trace: tr.trace, ent: None };
+        let mut tr = EntTrace {
+            trace: tr.trace,
+            ent: None,
+        };
         tr.trace.end_pos = Vec3::new(24.0, 0.0, 17.0);
         tr.trace.fraction = 0.5;
-        let straight = eng.trace_line(src, Vec3::new(48.0, 0.0, 17.0), MoveFilter::Normal, Some(me));
+        let straight = eng.trace_line(
+            src,
+            Vec3::new(48.0, 0.0, 17.0),
+            MoveFilter::Normal,
+            Some(me),
+        );
         assert_eq!(straight.trace.fraction, 1.0);
         find_hull_intersection(
             eng,
@@ -648,11 +832,18 @@ fn knife_hull_intersection() {
             me,
         );
         assert_eq!(tr.ent, Some(other));
-        assert!(tr.trace.end_pos.z < 17.0, "the corner below the line is the nearest: {:?}", tr.trace.end_pos);
+        assert!(
+            tr.trace.end_pos.z < 17.0,
+            "the corner below the line is the nearest: {:?}",
+            tr.trace.end_pos
+        );
 
         // Nothing there: the trace is left as it was.
         eng.set_origin(other, Vec3::new(900.0, 900.0, 17.0));
-        let mut tr = EntTrace { trace: tr.trace, ent: Some(me) };
+        let mut tr = EntTrace {
+            trace: tr.trace,
+            ent: Some(me),
+        };
         tr.trace.end_pos = Vec3::new(24.0, 0.0, 17.0);
         tr.trace.fraction = 0.5;
         find_hull_intersection(
@@ -748,7 +939,12 @@ fn set_stance(eng: &mut EngineApi<'_>, stance: Stance) {
 fn shoot(id: WeaponId, stance: Stance, zoomed: bool, accuracy: f32, seed: u32) -> (f32, f32) {
     let mut b = Bench::stub_with_events(
         spawns(4, 4),
-        &["events/scout.sc", "events/awp.sc", "events/g3sg1.sc", "events/sg550.sc"],
+        &[
+            "events/scout.sc",
+            "events/awp.sc",
+            "events/g3sg1.sc",
+            "events/sg550.sc",
+        ],
     );
     b.run(move |game, eng| {
         eng.set_cvar("sv_gravity", "0");
@@ -780,8 +976,18 @@ fn shoot(id: WeaponId, stance: Stance, zoomed: bool, accuracy: f32, seed: u32) -
 fn sniper_spread_by_stance() {
     let (seed, x, y) = spread_seed();
     let both = |got: (f32, f32), spread: f32, scale: f32, what: &str| {
-        assert!(near_wire(got.0, x * spread * scale), "{what}: x {} vs {}", got.0, x * spread * scale);
-        assert!(near_wire(got.1, y * spread * scale), "{what}: y {} vs {}", got.1, y * spread * scale);
+        assert!(
+            near_wire(got.0, x * spread * scale),
+            "{what}: x {} vs {}",
+            got.0,
+            x * spread * scale
+        );
+        assert!(
+            near_wire(got.1, y * spread * scale),
+            "{what}: y {} vs {}",
+            got.1,
+            y * spread * scale
+        );
     };
 
     // The Scout (the event carries the direction times 1000): 0.2 in the air, 0.075 above 170
@@ -795,7 +1001,12 @@ fn sniper_spread_by_stance() {
     ] {
         for zoomed in [false, true] {
             let spread = if zoomed { base } else { base + 0.025 };
-            both(shoot(WeaponId::Scout, stance, zoomed, 0.0, seed), spread, 1000.0, &format!("scout {stance:?} {zoomed}"));
+            both(
+                shoot(WeaponId::Scout, stance, zoomed, 0.0, seed),
+                spread,
+                1000.0,
+                &format!("scout {stance:?} {zoomed}"),
+            );
         }
     }
 
@@ -810,7 +1021,12 @@ fn sniper_spread_by_stance() {
     ] {
         for zoomed in [false, true] {
             let spread = if zoomed { base } else { base + 0.08 };
-            both(shoot(WeaponId::Awp, stance, zoomed, 0.0, seed), spread, 1.0, &format!("awp {stance:?} {zoomed}"));
+            both(
+                shoot(WeaponId::Awp, stance, zoomed, 0.0, seed),
+                spread,
+                1.0,
+                &format!("awp {stance:?} {zoomed}"),
+            );
         }
     }
 
@@ -826,7 +1042,12 @@ fn sniper_spread_by_stance() {
     ] {
         for zoomed in [false, true] {
             let spread = (1.0 - 0.55_f32) * if zoomed { base } else { base + 0.025 };
-            both(shoot(WeaponId::G3sg1, stance, zoomed, 0.0, seed), spread, 1.0, &format!("g3sg1 {stance:?} {zoomed}"));
+            both(
+                shoot(WeaponId::G3sg1, stance, zoomed, 0.0, seed),
+                spread,
+                1.0,
+                &format!("g3sg1 {stance:?} {zoomed}"),
+            );
         }
     }
 
@@ -843,7 +1064,12 @@ fn sniper_spread_by_stance() {
     ] {
         for zoomed in [false, true] {
             let spread = if zoomed { base } else { base + 0.025 };
-            both(shoot(WeaponId::Sg550, stance, zoomed, 0.3, seed), spread, 1.0, &format!("sg550 {stance:?} {zoomed}"));
+            both(
+                shoot(WeaponId::Sg550, stance, zoomed, 0.3, seed),
+                spread,
+                1.0,
+                &format!("sg550 {stance:?} {zoomed}"),
+            );
         }
     }
 }
@@ -864,7 +1090,11 @@ fn g3sg1_and_sg550_accuracy_growth_and_reset() {
         assert_eq!(weapon(game, id).last_fire, now);
         weapon(game, id).last_fire = now - 0.5;
         game.test_weapon_call(eng, 0, id, TestCall::Primary, 0);
-        assert!(approx(weapon(game, id).accuracy, 0.5 * 0.3 + 0.55), "{}", weapon(game, id).accuracy);
+        assert!(
+            approx(weapon(game, id).accuracy, 0.5 * 0.3 + 0.55),
+            "{}",
+            weapon(game, id).accuracy
+        );
         weapon(game, id).last_fire = now - 3.0;
         game.test_weapon_call(eng, 0, id, TestCall::Primary, 0);
         assert_eq!(weapon(game, id).accuracy, 0.98, "capped");
@@ -872,7 +1102,10 @@ fn g3sg1_and_sg550_accuracy_growth_and_reset() {
         w.clip = 0;
         w.last_fire = now - 0.5;
         game.test_weapon_call(eng, 0, id, TestCall::Primary, 0);
-        assert!(approx(weapon(game, id).accuracy, 0.7), "an empty click updates it as well");
+        assert!(
+            approx(weapon(game, id).accuracy, 0.7),
+            "an empty click updates it as well"
+        );
         assert_eq!(weapon(game, id).clip, 0);
         weapon(game, id).accuracy = 0.9;
         game.test_weapon_call(eng, 0, id, TestCall::Reload, 0);
@@ -892,7 +1125,11 @@ fn g3sg1_and_sg550_accuracy_growth_and_reset() {
         assert_eq!(weapon(game, id).last_fire, now);
         weapon(game, id).last_fire = now - 0.5;
         game.test_weapon_call(eng, 0, id, TestCall::Primary, 0);
-        assert!(approx(weapon(game, id).accuracy, 0.5 * 0.35 + 0.65), "{}", weapon(game, id).accuracy);
+        assert!(
+            approx(weapon(game, id).accuracy, 0.5 * 0.35 + 0.65),
+            "{}",
+            weapon(game, id).accuracy
+        );
         weapon(game, id).last_fire = now - 3.0;
         game.test_weapon_call(eng, 0, id, TestCall::Primary, 0);
         assert_eq!(weapon(game, id).accuracy, 0.98);
@@ -923,7 +1160,11 @@ fn scout_and_awp_deploy_delays() {
             assert!(game.select_weapon(eng, 0, id));
             assert_eq!(game.player_weapon_state(0).unwrap().0, 0.75, "{id:?}");
             let w = weapon(game, id);
-            assert_eq!((w.next_primary_attack, w.next_secondary_attack), (0.0, 0.0), "{id:?}");
+            assert_eq!(
+                (w.next_primary_attack, w.next_secondary_attack),
+                (0.0, 0.0),
+                "{id:?}"
+            );
         }
     });
 }
@@ -957,7 +1198,11 @@ fn knife_draws_by_branch() {
         eng.set_origin(other, Vec3::new(900.0, 0.0, 17.0));
         game.test_set_rng(start);
         assert!(!game.test_weapon_call(eng, 0, WeaponId::Knife, TestCall::Primary, 0));
-        assert_eq!(game.test_rng(), rng_after(game, start, &[(0, 1)]), "a miss draws the slash sound");
+        assert_eq!(
+            game.test_rng(),
+            rng_after(game, start, &[(0, 1)]),
+            "a miss draws the slash sound"
+        );
     });
 }
 
@@ -1072,4 +1317,3 @@ fn gap_077_knife_wall_hit_sends_no_decal_message() {
         .count();
     assert_eq!(decals, 0, "retail Smack paints nothing");
 }
-

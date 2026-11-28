@@ -631,7 +631,11 @@ pub fn local_flashlight_dlight(
     let end = eye + dir * REACH;
     let fraction = collision.map_or(1.0, |c| c.trace_world(eye, end, Hull::Point).fraction);
     let dist = fraction * REACH;
-    let k = if dist > 0.0 { (500.0 / dist).min(1.0) } else { 1.0 };
+    let k = if dist > 0.0 {
+        (500.0 / dist).min(1.0)
+    } else {
+        1.0
+    };
     let grey = (k * k * 255.0).clamp(0.0, 255.0) as u8;
     DynamicLight {
         key: 1,
@@ -734,7 +738,10 @@ mod tests {
 
         let u = pool.pack_uniform(Vec3::ZERO);
         assert_eq!(u.counts[0], 1);
-        assert_eq!(u.counts[1], 0, "no spotlights: retail has only point dlights");
+        assert_eq!(
+            u.counts[1], 0,
+            "no spotlights: retail has only point dlights"
+        );
         assert!(u.dlight_col[0][0] > 0.9);
     }
 
@@ -761,6 +768,5 @@ mod tests {
         assert_eq!(mips[1].2[1], 220);
         assert_eq!(mips[1].2[2], 40);
         assert_eq!(mips[1].2[3], 63);
-
     }
 }

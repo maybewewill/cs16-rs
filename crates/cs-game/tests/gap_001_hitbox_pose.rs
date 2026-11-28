@@ -79,7 +79,14 @@ fn pose(b: &mut Bench, pitch: f32, ducking: bool) -> Posed {
         game.set_animation(eng, 0, cs_game::weapons::core::PlayerAnim::Idle, 0);
         let v = eng.ent_mut(id).unwrap();
         v.angles = Vec3::new(pitch, 0.0, 0.0);
-        game.post_usercmd(eng, 0, &GoldSrcUserCmd { msec: 10, ..Default::default() });
+        game.post_usercmd(
+            eng,
+            0,
+            &GoldSrcUserCmd {
+                msec: 10,
+                ..Default::default()
+            },
+        );
         let v = eng.ent(id).unwrap().clone();
         let origin = v.origin;
         let boxes = eng.studio_hitbox_boxes(id).expect("the player is posed");
@@ -124,7 +131,11 @@ fn oracle(vfs: &Vfs, p: &Posed) -> Vec<(i32, Vec3)> {
 }
 
 fn head(centres: &[(i32, Vec3)]) -> Vec3 {
-    centres.iter().find(|(g, _)| *g == 1).expect("a head hitbox").1
+    centres
+        .iter()
+        .find(|(g, _)| *g == 1)
+        .expect("a head hitbox")
+        .1
 }
 
 fn print(label: &str, p: &Posed, o: &[(i32, Vec3)]) {
@@ -170,7 +181,10 @@ fn gap_001_player_hitboxes_follow_pitch_and_crouch_like_the_clients_pose() {
             }
         }
         eprintln!("{label}: worst distance error {worst}");
-        assert!(worst < 3.0, "{label}: the engine pose and the client pose differ by {worst}");
+        assert!(
+            worst < 3.0,
+            "{label}: the engine pose and the client pose differ by {worst}"
+        );
         heads.push(head(&p.centres));
         feet.push(p.centres.iter().map(|(_, c)| c.z).fold(f32::MAX, f32::min));
     }
@@ -196,13 +210,23 @@ fn gap_001_the_games_player_state_is_what_the_engine_poses_with() {
         let id = eng.client_edict(0);
         let v = eng.ent_mut(id).unwrap();
         v.angles = Vec3::new(45.0, 0.0, 0.0);
-        game.post_usercmd(eng, 0, &GoldSrcUserCmd { msec: 10, ..Default::default() });
+        game.post_usercmd(
+            eng,
+            0,
+            &GoldSrcUserCmd {
+                msec: 10,
+                ..Default::default()
+            },
+        );
         let v = eng.ent(id).unwrap();
         (v.studio_state, v.blending, v.gaitsequence)
     });
     // `m_flYaw` and `m_flPitch` are `blending[0]` and `blending[1]` before their truncation;
     // `m_iGaitsequence` is the gait the command ended with.
-    assert!((state.blend_x - f32::from(blending[0])).abs() < 1.0, "{state:?} {blending:?}");
+    assert!(
+        (state.blend_x - f32::from(blending[0])).abs() < 1.0,
+        "{state:?} {blending:?}"
+    );
     assert_eq!(state.blend_y, f32::from(blending[1]));
     assert_eq!(state.gait_sequence, i32::from(gait));
 }

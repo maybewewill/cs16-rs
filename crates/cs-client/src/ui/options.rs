@@ -3817,10 +3817,14 @@ mod tests {
     #[test]
     fn gap_033_spray_color_accepts_retail_valve_token() {
         let cvars = CVarRegistry::new_with_defaults();
-        let idx = SPRAY_COLOR_PRESETS
-            .iter()
-            .position(|(n, _)| n.eq_ignore_ascii_case(spray_color_preset_name(cvars.get_str("cl_logocolor"))));
-        assert_eq!(idx, Some(0), "retail hw.dll default `orange` selects Orange");
+        let idx = SPRAY_COLOR_PRESETS.iter().position(|(n, _)| {
+            n.eq_ignore_ascii_case(spray_color_preset_name(cvars.get_str("cl_logocolor")))
+        });
+        assert_eq!(
+            idx,
+            Some(0),
+            "retail hw.dll default `orange` selects Orange"
+        );
         assert_eq!(spray_color_preset_name("#Valve_Orange"), "Orange");
         assert_eq!(spray_color_preset_name("#Valve_Ltblue"), "Ltblue");
         assert_eq!(spray_color_preset_name(" green "), "green");
@@ -3828,7 +3832,9 @@ mod tests {
         let names: Vec<&str> = SPRAY_COLOR_PRESETS.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
-            ["Orange", "Yellow", "Blue", "Ltblue", "Green", "Red", "Brown", "Ltgray", "Dkgray"]
+            [
+                "Orange", "Yellow", "Blue", "Ltblue", "Green", "Red", "Brown", "Ltgray", "Dkgray"
+            ]
         );
     }
 
@@ -4125,7 +4131,12 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let none = Vec::<egui::Event>::new();
-        for evs in [none, vec![egui::Event::PointerMoved(pos)], vec![btn(true)], vec![btn(false)]] {
+        for evs in [
+            none,
+            vec![egui::Event::PointerMoved(pos)],
+            vec![btn(true)],
+            vec![btn(false)],
+        ] {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
                 events: evs,
@@ -4165,7 +4176,10 @@ mod tests {
         assert!(cvars.get_bool("r_detailtextures"));
         click_lock_tab(&ctx, &mut opts, &mut rt, &mut cvars, 50.0, 76.0);
         assert!(cvars.get_bool("_cl_addons_folder"));
-        assert!(cvars.get_bool("cl_allowdownload"), "addons check must not touch cl_allowdownload");
+        assert!(
+            cvars.get_bool("cl_allowdownload"),
+            "addons check must not touch cl_allowdownload"
+        );
         opts.cancel_and_close(&mut cvars);
         assert!(!cvars.get_bool("r_detailtextures"));
         assert!(!cvars.get_bool("_cl_addons_folder"));

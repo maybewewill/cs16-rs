@@ -760,12 +760,7 @@ pub fn ladder_contains(
 /// `PM_TraceModel` (`rehlds/engine/pmovetst.cpp`, read 2026-11-22): the point hull of the
 /// moveent's brush model traced from `start` to `end`; `(fraction, plane normal)`. A moveent
 /// that is not a brush model gives `(1, 0)`. See the module doc for the trace's initial state.
-pub fn trace_model(
-    coll: &WorldCollision,
-    pe: &PhysEnt,
-    start: Vec3,
-    end: Vec3,
-) -> (f32, Vec3) {
+pub fn trace_model(coll: &WorldCollision, pe: &PhysEnt, start: Vec3, end: Vec3) -> (f32, Vec3) {
     let miss = (1.0, Vec3::ZERO);
     // `pmove->usehull = 2` for the `PM_HullForBsp` call: the point hull.
     let Some(tr) = with_hull(coll, pe, 2, |geo, offset| match geo {
@@ -816,7 +811,9 @@ pub fn trace_texture(
         start_l = turn(start_l);
         end_l = turn(end_l);
     }
-    world.trace_texture(model, start_l, end_l).map(str::to_owned)
+    world
+        .trace_texture(model, start_l, end_l)
+        .map(str::to_owned)
 }
 
 /// The world's entry of `physents` (`SV_AddLinksToPM`): the world model, `SOLID_BSP`,
@@ -1157,9 +1154,6 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            trace_texture(&world, &ents, 0, Vec3::NAN, Vec3::ZERO),
-            None
-        );
+        assert_eq!(trace_texture(&world, &ents, 0, Vec3::NAN, Vec3::ZERO), None);
     }
 }

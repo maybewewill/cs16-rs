@@ -135,9 +135,17 @@ impl LoadingDialogUi {
                     )
                 };
                 let (fb_info, fb_bar, fb_cancel) = if dual {
-                    ([20.0, 34.0, 340.0, 24.0], [20.0, 58.0, 260.0, 24.0], [288.0, 132.0, 72.0, 24.0])
+                    (
+                        [20.0, 34.0, 340.0, 24.0],
+                        [20.0, 58.0, 260.0, 24.0],
+                        [288.0, 132.0, 72.0, 24.0],
+                    )
                 } else {
-                    ([20.0, 34.0, 340.0, 24.0], [20.0, 64.0, 260.0, 24.0], [288.0, 64.0, 72.0, 24.0])
+                    (
+                        [20.0, 34.0, 340.0, 24.0],
+                        [20.0, 64.0, 260.0, 24.0],
+                        [288.0, 64.0, 72.0, 24.0],
+                    )
                 };
                 let info_r = place(rt, "InfoLabel", fb_info);
                 let bar_r = place(rt, "Progress", fb_bar);
@@ -283,7 +291,10 @@ const VOICE_BAN_FILE_VERSION: u32 = 1;
 /// string (`*sid` userinfo, else the player name).
 pub fn player_voice_id(identity: &str) -> [u8; 16] {
     let mut out = [0u8; 16];
-    for (half, seed) in [0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15].into_iter().enumerate() {
+    for (half, seed) in [0xcbf2_9ce4_8422_2325u64, 0x9e37_79b9_7f4a_7c15]
+        .into_iter()
+        .enumerate()
+    {
         let mut h = seed;
         for b in identity.bytes() {
             h ^= u64::from(b);
@@ -503,9 +514,24 @@ impl PlayerListDialogUi {
             .doc_label(PLAYER_LIST_RES, "Button1", d.loc)
             .unwrap_or_else(|| loc_or("#GameUI_Close", "Close"));
 
-        let list_base = res_abs_rect(runtime, PLAYER_LIST_RES, "PlayerList", [28.0, 38.0, 410.0, 279.0]);
-        let mute_base = res_abs_rect(runtime, PLAYER_LIST_RES, "MuteButton", [173.0, 326.0, 144.0, 24.0]);
-        let close_base = res_abs_rect(runtime, PLAYER_LIST_RES, "Button1", [352.0, 352.0, 86.0, 24.0]);
+        let list_base = res_abs_rect(
+            runtime,
+            PLAYER_LIST_RES,
+            "PlayerList",
+            [28.0, 38.0, 410.0, 279.0],
+        );
+        let mute_base = res_abs_rect(
+            runtime,
+            PLAYER_LIST_RES,
+            "MuteButton",
+            [173.0, 326.0, 144.0, 24.0],
+        );
+        let close_base = res_abs_rect(
+            runtime,
+            PLAYER_LIST_RES,
+            "Button1",
+            [352.0, 352.0, 86.0, 24.0],
+        );
 
         egui::Area::new(egui::Id::unique("cs16_vgui_playerlist"))
             .order(egui::Order::Foreground)
@@ -837,19 +863,77 @@ impl DemoPlayerUi {
                     actions.push(DemoUiAction::Seek(ratio * self.duration_secs));
                 }
                 for (field, lbl, act, icon_path, fb) in [
-                    ("StartButton", "|<", "start", "resource/icon_start.tga", [56.0, 64.0, 24.0, 24.0]),
-                    ("SlowerButton", "<<", "slower", "resource/icon_slower.tga", [84.0, 64.0, 24.0, 24.0]),
-                    ("StepBButton", "<", "stepb", "resource/icon_stepb.tga", [112.0, 64.0, 24.0, 24.0]),
-                    ("PauseButton", "||", "pause", "resource/icon_pause.tga", [140.0, 64.0, 24.0, 24.0]),
-                    ("PlayButton", ">", "play", "resource/icon_play.tga", [168.0, 64.0, 24.0, 24.0]),
-                    ("StepFButton", ">", "stepf", "resource/icon_stepf.tga", [196.0, 64.0, 24.0, 24.0]),
-                    ("FasterButton", ">>", "faster", "resource/icon_faster.tga", [224.0, 64.0, 24.0, 24.0]),
-                    ("EndButton", ">|", "end", "resource/icon_end.tga", [252.0, 64.0, 24.0, 24.0]),
-                    ("StopButton", "[]", "stop", "resource/icon_stop.tga", [426.0, 64.0, 24.0, 24.0]),
+                    (
+                        "StartButton",
+                        "|<",
+                        "start",
+                        "resource/icon_start.tga",
+                        [56.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "SlowerButton",
+                        "<<",
+                        "slower",
+                        "resource/icon_slower.tga",
+                        [84.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "StepBButton",
+                        "<",
+                        "stepb",
+                        "resource/icon_stepb.tga",
+                        [112.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "PauseButton",
+                        "||",
+                        "pause",
+                        "resource/icon_pause.tga",
+                        [140.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "PlayButton",
+                        ">",
+                        "play",
+                        "resource/icon_play.tga",
+                        [168.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "StepFButton",
+                        ">",
+                        "stepf",
+                        "resource/icon_stepf.tga",
+                        [196.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "FasterButton",
+                        ">>",
+                        "faster",
+                        "resource/icon_faster.tga",
+                        [224.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "EndButton",
+                        ">|",
+                        "end",
+                        "resource/icon_end.tga",
+                        [252.0, 64.0, 24.0, 24.0],
+                    ),
+                    (
+                        "StopButton",
+                        "[]",
+                        "stop",
+                        "resource/icon_stop.tga",
+                        [426.0, 64.0, 24.0, 24.0],
+                    ),
                 ] {
                     let btn_r = place(rt, field, fb);
                     let tex = rt.ensure_texture(ctx, d.vfs, icon_path);
-                    let resp = ui.interact(btn_r, ui.make_persistent_id(("cs16_demo_btn", act)), Sense::click());
+                    let resp = ui.interact(
+                        btn_r,
+                        ui.make_persistent_id(("cs16_demo_btn", act)),
+                        Sense::click(),
+                    );
                     rt.track_interactive(&format!("demo_{act}"), &resp);
                     let down = resp.is_pointer_button_down_on();
                     let bg = if down {
@@ -1530,7 +1614,11 @@ mod tests {
         for pass in 0..2 {
             ctx.begin_pass(egui::RawInput {
                 screen_rect: Some(screen),
-                events: if pass == 1 { events.clone() } else { Vec::new() },
+                events: if pass == 1 {
+                    events.clone()
+                } else {
+                    Vec::new()
+                },
                 ..Default::default()
             });
             cancelled = loading.show(&ctx, rt, &d);
@@ -1609,8 +1697,14 @@ mod tests {
         let moved = DUAL_RES.replace("\"ypos\" \"110\"", "\"ypos\" \"150\"");
         rt.insert_res("resource/LoadingDialogDualProgress.res", &moved);
         let (_, rects) = run_loading(&mut loading, &mut rt, false);
-        let bar1 = rects.iter().find(|r| (r.width(), r.height()) == (260.0, 24.0)).unwrap();
-        let bar2 = rects.iter().find(|r| (r.width(), r.height()) == (200.0, 30.0)).unwrap();
+        let bar1 = rects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (260.0, 24.0))
+            .unwrap();
+        let bar2 = rects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (200.0, 30.0))
+            .unwrap();
         assert_eq!(bar2.min.y - bar1.min.y, 150.0 - 58.0);
     }
 
@@ -1717,8 +1811,14 @@ mod tests {
 
         let moved_plist = plist_res.replace("\"ypos\" \"360\"", "\"ypos\" \"372\"");
         let r2 = run_plist(&moved_plist);
-        let mute2 = r2.iter().find(|r| (r.width(), r.height()) == (150.0, 24.0)).unwrap();
-        let close2 = r2.iter().find(|r| (r.width(), r.height()) == (90.0, 24.0)).unwrap();
+        let mute2 = r2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (150.0, 24.0))
+            .unwrap();
+        let close2 = r2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (90.0, 24.0))
+            .unwrap();
         assert_eq!(close2.min.y - mute2.min.y, 372.0 - 330.0);
 
         // 2. LoadingDialogError.res drives DisconnectErrorDialog CancelButton size and position,
@@ -1870,7 +1970,10 @@ mod tests {
         let _ = demo.show(&ctx, &mut rt, &d);
         let mut out2 = ctx.end_pass();
         out2.textures_delta.clear();
-        assert!(!demo.file_dialog_open, "Escape must close DemoPlayerFileDialog");
+        assert!(
+            !demo.file_dialog_open,
+            "Escape must close DemoPlayerFileDialog"
+        );
         assert!(demo.open);
     }
 
@@ -2016,18 +2119,23 @@ mod tests {
         for dual in [false, true] {
             let (r_rects, r_meshes, _) = run_vac("", &retail_vfs, dual, false);
             assert!(
-                r_rects.iter().any(|r| (r.width(), r.height()) == (340.0, 2.0)),
+                r_rects
+                    .iter()
+                    .any(|r| (r.width(), r.height()) == (340.0, 2.0)),
                 "retail VAC loading dialog (dual={dual}) must paint Divider1"
             );
             assert!(
-                r_meshes.iter().any(|r| (r.width(), r.height()) == (64.0, 64.0)),
+                r_meshes
+                    .iter()
+                    .any(|r| (r.width(), r.height()) == (64.0, 64.0)),
                 "retail VAC loading dialog (dual={dual}) must paint valve/resource/icon_vac.tga"
             );
         }
     }
 
     #[test]
-    fn gap_171_demo_player_dialog_uses_464x96_res_geometry_and_load_button_always_opens_file_dialog() {
+    fn gap_171_demo_player_dialog_uses_464x96_res_geometry_and_load_button_always_opens_file_dialog()
+     {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
         let demo_res = r#""DemoPlayer/DemoMainPanel.res"
 {
@@ -2092,7 +2200,9 @@ mod tests {
         let (rects1, texts1) = run_demo(demo_res);
         // Retail normal-mode DemoPlayerDialog is 464x96 with NO non-retail 440x24 text entry.
         assert!(
-            !rects1.iter().any(|r| (r.width(), r.height()) == (440.0, 24.0)),
+            !rects1
+                .iter()
+                .any(|r| (r.width(), r.height()) == (440.0, 24.0)),
             "DemoPlayerDialog must not render a non-retail 440x24 path text entry"
         );
         let load1 = rects1
@@ -2155,7 +2265,10 @@ mod tests {
             for cs in &out.shapes {
                 collect_rects(&cs.shape, &mut rects);
             }
-            if let Some(r) = rects.iter().find(|r| (r.width(), r.height()) == (26.0, 24.0)) {
+            if let Some(r) = rects
+                .iter()
+                .find(|r| (r.width(), r.height()) == (26.0, 24.0))
+            {
                 load_center = r.center();
             }
         }

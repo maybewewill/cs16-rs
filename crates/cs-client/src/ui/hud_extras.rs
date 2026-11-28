@@ -284,18 +284,18 @@ pub fn compute_damage_quadrants(
 /// `m_HUD_dmg_bio + i`, where `m_HUD_dmg_bio = GetSpriteIndex("dmg_bio") + 1`
 /// (`0x1004fc6b`; draw loop `0x1004e070`, message handler `0x1004f6a0`).
 pub const DMG_ICON_FLAGS: [u32; 12] = [
-    DMG_POISON,                    // 0x00020000
-    DMG_ACID,                      // 0x00100000
-    DMG_FREEZE | DMG_SLOWFREEZE,   // 0x00400010
-    DMG_DROWN,                     // 0x00004000
-    DMG_BURN | DMG_SLOWBURN,       // 0x00200008
-    DMG_NERVEGAS,                  // 0x00010000
-    DMG_RADIATION,                 // 0x00040000
-    DMG_SHOCK,                     // 0x00000100
-    0x4000_0000,                   // DMG_CALTROP
-    0x0080_0000,                   // DMG_TRANQ
-    0x0000_0200,                   // DMG_CONCUSS
-    0x8000_0000,                   // DMG_HALLUC
+    DMG_POISON,                  // 0x00020000
+    DMG_ACID,                    // 0x00100000
+    DMG_FREEZE | DMG_SLOWFREEZE, // 0x00400010
+    DMG_DROWN,                   // 0x00004000
+    DMG_BURN | DMG_SLOWBURN,     // 0x00200008
+    DMG_NERVEGAS,                // 0x00010000
+    DMG_RADIATION,               // 0x00040000
+    DMG_SHOCK,                   // 0x00000100
+    0x4000_0000,                 // DMG_CALTROP
+    0x0080_0000,                 // DMG_TRANQ
+    0x0000_0200,                 // DMG_CONCUSS
+    0x8000_0000,                 // DMG_HALLUC
 ];
 
 /// Hazard slots (indices into [`DMG_ICON_FLAGS`]) whose mask intersects `bits`, in slot order.
@@ -631,7 +631,8 @@ mod tests {
     #[test]
     fn gap_264_scanout_uses_fadein_per_char_not_fxtime() {
         // fadein 0.01s per char, fxtime 0.25s trail: 5 chars are all out after 0.05s, not 1.25s.
-        let (t, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 0.035).unwrap();
+        let (t, _, typing) =
+            evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 0.035).unwrap();
         assert_eq!(t, "Hel");
         assert!(typing);
         let (t, _, typing) = evaluate_dhud_text_fx("Hello", 2, 0.01, 1.0, 1.0, 0.25, 0.06).unwrap();
@@ -667,7 +668,8 @@ mod tests {
         let p = overview_marker_pos(rect, &spec, aspect, [-223.0, 1097.0]);
         assert!((p.x - rect.center().x).abs() < 0.5 && (p.y - rect.center().y).abs() < 0.5);
         // The wrong (rect) aspect would have moved it ~7% of the height off centre.
-        let wrong = overview_marker_pos(rect, &spec, rect.width() / rect.height(), [-223.0, 1097.0]);
+        let wrong =
+            overview_marker_pos(rect, &spec, rect.width() / rect.height(), [-223.0, 1097.0]);
         assert!((wrong.y - rect.center().y).abs() > 10.0);
     }
     use crate::input::step_inventory_cycle_mode;
@@ -804,7 +806,10 @@ mod tests {
         let ctx = egui::Context::default();
         let image = egui::ColorImage::filled([64, 64], Color32::WHITE);
         let texture = ctx.load_texture("t", image, egui::TextureOptions::NEAREST);
-        let plaque = PausedPlaque { texture, size: [64, 64] };
+        let plaque = PausedPlaque {
+            texture,
+            size: [64, 64],
+        };
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         // `Draw_Pic((vid.width - w) / 2, (vid.height - 48 - h) / 2)`.
         let r = plaque.rect(screen);
@@ -835,8 +840,18 @@ mod tests {
         assert_eq!(
             DMG_ICON_FLAGS,
             [
-                0x0002_0000, 0x0010_0000, 0x0040_0010, 0x0000_4000, 0x0020_0008, 0x0001_0000,
-                0x0004_0000, 0x0000_0100, 0x4000_0000, 0x0080_0000, 0x0000_0200, 0x8000_0000,
+                0x0002_0000,
+                0x0010_0000,
+                0x0040_0010,
+                0x0000_4000,
+                0x0020_0008,
+                0x0001_0000,
+                0x0004_0000,
+                0x0000_0100,
+                0x4000_0000,
+                0x0080_0000,
+                0x0000_0200,
+                0x8000_0000,
             ]
         );
         assert_eq!(damage_hazard_slots(DMG_SLOWBURN), vec![4]);
@@ -871,7 +886,11 @@ dmg_drown 640 640hud8 64 0 64 64
         assert_eq!(damage_icon_sprite_name(&n320, 0), Some("dmg_poison"));
         assert_eq!(damage_icon_sprite_name(&n320, 1), Some("dmg_chem"));
         assert_eq!(damage_icon_sprite_name(&n320, 2), Some("dmg_cold"));
-        assert_eq!(damage_icon_sprite_name(&n320, 3), None, "past the list: nothing drawn");
+        assert_eq!(
+            damage_icon_sprite_name(&n320, 3),
+            None,
+            "past the list: nothing drawn"
+        );
         let n640 = names_at(txt, 640);
         // Retail quirk: the 640 rows list dmg_poison *before* dmg_bio, so slot 0 is dmg_chem.
         assert_eq!(damage_icon_sprite_name(&n640, 0), Some("dmg_chem"));
@@ -908,14 +927,25 @@ dmg_drown 640 640hud8 64 0 64 64
         assert_eq!(
             at(&n320),
             some(&[
-                "dmg_poison", "dmg_chem", "dmg_cold", "dmg_drown", "dmg_heat", "dmg_gas",
-                "dmg_rad", "dmg_shock"
+                "dmg_poison",
+                "dmg_chem",
+                "dmg_cold",
+                "dmg_drown",
+                "dmg_heat",
+                "dmg_gas",
+                "dmg_rad",
+                "dmg_shock"
             ])
         );
         assert_eq!(
             &at(&n640)[..7],
             &some(&[
-                "dmg_chem", "dmg_drown", "dmg_gas", "dmg_cold", "dmg_heat", "dmg_rad",
+                "dmg_chem",
+                "dmg_drown",
+                "dmg_gas",
+                "dmg_cold",
+                "dmg_heat",
+                "dmg_rad",
                 "dmg_shock"
             ])[..]
         );

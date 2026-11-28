@@ -8,9 +8,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use cs_mod_sdk::{
-    DhudMessageSpec, HookAction, HookId, HookPhase, HostBridge, Player, cs_mod_init,
-};
+use cs_mod_sdk::{DhudMessageSpec, HookAction, HookId, HookPhase, HostBridge, Player, cs_mod_init};
 
 cs_mod_sdk::cs16_wasm_host_bridge!();
 
@@ -101,7 +99,10 @@ fn parse_stats_payload(payload: &str) -> (String, u32, u32, u32) {
 
 fn format_stats_payload(st: &PlayerStats) -> String {
     let clean_name = st.name.replace(['|', '=', '\n', '\r'], " ");
-    format!("n={clean_name}|k={}|d={}|h={}", st.kills, st.deaths, st.headshots)
+    format!(
+        "n={clean_name}|k={}|d={}|h={}",
+        st.kills, st.deaths, st.headshots
+    )
 }
 
 fn compute_skill_score(kills: u32, deaths: u32, hs: u32) -> f64 {
@@ -135,7 +136,11 @@ fn render_top15_motd_html(host: &impl HostBridge) -> String {
     } else {
         for row in rows {
             let (parsed_name, kills, deaths, hs) = parse_stats_payload(&row.payload_json);
-            let display = if parsed_name.is_empty() { row.key } else { parsed_name };
+            let display = if parsed_name.is_empty() {
+                row.key
+            } else {
+                parsed_name
+            };
             let kd = if deaths == 0 {
                 f64::from(kills)
             } else {
@@ -199,7 +204,13 @@ fn send_rank(host: &mut impl HostBridge, slot: u8) {
     p.say_tr(
         host,
         "STATS_RANK",
-        &[("rank", &r_s), ("total", &t_s), ("kills", &k_s), ("hs", &h_s), ("deaths", &d_s)],
+        &[
+            ("rank", &r_s),
+            ("total", &t_s),
+            ("kills", &k_s),
+            ("hs", &h_s),
+            ("deaths", &d_s),
+        ],
     );
 }
 
@@ -290,7 +301,12 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
 
                     let fb = !st.first_blood_taken;
                     st.first_blood_taken = true;
-                    (fb, streak, Some(kname), weapon.eq_ignore_ascii_case("knife"))
+                    (
+                        fb,
+                        streak,
+                        Some(kname),
+                        weapon.eq_ignore_ascii_case("knife"),
+                    )
                 } else {
                     let v_snap = st.ensure(victim_slot).clone();
                     upsert_player_leaderboard(host, victim_slot, &v_snap);
@@ -307,13 +323,38 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                         &[("killer", &kname), ("victim", &victim_name)],
                     );
                 } else if first_blood {
-                    announce_dhud(host, [255, 176, 0], "STATS_FIRST_BLOOD", &[("player", &kname)]);
+                    announce_dhud(
+                        host,
+                        [255, 176, 0],
+                        "STATS_FIRST_BLOOD",
+                        &[("player", &kname)],
+                    );
                 } else {
                     match streak_after {
-                        2 => announce_dhud(host, [255, 176, 0], "STATS_DOUBLE_KILL", &[("player", &kname)]),
-                        3 => announce_dhud(host, [255, 140, 0], "STATS_MULTI_KILL", &[("player", &kname)]),
-                        4 => announce_dhud(host, [255, 96, 48], "STATS_MONSTER_KILL", &[("player", &kname)]),
-                        s if s >= 5 => announce_dhud(host, [255, 64, 64], "STATS_GODLIKE", &[("player", &kname)]),
+                        2 => announce_dhud(
+                            host,
+                            [255, 176, 0],
+                            "STATS_DOUBLE_KILL",
+                            &[("player", &kname)],
+                        ),
+                        3 => announce_dhud(
+                            host,
+                            [255, 140, 0],
+                            "STATS_MULTI_KILL",
+                            &[("player", &kname)],
+                        ),
+                        4 => announce_dhud(
+                            host,
+                            [255, 96, 48],
+                            "STATS_MONSTER_KILL",
+                            &[("player", &kname)],
+                        ),
+                        s if s >= 5 => announce_dhud(
+                            host,
+                            [255, 64, 64],
+                            "STATS_GODLIKE",
+                            &[("player", &kname)],
+                        ),
                         _ => {}
                     }
                 }
@@ -324,18 +365,31 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             let c4 = host.cvar_get_f32("mp_c4timer");
             let secs = if c4 > 1.0 { c4.round() as i32 } else { 35 };
             let secs_s = secs.to_string();
-            announce_dhud(host, [255, 64, 64], "STATS_C4_PLANTED", &[("secs", &secs_s)]);
+            announce_dhud(
+                host,
+                [255, 64, 64],
+                "STATS_C4_PLANTED",
+                &[("secs", &secs_s)],
+            );
             HookAction::Continue
         }
         (HookId::BombDefused, HookPhase::Post) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
             let name = Player::new(slot).name(host);
-            announce_dhud(host, [116, 212, 116], "STATS_C4_DEFUSED", &[("player", &name)]);
+            announce_dhud(
+                host,
+                [116, 212, 116],
+                "STATS_C4_DEFUSED",
+                &[("player", &name)],
+            );
             HookAction::Continue
         }
         (HookId::ClientCommand, HookPhase::Pre) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
-            let cmd = host.hook_arg_str(0).unwrap_or_default().to_ascii_lowercase();
+            let cmd = host
+                .hook_arg_str(0)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             match cmd.as_str() {
                 "rank" => {
                     send_rank(host, slot);
@@ -354,7 +408,12 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         (HookId::PlayerSay, HookPhase::Pre) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
             let msg = host.hook_arg_str(0).unwrap_or_default();
-            let tok = msg.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            let tok = msg
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             let p = Player::new(slot);
             match tok.as_str() {
                 "/rank" | "rank" | "/statsme" => {
@@ -389,7 +448,12 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                         p.say_tr(
                             host,
                             "STATS_HP",
-                            &[("killer", &killer), ("weapon", &weapon), ("hp", &hp_s), ("ap", &ap_s)],
+                            &[
+                                ("killer", &killer),
+                                ("weapon", &weapon),
+                                ("hp", &hp_s),
+                                ("ap", &ap_s),
+                            ],
                         );
                     } else {
                         p.say_tr(host, "STATS_HP_ALIVE", &[]);

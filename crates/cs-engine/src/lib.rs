@@ -26,14 +26,14 @@ pub mod master;
 pub use master::{HeartbeatSnapshot, MasterRegistration};
 mod movestep;
 pub mod oob;
-pub mod pm;
-pub mod precache;
-pub mod server;
-mod signon;
 mod physics;
 mod physics_move;
 mod physics_water;
+pub mod pm;
+pub mod precache;
 mod rng;
+pub mod server;
+mod signon;
 mod studio;
 mod texture;
 mod touch;
@@ -43,8 +43,8 @@ pub mod usercmd;
 pub mod voice_bridge;
 mod world;
 
-pub use client::{ClientState, MAX_CLIENT_INCOMING_STREAM, MAX_REFUSED_STREAMS, SignonStage};
 pub use api_messages::{MAX_MESSAGE_TEXT, MsgDest, UserMsgIntercept, UserMsgInterceptor};
+pub use client::{ClientState, MAX_CLIENT_INCOMING_STREAM, MAX_REFUSED_STREAMS, SignonStage};
 pub use collision::WorldCollision;
 pub use console::{ConsoleOutcome, MAX_CONSOLE_LINE, valid_map_name};
 pub use edict::{
@@ -53,8 +53,8 @@ pub use edict::{
 };
 pub use events::{MAX_EVENT_QUEUE, event_flags};
 pub use frame::{
-    ClientFrame, FramePlayer, FrameRing, MAX_DATAGRAM, MAX_PACKET_ENTITIES, UPDATE_BACKUP, clamp_rate,
-    update_interval,
+    ClientFrame, FramePlayer, FrameRing, MAX_DATAGRAM, MAX_PACKET_ENTITIES, UPDATE_BACKUP,
+    clamp_rate, update_interval,
 };
 pub use game::{
     EngineApi, FullPackCtx, GameDll, GameStatEvent, baseline_state_from_vars,
@@ -68,8 +68,7 @@ pub use mapents::{MAX_ENTITY_KEYS, MAX_KEY_BYTES, MAX_VALUE_BYTES};
 pub use movestep::{MOVE_NORMAL, WalkMoveMode};
 pub use oob::{
     CHALLENGE_BUCKET_SECS, ChallengeIssuer, ConnectRequest, MAX_INFO_STRING, MAX_NAME_BYTES,
-    OOB_GLOBAL_REPLIES_PER_SEC, OobContext, OobLimiter, OobOutcome, handle_oob,
-    sanitize_name,
+    OOB_GLOBAL_REPLIES_PER_SEC, OobContext, OobLimiter, OobOutcome, handle_oob, sanitize_name,
 };
 pub use pm::{
     CONTENTS_LADDER, MAX_MOVEENTS, MAX_PHYSENTS, PM_GLASS_IGNORE, PM_NORMAL, PM_PLAYER_MAXS,
@@ -84,14 +83,13 @@ pub use server::{
     MAX_DATAGRAMS_PER_FRAME, MAX_FRAMETIME, MAX_RELIABLE_BACKLOG, NetStats, SV_TIME_AT_MAP_START,
     Server, ServerAssets, ServerClientInfo, ServerConfig,
 };
-pub use signon::{
-    INIT_BUFFER_BUDGET, MAX_SIGNON_BUFFER, SIGNON_BASELINE_RESERVE, SPAWN_TAIL_MAX,
-};
+pub use signon::{INIT_BUFFER_BUDGET, MAX_SIGNON_BUFFER, SIGNON_BASELINE_RESERVE, SPAWN_TAIL_MAX};
 pub use touch::MAX_TOUCHES_PER_FRAME;
 pub use trace_ents::{EntTrace, FMOVE_IGNORE_GLASS, MoveFilter};
 pub use usercmd::{
     MAX_BANKED_MS, MAX_CONSECUTIVE_BAD_MOVES, MAX_DROPPED_REPLAY, MAX_USERCMD_STEP_MS, MsecBudget,
-    STRINGCMD_BURST, STRINGCMD_RATE_PER_SEC, select_cmds_to_run, select_cmds_with_seeds, split_usercmd, usercmd_is_finite,
+    STRINGCMD_BURST, STRINGCMD_RATE_PER_SEC, select_cmds_to_run, select_cmds_with_seeds,
+    split_usercmd, usercmd_is_finite,
 };
 #[doc(hidden)]
 pub use world::LinkSnapshot;

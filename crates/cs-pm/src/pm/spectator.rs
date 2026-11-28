@@ -90,7 +90,11 @@ pub fn spectator_roam(
 
         // extra friction
         let friction = (f64::from(p.friction) * 1.5) as f32;
-        let control = if speed < p.stopspeed { p.stopspeed } else { speed };
+        let control = if speed < p.stopspeed {
+            p.stopspeed
+        } else {
+            speed
+        };
         drop += friction * (control * p.frametime);
 
         // scale the velocity

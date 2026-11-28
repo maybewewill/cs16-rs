@@ -224,10 +224,14 @@ const HD_BACKGROUND_MAX_WIDTH: u32 = 1920;
 /// (3840x1600 `21_9_*` tiles, `fit`), anything else the classic 800x600
 /// `resource/BackgroundLayout.txt`. Window size plays no part in retail. The HD composite is
 /// scaled down to <= 1920 wide here purely to bound the texture upload (not a retail step).
-pub fn load_menu_background_hd(vfs: &Vfs, hd_background: bool) -> Result<RgbaImageData, SchemeError> {
+pub fn load_menu_background_hd(
+    vfs: &Vfs,
+    hd_background: bool,
+) -> Result<RgbaImageData, SchemeError> {
     if hd_background
         && vfs.exists("resource/HD_BackgroundLayout.txt")
-        && let Ok(img) = stitch_menu_background(vfs, "resource/HD_BackgroundLayout.txt", (3840, 1600))
+        && let Ok(img) =
+            stitch_menu_background(vfs, "resource/HD_BackgroundLayout.txt", (3840, 1600))
     {
         return Ok(fit_background(img, HD_BACKGROUND_MAX_WIDTH));
     }
@@ -1040,8 +1044,7 @@ impl LocalizationTable {
             if depth >= 1 && i + 1 < tokens.len() {
                 let next = &tokens[i + 1];
                 if next != "{" && next != "}" {
-                    self.tokens
-                        .insert(tok.to_ascii_lowercase(), next.clone());
+                    self.tokens.insert(tok.to_ascii_lowercase(), next.clone());
                     i += 2;
                     continue;
                 }
@@ -1503,10 +1506,22 @@ resource/background/h.tga fit 0 0
 resource/background/h.tga fit 3584 1344
 ";
         let vfs = Vfs::from_memory(vec![
-            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
-            ("resource/HD_BackgroundLayout.txt".to_string(), hd.as_bytes().to_vec()),
-            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
-            ("resource/background/h.tga".to_string(), tga_tile([0, 0, 255])),
+            (
+                "resource/BackgroundLayout.txt".to_string(),
+                classic.as_bytes().to_vec(),
+            ),
+            (
+                "resource/HD_BackgroundLayout.txt".to_string(),
+                hd.as_bytes().to_vec(),
+            ),
+            (
+                "resource/background/c.tga".to_string(),
+                tga_tile([255, 0, 0]),
+            ),
+            (
+                "resource/background/h.tga".to_string(),
+                tga_tile([0, 0, 255]),
+            ),
         ]);
         // `hd_background` 0 (the retail default) keeps the classic 4:3 composite at any size.
         let wide = load_menu_background_hd(&vfs, false).unwrap();
@@ -1515,11 +1530,21 @@ resource/background/h.tga fit 3584 1344
         // `hd_background 1` uses the HD layout, scaled to at most 1920 wide (2.4:1).
         let uw = load_menu_background_hd(&vfs, true).unwrap();
         assert_eq!((uw.width, uw.height), (1920, 800));
-        assert!(uw.rgba[2] > 200 && uw.rgba[0] < 40, "first HD tile is blue: {:?}", &uw.rgba[..4]);
+        assert!(
+            uw.rgba[2] > 200 && uw.rgba[0] < 40,
+            "first HD tile is blue: {:?}",
+            &uw.rgba[..4]
+        );
         // No HD file installed: falls back to classic.
         let only_classic = Vfs::from_memory(vec![
-            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
-            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
+            (
+                "resource/BackgroundLayout.txt".to_string(),
+                classic.as_bytes().to_vec(),
+            ),
+            (
+                "resource/background/c.tga".to_string(),
+                tga_tile([255, 0, 0]),
+            ),
         ]);
         let fb = load_menu_background_hd(&only_classic, true).unwrap();
         assert_eq!((fb.width, fb.height), (800, 600));
@@ -1529,13 +1554,20 @@ resource/background/h.tga fit 3584 1344
     fn gap_249_bmp_only_skybox_loads_every_face() {
         let mut files = Vec::new();
         for s in SKYBOX_SUFFIXES {
-            files.push((format!("gfx/env/morningdew{s}.bmp"), solid_bmp(8, 8, [10, 20, 30])));
+            files.push((
+                format!("gfx/env/morningdew{s}.bmp"),
+                solid_bmp(8, 8, [10, 20, 30]),
+            ));
         }
         let vfs = Vfs::from_memory(files);
         let sky = SkyboxTextures::load(&vfs, "morningdew");
         assert_eq!(sky.skyname, "morningdew");
         for (i, f) in sky.faces.iter().enumerate() {
-            assert_eq!((f.width, f.height), (8, 8), "face {i} must be the BMP, not the 4x4 fallback");
+            assert_eq!(
+                (f.width, f.height),
+                (8, 8),
+                "face {i} must be the BMP, not the 4x4 fallback"
+            );
             assert_eq!(&f.rgba[..4], &[10, 20, 30, 255]);
         }
     }
@@ -1546,7 +1578,10 @@ resource/background/h.tga fit 3584 1344
         for s in SKYBOX_SUFFIXES {
             files.push((format!("gfx/env/mix{s}.bmp"), solid_bmp(8, 8, [1, 2, 3])));
         }
-        files.push(("gfx/env/mixft.tga".to_string(), solid_tga(16, 16, [200, 100, 50])));
+        files.push((
+            "gfx/env/mixft.tga".to_string(),
+            solid_tga(16, 16, [200, 100, 50]),
+        ));
         let vfs = Vfs::from_memory(files);
         let sky = SkyboxTextures::load(&vfs, "mix");
         // SKYBOX_SUFFIXES = rt bk lf ft up dn -> ft is index 3.
@@ -1722,8 +1757,14 @@ resource/background/h.tga fit 3584 1344
         let class_src = "\"classes/urban.res\"\n{\n\"className\"\n{\n\"ControlName\" \"Label\"\n\"xpos\" \"0\"\n\"ypos\" \"10\"\n\"wide\" \"100\"\n\"tall\" \"20\"\n\"labelText\" \"SEAL TEAM 6\"\n}\n}\n";
         let brief_src = "Mission:\r\nDefuse the bomb.";
         let vfs = Vfs::from_memory([
-            ("resource/ClientScheme.res".to_string(), to_utf16le_bom(scheme_src)),
-            ("resource/TrackerScheme.res".to_string(), to_utf16be_bom(scheme_src)),
+            (
+                "resource/ClientScheme.res".to_string(),
+                to_utf16le_bom(scheme_src),
+            ),
+            (
+                "resource/TrackerScheme.res".to_string(),
+                to_utf16be_bom(scheme_src),
+            ),
             ("classes/urban.res".to_string(), to_utf16le_bom(class_src)),
             ("classes/gsg9.res".to_string(), to_utf16be_bom(class_src)),
             ("maps/de_test.txt".to_string(), to_utf16le_bom(brief_src)),
@@ -1733,15 +1774,18 @@ resource/background/h.tga fit 3584 1344
         for path in ["resource/ClientScheme.res", "resource/TrackerScheme.res"] {
             let scheme = VguiScheme::load(&vfs, path).expect("UTF-16 BOM VguiScheme loads");
             assert_eq!(
-                scheme.colors.get("white").or_else(|| scheme.colors.get("White")),
+                scheme
+                    .colors
+                    .get("white")
+                    .or_else(|| scheme.colors.get("White")),
                 Some(&[255, 255, 255, 255])
             );
         }
 
         let loc = LocalizationTable::default();
         for class in ["urban", "gsg9"] {
-            let panel = ClassResPanel::load(&vfs, class, &loc)
-                .expect("UTF-16 BOM ClassResPanel loads");
+            let panel =
+                ClassResPanel::load(&vfs, class, &loc).expect("UTF-16 BOM ClassResPanel loads");
             assert_eq!(panel.labels.len(), 1);
             assert_eq!(panel.labels[0].text, "SEAL TEAM 6");
         }

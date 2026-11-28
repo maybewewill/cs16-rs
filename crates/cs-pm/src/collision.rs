@@ -186,7 +186,6 @@ impl Geometry<'_> {
     }
 }
 
-
 /// `box_hull` of `SV_InitBoxHull`: planes 0..6 are `+x max`, `+x min`, `+y max`, `+y min`,
 /// `+z max`, `+z min`; clipnode `i` has the plane `i`.
 #[derive(Debug, Clone, Copy)]
@@ -202,11 +201,7 @@ const BOX_CHILDREN: [[i32; 2]; 6] = {
     while i < 6 {
         let side = i & 1;
         out[i][side] = CONTENTS_EMPTY;
-        out[i][side ^ 1] = if i != 5 {
-            i as i32 + 1
-        } else {
-            CONTENTS_SOLID
-        };
+        out[i][side ^ 1] = if i != 5 { i as i32 + 1 } else { CONTENTS_SOLID };
         i += 1;
     }
     out
@@ -733,15 +728,8 @@ impl WorldCollision {
         // If far side is not solid at `mid`, recurse into it
         if self.geo_point_contents(geo, children[side ^ 1], mid) != CONTENTS_SOLID {
             ctx.depth += 1;
-            let far_ok = self.recursive_hull_check(
-                geo,
-                children[side ^ 1],
-                midf,
-                p2f,
-                mid,
-                p2,
-                ctx,
-            );
+            let far_ok =
+                self.recursive_hull_check(geo, children[side ^ 1], midf, p2f, mid, p2, ctx);
             ctx.depth -= 1;
             return far_ok;
         }
@@ -882,7 +870,10 @@ mod tests {
         assert!(solid(mid));
         let (midf, point, past) = back_out_of_solid(solid, frac, p1f + frac, mid, p1f, p2f, p1, p2);
         assert!(!past);
-        assert!(!solid(point), "the capped loop left the point in solid: {point:?}");
+        assert!(
+            !solid(point),
+            "the capped loop left the point in solid: {point:?}"
+        );
         // Retail stepping: the answer is on the 0.1 lattice below `frac`.
         let steps = ((frac - midf) / 0.1).round();
         assert!(steps >= 9.0, "{steps}");
@@ -892,8 +883,16 @@ mod tests {
         // Solid all the way back to the start: "backup past 0" keeps the last point tried
         // and reports it.
         let everywhere = |_: Vec3| true;
-        let (midf, point, past) =
-            back_out_of_solid(everywhere, 0.35, 0.35, p1 + (p2 - p1) * 0.35, p1f, p2f, p1, p2);
+        let (midf, point, past) = back_out_of_solid(
+            everywhere,
+            0.35,
+            0.35,
+            p1 + (p2 - p1) * 0.35,
+            p1f,
+            p2f,
+            p1,
+            p2,
+        );
         assert!(past);
         assert!((midf - 0.05).abs() < 1e-4, "{midf}"); // 0.35 -> 0.25 -> 0.15 -> 0.05 -> < 0
         assert!((point.x - 95.0).abs() < 1e-3);
@@ -1076,8 +1075,16 @@ mod tests {
             ),
             CONTENTS_EMPTY
         );
-        let tr_pt = cyclic.trace_world(Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Hull::Point);
-        let tr_st = cyclic.trace_world(Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0), Hull::Standing);
+        let tr_pt = cyclic.trace_world(
+            Vec3::new(-10.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Hull::Point,
+        );
+        let tr_st = cyclic.trace_world(
+            Vec3::new(-10.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Hull::Standing,
+        );
         assert_eq!(tr_pt.fraction, 0.0);
         assert_eq!(tr_st.fraction, 0.0);
         assert_eq!(

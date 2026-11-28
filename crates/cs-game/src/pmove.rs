@@ -428,7 +428,9 @@ pub(crate) fn run_pmove(
             }
         }
         if !blocked_players.is_empty() {
-            physents.retain_physents(|view, _| view.player == 0 || !blocked_players.contains(&view.player));
+            physents.retain_physents(|view, _| {
+                view.player == 0 || !blocked_players.contains(&view.player)
+            });
         }
     }
     let silent_footsteps = g
@@ -467,7 +469,10 @@ pub(crate) fn run_pmove(
         // The ledge traces only serve `sv_ljstats`.
         if track_jumpstats
             && was_grounded
-            && pm.onground == -1 && pm.velocity.z > 100.0 && horiz.length_squared() > 100.0 * 100.0 {
+            && pm.onground == -1
+            && pm.velocity.z > 100.0
+            && horiz.length_squared() > 100.0 * 100.0
+        {
             let dir = horiz.normalize();
             let ahead = pm.origin + dir * 36.0;
             let fwd = world.player_trace(

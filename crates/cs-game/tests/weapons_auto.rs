@@ -138,7 +138,13 @@ impl Arena {
             max_update_rate: 102,
             ..ServerConfig::default()
         };
-        let rig = EventRig { rig: Rig { game: CsGame::new(), actions: Vec::new(), precache_events: Vec::new() } };
+        let rig = EventRig {
+            rig: Rig {
+                game: CsGame::new(),
+                actions: Vec::new(),
+                precache_events: Vec::new(),
+            },
+        };
         let server = Server::new(
             cfg,
             map,
@@ -162,7 +168,13 @@ impl Arena {
         };
         let shooter = probe("shooter");
         let watcher = probe("watcher");
-        let mut arena = Self { server, hub, shooter, watcher, now: 0.0 };
+        let mut arena = Self {
+            server,
+            hub,
+            shooter,
+            watcher,
+            now: 0.0,
+        };
         for _ in 0..600 {
             arena.step(1);
             if arena.shooter.state() == &ProbeState::InGame
@@ -190,9 +202,13 @@ impl Arena {
     ) -> T {
         let out = Rc::new(RefCell::new(None));
         let sink = Rc::clone(&out);
-        self.server.game_mut().rig.actions.push(Box::new(move |game, eng| {
-            *sink.borrow_mut() = Some(f(game, eng));
-        }));
+        self.server
+            .game_mut()
+            .rig
+            .actions
+            .push(Box::new(move |game, eng| {
+                *sink.borrow_mut() = Some(f(game, eng));
+            }));
         self.step(1);
         let result = out.borrow_mut().take();
         result.expect("the game ran the action")
@@ -217,9 +233,10 @@ impl Arena {
             .messages()
             .iter()
             .filter_map(|m| match m {
-                SvcMessage::UserMsg { decoded: CsUserMsg::TextMsg { message, .. }, .. } => {
-                    Some(message.clone())
-                }
+                SvcMessage::UserMsg {
+                    decoded: CsUserMsg::TextMsg { message, .. },
+                    ..
+                } => Some(message.clone()),
                 _ => None,
             })
             .collect()
@@ -254,7 +271,10 @@ fn stand(eng: &mut EngineApi<'_>, stance: Stance) {
 }
 
 fn cmd() -> GoldSrcUserCmd {
-    GoldSrcUserCmd { msec: 10, ..Default::default() }
+    GoldSrcUserCmd {
+        msec: 10,
+        ..Default::default()
+    }
 }
 
 /// One `PlayerPostThink` with `buttons` down: the weapon's `ItemPostFrame`, then the timers
@@ -266,7 +286,8 @@ fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: i32) {
 }
 
 fn weapon(game: &mut CsGame, id: WeaponId) -> &mut cs_game::weapons::Weapon {
-    game.weapon_mut(0, id).expect("the player carries the weapon")
+    game.weapon_mut(0, id)
+        .expect("the player carries the weapon")
 }
 
 /// Both players spawned out of the freeze period, the shooter carrying `id` (`clip` loaded,
@@ -366,7 +387,11 @@ fn auto_rows_match_source() {
         // The speed, as the trait answers it.
         let behavior = new_weapon(id).unwrap();
         assert_eq!(behavior.id(), id);
-        assert_eq!(behavior.max_speed(&cs_game::weapons::Weapon::new(id)), r.max_speed, "{id:?}");
+        assert_eq!(
+            behavior.max_speed(&cs_game::weapons::Weapon::new(id)),
+            r.max_speed,
+            "{id:?}"
+        );
         assert!(behavior.use_decrement(), "{id:?}");
 
         let mut a = armed(id, r.clip, 90);
@@ -382,9 +407,17 @@ fn auto_rows_match_source() {
             press(game, eng, IN_ATTACK);
             let w = weapon(game, id);
             assert_eq!(w.clip, r.clip - 1, "{id:?}");
-            assert!(approx(w.next_primary_attack, r.cycle - f), "{id:?}: {}", w.next_primary_attack);
+            assert!(
+                approx(w.next_primary_attack, r.cycle - f),
+                "{id:?}: {}",
+                w.next_primary_attack
+            );
             assert_eq!(w.next_secondary_attack, w.next_primary_attack, "{id:?}");
-            assert!(approx(w.time_weapon_idle, r.idle - f), "{id:?}: {}", w.time_weapon_idle);
+            assert!(
+                approx(w.time_weapon_idle, r.idle - f),
+                "{id:?}: {}",
+                w.time_weapon_idle
+            );
 
             // The reload: the delay, the animation, the idle after it (`delay + 0.5`).
             let w = weapon(game, id);
@@ -392,10 +425,20 @@ fn auto_rows_match_source() {
             press(game, eng, IN_RELOAD);
             let w = weapon(game, id);
             assert!(w.in_reload, "{id:?}");
-            assert!(approx(w.time_weapon_idle, r.reload_time + 0.5 - f), "{id:?}");
+            assert!(
+                approx(w.time_weapon_idle, r.reload_time + 0.5 - f),
+                "{id:?}"
+            );
             let (next_attack, ..) = game.player_weapon_state(0).unwrap();
-            assert!(approx(next_attack, r.reload_time - f), "{id:?}: {next_attack}");
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().weaponanim, r.reload_anim, "{id:?}");
+            assert!(
+                approx(next_attack, r.reload_time - f),
+                "{id:?}: {next_attack}"
+            );
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().weaponanim,
+                r.reload_anim,
+                "{id:?}"
+            );
             // The reload completes: the clip is full and the reserve paid for it.
             game.set_next_attack(0, 0.0);
             press(game, eng, 0);
@@ -425,7 +468,8 @@ fn damage_and_range_match_source() {
             let after = game.state().players[1].as_ref().unwrap().health;
             (before, after)
         });
-        let expected = (f64::from(r.damage) * f64::from(r.range).powf(200.0 / 500.0)).trunc() as f32;
+        let expected =
+            (f64::from(r.damage) * f64::from(r.range).powf(200.0 / 500.0)).trunc() as f32;
         assert_eq!(before - after, expected, "{id:?}");
     }
 }
@@ -460,7 +504,11 @@ const ACCURACIES: [Accuracy; 12] = [
 
 impl Accuracy {
     fn after(&self, shots: i32) -> f32 {
-        let power = if self.cubed { shots * shots * shots } else { shots * shots };
+        let power = if self.cubed {
+            shots * shots * shots
+        } else {
+            shots * shots
+        };
         let value = if self.double {
             (f64::from(power) / self.divisor + f64::from(self.base)) as f32
         } else {
@@ -583,11 +631,23 @@ fn kickback_by_state() {
             // `KickBack` with a first shot: the bases (the bounds are far above them).
             assert_eq!(shot(game, eng, Stance::Air), k.air, "{id:?} in the air");
             assert_eq!(shot(game, eng, Stance::Moving), k.moving, "{id:?} moving");
-            assert_eq!(shot(game, eng, Stance::Ducking), k.ducking, "{id:?} ducking");
-            assert_eq!(shot(game, eng, Stance::Standing), k.standing, "{id:?} standing");
+            assert_eq!(
+                shot(game, eng, Stance::Ducking),
+                k.ducking,
+                "{id:?} ducking"
+            );
+            assert_eq!(
+                shot(game, eng, Stance::Standing),
+                k.standing,
+                "{id:?} standing"
+            );
             // Airborne and moving at once: the test the source makes first wins.
             let expected = if k.air_first { k.air } else { k.moving };
-            assert_eq!(shot(game, eng, Stance::AirMoving), expected, "{id:?} in the air, moving");
+            assert_eq!(
+                shot(game, eng, Stance::AirMoving),
+                expected,
+                "{id:?} in the air, moving"
+            );
         });
     }
 }
@@ -604,10 +664,21 @@ fn empty_clip_clicks_and_still_counts_the_shot() {
             press(game, eng, IN_ATTACK);
             let w = weapon(game, id);
             assert_eq!(w.clip, 0);
-            assert_eq!(w.shots_fired, 1, "{id:?}: the shot count goes up for a click");
+            assert_eq!(
+                w.shots_fired, 1,
+                "{id:?}: the shot count goes up for a click"
+            );
             assert!(w.delay_fire, "{id:?}");
-            assert!(approx(w.next_primary_attack, 0.2 - ft(eng)), "{id:?}: {}", w.next_primary_attack);
-            assert_eq!(eng.ent(eng.client_edict(0)).unwrap().effects & EF_MUZZLEFLASH, 0, "{id:?}");
+            assert!(
+                approx(w.next_primary_attack, 0.2 - ft(eng)),
+                "{id:?}: {}",
+                w.next_primary_attack
+            );
+            assert_eq!(
+                eng.ent(eng.client_edict(0)).unwrap().effects & EF_MUZZLEFLASH,
+                0,
+                "{id:?}"
+            );
         });
     }
 }
@@ -631,7 +702,11 @@ fn famas_burst() {
         // The burst: the cycle time is 0.55, the shot count of the burst 1, the next shot of it
         // is armed 0.05 s after now (absolute server time), with the spread of the first.
         assert_eq!(w.clip, 24);
-        assert!(approx(w.next_primary_attack, 0.55 - ft(eng)), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_primary_attack, 0.55 - ft(eng)),
+            "{}",
+            w.next_primary_attack
+        );
         assert_eq!(w.famas_shots_fired, 1);
         assert_eq!(w.burst_spread, 0.0, "a burst's spread is the plain one");
         assert!(approx(w.famas_shoot, eng.time() as f32 + 0.05));
@@ -713,7 +788,11 @@ fn m4a1_silencer() {
         let counter = game.tabulated_ammo(0).unwrap()[2];
         press(game, eng, IN_ATTACK);
         assert_ne!(eng.ent(edict).unwrap().effects & EF_MUZZLEFLASH, 0);
-        assert_eq!(game.tabulated_ammo(0).unwrap()[2], counter - 1, "`ammo_556nato--`");
+        assert_eq!(
+            game.tabulated_ammo(0).unwrap()[2],
+            counter - 1,
+            "`ammo_556nato--`"
+        );
 
         // The secondary attack puts the silencer on: the attach animation, 2 s of nothing.
         eng.ent_mut(edict).unwrap().effects = 0;
@@ -723,7 +802,11 @@ fn m4a1_silencer() {
         press(game, eng, IN_ATTACK2);
         let w = weapon(game, m4);
         assert_eq!(w.weapon_state & 4, 4);
-        assert_eq!(eng.ent(edict).unwrap().weaponanim, 6, "M4A1_ATTACH_SILENCER");
+        assert_eq!(
+            eng.ent(edict).unwrap().weaponanim,
+            6,
+            "M4A1_ATTACH_SILENCER"
+        );
         assert!(approx(w.next_secondary_attack, 2.0 - f));
         assert!(approx(w.time_weapon_idle, 2.0 - f));
         assert!(approx(w.next_primary_attack, 2.0 - f));
@@ -734,7 +817,11 @@ fn m4a1_silencer() {
         w.next_primary_attack = 0.0;
         w.accuracy = 0.0;
         press(game, eng, IN_ATTACK);
-        assert_eq!(eng.ent(edict).unwrap().effects & EF_MUZZLEFLASH, 0, "silenced: no flash");
+        assert_eq!(
+            eng.ent(edict).unwrap().effects & EF_MUZZLEFLASH,
+            0,
+            "silenced: no flash"
+        );
         let w = weapon(game, m4);
         w.next_primary_attack = -0.5;
         w.clip = 10;
@@ -753,7 +840,11 @@ fn m4a1_silencer() {
         w.next_primary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
         assert_eq!(weapon(game, m4).weapon_state & 4, 0);
-        assert_eq!(eng.ent(edict).unwrap().weaponanim, 13, "M4A1_DETACH_SILENCER");
+        assert_eq!(
+            eng.ent(edict).unwrap().weaponanim,
+            13,
+            "M4A1_DETACH_SILENCER"
+        );
     });
     // The damage of the two states.
     for (silenced, base, range) in [(true, 33.0_f32, 0.95_f32), (false, 32.0, 0.97)] {
@@ -777,7 +868,10 @@ fn m4a1_silencer() {
 
 #[test]
 fn aug_sg552_zoom() {
-    for (id, speed, zoom_speed) in [(WeaponId::Aug, 240.0, 240.0), (WeaponId::Sg552, 235.0, 200.0)] {
+    for (id, speed, zoom_speed) in [
+        (WeaponId::Aug, 240.0, 240.0),
+        (WeaponId::Sg552, 235.0, 200.0),
+    ] {
         let mut a = armed(id, 30, 90);
         a.run(move |game, eng| {
             let edict = eng.client_edict(0);
@@ -789,11 +883,22 @@ fn aug_sg552_zoom() {
             press(game, eng, IN_ATTACK2);
             assert_eq!(game.player_weapon_state(0).unwrap().3, 55, "{id:?}");
             assert_eq!(eng.ent(edict).unwrap().fov, 55.0, "{id:?}");
-            assert!(approx(weapon(game, id).next_secondary_attack, 0.3 - f), "{id:?}");
+            assert!(
+                approx(weapon(game, id).next_secondary_attack, 0.3 - f),
+                "{id:?}"
+            );
             // Vanilla does not reset the speed at the zoom; the SG552's `GetMaxSpeed` slows
             // down while the FOV is not 90.
-            assert_eq!(eng.ent(edict).unwrap().max_speed, speed, "{id:?}: not reset yet");
-            assert_eq!(behavior.max_speed(weapon(game, id)), zoom_speed, "{id:?} scoped");
+            assert_eq!(
+                eng.ent(edict).unwrap().max_speed,
+                speed,
+                "{id:?}: not reset yet"
+            );
+            assert_eq!(
+                behavior.max_speed(weapon(game, id)),
+                zoom_speed,
+                "{id:?} scoped"
+            );
             game.reset_max_speed(eng, 0);
             assert_eq!(eng.ent(edict).unwrap().max_speed, zoom_speed, "{id:?}");
 
@@ -802,16 +907,27 @@ fn aug_sg552_zoom() {
             w.next_primary_attack = 0.0;
             w.accuracy = 0.0;
             press(game, eng, IN_ATTACK);
-            assert!(approx(weapon(game, id).next_primary_attack, 0.135 - f), "{id:?}");
+            assert!(
+                approx(weapon(game, id).next_primary_attack, 0.135 - f),
+                "{id:?}"
+            );
 
             // A reload leaves the scope.
             let w = weapon(game, id);
             w.next_primary_attack = -0.5;
             press(game, eng, IN_RELOAD);
             assert!(weapon(game, id).in_reload, "{id:?}");
-            assert_eq!(game.player_weapon_state(0).unwrap().3, 90, "{id:?} left the scope");
+            assert_eq!(
+                game.player_weapon_state(0).unwrap().3,
+                90,
+                "{id:?} left the scope"
+            );
             assert_eq!(eng.ent(edict).unwrap().fov, 90.0, "{id:?}");
-            assert_eq!(behavior.max_speed(weapon(game, id)), speed, "{id:?} unscoped");
+            assert_eq!(
+                behavior.max_speed(weapon(game, id)),
+                speed,
+                "{id:?} unscoped"
+            );
 
             // The toggle goes back and forth.
             game.set_next_attack(0, 0.0);
@@ -828,7 +944,10 @@ fn aug_sg552_zoom() {
             w.next_primary_attack = 0.0;
             w.accuracy = 0.0;
             press(game, eng, IN_ATTACK);
-            assert!(approx(weapon(game, id).next_primary_attack, 0.0825 - f), "{id:?}");
+            assert!(
+                approx(weapon(game, id).next_primary_attack, 0.0825 - f),
+                "{id:?}"
+            );
         });
     }
 }
@@ -863,7 +982,10 @@ fn auto_events_carry_source_args() {
         assert_eq!((args.fparam1, args.fparam2), (0.0, 0.0), "{id:?}");
         // The TMP, the P90 and the SG552 send the int 5 as the first bool (one bit on the
         // wire); the M4A1 says whether it is silenced (not, here); the rest send 0.
-        let expect_b1 = i32::from(matches!(id, WeaponId::Tmp | WeaponId::P90 | WeaponId::Sg552));
+        let expect_b1 = i32::from(matches!(
+            id,
+            WeaponId::Tmp | WeaponId::P90 | WeaponId::Sg552
+        ));
         assert_eq!(args.bparam1, expect_b1, "{id:?}");
         assert_eq!(args.bparam2, 0, "{id:?}");
         a.watcher.clear_messages();
@@ -913,20 +1035,108 @@ fn source_spread(id: WeaponId, stance: Stance, acc: f32, silenced: bool, burst: 
     let air = matches!(stance, Stance::Air);
     let moving = matches!(stance, Stance::Moving);
     let s: f64 = match id {
-        WeaponId::Mac10 => if air { 0.375 * a } else { 0.03 * a },
-        WeaponId::Tmp => if air { 0.25 * a } else { 0.03 * a },
-        WeaponId::Mp5n => if air { 0.2 * a } else { 0.04 * a },
-        WeaponId::Ump45 => if air { 0.24 * a } else { 0.04 * a },
-        WeaponId::P90 => if air { 0.3 * a } else if moving { 0.115 * a } else { 0.045 * a },
-        WeaponId::Galil => if air { 0.04 + 0.3 * a } else if moving { 0.04 + 0.07 * a } else { 0.0375 * a },
-        WeaponId::Famas => if air { 0.030 + 0.3 * a } else if moving { 0.030 + 0.07 * a } else { 0.02 * a },
-        WeaponId::Ak47 => if air { 0.04 + 0.4 * a } else if moving { 0.04 + 0.07 * a } else { 0.0275 * a },
-        WeaponId::M4a1 => {
-            if air { 0.035 + 0.4 * a } else if moving { 0.035 + 0.07 * a } else if silenced { 0.025 * a } else { 0.02 * a }
+        WeaponId::Mac10 => {
+            if air {
+                0.375 * a
+            } else {
+                0.03 * a
+            }
         }
-        WeaponId::Aug => if air { 0.035 + 0.4 * a } else if moving { 0.035 + 0.07 * a } else { 0.02 * a },
-        WeaponId::Sg552 => if air { 0.035 + 0.45 * a } else if moving { 0.035 + 0.075 * a } else { 0.02 * a },
-        WeaponId::M249 => if air { 0.045 + 0.5 * a } else if moving { 0.045 + 0.095 * a } else { 0.03 * a },
+        WeaponId::Tmp => {
+            if air {
+                0.25 * a
+            } else {
+                0.03 * a
+            }
+        }
+        WeaponId::Mp5n => {
+            if air {
+                0.2 * a
+            } else {
+                0.04 * a
+            }
+        }
+        WeaponId::Ump45 => {
+            if air {
+                0.24 * a
+            } else {
+                0.04 * a
+            }
+        }
+        WeaponId::P90 => {
+            if air {
+                0.3 * a
+            } else if moving {
+                0.115 * a
+            } else {
+                0.045 * a
+            }
+        }
+        WeaponId::Galil => {
+            if air {
+                0.04 + 0.3 * a
+            } else if moving {
+                0.04 + 0.07 * a
+            } else {
+                0.0375 * a
+            }
+        }
+        WeaponId::Famas => {
+            if air {
+                0.030 + 0.3 * a
+            } else if moving {
+                0.030 + 0.07 * a
+            } else {
+                0.02 * a
+            }
+        }
+        WeaponId::Ak47 => {
+            if air {
+                0.04 + 0.4 * a
+            } else if moving {
+                0.04 + 0.07 * a
+            } else {
+                0.0275 * a
+            }
+        }
+        WeaponId::M4a1 => {
+            if air {
+                0.035 + 0.4 * a
+            } else if moving {
+                0.035 + 0.07 * a
+            } else if silenced {
+                0.025 * a
+            } else {
+                0.02 * a
+            }
+        }
+        WeaponId::Aug => {
+            if air {
+                0.035 + 0.4 * a
+            } else if moving {
+                0.035 + 0.07 * a
+            } else {
+                0.02 * a
+            }
+        }
+        WeaponId::Sg552 => {
+            if air {
+                0.035 + 0.45 * a
+            } else if moving {
+                0.035 + 0.075 * a
+            } else {
+                0.02 * a
+            }
+        }
+        WeaponId::M249 => {
+            if air {
+                0.045 + 0.5 * a
+            } else if moving {
+                0.045 + 0.095 * a
+            } else {
+                0.03 * a
+            }
+        }
         _ => unreachable!(),
     };
     let mut spread = s as f32;
@@ -948,12 +1158,18 @@ fn spread_coefficients_by_stance() {
     assert!(fx.abs() > 0.5 && fy.abs() > 0.5, "{fx} {fy}");
     let acc = 0.8_f32;
     // (gun, silenced, burst) variants.
-    let mut variants: Vec<(WeaponId, bool, bool)> = GUNS.iter().map(|&g| (g, false, false)).collect();
+    let mut variants: Vec<(WeaponId, bool, bool)> =
+        GUNS.iter().map(|&g| (g, false, false)).collect();
     variants.push((WeaponId::M4a1, true, false));
     variants.push((WeaponId::Famas, false, true));
     for (id, silenced, burst) in variants {
         let mut a = armed(id, 100, 90);
-        for stance in [Stance::Air, Stance::Moving, Stance::Ducking, Stance::Standing] {
+        for stance in [
+            Stance::Air,
+            Stance::Moving,
+            Stance::Ducking,
+            Stance::Standing,
+        ] {
             a.watcher.clear_messages();
             a.run(move |game, eng| {
                 // `CmdStart` takes the command's random seed (the movement it runs does not
@@ -978,8 +1194,16 @@ fn spread_coefficients_by_stance() {
             let spread = source_spread(id, stance, acc, silenced, burst);
             let args = events[0].1;
             let label = format!("{id:?} {stance:?} silenced {silenced} burst {burst}");
-            assert!((args.fparam1 - wire_float(fx * spread)).abs() < 1e-5, "{label}: x {}", args.fparam1);
-            assert!((args.fparam2 - wire_float(fy * spread)).abs() < 1e-5, "{label}: y {}", args.fparam2);
+            assert!(
+                (args.fparam1 - wire_float(fx * spread)).abs() < 1e-5,
+                "{label}: x {}",
+                args.fparam1
+            );
+            assert!(
+                (args.fparam2 - wire_float(fy * spread)).abs() < 1e-5,
+                "{label}: y {}",
+                args.fparam2
+            );
         }
     }
 }
@@ -994,7 +1218,10 @@ fn source_kick(
     let (up, lateral) = if shots == 1 {
         (up_base, lat_base)
     } else {
-        (shots as f32 * up_mod + up_base, shots as f32 * lat_mod + lat_base)
+        (
+            shots as f32 * up_mod + up_base,
+            shots as f32 * lat_mod + lat_base,
+        )
     };
     let mut p = punch;
     p.x -= up;
@@ -1047,7 +1274,10 @@ fn kickback_progression_follows_the_source_math() {
                 hit_up_max |= got.x == -args.4;
                 hit_lat_max |= got.y.abs() == args.5;
             }
-            assert!(hit_up_max && hit_lat_max, "{id:?}: the maxima were never reached");
+            assert!(
+                hit_up_max && hit_lat_max,
+                "{id:?}: the maxima were never reached"
+            );
         });
     }
 }
@@ -1120,7 +1350,10 @@ fn gap_080_sg552_scope_toggle_does_not_reset_the_player_speed() {
             walking,
             "the toggle does not call ResetMaxSpeed"
         );
-        assert!(approx(weapon(game, sg).next_secondary_attack, 0.3 - ft(eng)));
+        assert!(approx(
+            weapon(game, sg).next_secondary_attack,
+            0.3 - ft(eng)
+        ));
         weapon(game, sg).next_secondary_attack = 0.0;
         press(game, eng, 0);
         press(game, eng, 1 << 11);

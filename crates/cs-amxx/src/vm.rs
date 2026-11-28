@@ -533,7 +533,15 @@ impl PawnVm {
         let fmt = self.param_string(params_addr, fmt_param_idx)?;
         let argc = self.param_count(params_addr)?;
         let mut arg_idx = first_arg_idx;
-        self.format_template_with_lang(&fmt, params_addr, argc, &mut arg_idx, fallback_slot, lang, 0)
+        self.format_template_with_lang(
+            &fmt,
+            params_addr,
+            argc,
+            &mut arg_idx,
+            fallback_slot,
+            lang,
+            0,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -606,7 +614,9 @@ impl PawnVm {
             i += 1;
 
             if *arg_idx > argc {
-                return Err(AmxError::Params("format string has too few arguments".into()));
+                return Err(AmxError::Params(
+                    "format string has too few arguments".into(),
+                ));
             }
             let cell = self.param(params_addr, *arg_idx)?;
             *arg_idx += 1;
@@ -668,7 +678,10 @@ impl PawnVm {
                                 None
                             };
                             let lang_code = catalog.player_lang(target_slot);
-                            let tmpl = catalog.lookup_key(lang_code, &key).unwrap_or(&key).to_string();
+                            let tmpl = catalog
+                                .lookup_key(lang_code, &key)
+                                .unwrap_or(&key)
+                                .to_string();
                             if depth < 2 && tmpl.contains('%') {
                                 self.format_template_with_lang(
                                     &tmpl,
@@ -1655,10 +1668,7 @@ impl PawnVm {
                 .map(|&b| i32::from(b))
                 .ok_or(AmxError::MemoryAccess),
             2 => {
-                let s = self
-                    .data
-                    .get(off..off + 2)
-                    .ok_or(AmxError::MemoryAccess)?;
+                let s = self.data.get(off..off + 2).ok_or(AmxError::MemoryAccess)?;
                 Ok(i32::from(u16::from_le_bytes([s[0], s[1]])))
             }
             4 => self.read_cell(addr),
@@ -1715,42 +1725,59 @@ mod tests {
         // Code offset 76: public test_sdiv(a, b) -> floored div, returns pri + alt*100
         // Code offset 124: public test_float() -> float(3) * 2.5 = 7.5 -> rounded = 8
         let code = [
-            OP_HALT, 0, // [0..8]
+            OP_HALT,
+            0, // [0..8]
             // test_arith at byte 8:
             OP_PROC,
-            OP_LOAD_S_PRI, 12,
-            OP_LOAD_S_ALT, 16,
+            OP_LOAD_S_PRI,
+            12,
+            OP_LOAD_S_ALT,
+            16,
             OP_ADD,
-            OP_SMUL_C, 2,
-            OP_ADD_C, (-3i32) as u32,
+            OP_SMUL_C,
+            2,
+            OP_ADD_C,
+            (-3i32) as u32,
             OP_RETN,
             // test_sdiv at byte 48:
             OP_PROC,
-            OP_LOAD_S_PRI, 12,
-            OP_LOAD_S_ALT, 16,
+            OP_LOAD_S_PRI,
+            12,
+            OP_LOAD_S_ALT,
+            16,
             OP_SDIV,
             OP_PUSH_PRI,
             OP_MOVE_PRI,
-            OP_SMUL_C, 100,
+            OP_SMUL_C,
+            100,
             OP_POP_ALT,
             OP_ADD,
             OP_RETN,
             // test_float at byte 96:
             OP_PROC,
-            OP_PUSH_C, 3,
-            OP_PUSH_C, 4,
+            OP_PUSH_C,
+            3,
+            OP_PUSH_C,
+            4,
             OP_FLOAT_TO,
-            OP_STACK, 8,
-            OP_PUSH_C, 2.5f32.to_bits(),
+            OP_STACK,
+            8,
+            OP_PUSH_C,
+            2.5f32.to_bits(),
             OP_PUSH_PRI,
-            OP_PUSH_C, 8,
+            OP_PUSH_C,
+            8,
             OP_FLOAT_MUL,
-            OP_STACK, 12,
-            OP_PUSH_C, 0, // round nearest
+            OP_STACK,
+            12,
+            OP_PUSH_C,
+            0, // round nearest
             OP_PUSH_PRI,
-            OP_PUSH_C, 8,
+            OP_PUSH_C,
+            8,
             OP_FLOAT_ROUND,
-            OP_STACK, 12,
+            OP_STACK,
+            12,
             OP_RETN,
         ];
         let mut vm = vm_from_code(
@@ -1778,29 +1805,45 @@ mod tests {
         // [16..32]: dst buffer (4 cells)
         let data = vec![0u8; 32];
         let code = [
-            OP_HALT, 0, // [0..8]
+            OP_HALT,
+            0, // [0..8]
             // public run() at byte 8:
             OP_PROC,
             // FILL dst (addr 16) with 0x11223344 for 16 bytes
-            OP_CONST_PRI, 0x1122_3344,
-            OP_CONST_ALT, 16,
-            OP_FILL, 16,
+            OP_CONST_PRI,
+            0x1122_3344,
+            OP_CONST_ALT,
+            16,
+            OP_FILL,
+            16,
             // FILL src (addr 0) with 0x11223344 for 16 bytes
-            OP_CONST_ALT, 0,
-            OP_FILL, 16,
+            OP_CONST_ALT,
+            0,
+            OP_FILL,
+            16,
             // CMPS 16 bytes -> should be 0 (equal)
-            OP_CONST_PRI, 0,
-            OP_CMPS, 16,
-            OP_JZER, 88, // jump if equal to byte 88 (index 22)
-            OP_CONST_PRI, 999,
+            OP_CONST_PRI,
+            0,
+            OP_CMPS,
+            16,
+            OP_JZER,
+            88, // jump if equal to byte 88 (index 22)
+            OP_CONST_PRI,
+            999,
             OP_RETN,
             // byte 88 (index 22): modify src[0] = 0x55, MOVS src -> dst (16 bytes), return dst[0]
-            OP_CONST_PRI, 0x55,
-            OP_STOR_PRI, 0,
-            OP_CONST_PRI, 0,
-            OP_CONST_ALT, 16,
-            OP_MOVS, 16,
-            OP_LOAD_PRI, 16,
+            OP_CONST_PRI,
+            0x55,
+            OP_STOR_PRI,
+            0,
+            OP_CONST_PRI,
+            0,
+            OP_CONST_ALT,
+            16,
+            OP_MOVS,
+            16,
+            OP_LOAD_PRI,
+            16,
             OP_RETN,
         ];
 
@@ -1815,20 +1858,27 @@ mod tests {
         // byte 8: PROC, LOAD_S_PRI 12, SWITCH -> casetbl
         // byte 28: casetbl (3 cases: 1->72, 5->80, 9->88; default->96)
         let code = [
-            OP_HALT, 0, // [0..8]
-            OP_PROC,            // [8]
-            OP_LOAD_S_PRI, 12,  // [12..20]
-            OP_SWITCH, 28,      // [20..28]
+            OP_HALT,
+            0,       // [0..8]
+            OP_PROC, // [8]
+            OP_LOAD_S_PRI,
+            12, // [12..20]
+            OP_SWITCH,
+            28, // [20..28]
             // casetbl at byte 28 (index 7):
             OP_CASETBL,
-            3,   // count
-            96,  // default -> byte 96 (index 24)
-            1, 72, // case 1 -> byte 72 (index 18)
-            5, 80, // case 5 -> byte 80 (index 20)
-            9, 88, // case 9 -> byte 88 (index 22)
+            3,  // count
+            96, // default -> byte 96 (index 24)
+            1,
+            72, // case 1 -> byte 72 (index 18)
+            5,
+            80, // case 5 -> byte 80 (index 20)
+            9,
+            88, // case 9 -> byte 88 (index 22)
             // index 18 (byte 72):
-            OP_CONST_PRI, 100, // [18..20] -> Wait: 72/4 = 18!
-            OP_RETN,           // wait: RETN is at 80! Let's recount carefully!
+            OP_CONST_PRI,
+            100,     // [18..20] -> Wait: 72/4 = 18!
+            OP_RETN, // wait: RETN is at 80! Let's recount carefully!
         ];
         let _ = code;
         // Build with exact byte indices:
@@ -1863,19 +1913,45 @@ mod tests {
         let mut noop = NoopNatives;
 
         // BOUNDS failure
-        let bounds_code = [OP_HALT, 0, OP_PROC, OP_LOAD_S_PRI, 12, OP_BOUNDS, 4, OP_RETN];
+        let bounds_code = [
+            OP_HALT,
+            0,
+            OP_PROC,
+            OP_LOAD_S_PRI,
+            12,
+            OP_BOUNDS,
+            4,
+            OP_RETN,
+        ];
         let mut vm = vm_from_code(&[("b", 8)], &bounds_code, &[]);
         assert_eq!(vm.exec(0, &[4], &mut noop), Ok(4));
         assert_eq!(vm.exec(0, &[5], &mut noop), Err(AmxError::Bounds));
         assert_eq!(vm.exec(0, &[-1], &mut noop), Err(AmxError::Bounds));
 
         // Divide by zero
-        let div_code = [OP_HALT, 0, OP_PROC, OP_CONST_PRI, 10, OP_ZERO_ALT, OP_SDIV, OP_RETN];
+        let div_code = [
+            OP_HALT,
+            0,
+            OP_PROC,
+            OP_CONST_PRI,
+            10,
+            OP_ZERO_ALT,
+            OP_SDIV,
+            OP_RETN,
+        ];
         let mut vm = vm_from_code(&[("d", 8)], &div_code, &[]);
         assert_eq!(vm.exec(0, &[], &mut noop), Err(AmxError::DivideByZero));
 
         // Out-of-bounds memory access
-        let mem_code = [OP_HALT, 0, OP_PROC, OP_CONST_PRI, 999_999, OP_LOAD_I, OP_RETN];
+        let mem_code = [
+            OP_HALT,
+            0,
+            OP_PROC,
+            OP_CONST_PRI,
+            999_999,
+            OP_LOAD_I,
+            OP_RETN,
+        ];
         let mut vm = vm_from_code(&[("m", 8)], &mem_code, &[]);
         assert_eq!(vm.exec(0, &[], &mut noop), Err(AmxError::MemoryAccess));
 
@@ -1917,15 +1993,19 @@ mod tests {
         let entry_off = (code.len() * 4) as u32;
         code.extend_from_slice(&[
             OP_PROC,
-            OP_PUSH_C, 5,
-            OP_PUSH_C, 4,
-            OP_CALL, helper_off, // returns 15 in pri
-            OP_PUSH_PRI,         // save 15
-            OP_CONST_PRI, 2,     // index 2
-            OP_ZERO_ALT,         // base 0
-            OP_LIDX,             // pri = data[2*4 + 0] = 300
-            OP_POP_ALT,          // alt = 15
-            OP_ADD,              // 315
+            OP_PUSH_C,
+            5,
+            OP_PUSH_C,
+            4,
+            OP_CALL,
+            helper_off,  // returns 15 in pri
+            OP_PUSH_PRI, // save 15
+            OP_CONST_PRI,
+            2,           // index 2
+            OP_ZERO_ALT, // base 0
+            OP_LIDX,     // pri = data[2*4 + 0] = 300
+            OP_POP_ALT,  // alt = 15
+            OP_ADD,      // 315
             OP_RETN,
         ]);
 

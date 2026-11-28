@@ -2019,7 +2019,10 @@ fn handle_rebuy(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             }
             "secondaryweapon" => {
                 // No test of what the pistol slot holds.
-                if let Some(alias) = record.secondary.and_then(crate::weapons::weapon_id_to_alias) {
+                if let Some(alias) = record
+                    .secondary
+                    .and_then(crate::weapons::weapon_id_to_alias)
+                {
                     alias_command(g, eng, slot, alias);
                 }
             }

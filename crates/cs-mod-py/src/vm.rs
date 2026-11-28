@@ -323,10 +323,8 @@ impl PyVm {
         bindings::install_cs16_module(&mut vm)?;
         vm.globals
             .insert("__name__".to_string(), PyVal::Str("__main__".to_string()));
-        vm.globals.insert(
-            "__file__".to_string(),
-            PyVal::Str(file_name.to_string()),
-        );
+        vm.globals
+            .insert("__file__".to_string(), PyVal::Str(file_name.to_string()));
         vm.recompute_globals_bytes();
         Ok(vm)
     }
@@ -383,9 +381,8 @@ impl PyVm {
         max_bytes: usize,
     ) -> Result<(usize, usize), PyError> {
         match val {
-            PyVal::Tuple(items) => {
-                approx_slice_budget(items, max_nodes, max_bytes).ok_or_else(|| self.memory_limit_err())
-            }
+            PyVal::Tuple(items) => approx_slice_budget(items, max_nodes, max_bytes)
+                .ok_or_else(|| self.memory_limit_err()),
             PyVal::Str(s) => {
                 let count = s.chars().count();
                 if count > max_nodes {
@@ -430,12 +427,10 @@ impl PyVm {
     pub fn alloc(&mut self, obj: HeapObj) -> Result<ObjId, PyError> {
         let sz = obj.approx_size();
         self.check_memory_budget(sz)?;
-        self.heap
-            .alloc(obj)
-            .map_err(|limit| PyError::MemoryLimit {
-                limit,
-                frames: self.frames.clone(),
-            })
+        self.heap.alloc(obj).map_err(|limit| PyError::MemoryLimit {
+            limit,
+            frames: self.frames.clone(),
+        })
     }
 
     pub fn next_callback_id(&mut self) -> i32 {
@@ -494,14 +489,16 @@ impl PyVm {
     pub fn maybe_gc(&mut self) {
         if self.heap.live_count() < 1024
             && self.tracked_growth_bytes < self.heap.max_bytes() / 4
-            && self.heap.approx_bytes().saturating_add(self.tracked_growth_bytes)
+            && self
+                .heap
+                .approx_bytes()
+                .saturating_add(self.tracked_growth_bytes)
                 < self.heap.max_bytes() / 2
         {
             return;
         }
-        let mut roots = Vec::with_capacity(
-            self.globals.len() + self.builtins.len() + self.modules.len() + 64,
-        );
+        let mut roots =
+            Vec::with_capacity(self.globals.len() + self.builtins.len() + self.modules.len() + 64);
         roots.extend(self.globals.values().cloned());
         roots.extend(self.builtins.values().cloned());
         roots.extend(self.modules.values().cloned());
@@ -549,7 +546,9 @@ impl PyVm {
             Flow::None => Ok(()),
             Flow::Return(_) => Err(self.runtime_err("SyntaxError", "'return' outside function")),
             Flow::Break => Err(self.runtime_err("SyntaxError", "'break' outside loop")),
-            Flow::Continue => Err(self.runtime_err("SyntaxError", "'continue' not properly in loop")),
+            Flow::Continue => {
+                Err(self.runtime_err("SyntaxError", "'continue' not properly in loop"))
+            }
         }
     }
 
@@ -634,10 +633,9 @@ impl PyVm {
                         }
                     },
                     _ => {
-                        return Err(self.runtime_err(
-                            "ImportError",
-                            format!("'{module}' is not a module"),
-                        ));
+                        return Err(
+                            self.runtime_err("ImportError", format!("'{module}' is not a module"))
+                        );
                     }
                 };
                 if *star {
@@ -904,12 +902,11 @@ impl PyVm {
                             if matches_handler {
                                 let prev_exc = self.active_exc.replace(err.clone());
                                 if let Some(ref var_name) = h.name {
-                                    let exc_id = self.alloc(HeapObj::Native(
-                                        NativeObjKind::ExceptionObj {
+                                    let exc_id =
+                                        self.alloc(HeapObj::Native(NativeObjKind::ExceptionObj {
                                             kind: err.exception_kind().to_string(),
                                             message: err.message_text(),
-                                        },
-                                    ))?;
+                                        }))?;
                                     self.set_var(var_name, PyVal::Handle(exc_id))?;
                                 }
                                 let h_res = self.exec_block(&h.body, host.as_deref_mut());
@@ -950,9 +947,10 @@ impl PyVm {
                     let val = self.eval_expr(e, host)?;
                     match val {
                         PyVal::Handle(id) => match self.heap.get(id) {
-                            Some(HeapObj::Native(NativeObjKind::ExceptionObj { kind, message })) => {
-                                Err(self.runtime_err(kind, message.clone()))
-                            }
+                            Some(HeapObj::Native(NativeObjKind::ExceptionObj {
+                                kind,
+                                message,
+                            })) => Err(self.runtime_err(kind, message.clone())),
                             Some(HeapObj::Native(NativeObjKind::ExceptionType(kind))) => {
                                 Err(self.runtime_err(kind, ""))
                             }
@@ -1007,14 +1005,18 @@ impl PyVm {
                                 Some('r') => {
                                     let r = self.val_to_repr(&val);
                                     match format_spec {
-                                        Some(spec) => stdlib::format_py_val(self, &PyVal::Str(r), spec)?,
+                                        Some(spec) => {
+                                            stdlib::format_py_val(self, &PyVal::Str(r), spec)?
+                                        }
                                         None => r,
                                     }
                                 }
                                 Some('s') => {
                                     let s = self.val_to_str(&val);
                                     match format_spec {
-                                        Some(spec) => stdlib::format_py_val(self, &PyVal::Str(s), spec)?,
+                                        Some(spec) => {
+                                            stdlib::format_py_val(self, &PyVal::Str(s), spec)?
+                                        }
                                         None => s,
                                     }
                                 }
@@ -1024,7 +1026,9 @@ impl PyVm {
                                 },
                             };
                             if out.len().saturating_add(piece.len()) > MAX_STR_LEN {
-                                return Err(self.runtime_err("MemoryError", "string length limit exceeded"));
+                                return Err(
+                                    self.runtime_err("MemoryError", "string length limit exceeded")
+                                );
                             }
                             out.push_str(&piece);
                         }
@@ -1042,10 +1046,13 @@ impl PyVm {
                     let rem_bytes = self.remaining_memory_bytes().saturating_sub(running_bytes);
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
-                        let (add_n, add_b) = self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
+                        let (add_n, add_b) =
+                            self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
                         let extra = self.to_vec(&v)?;
                         if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
-                            return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
+                            return Err(
+                                self.runtime_err("MemoryError", "list length limit exceeded")
+                            );
                         }
                         running_nodes = running_nodes.saturating_add(add_n);
                         running_bytes = running_bytes.saturating_add(add_b);
@@ -1075,10 +1082,13 @@ impl PyVm {
                     let rem_bytes = self.remaining_memory_bytes().saturating_sub(running_bytes);
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
-                        let (add_n, add_b) = self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
+                        let (add_n, add_b) =
+                            self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
                         let extra = self.to_vec(&v)?;
                         if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
-                            return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
+                            return Err(
+                                self.runtime_err("MemoryError", "tuple length limit exceeded")
+                            );
                         }
                         running_nodes = running_nodes.saturating_add(add_n);
                         running_bytes = running_bytes.saturating_add(add_b);
@@ -1177,14 +1187,13 @@ impl PyVm {
                     nonlocals_declared: BTreeSet::new(),
                 });
                 let mut comp_bytes = 48usize;
-                let res = self.eval_comp_generators(
-                    generators,
-                    0,
-                    host.as_deref_mut(),
-                    &mut |vm, h| {
+                let res =
+                    self.eval_comp_generators(generators, 0, host.as_deref_mut(), &mut |vm, h| {
                         let v = vm.eval_expr(elt, h)?;
                         if out.len() >= MAX_SEQ_LEN {
-                            return Err(vm.runtime_err("MemoryError", "list comprehension too large"));
+                            return Err(
+                                vm.runtime_err("MemoryError", "list comprehension too large")
+                            );
                         }
                         let rem_bytes = vm.remaining_memory_bytes().saturating_sub(comp_bytes);
                         let (_, add_b) = approx_val_budget(&v, MAX_SEQ_LEN, rem_bytes)
@@ -1192,8 +1201,7 @@ impl PyVm {
                         comp_bytes = comp_bytes.saturating_add(add_b);
                         out.push(v);
                         Ok(())
-                    },
-                );
+                    });
                 self.scopes.pop();
                 res?;
                 let id = self.alloc(HeapObj::List(out))?;
@@ -1211,11 +1219,8 @@ impl PyVm {
                     nonlocals_declared: BTreeSet::new(),
                 });
                 let mut comp_bytes = 48usize;
-                let res = self.eval_comp_generators(
-                    generators,
-                    0,
-                    host.as_deref_mut(),
-                    &mut |vm, h| {
+                let res =
+                    self.eval_comp_generators(generators, 0, host.as_deref_mut(), &mut |vm, h| {
                         let v = vm.eval_expr(elt, h)?;
                         let (_, kb) = approx_val_budget(&v, MAX_SEQ_LEN, vm.heap.max_bytes())
                             .ok_or_else(|| vm.memory_limit_err())?;
@@ -1227,8 +1232,7 @@ impl PyVm {
                                     vm.runtime_err("MemoryError", "set comprehension too large")
                                 );
                             }
-                            let rem_bytes =
-                                vm.remaining_memory_bytes().saturating_sub(comp_bytes);
+                            let rem_bytes = vm.remaining_memory_bytes().saturating_sub(comp_bytes);
                             if kb > rem_bytes {
                                 return Err(vm.memory_limit_err());
                             }
@@ -1236,8 +1240,7 @@ impl PyVm {
                             out.push(k);
                         }
                         Ok(())
-                    },
-                );
+                    });
                 self.scopes.pop();
                 res?;
                 let id = self.alloc(HeapObj::Set(out))?;
@@ -1579,10 +1582,9 @@ impl PyVm {
                     init_args.extend(args);
                     let _ = self.call_value(init_fn, init_args, kwargs, host)?;
                 } else if !args.is_empty() || !kwargs.is_empty() {
-                    return Err(self.runtime_err(
-                        "TypeError",
-                        format!("{}() takes no arguments", cls.name),
-                    ));
+                    return Err(
+                        self.runtime_err("TypeError", format!("{}() takes no arguments", cls.name))
+                    );
                 }
                 Ok(inst_val)
             }
@@ -1600,10 +1602,7 @@ impl PyVm {
                 bindings::apply_decorator(self, dec, args, host)
             }
             HeapObj::Native(NativeObjKind::ExceptionType(kind)) => {
-                let msg = args
-                    .first()
-                    .map(|v| self.val_to_str(v))
-                    .unwrap_or_default();
+                let msg = args.first().map(|v| self.val_to_str(v)).unwrap_or_default();
                 let eid = self.alloc(HeapObj::Native(NativeObjKind::ExceptionObj {
                     kind,
                     message: msg,
@@ -1612,7 +1611,10 @@ impl PyVm {
             }
             _ => Err(self.runtime_err(
                 "TypeError",
-                format!("'{}' object is not callable", self.type_name(&PyVal::Handle(id))),
+                format!(
+                    "'{}' object is not callable",
+                    self.type_name(&PyVal::Handle(id))
+                ),
             )),
         }
     }
@@ -1716,7 +1718,9 @@ impl PyVm {
             Flow::Return(v) => Ok(v),
             Flow::None => Ok(PyVal::None),
             Flow::Break => Err(self.runtime_err("SyntaxError", "'break' outside loop")),
-            Flow::Continue => Err(self.runtime_err("SyntaxError", "'continue' not properly in loop")),
+            Flow::Continue => {
+                Err(self.runtime_err("SyntaxError", "'continue' not properly in loop"))
+            }
         }
     }
 
@@ -1741,10 +1745,9 @@ impl PyVm {
     }
 
     pub fn load_module(&self, name: &str) -> Result<PyVal, PyError> {
-        self.modules
-            .get(name)
-            .cloned()
-            .ok_or_else(|| self.runtime_err("ModuleNotFoundError", format!("No module named '{name}'")))
+        self.modules.get(name).cloned().ok_or_else(|| {
+            self.runtime_err("ModuleNotFoundError", format!("No module named '{name}'"))
+        })
     }
 
     pub fn get_var(&self, name: &str) -> Result<PyVal, PyError> {
@@ -1774,8 +1777,8 @@ impl PyVm {
 
     pub fn set_var(&mut self, name: &str, val: PyVal) -> Result<(), PyError> {
         let max_bytes = self.heap.max_bytes();
-        let (_, new_val_bytes) =
-            approx_val_budget(&val, MAX_SEQ_LEN, max_bytes).ok_or_else(|| self.memory_limit_err())?;
+        let (_, new_val_bytes) = approx_val_budget(&val, MAX_SEQ_LEN, max_bytes)
+            .ok_or_else(|| self.memory_limit_err())?;
         let new_entry_bytes = 24usize
             .saturating_add(name.len())
             .saturating_add(new_val_bytes);
@@ -1923,7 +1926,8 @@ impl PyVm {
                         )
                         .ok_or_else(|| self.memory_limit_err())?;
                         self.check_memory_budget(48usize.saturating_add(star_bytes))?;
-                        let list_id = self.alloc(HeapObj::List(items[star_pos..star_end].to_vec()))?;
+                        let list_id =
+                            self.alloc(HeapObj::List(items[star_pos..star_end].to_vec()))?;
                         self.assign_target(inner, PyVal::Handle(list_id), host.as_deref_mut())?;
                     }
                     for (t, v) in targets[star_pos + 1..].iter().zip(items[star_end..].iter()) {
@@ -1969,7 +1973,9 @@ impl PyVm {
                     return Ok(());
                 }
                 let Some(old_v) = self.globals.remove(name) else {
-                    return Err(self.runtime_err("NameError", format!("name '{name}' is not defined")));
+                    return Err(
+                        self.runtime_err("NameError", format!("name '{name}' is not defined"))
+                    );
                 };
                 let freed = 24usize
                     .saturating_add(name.len())
@@ -1995,7 +2001,10 @@ impl PyVm {
                     }
                     return Ok(());
                 }
-                Err(self.runtime_err("AttributeError", format!("cannot delete attribute '{attr}'")))
+                Err(self.runtime_err(
+                    "AttributeError",
+                    format!("cannot delete attribute '{attr}'"),
+                ))
             }
             _ => Err(self.runtime_err("SyntaxError", "cannot delete expression")),
         }
@@ -2185,8 +2194,8 @@ impl PyVm {
             return bindings::set_native_attr(self, *id, attr, val, host);
         }
         let max_bytes = self.heap.max_bytes();
-        let (_, new_val_bytes) =
-            approx_val_budget(&val, MAX_SEQ_LEN, max_bytes).ok_or_else(|| self.memory_limit_err())?;
+        let (_, new_val_bytes) = approx_val_budget(&val, MAX_SEQ_LEN, max_bytes)
+            .ok_or_else(|| self.memory_limit_err())?;
         let new_entry_bytes = 24usize
             .saturating_add(attr.len())
             .saturating_add(new_val_bytes);
@@ -2228,10 +2237,7 @@ impl PyVm {
                 cls.attrs.insert(attr.to_string(), val);
                 Ok(())
             }
-            _ => Err(self.runtime_err(
-                "AttributeError",
-                format!("cannot set attribute '{attr}'"),
-            )),
+            _ => Err(self.runtime_err("AttributeError", format!("cannot set attribute '{attr}'"))),
         }
     }
 
@@ -2243,18 +2249,18 @@ impl PyVm {
     ) -> Result<PyVal, PyError> {
         match obj {
             PyVal::Str(s) => {
-                let i = idx
-                    .as_int()
-                    .ok_or_else(|| self.runtime_err("TypeError", "string indices must be integers"))?;
+                let i = idx.as_int().ok_or_else(|| {
+                    self.runtime_err("TypeError", "string indices must be integers")
+                })?;
                 let chars: Vec<char> = s.chars().collect();
                 let pos = normalize_index(i, chars.len())
                     .ok_or_else(|| self.runtime_err("IndexError", "string index out of range"))?;
                 Ok(PyVal::Str(chars[pos].to_string()))
             }
             PyVal::Tuple(items) => {
-                let i = idx
-                    .as_int()
-                    .ok_or_else(|| self.runtime_err("TypeError", "tuple indices must be integers"))?;
+                let i = idx.as_int().ok_or_else(|| {
+                    self.runtime_err("TypeError", "tuple indices must be integers")
+                })?;
                 let pos = normalize_index(i, items.len())
                     .ok_or_else(|| self.runtime_err("IndexError", "tuple index out of range"))?;
                 Ok(items[pos].clone())
@@ -2276,7 +2282,10 @@ impl PyVm {
                         .find(|(ek, _)| ek == &k)
                         .map(|(_, v)| v.clone())
                         .ok_or_else(|| {
-                            self.runtime_err("KeyError", format!("key not found: {}", self.val_to_repr(idx)))
+                            self.runtime_err(
+                                "KeyError",
+                                format!("key not found: {}", self.val_to_repr(idx)),
+                            )
                         })
                 }
                 Some(HeapObj::Native(NativeObjKind::Storage)) => {
@@ -2284,11 +2293,13 @@ impl PyVm {
                         .as_str()
                         .ok_or_else(|| self.runtime_err("TypeError", "storage keys must be str"))?;
                     let Some(h) = host else {
-                        return Err(self.runtime_err("RuntimeError", "storage unavailable outside call"));
+                        return Err(
+                            self.runtime_err("RuntimeError", "storage unavailable outside call")
+                        );
                     };
-                    h.storage_get(key)
-                        .map(PyVal::Str)
-                        .ok_or_else(|| self.runtime_err("KeyError", format!("storage key '{key}' not found")))
+                    h.storage_get(key).map(PyVal::Str).ok_or_else(|| {
+                        self.runtime_err("KeyError", format!("storage key '{key}' not found"))
+                    })
                 }
                 _ => Err(self.runtime_err(
                     "TypeError",
@@ -2339,17 +2350,19 @@ impl PyVm {
         let idx_int = idx.as_int();
         let obj_type = self.type_name(obj);
         let max_bytes = self.heap.max_bytes();
-        let (_, new_val_bytes) =
-            approx_val_budget(&val, MAX_SEQ_LEN, max_bytes).ok_or_else(|| self.memory_limit_err())?;
+        let (_, new_val_bytes) = approx_val_budget(&val, MAX_SEQ_LEN, max_bytes)
+            .ok_or_else(|| self.memory_limit_err())?;
         let is_dict = matches!(self.heap.get(*id), Some(HeapObj::Dict(_)));
         let (idx_key, key_bytes) = if is_dict {
             let (_, kb) = approx_val_budget(&idx, MAX_SEQ_LEN, max_bytes)
                 .ok_or_else(|| self.memory_limit_err())?;
             let k = PyKey::from_val(&idx);
             let exact_kb = match &k {
-                Some(pk) => approx_key_budget(pk, MAX_SEQ_LEN, max_bytes)
-                    .ok_or_else(|| self.memory_limit_err())?
-                    .1,
+                Some(pk) => {
+                    approx_key_budget(pk, MAX_SEQ_LEN, max_bytes)
+                        .ok_or_else(|| self.memory_limit_err())?
+                        .1
+                }
                 None => kb,
             };
             (k, exact_kb)
@@ -2365,8 +2378,8 @@ impl PyVm {
                 let pos = normalize_index(i, len).ok_or_else(|| {
                     self.runtime_err("IndexError", "list assignment index out of range")
                 })?;
-                let old_bytes = approx_val_budget(&items[pos], MAX_SEQ_LEN, max_bytes)
-                    .map_or(0, |(_, b)| b);
+                let old_bytes =
+                    approx_val_budget(&items[pos], MAX_SEQ_LEN, max_bytes).map_or(0, |(_, b)| b);
                 if new_val_bytes >= old_bytes {
                     (new_val_bytes - old_bytes) as isize
                 } else {
@@ -2378,8 +2391,8 @@ impl PyVm {
                     .as_ref()
                     .ok_or_else(|| self.runtime_err("TypeError", "unhashable dict key"))?;
                 if let Some((_, existing)) = entries.iter().find(|(ek, _)| ek == k) {
-                    let old_bytes = approx_val_budget(existing, MAX_SEQ_LEN, max_bytes)
-                        .map_or(0, |(_, b)| b);
+                    let old_bytes =
+                        approx_val_budget(existing, MAX_SEQ_LEN, max_bytes).map_or(0, |(_, b)| b);
                     if new_val_bytes >= old_bytes {
                         (new_val_bytes - old_bytes) as isize
                     } else {
@@ -2487,7 +2500,11 @@ impl PyVm {
                     let (rk, rv) = entries.remove(pos);
                     rk.approx_size().saturating_add(rv.approx_size())
                 } else {
-                    return Err(PyError::runtime("KeyError", "key not found", frames.clone()));
+                    return Err(PyError::runtime(
+                        "KeyError",
+                        "key not found",
+                        frames.clone(),
+                    ));
                 }
             }
             _ => {
@@ -2512,10 +2529,9 @@ impl PyVm {
         let parse_opt_int = |v: Option<PyVal>| -> Result<Option<i64>, PyError> {
             match v {
                 None | Some(PyVal::None) => Ok(None),
-                Some(x) => x
-                    .as_int()
-                    .map(Some)
-                    .ok_or_else(|| self.runtime_err("TypeError", "slice indices must be integers or None")),
+                Some(x) => x.as_int().map(Some).ok_or_else(|| {
+                    self.runtime_err("TypeError", "slice indices must be integers or None")
+                }),
             }
         };
         let lo = parse_opt_int(lower)?;
@@ -2537,8 +2553,9 @@ impl PyVm {
                 let rem = self.remaining_memory_bytes();
                 let mut bytes = 24usize;
                 for &i in &indices {
-                    let (_, eb) = approx_val_budget(&items[i], MAX_SEQ_LEN, rem.saturating_sub(bytes))
-                        .ok_or_else(|| self.memory_limit_err())?;
+                    let (_, eb) =
+                        approx_val_budget(&items[i], MAX_SEQ_LEN, rem.saturating_sub(bytes))
+                            .ok_or_else(|| self.memory_limit_err())?;
                     bytes = bytes.saturating_add(eb);
                 }
                 self.check_memory_budget(bytes)?;
@@ -2630,10 +2647,8 @@ impl PyVm {
                         match (self.heap.get(aid), self.heap.get(bid)) {
                             (Some(HeapObj::List(a)), Some(HeapObj::List(b))) => {
                                 if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
-                                    return Err(self.runtime_err(
-                                        "MemoryError",
-                                        "list length limit exceeded",
-                                    ));
+                                    return Err(self
+                                        .runtime_err("MemoryError", "list length limit exceeded"));
                                 }
                                 let rem = self.remaining_memory_bytes();
                                 let (na, ba) = approx_slice_budget(a, MAX_SEQ_LEN, rem)
@@ -2651,10 +2666,8 @@ impl PyVm {
                                 )
                             }
                             _ => {
-                                return Err(self.runtime_err(
-                                    "TypeError",
-                                    "unsupported operand types for +",
-                                ));
+                                return Err(self
+                                    .runtime_err("TypeError", "unsupported operand types for +"));
                             }
                         };
                     self.check_memory_budget(needed_bytes)?;
@@ -2699,10 +2712,9 @@ impl PyVm {
                             (a.len().saturating_add(b.len())).min(1000) as u64
                         }
                         _ => {
-                            return Err(self.runtime_err(
-                                "TypeError",
-                                "unsupported operand types for -",
-                            ));
+                            return Err(
+                                self.runtime_err("TypeError", "unsupported operand types for -")
+                            );
                         }
                     };
                     self.consume_fuel(fuel_cost)?;
@@ -2715,13 +2727,17 @@ impl PyVm {
                     let nid = self.alloc(HeapObj::Set(diff))?;
                     Ok(PyVal::Handle(nid))
                 }
-                _ => self.numeric_binop(left, right, |a, b| Ok(a.wrapping_sub(b)), |a, b| Ok(a - b)),
+                _ => {
+                    self.numeric_binop(left, right, |a, b| Ok(a.wrapping_sub(b)), |a, b| Ok(a - b))
+                }
             },
             BinOp::Mul => match (left, right) {
                 (PyVal::Str(s), n_val) | (n_val, PyVal::Str(s)) if n_val.as_int().is_some() => {
                     let n = n_val.as_int().unwrap().max(0) as usize;
                     if s.len().saturating_mul(n) > MAX_STR_LEN {
-                        return Err(self.runtime_err("MemoryError", "string repetition exceeds limit"));
+                        return Err(
+                            self.runtime_err("MemoryError", "string repetition exceeds limit")
+                        );
                     }
                     self.consume_fuel((n as u64).min(1000))?;
                     Ok(PyVal::Str(s.repeat(n)))
@@ -2731,7 +2747,9 @@ impl PyVm {
                 {
                     let n = n_val.as_int().unwrap().max(0) as usize;
                     if items.len().saturating_mul(n) > MAX_SEQ_LEN {
-                        return Err(self.runtime_err("MemoryError", "tuple repetition exceeds limit"));
+                        return Err(
+                            self.runtime_err("MemoryError", "tuple repetition exceeds limit")
+                        );
                     }
                     if n > 0 && !items.is_empty() {
                         let rem = self.remaining_memory_bytes();
@@ -2760,10 +2778,8 @@ impl PyVm {
                     let item_len = match self.heap.get(lid) {
                         Some(HeapObj::List(items)) => {
                             if items.len().saturating_mul(n) > MAX_SEQ_LEN {
-                                return Err(self.runtime_err(
-                                    "MemoryError",
-                                    "list repetition exceeds limit",
-                                ));
+                                return Err(self
+                                    .runtime_err("MemoryError", "list repetition exceeds limit"));
                             }
                             if n > 0 && !items.is_empty() {
                                 let rem = self.remaining_memory_bytes();
@@ -2783,10 +2799,9 @@ impl PyVm {
                             items.len()
                         }
                         _ => {
-                            return Err(self.runtime_err(
-                                "TypeError",
-                                "unsupported operand types for *",
-                            ));
+                            return Err(
+                                self.runtime_err("TypeError", "unsupported operand types for *")
+                            );
                         }
                     };
                     self.consume_fuel((n as u64).min(1000))?;
@@ -2818,10 +2833,15 @@ impl PyVm {
                     let ai = a.as_int().unwrap();
                     let bi = b.as_int().unwrap();
                     if bi == 0 {
-                        return Err(self.runtime_err("ZeroDivisionError", "integer division or modulo by zero"));
+                        return Err(self.runtime_err(
+                            "ZeroDivisionError",
+                            "integer division or modulo by zero",
+                        ));
                     }
                     let (Some(q), Some(r)) = (ai.checked_div_euclid(bi), ai.checked_rem(bi)) else {
-                        return Err(self.runtime_err("OverflowError", "integer floor division overflow"));
+                        return Err(
+                            self.runtime_err("OverflowError", "integer floor division overflow")
+                        );
                     };
                     let adjusted = if bi < 0 && r != 0 {
                         q.checked_sub(1).ok_or_else(|| {
@@ -2836,7 +2856,9 @@ impl PyVm {
                     let af = a.as_float().unwrap();
                     let bf = b.as_float().unwrap();
                     if bf == 0.0 {
-                        return Err(self.runtime_err("ZeroDivisionError", "float floor division by zero"));
+                        return Err(
+                            self.runtime_err("ZeroDivisionError", "float floor division by zero")
+                        );
                     }
                     Ok(PyVal::Float((af / bf).floor()))
                 }
@@ -2851,11 +2873,15 @@ impl PyVm {
                         let ai = a.as_int().unwrap();
                         let bi = b.as_int().unwrap();
                         if bi == 0 {
-                            return Err(self.runtime_err("ZeroDivisionError", "integer modulo by zero"));
+                            return Err(
+                                self.runtime_err("ZeroDivisionError", "integer modulo by zero")
+                            );
                         }
                         // Python modulo has sign of divisor; guard i64::MIN % -1 overflow.
                         let Some(r) = ai.checked_rem(bi) else {
-                            return Err(self.runtime_err("OverflowError", "integer modulo overflow"));
+                            return Err(
+                                self.runtime_err("OverflowError", "integer modulo overflow")
+                            );
                         };
                         let py_mod = if r != 0 && (r < 0) != (bi < 0) {
                             r + bi
@@ -2868,7 +2894,9 @@ impl PyVm {
                         let af = a.as_float().unwrap();
                         let bf = b.as_float().unwrap();
                         if bf == 0.0 {
-                            return Err(self.runtime_err("ZeroDivisionError", "float modulo by zero"));
+                            return Err(
+                                self.runtime_err("ZeroDivisionError", "float modulo by zero")
+                            );
                         }
                         let r = af % bf;
                         let py_mod = if r != 0.0 && (r < 0.0) != (bf < 0.0) {
@@ -2892,9 +2920,9 @@ impl PyVm {
                     }
                     Ok(PyVal::Float((ai as f64).powf(bi as f64)))
                 }
-                (a, b) if a.as_float().is_some() && b.as_float().is_some() => {
-                    Ok(PyVal::Float(a.as_float().unwrap().powf(b.as_float().unwrap())))
-                }
+                (a, b) if a.as_float().is_some() && b.as_float().is_some() => Ok(PyVal::Float(
+                    a.as_float().unwrap().powf(b.as_float().unwrap()),
+                )),
                 _ => Err(self.runtime_err("TypeError", "unsupported operand types for **")),
             },
             BinOp::LShift => {
@@ -2904,7 +2932,11 @@ impl PyVm {
                 if b < 0 {
                     return Err(self.runtime_err("ValueError", "negative shift count"));
                 }
-                Ok(PyVal::Int(if b >= 64 { 0 } else { a.wrapping_shl(b as u32) }))
+                Ok(PyVal::Int(if b >= 64 {
+                    0
+                } else {
+                    a.wrapping_shl(b as u32)
+                }))
             }
             BinOp::RShift => {
                 let (Some(a), Some(b)) = (left.as_int(), right.as_int()) else {
@@ -2970,10 +3002,8 @@ impl PyVm {
                                         self.runtime_err("MemoryError", "dict size limit exceeded")
                                     );
                                 }
-                                let eff_v = b
-                                    .iter()
-                                    .find(|(bk, _)| bk == k)
-                                    .map_or(v, |(_, bv)| bv);
+                                let eff_v =
+                                    b.iter().find(|(bk, _)| bk == k).map_or(v, |(_, bv)| bv);
                                 let (_, kb) =
                                     approx_key_budget(k, MAX_SEQ_LEN, rem.saturating_sub(bytes))
                                         .ok_or_else(|| self.memory_limit_err())?;
@@ -3015,10 +3045,9 @@ impl PyVm {
                             (false, (a.len().saturating_add(b.len())).min(1000) as u64)
                         }
                         _ => {
-                            return Err(self.runtime_err(
-                                "TypeError",
-                                "unsupported operand types for |",
-                            ));
+                            return Err(
+                                self.runtime_err("TypeError", "unsupported operand types for |")
+                            );
                         }
                     };
                     self.consume_fuel(op_kind.1)?;
@@ -3090,10 +3119,9 @@ impl PyVm {
                             (a.len().saturating_add(b.len())).min(1000) as u64
                         }
                         _ => {
-                            return Err(self.runtime_err(
-                                "TypeError",
-                                "unsupported operand types for &",
-                            ));
+                            return Err(
+                                self.runtime_err("TypeError", "unsupported operand types for &")
+                            );
                         }
                     };
                     self.consume_fuel(fuel_cost)?;
@@ -3158,10 +3186,9 @@ impl PyVm {
                             (a.len().saturating_add(b.len())).min(1000) as u64
                         }
                         _ => {
-                            return Err(self.runtime_err(
-                                "TypeError",
-                                "unsupported operand types for ^",
-                            ));
+                            return Err(
+                                self.runtime_err("TypeError", "unsupported operand types for ^")
+                            );
                         }
                     };
                     self.consume_fuel(fuel_cost)?;
@@ -3341,9 +3368,9 @@ impl PyVm {
     ) -> Result<bool, PyError> {
         match container {
             PyVal::Str(s) => {
-                let sub = needle
-                    .as_str()
-                    .ok_or_else(|| self.runtime_err("TypeError", "'in <string>' requires string as left operand"))?;
+                let sub = needle.as_str().ok_or_else(|| {
+                    self.runtime_err("TypeError", "'in <string>' requires string as left operand")
+                })?;
                 Ok(s.contains(sub))
             }
             PyVal::Tuple(items) => Ok(items.iter().any(|x| self.vals_equal(x, needle))),
@@ -3369,12 +3396,18 @@ impl PyVm {
                 }
                 _ => Err(self.runtime_err(
                     "TypeError",
-                    format!("argument of type '{}' is not iterable", self.type_name(container)),
+                    format!(
+                        "argument of type '{}' is not iterable",
+                        self.type_name(container)
+                    ),
                 )),
             },
             _ => Err(self.runtime_err(
                 "TypeError",
-                format!("argument of type '{}' is not iterable", self.type_name(container)),
+                format!(
+                    "argument of type '{}' is not iterable",
+                    self.type_name(container)
+                ),
             )),
         }
     }
@@ -3403,7 +3436,9 @@ impl PyVm {
             PyVal::Tuple(items) => Ok(items.clone()),
             PyVal::Handle(id) => match self.heap.get(*id) {
                 Some(HeapObj::List(items)) => Ok(items.clone()),
-                Some(HeapObj::Dict(entries)) => Ok(entries.iter().map(|(k, _)| k.to_val()).collect()),
+                Some(HeapObj::Dict(entries)) => {
+                    Ok(entries.iter().map(|(k, _)| k.to_val()).collect())
+                }
                 Some(HeapObj::Set(items)) => Ok(items.iter().map(PyKey::to_val).collect()),
                 _ => Err(self.runtime_err(
                     "TypeError",
@@ -3429,9 +3464,12 @@ impl PyVm {
                 Some(HeapObj::List(_)) => "list".to_string(),
                 Some(HeapObj::Dict(_)) => "dict".to_string(),
                 Some(HeapObj::Set(_)) => "set".to_string(),
-                Some(HeapObj::Function(_) | HeapObj::BoundMethod { .. } | HeapObj::NativeFn(_) | HeapObj::BoundNativeMethod { .. }) => {
-                    "function".to_string()
-                }
+                Some(
+                    HeapObj::Function(_)
+                    | HeapObj::BoundMethod { .. }
+                    | HeapObj::NativeFn(_)
+                    | HeapObj::BoundNativeMethod { .. },
+                ) => "function".to_string(),
                 Some(HeapObj::Class(_)) => "type".to_string(),
                 Some(HeapObj::Instance(inst)) => match self.heap.get(inst.class_id) {
                     Some(HeapObj::Class(c)) => c.name.clone(),
@@ -3640,7 +3678,12 @@ pub fn normalize_index(idx: i64, len: usize) -> Option<usize> {
     }
 }
 
-fn compute_slice_indices(len: usize, lower: Option<i64>, upper: Option<i64>, step: i64) -> Vec<usize> {
+fn compute_slice_indices(
+    len: usize,
+    lower: Option<i64>,
+    upper: Option<i64>,
+    step: i64,
+) -> Vec<usize> {
     let n = len as i64;
     let mut out = Vec::new();
     if step > 0 {

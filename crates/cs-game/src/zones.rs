@@ -40,11 +40,11 @@ use crate::GameState;
 use crate::buy::{SIGNAL_BOMB, SIGNAL_ESCAPE, SIGNAL_RESCUE, SIGNAL_VIPSAFETY};
 use crate::chat::client_print;
 use crate::entity::GameEntity;
+use crate::entity::UseType;
 use crate::menus::HUD_PRINTCENTER;
 use crate::money;
 use crate::player::{EF_NODRAW, Team, player_slot};
 use crate::rules;
-use crate::entity::UseType;
 use crate::targets;
 
 /// `MAX_BOMB_RADIUS` (`mapinfo.h`): the largest `bombradius` a map may ask for.
@@ -250,7 +250,13 @@ impl GameEntity for VipSafetyZone {
             tracing::info!(slot, "Escaped_As_VIP");
             p.escaped = true;
             crate::player::disappear(g, eng, slot as u8);
-            money::add_account(g, eng, slot as u8, money::REWARD_VIP_HAVE_SELF_RESCUED, true);
+            money::add_account(
+                g,
+                eng,
+                slot as u8,
+                money::REWARD_VIP_HAVE_SELF_RESCUED,
+                true,
+            );
         }
     }
 }
@@ -348,7 +354,8 @@ pub(crate) fn check_map_info(g: &mut GameState) {
         }
         _ => (false, false),
     };
-    g.rules.set_map_parameters(info.bomb_radius, ct_cant_buy, t_cant_buy);
+    g.rules
+        .set_map_parameters(info.bomb_radius, ct_cant_buy, t_cant_buy);
 }
 
 /// The class `test_use_counter`: counts the `Use` calls it receives in its `health`. For tests

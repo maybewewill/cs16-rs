@@ -76,7 +76,11 @@ fn gap_271_a_client_pause_command_pauses_tells_everybody_and_toggles_back() {
     // Both clients are told, and told who paused; the game saw nothing of the command.
     assert_eq!(setpauses(&a), [true]);
     assert_eq!(setpauses(&b), [true]);
-    assert!(prints(&b).iter().any(|t| t == "Alice paused the game\n"), "{:?}", prints(&b));
+    assert!(
+        prints(&b).iter().any(|t| t == "Alice paused the game\n"),
+        "{:?}",
+        prints(&b)
+    );
     assert!(a.core().server_paused() && b.core().server_paused());
     assert!(!h.server.game().commands.iter().any(|c| c[0] == "pause"));
     // The game's frames stand still while paused.
@@ -92,7 +96,10 @@ fn gap_271_a_client_pause_command_pauses_tells_everybody_and_toggles_back() {
     assert!(prints(&a).iter().any(|t| t == "Bob unpaused the game\n"));
     assert!(!a.core().server_paused());
     h.step(&mut [&mut a, &mut b], 20);
-    assert!(h.server.game().start_frame_calls > paused_at, "the game runs again");
+    assert!(
+        h.server.game().start_frame_calls > paused_at,
+        "the game runs again"
+    );
 }
 
 #[test]
@@ -166,7 +173,11 @@ fn gap_271_a_paused_server_runs_no_movement_no_fire_and_no_impulse() {
         a.queue_cmd(walk_and_fire());
         h.step(&mut [&mut a], 1);
     }
-    assert!(origin_x(&h, 0) > start + 1.0, "moved {}", origin_x(&h, 0) - start);
+    assert!(
+        origin_x(&h, 0) > start + 1.0,
+        "moved {}",
+        origin_x(&h, 0) - start
+    );
     let _ = FRAME;
 }
 
@@ -181,7 +192,10 @@ fn gap_271_a_new_map_starts_unpaused_and_clients_are_not_told() {
     h.server.change_map(ServerMap::stub("second"));
     assert!(!h.server.is_paused(), "SV_SpawnServer clears the pause");
     h.step(&mut [&mut a], 200);
-    assert!(setpauses(&a).is_empty(), "no svc_setpause: the clients reconnect");
+    assert!(
+        setpauses(&a).is_empty(),
+        "no svc_setpause: the clients reconnect"
+    );
 }
 
 #[test]

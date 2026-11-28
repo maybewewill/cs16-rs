@@ -18,9 +18,9 @@ use crate::GameState;
 use crate::entity::{FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, util_remove};
 use crate::inventory;
 use crate::player::{ATTN_NORM, CHAN_ITEM, PITCH_NORM, player_slot};
+use crate::player_anim::{STUDIO_LOOPING, get_sequence_flags, get_sequence_info};
 use crate::weapons::core::WeaponCtx;
 use crate::weapons::{Weapon, WeaponBehavior, WeaponId, WeaponSlotItem};
-use crate::player_anim::{STUDIO_LOOPING, get_sequence_flags, get_sequence_info};
 
 /// `FCAP_DONT_SAVE`.
 const FCAP_DONT_SAVE: i32 = i32::MIN;
