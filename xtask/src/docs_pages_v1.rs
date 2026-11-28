@@ -832,14 +832,14 @@ pub(crate) fn render_cli_flags_sections() -> String {
 
     format!(
         r#"<section class="doc-section" id="cli-server-flags">
-  <h2>2a. Dedicated Server CLI Flags (<code>cs-server</code> — {scnt} Flags)</h2>
-  <p>Exhaustively verified from <code>crates/cs-server/src/proto48.rs</code>. Click any <code>#</code> permalink to copy a deep link:</p>
+  <h2>2a. Server CLI Flags (<code>cs-server</code> — {scnt} Flags)</h2>
+  <p>Defined in <code>crates/cs-server/src/proto48.rs</code>:</p>
   {server_cards}
 </section>
 
 <section class="doc-section" id="cli-client-flags">
-  <h2>2b. Desktop &amp; Headless Client CLI Flags (<code>cs-client</code> — {ccnt} Flags)</h2>
-  <p>Exhaustively verified from <code>crates/cs-client/src/main.rs</code> (supports both modern <code>--flag</code> and classic GoldSrc <code>-w</code>/<code>-h</code>/<code>+cmd</code> launch options):</p>
+  <h2>2b. Client CLI Flags (<code>cs-client</code> — {ccnt} Flags)</h2>
+  <p>Defined in <code>crates/cs-client/src/main.rs</code> (supports <code>--flag</code> and GoldSrc <code>-w</code>/<code>-h</code>/<code>+cmd</code> syntax):</p>
   {client_cards}
 </section>"#,
         scnt = CS_SERVER_CLI_FLAGS.len(),
@@ -1242,9 +1242,9 @@ cargo xtask visual-diff --map de_dust2 --resolution 1280x720 --ui none"#,
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">RETAIL STEAM BUILD 10210 &middot; 27 CRATES &middot; 100% <code>#![forbid(unsafe_code)]</code></div>
-  <h1>1-to-1 Retail Steam Build 10210 Parity Architecture</h1>
-  <p class="hero-lead">How <code>cs16-rs</code> achieves wire-level, physics-level, visual, and behavioral parity with Counter-Strike 1.6 (Protocol 48, Steam Build 10210) across desktop, dedicated servers, and browser WebAssembly — with zero <code>unsafe</code> code anywhere in the workspace.</p>
+  <div class="hero-kicker">PROTOCOL 48 &middot; 27 CRATES &middot; <code>#![forbid(unsafe_code)]</code></div>
+  <h1>Engine &amp; Parity Architecture</h1>
+  <p class="hero-lead">Workspace layout and core subsystems implementing Counter-Strike 1.6 Protocol 48 (Steam Build 10210) across native desktop, dedicated server, and <code>wasm32</code>.</p>
   <div class="stat-strip">
     <div class="stat-tile"><span class="stat-num">27</span><span class="stat-label">Workspace Crates</span></div>
     <div class="stat-tile"><span class="stat-num">0</span><span class="stat-label">Unsafe Blocks</span></div>
@@ -1254,8 +1254,8 @@ cargo xtask visual-diff --map de_dust2 --resolution 1280x720 --ui none"#,
 </section>
 
 <section class="doc-section" id="crate-topology">
-  <h2>1. 27-Crate Zero-Unsafe Workspace Topology</h2>
-  <p>Every crate in <code>Cargo.toml</code> inherits <code>unsafe_code = "forbid"</code>. Engine, simulation, codecs, and client core compile identically for native x86_64/ARM64 and <code>wasm32-unknown-unknown</code>:</p>
+  <h2>1. Workspace Topology (27 Crates)</h2>
+  <p>All crates inherit <code>unsafe_code = "forbid"</code> from <code>Cargo.toml</code> and compile for both native targets and <code>wasm32-unknown-unknown</code>:</p>
   {workspace_lint_toml}
   <div class="table-wrap">
     <table class="vgui-table compact">
@@ -1266,32 +1266,32 @@ cargo xtask visual-diff --map de_dust2 --resolution 1280x720 --ui none"#,
 </section>
 
 <section class="doc-section" id="proto48-wire">
-  <h2>2. Protocol 48 Wire &amp; <code>delta.lst</code> Bit-Packed Codec</h2>
-  <p><code>cs-proto48</code> implements all <strong>72</strong> GoldSrc opcodes (<code>svc_*</code> / <code>clc_*</code>), all <strong>78</strong> Counter-Strike 1.6 <code>UserMsg</code> schemas, and full <code>delta.lst</code> field-level bit-packing (<code>entity_state_t</code>, <code>clientdata_t</code>, <code>usercmd_t</code>, <code>weapon_data_t</code>, <code>event_t</code>). Authentic retail Windows/Linux CS 1.6 clients can connect directly to <code>cs-server</code>, and <code>cs-client</code> connects directly to retail HLDS/ReHLDS servers.</p>
+  <h2>2. Protocol 48 Wire &amp; <code>delta.lst</code> Codec</h2>
+  <p><code>cs-proto48</code> implements <strong>72</strong> GoldSrc opcodes (<code>svc_*</code>/<code>clc_*</code>), <strong>78</strong> CS 1.6 <code>UserMsg</code> schemas, and <code>delta.lst</code> bit-packing (<code>entity_state_t</code>, <code>clientdata_t</code>, <code>usercmd_t</code>, <code>weapon_data_t</code>, <code>event_t</code>) for two-way interop with retail Steam CS 1.6 and HLDS.</p>
   {proto48_rust}
 </section>
 
 <section class="doc-section" id="pm-shared">
-  <h2>3. <code>pm_shared</code> 100 Hz Prediction, View Bob &amp; Lag Compensation</h2>
-  <p>Movement physics live in one shared pure-Rust crate (<code>cs-pm</code>) linked into both <code>cs-engine</code> and <code>cs-clientcore::predict</code>. Air acceleration (<code>sv_airaccelerate</code>), slope surfing, duck-tapping, ladder climbing, water buoyancy, stamina jump slowdown, <code>BobState</code> / <code>StairSmooth</code>, <code>cl_lw</code> client-side weapon event prediction, and <code>ClCorpse</code> persistence (<code>cl_corpsestay</code>) match retail timing tick-for-tick.</p>
+  <h2>3. <code>pm_shared</code> 100 Hz Prediction &amp; Lag Compensation</h2>
+  <p><code>cs-pm</code> runs on both <code>cs-engine</code> and <code>cs-clientcore::predict</code>: air acceleration, surf, duck-tapping, ladders, water, stamina, <code>BobState</code>/<code>StairSmooth</code>, <code>cl_lw</code> weapon prediction, and <code>ClCorpse</code> (<code>cl_corpsestay</code>).</p>
   {pm_shared_rust}
 </section>
 
 <section class="doc-section" id="studiomodel-bip01">
-  <h2>4. StudioModel v10 <code>Bip01</code> Gait/Pelvis Split &amp; <code>EV_WeaponAnimation</code></h2>
-  <p><code>cs-assets::mdl</code> and <code>cs-client::render::mdl_renderer</code> evaluate full MDL v10 skeletons with the authentic CS 1.6 <code>"Bip01 Spine"</code> split: legs and pelvis interpolate <code>gaitsequence</code> smoothly via <code>cl_time</code> while the upper torso blends aim pitch, weapon hold, reload, and recoil animations. First-person viewmodels honor <code>EV_WeaponAnimation</code> events and render attachment-anchored muzzleflash sprites.</p>
+  <h2>4. StudioModel v10 <code>Bip01</code> Split &amp; <code>EV_WeaponAnimation</code></h2>
+  <p><code>cs-assets::mdl</code> and <code>mdl_renderer</code> split player skeletons at <code>"Bip01 Spine"</code> (legs sample <code>gaitsequence</code> via <code>cl_time</code>; upper torso blends aim/weapon sequences). Viewmodels dispatch <code>EV_WeaponAnimation</code> and attachment muzzleflashes.</p>
   {bip01_rust}
 </section>
 
 <section class="doc-section" id="skrifa-audio">
-  <h2>5. <code>skrifa</code> TrueType Bytecode Hinting &amp; <code>SND_Spatialize</code> Audio</h2>
-  <p>Classic VGUI2 dialogs (<code>TrackerScheme.res</code>, <code>ClientScheme.res</code>) look muddy when rasterized with unhinted SDF fonts. <code>cs-assets::vgui_font</code> uses <code>skrifa</code> TrueType bytecode hinting + <code>marlett.ttf</code> window glyphs per <code>yres</code> resolution tier for razor-sharp 2003 Steam pixels. Audio mixing in <code>cs-client::audio::mixer</code> replicates GoldSrc's <code>SND_Spatialize</code> 1000-unit linear attenuation, stereo ear panning, VOX sentences, and room DSP presets.</p>
+  <h2>5. <code>skrifa</code> Font Hinting &amp; <code>SND_Spatialize</code> Audio</h2>
+  <p><code>cs-assets::vgui_font</code> uses <code>skrifa</code> TrueType bytecode hinting with <code>marlett.ttf</code> across <code>TrackerScheme.res</code>/<code>ClientScheme.res</code> <code>yres</code> tiers. <code>cs-client::audio::mixer</code> implements GoldSrc <code>SND_Spatialize</code> attenuation, stereo panning, VOX sentences, and room DSP.</p>
   {skrifa_audio_rust}
 </section>
 
 <section class="doc-section" id="ccsbot-ai">
-  <h2>6. <code>CCSBot</code> 100 Hz Tactical AI</h2>
-  <p><code>cs-bot</code> executes full 100 Hz decision loops on retail <code>.nav</code> meshes (or auto-generated nav meshes when a map lacks one): 3D ladder traversal, door &amp; breakable interaction, smoke-cloud and flashbang-blind LoS occlusion, bomb planting/defusing rotations, hostage escorting, buy-menu economy profiles, and team radio command obedience.</p>
+  <h2>6. <code>CCSBot</code> 100 Hz AI</h2>
+  <p><code>cs-bot</code> runs on retail <code>.nav</code> meshes (or auto-generated nav meshes): 3D ladders, doors/breakables, smoke/flash LoS occlusion, C4 plant/defuse, hostage escort, economy buys, and team radio commands.</p>
   {bot_cfg}
   {parity_cli}
 </section>"#
@@ -1597,50 +1597,50 @@ bind "f8" "ng_toggle""#,
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">AUTHENTIC VGUI2 CONSOLE &middot; PHYSICAL SCANCODES &middot; CONFIG CHAIN</div>
-  <h1>Developer Console (<code>CGameConsoleDialog</code>), Keybinds &amp; Config Chain</h1>
-  <p class="hero-lead">Complete reference for the Steam-2003 <code>CGameConsoleDialog</code> autocomplete dropdown, startup <code>.cfg</code> execution order, <code>autobuy.txt</code> / <code>rebuy.txt</code> scripts, <code>wait</code> aliases, and layout-independent <strong>QWERTY / ЙЦУКЕН</strong> physical keybinds.</p>
+  <div class="hero-kicker">CONSOLE &middot; SCANCODES &middot; CONFIG CHAIN</div>
+  <h1>Console (<code>CGameConsoleDialog</code>), Keybinds &amp; Configs</h1>
+  <p class="hero-lead">Console autocomplete, startup <code>.cfg</code> load order, <code>autobuy.txt</code>/<code>rebuy.txt</code>, <code>wait</code> aliases, and layout-independent <strong>QWERTY / ЙЦУКЕН</strong> scancode bindings.</p>
 </section>
 
 <section class="doc-section" id="console-dialog">
   <h2>1. <code>CGameConsoleDialog</code>, <code>m_pCompletionList</code> &amp; <code>Tab</code> Cycling</h2>
-  <p><code>crates/cs-client/src/ui/console.rs</code> reproduces Retail Steam Build 10210 console geometry <code>(40, 40, 560, 400) * max(1.0, H / 720.0)</code>, draggable titlebar with Marlett <code>[X]</code> close glyph, and live prefix autocomplete:</p>
+  <p><code>crates/cs-client/src/ui/console.rs</code> implements Build 10210 geometry <code>(40, 40, 560, 400) * max(1.0, H / 720.0)</code> and live prefix completion:</p>
   <ul class="vgui-list">
-    <li><strong><code>m_pCompletionList</code> Popup:</strong> Displays up to <strong>10</strong> matching CVars, commands, aliases, or map names live as you type (including current values for CVars).</li>
-    <li><strong><code>Tab</code> / <code>Shift+Tab</code> Cycling:</strong> Preserves your original query prefix (<code>tab_prefix</code>) while stepping cleanly forward/backward through suggestions and keeping the caret at end-of-line.</li>
-    <li><strong>Two-Stage <code>Esc</code> Behavior:</strong> First <code>Esc</code> press dismisses the open completion dropdown without losing your typed command; second <code>Esc</code> closes the console.</li>
-    <li><strong><code>developer 1..2</code> Notify Feed:</strong> Echoes console diagnostics cleanly in the top-left HUD overlay during gameplay.</li>
+    <li><strong><code>m_pCompletionList</code>:</strong> Up to <strong>10</strong> matching CVars (with values), commands, aliases, or maps.</li>
+    <li><strong><code>Tab</code> / <code>Shift+Tab</code>:</strong> Cycles matches against original <code>tab_prefix</code> with caret at end-of-line.</li>
+    <li><strong>Two-Stage <code>Esc</code>:</strong> First press closes the completion popup; second press closes the console.</li>
+    <li><strong><code>developer 1..2</code>:</strong> Prints console lines to the top-left HUD notify overlay.</li>
   </ul>
   {console_cfg}
 </section>
 
 <section class="doc-section" id="config-chain">
   <h2>2. Startup Config Chain (<code>valve.rc</code> &rarr; <code>userconfig.cfg</code>)</h2>
-  <p>On startup, <code>exec_startup_config_chain</code> executes scripts in authentic GoldSrc precedence across both the layered VFS and your user config directory (with cycle detection and recursion depth limit <code>16</code>):</p>
+  <p><code>exec_startup_config_chain</code> runs scripts in GoldSrc order across VFS and user config directories (recursion depth limit <code>16</code>):</p>
   <div class="callout-grid">
-    <div class="callout"><strong>1. <code>valve.rc</code></strong> — Engine baseline binds, default HUD/audio settings, and stock <code>exec</code> hooks.</div>
-    <div class="callout"><strong>2. <code>config.cfg</code></strong> — Persisted <code>ARCHIVE</code> CVars &amp; keybinds updated via <code>writecfg</code>.</div>
-    <div class="callout"><strong>3. <code>autoexec.cfg</code></strong> — Competitive rates, crosshairs, graphics presets, and custom scripts.</div>
-    <div class="callout"><strong>4. <code>userconfig.cfg</code></strong> — Final per-user overrides applied last so server downloads never clobber them.</div>
+    <div class="callout"><strong>1. <code>valve.rc</code></strong> — Baseline binds and default startup <code>exec</code> hooks.</div>
+    <div class="callout"><strong>2. <code>config.cfg</code></strong> — Archived CVars and binds written by <code>writecfg</code>.</div>
+    <div class="callout"><strong>3. <code>autoexec.cfg</code></strong> — User rates, crosshairs, presets, and aliases.</div>
+    <div class="callout"><strong>4. <code>userconfig.cfg</code></strong> — Final overrides applied last.</div>
   </div>
   {config_chain_cfg}
 </section>
 
 <section class="doc-section" id="autobuy-rebuy">
   <h2>3. <code>autobuy.txt</code> &amp; <code>rebuy.txt</code> Weapon Scripts</h2>
-  <p>When joining a server, <code>cs-client</code> parses <code>cstrike/autobuy.txt</code> and <code>cstrike/rebuy.txt</code> (stripping <code>//</code> comments and blank lines) and transmits ordered token lists via <code>cl_setautobuy</code> and <code>cl_setrebuy</code>:</p>
+  <p>Parsed on join (stripping <code>//</code> comments and blank lines) and sent via <code>cl_setautobuy</code> and <code>cl_setrebuy</code>:</p>
   {autobuy_cfg}
 </section>
 
 <section class="doc-section" id="wait-aliases">
   <h2>4. <code>alias</code>, <code>+/-</code> Hold Pairs &amp; <code>wait</code> Queue</h2>
-  <p>The command buffer executes semicolon-delimited statements immediately until hitting <code>wait</code>, which yields execution to the next client frame — enabling classic quick-switch, jump-throw, and toggle macros:</p>
+  <p>Semicolon-separated commands execute immediately until <code>wait</code> yields to the next client frame:</p>
   {aliases_cfg}
 </section>
 
 <section class="doc-section" id="keybinds-table">
-  <h2>5. Physical Scancode Keybinds (English <code>QWERTY</code> &amp; Russian <code>ЙЦУКЕН</code>)</h2>
-  <p><code>cs-client</code> maps hardware scancodes (<code>winit::keyboard::PhysicalKey::Code</code>) via <code>physical_key_to_goldsrc</code> instead of translated OS characters. Movement, console toggle (<code>`</code> / <code>Ё</code>), buying (<code>B</code> / <code>И</code>), and dropping weapons (<code>G</code> / <code>П</code>) work identically regardless of active OS keyboard layout, while chat/console text inputs still accept full Unicode Cyrillic/Latin typing!</p>
+  <h2>5. Physical Scancode Keybinds (<code>QWERTY</code> &amp; <code>ЙЦУКЕН</code>)</h2>
+  <p>Hardware scancodes (<code>winit::keyboard::PhysicalKey::Code</code>) map via <code>physical_key_to_goldsrc</code> so binds work identically across QWERTY and ЙЦУКЕН while chat/console input accepts full Unicode text:</p>
   <div class="table-wrap">
     <table class="vgui-table compact">
       <thead><tr><th>Physical Scancode</th><th>GoldSrc Key</th><th>QWERTY</th><th>ЙЦУКЕН</th><th>Default Bind</th><th>Action</th></tr></thead>
@@ -1769,47 +1769,47 @@ alias gfx_rtx "r_rtx 1; r_rtx_shadows 1; r_rtx_reflections 1; r_rtx_gi 1; r_rtx_
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">OPTIONAL MODERN GRAPHICS &middot; OFF BY DEFAULT &middot; PURE WGSL / WGPU 30</div>
-  <h1>Optional Modern Graphics (<code>FSR 1.0</code> EASU+RCAS &amp; <code>r_rtx</code> GPU BVH)</h1>
-  <p class="hero-lead">Modern optional GPU enhancements engineered strictly as opt-in CVars (<code>r_fsr 0</code>, <code>r_rtx 0</code> by default): crisp AMD FidelityFX Super Resolution 1.0 upscaling with <code>1.0x</code> native VGUI2/HUD compositing, plus vendor-neutral WGSL SAH BVH ray-traced shadows, <code>R_TURBSIN</code> water reflections, and 1-bounce diffuse GI/AO.</p>
+  <div class="hero-kicker">OPT-IN GRAPHICS &middot; OFF BY DEFAULT &middot; WGSL / WGPU 30</div>
+  <h1>Optional Graphics: <code>FSR 1.0</code> &amp; <code>r_rtx</code> GPU BVH</h1>
+  <p class="hero-lead">Opt-in GPU passes (<code>r_fsr 0</code>, <code>r_rtx 0</code> by default): FSR 1.0 EASU+RCAS upscaling with <code>1.0x</code> native UI, and portable WGSL SAH BVH shadows, water reflections, and 1-bounce GI/AO.</p>
 </section>
 
 <section class="doc-section" id="vanilla-guarantee">
-  <h2>1. Off-by-Default Vanilla Guarantee</h2>
-  <p>Purist Counter-Strike 1.6 players never have to disable modern post-processing: both <code>r_fsr</code> and <code>r_rtx</code> default to <code>0</code>, preserving the exact 2003 GoldSrc OpenGL look, BSP lightmap contrast, and sub-millisecond frame pacing out of the box.</p>
+  <h2>1. Off-by-Default Vanilla State</h2>
+  <p>Both <code>r_fsr</code> and <code>r_rtx</code> default to <code>0</code>, keeping standard GoldSrc rendering and BSP lightmaps unchanged unless enabled:</p>
   {vanilla_cfg}
 </section>
 
 <section class="doc-section" id="fsr-pipeline">
-  <h2>2. AMD FidelityFX Super Resolution 1.0 (<code>EASU</code> 12-Tap + <code>RCAS</code>)</h2>
-  <p>When enabled via <code>r_fsr 1</code>, the 3D world renders into a scaled off-screen color buffer and passes through two zero-dependency WGSL passes before UI composition:</p>
+  <h2>2. AMD FSR 1.0 (<code>EASU</code> + <code>RCAS</code>)</h2>
+  <p>With <code>r_fsr 1</code>, the 3D scene renders into a scaled target and runs two WGSL passes before native-resolution UI composition:</p>
   <div class="callout-grid">
-    <div class="callout"><strong>Pass 1 — EASU (12-Tap Lanczos):</strong> Edge-Adaptive Spatial Upsampling reconstructs crisp geometric silhouettes and BSP edges from <code>0.50x..0.77x</code> internal buffers.</div>
-    <div class="callout"><strong>Pass 2 — RCAS Sharpening:</strong> Robust Contrast-Adaptive Sharpening restores fine WAD texture grain without haloing or ringing artifacts (tuned by <code>r_fsr_sharpness</code>).</div>
-    <div class="callout"><strong>Pass 3 — <code>1.0x</code> Native UI Composite:</strong> VGUI2 panels, <code>skrifa</code> hinted fonts, killfeed, crosshair, and radar draw at full native swapchain resolution — zero UI blur!</div>
+    <div class="callout"><strong>Pass 1 — EASU (12-Tap):</strong> Spatial upsampling from <code>0.50x..0.77x</code> internal resolution.</div>
+    <div class="callout"><strong>Pass 2 — RCAS:</strong> Contrast-adaptive sharpening tuned by <code>r_fsr_sharpness</code>.</div>
+    <div class="callout"><strong>Pass 3 — <code>1.0x</code> Native UI:</strong> VGUI2, <code>skrifa</code> text, crosshair, and radar draw at full swapchain resolution.</div>
   </div>
   {fsr_cfg}
 </section>
 
 <section class="doc-section" id="rtx-bvh">
   <h2>3. <code>r_rtx</code> GPU SAH BVH Ray Tracing</h2>
-  <p>Unlike hardware-locked DXR/VK_KHR_ray_tracing extensions, <code>cs-client</code> packs a Surface-Area-Heuristic (SAH) static BSP BVH + dynamic entity TLAS directly into standard <code>wgpu</code> storage buffers. That means real-time ray tracing runs portably on <strong>Vulkan, DirectX 12, Metal, and WebGPU</strong> with zero <code>unsafe</code> code:</p>
+  <p><code>cs-client</code> uploads a static BSP SAH BVH and per-frame dynamic TLAS to standard <code>wgpu</code> storage buffers (Vulkan, DX12, Metal, WebGPU):</p>
   <ul class="vgui-list">
-    <li><strong>Ray-Traced Sun &amp; Point Shadows (<code>r_rtx_shadows</code>):</strong> Crisp penumbra shadows cast by BSP architecture, crates, and StudioModel players from sky sunlight, muzzleflashes, and explosions.</li>
-    <li><strong><code>R_TURBSIN</code> Water &amp; Glossy Reflections (<code>r_rtx_reflections</code>):</strong> Perturbs mirror/refraction rays with the exact 256-entry GoldSrc <code>R_TURBSIN</code> wave table for authentic rippling reflections on <code>de_aztec</code> and <code>de_piranesi</code> water.</li>
-    <li><strong>1-Bounce Diffuse GI &amp; RTAO (<code>r_rtx_gi</code> / <code>r_rtx_ao</code>):</strong> Warm sandstone bounce light across <code>de_dust2</code> tunnels and subtle contact ambient occlusion, stabilized by temporal reprojection and an edge-stopping À-Trous denoiser (<code>r_rtx_denoise</code>).</li>
+    <li><strong>Shadows (<code>r_rtx_shadows</code>):</strong> Directional sun and dynamic point-light shadows against BSP and player hitboxes.</li>
+    <li><strong>Reflections (<code>r_rtx_reflections</code>):</strong> Specular reflections on <code>R_TURBSIN</code> water, glass, and glossy surfaces.</li>
+    <li><strong>GI &amp; AO (<code>r_rtx_gi</code> / <code>r_rtx_ao</code>):</strong> 1-bounce diffuse GI and short-range RTAO with temporal + spatial À-Trous denoising (<code>r_rtx_denoise</code>).</li>
   </ul>
   {rtx_wgsl_like}
 </section>
 
 <section class="doc-section" id="graphics-cvars">
-  <h2>4. Complete <code>r_fsr*</code> &amp; <code>r_rtx*</code> CVar Tuning Reference ({cnt} CVars)</h2>
-  <p>Every graphics CVar is also indexed in <a href="./cvars-deployment.html#cvar-explorer">CVars &amp; Deployment</a> and <code>Ctrl+K</code> global search:</p>
+  <h2>4. <code>r_fsr*</code> &amp; <code>r_rtx*</code> CVars ({cnt})</h2>
+  <p>Also indexed in <a href="./cvars-deployment.html#cvar-explorer">CVars &amp; Deployment</a> and <code>Ctrl+K</code> search:</p>
   {cvar_cards}
 </section>
 
 <section class="doc-section" id="presets-cfg">
-  <h2>5. Ready-to-Use <code>autoexec.cfg</code> Presets</h2>
+  <h2>5. <code>autoexec.cfg</code> Presets</h2>
   {presets_cfg}
 </section>"#,
         cnt = V1_MODERN_GRAPHICS_CVARS.len(),
@@ -1931,11 +1931,11 @@ play.example.com {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">BROWSER PWA (<code>cs-web</code>) &middot; ZERO-UPLOAD VFS &middot; WEBRTC P2P &middot; HTTP/3 WEBTRANSPORT</div>
-  <h1>Browser PWA, Instant Demo (<code>dm_rusthouse</code>), WebRTC P2P &amp; HTTP/3 WebTransport</h1>
-  <p class="hero-lead">Run the full 100 Hz <code>cs16-rs</code> client, local listen server, ZBots, and Python 3 modding engine directly inside modern browsers — with zero-upload local Steam folder mounting, a <code>&lt; 15 ms</code> clean-room <code>dm_rusthouse</code> demo, WebRTC P2P lobbies, and unreliable HTTP/3 WebTransport datagrams.</p>
+  <div class="hero-kicker"><code>cs-web</code> &middot; INDEXEDDB VFS &middot; WEBRTC P2P &middot; HTTP/3 WEBTRANSPORT</div>
+  <h1>Browser PWA, Instant Demo &amp; HTTP/3 WebTransport</h1>
+  <p class="hero-lead">Browser client, local listen server, ZBots, and Python 3 runtime on <code>wasm32</code> — with local-only Steam folder mount, <code>dm_rusthouse</code> demo, WebRTC P2P, and HTTP/3 WebTransport datagrams.</p>
   <div class="stat-strip">
-    <div class="stat-tile"><span class="stat-num">&lt; 15 ms</span><span class="stat-label">dm_rusthouse Boot</span></div>
+    <div class="stat-tile"><span class="stat-num">&lt; 15 ms</span><span class="stat-label">dm_rusthouse Pack</span></div>
     <div class="stat-tile"><span class="stat-num">0 B</span><span class="stat-label">Valve Asset Uploads</span></div>
     <div class="stat-tile"><span class="stat-num">4010 B</span><span class="stat-label">WebTransport MTU</span></div>
     <div class="stat-tile"><span class="stat-num">WASM</span><span class="stat-label">Client + Server + Py3</span></div>
@@ -1943,32 +1943,32 @@ play.example.com {
 </section>
 
 <section class="doc-section" id="zero-upload-vfs">
-  <h2>1. Zero-Upload Steam Folder Mounting &amp; IndexedDB Cache</h2>
-  <p><code>web/vfs_loader.js</code> mounts your local Steam <code>Half-Life/</code> folder strictly inside your browser tab via the File System Access API (<code>window.showDirectoryPicker</code>), drag-and-drop directory recursion, or <code>&lt;input webkitdirectory&gt;</code> fallback. Only GoldSrc layers (<code>cstrike</code>, <code>cstrike_hd</code>, <code>valve</code>, <code>platform</code>, <code>mods</code>) are read into memory and cached locally in IndexedDB (<code>cs16-rs-assets-v1</code>) for instant repeat launches — <strong>zero copyrighted Valve files are ever uploaded or hosted</strong>.</p>
+  <h2>1. Local Steam Folder Mount &amp; IndexedDB Cache</h2>
+  <p><code>web/vfs_loader.js</code> reads your local <code>Half-Life/</code> folder via <code>window.showDirectoryPicker</code>, drag-and-drop, or <code>&lt;input webkitdirectory&gt;</code>, caching only GoldSrc layers in IndexedDB (<code>cs16-rs-assets-v1</code>). No files are uploaded:</p>
   {vfs_json}
 </section>
 
 <section class="doc-section" id="instant-demo">
-  <h2>2. <code>&lt; 15 ms</code> Clean-Room Instant Demo (<code>dm_rusthouse</code>)</h2>
-  <p>Visitors without a local Steam installation can click <strong>Play Instant Demo</strong> (or pass <code>--demo</code> to native <code>cs-client</code> / <code>cs-server</code>). <code>cs_assets::demo_pack::build_instant_demo_pack</code> synthesizes a complete clean-room BSP map (<code>dm_rusthouse</code>), WAD3 textures, HUD sprites, and procedural sound effects in memory in <strong>under 15 milliseconds</strong>, booting a full 5v5 ZBot match plus live Python 3 Playground hooks immediately.</p>
+  <h2>2. Clean-Room Instant Demo (<code>dm_rusthouse</code>)</h2>
+  <p><code>cs_assets::demo_pack::build_instant_demo_pack</code> generates a clean-room <code>BSP</code>, <code>WAD3</code>, <code>MDL</code>, <code>SPR</code>, <code>.nav</code>, and <code>.wav</code> pack in memory in <code>&lt; 15 ms</code> for 5v5 ZBot matches and the browser Python Playground without Steam files.</p>
 </section>
 
 <section class="doc-section" id="webtransport-http3">
   <h2>3. HTTP/3 WebTransport (<code>--webtransport-port</code>) &amp; <code>serverCertificateHashes</code></h2>
-  <p>Standard WebSockets run over TCP, where a single dropped packet stalls subsequent 100 Hz snapshots (head-of-line blocking). Enabling <code>--webtransport-port</code> exposes unreliable QUIC datagrams (up to <code>4010</code> bytes per Protocol 48 packet). <code>WebGameTransport</code> in <code>web/transport.js</code> automatically queries <code>/api/server-info</code> for ephemeral ECDSA P-256 <code>serverCertificateHashes</code> (or uses URL <code>?wt=&amp;wtHash=</code>) and falls back seamlessly to RFC 6455 <code>wss://</code> if UDP/QUIC is firewalled:</p>
+  <p><code>--webtransport-port</code> exposes unreliable QUIC datagrams (up to <code>4010 B</code> per Protocol 48 packet) to avoid WebSocket TCP head-of-line blocking. <code>WebGameTransport</code> reads ephemeral ECDSA P-256 hashes from <code>/api/server-info</code> (or <code>?wt=&amp;wtHash=</code>) and falls back to <code>wss://</code> if UDP is blocked:</p>
   {wt_bash}
   {wt_server_info}
 </section>
 
 <section class="doc-section" id="webrtc-p2p">
-  <h2>4. WebRTC P2P Browser Hosting &amp; Hardened <code>cs-relay</code></h2>
-  <p><code>web/transport.js</code> ships both <code>WebRtcHostHub</code> (running the full 100 Hz <code>cs-local</code> + <code>cs-game</code> engine right inside the host's browser tab and accepting peers over unordered RTCDataChannels) and <code>WebRtcGuestTransport</code> for 1-click <code>?p2p=&lt;room&gt;</code> invites. For bridging browser players onto native UDP 27015 dedicated servers, <code>cs-relay</code> validates every Protocol 48 datagram against an explicit <code>--relay-allow</code> allowlist and per-IP token-bucket rate limiter:</p>
+  <h2>4. WebRTC P2P Hosting &amp; <code>cs-relay</code></h2>
+  <p><code>WebRtcHostHub</code> runs <code>cs-local</code> + <code>cs-game</code> in the host tab over unordered RTCDataChannels (<code>?p2p=&lt;room&gt;</code>). For native UDP servers, <code>cs-relay</code> bridges WebSockets to explicitly allowlisted targets (<code>--relay-allow</code>) with per-IP rate limits:</p>
   {p2p_bash}
 </section>
 
 <section class="doc-section" id="hosting-blueprints">
-  <h2>5. GitHub Pages, Docker &amp; Reverse-Proxy Deployment</h2>
-  <p>When served from an HTTPS static host (GitHub Pages, Cloudflare Pages, Netlify, Vercel), <code>web/app.js</code> automatically enters <code>static-https</code> dual-mode, enforces encrypted <code>wss://</code> / HTTP/3 WebTransport (blocking insecure <code>ws://</code> mixed content), and exposes offline PWA caching via <code>sw.js</code> and <code>manifest.webmanifest</code>:</p>
+  <h2>5. GitHub Pages, Docker &amp; Reverse Proxy</h2>
+  <p>On HTTPS static hosts, <code>web/app.js</code> requires encrypted <code>wss://</code> or HTTP/3 WebTransport and registers <code>sw.js</code> + <code>manifest.webmanifest</code>:</p>
   {build_deploy_bash}
   {proxy_cfg}
 </section>"#

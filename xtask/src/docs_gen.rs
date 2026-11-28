@@ -4657,30 +4657,30 @@ public plugin_natives() {
 
     let body = format!(
         r#"<section class="hero-panel">
-  <div class="hero-kicker">COUNTER-STRIKE 1.6 IN SAFE RUST &middot; v1.0.0 &middot; POLYGLOT MODDING ABI v{abi}</div>
+  <div class="hero-kicker">cs16-rs v1.0.0 &middot; ABI v{abi} &middot; SAFE RUST</div>
   <h1>cs16-rs Developer &amp; Engine Portal</h1>
-  <p class="hero-lead">Build sandboxed Counter-Strike 1.6 plugins in <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, <strong>Go</strong>, or legacy <strong>AMX Mod X (.amxx)</strong> on one 100 Hz Retail Steam Build 10210 Protocol 48 engine — with &lt;5 ms hot-reload, 1-line VFX, optional FSR 1.0 &amp; GPU BVH ray tracing, and zero <code>unsafe</code> code.</p>
+  <p class="hero-lead">Reference for the Counter-Strike 1.6 Protocol 48 engine and sandboxed modding platform (Python 3, Rust, C++20, Go/WASI, and AMX Mod X <code>.amxx</code>) with <code>#![forbid(unsafe_code)]</code>.</p>
   <div class="stat-strip">
-    <div class="stat-tile"><span class="stat-num">27</span><span class="stat-label">Zero-Unsafe Crates</span></div>
+    <div class="stat-tile"><span class="stat-num">27</span><span class="stat-label">Crates</span></div>
     <div class="stat-tile"><span class="stat-num">{hook_count}</span><span class="stat-label">ABI v2 Hooks</span></div>
     <div class="stat-tile"><span class="stat-num">{api_count}</span><span class="stat-label">SDK API Methods</span></div>
     <div class="stat-tile"><span class="stat-num">{cvar_count}</span><span class="stat-label">CVars &amp; Commands</span></div>
     <div class="stat-tile"><span class="stat-num">{amxx_count}</span><span class="stat-label">AMXX Natives</span></div>
   </div>
   <div class="hero-actions">
-    <a class="vgui-btn accent" href="../playground/">&#9654; Launch Live Python Playground</a>
-    <a class="vgui-btn" href="./parity-architecture.html">1-to-1 Parity Architecture</a>
-    <a class="vgui-btn" href="./console-binds.html">Console &amp; QWERTY/ЙЦУКЕН Binds</a>
-    <a class="vgui-btn" href="./modern-graphics.html">FSR 1.0 &amp; r_rtx Graphics</a>
-    <a class="vgui-btn" href="./web-pwa.html">Browser PWA &amp; HTTP/3</a>
-    <a class="vgui-btn" href="./hooks.html">Explore All {hook_count} Hooks</a>
-    <a class="vgui-btn" href="../mods/">Browse Plugin Hub</a>
+    <a class="vgui-btn accent" href="../playground/">&#9654; Python Playground</a>
+    <a class="vgui-btn" href="./parity-architecture.html">Architecture</a>
+    <a class="vgui-btn" href="./console-binds.html">Console &amp; Binds</a>
+    <a class="vgui-btn" href="./modern-graphics.html">FSR &amp; RTX</a>
+    <a class="vgui-btn" href="./web-pwa.html">Web PWA &amp; HTTP/3</a>
+    <a class="vgui-btn" href="./hooks.html">Hooks ({hook_count})</a>
+    <a class="vgui-btn" href="../mods/">Plugin Hub</a>
   </div>
 </section>
 
 <section class="doc-section" id="architecture">
   <h2>1. Unified Polyglot Architecture</h2>
-  <p>Every plugin runtime shares a single deterministic <code>SharedPlatformServices</code> bus inside <code>cs-server</code> and <code>cs-local</code> (including browser WebAssembly!). A Python 3 script, a compiled Rust/C++/Go <code>.wasm</code> module, and a legacy <code>.amxx</code> binary share the same paginated GoldSrc menus, EN/RU translations, RBAC admin table, NVault KV store, O(log N) leaderboards, and synchronous RPC calls.</p>
+  <p>Python 3 scripts, compiled Rust/C++/Go <code>.wasm</code> modules, and legacy <code>.amxx</code> plugins share one <code>SharedPlatformServices</code> bus across <code>cs-server</code>, <code>cs-local</code>, and <code>cs-web</code>: paginated menus, EN/RU i18n, RBAC admins, NVault storage, leaderboards, and synchronous RPC.</p>
   <div class="arch-diagram"><pre class="arch-ascii">+--------------------------------------------------------------------------------+
 |             100 Hz Protocol 48 Engine (cs-server / cs-local / cs-web)          |
 +--------------------------------------------------------------------------------+
@@ -4702,44 +4702,44 @@ public plugin_natives() {
 </section>
 
 <section class="doc-section" id="quickstart">
-  <h2>2. 60-Second Polyglot Quickstart</h2>
-  <p>Switch languages below — your choice persists automatically across the entire documentation portal:</p>
+  <h2>2. Quickstart</h2>
+  <p>Select a language below (synced across the portal):</p>
   {quickstart_tabs}
 </section>
 
 <section class="doc-section" id="python-hot-reload">
-  <h2>3. Zero-Compile Python 3 Plugins (&lt; 5 ms Hot-Reload)</h2>
-  <p><code>cs-mod-py</code> embeds a pure-Rust, fuel-metered Python 3 interpreter directly into <code>cs-server</code>, <code>cs-local</code>, and <code>cs-web</code> (no external Python installation or C FFI!). Drop any <code>.py</code> file into <code>mods/community/</code> and enable live auto-reload:</p>
+  <h2>3. Python 3 Plugins (&lt; 5 ms Hot-Reload)</h2>
+  <p><code>cs-mod-py</code> embeds a fuel-metered Python 3 interpreter inside <code>cs-server</code>, <code>cs-local</code>, and <code>cs-web</code>. Drop <code>.py</code> files into <code>mods/community/</code> and enable live reload:</p>
   {py_cli}
   <ul class="vgui-list">
-    <li><strong>Instant Hot-Reload:</strong> Saving a file on disk or inside <code>/admin.html</code> &rarr; <em>Mods &amp; ResMon Studio</em> recompiles and swaps hooks in <strong>&lt; 5 ms</strong> while preserving <code>mod.storage</code>!</li>
-    <li><strong>Full IDE IntelliSense:</strong> Point VS Code / Pyright / Pylance <code>python.analysis.extraPaths</code> to <code>sdk/python</code> to get full type hints from <code>sdk/python/cs16.pyi</code>.</li>
-    <li><strong>Browser Testing:</strong> Click <a href="../playground/">Live Playground</a> to write and hot-reload Python 3 plugins against live 5v5 ZBots right inside your browser!</li>
+    <li><strong>Hot-Reload:</strong> Saving on disk or in <code>/admin.html</code> reloads hooks in <code>&lt; 5 ms</code> while preserving <code>mod.storage</code>.</li>
+    <li><strong>Type Stubs:</strong> Add <code>sdk/python</code> to <code>python.analysis.extraPaths</code> for <code>sdk/python/cs16.pyi</code> completion.</li>
+    <li><strong>Browser Testing:</strong> Edit and test Python plugins against 5v5 ZBots in <a href="../playground/">Live Playground</a>.</li>
   </ul>
 </section>
 
 <section class="doc-section" id="rust-sdk">
   <h2>4. Rust WASM SDK (<code>cs-mod-sdk</code> &amp; <code>MockHostBridge</code>)</h2>
-  <p>Scaffold, compile to <code>wasm32-unknown-unknown</code>, and pack into a SHA-256 verified <code>.csmod</code> archive in two commands:</p>
+  <p>Scaffold, compile to <code>wasm32-unknown-unknown</code>, and package into <code>.csmod</code>:</p>
   {rust_cli}
-  <p>Zero-dependency proc macros validate hook names and phases at compile time while keeping <code>#![forbid(unsafe_code)]</code>: <code>#[cs_mod_init]</code>, <code>#[cs_mod_hook(PlayerTakeDamage, pre, -5)]</code>, <code>#[cs_mod_chat("/guns", "!guns")]</code>, <code>#[cs_mod_cmd("amx_kick")]</code>, and <code>#[cs_mod_hud]</code>. On native targets, test every hook in milliseconds with <code>MockHostBridge</code>:</p>
+  <p>Proc macros validate hook names and phases at compile time (<code>#[cs_mod_init]</code>, <code>#[cs_mod_hook]</code>, <code>#[cs_mod_chat]</code>, <code>#[cs_mod_cmd]</code>, <code>#[cs_mod_hud]</code>). Test natively with <code>MockHostBridge</code>:</p>
   {rust_test}
 </section>
 
 <section class="doc-section" id="cpp-go-sdk">
-  <h2>5. C++20 Header-Only &amp; Go WASI SDKs</h2>
-  <p>Author zero-dependency freestanding C++20 plugins with <code>sdk/cpp/cs16_mod.hpp</code> or Go <code>&gt;= 1.24</code> WASI plugins with <code>sdk/go/cs16mod</code>:</p>
+  <h2>5. C++20 &amp; Go WASI SDKs</h2>
+  <p>Freestanding C++20 (<code>sdk/cpp/cs16_mod.hpp</code>) and Go <code>&gt;= 1.24</code> WASI (<code>sdk/go/cs16mod</code>):</p>
   {cpp_go_cli}
-  <p>The WASM host supplies minimal safe <code>wasi_snapshot_preview1</code> shims (<code>fd_write</code> routed to plugin logs, deterministic PRNG <code>random_get</code>, <code>clock_time_get</code>, and isolated <code>proc_exit</code>) with zero host filesystem or network escape.</p>
+  <p>The host provides minimal <code>wasi_snapshot_preview1</code> shims (<code>fd_write</code>, <code>random_get</code>, <code>clock_time_get</code>, isolated <code>proc_exit</code>) with no host filesystem or network access.</p>
 </section>
 
 <section class="doc-section" id="security-capabilities">
-  <h2>6. Sandbox Fuel Caps, Memory Limits &amp; <code>mod.toml</code> Capabilities</h2>
-  <p>Plugins default to <strong>zero permissions</strong> (deny-by-default). Every host capability must be declared explicitly in <code>mod.toml</code> (or <code>@mod.info(permissions=[...])</code>). Resource caps enforce 100 Hz server stability:</p>
+  <h2>6. Sandbox Limits &amp; Capabilities</h2>
+  <p>Plugins default to zero permissions. Declare capabilities in <code>mod.toml</code> or <code>@mod.info(permissions=[...])</code>:</p>
   <div class="callout-grid">
-    <div class="callout"><strong>Default Fuel / Frame:</strong> <code>{def_fuel}</code> instructions (max <code>{max_fuel}</code>). Infinite loops trap with <code>OutOfFuel</code> and isolate only that plugin.</div>
-    <div class="callout"><strong>Default Memory Cap:</strong> <code>{def_mem} MiB</code> linear WASM / Python heap (max <code>{max_mem} MiB</code>).</div>
-    <div class="callout"><strong>Webhook Allowlisting:</strong> Declare <code>permissions = ["http:discord.com"]</code> — requests to any other hostname are rejected by the host.</div>
+    <div class="callout"><strong>Fuel / Frame:</strong> <code>{def_fuel}</code> default (max <code>{max_fuel}</code>). Exhaustion traps with <code>OutOfFuel</code> and isolates only that plugin.</div>
+    <div class="callout"><strong>Memory Cap:</strong> <code>{def_mem} MiB</code> default (max <code>{max_mem} MiB</code>).</div>
+    <div class="callout"><strong>Webhooks:</strong> Require explicit <code>permissions = ["http:discord.com"]</code> host allowlists.</div>
   </div>
   <div class="table-wrap">
     <table class="vgui-table">
@@ -4750,16 +4750,16 @@ public plugin_natives() {
 </section>
 
 <section class="doc-section" id="custom-weapons">
-  <h2>7. Declarative <code>CustomWeaponBuilder</code></h2>
-  <p>Register custom CS 1.6 weapons declaratively during init. The host precaches declared <code>v_</code>/<code>p_</code>/<code>w_</code> models and fire sounds, applies damage/clip/recoil/knockback multipliers automatically inside <code>cs-game</code>, and replicates client views over Protocol 48 (see all 13 fields in <a href="./api.html#custom-weapon-fields">CustomWeaponSpec Field Reference</a>):</p>
+  <h2>7. <code>CustomWeaponBuilder</code></h2>
+  <p>Register custom weapons during init; the host precaches models/sounds and applies stats in <code>cs-game</code> (all 13 fields in <a href="./api.html#custom-weapon-fields">CustomWeaponSpec Reference</a>):</p>
   {custom_weapon_tabs}
 </section>
 
 <section class="doc-section" id="i18n-rbac">
-  <h2>8. Per-Player <code>i18n</code> (<code>configs/lang/*.toml</code>) &amp; RBAC Flags (<code>a..z</code>)</h2>
-  <p>Players toggle their language live via <code>/lang en</code> or <code>/lang ru</code> (default controlled by <code>amx_language</code>). Both <code>configs/lang/*.toml</code> and legacy AMXX <code>data/lang/*.txt</code> dictionaries merge into one shared <code>LangCatalog</code>:</p>
+  <h2>8. Per-Player <code>i18n</code> &amp; RBAC Flags (<code>a..z</code>)</h2>
+  <p>Players switch language via <code>/lang en</code> or <code>/lang ru</code> (server default: <code>amx_language</code>). <code>configs/lang/*.toml</code> and AMXX <code>data/lang/*.txt</code> merge into <code>LangCatalog</code>:</p>
   {i18n_admin_toml}
-  <h3>Unified AMX Mod X RBAC Flags (<code>AdminFlags</code>)</h3>
+  <h3>RBAC Flags (<code>AdminFlags</code>)</h3>
   <div class="table-wrap">
     <table class="vgui-table">
       <thead><tr><th>Flag</th><th>Constant</th><th>Bitmask</th><th>Privilege</th></tr></thead>
@@ -4769,14 +4769,14 @@ public plugin_natives() {
 </section>
 
 <section class="doc-section" id="rpc-bus">
-  <h2>9. Cross-Language Synchronous RPC &amp; Event Bus</h2>
-  <p>Plugins written in different languages call each other synchronously via <code>RpcBus</code> without serialization boilerplate:</p>
+  <h2>9. Cross-Language RPC &amp; Events</h2>
+  <p>Synchronous cross-language calls via <code>RpcBus</code>:</p>
   {rpc_tabs}
 </section>
 
 <section class="doc-section" id="crash-replay">
-  <h2>10. Time-Travel Black-Box Crash Replay (<code>&lt; 10 ms</code>)</h2>
-  <p>Whenever a <code>.wasm</code>, <code>.py</code>, or <code>.amxx</code> plugin traps or exceeds fuel, <code>cs-server</code> isolates that plugin, preserves the 100 Hz match, and writes a bounded JSON snapshot (<code>&lt;= 256 KiB</code>, 32-dump ring buffer) to <code>logs/mod_faults/</code>. Replay any production crash offline without launching the game:</p>
+  <h2>10. Offline Crash Replay (<code>&lt; 10 ms</code>)</h2>
+  <p>Plugin faults write a bounded JSON dump (<code>&lt;= 256 KiB</code>, 32-slot ring) to <code>logs/mod_faults/</code> for offline replay:</p>
   {replay_cli}
 </section>"#,
         abi = ABI_VERSION,
@@ -5038,9 +5038,9 @@ fn render_hooks_page(hooks: &[HookDoc]) -> String {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">INTROSPECTED DIRECTLY FROM <code>cs_mod_api::HookId</code></div>
-  <h1>All {total} ABI v2 Hooks Encyclopedia</h1>
-  <p class="hero-lead">Every single Pre &amp; Post hook across <code>GameDll</code> ({gamedll_count}), CS 1.6 ReAPI Gameplay ({gameplay_count}), and <code>EngineApi</code> ({engine_count}) — structured as Mintlify/Rustdoc reference cards with typed parameter tables, <code>Pre</code>/<code>Post</code> phase pills, override semantics, and synchronized 5-language syntax-highlighted examples.</p>
+  <div class="hero-kicker"><code>cs_mod_api::HookId</code></div>
+  <h1>ABI v2 Hooks ({total})</h1>
+  <p class="hero-lead">Pre/Post hooks across <code>GameDll</code> ({gamedll_count}), Gameplay / ReAPI ({gameplay_count}), and <code>EngineApi</code> ({engine_count}) with parameters, override rules, and 5-language examples.</p>
 </section>
 
 <section class="doc-section" id="hook-semantics">
@@ -5345,10 +5345,10 @@ fn render_api_page(groups: &[ApiGroupDoc], py_stub: &PyStubInfo) -> String {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">AUTO-VERIFIED FROM <code>sdk/python/cs16.pyi</code>, <code>cs-mod-sdk</code>, <code>cs-engine</code>, <code>cs16_mod.hpp</code> &amp; <code>sdk/go/cs16mod</code></div>
-  <h1>Complete Host, EngineApi, GameApi &amp; SDK API Reference</h1>
-  <p class="hero-lead">{total_methods} structured Mintlify/Rustdoc API method cards plus all 13 <code>CustomWeaponSpec</code> / <code>CustomWeaponBuilder</code> fields — each with monospace signatures, clickable <code>#anchor</code> permalinks, capability pills, typed parameter tables, return callouts, and synchronized 5-language syntax-highlighted usage tabs.</p>
-  <div class="meta-strip">Introspected Python stub classes: {stub_class_list}</div>
+  <div class="hero-kicker"><code>cs16.pyi</code> &middot; <code>cs-mod-sdk</code> &middot; <code>cs16_mod.hpp</code> &middot; <code>cs16mod</code></div>
+  <h1>Host &amp; SDK API Reference</h1>
+  <p class="hero-lead">{total_methods} host/SDK methods and 13 <code>CustomWeaponSpec</code> fields with capability requirements, parameter tables, and 5-language examples.</p>
+  <div class="meta-strip">Python stub classes: {stub_class_list}</div>
 </section>
 
 <section class="doc-section">
@@ -5445,9 +5445,9 @@ fn render_vfx_menus_page() -> String {
 
     let body = format!(
         r##"<section class="page-head">
-  <div class="hero-kicker">INTERACTIVE GOLDSRC VISUAL STUDIO &middot; LIVE 4-LANGUAGE SYNTAX-HIGHLIGHTED GENERATOR</div>
-  <h1>VFX, HUD &amp; GoldSrc Menu Visual Designer</h1>
-  <p class="hero-lead">Visually design authentic CS 1.6 <code>\y</code>/<code>\w</code>/<code>\r</code>/<code>\d</code> paginated menus, click-to-place HUD &amp; DHUD messages, and Protocol 48 <code>TE_*</code> VFX — while generating syntax-highlighted copy-ready <strong>Python 3</strong>, <strong>Rust</strong>, <strong>C++20</strong>, and <strong>Go</strong> code in real time.</p>
+  <div class="hero-kicker">MENU &middot; HUD &middot; VFX GENERATOR</div>
+  <h1>VFX, HUD &amp; Menu Designer</h1>
+  <p class="hero-lead">Preview CS 1.6 paginated menus, HUD/DHUD placement, and Protocol 48 <code>TE_*</code> VFX and emit Python 3, Rust, C++20, and Go code.</p>
 </section>
 
 <section class="doc-section studio-block" id="menu-studio">
@@ -5696,9 +5696,9 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">PAWN 3.2 COMPATIBILITY + 5-SECOND SERVER MIGRATION + LIVE CONVERTER</div>
-  <h1>AMX Mod X Migration &amp; Interactive <code>.sma</code> Converter</h1>
-  <p class="hero-lead">Migrate an existing <code>addons/amxmodx/</code> server in 5 seconds via <code>cargo xtask import-amxx</code>, run custom <code>.amxx</code> binaries directly on our safe Rust Pawn VM (<strong>{native_count}</strong> natives), or paste any <code>.sma</code> source below to convert it live into syntax-highlighted <strong>Python 3</strong> or <strong>Rust</strong>!</p>
+  <div class="hero-kicker">PAWN 3.2 VM &middot; MIGRATOR &middot; .SMA CONVERTER</div>
+  <h1>AMX Mod X Migration &amp; <code>.sma</code> Converter</h1>
+  <p class="hero-lead">Import <code>addons/amxmodx/</code> via <code>cargo xtask import-amxx</code>, run <code>.amxx</code> binaries on the Rust Pawn VM (<strong>{native_count}</strong> natives), or convert <code>.sma</code> source to Python 3 / Rust below.</p>
 </section>
 
 <section class="doc-section" id="sma-converter">
@@ -5734,8 +5734,8 @@ fn render_amxx_page(natives: &[AmxxNativeDoc]) -> String {
 </section>
 
 <section class="doc-section" id="amxx-cli">
-  <h2>2. 5-Second Legacy Server Migrator (<code>cargo xtask import-amxx</code>)</h2>
-  <p>Point the migrator at any existing <code>cstrike/</code> or <code>addons/amxmodx/</code> directory. It parses <code>users.ini</code>, <code>plugins.ini</code>, <code>plugins-*.ini</code>, <code>maps.ini</code>, <code>amxx.cfg</code>, and <code>data/lang/*.txt</code> into native <code>configs/*.toml</code> while mounting custom third-party <code>.amxx</code> binaries automatically on <code>cs-amxx</code>:</p>
+  <h2>2. Legacy Server Migrator (<code>cargo xtask import-amxx</code>)</h2>
+  <p>Converts <code>users.ini</code>, <code>plugins*.ini</code>, <code>maps.ini</code>, <code>amxx.cfg</code>, and <code>data/lang/*.txt</code> into <code>configs/*.toml</code> and mounts third-party <code>.amxx</code> binaries on <code>cs-amxx</code>:</p>
   {cli_code}
 </section>
 
@@ -5965,9 +5965,9 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
 
     let body = format!(
         r#"<section class="page-head">
-  <div class="hero-kicker">AUTO-GENERATED FROM <code>docs/parity/cvars.toml</code>, <code>cs_cvar::CVarRegistry</code>, <code>cs-server</code> &amp; <code>cs-client</code></div>
-  <h1>{total} CVars, CLI Flags &amp; Production Deployment Manual</h1>
-  <p class="hero-lead">Structured Mintlify/Rustdoc reference cards for all <strong>{cvar_only}</strong> CVars (including v1.0.0 <code>developer</code>, <code>gl_widescreen_yfov</code>, <code>cl_corpsestay</code>, <code>r_fsr*</code>, and <code>r_rtx*</code>) and <strong>{cmd_only}</strong> console commands, plus every <code>cs-server</code> &amp; <code>cs-client</code> CLI flag, HTTP/3 WebTransport, Docker/GHCR, and Web Admin.</p>
+  <div class="hero-kicker"><code>docs/parity/cvars.toml</code> &middot; <code>CVarRegistry</code> &middot; CLI FLAGS</div>
+  <h1>CVars ({total}), CLI Flags &amp; Deployment</h1>
+  <p class="hero-lead"><strong>{cvar_only}</strong> CVars and <strong>{cmd_only}</strong> console commands, plus <code>cs-server</code> / <code>cs-client</code> CLI flags, HTTP/3 WebTransport, Docker, and Web Admin.</p>
 </section>
 
 <section class="doc-section" id="cvar-explorer">
@@ -6013,21 +6013,21 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
 {cli_sections}
 
 <section class="doc-section" id="deployment">
-  <h2>3. Dedicated 100 Hz Server (<code>cs-server</code>)</h2>
-  <p><code>cs-server</code> runs the full Protocol 48 UDP game server, browser WebSocket/HTTP static host, optional HTTP/3 WebTransport server, HLDEMO v5 per-round recorder, and polyglot mod host in a single zero-<code>unsafe</code> Rust binary:</p>
+  <h2>3. Dedicated Server (<code>cs-server</code>)</h2>
+  <p>Single binary running Protocol 48 UDP, WebSocket/HTTP, optional HTTP/3 WebTransport, round <code>.dem</code> recorder, and mod host:</p>
   {server_cli}
 </section>
 
 <section class="doc-section" id="webtransport-tls">
   <h2>4. HTTP/3 WebTransport (<code>--webtransport-port</code>) &amp; TLS <code>wss://</code></h2>
-  <p>For lowest-latency browser play with unreliable UDP-style datagrams (zero head-of-line blocking), enable HTTP/3 WebTransport alongside TLS WebSockets (see full guide on <a href="./web-pwa.html#webtransport-http3">Browser PWA &amp; HTTP/3</a>):</p>
+  <p>Enable unreliable QUIC datagrams alongside TLS WebSockets (details: <a href="./web-pwa.html#webtransport-http3">Browser PWA &amp; HTTP/3</a>):</p>
   {tls_code}
-  <p>When connecting from an HTTPS origin (such as GitHub Pages), browsers require encrypted <code>wss://</code> or HTTP/3 WebTransport rather than plaintext <code>ws://</code>.</p>
+  <p>HTTPS origins (e.g. GitHub Pages) require <code>wss://</code> or HTTP/3 WebTransport instead of plaintext <code>ws://</code>.</p>
 </section>
 
 <section class="doc-section" id="docker-ghcr">
   <h2>5. Docker, Docker Compose &amp; GHCR</h2>
-  <p>Mount your local Half-Life / Counter-Strike 1.6 directory read-only into <code>/gamedir</code> (no Valve assets are ever baked into container images):</p>
+  <p>Mount Half-Life / CS 1.6 read-only at <code>/gamedir</code> (no Valve assets are baked into images):</p>
   {docker_code}
 </section>
 
