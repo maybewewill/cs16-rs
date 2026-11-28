@@ -515,6 +515,124 @@ End
     assert_eq!(names, vec!["Cathy".to_string()]);
 }
 
+/// A mono 8-bit WAVE of `millis` milliseconds at 11025 bytes per second.
+fn silent_wav(millis: u32) -> Vec<u8> {
+    let data_len = 11025 * millis / 1000;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&11025u32.to_le_bytes());
+    wav.extend_from_slice(&11025u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 128);
+    wav
+}
+
+/// GAP-101: with `BotChatter.db` loaded, a bot's reply to a radio call is the phrase's sample
+/// (`SendAudio` with the file, the bot's pitch), the team gets `BotVoice(1, bot)`, and everyone
+/// gets `BotVoice(0, bot)` one second after the sample (its length read from the WAV); a second
+/// voice bank (`VoiceBank` of the profile) holds its own samples; `bot_chatter radio` keeps the
+/// radio message.
+#[test]
+fn gap_101_bots_say_the_chatter_db_sample_and_announce_it_with_botvoice() {
+    let map = floor_bsp(spawns(3, 1));
+    let mut b = Bench::with_slots(map, 6);
+    let _ = b.server.console_command("mp_freezetime 0");
+    let vfs = Vfs::from_layered_memory(
+        vec![
+            (
+                "cstrike/BotProfile.db".to_string(),
+                b"Default
+ Difficulty = EASY+NORMAL+HARD+EXPERT
+ VoicePitch = 110
+ VoiceBank = \"Deep.db\"
+End
+Boris
+End
+".to_vec(),
+            ),
+            (
+                "cstrike/BotChatter.db".to_string(),
+                b"BaseDir \"radio/bot/\"
+Chatter Affirmative
+ Radio EVENT_RADIO_AFFIRMATIVE
+ plain_a.wav
+End
+".to_vec(),
+            ),
+            (
+                "cstrike/Deep.db".to_string(),
+                b"BaseDir \"radio/bot/\"
+Chatter Affirmative
+ deep_a.wav
+End
+".to_vec(),
+            ),
+            ("cstrike/sound/radio/bot/plain_a.wav".to_string(), silent_wav(1000)),
+            ("cstrike/sound/radio/bot/deep_a.wav".to_string(), silent_wav(2000)),
+        ],
+        VfsConfig::default(),
+    );
+    let _ = b.server.console_command("bot_chatter normal");
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    join(&mut b, 0, 2, 1);
+    let _ = b.server.console_command("bot_add_ct");
+    b.step(60);
+    let bot = b.run(|_, eng| bot_slots(eng)[0]);
+    b.run(|g, eng| g.end_freeze_period(eng));
+    b.run(move |g, eng| {
+        g.place_player(eng, 0, Vec3::new(-180.0, 0.0, 36.0));
+        g.place_player(eng, bot, Vec3::new(220.0, 0.0, 36.0));
+    });
+    b.probe.clear_messages();
+
+    command(&mut b, 0, "followme");
+    b.step(120);
+    let msgs = b.messages();
+    // The profile's bank is the second one: its sample, at the profile's pitch.
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            CsUserMsg::SendAudio { sender_id, audio_code, pitch }
+                if *sender_id == bot + 1 && audio_code == "radio/bot/deep_a.wav" && *pitch == 110
+        )),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(
+        |m| matches!(m, CsUserMsg::BotVoice { active: true, player } if *player == bot + 1)
+    ));
+    assert!(
+        !msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { active: false, .. })),
+        "the 2 s sample plus the 1 s tail has not ended yet"
+    );
+    // It ends 3 s after it began (the sample's 2 s from its WAV, plus 1 s).
+    b.step(320);
+    assert!(b.messages().iter().any(
+        |m| matches!(m, CsUserMsg::BotVoice { active: false, player } if *player == bot + 1)
+    ));
+
+    // Radio only keeps the radio message and says no sample.
+    let _ = b.server.console_command("bot_chatter radio");
+    b.step(300);
+    b.probe.clear_messages();
+    command(&mut b, 0, "holdpos");
+    b.step(20);
+    command(&mut b, 0, "followme");
+    b.step(60);
+    let msgs = b.messages();
+    assert!(!msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { .. })), "{msgs:?}");
+    assert!(msgs.iter().any(
+        |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code.contains("%!MRAD_"))
+    ));
+}
+
 #[test]
 fn weapon_restrictions_presets_and_buy() {
     let map = floor_bsp(spawns_z36(2, 2));

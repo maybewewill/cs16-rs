@@ -32,8 +32,11 @@ use cs_bot::tactics::{
     SoundKind, TacticalContext, TacticalDecision, TacticalHostage, TacticalSpot,
 };
 use cs_engine::collision::{Hull, TraceResult};
-use cs_engine::consts::{EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, MOVETYPE_FLY, SOLID_NOT};
-use cs_engine::{EdictId, EngineApi, MoveFilter};
+use cs_engine::consts::{
+    EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, FL_SPECTATOR, MOVETYPE_FLY, SOLID_NOT,
+};
+use cs_engine::{EdictId, EngineApi, MoveFilter, MsgDest};
+use cs_proto48::usermsg::CsUserMsg;
 use cs_platform::ConfigStorage;
 use cs_sim::pm::consts::{
     IN_ATTACK, IN_ATTACK2, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT,
@@ -344,6 +347,12 @@ pub(crate) struct BotManager {
     sound_events: Vec<SoundEvent>,
     /// `CBotManager::m_activeGrenadeList` for the smoke grenades (see [`TrackedSmoke`]).
     smoke_clouds: Vec<TrackedSmoke>,
+    /// The voice banks of the chatter database: `BotChatter.db` itself, then each `VoiceBank` a
+    /// profile names (mp.dll `0x100327B0`), so a profile's bank is its position here.
+    voice_banks: Vec<String>,
+    /// The time a bot's current phrase ends (`m_voiceEndTimestamp`, 0 when it says nothing),
+    /// by slot: `BotVoice` stops then.
+    voice_end: [f64; MAX_PLAYERS],
     next_quota_check: f64,
     slots: [Option<BotSlot>; MAX_PLAYERS],
     path_scratch: PathScratch,
@@ -376,6 +385,8 @@ impl Default for BotManager {
             last_team_event_time: [HashMap::new(), HashMap::new()],
             sound_events: Vec::new(),
             smoke_clouds: Vec::new(),
+            voice_banks: vec![String::from("BotChatter.db")],
+            voice_end: [0.0; MAX_PLAYERS],
             next_quota_check: 0.0,
             slots: std::array::from_fn(|_| None),
             path_scratch: PathScratch::new(),
@@ -411,20 +422,60 @@ impl BotManager {
         self.nav_cache_storage = nav_cache_storage;
     }
 
+    /// Loads the chatter banks (mp.dll `0x100218A0`, `0x1001B2A0`): `BotChatter.db` as bank 0,
+    /// then the file of every `VoiceBank` the loaded profiles name, each as the next bank. A
+    /// missing or broken file leaves its bank without phrases; the first error of a file ends
+    /// its read and the phrases before it stay.
     pub(crate) fn load_chatter_db(&mut self, vfs: &cs_vfs::Vfs) {
-        for cand in ["BotChatter.db", "cstrike/BotChatter.db"] {
-            if let Ok(bytes) = vfs.read_bytes(cand)
-                && let Ok(text) = std::str::from_utf8(&bytes)
+        let read = |name: &str| -> Option<String> {
+            [name.to_string(), format!("cstrike/{name}")]
+                .iter()
+                .find_map(|cand| vfs.read_bytes(cand).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        };
+        let mut db = BotChatterDb::builtin();
+        if let Some(text) = read("BotChatter.db")
+            && let Err(err) = db.load_bank(&text, 0)
+        {
+            tracing::warn!(?err, "error parsing BotChatter.db, keeping the phrases read before it");
+        }
+        let mut banks = vec![String::from("BotChatter.db")];
+        for profile in &self.profile_db.profiles {
+            if let Some(bank) = profile.voice_bank.as_deref()
+                && !banks.iter().any(|b| b.eq_ignore_ascii_case(bank))
             {
-                self.chatter_db = BotChatterDb::parse(text);
-                return;
+                banks.push(bank.to_string());
             }
         }
-        self.chatter_db = BotChatterDb::builtin();
+        for (index, name) in banks.iter().enumerate().skip(1) {
+            if let Some(text) = read(name)
+                && let Err(err) = db.load_bank(&text, index)
+            {
+                tracing::warn!(?err, bank = %name, "error parsing a voice bank, keeping the phrases read before it");
+            }
+        }
+        self.chatter_db = db;
+        self.voice_banks = banks;
+    }
+
+    /// The voice bank of a profile (`BotProfile::m_voiceBank`): its `VoiceBank` file's position
+    /// in the bank list, 0 (`BotChatter.db`) without one.
+    pub(crate) fn voice_bank_of(&self, profile: &BotProfile) -> usize {
+        profile.voice_bank.as_deref().map_or(0, |name| {
+            self.voice_banks
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case(name))
+                .unwrap_or(0)
+        })
     }
 
     pub(crate) fn load_profile_db(&mut self, vfs: &cs_vfs::Vfs, path: &str) {
+        self.load_profile_db_file(vfs, path);
+        // The voice banks come after the profiles, which name them.
         self.load_chatter_db(vfs);
+    }
+
+    fn load_profile_db_file(&mut self, vfs: &cs_vfs::Vfs, path: &str) {
         let trimmed = path.trim();
         let candidates = [
             trimmed.to_string(),
@@ -2648,6 +2699,116 @@ pub(crate) fn on_player_radio(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, 
     });
 }
 
+/// A bot says a `BotChatter.db` phrase instead of the radio call (`BotStatement::Update`, mp.dll
+/// `0x1001D970`): unless the chatter is radio only (`bot_chatter radio`), the phrase of the
+/// event or radio message that fits the bot's place is picked in its voice bank
+/// ([`BotChatterDb::speakable`]); the sample goes to the team as `SendAudio` with the bot's
+/// `VoicePitch` (`0x1009D140`) and every teammate is sent `BotVoice(1, bot)` (`0x10029AA0`),
+/// which ends one second after the sample (`BotVoice(0, bot)` to everyone, `0x100293A0`).
+/// Returns whether a sample was said; otherwise the caller says the radio message.
+fn bot_speak(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    pitch: u16,
+    out_radio: &cs_bot::tactics::OutgoingRadio,
+) -> bool {
+    use cs_bot::tactics::BotChatterMode;
+    if !matches!(
+        g.bots.settings.bot_chatter,
+        BotChatterMode::Normal | BotChatterMode::Minimal
+    ) {
+        return false;
+    }
+    let Some(name) = out_radio
+        .chatter_event
+        .and_then(cs_bot::tactics::BotChatterEvent::phrase_name)
+        .or_else(|| out_radio.message.phrase_name())
+    else {
+        return false;
+    };
+    let Some(profile) = g.bots.slots[usize::from(slot)].as_ref().map(|b| &b.profile) else {
+        return false;
+    };
+    let bank = g.bots.voice_bank_of(profile);
+    let vfs = g.vfs.clone();
+    let wav_ms = |path: &str| -> u32 {
+        vfs.as_ref().map_or(0, |vfs| {
+            [path.to_string(), format!("cstrike/{path}")]
+                .iter()
+                .find_map(|cand| vfs.read_bytes(cand).ok())
+                .map_or(0, |bytes| cs_bot::chatter::wav_play_length_ms(&bytes))
+        })
+    };
+    // Retail passes the count of enemies seen for `EnemySpotted`; the radio call carries none, so
+    // the samples for many enemies and those with no count are the ones that fit.
+    let Some((file, duration)) = g.bots.chatter_db.speakable(
+        name,
+        bank,
+        out_radio.place_name.as_deref(),
+        4,
+        &wav_ms,
+    ) else {
+        return false;
+    };
+    crate::hud_misc::radio_with_place(
+        g,
+        eng,
+        slot,
+        &file,
+        "",
+        None,
+        i16::try_from(pitch).unwrap_or(PITCH_NORM as i16),
+    );
+    let bot_index = eng.client_edict(slot).index.min(u16::from(u8::MAX)) as u8;
+    let team = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team);
+    for listener in 0..eng.max_clients() {
+        let Some(other) = g.players.get(usize::from(listener)).and_then(Option::as_ref) else {
+            continue;
+        };
+        let hears = if eng
+            .ent(eng.client_edict(listener))
+            .is_some_and(|v| v.flags & FL_SPECTATOR != 0)
+        {
+            other
+                .obs
+                .target
+                .and_then(|t| g.players.get(usize::from(t)).and_then(Option::as_ref))
+                .is_some_and(|t| Some(t.team) == team)
+        } else {
+            Some(other.team) == team
+        };
+        if hears {
+            eng.send_usermsg(
+                MsgDest::One(listener),
+                &CsUserMsg::BotVoice { active: true, player: bot_index },
+            );
+        }
+    }
+    g.bots.voice_end[usize::from(slot)] = eng.time() + f64::from(duration) + 1.0;
+    true
+}
+
+/// `BotVoice(0, bot)` to everyone for each bot whose phrase has ended or that has died
+/// (mp.dll `0x100293A0`).
+fn stop_finished_voices(g: &mut GameState, eng: &mut EngineApi<'_>, now: f64) {
+    for slot in 0..MAX_PLAYERS {
+        let end = g.bots.voice_end[slot];
+        if end <= 0.0 {
+            continue;
+        }
+        let alive = g.players[slot].as_ref().is_some_and(|p| p.alive);
+        if now >= end || !alive {
+            g.bots.voice_end[slot] = 0.0;
+            let bot_index = eng.client_edict(slot as u8).index.min(u16::from(u8::MAX)) as u8;
+            eng.send_usermsg(
+                MsgDest::All,
+                &CsUserMsg::BotVoice { active: false, player: bot_index },
+            );
+        }
+    }
+}
+
 fn dispatch_bot_radio(
     g: &mut GameState,
     eng: &mut EngineApi<'_>,
@@ -2679,7 +2840,10 @@ fn dispatch_bot_radio(
     }
     g.bots.last_team_radio_time[team_idx] = now;
 
-    if let Some((sentence, text)) = crate::hud_misc::radio_payload(out_radio.message.alias()) {
+    let spoke = bot_speak(g, eng, slot, pitch, out_radio);
+    if !spoke
+        && let Some((sentence, text)) = crate::hud_misc::radio_payload(out_radio.message.alias())
+    {
         crate::hud_misc::radio_with_place(
             g,
             eng,
@@ -2738,6 +2902,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     }
 
     let now_f32 = now as f32;
+    stop_finished_voices(g, eng, now);
     let frame_dt = f64::from(eng.frametime()).clamp(0.001, 0.1);
     g.bots.sound_events.retain(|s| now_f32 - s.time <= 2.5);
     g.bots.incoming_radios.retain(|r| now_f32 - r.time <= 4.0);
