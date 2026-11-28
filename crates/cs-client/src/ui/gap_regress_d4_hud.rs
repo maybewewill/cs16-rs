@@ -25,6 +25,10 @@ fn collect_shape_rects_and_colors(
     shapes: &[egui::epaint::ClippedShape],
 ) -> Vec<(Rect, Option<Color32>, Option<String>)> {
     let mut out = Vec::new();
+    // HUD text is hinted atlas glyph meshes (not egui text shapes); the painter records each run.
+    for run in crate::ui::vgui2::fallback_text::take_painted() {
+        out.push((run.rect, Some(run.color), Some(run.text)));
+    }
     for clipped in shapes {
         match &clipped.shape {
             Shape::Text(t) => {
@@ -189,6 +193,7 @@ fn gap_180_target_id_team_colors_health_label_and_multiline_centerid() {
     //    for `hud_centerid = true` (centered below crosshair) and uses TEAM_T_COLOR for T friend.
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
     let ctx = egui::Context::default();
+    let _ = crate::ui::vgui2::fallback_text::take_painted();
     ctx.begin_pass(egui::RawInput {
         screen_rect: Some(screen),
         ..Default::default()
@@ -397,7 +402,8 @@ fn gap_184_hud_chat_notify_killfeed_stride_no_overlap_at_1080p_1440p() {
     for (w, h) in [(1920.0f32, 1080.0f32), (2560.0f32, 1440.0f32)] {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
         let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput {
+        let _ = crate::ui::vgui2::fallback_text::take_painted();
+    ctx.begin_pass(egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
         });

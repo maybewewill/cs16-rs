@@ -149,6 +149,12 @@ fn bayer4x4(p: vec2<f32>) -> f32 {
     return m[idx] / 16.0;
 }
 
+// Colour-less fragment stage of the sky-face depth mask (GAP-136); the colour write mask is empty.
+@fragment
+fn fs_depth_only(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var uv = in.uv;
@@ -214,7 +220,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(final_rgb * ent.color.a, 1.0);
     }
     if ent_mode == 4 {
-        return vec4<f32>(final_rgb, albedo.a * in.alpha * ent.color.a);
+        // The baked vertex alpha only stands in for the entity blend when the entity draws as
+        // `kRenderNormal`; here `ent.color.a` is the networked renderamt, so applying both
+        // would square it.
+        return vec4<f32>(final_rgb, albedo.a * ent.color.a);
     }
     return vec4<f32>(final_rgb, albedo.a * in.alpha);
 }
