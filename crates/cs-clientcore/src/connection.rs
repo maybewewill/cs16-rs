@@ -1146,8 +1146,11 @@ impl<T: PacketTransport> Connection<T> {
                 self.demo_clock,
             );
             self.recorder = Some(rec);
+            // No `clc_delta` is sent until the uncompressed update arrives, so the server keeps
+            // sending uncompressed entity updates (see `send_netchan_packet`).
             self.record_fullupdate_pending = true;
-            self.delta_clear();
+            self.last_entity_seq = None;
+            self.forced_delta_seq = None;
             return;
         }
         let mut rec = DemoRecorder::new(map_name, dir, map_crc, 48);
@@ -1166,25 +1169,18 @@ impl<T: PacketTransport> Connection<T> {
         rec.finish().map(Some)
     }
 
-    /// Feeds one inbound stream to the signon spool and the live recorder.
-    fn archive_stream(
+    /// Parses, records and handles one inbound `svc_*` stream; true when it did not parse to
+    /// its end.
+    fn process_stream(
         &mut self,
         now: f64,
         stream: &[u8],
-        messages: &[SvcMessage],
         snap: &(DemoNetMsgInfo, [i32; 7]),
-    ) {
-        // A new `svc_serverinfo` starts a new sign-on: the spool is reopened empty.
-        let new_signon = stream.first() == Some(&cs_proto48::messages::svc::SERVERINFO);
-        if new_signon {
-            self.signon_spool.clear();
-        }
-        let in_signon = self.state != ConnState::InGame;
-        if in_signon || new_signon {
-            self.signon_spool
-                .record(now, stream, snap.0.clone(), snap.1);
-        }
+    ) -> bool {
+        let (messages, error) = parse_svc_stream_partial(stream, &mut self.ctx);
         if let Some(rec) = self.recorder.as_mut() {
+            // `CL_ParseServerMessage`: while `record` waits for its first uncompressed entity
+            // update (`CL_ParsePacketEntities` clears the flag) no frame is written.
             if rec.is_waiting_full_update()
                 && messages
                     .iter()
@@ -1192,8 +1188,26 @@ impl<T: PacketTransport> Connection<T> {
             {
                 rec.release_full_update_wait();
             }
-            rec.record_svc_packet(now, in_signon, stream, snap.0.clone(), snap.1);
+            rec.record_svc_packet(
+                now,
+                self.state != ConnState::InGame,
+                stream,
+                snap.0.clone(),
+                snap.1,
+            );
         }
+        for message in messages {
+            self.opcode_log.push(message.opcode());
+            self.log_message(&message);
+            self.handle_svc(message, now);
+        }
+        // The signon spool (`demoheader.dmf`) takes the stream after it was handled, while the
+        // client is not yet active: the packet that completes the sign-on is not spooled.
+        if self.state != ConnState::InGame {
+            self.signon_spool
+                .record(now, stream, snap.0.clone(), snap.1);
+        }
+        error.is_some()
     }
 
     fn build_demo_info(&self, now: f64) -> (DemoNetMsgInfo, [i32; 7]) {
@@ -1356,14 +1370,7 @@ impl<T: PacketTransport> Connection<T> {
         let rec_snap = self.build_demo_info(now);
         let streams = std::iter::once(incoming.payload).chain(incoming.completed_normal_stream);
         for stream in streams {
-            let (messages, error) = parse_svc_stream_partial(&stream, &mut self.ctx);
-            self.archive_stream(now, &stream, &messages, &rec_snap);
-            failed |= error.is_some();
-            for message in messages {
-                self.opcode_log.push(message.opcode());
-                self.log_message(&message);
-                self.handle_svc(message, now);
-            }
+            failed |= self.process_stream(now, &stream, &rec_snap);
         }
         if self.opcode_log.len() > 2 * OPCODE_LOG_CAPACITY {
             self.opcode_log.drain(..OPCODE_LOG_CAPACITY);
@@ -1435,6 +1442,8 @@ impl<T: PacketTransport> Connection<T> {
                 }
                 self.signon_progress = Some(now);
                 self.view_entity = None;
+                // `CL_ParseServerInfo` reopens `demoheader.dmf` empty.
+                self.signon_spool.clear();
                 if let Some(rec) = self.recorder.as_mut() {
                     rec.set_map_info(&info.map_path, &info.game_dir, info.map_crc);
                 }
@@ -1772,6 +1781,7 @@ impl<T: PacketTransport> Connection<T> {
     /// Drops everything that belongs to the previous map before a `reconnect` sign-on. The
     /// channel, user infos, stats, opcode log, cvars and the caller's `force_delta_seq` stay.
     fn forget_map(&mut self) {
+        self.record_fullupdate_pending = false;
         self.entities.clear();
         self.frames.reset();
         self.predict.reset();
@@ -1920,6 +1930,7 @@ impl<T: PacketTransport> Connection<T> {
 
         if let Some(seq) = self.forced_delta_seq.or(self.last_entity_seq)
             && !self.delta_suppressed
+            && !self.record_fullupdate_pending
         {
             write_clc_delta(&mut unreliable, seq);
         }
@@ -2208,14 +2219,12 @@ mod fx_tests {
 
     /// Parses one inbound stream the way `handle_netchan` does: archive it, then handle it.
     fn gap121_feed(conn: &mut Connection<cs_transport::LoopbackEndpoint>, now: f64, bytes: &[u8]) {
-        let (messages, error) = parse_svc_stream_partial(bytes, &mut conn.ctx);
-        assert!(error.is_none(), "fixture stream parses: {error:?}");
         let snap = conn.build_demo_info(now);
-        conn.archive_stream(now, bytes, &messages, &snap);
         conn.demo_clock = now;
-        for m in messages {
-            conn.handle_svc(m, now);
-        }
+        assert!(
+            !conn.process_stream(now, bytes, &snap),
+            "fixture stream parses to its end"
+        );
     }
 
     fn gap121_serverinfo_stream() -> Vec<u8> {
@@ -2264,7 +2273,8 @@ mod fx_tests {
         // First uncompressed update ends the sign-on.
         gap121_feed(&mut conn, 100.4, &gap121_entity_stream(false));
         assert_eq!(conn.state, ConnState::InGame);
-        assert_eq!(conn.signon_spool.len(), 3);
+        // The packet that completes the sign-on is not spooled (`state == 5` after the parse).
+        assert_eq!(conn.signon_spool.len(), 2);
         let pending_before = conn.chan.as_ref().unwrap().pending_reliable_bytes();
 
         // `record` typed in game.
@@ -2298,14 +2308,14 @@ mod fx_tests {
         let loading = &demo.directory[0];
         assert_eq!(loading.description, "LOADING");
         assert_eq!(loading.entry_type, 0);
-        // serverinfo + print + first full update, then the section terminator.
-        assert_eq!(loading.frames.len(), 4);
+        // serverinfo + print, then the section terminator.
+        assert_eq!(loading.frames.len(), 3);
         assert!(
-            loading.frames[..3]
+            loading.frames[..2]
                 .iter()
                 .all(|f| f.frame_type_raw == 0 && matches!(f.data, DemoFrameData::NetMsg(_)))
         );
-        assert!(matches!(loading.frames[3].data, DemoFrameData::NextSection));
+        assert!(matches!(loading.frames[2].data, DemoFrameData::NextSection));
         let play = &demo.directory[1];
         assert_eq!(play.description, "Playback");
         assert!(matches!(play.frames[0].data, DemoFrameData::DemoStart));
@@ -2341,7 +2351,7 @@ mod fx_tests {
         cs_proto48::messages::write_svc_print(&mut pw, "old map\n");
         gap121_feed(&mut conn, 1.1, pw.as_slice());
         gap121_feed(&mut conn, 1.2, &gap121_entity_stream(false));
-        assert_eq!(conn.signon_spool.len(), 3);
+        assert_eq!(conn.signon_spool.len(), 2);
         // A level change while in game: the next serverinfo clears the spool first.
         gap121_feed(&mut conn, 50.0, &gap121_serverinfo_stream());
         assert_eq!(conn.signon_spool.len(), 1);

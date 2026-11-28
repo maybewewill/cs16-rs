@@ -510,6 +510,7 @@ pub struct DemoPlayer {
     timedemo_mode: bool,
     timedemo_frames: u64,
     timedemo_elapsed: f64,
+    force_hltv: bool,
 }
 
 fn make_fx_env<'a>(
@@ -585,6 +586,7 @@ impl DemoPlayer {
             timedemo_mode: false,
             timedemo_frames: 0,
             timedemo_elapsed: 0.0,
+            force_hltv: false,
         };
 
         for f in &signon_frames {
@@ -611,6 +613,20 @@ impl DemoPlayer {
         } else {
             &self.demo.header.map_name
         }
+    }
+
+    /// `dem_forcehltv`: the demo is shown as an HLTV demo whatever its header says.
+    pub fn force_hltv(&self) -> bool {
+        self.force_hltv
+    }
+
+    pub fn set_force_hltv(&mut self, force: bool) {
+        self.force_hltv = force;
+    }
+
+    /// `dem_save`: the demo as `HLDEMO` bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        write_demo(&self.demo)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1199,7 +1215,7 @@ mod tests {
         write_svc_setangle(&mut pw, Vec3::new(0.0, 10.0, 0.0));
         cs_proto48::messages::write_svc_addangle(&mut pw, 30.0);
         let mut decal = vec![cs_proto48::messages::svc::DECALNAME, 7];
-        decal.extend_from_slice(b"{shot1 ");
+        decal.extend_from_slice(b"{shot1\0");
         pw.write_bytes(&decal);
         rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
         let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
@@ -1216,5 +1232,41 @@ mod tests {
             player.precache().decals.get(&7).map(|e| e.name.as_str()),
             Some("{shot1")
         );
+    }
+
+    #[test]
+    fn gap_121_dem_save_roundtrips_and_dem_forcehltv_is_held_by_the_player() {
+        let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 16,
+                player_slot: 0,
+                is_deathmatch: true,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_print(&mut pw, "hello\n");
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
+        assert!(!player.force_hltv());
+        player.set_force_hltv(true);
+        assert!(player.force_hltv());
+        let saved = player.to_bytes().expect("dem_save bytes");
+        let again = DemoPlayer::from_bytes(&saved).expect("the saved demo plays");
+        assert_eq!(again.map_name(), "maps/de_dust2.bsp");
+        assert!((again.total_duration() - player.total_duration()).abs() < 1e-6);
     }
 }
