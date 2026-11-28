@@ -235,6 +235,10 @@ pub struct ImportOptions {
     pub max_amxx_plugin_bytes: usize,
     /// Whether to copy found custom `.amxx` binaries into `<out_dir>/plugins/` (default `true`).
     pub copy_custom_binaries: bool,
+    /// Optional root directory containing native `cs16-rs` assets (`mods/community/*.py`,
+    /// `mods/std/*`, `configs/lang/*.toml`) to stage alongside migrated configs. When `None`,
+    /// the migrator checks the current working directory and executable directory.
+    pub native_assets_dir: Option<PathBuf>,
 }
 
 impl Default for ImportOptions {
@@ -243,6 +247,7 @@ impl Default for ImportOptions {
             max_config_file_bytes: MAX_CONFIG_FILE_BYTES,
             max_amxx_plugin_bytes: MAX_AMXX_PLUGIN_BYTES,
             copy_custom_binaries: true,
+            native_assets_dir: None,
         }
     }
 }
@@ -665,9 +670,30 @@ fn finalize_native_mod_order(parsed: &mut ParsedPluginsIni) {
     parsed.native_mods_enabled = ordered;
 }
 
+/// Maps a canonical native replacement identifier (from `[native].enabled`) to its relative
+/// path from `configs/plugins.toml` (never pointing at blanket `mods/` or `mods/gamemodes/`).
+pub fn native_mod_rel_path(native_mod: &str) -> String {
+    let trimmed = native_mod.trim();
+    match trimmed {
+        "std_admin" => "../mods/std/admin".to_string(),
+        "std_mapmanager" => "../mods/std/mapmanager".to_string(),
+        "std_statsx" => "../mods/std/statsx".to_string(),
+        "std_restmenu" => "../mods/std/restmenu".to_string(),
+        other if other.starts_with("../") || other.starts_with("./") => other.to_string(),
+        other if other.contains('/') => format!("../mods/{other}"),
+        other if other.to_ascii_lowercase().ends_with(".py") => {
+            format!("../mods/community/{other}")
+        }
+        other => format!("../mods/{other}"),
+    }
+}
+
 /// Renders `configs/plugins.toml` compatible with [`crate::ServerModHost::load_plugins_toml`].
 ///
-/// - Stock AMX Mod X plugins auto-mapped to native `cs16-rs` modules are listed under `[native]`.
+/// - Stock AMX Mod X plugins auto-mapped to native `cs16-rs` modules are emitted as explicit
+///   `mods = [...]` paths (`../mods/std/*` and `../mods/community/*.py`) as well as under
+///   `[native].enabled`, never emitting a blanket `mods_dir = "../mods"` that would auto-load
+///   conflicting `mods/gamemodes/*` overhauls.
 /// - Enabled custom `.amxx` plugins whose binaries are present (`binary_copied == true`) are
 ///   emitted under `[amxx]` as a single-line `amxx = ["../plugins/<custom>.amxx", ...]` array so
 ///   `ServerModHost::load_plugins_toml("<out>/configs/plugins.toml")` mounts them immediately.
@@ -681,7 +707,15 @@ pub fn render_plugins_toml(parsed: &ParsedPluginsIni) -> String {
     out.push_str("# Custom third-party .amxx plugins remain mounted under [amxx] on cs-amxx.\n\n");
 
     if !parsed.native_mods_enabled.is_empty() {
-        out.push_str("mods_dir = \"../mods\"\n\n");
+        let explicit_mods: Vec<String> = parsed
+            .native_mods_enabled
+            .iter()
+            .map(|m| native_mod_rel_path(m))
+            .collect();
+        out.push_str(&format!(
+            "mods = {}\n\n",
+            format_toml_string_array(&explicit_mods)
+        ));
     }
 
     out.push_str("[native]\n");
@@ -1620,6 +1654,17 @@ mod fs_import {
         report.custom_amxx_plugins = parsed_plugins.custom_amxx;
         report.disabled_plugins = parsed_plugins.disabled;
 
+        // 2b. Copy native `mods/community/*.py`, enabled `mods/std/*`, and `configs/lang/*.toml`
+        // from the cs16-rs distribution bundle into `out_dir` (never auto-copying `mods/gamemodes`).
+        if let Some(native_root) = discover_native_assets_root(opts.native_assets_dir.as_deref()) {
+            copy_native_bundle_assets(
+                &native_root,
+                out_dir,
+                &report.native_mods_enabled,
+                &mut report.written_files,
+            )?;
+        }
+
         // 3. configs/maps.ini + mapcycle.txt -> configs/maps.toml & mapcycle.txt
         let maps_from_ini = if let Some(ref cfg_dir) = configs_src_verified {
             let p = cfg_dir.join("maps.ini");
@@ -1922,6 +1967,140 @@ mod fs_import {
             path: path.display().to_string(),
             message: e.to_string(),
         })
+    }
+
+    fn discover_native_assets_root(explicit: Option<&Path>) -> Option<PathBuf> {
+        if let Some(dir) = explicit {
+            return dir.is_dir().then(|| dir.to_path_buf());
+        }
+        let mut candidates = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            candidates.push(parent.to_path_buf());
+        }
+        candidates.into_iter().find(|cand| {
+            cand.join("mods").join("community").is_dir()
+                || cand.join("configs").join("lang").is_dir()
+        })
+    }
+
+    fn same_existing_path(a: &Path, b: &Path) -> bool {
+        match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+    }
+
+    fn copy_file_if_distinct(
+        src: &Path,
+        dst: &Path,
+        written: &mut Vec<PathBuf>,
+    ) -> Result<(), ImportError> {
+        if same_existing_path(src, dst) {
+            return Ok(());
+        }
+        if let Some(parent) = dst.parent() {
+            create_dir_all_checked(parent)?;
+        }
+        let bytes = fs::read(src).map_err(|e| ImportError::Io {
+            path: src.display().to_string(),
+            message: e.to_string(),
+        })?;
+        write_file_checked(dst, &bytes)?;
+        written.push(dst.to_path_buf());
+        Ok(())
+    }
+
+    fn copy_dir_recursive_safe(
+        src_dir: &Path,
+        dst_dir: &Path,
+        written: &mut Vec<PathBuf>,
+    ) -> Result<(), ImportError> {
+        create_dir_all_checked(dst_dir)?;
+        for entry in read_dir_sorted(src_dir)? {
+            let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') || matches!(name, "target" | "src" | "client") {
+                continue;
+            }
+            let dst = dst_dir.join(name);
+            if entry.is_dir() {
+                copy_dir_recursive_safe(&entry, &dst, written)?;
+            } else if entry.is_file() {
+                copy_file_if_distinct(&entry, &dst, written)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_native_bundle_assets(
+        native_root: &Path,
+        out_dir: &Path,
+        native_mods_enabled: &[String],
+        written: &mut Vec<PathBuf>,
+    ) -> Result<(), ImportError> {
+        // 1. Copy `mods/community/*.py` into `<out_dir>/mods/community/`.
+        let community_src = native_root.join("mods").join("community");
+        if community_src.is_dir() {
+            let community_dst = out_dir.join("mods").join("community");
+            for entry in read_dir_sorted(&community_src)? {
+                if entry.is_file()
+                    && entry
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("py"))
+                    && let Some(fname) = entry.file_name()
+                {
+                    copy_file_if_distinct(&entry, &community_dst.join(fname), written)?;
+                }
+            }
+        }
+
+        // 2. Copy `configs/lang/*.toml` into `<out_dir>/configs/lang/` (preserving imported files).
+        let lang_src = native_root.join("configs").join("lang");
+        if lang_src.is_dir() {
+            let lang_dst = out_dir.join("configs").join("lang");
+            for entry in read_dir_sorted(&lang_src)? {
+                if entry.is_file()
+                    && entry
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+                    && let Some(fname) = entry.file_name()
+                {
+                    if fname == "amxx_imported.toml" {
+                        continue;
+                    }
+                    copy_file_if_distinct(&entry, &lang_dst.join(fname), written)?;
+                }
+            }
+        }
+
+        // 3. Copy enabled standard native packages (`mods/std/<name>`) when present, NEVER
+        // auto-copying `mods/gamemodes/*`.
+        for native_mod in native_mods_enabled {
+            let std_subdir = match native_mod.as_str() {
+                "std_admin" => Some("admin"),
+                "std_mapmanager" => Some("mapmanager"),
+                "std_statsx" => Some("statsx"),
+                "std_restmenu" => Some("restmenu"),
+                _ => None,
+            };
+            if let Some(sub) = std_subdir {
+                let src_mod = native_root.join("mods").join("std").join(sub);
+                if src_mod.join("mod.toml").is_file() {
+                    let dst_mod = out_dir.join("mods").join("std").join(sub);
+                    copy_dir_recursive_safe(&src_mod, &dst_mod, written)?;
+                }
+            }
+        }
+
+        Ok(())
     }
 }
 

@@ -4,7 +4,8 @@ import {
   hydrateAssetsFromDb,
   mountFromDirectoryPicker,
   mountFromDropEvent,
-  mountFromFileList
+  mountFromFileList,
+  mountFromZipFile
 } from './vfs_loader.js';
 import { WebGameTransport, WebRtcGuestTransport, WebRtcHostHub } from './transport.js';
 import { WebInputController } from './input.js';
@@ -376,15 +377,32 @@ async function main() {
         mountFromFileList(
           files,
           (p, b) => cs16Web.mountFile?.(p, b),
-          (n, cur) => setAssetStatus(`Reading ${n}: ${cur}`)
+          (n, cur) => setAssetStatus(`Reading ${n}: ${cur}`),
+          (zipBytes) => cs16Web.mountZip?.(zipBytes) ?? 0
         )
       ).catch((err) => setAssetStatus(`Import failed: ${err.message}`));
     }
   });
 
+  const zipInput = document.getElementById('zip-file-input');
+  document.getElementById('btn-pick-zip')?.addEventListener('click', () => zipInput?.click());
+  zipInput?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      mountBatch(
+        mountFromZipFile(
+          file,
+          (p, b) => cs16Web.mountFile?.(p, b),
+          (n, cur) => setAssetStatus(`Extracting ${n}: ${cur}`),
+          (zipBytes) => cs16Web.mountZip?.(zipBytes) ?? 0
+        )
+      ).catch((err) => setAssetStatus(`ZIP import failed: ${err.message}`));
+    }
+  });
+
   document.getElementById('btn-clear-cache')?.addEventListener('click', async () => {
     await clearAssetDb();
-    setAssetStatus('IndexedDB cache cleared');
+    setAssetStatus('Asset cache cleared (OPFS/IndexedDB)');
   });
 
   window.addEventListener('dragover', (e) => e.preventDefault());
@@ -394,7 +412,8 @@ async function main() {
       mountFromDropEvent(
         e,
         (p, b) => cs16Web.mountFile?.(p, b),
-        (n, cur) => setAssetStatus(`Dropped ${n}: ${cur}`)
+        (n, cur) => setAssetStatus(`Dropped ${n}: ${cur}`),
+        (zipBytes) => cs16Web.mountZip?.(zipBytes) ?? 0
       )
     ).catch((err) => setAssetStatus(`Drop failed: ${err.message}`));
   });

@@ -1245,6 +1245,7 @@ fn register_v1_natives(linker: &mut Linker<HostCallState>) -> Result<(), wasmi::
                 let id = s.next_local_timer_id;
                 s.next_local_timer_id = s.next_local_timer_id.wrapping_add(1).max(1);
                 s.timers.push(TimerRequest {
+                    local_id: id,
                     delay_ms: delay_ms as u32,
                     repeat: false,
                     cb_id,
@@ -1268,6 +1269,7 @@ fn register_v1_natives(linker: &mut Linker<HostCallState>) -> Result<(), wasmi::
                 let id = s.next_local_timer_id;
                 s.next_local_timer_id = s.next_local_timer_id.wrapping_add(1).max(1);
                 s.timers.push(TimerRequest {
+                    local_id: id,
                     delay_ms: interval_ms as u32,
                     repeat: true,
                     cb_id,
@@ -1283,13 +1285,15 @@ fn register_v1_natives(linker: &mut Linker<HostCallState>) -> Result<(), wasmi::
         HOST_MODULE,
         "timer_cancel",
         |mut caller: Caller<'_, HostCallState>, timer_id: i32| -> i32 {
-            if !caller.data().has_perm(Permission::Timers) {
+            if !caller.data().has_perm(Permission::Timers) || timer_id <= 0 {
                 return -1;
             }
             let Ok(id) = u32::try_from(timer_id) else {
                 return -1;
             };
-            caller.data_mut().cancel_timers.push(id);
+            let s = caller.data_mut();
+            s.timers.retain(|t| t.local_id != id);
+            s.cancel_timers.push(id);
             0
         },
     )?;

@@ -1325,3 +1325,200 @@ fn string_float_and_event_message_natives() {
     assert_eq!(vm.read_cell(out_cmp as i32).unwrap(), 1);
     assert_eq!(vm.read_cell(ev_fired as i32).unwrap(), 1);
 }
+
+#[test]
+fn gap_202_repeating_set_task_and_execute_forward_do_not_leak_heap() {
+    let mut d = DataBuilder::new();
+    let s_name = d.add_str("HeapLeakGuard");
+    let s_ver = d.add_str("1.0");
+    let s_auth = d.add_str("test");
+    let s_cb = d.add_str("on_tick");
+    let s_flag_b = d.add_str("b");
+    let s_fwd_name = d.add_str("on_ping");
+    let s_payload = d.add_str("repeating_forward_payload_0123456789abcdef");
+    // 16-cell array parameter (64 bytes per tick; 1,000 ticks = 64 KiB >> 4 KiB AMX heap).
+    let arr_data = d.add_cells(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    let tick_count = d.add_cell(0);
+    let fwd_count = d.add_cell(0);
+    let fwd_handle = d.add_cell(0);
+    let fwd_ret = d.add_cell(0);
+
+    let mut c = CodeBuilder::new(&[
+        "register_plugin",
+        "set_task",
+        "CreateMultiForward",
+        "ExecuteForward",
+    ]);
+
+    c.begin_public("plugin_init");
+    c.call_native(
+        "register_plugin",
+        &[
+            Arg::Const(s_name as i32),
+            Arg::Const(s_ver as i32),
+            Arg::Const(s_auth as i32),
+        ],
+    );
+    // set_task(0.05, "on_tick", 77, arr_data, 16, "b", 0)
+    c.call_native(
+        "set_task",
+        &[
+            Arg::Const(0.05f32.to_bits() as i32),
+            Arg::Const(s_cb as i32),
+            Arg::Const(77),
+            Arg::Const(arr_data as i32),
+            Arg::Const(16),
+            Arg::Const(s_flag_b as i32),
+            Arg::Const(0),
+        ],
+    );
+    // CreateMultiForward("on_ping", ET_IGNORE=0, FP_STRING=2)
+    c.call_native(
+        "CreateMultiForward",
+        &[Arg::Const(s_fwd_name as i32), Arg::Const(0), Arg::Const(2)],
+    );
+    c.store_pri(fwd_handle);
+    c.ret_const(0);
+
+    c.begin_public("on_tick");
+    c.inc_mem(tick_count);
+    // Also exercise nested ExecuteForward with a string arg inside each task callback.
+    c.load_pri(fwd_handle);
+    c.call_native(
+        "ExecuteForward",
+        &[
+            Arg::Pri,
+            Arg::Const(fwd_ret as i32),
+            Arg::Const(s_payload as i32),
+        ],
+    );
+    c.ret_const(0);
+
+    c.begin_public("on_ping");
+    c.inc_mem(fwd_count);
+    c.ret_const(0);
+
+    let amxx = c.build(&d, &[]);
+    let (mut server, pending) = spawn_test_server(
+        vec![("heap_guard.amxx".to_string(), amxx)],
+        ServerMap::stub("de_dust2"),
+    );
+
+    let initial_hlw = server.game().game.runtime().plugins[0].vm.heap_low_water();
+
+    // Advance 1,000 repeating task ticks (~64 KiB array args + ~172 KiB forward string args
+    // against a 4 KiB AMX heap). Before GAP-202 fix this hit AmxError::OutOfMemory after ~50 ticks.
+    let mut net = NullTransport;
+    for i in 1..=1_000 {
+        server.frame(&mut net, 0.06 * f64::from(i));
+    }
+
+    let vm = &server.game().game.runtime().plugins[0].vm;
+    let ticks = vm.read_cell(tick_count as i32).unwrap();
+    let fwds = vm.read_cell(fwd_count as i32).unwrap();
+    assert!(ticks >= 900, "expected >=900 repeating task ticks, got {ticks}");
+    assert_eq!(fwds, ticks, "every ExecuteForward inside on_tick should fire");
+    assert_eq!(
+        vm.heap_mark(),
+        initial_hlw,
+        "VM heap pointer must return to low-water mark after top-level exec"
+    );
+
+    // Also verify nested loop calling ExecuteForward 500 times inside a single public call
+    // does not OOM mid-exec.
+    run_with_eng(&mut server, &pending, move |g, eng| {
+        let mut rt = std::mem::replace(g.runtime_mut(), AmxxRuntime::new());
+        let hooks = &mut NoCsHooks;
+        for _ in 0..500 {
+            rt.call_public(0, eng, hooks, "on_tick", &[0, 77]).unwrap();
+        }
+        *g.runtime_mut() = rt;
+    });
+    let vm_after = &server.game().game.runtime().plugins[0].vm;
+    assert_eq!(vm_after.read_cell(tick_count as i32).unwrap(), ticks + 500);
+    assert_eq!(vm_after.read_cell(fwd_count as i32).unwrap(), fwds + 500);
+    assert_eq!(vm_after.heap_mark(), initial_hlw);
+}
+
+#[test]
+fn gap_246_op_float_round_modes_and_native_parity() {
+    // Emit a Pawn function `vm_round(Float:x, mode)` that executes OP_FLOAT_ROUND directly
+    // (reading args at stk+4 / stk+8) and `nat_round(Float:x, mode)` calling `floatround`.
+    // Stack layout on entry after PROC (frm = stk):
+    //   param 0 (`x`) is at [frm+12], param 1 (`mode`) is at [frm+16].
+    // OP_FLOAT_ROUND reads [stk+4] = a, [stk+8] = mode -> push mode, push x, push 8, OP_FLOAT_ROUND, STACK 12.
+    let mut c = CodeBuilder::new(&["floatround"]);
+
+    c.begin_public("vm_round");
+    // push mode (param 1)
+    c.cells.extend_from_slice(&[
+        OP_LOAD_S_PRI,
+        16,
+        OP_PUSH_PRI,
+        // push x (param 0)
+        OP_LOAD_S_PRI,
+        12,
+        OP_PUSH_PRI,
+        // push param byte count (8)
+        OP_PUSH_C,
+        8,
+        OP_FLOAT_ROUND,
+        OP_STACK,
+        12,
+        OP_RETN,
+    ]);
+
+    c.begin_public("nat_round");
+    c.call_native("floatround", &[Arg::Param(0), Arg::Param(1)]);
+    c.cells.push(OP_RETN);
+
+    let d = DataBuilder::new();
+    let amxx = c.build(&d, &[]);
+    let (mut server, pending) = spawn_test_server(
+        vec![("round.amxx".to_string(), amxx)],
+        ServerMap::stub("de_dust2"),
+    );
+
+    // (input, mode, expected)
+    // mode 0 = floatround_round, mode 1 = floor, mode 2 = ceil, mode 3 = tozero (trunc)
+    let cases: &[(f32, i32, i32)] = &[
+        (-2.5, 3, -2),
+        (-2.3, 3, -2),
+        (-2.7, 3, -2),
+        (2.5, 3, 2),
+        (2.7, 3, 2),
+        (-2.5, 0, -3),
+        (-2.3, 0, -2),
+        (-2.7, 0, -3),
+        (2.5, 0, 3),
+        (2.3, 0, 2),
+        (-2.3, 1, -3),
+        (2.7, 1, 2),
+        (-2.7, 2, -2),
+        (2.3, 2, 3),
+    ];
+
+    run_with_eng(&mut server, &pending, move |g, eng| {
+        let mut rt = std::mem::replace(g.runtime_mut(), AmxxRuntime::new());
+        let hooks = &mut NoCsHooks;
+        for &(val, mode, expected) in cases {
+            let bits = val.to_bits() as i32;
+            let vm_res = rt
+                .call_public(0, eng, hooks, "vm_round", &[bits, mode])
+                .unwrap();
+            let nat_res = rt
+                .call_public(0, eng, hooks, "nat_round", &[bits, mode])
+                .unwrap();
+            assert_eq!(
+                vm_res,
+                Some(expected),
+                "OP_FLOAT_ROUND({val}, mode={mode}) expected {expected}, got {vm_res:?}"
+            );
+            assert_eq!(
+                nat_res, vm_res,
+                "OP_FLOAT_ROUND({val}, mode={mode}) must match floatround native"
+            );
+        }
+        *g.runtime_mut() = rt;
+    });
+}

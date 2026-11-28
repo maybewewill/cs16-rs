@@ -676,3 +676,141 @@ fn auto_download_verifies_sha256_enforces_prompt_and_skips_original_clients() {
     let errs = bad_transfer.take_errors();
     assert!(matches!(errs.as_slice(), [TransferError::ShaMismatch { .. }]));
 }
+
+#[test]
+fn gap_201_wasm_timer_cancel_cancels_host_scheduled_timer_across_multiple_mods() {
+    // Load two WASM mods so mod_b's local timer IDs (1, 2, 3) differ from host global timer IDs
+    // (3, 4, 5). Verify mod_b cancelling timer 1 cancels ONLY mod_b's timer 1, leaving mod_a's
+    // timer 1 and mod_b's timer 2 intact, and that repeating timers can cancel themselves.
+    let wat_mod_a = r#"(module
+        (import "cs16_mod" "timer_after" (func $timer_after (param i32 i32 i32) (result i32)))
+        (import "cs16_mod" "cvar_set_str" (func $cvar_set (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 16) "test_a_ok")
+        (data (i32.const 32) "fired")
+        (func (export "cs_mod_init") (result i32)
+            (drop (call $timer_after (i32.const 50) (i32.const 10) (i32.const 0)))
+            (drop (call $timer_after (i32.const 50) (i32.const 11) (i32.const 0)))
+            (i32.const 0)
+        )
+        (func (export "cs_mod_timer") (param $cb i32) (param $arg i32) (result i32)
+            (if (i32.eq (local.get $cb) (i32.const 10))
+                (then (drop (call $cvar_set (i32.const 16) (i32.const 9) (i32.const 32) (i32.const 5))))
+            )
+            (i32.const 0)
+        )
+    )"#;
+
+    let wat_mod_b = r#"(module
+        (import "cs16_mod" "timer_after" (func $timer_after (param i32 i32 i32) (result i32)))
+        (import "cs16_mod" "timer_repeat" (func $timer_repeat (param i32 i32 i32) (result i32)))
+        (import "cs16_mod" "timer_cancel" (func $timer_cancel (param i32) (result i32)))
+        (import "cs16_mod" "cvar_set_str" (func $cvar_set (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (global $t1 (mut i32) (i32.const 0))
+        (global $t_rep (mut i32) (i32.const 0))
+        (global $rep_hits (mut i32) (i32.const 0))
+        (data (i32.const 16) "test_b_bad")
+        (data (i32.const 32) "test_b_ok")
+        (data (i32.const 48) "test_b_rep")
+        (data (i32.const 64) "yes")
+        (data (i32.const 72) "1")
+        (data (i32.const 76) "2")
+        (data (i32.const 80) "3")
+        (func (export "cs_mod_init") (result i32)
+            ;; Note: GoldSrc sv.time starts at 1.0s; schedule t1 at 1.25s and t2 at 1.05s
+            ;; so t2 fires first and cancels t1 while t1 is pending in ServerModHost::timers.
+            ;; Timer 1 (local_id=1, global_id=3): should be cancelled before firing at 1250ms
+            (global.set $t1 (call $timer_after (i32.const 1250) (i32.const 1) (i32.const 0)))
+            ;; Timer 2 (local_id=2, global_id=4): fires at 1050ms and cancels $t1
+            (drop (call $timer_after (i32.const 1050) (i32.const 2) (i32.const 0)))
+            ;; Timer 3 (local_id=3, global_id=5): repeating every 60ms, self-cancels on 2nd hit
+            (global.set $t_rep (call $timer_repeat (i32.const 60) (i32.const 3) (i32.const 0)))
+            (i32.const 0)
+        )
+        (func (export "cs_mod_timer") (param $cb i32) (param $arg i32) (result i32)
+            (if (i32.eq (local.get $cb) (i32.const 1))
+                (then (drop (call $cvar_set (i32.const 16) (i32.const 10) (i32.const 64) (i32.const 3))))
+            )
+            (if (i32.eq (local.get $cb) (i32.const 2))
+                (then
+                    (drop (call $cvar_set (i32.const 32) (i32.const 9) (i32.const 64) (i32.const 3)))
+                    (drop (call $timer_cancel (global.get $t1)))
+                )
+            )
+            (if (i32.eq (local.get $cb) (i32.const 3))
+                (then
+                    (global.set $rep_hits (i32.add (global.get $rep_hits) (i32.const 1)))
+                    (if (i32.eq (global.get $rep_hits) (i32.const 1))
+                        (then (drop (call $cvar_set (i32.const 48) (i32.const 10) (i32.const 72) (i32.const 1))))
+                    )
+                    (if (i32.eq (global.get $rep_hits) (i32.const 2))
+                        (then
+                            (drop (call $cvar_set (i32.const 48) (i32.const 10) (i32.const 76) (i32.const 1)))
+                            (drop (call $timer_cancel (global.get $t_rep)))
+                        )
+                    )
+                    (if (i32.ge_s (global.get $rep_hits) (i32.const 3))
+                        (then (drop (call $cvar_set (i32.const 48) (i32.const 10) (i32.const 80) (i32.const 1))))
+                    )
+                )
+            )
+            (i32.const 0)
+        )
+    )"#;
+
+    let mut host = ServerModHost::new();
+    host.load_package(make_pkg(
+        "mod_a",
+        "permissions = [\"timers\", \"cvars\"]\n",
+        Some(wat_mod_a),
+        None,
+    ))
+    .unwrap();
+    host.load_package(make_pkg(
+        "mod_b",
+        "permissions = [\"timers\", \"cvars\"]\n",
+        Some(wat_mod_b),
+        None,
+    ))
+    .unwrap();
+
+    let mut cvars = CVarRegistry::new_with_defaults();
+    cvars.register("test_a_ok", "no", cs_cvar::CVarFlags::NONE, "test");
+    cvars.register("test_b_bad", "no", cs_cvar::CVarFlags::NONE, "test");
+    cvars.register("test_b_ok", "no", cs_cvar::CVarFlags::NONE, "test");
+    cvars.register("test_b_rep", "0", cs_cvar::CVarFlags::NONE, "test");
+
+    let mut server = Server::new(
+        ServerConfig::default(),
+        ServerMap::stub("de_dust2"),
+        ModdedGame::new(WalkGame::new(MoveParams::default()), host),
+        DeltaRegistry::cs16_default(),
+        cvars,
+    );
+    let mut hub = LoopbackHub::new();
+    for i in 1..=50 {
+        server.frame(&mut hub, 0.01 * f64::from(i));
+    }
+
+    assert_eq!(
+        server.cvar_str("test_a_ok"),
+        "fired",
+        "mod_a timer 1 must still fire (never affected by mod_b cancelling local_id=1)"
+    );
+    assert_eq!(
+        server.cvar_str("test_b_ok"),
+        "yes",
+        "mod_b timer 2 must fire and cancel timer 1"
+    );
+    assert_eq!(
+        server.cvar_str("test_b_bad"),
+        "no",
+        "mod_b timer 1 was cancelled and must NEVER fire"
+    );
+    assert_eq!(
+        server.cvar_str("test_b_rep"),
+        "2",
+        "repeating timer must fire exactly twice before self-cancelling"
+    );
+}

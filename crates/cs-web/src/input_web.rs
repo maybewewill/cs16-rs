@@ -389,6 +389,10 @@ impl WebInputState {
         self.mouse2 = false;
         self.wheel_line_accum = 0.0;
         self.wheel_pixel_accum = 0.0;
+        self.gamepad_axes = [0.0; 4];
+        self.gamepad_mask = 0;
+        self.touch_axes = [0.0; 2];
+        self.touch_mask = 0;
     }
 
     /// Maps a DOM `KeyboardEvent.code` through default `CVarRegistry` key bindings.

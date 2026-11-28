@@ -1636,4 +1636,44 @@ mod tests {
             "desktop LocalGame host must receive transcoded SteamOpusPlc from P2P browser guest"
         );
     }
+
+    #[test]
+    fn gap_196_load_decal_names_reads_layered_vfs_without_disk() {
+        fn build_wad3(lumps: &[&str]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"WAD3");
+            out.extend_from_slice(&(lumps.len() as u32).to_le_bytes());
+            out.extend_from_slice(&12u32.to_le_bytes());
+            for name in lumps {
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.push(0x43);
+                out.push(0);
+                out.extend_from_slice(&0u16.to_le_bytes());
+                let mut buf = [0u8; 16];
+                let b = name.as_bytes();
+                let n = b.len().min(15);
+                buf[..n].copy_from_slice(&b[..n]);
+                out.extend_from_slice(&buf);
+            }
+            out
+        }
+
+        let valve_wad = build_wad3(&["{shot1", "{blood1"]);
+        let cstrike_wad = build_wad3(&["{shot1", "{target1"]);
+
+        // Pure in-memory layered VFS (same codepath as wasm32 where std::fs is unavailable):
+        // valve/decals.wad must be read BEFORE cstrike/decals.wad and deduplicated cleanly.
+        let vfs = Vfs::from_layered_memory(
+            [
+                ("Half-Life/cstrike/decals.wad".to_string(), cstrike_wad),
+                ("Half-Life/valve/decals.wad".to_string(), valve_wad),
+            ],
+            cs_vfs::VfsConfig::default(),
+        );
+        let names = load_decal_names(&vfs);
+        // GoldSrc `Decal_Init` merges valve then cstrike via linked-list prepend (reversed order).
+        assert_eq!(names, vec!["{target1", "{blood1", "{shot1"]);
+    }
 }

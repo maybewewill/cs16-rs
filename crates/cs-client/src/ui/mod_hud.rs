@@ -188,12 +188,11 @@ pub fn draw_mod_approval_prompt(
                         13.0,
                         palette.bright_text,
                     );
+                    let sha_preview: String =
+                        first.entry.sha256_hex.chars().take(16).collect();
                     fallback_text::label(
                         ui,
-                        &format!(
-                            "SHA-256: {}...",
-                            &first.entry.sha256_hex[..first.entry.sha256_hex.len().min(16)]
-                        ),
+                        &format!("SHA-256: {sha_preview}..."),
                         13.0,
                         palette.base_text,
                     );
@@ -320,5 +319,47 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(decisions.is_empty());
+    }
+
+    #[test]
+    fn gap_301_approval_prompt_handles_multibyte_utf8_sha256_without_panic() {
+        let ctx = egui::Context::default();
+        // Multi-byte UTF-8 sequences where byte offset 16 splits a codepoint boundary.
+        let odd_utf8 = format!("a{}", "é".repeat(31));
+        assert!(!odd_utf8.is_char_boundary(16));
+        let emoji_utf8 = "🦀".repeat(16);
+        let pending = vec![PendingModApproval {
+            mod_index: 0,
+            entry: ClientModEntry {
+                id: "safe_hud".into(),
+                version: "1.0.0".into(),
+                sha256_hex: odd_utf8,
+                byte_len: 512,
+                permissions_mask: 0,
+            },
+            permission_names: vec![],
+        }];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let decisions = draw_mod_approval_prompt(ui.ctx(), &pending);
+            assert!(decisions.is_empty());
+        });
+        out.textures_delta.clear();
+
+        let pending_emoji = vec![PendingModApproval {
+            mod_index: 1,
+            entry: ClientModEntry {
+                id: "safe_hud_2".into(),
+                version: "1.0.0".into(),
+                sha256_hex: emoji_utf8,
+                byte_len: 512,
+                permissions_mask: 0,
+            },
+            permission_names: vec![],
+        }];
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let decisions = draw_mod_approval_prompt(ui.ctx(), &pending_emoji);
+            assert!(decisions.is_empty());
+        });
+        out2.textures_delta.clear();
     }
 }

@@ -250,6 +250,7 @@ pub struct PawnVm {
     stp: i32,
     reset_stk: i32,
     reset_hea: i32,
+    exec_depth: usize,
     max_steps: u64,
     last_steps: u64,
 }
@@ -289,6 +290,7 @@ impl PawnVm {
             stp,
             reset_stk: stp,
             reset_hea: hlw,
+            exec_depth: 0,
             max_steps: DEFAULT_MAX_STEPS,
             last_steps: 0,
         })
@@ -353,6 +355,17 @@ impl PawnVm {
         let addr = self.hea;
         self.hea += bytes;
         Ok(addr)
+    }
+
+    /// Returns the current heap watermark (`hea`) so callers can reclaim temporary `allot_*`
+    /// allocations via [`release_heap`](Self::release_heap).
+    pub fn heap_mark(&self) -> i32 {
+        self.hea
+    }
+
+    /// Returns the heap low-water mark (`hlw`, the initial empty heap pointer).
+    pub fn heap_low_water(&self) -> i32 {
+        self.hlw
     }
 
     /// Reclaims heap memory back to `addr` (`amx_Release`).
@@ -817,13 +830,20 @@ impl PawnVm {
 
         if hea + STKMARGIN > stk {
             self.stk = reset_stk;
-            self.hea = reset_hea;
+            self.hea = if self.exec_depth == 0 {
+                self.hlw
+            } else {
+                reset_hea
+            };
             return Err(AmxError::StackErr);
         }
 
         let mut cip = start_cip;
         let mut remaining = self.max_steps;
         let mut steps = 0u64;
+
+        let prev_depth = self.exec_depth;
+        self.exec_depth = prev_depth + 1;
 
         let res = self.run_loop(
             &mut cip,
@@ -839,12 +859,15 @@ impl PawnVm {
             host,
         );
 
+        self.exec_depth = prev_depth;
         self.last_steps = steps;
 
         match res {
             Ok(val) => {
                 self.stk = reset_stk;
-                self.hea = reset_hea;
+                // Reclaim top-level pre-exec `allot_*` buffers automatically while preserving
+                // outer frames' live heap during nested/re-entrant executions.
+                self.hea = if prev_depth == 0 { self.hlw } else { reset_hea };
                 self.cip = cip;
                 self.pri = val;
                 self.alt = alt;
@@ -864,7 +887,7 @@ impl PawnVm {
             }
             Err(e) => {
                 self.stk = reset_stk;
-                self.hea = reset_hea;
+                self.hea = if prev_depth == 0 { self.hlw } else { reset_hea };
                 self.cip = cip;
                 self.pri = pri;
                 self.alt = alt;
@@ -1489,9 +1512,10 @@ impl PawnVm {
                     let a = f32::from_bits(self.read_cell(stk.wrapping_add(4))? as u32);
                     let mode = self.read_cell(stk.wrapping_add(8))?;
                     let rounded = match mode {
-                        0 => (a + 0.5).floor(),
                         1 => a.floor(),
-                        _ => a.ceil(),
+                        2 => a.ceil(),
+                        3 => a.trunc(),
+                        _ => a.round(),
                     };
                     *pri = rounded as i32;
                 }

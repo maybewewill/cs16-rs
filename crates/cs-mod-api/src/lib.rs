@@ -19,6 +19,7 @@ pub use abi::{
     PlayerJumpCtx, PlayerKilledCtx, PlayerPostThinkCtx, PlayerPreThinkCtx, PlayerSayCtx,
     PlayerSpawnCtx, PlayerTakeDamageCtx, PlayersShouldCollideCtx, RoundEndCtx, RoundStartCtx,
     USERMSG_MOD_CHUNK, USERMSG_MOD_EVENT, USERMSG_MOD_MANIFEST, WeaponEventCtx,
+    is_valid_manifest_version, is_valid_sha256_hex,
 };
 pub use archive::{ArchiveError, CsModArchive};
 pub use hash::{sha256_digest, sha256_hex};

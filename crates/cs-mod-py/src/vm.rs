@@ -46,9 +46,10 @@ pub struct RegisteredConsoleCmd {
     pub func: PyVal,
 }
 
-/// Timer registered at import time via `@mod.timer(...)`.
+/// Timer registered at import time via `@mod.timer(...)` or top-level `mod.set_timer`/`after`/`repeat`.
 #[derive(Debug, Clone)]
 pub struct RegisteredStartupTimer {
+    pub local_id: u32,
     pub delay_ms: u32,
     pub repeat: bool,
     pub cb_id: i32,
@@ -160,6 +161,8 @@ pub struct PyVm {
     pub console_commands: Vec<RegisteredConsoleCmd>,
     pub startup_timers: Vec<RegisteredStartupTimer>,
     pub timer_callbacks: BTreeMap<i32, PyVal>,
+    pub timer_id_to_cb: BTreeMap<u32, i32>,
+    pub next_timer_id: u32,
     pub menu_callbacks: BTreeMap<i32, PyVal>,
     pub rpc_exports: BTreeMap<i32, (String, PyVal)>,
     pub event_callbacks: BTreeMap<i32, (String, PyVal)>,
@@ -191,6 +194,8 @@ impl PyVm {
             console_commands: Vec::new(),
             startup_timers: Vec::new(),
             timer_callbacks: BTreeMap::new(),
+            timer_id_to_cb: BTreeMap::new(),
+            next_timer_id: 1,
             menu_callbacks: BTreeMap::new(),
             rpc_exports: BTreeMap::new(),
             event_callbacks: BTreeMap::new(),
@@ -222,6 +227,14 @@ impl PyVm {
     pub fn next_callback_id(&mut self) -> i32 {
         let id = self.next_cb_id;
         self.next_cb_id = self.next_cb_id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// Allocates the next non-zero monotonic per-mod timer ID shared across startup and runtime
+    /// `set_timer` / `after` / `repeat` / `@mod.timer` registrations.
+    pub fn alloc_timer_id(&mut self) -> u32 {
+        let id = self.next_timer_id.max(1);
+        self.next_timer_id = id.wrapping_add(1).max(1);
         id
     }
 

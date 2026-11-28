@@ -500,6 +500,7 @@ fn enforces_bounded_file_sizes_for_configs_and_amxx_binaries() {
         max_config_file_bytes: 512,
         max_amxx_plugin_bytes: 1024,
         copy_custom_binaries: true,
+        native_assets_dir: None,
     };
     let err = import_amxx_dir_with_options(&src, &out, &small_opts).unwrap_err();
     assert!(
@@ -560,4 +561,141 @@ fn rejects_symlink_or_junction_escape_outside_source_dir() {
 
     // Remove the junction/symlink cleanly before TempDirGuard cleans up
     let _ = fs::remove_dir(&link_path).or_else(|_| fs::remove_file(&link_path));
+}
+
+#[test]
+fn gap_204_import_amxx_roundtrip_loads_only_enabled_native_mods_and_skips_gamemodes() {
+    let tmp = TempDirGuard::new("gap_204");
+    let src = tmp.path().join("legacy_cstrike");
+    let bundle = tmp.path().join("cs16_bundle");
+    let out = tmp.path().join("migrated_out");
+
+    // 1. Legacy AMXX server enabling admin.amxx, statsx.amxx, antiflood.amxx (NOT restmenu.amxx)
+    // plus one custom `.amxx` plugin.
+    let amxx_cfg = src.join("addons").join("amxmodx").join("configs");
+    let amxx_plugins = src.join("addons").join("amxmodx").join("plugins");
+    fs::create_dir_all(&amxx_cfg).unwrap();
+    fs::create_dir_all(&amxx_plugins).unwrap();
+    fs::write(
+        amxx_cfg.join("plugins.ini"),
+        "admin.amxx\nstatsx.amxx\nantiflood.amxx\n;restmenu.amxx\ncustom_ext.amxx\n",
+    )
+    .unwrap();
+    let custom_bytes = build_greeter_amxx("Custom Ext", "GAP_204_AMXX_OK");
+    fs::write(amxx_plugins.join("custom_ext.amxx"), &custom_bytes).unwrap();
+
+    // 2. Native cs16-rs distribution bundle with std/*, community/*.py, configs/lang/*.toml, AND
+    // conflicting overhaul gamemodes (`csdm`, `gungame`, `zombie_plague`).
+    let write_wat_mod = |dir: &Path, id: &str| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("mod.toml"),
+            format!(
+                "id = \"{id}\"\nversion = \"1.0.0\"\napi_version = 2\nside = \"server\"\nentry_server = \"server.wat\"\npermissions = []\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("server.wat"),
+            "(module (memory (export \"memory\") 1) (func (export \"cs_mod_init\") (result i32) i32.const 0))",
+        )
+        .unwrap();
+    };
+    write_wat_mod(&bundle.join("mods/std/admin"), "std_admin");
+    write_wat_mod(&bundle.join("mods/std/statsx"), "std_statsx");
+    write_wat_mod(&bundle.join("mods/std/restmenu"), "std_restmenu");
+    write_wat_mod(&bundle.join("mods/gamemodes/csdm"), "csdm");
+    write_wat_mod(&bundle.join("mods/gamemodes/gungame"), "gungame");
+
+    fs::create_dir_all(bundle.join("mods/community")).unwrap();
+    fs::write(
+        bundle.join("mods/community/antiflood_admanager.py"),
+        "from cs16 import mod\n@mod.info(id=\"antiflood_admanager\", version=\"1.0.0\", permissions=[])\ndef _m(): pass\n",
+    )
+    .unwrap();
+    fs::write(
+        bundle.join("mods/community/resetscore.py"),
+        "from cs16 import mod\n@mod.info(id=\"resetscore\", version=\"1.0.0\", permissions=[])\ndef _m(): pass\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(bundle.join("configs/lang")).unwrap();
+    fs::write(
+        bundle.join("configs/lang/std_admin.toml"),
+        "[en]\nADMIN_BAN_OK = \"Banned\"\n",
+    )
+    .unwrap();
+
+    let opts = ImportOptions {
+        native_assets_dir: Some(bundle.clone()),
+        ..ImportOptions::default()
+    };
+    let report = import_amxx_dir_with_options(&src, &out, &opts).expect("import_amxx succeeds");
+    assert_eq!(
+        report.native_mods_enabled,
+        vec!["std_admin", "std_statsx", "antiflood_admanager.py"]
+    );
+
+    // Generated `plugins.toml` must emit explicit `mods = [...]` + `[native].enabled`, NEVER
+    // blanket `mods_dir = "../mods"`.
+    let rendered = fs::read_to_string(out.join("configs/plugins.toml")).unwrap();
+    assert!(
+        !rendered.contains("mods_dir"),
+        "generated plugins.toml must not use blanket mods_dir:\n{rendered}"
+    );
+    assert!(rendered.contains("../mods/std/admin"), "{rendered}");
+    assert!(rendered.contains("../mods/std/statsx"), "{rendered}");
+    assert!(
+        rendered.contains("../mods/community/antiflood_admanager.py"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("std_restmenu"), "{rendered}");
+    assert!(!rendered.contains("gamemodes"), "{rendered}");
+
+    // Community `.py` scripts and `configs/lang/*.toml` were copied into `out_dir`, while
+    // `mods/gamemodes` was NOT copied.
+    assert!(out.join("mods/community/antiflood_admanager.py").is_file());
+    assert!(out.join("mods/community/resetscore.py").is_file());
+    assert!(out.join("configs/lang/std_admin.toml").is_file());
+    assert!(!out.join("mods/gamemodes").exists());
+
+    // Even if `mods/gamemodes/{csdm,gungame}` exist in `out_dir`, `load_plugins_toml` MUST NOT
+    // auto-load them — only enabled native mods (`std_admin`, `std_statsx`) and `custom_ext.amxx`.
+    write_wat_mod(&out.join("mods/gamemodes/csdm"), "csdm");
+    write_wat_mod(&out.join("mods/gamemodes/gungame"), "gungame");
+
+    let mut host = ServerModHost::new();
+    let (wasm_cnt, amxx_cnt) = host
+        .load_plugins_toml(&out.join("configs/plugins.toml"))
+        .expect("load migrated plugins.toml");
+    assert_eq!(wasm_cnt, 2, "std_admin + std_statsx should load (python skipped without runtime)");
+    assert_eq!(amxx_cnt, 1);
+    let ids: Vec<String> = host.list_mods().into_iter().map(|m| m.id).collect();
+    assert!(ids.contains(&"std_admin".to_string()), "ids={ids:?}");
+    assert!(ids.contains(&"std_statsx".to_string()), "ids={ids:?}");
+    assert!(!ids.contains(&"std_restmenu".to_string()), "ids={ids:?}");
+    assert!(!ids.contains(&"csdm".to_string()), "ids={ids:?}");
+    assert!(!ids.contains(&"gungame".to_string()), "ids={ids:?}");
+
+    // Also verify `[native].enabled` alone (without top-level `mods = [...]`) is parsed by
+    // `parse_plugins_toml`, and a legacy `mods_dir = "../mods"` skips `mods/gamemodes/*`.
+    let native_only_toml = out.join("configs/native_only.toml");
+    fs::write(
+        &native_only_toml,
+        "[native]\nenabled = [\"std_admin\"]\n",
+    )
+    .unwrap();
+    let mut host_native = ServerModHost::new();
+    let (w2, a2) = host_native.load_plugins_toml(&native_only_toml).unwrap();
+    assert_eq!((w2, a2), (1, 0));
+    let ids2: Vec<String> = host_native.list_mods().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids2, vec!["std_admin".to_string()]);
+
+    let legacy_mods_dir_toml = out.join("configs/legacy_mods_dir.toml");
+    fs::write(&legacy_mods_dir_toml, "mods_dir = \"../mods\"\n").unwrap();
+    let mut host_legacy = ServerModHost::new();
+    let _ = host_legacy.load_plugins_toml(&legacy_mods_dir_toml).unwrap();
+    let ids3: Vec<String> = host_legacy.list_mods().into_iter().map(|m| m.id).collect();
+    assert!(!ids3.contains(&"csdm".to_string()), "mods_dir must skip gamemodes: {ids3:?}");
+    assert!(!ids3.contains(&"gungame".to_string()), "mods_dir must skip gamemodes: {ids3:?}");
 }

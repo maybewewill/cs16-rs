@@ -182,7 +182,9 @@ pub struct PluginResmon {
 }
 
 struct ServerTimer {
+    #[allow(dead_code)]
     id: u32,
+    local_id: u32,
     mod_id: String,
     due_secs: f64,
     interval_secs: Option<f64>,
@@ -794,7 +796,7 @@ impl ServerModHost {
             let resolved = resolve_rel(toml_dir, mods_dir);
             if resolved.is_dir() {
                 wasm_count += self
-                    .load_dir(&resolved)
+                    .load_dir_skip_gamemodes(&resolved)
                     .map_err(|e| format!("plugins.toml mods_dir `{}`: {e}", resolved.display()))?;
             }
         }
@@ -805,18 +807,68 @@ impl ServerModHost {
             }
         }
 
+        // Track paths mapped from `[native].enabled` so we deduplicate with explicit `mods = [...]`
+        // entries and degrade gracefully when optional native bundles aren't staged next to an
+        // isolated imported `configs/plugins.toml`.
+        let native_mapped: BTreeSet<String> = cfg
+            .native_enabled
+            .iter()
+            .map(|n| crate::amxx_import::native_mod_rel_path(n))
+            .collect();
+        let mut combined_entries: Vec<(String, bool)> = Vec::new();
+        let mut seen_entries: BTreeSet<String> = BTreeSet::new();
         for entry_path in cfg.mod_entries {
+            let is_native = native_mapped.contains(&entry_path);
+            if seen_entries.insert(entry_path.clone()) {
+                combined_entries.push((entry_path, is_native));
+            }
+        }
+        for native_name in cfg.native_enabled {
+            let mapped = crate::amxx_import::native_mod_rel_path(&native_name);
+            if seen_entries.insert(mapped.clone()) {
+                combined_entries.push((mapped, true));
+            }
+        }
+
+        let py_enabled = {
+            let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            core.python_runtime.is_some()
+        };
+
+        for (entry_path, is_native) in combined_entries {
             let p = resolve_rel(toml_dir, &entry_path);
+            if !p.exists() && is_native {
+                warn!(
+                    path = %p.display(),
+                    entry = %entry_path,
+                    "native mod enabled in plugins.toml is not present on disk; skipping"
+                );
+                continue;
+            }
             if p.is_file()
                 && p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("py"))
             {
+                if !py_enabled && is_native {
+                    warn!(
+                        path = %p.display(),
+                        "native Python mod enabled in plugins.toml skipped (Python runtime not attached)"
+                    );
+                    continue;
+                }
                 self.load_python_file(&p)?;
                 wasm_count += 1;
                 continue;
             }
             if p.is_dir() && !p.join("mod.toml").is_file() && p.join("main.py").is_file() {
+                if !py_enabled && is_native {
+                    warn!(
+                        path = %p.display(),
+                        "native Python mod enabled in plugins.toml skipped (Python runtime not attached)"
+                    );
+                    continue;
+                }
                 self.load_python_file(&p.join("main.py"))?;
                 wasm_count += 1;
                 continue;
@@ -912,13 +964,36 @@ impl ServerModHost {
     /// Discovers and loads all mods from `mods_dir` in dependency order (both WASM packages and
     /// standalone Python `*.py` / `<dir>/main.py` plugins when a Python runtime is attached).
     pub fn load_dir(&mut self, mods_dir: impl Into<PathBuf>) -> Result<usize, PackageError> {
-        let dir = mods_dir.into();
+        self.load_dir_inner(mods_dir.into(), false)
+    }
+
+    fn load_dir_skip_gamemodes(&mut self, mods_dir: &Path) -> Result<usize, PackageError> {
+        self.load_dir_inner(mods_dir.to_path_buf(), true)
+    }
+
+    fn load_dir_inner(&mut self, dir: PathBuf, skip_gamemodes: bool) -> Result<usize, PackageError> {
         let py_enabled = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.mods_dir = Some(dir.clone());
             core.python_runtime.is_some()
         };
-        let packages = discover_packages(&dir)?;
+        let packages: Vec<LoadedPackage> = discover_packages(&dir)?
+            .into_iter()
+            .filter(|pkg| {
+                if !skip_gamemodes {
+                    return true;
+                }
+                !pkg.source_path.as_ref().is_some_and(|p| {
+                    p.strip_prefix(&dir).ok().is_some_and(|rel| {
+                        rel.components().any(|c| {
+                            c.as_os_str()
+                                .to_str()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("gamemodes"))
+                        })
+                    })
+                })
+            })
+            .collect();
         let mut count = 0usize;
         for pkg in packages {
             if let Err(err) = self.load_package(pkg) {
@@ -1680,17 +1755,22 @@ fn schedule_timers_core(
 ) {
     if !out.cancel_timers.is_empty() {
         core.timers
-            .retain(|t| !(t.mod_id == mod_id && out.cancel_timers.contains(&t.id)));
+            .retain(|t| !(t.mod_id == mod_id && out.cancel_timers.contains(&t.local_id)));
     }
     for req in &out.timers {
+        if out.cancel_timers.contains(&req.local_id) {
+            continue;
+        }
         if core.timers.len() >= 256 {
             break;
         }
         let delay = (f64::from(req.delay_ms) / 1000.0).max(0.001);
         let id = core.next_timer_id;
         core.next_timer_id = core.next_timer_id.wrapping_add(1).max(1);
+        let local_id = if req.local_id != 0 { req.local_id } else { id };
         core.timers.push(ServerTimer {
             id,
+            local_id,
             mod_id: mod_id.to_string(),
             due_secs: now_secs + delay,
             interval_secs: req.repeat.then_some(delay),
@@ -2061,7 +2141,7 @@ fn tick_timers_core(
                 .get(&t.mod_id)
                 .is_some_and(|m| m.status == ModStatus::Active);
             if t.due_secs <= now && active {
-                due.push((t.mod_id.clone(), t.cb_id, t.arg));
+                due.push((t.mod_id.clone(), t.local_id, t.cb_id, t.arg));
                 if let Some(interval) = t.interval_secs {
                     t.due_secs = now + interval;
                     keep.push(t);
@@ -2079,7 +2159,11 @@ fn tick_timers_core(
 
     let snapshot = capture_snapshot(game.as_deref(), eng, &services);
     let ev = ActiveEvent::default();
-    for (mod_id, cb_id, arg) in due {
+    let mut cancelled_this_tick: BTreeSet<(String, u32)> = BTreeSet::new();
+    for (mod_id, local_id, cb_id, arg) in due {
+        if cancelled_this_tick.contains(&(mod_id.clone(), local_id)) {
+            continue;
+        }
         let target = {
             let core = core_arc.lock().unwrap_or_else(|e| e.into_inner());
             core.mods.get(&mod_id).and_then(|m| {
@@ -2129,6 +2213,9 @@ fn tick_timers_core(
                 continue;
             }
         };
+        for &cid in &outcome.cancel_timers {
+            cancelled_this_tick.insert((mod_id.clone(), cid));
+        }
         let side_ops =
             finalize_outcome_core(core_arc, &mod_id, now, elapsed_us, mem_bytes, &outcome);
         for (callee_id, ops) in side_ops {
@@ -4844,6 +4931,7 @@ struct PluginsTomlConfig {
     amxx_dir: Option<String>,
     configs_dir: Option<String>,
     mod_entries: Vec<String>,
+    native_enabled: Vec<String>,
     amxx_entries: Vec<String>,
 }
 
@@ -4859,6 +4947,7 @@ fn resolve_rel(base: &Path, raw: &str) -> PathBuf {
 fn parse_plugins_toml(src: &str) -> PluginsTomlConfig {
     let mut cfg = PluginsTomlConfig::default();
     let mut in_plugin_table = false;
+    let mut cur_section = String::new();
     let mut cur_path: Option<String> = None;
     let mut cur_enabled = true;
     let mut cur_kind: Option<String> = None;
@@ -4894,11 +4983,16 @@ fn parse_plugins_toml(src: &str) -> PluginsTomlConfig {
         if line == "[[plugins]]" {
             flush(&mut cfg, &mut cur_path, &mut cur_enabled, &mut cur_kind);
             in_plugin_table = true;
+            cur_section.clear();
             continue;
         }
         if line.starts_with('[') {
             flush(&mut cfg, &mut cur_path, &mut cur_enabled, &mut cur_kind);
             in_plugin_table = false;
+            cur_section = line
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_ascii_lowercase();
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -4914,6 +5008,14 @@ fn parse_plugins_toml(src: &str) -> PluginsTomlConfig {
                 "type" | "runtime" => cur_kind = Some(unquoted),
                 _ => {}
             }
+        } else if cur_section == "native" {
+            if key == "enabled" {
+                for item in parse_toml_string_array(val) {
+                    cfg.native_enabled.push(item);
+                }
+            }
+        } else if cur_section == "amxx.missing" || cur_section == "amxx.disabled" {
+            // Informational sections only; never auto-loaded.
         } else {
             match key {
                 "mods_dir" => cfg.mods_dir = Some(unquoted),

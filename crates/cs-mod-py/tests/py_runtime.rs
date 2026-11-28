@@ -1171,3 +1171,184 @@ fn syntax_check_and_mod_runtime_trait() {
     let _unused: Permissions = default_python_permissions();
     let _arc: Arc<PyModRuntime> = Arc::new(rt);
 }
+
+#[test]
+fn gap_201_python_startup_and_runtime_timer_cancel_with_multiple_mods() {
+    use cs_cvar::{CVarFlags, CVarRegistry};
+    use cs_engine::{Server, ServerConfig, ServerMap};
+    use cs_mod_host::{ModdedGame, ServerModHost};
+    use cs_proto48::delta::DeltaRegistry;
+    use cs_transport::{PacketTransport, PeerAddr, TransportError};
+
+    struct DummyTransport;
+    impl PacketTransport for DummyTransport {
+        fn recv(&mut self) -> Option<(PeerAddr, Vec<u8>)> {
+            None
+        }
+        fn send(&mut self, _to: PeerAddr, _data: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    // Mod 1 schedules 2 timers first so Mod 2's host-global timer IDs diverge from its local IDs.
+    let py_mod_1 = r#"
+from cs16 import mod
+
+@mod.info(id="py_timer_a", version="1.0.0", permissions=["timers", "cvars"])
+def _meta(): pass
+
+hits_a = 0
+
+def fired_a(arg):
+    global hits_a
+    hits_a += 1
+    mod.set_cvar("py_a_hits", str(hits_a))
+
+t1 = mod.after(0.05, fired_a)
+t2 = mod.after(0.08, fired_a)
+"#;
+
+    // Mod 2 tests:
+    // - top-level startup timer `startup_bad_id` cancelled later by another timer
+    // - runtime `mod.after` cancelled before due
+    // - runtime `mod.repeat` cancelling itself on the 2nd invocation
+    let py_mod_2 = r#"
+from cs16 import mod
+
+@mod.info(id="py_timer_b", version="1.0.0", permissions=["timers", "cvars"])
+def _meta(): pass
+
+rep_id = 0
+rep_hits = 0
+runtime_bad_id = 0
+
+def bad_startup(arg):
+    mod.set_cvar("py_b_startup_bad", "yes")
+
+def bad_runtime(arg):
+    mod.set_cvar("py_b_runtime_bad", "yes")
+
+def on_repeat(arg):
+    global rep_hits
+    rep_hits += 1
+    mod.set_cvar("py_b_rep", str(rep_hits))
+    if rep_hits >= 2:
+        mod.cancel_timer(rep_id)
+
+def killer(arg):
+    mod.set_cvar("py_b_killer", "yes")
+    mod.cancel_timer(startup_bad_id)
+    mod.cancel_timer(runtime_bad_id)
+
+startup_bad_id = mod.after(1.25, bad_startup)
+
+def on_init():
+    global rep_id, runtime_bad_id
+    runtime_bad_id = mod.after(1.30, bad_runtime)
+    rep_id = mod.repeat(0.06, on_repeat)
+    mod.after(1.05, killer)
+"#;
+
+    let mut host = ServerModHost::new();
+    host.set_python_runtime(Box::new(PyModRuntime::new()));
+    host.load_python_source("py_timer_a", "py_timer_a.py", py_mod_1, None)
+        .unwrap();
+    host.load_python_source("py_timer_b", "py_timer_b.py", py_mod_2, None)
+        .unwrap();
+
+    let mut cvars = CVarRegistry::new_with_defaults();
+    cvars.register("py_a_hits", "0", CVarFlags::NONE, "test");
+    cvars.register("py_b_startup_bad", "no", CVarFlags::NONE, "test");
+    cvars.register("py_b_runtime_bad", "no", CVarFlags::NONE, "test");
+    cvars.register("py_b_killer", "no", CVarFlags::NONE, "test");
+    cvars.register("py_b_rep", "0", CVarFlags::NONE, "test");
+
+    let modded = ModdedGame::new(cs_game::CsGame::new(), host);
+    let mut server = Server::new(
+        ServerConfig::default(),
+        ServerMap::stub("de_dust2"),
+        modded,
+        DeltaRegistry::cs16_default(),
+        cvars,
+    );
+
+    let mut net = DummyTransport;
+    for i in 1..=50 {
+        server.frame(&mut net, 0.01 * f64::from(i));
+    }
+
+    assert_eq!(
+        server.cvar_str("py_a_hits"),
+        "2",
+        "mod A timers must not be cancelled by mod B"
+    );
+    assert_eq!(server.cvar_str("py_b_killer"), "yes");
+    assert_eq!(
+        server.cvar_str("py_b_startup_bad"),
+        "no",
+        "cancelled Python startup timer must not fire"
+    );
+    assert_eq!(
+        server.cvar_str("py_b_runtime_bad"),
+        "no",
+        "cancelled Python runtime timer must not fire"
+    );
+    assert_eq!(
+        server.cvar_str("py_b_rep"),
+        "2",
+        "repeating Python timer must fire exactly twice before self-cancelling"
+    );
+}
+
+#[test]
+fn gap_204_import_amxx_loads_copied_community_python_plugin_end_to_end() {
+    use cs_mod_host::ServerModHost;
+    use cs_mod_host::amxx_import::{ImportOptions, import_amxx_dir_with_options};
+
+    let tmp = std::env::temp_dir().join(format!("cs16_gap204_py_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("legacy");
+    let bundle = tmp.join("bundle");
+    let out = tmp.join("out");
+
+    std::fs::create_dir_all(src.join("addons/amxmodx/configs")).unwrap();
+    std::fs::write(
+        src.join("addons/amxmodx/configs/plugins.ini"),
+        "antiflood.amxx\n",
+    )
+    .unwrap();
+
+    std::fs::create_dir_all(bundle.join("mods/community")).unwrap();
+    std::fs::write(
+        bundle.join("mods/community/antiflood_admanager.py"),
+        "from cs16 import mod\n@mod.info(id=\"antiflood_admanager\", version=\"1.0.0\", permissions=[\"messages\"])\ndef _meta(): pass\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(bundle.join("configs/lang")).unwrap();
+    std::fs::write(
+        bundle.join("configs/lang/community.toml"),
+        "[en]\nAD_HELLO = \"Welcome\"\n",
+    )
+    .unwrap();
+
+    let opts = ImportOptions {
+        native_assets_dir: Some(bundle),
+        ..ImportOptions::default()
+    };
+    import_amxx_dir_with_options(&src, &out, &opts).expect("import succeeds");
+
+    let mut host = ServerModHost::new();
+    host.set_python_runtime(Box::new(PyModRuntime::new()));
+    let (mod_cnt, amxx_cnt) = host
+        .load_plugins_toml(&out.join("configs/plugins.toml"))
+        .expect("load_plugins_toml loads copied community python plugin");
+    assert_eq!((mod_cnt, amxx_cnt), (1, 0));
+    let ids: Vec<String> = host.list_mods().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, vec!["antiflood_admanager".to_string()]);
+    assert_eq!(
+        host.services().lock().lang.tr(None, "AD_HELLO", &[]),
+        "Welcome"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

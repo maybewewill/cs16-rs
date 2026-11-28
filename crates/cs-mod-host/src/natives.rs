@@ -99,9 +99,11 @@ pub struct HookRegistration {
     pub priority: i32,
 }
 
-/// Timer scheduling request emitted by a WASM mod.
+/// Timer scheduling request emitted by a WASM or Python mod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerRequest {
+    /// Per-mod monotonic timer identifier returned to the guest mod and passed to `timer_cancel`.
+    pub local_id: u32,
     pub delay_ms: u32,
     pub repeat: bool,
     pub cb_id: i32,
