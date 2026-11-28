@@ -798,9 +798,7 @@ impl<T: PacketTransport> Connection<T> {
         }
         let filter = self.cvars.float("cl_filterstuffcmd");
         if !stufftext_allowed(text, filter) {
-            self.print(format!(
-                "Server tried to send invalid command:\"{text}\""
-            ));
+            self.print(format!("Server tried to send invalid command:\"{text}\""));
             return;
         }
         for line in split_lines(text) {
@@ -819,24 +817,13 @@ impl<T: PacketTransport> Connection<T> {
         }
     }
 
-    /// `Cmd_ExecuteString`: alias, then command, then cvar, then the server.
+    /// `Cmd_ExecuteString` (retail `hw.dll:0x101b5f54..0x101b5fc6`): command (`cmd_functions`,
+    /// including `wait`), then alias (`cmd_alias`), then cvar (`Cvar_Command`), then the server.
     fn execute_line(&mut self, line: &str, privileged: bool, depth: u8) {
         let Some(cmd) = tokenize(line) else {
             return;
         };
         let filter = self.cvars.float("cl_filterstuffcmd") > 0.0;
-        if let Some(body) = self.aliases.get(&cmd.name.to_ascii_lowercase()).cloned() {
-            // `Cbuf_InsertText`: the body runs before whatever followed the alias. The depth
-            // cap only stops an alias that expands to itself from growing the buffer forever.
-            if depth >= MAX_ALIAS_DEPTH {
-                self.print(format!("Alias \"{}\" nests too deeply", cmd.name));
-                return;
-            }
-            for l in split_lines(&body).into_iter().rev() {
-                self.cbuf.push_front((l, privileged, depth + 1));
-            }
-            return;
-        }
         if cmd.name.eq_ignore_ascii_case("wait") {
             self.cbuf_wait = true;
             return;
@@ -846,6 +833,18 @@ impl<T: PacketTransport> Connection<T> {
                 self.run_command(cmd);
             } else {
                 self.print(format!("Could not execute privileged command {}", cmd.name));
+            }
+            return;
+        }
+        if let Some(body) = self.aliases.get(&cmd.name.to_ascii_lowercase()).cloned() {
+            // `Cbuf_InsertText`: the body runs before whatever followed the alias. The depth
+            // cap only stops an alias that expands to itself from growing the buffer forever.
+            if depth >= MAX_ALIAS_DEPTH {
+                self.print(format!("Alias \"{}\" nests too deeply", cmd.name));
+                return;
+            }
+            for l in split_lines(&body).into_iter().rev() {
+                self.cbuf.push_front((l, privileged, depth + 1));
             }
             return;
         }
@@ -2377,14 +2376,20 @@ mod fx_tests {
     fn gap_108_serverinfo_while_ingame_restarts_signon_and_sends_sendres() {
         let mut conn = connection();
         conn.chan = Some(NetChan::new(FRAGMENT_C2S_SIZE));
-        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))), 0.0);
+        conn.handle_svc(
+            SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))),
+            0.0,
+        );
         conn.state = ConnState::InGame;
         conn.view_entity = Some(9);
         conn.frame_times.push_back(1.0);
         conn.signon_num = 3;
         let before = conn.chan.as_ref().unwrap().pending_reliable_bytes();
 
-        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/b.bsp"))), 5.0);
+        conn.handle_svc(
+            SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/b.bsp"))),
+            5.0,
+        );
 
         assert_eq!(conn.state, ConnState::Signon, "must re-enter sign-on");
         assert_eq!(conn.view_entity, None);
@@ -2398,7 +2403,10 @@ mod fx_tests {
     #[test]
     fn gap_108_setview_switches_and_resets_camera_entity() {
         let mut conn = connection();
-        conn.handle_svc(SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))), 0.0);
+        conn.handle_svc(
+            SvcMessage::ServerInfo(Box::new(serverinfo_for("maps/a.bsp"))),
+            0.0,
+        );
         conn.handle_svc(SvcMessage::SetView(77), 0.1);
         assert_eq!(conn.view_entity(), Some(77));
         // Local player is slot 0 -> entity 1: resets to the own view.
@@ -2445,7 +2453,14 @@ mod fx_tests {
     /// entity update: count 0, then the 16-bit zero terminator.
     fn gap121_entity_stream(delta: bool) -> Vec<u8> {
         if delta {
-            vec![cs_proto48::messages::svc::DELTAPACKETENTITIES, 0, 0, 0, 0, 0]
+            vec![
+                cs_proto48::messages::svc::DELTAPACKETENTITIES,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]
         } else {
             vec![cs_proto48::messages::svc::PACKETENTITIES, 0, 0, 0, 0]
         }
@@ -2750,8 +2765,10 @@ mod gap_107_tests {
     fn gap_107_privileged_server_only_and_protected_flags_answer_like_retail() {
         let mut c = connection();
         c.cvars.register("t_priv", "1", CVAR_PRIVILEGED);
-        c.cvars.register("t_both", "1", CVAR_PRIVILEGED | CVAR_PROTECTED);
-        c.cvars.register("t_srv", "1", CVAR_SERVER_ONLY | CVAR_PROTECTED);
+        c.cvars
+            .register("t_both", "1", CVAR_PRIVILEGED | CVAR_PROTECTED);
+        c.cvars
+            .register("t_srv", "1", CVAR_SERVER_ONLY | CVAR_PROTECTED);
         c.cvars.register("t_prot", "1", CVAR_PROTECTED);
         assert_eq!(c.cvar_report("t_priv"), "CVAR is privileged");
         assert_eq!(c.cvar_report("t_both"), "CVAR is privileged");

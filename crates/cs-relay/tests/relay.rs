@@ -112,8 +112,8 @@ fn open_raw_relay_ws(relay_addr: std::net::SocketAddr, target: std::net::SocketA
 
 #[test]
 fn gap_044_relay_passes_rcon_a2a_ping_rate_limits_rcon_and_reassembles_fragments() {
-    use cs_transport::ws_proto::{WsFrame, WsOpcode, encode_frame};
     use cs_transport::PacketTransport;
+    use cs_transport::ws_proto::{WsFrame, WsOpcode, encode_frame};
 
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     udp.set_read_timeout(Some(Duration::from_millis(250)))
@@ -131,8 +131,8 @@ fn gap_044_relay_passes_rcon_a2a_ping_rate_limits_rcon_and_reassembles_fragments
     let relay = RelayServer::bind("127.0.0.1:0", policy).unwrap();
     let relay_addr = relay.local_addr();
 
-    let mut ws = WsClientTransport::connect(&format!("ws://{relay_addr}/relay?target={udp_addr}"))
-        .unwrap();
+    let mut ws =
+        WsClientTransport::connect(&format!("ws://{relay_addr}/relay?target={udp_addr}")).unwrap();
 
     // A2A_PING (`\xff\xff\xff\xffi\0`) passes through.
     ws.send(PeerAddr::Web(0), b"\xff\xff\xff\xffi\0").unwrap();
@@ -182,12 +182,16 @@ fn gap_044_relay_passes_rcon_a2a_ping_rate_limits_rcon_and_reassembles_fragments
     assert_eq!(&buf[..n], b"\xff\xff\xff\xffgetchallenge steam\n");
     drop(raw_ws);
 
-    // 3. `allow_rcon: false` blocks `rcon ` while still forwarding `A2A_PING`.
+    // 3. Default policy (`allow_rcon: false`, SEC-14/15) blocks BOTH `rcon ` and `challenge rcon`
+    // while still forwarding `A2A_PING`.
+    assert!(
+        !RelayPolicy::default().allow_rcon,
+        "allow_rcon must default to false"
+    );
     let no_rcon_relay = RelayServer::bind(
         "127.0.0.1:0",
         RelayPolicy {
             allowlist: TargetAllowlist::from_addrs([udp_addr]),
-            allow_rcon: false,
             ..RelayPolicy::default()
         },
     )
@@ -198,11 +202,45 @@ fn gap_044_relay_passes_rcon_a2a_ping_rate_limits_rcon_and_reassembles_fragments
     ))
     .unwrap();
     ws2.send(PeerAddr::Web(0), rcon_pkt).unwrap();
+    ws2.send(PeerAddr::Web(0), b"\xff\xff\xff\xffchallenge rcon\n")
+        .unwrap();
     ws2.send(PeerAddr::Web(0), b"\xff\xff\xff\xffi\0").unwrap();
     let n = udp.recv(&mut buf).expect("A2A_PING still arrives");
     assert_eq!(
         &buf[..n],
         b"\xff\xff\xff\xffi\0",
-        "rcon must be dropped when allow_rcon is false"
+        "rcon and challenge rcon must be dropped when allow_rcon is false"
+    );
+}
+
+#[test]
+fn sec_12_pre_upgrade_worker_cap_rejects_excess_with_503() {
+    let allow: std::net::SocketAddr = "127.0.0.1:27901".parse().unwrap();
+    let policy = RelayPolicy {
+        allowlist: TargetAllowlist::from_addrs([allow]),
+        max_total_sessions: 1,
+        ..RelayPolicy::default()
+    };
+    let relay = RelayServer::bind("127.0.0.1:0", policy).unwrap();
+    let relay_addr = relay.local_addr();
+
+    // Saturate all 16 pre-upgrade worker permits with idle TCP sockets.
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(TcpStream::connect(relay_addr).unwrap());
+    }
+    // Wait briefly for the accept loop to consume all 16 sockets.
+    std::thread::sleep(Duration::from_millis(80));
+
+    let mut overflow = TcpStream::connect(relay_addr).unwrap();
+    overflow
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut resp = String::new();
+    let _ = overflow.read_to_string(&mut resp);
+    drop(held);
+    assert!(
+        resp.starts_with("HTTP/1.1 503"),
+        "pre-upgrade worker saturation must reject with 503: {resp:?}"
     );
 }

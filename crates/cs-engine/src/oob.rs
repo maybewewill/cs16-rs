@@ -88,23 +88,26 @@ impl ChallengeIssuer {
     }
 
     pub fn issue(&self, addr: &PeerAddr, now: f64) -> u32 {
-        let challenge = self.challenge_for(addr, window(now));
+        // SEC-09: key by base IP (port 0, IPv4-mapped IPv6 normalized) so source-port rotation
+        // from one host cannot fill the 4096-entry table and evict legitimate players.
+        let base = crate::bans::base_peer(addr);
+        let challenge = self.challenge_for(&base, window(now));
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
         let touch = table.next_touch;
         table.next_touch += 1;
-        if !table.by_addr.contains_key(addr)
+        if !table.by_addr.contains_key(&base)
             && table.by_addr.len() >= LIMITER_MAX_ADDRS
             && let Some((_, oldest)) = table.by_touch.pop_first()
         {
             table.by_addr.remove(&oldest);
         }
-        if let Some(prev) = table.by_addr.get(addr) {
+        if let Some(prev) = table.by_addr.get(&base) {
             let old_touch = prev.touch;
             table.by_touch.remove(&old_touch);
         }
-        table.by_touch.insert(touch, *addr);
+        table.by_touch.insert(touch, base);
         table.by_addr.insert(
-            *addr,
+            base,
             IssuedChallenge {
                 challenge,
                 issued_at: now,
@@ -120,8 +123,9 @@ impl ChallengeIssuer {
         if !now.is_finite() {
             return ChallengeStatus::Missing;
         }
+        let base = crate::bans::base_peer(addr);
         let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = table.by_addr.get(addr) else {
+        let Some(entry) = table.by_addr.get(&base) else {
             return ChallengeStatus::Missing;
         };
         if !entry.issued_at.is_finite()
@@ -180,24 +184,26 @@ impl OobLimiter {
         Self::default()
     }
 
-    /// Consumes one token for `addr`; `false` when its bucket is empty.
+    /// Consumes one token for `addr` (keyed by base IP without UDP port, `SEC-09`); `false` when
+    /// its bucket is empty.
     pub fn allow(&mut self, addr: &PeerAddr, now: f64) -> bool {
+        let base = crate::bans::base_peer(addr);
         let touch = self.next_touch;
         self.next_touch += 1;
-        if !self.buckets.contains_key(addr)
+        if !self.buckets.contains_key(&base)
             && self.buckets.len() >= LIMITER_MAX_ADDRS
             && let Some((_, oldest)) = self.by_touch.pop_first()
         {
             self.buckets.remove(&oldest);
         }
-        let bucket = self.buckets.entry(*addr).or_insert(Bucket {
+        let bucket = self.buckets.entry(base).or_insert(Bucket {
             tokens: LIMITER_CAPACITY,
             refilled_at: now,
             touch,
         });
         self.by_touch.remove(&bucket.touch);
         bucket.touch = touch;
-        self.by_touch.insert(touch, *addr);
+        self.by_touch.insert(touch, base);
         // A clock that steps back (or NaN) refills nothing.
         if now > bucket.refilled_at {
             bucket.tokens = (bucket.tokens + (now - bucket.refilled_at) * LIMITER_TOKENS_PER_SEC)
@@ -224,7 +230,7 @@ enum QueryIpKey {
 impl QueryIpKey {
     fn from_peer(addr: &PeerAddr) -> Self {
         match addr {
-            PeerAddr::Udp(sa) => Self::Ip(sa.ip()),
+            PeerAddr::Udp(sa) => Self::Ip(crate::bans::normalize_ip(sa.ip())),
             PeerAddr::Loopback(id) => Self::Loopback(*id),
             PeerAddr::Web(id) => Self::Web(*id),
             PeerAddr::WebTransport(id) => Self::WebTransport(*id),
@@ -287,7 +293,10 @@ impl QueryRateLimiter {
         {
             self.per_ip.remove(&oldest);
         }
-        let (times, old_touch) = self.per_ip.entry(key).or_insert_with(|| (VecDeque::new(), touch));
+        let (times, old_touch) = self
+            .per_ip
+            .entry(key)
+            .or_insert_with(|| (VecDeque::new(), touch));
         self.by_touch.remove(old_touch);
         *old_touch = touch;
         self.by_touch.insert(touch, key);
@@ -333,6 +342,9 @@ pub struct OobContext<'a> {
     pub rules: &'a [(&'a str, &'a str)],
     pub is_full: bool,
     pub sv_contact: &'a str,
+    /// Opt-in gate for legacy unchallenged OOB queries (`info`, `details`, `infostring`,
+    /// `players`, `rules`). Disabled by default (`SEC-08`) to prevent UDP amplification.
+    pub allow_legacy_queries: bool,
 }
 
 /// Answers one connectionless datagram from `from`. The caller applies [`OobLimiter`] first.
@@ -430,15 +442,24 @@ pub fn handle_oob(
         OobPacket::A2sRules { challenge } => query_reply(Some(challenge), from, now, ctx, || {
             encode_s2a_rules(ctx.rules)
         }),
-        OobPacket::LegacyInfo => (OobOutcome::Reply(encode_s2a_info_legacy(ctx.query)), false),
+        // SEC-08: legacy unchallenged queries (`info`, `details`, `infostring`, `players`, `rules`)
+        // can amplify multi-KB responses without source-IP verification. Return a 9-byte
+        // `S2C_CHALLENGE` unless the server explicitly opted in via `sv_allow_legacy_queries`.
+        OobPacket::LegacyInfo => {
+            legacy_query_reply(from, now, ctx, || encode_s2a_info_legacy(ctx.query))
+        }
         OobPacket::LegacyDetails => {
-            (OobOutcome::Reply(encode_s2a_info_detailed(ctx.query)), false)
+            legacy_query_reply(from, now, ctx, || encode_s2a_info_detailed(ctx.query))
         }
         OobPacket::LegacyInfoString => {
-            (OobOutcome::Reply(encode_s2a_infostring(ctx.query)), false)
+            legacy_query_reply(from, now, ctx, || encode_s2a_infostring(ctx.query))
         }
-        OobPacket::LegacyPlayers => (OobOutcome::Reply(encode_s2a_players(ctx.players)), false),
-        OobPacket::LegacyRules => (OobOutcome::Reply(encode_s2a_rules(ctx.rules)), false),
+        OobPacket::LegacyPlayers => {
+            legacy_query_reply(from, now, ctx, || encode_s2a_players(ctx.players))
+        }
+        OobPacket::LegacyRules => {
+            legacy_query_reply(from, now, ctx, || encode_s2a_rules(ctx.rules))
+        }
         OobPacket::A2aAck
         | OobPacket::S2cChallenge { .. }
         | OobPacket::S2cConnection { .. }
@@ -455,6 +476,26 @@ pub fn handle_oob(
 
 fn reject(text: &str) -> OobOutcome {
     OobOutcome::Reply(encode_s2c_reject(text))
+}
+
+/// Answers legacy unchallenged queries only when `ctx.allow_legacy_queries` is enabled;
+/// otherwise replies with a 9-byte `S2C_CHALLENGE` (`<= 64 B`) to block UDP amplification (`SEC-08`).
+fn legacy_query_reply(
+    from: &PeerAddr,
+    now: f64,
+    ctx: &OobContext<'_>,
+    full_reply: impl FnOnce() -> Vec<u8>,
+) -> (OobOutcome, bool) {
+    if ctx.allow_legacy_queries {
+        (OobOutcome::Reply(full_reply()), false)
+    } else {
+        (
+            OobOutcome::Reply(encode_s2c_query_challenge(
+                ctx.challenges.issue(from, now) as i32
+            )),
+            false,
+        )
+    }
 }
 
 /// The full A2S reply for an accepted challenge, otherwise the 9-byte challenge reply; the
@@ -567,6 +608,7 @@ mod tests {
             rules: RULES,
             is_full,
             sv_contact: "admin@example.com",
+            allow_legacy_queries: false,
         }
     }
 
@@ -711,7 +753,8 @@ mod tests {
             "This server is using a newer protocol ( 48 ) than your client ( 47 ).  You should check for updates to your client.\n"
         );
 
-        let raw_newer = connect_datagram(49, challenge, &default_cs16_userinfo("P").to_wire_string());
+        let raw_newer =
+            connect_datagram(49, challenge, &default_cs16_userinfo("P").to_wire_string());
         let OobOutcome::Reply(reply_newer) = outcome(&raw_newer, &addr(1), NOW, &ctx) else {
             panic!("newer client protocol must be rejected");
         };
@@ -1024,15 +1067,39 @@ mod tests {
         q.addr = "127.0.0.1:27015".to_string();
         let p = players();
         let rules = [("mp_freezetime", "6"), ("mp_timelimit", "20")];
-        let ctx = OobContext {
+        let ctx_default = OobContext {
             challenges: &issuer,
             query: &q,
             players: &p,
             rules: &rules,
             is_full: false,
             sv_contact: "",
+            allow_legacy_queries: false,
         };
         let from = addr(11);
+
+        // SEC-08: by default (`allow_legacy_queries = false`), all legacy unchallenged queries
+        // answer with a 9-byte S2C_CHALLENGE instead of amplifying multi-KB payloads.
+        for legacy_pkt in [
+            b"\xFF\xFF\xFF\xFFinfo\0".as_slice(),
+            b"\xFF\xFF\xFF\xFFdetails\n".as_slice(),
+            b"\xFF\xFF\xFF\xFFinfostring\0".as_slice(),
+            b"\xFF\xFF\xFF\xFFplayers\n".as_slice(),
+            b"\xFF\xFF\xFF\xFFrules\n".as_slice(),
+        ] {
+            let (OobOutcome::Reply(ch_rep), challenged) =
+                handle_oob(legacy_pkt, &from, NOW, &ctx_default)
+            else {
+                panic!("expected challenge reply");
+            };
+            assert!(!challenged);
+            assert_eq!(ch_rep.len(), 9, "legacy query must not amplify by default");
+        }
+
+        let ctx = OobContext {
+            allow_legacy_queries: true,
+            ..ctx_default
+        };
 
         // Non-Steam `getchallenge\n` -> auth protocol 2 (`swds.dll:0x10203a02`), no steamid/vac.
         let OobOutcome::Reply(r_nonsteam) = outcome(&encode_getchallenge(false), &from, NOW, &ctx)
@@ -1113,5 +1180,34 @@ mod tests {
             panic!("expected Rules");
         };
         assert_eq!(decoded_r.len(), 2);
+    }
+
+    #[test]
+    fn sec_09_oob_limiter_and_challenge_issuer_key_by_base_ip_not_port() {
+        // Rotating ephemeral UDP source ports on one IP must share a single OobLimiter bucket.
+        let mut limiter = OobLimiter::new();
+        let allowed = (1000..1100u16)
+            .filter(|&port| {
+                let p = PeerAddr::Udp(SocketAddr::from(([198, 51, 100, 10], port)));
+                limiter.allow(&p, NOW)
+            })
+            .count();
+        assert_eq!(
+            allowed, 20,
+            "port rotation must not grant extra OobLimiter bursts"
+        );
+
+        // Rotating 5000 ports from one attacker IP must not evict a victim's connect challenge.
+        let issuer = ChallengeIssuer::new();
+        let victim = PeerAddr::Udp(SocketAddr::from(([203, 0, 113, 1], 27005)));
+        let victim_ch = issuer.issue(&victim, NOW);
+        for port in 1000..6000u16 {
+            let attacker = PeerAddr::Udp(SocketAddr::from(([198, 51, 100, 77], port)));
+            let _ = issuer.issue(&attacker, NOW);
+        }
+        assert!(
+            issuer.check(&victim, victim_ch, NOW),
+            "single-IP port rotation must not evict legitimate players' challenges"
+        );
     }
 }

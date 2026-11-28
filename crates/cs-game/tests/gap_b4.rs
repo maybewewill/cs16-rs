@@ -987,9 +987,13 @@ fn gap_240_tracktrain_has_no_use_key_and_points_along_its_path_plus_180() {
     });
 }
 
-/// `SF_TRACKTRAIN_NOCONTROL` (OnControls says no): the train's controls do nothing for a player.
+/// `GAP-240` (`mp.dll:0x10093500`, `0x10091524`, `0x10001af0`):
+/// - `CFuncTrackTrain::Use` ignores `SF_TRACKTRAIN_NOCONTROL` and player activators (map buttons
+///   pass the player as activator and must still toggle start/stop).
+/// - `SF_TRACKTRAIN_NOCONTROL` is enforced ONLY in `CFuncTrackTrain::OnControls`.
+/// - `CFuncTrainControls::ObjectCaps` returns `0`.
 #[test]
-fn gap_240_nocontrol_tracktrain_ignores_a_players_controls() {
+fn gap_240_nocontrol_tracktrain_toggles_on_use_but_blocks_on_controls() {
     let mut b = world_bench(vec![
         entity(&[
             ("classname", "path_track"),
@@ -1004,21 +1008,145 @@ fn gap_240_nocontrol_tracktrain_ignores_a_players_controls() {
         ]),
         entity(&[
             ("classname", "func_tracktrain"),
+            ("targetname", "nocontrol_train"),
             ("target", "q1"),
             ("origin", "0 800 0"),
             ("speed", "200"),
             ("spawnflags", "2"),
         ]),
+        entity(&[
+            ("classname", "func_tracktrain"),
+            ("targetname", "ctrl_train"),
+            ("target", "q1"),
+            ("origin", "0 800 0"),
+            ("speed", "200"),
+        ]),
+        entity(&[
+            ("classname", "func_traincontrols"),
+            ("target", "ctrl_train"),
+            ("origin", "0 800 0"),
+        ]),
     ]);
     b.step(30);
     b.run(|game, eng| {
-        let train = find(eng, "func_tracktrain");
+        let nocontrol = named(eng, "func_tracktrain", "nocontrol_train");
+        let controllable = named(eng, "func_tracktrain", "ctrl_train");
+        let controls = find(eng, "func_traincontrols");
+        assert_eq!(
+            cs_game::entity::object_caps_of(eng, controls),
+            0,
+            "retail CFuncTrainControls::ObjectCaps returns 0 (mp.dll:0x10001af0)"
+        );
+
         let p0 = eng.client_edict(0);
-        game.test_use_entity_by(eng, train, p0);
+        eng.set_origin(p0, eng.ent(nocontrol).unwrap().origin);
+        assert!(
+            !cs_game::entity::on_controls_of(eng, nocontrol, p0),
+            "SF_TRACKTRAIN_NOCONTROL must return false from OnControls"
+        );
+        assert!(
+            cs_game::entity::on_controls_of(eng, controllable, p0),
+            "normal tracktrain allows OnControls at its origin"
+        );
+
+        // `Use` toggles start/stop even when `activator` is a player and `NOCONTROL` is set.
+        game.test_use_entity_by(eng, nocontrol, p0);
+        assert!(
+            eng.ent(nocontrol).unwrap().velocity.length() > 100.0,
+            "Use(Toggle) with player activator must start a NOCONTROL tracktrain"
+        );
+        game.test_use_entity_by(eng, nocontrol, p0);
+        assert_eq!(
+            eng.ent(nocontrol).unwrap().velocity,
+            Vec3::ZERO,
+            "second Use(Toggle) must stop the tracktrain"
+        );
+    });
+}
+
+/// `GAP-090` (`mp.dll:0x10093690`, `0x10091960`, `0x100782b0`):
+/// - `CFuncTrain::Use` ignores `useType` and unconditionally toggles start/stop.
+/// - `CFuncPlat::PlatUse` responds only at `AT_TOP`/`AT_BOTTOM` (never reverses mid-flight).
+/// - `CPushable::Use` breaks a `SF_PUSH_BREAKABLE` crate when activated by a non-player.
+#[test]
+fn gap_090_train_unconditional_use_plat_no_midflight_reverse_and_pushable_break_use() {
+    let mut b = world_bench(vec![
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "tc1"),
+            ("target", "tc2"),
+            ("origin", "0 800 0"),
+        ]),
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "tc2"),
+            ("origin", "0 1400 0"),
+        ]),
+        entity(&[
+            ("classname", "func_train"),
+            ("targetname", "t_named"),
+            ("target", "tc1"),
+            ("origin", "0 800 0"),
+            ("speed", "200"),
+        ]),
+        entity(&[
+            ("classname", "func_plat"),
+            ("targetname", "p_tog"),
+            ("origin", "0 400 0"),
+            ("height", "200"),
+            ("speed", "100"),
+            ("spawnflags", "1"),
+        ]),
+        entity(&[
+            ("classname", "func_pushable"),
+            ("targetname", "push_brk"),
+            ("origin", "200 400 0"),
+            ("spawnflags", "128"),
+            ("health", "50"),
+        ]),
+    ]);
+    b.step(20);
+    b.run(|game, eng| {
+        // Named `func_train` starts stopped (`retrigger == true`); `UseType::On` must start it
+        // and `UseType::Off` (or even another `UseType::On`) must stop it unconditionally.
+        let train = named(eng, "func_train", "t_named");
+        assert_eq!(eng.ent(train).unwrap().velocity, Vec3::ZERO);
+        game.test_use_entity_typed(eng, train, cs_game::entity::UseType::On);
+        assert!(
+            eng.ent(train).unwrap().velocity.y > 100.0,
+            "UseType::On must start a stopped func_train"
+        );
+        game.test_use_entity_typed(eng, train, cs_game::entity::UseType::On);
         assert_eq!(
             eng.ent(train).unwrap().velocity,
             Vec3::ZERO,
-            "no control for a player"
+            "CFuncTrain::Use ignores useType and toggles back to stopped"
+        );
+        game.test_use_entity_typed(eng, train, cs_game::entity::UseType::Off);
+        assert!(
+            eng.ent(train).unwrap().velocity.y > 100.0,
+            "UseType::Off on stopped func_train also toggles to moving"
+        );
+
+        // `func_plat`: starts moving up from `AT_BOTTOM`; a second `Use` mid-flight must NOT reverse.
+        let plat = named(eng, "func_plat", "p_tog");
+        game.test_use_entity(eng, plat);
+        let vz_up = eng.ent(plat).unwrap().velocity.z;
+        assert!(vz_up > 50.0, "plat should move up: {vz_up}");
+        game.test_use_entity(eng, plat);
+        assert!(
+            eng.ent(plat).unwrap().velocity.z > 50.0,
+            "mid-flight Use must not reverse func_plat"
+        );
+
+        // `func_pushable` with `SF_PUSH_BREAKABLE` (128) breaks when used by a non-player.
+        let push = named(eng, "func_pushable", "push_brk");
+        assert_ne!(eng.ent(push).unwrap().solid, cs_engine::consts::SOLID_NOT);
+        game.test_use_entity(eng, push);
+        assert_eq!(
+            eng.ent(push).unwrap().solid,
+            cs_engine::consts::SOLID_NOT,
+            "non-player Use must shatter SF_PUSH_BREAKABLE func_pushable"
         );
     });
 }

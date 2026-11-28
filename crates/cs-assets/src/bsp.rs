@@ -590,14 +590,18 @@ impl TextureAnimTable {
         for (idx, tex) in textures.iter().enumerate() {
             let lower = tex.name.to_ascii_lowercase();
             let bytes = lower.as_bytes();
+            // BSP-2: guard `bytes[1]` as ASCII before slicing `&lower[2..]` so non-ASCII /
+            // U+FFFD bytes in untrusted LUMP_TEXTURES names can never split a UTF-8 codepoint.
             if bytes.len() >= 3 && bytes[0] == b'+' {
                 let tag = bytes[1];
-                let base = lower[2..].to_string();
-                let g = groups.entry(base).or_default();
-                if tag.is_ascii_digit() {
-                    g.0.push((tag, idx));
-                } else if (b'a'..=b'j').contains(&tag) {
-                    g.1.push((tag, idx));
+                if tag.is_ascii_digit() || (b'a'..=b'j').contains(&tag) {
+                    let base = lower[2..].to_string();
+                    let g = groups.entry(base).or_default();
+                    if tag.is_ascii_digit() {
+                        g.0.push((tag, idx));
+                    } else {
+                        g.1.push((tag, idx));
+                    }
                 }
             }
         }
@@ -697,8 +701,11 @@ impl RandomTileTable {
         let h = i64::from(tex.height.max(1));
         let mins0 = (ext_min_s * 16.0) as i64;
         let mins1 = (ext_min_t * 16.0) as i64;
-        let tx = ((mins0 + (w << 16)) / w).rem_euclid(MOD_FRAMES as i64) as usize;
-        let ty = ((mins1 + (h << 16)) / h).rem_euclid(MOD_FRAMES as i64) as usize;
+        // BSP-5: wrapping arithmetic prevents debug-build overflow when `ext_min_*` saturates i64.
+        let tx =
+            (mins0.wrapping_add(w.wrapping_shl(16)) / w).rem_euclid(MOD_FRAMES as i64) as usize;
+        let ty =
+            (mins1.wrapping_add(h.wrapping_shl(16)) / h).rem_euclid(MOD_FRAMES as i64) as usize;
         chain[usize::from(self.rtable[tx][ty]) % chain.len()]
     }
 }
@@ -761,14 +768,16 @@ impl DecalSpatialIndex {
         for brush in &draw_models {
             // A renderamt-0 brush entity (kept as geometry so env_render can reveal it) must not
             // collect decals while it is invisible.
-            if matches!(brush.render_mode, RenderMode::Transparent | RenderMode::Additive)
-                && brush.alpha <= 0.002
+            if matches!(
+                brush.render_mode,
+                RenderMode::Transparent | RenderMode::Additive
+            ) && brush.alpha <= 0.002
             {
                 continue;
             }
             let model = &map.models[brush.model_index];
             let offset = brush.origin + model.origin;
-            let first = model.first_face.max(0) as usize;
+            let first = (model.first_face.max(0) as usize).min(map.faces.len());
             let count = model.num_faces.max(0) as usize;
             let end = first.saturating_add(count).min(map.faces.len());
             for face_index in first..end {
@@ -812,10 +821,18 @@ impl DecalSpatialIndex {
                     let v_idx = if se >= 0 {
                         map.edges.get(se as usize).map(|e| e[0] as usize)
                     } else {
-                        map.edges.get((-se) as usize).map(|e| e[1] as usize)
+                        // BSP-5: `unsigned_abs` handles `i32::MIN` without signed negation overflow.
+                        map.edges
+                            .get(se.unsigned_abs() as usize)
+                            .map(|e| e[1] as usize)
                     };
                     if let Some(pos) = v_idx.and_then(|idx| map.vertices_raw.get(idx).copied()) {
-                        verts.push(pos + offset);
+                        let p = pos + offset;
+                        if !p.is_finite() {
+                            valid = false;
+                            break;
+                        }
+                        verts.push(p);
                     } else {
                         valid = false;
                         break;
@@ -842,22 +859,24 @@ impl DecalSpatialIndex {
                     verts,
                 });
 
-                let cmin = (
-                    (fmin.x * DECAL_GRID_INV_CELL).floor() as i32,
-                    (fmin.y * DECAL_GRID_INV_CELL).floor() as i32,
-                    (fmin.z * DECAL_GRID_INV_CELL).floor() as i32,
-                );
-                let cmax = (
-                    (fmax.x * DECAL_GRID_INV_CELL).floor() as i32,
-                    (fmax.y * DECAL_GRID_INV_CELL).floor() as i32,
-                    (fmax.z * DECAL_GRID_INV_CELL).floor() as i32,
-                );
-                if (cmax.0 - cmin.0) > DECAL_GRID_MAX_CELLS_PER_AXIS
-                    || (cmax.1 - cmin.1) > DECAL_GRID_MAX_CELLS_PER_AXIS
-                    || (cmax.2 - cmin.2) > DECAL_GRID_MAX_CELLS_PER_AXIS
+                // BSP-3: compute grid span in i64 after finite/range checks so huge coordinates
+                // cannot saturate to i32::MIN/MAX and wrap `cmax - cmin` to -1 in release builds.
+                let to_cell = |v: f32| (f64::from(v) * f64::from(DECAL_GRID_INV_CELL)).floor();
+                let (x0, y0, z0) = (to_cell(fmin.x), to_cell(fmin.y), to_cell(fmin.z));
+                let (x1, y1, z1) = (to_cell(fmax.x), to_cell(fmax.y), to_cell(fmax.z));
+                let in_i32 = [x0, y0, z0, x1, y1, z1]
+                    .into_iter()
+                    .all(|v| v.is_finite() && v >= f64::from(i32::MIN) && v <= f64::from(i32::MAX));
+                let max_span = i64::from(DECAL_GRID_MAX_CELLS_PER_AXIS);
+                if !in_i32
+                    || (x1 as i64 - x0 as i64) > max_span
+                    || (y1 as i64 - y0 as i64) > max_span
+                    || (z1 as i64 - z0 as i64) > max_span
                 {
                     overflow_faces.push(idx);
                 } else {
+                    let cmin = (x0 as i32, y0 as i32, z0 as i32);
+                    let cmax = (x1 as i32, y1 as i32, z1 as i32);
                     for cx in cmin.0..=cmax.0 {
                         for cy in cmin.1..=cmax.1 {
                             for cz in cmin.2..=cmax.2 {
@@ -1255,7 +1274,11 @@ impl BspMap {
                 node.children[1] as i32
             };
         }
-        let leaf_idx = (-node_idx - 1) as usize;
+        // BSP-5: checked negation avoids debug overflow when `head_nodes[0] == i32::MIN`.
+        let leaf_idx = node_idx
+            .checked_neg()
+            .and_then(|v| v.checked_sub(1))
+            .map_or(0, |v| v as usize);
         leaf_idx.min(self.leafs.len().saturating_sub(1))
     }
 
@@ -1320,7 +1343,8 @@ impl BspMap {
         let Some(leaf) = self.leafs.get(leaf_idx) else {
             return Vec3::ONE;
         };
-        let first = leaf.first_mark_surface as usize;
+        // BSP-1: clamp `first` before slicing so `first > len` never panics with start > end.
+        let first = (leaf.first_mark_surface as usize).min(self.mark_surfaces.len());
         let count = leaf.num_mark_surfaces as usize;
         let end = first.saturating_add(count).min(self.mark_surfaces.len());
 
@@ -1363,7 +1387,7 @@ impl BspMap {
     pub fn floor_texture_name(&self, point: Vec3) -> Option<&str> {
         let leaf_idx = self.find_leaf(point);
         let leaf = self.leafs.get(leaf_idx)?;
-        let first = leaf.first_mark_surface as usize;
+        let first = (leaf.first_mark_surface as usize).min(self.mark_surfaces.len());
         let count = leaf.num_mark_surfaces as usize;
         let end = first.saturating_add(count).min(self.mark_surfaces.len());
 
@@ -1591,7 +1615,7 @@ impl BspMap {
             let Some(leaf) = self.leafs.get(v + 1) else {
                 continue;
             };
-            let first = leaf.first_mark_surface as usize;
+            let first = (leaf.first_mark_surface as usize).min(self.mark_surfaces.len());
             let count = leaf.num_mark_surfaces as usize;
             let end = first.saturating_add(count).min(self.mark_surfaces.len());
             for &face_idx in &self.mark_surfaces[first..end] {
@@ -1851,7 +1875,7 @@ impl BspMap {
         }
 
         // Check faces belonging to this split node at intersection `mid`.
-        let first = usize::from(node.first_face);
+        let first = usize::from(node.first_face).min(self.faces.len());
         let count = usize::from(node.num_faces);
         let end_face = first.saturating_add(count).min(self.faces.len());
         for face in &self.faces[first..end_face] {
@@ -2094,10 +2118,13 @@ fn parse_and_resolve_textures(
     if raw_count <= 0 {
         return Vec::new();
     }
-    // Bound `nummiptex` by the actual offset table size (`(len - 4) / 4`) so untrusted/truncated
-    // BSP lumps cannot trigger `Vec::with_capacity` OOM or 32-bit `wasm32` index overflow.
+    // Bound `nummiptex` by the actual offset table size (`(len - 4) / 4`) and a hard cap so
+    // untrusted BSP lumps cannot trigger `Vec::with_capacity` OOM or multi-GiB aliased decode
+    // bombs (`BSP-4`).
+    const MAX_BSP_TEXTURES: usize = 4096;
+    const MAX_BSP_DECODED_PIXELS: usize = 32 * 1024 * 1024;
     let max_entries = (tex_lump.len() - 4) / 4;
-    let count = (raw_count as usize).min(max_entries);
+    let count = (raw_count as usize).min(max_entries).min(MAX_BSP_TEXTURES);
 
     // Load referenced WADs first, plus common CS/HL fallback WADs.
     let mut loaded_wads: Vec<WadArchive> = Vec::new();
@@ -2125,7 +2152,8 @@ fn parse_and_resolve_textures(
 
     const MAX_FULL_FALLBACKS: usize = 64;
     let mut full_fallbacks = 0usize;
-    let mut textures = Vec::with_capacity(count.min(4096));
+    let mut decoded_pixels = 0usize;
+    let mut textures = Vec::with_capacity(count);
     for i in 0..count {
         let off_pos = 4 + i * 4;
         let Ok(offset) = read_i32(tex_lump, off_pos) else {
@@ -2144,10 +2172,27 @@ fn parse_and_resolve_textures(
         let name = read_cstr(&slice[0..16]);
         let mip0_off = read_u32(slice, 24).unwrap_or(0);
 
+        if decoded_pixels >= MAX_BSP_DECODED_PIXELS {
+            textures.push(compact_fallback_checkerboard(&name));
+            continue;
+        }
+
         if mip0_off != 0 {
+            // Check declared miptex dimensions against the cumulative pixel budget BEFORE
+            // allocating RGBA output (`BSP-4`).
+            let w = read_u32(slice, 16).unwrap_or(0) as usize;
+            let h = read_u32(slice, 20).unwrap_or(0) as usize;
+            let needed = w.saturating_mul(h);
+            if needed > 0 && decoded_pixels.saturating_add(needed) > MAX_BSP_DECODED_PIXELS {
+                warn!(texture = %name, w, h, "BSP decoded texture pixel budget exceeded");
+                textures.push(compact_fallback_checkerboard(&name));
+                continue;
+            }
             // Embedded texture inside BSP
             match decode_miptex(slice) {
                 Ok(tex) => {
+                    decoded_pixels = decoded_pixels
+                        .saturating_add((tex.width as usize).saturating_mul(tex.height as usize));
                     textures.push(tex);
                     continue;
                 }
@@ -2187,14 +2232,22 @@ fn parse_and_resolve_textures(
             }
         }
 
-        textures.push(resolved.unwrap_or_else(|| {
-            if full_fallbacks < MAX_FULL_FALLBACKS {
+        if let Some(tex) = resolved {
+            let px = (tex.width as usize).saturating_mul(tex.height as usize);
+            if decoded_pixels.saturating_add(px) <= MAX_BSP_DECODED_PIXELS {
+                decoded_pixels = decoded_pixels.saturating_add(px);
+                textures.push(tex);
+            } else {
+                textures.push(compact_fallback_checkerboard(&name));
+            }
+        } else {
+            textures.push(if full_fallbacks < MAX_FULL_FALLBACKS {
                 full_fallbacks += 1;
                 fallback_checkerboard(&name)
             } else {
                 compact_fallback_checkerboard(&name)
-            }
-        }));
+            });
+        }
     }
 
     textures
@@ -2309,7 +2362,14 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
         });
     }
 
+    // BSP-4: deduplicate `*N` submodels and bound draw_models so malicious LUMP_ENTITIES
+    // aliasing one large submodel thousands of times cannot OOM geometry/decal builders.
+    const MAX_BRUSH_DRAW_MODELS: usize = 2048;
+    let mut seen_submodels = std::collections::HashSet::new();
     for ent in entities {
+        if draw_models.len() >= MAX_BRUSH_DRAW_MODELS {
+            break;
+        }
         let Some(model_str) = ent.get("model") else {
             continue;
         };
@@ -2335,6 +2395,9 @@ fn collect_brush_draw_models(entities: &[Entity], models: &[BspModel]) -> Vec<Br
             || cls == "func_friction"
             || cls == "env_sound"
         {
+            continue;
+        }
+        if !seen_submodels.insert(model_index) {
             continue;
         }
 
@@ -2387,9 +2450,13 @@ fn face_extents_and_st(
         let v_idx = if se >= 0 {
             edges.get(se as usize).map(|e| e[0] as usize)
         } else {
-            edges.get((-se) as usize).map(|e| e[1] as usize)
+            // BSP-5: `unsigned_abs` avoids debug overflow on `i32::MIN`.
+            edges.get(se.unsigned_abs() as usize).map(|e| e[1] as usize)
         };
         let pos = v_idx.and_then(|idx| vertices_raw.get(idx).copied())?;
+        if !pos.is_finite() {
+            return None;
+        }
         poly_verts.push(pos);
     }
     if poly_verts.len() < 3 {
@@ -2404,6 +2471,9 @@ fn face_extents_and_st(
     for &p in &poly_verts {
         let s = p.dot(texinfo.s_vec) + texinfo.s_shift;
         let t = p.dot(texinfo.t_vec) + texinfo.t_shift;
+        if !s.is_finite() || !t.is_finite() {
+            return None;
+        }
         min_s = min_s.min(s);
         max_s = max_s.max(s);
         min_t = min_t.min(t);
@@ -2415,8 +2485,13 @@ fn face_extents_and_st(
     let ext_max_s = (max_s / 16.0).ceil();
     let ext_min_t = (min_t / 16.0).floor();
     let ext_max_t = (max_t / 16.0).ceil();
-    let lm_w = ((ext_max_s - ext_min_s) as i32 + 1).clamp(1, 256) as u32;
-    let lm_h = ((ext_max_t - ext_min_t) as i32 + 1).clamp(1, 256) as u32;
+    // BSP-5: `saturating_add` avoids debug overflow when `ext_max - ext_min >= i32::MAX as f32`.
+    let lm_w = ((ext_max_s - ext_min_s) as i32)
+        .saturating_add(1)
+        .clamp(1, 256) as u32;
+    let lm_h = ((ext_max_t - ext_min_t) as i32)
+        .saturating_add(1)
+        .clamp(1, 256) as u32;
     Some((poly_verts, st_coords, ext_min_s, ext_min_t, lm_w, lm_h))
 }
 
@@ -2456,7 +2531,8 @@ fn build_render_geometry(
 
     for brush in &draw_models {
         let model = &models[brush.model_index];
-        let first = model.first_face.max(0) as usize;
+        // BSP-1: clamp `first` so `first > faces.len()` never panics with start > end.
+        let first = (model.first_face.max(0) as usize).min(faces.len());
         let count = model.num_faces.max(0) as usize;
         let end = first.saturating_add(count).min(faces.len());
 
@@ -2730,7 +2806,12 @@ fn extract_hostage_spawns(entities: &[Entity]) -> Vec<(Vec3, f32)> {
 
 fn extract_brush_entities(entities: &[Entity], models: &[BspModel]) -> Vec<BrushEntity> {
     let mut out = Vec::new();
+    const MAX_BRUSH_ENTITIES: usize = 2048;
+    let mut seen_submodels = std::collections::HashSet::new();
     for ent in entities {
+        if out.len() >= MAX_BRUSH_ENTITIES {
+            break;
+        }
         let Some(model_str) = ent.get("model") else {
             continue;
         };
@@ -2740,7 +2821,7 @@ fn extract_brush_entities(entities: &[Entity], models: &[BspModel]) -> Vec<Brush
         let Ok(model_index) = idx_str.parse::<usize>() else {
             continue;
         };
-        if model_index == 0 || model_index >= models.len() {
+        if model_index == 0 || model_index >= models.len() || !seen_submodels.insert(model_index) {
             continue;
         }
         let m = &models[model_index];
@@ -3108,8 +3189,15 @@ mod tests {
         assert_eq!(ents.len(), 2);
         let keys: Vec<&str> = ents[0].properties.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["classname", "weapon_ak47", "weapon_ak47", "origin"]);
-        assert_eq!(ents[0].get_all("weapon_ak47").collect::<Vec<_>>(), ["1", "2"]);
-        assert_eq!(ents[0].get("weapon_ak47"), Some("2"), "the last pair wins for `get`");
+        assert_eq!(
+            ents[0].get_all("weapon_ak47").collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+        assert_eq!(
+            ents[0].get("weapon_ak47"),
+            Some("2"),
+            "the last pair wins for `get`"
+        );
         assert_eq!(ents[0].classname(), "game_player_equip");
         let mut e = ents[0].clone();
         e.set("weapon_ak47", "9");
@@ -3250,7 +3338,11 @@ mod tests {
         let xs: Vec<f32> = verts.iter().map(|v| v.position[0]).collect();
         // World face + four brush entity faces, all at raw coordinates (max x 16).
         assert!(xs.iter().all(|x| *x <= 16.0), "origin key baked in: {xs:?}");
-        assert_eq!(xs.len(), 3 * 5, "world + 4 brush entities, no func_friction");
+        assert_eq!(
+            xs.len(),
+            3 * 5,
+            "world + 4 brush entities, no func_friction"
+        );
     }
 
     #[test]
@@ -3571,8 +3663,7 @@ mod tests {
             &map.models,
             &map.textures,
         );
-        let mut by_model: std::collections::BTreeMap<usize, Vec<&RenderBatch>> =
-            Default::default();
+        let mut by_model: std::collections::BTreeMap<usize, Vec<&RenderBatch>> = Default::default();
         for b in &batches {
             by_model.entry(b.model_index).or_default().push(b);
         }
@@ -3621,8 +3712,15 @@ mod tests {
                 .is_empty(),
             "func_wall (model 1, quad 2 + origin) takes decals"
         );
-        assert_eq!(probe(3.0), 0, "renderamt 0 func_wall (model 2, quad 3) is invisible");
-        assert!(probe(4.0) > 0, "additive func_illusionary (model 3, quad 4) is visible");
+        assert_eq!(
+            probe(3.0),
+            0,
+            "renderamt 0 func_wall (model 2, quad 3) is invisible"
+        );
+        assert!(
+            probe(4.0) > 0,
+            "additive func_illusionary (model 3, quad 4) is visible"
+        );
     }
 
     #[test]
@@ -3692,6 +3790,174 @@ mod tests {
             total_rgba_bytes,
             1024 * 16,
             "invalid offset entries must use compact 2x2 stubs, not 16 KiB checkerboards"
+        );
+    }
+
+    #[test]
+    fn sec_bsp_1_to_5_malformed_slices_utf8_decal_grid_oom_and_signed_overflows() {
+        // BSP-2: non-ASCII / U+FFFD at byte 1 after '+' must not panic on UTF-8 slicing.
+        let bad_tex = vec![
+            DecodedTexture {
+                name: "+\u{FFFD}wall".to_string(),
+                width: 2,
+                height: 2,
+                rgba: vec![0; 16],
+                alpha_test: false,
+            },
+            DecodedTexture {
+                name: "+éwall".to_string(),
+                width: 2,
+                height: 2,
+                rgba: vec![0; 16],
+                alpha_test: false,
+            },
+            DecodedTexture {
+                name: "-0tile".to_string(),
+                width: 16,
+                height: 16,
+                rgba: vec![0; 16 * 16 * 4],
+                alpha_test: false,
+            },
+            DecodedTexture {
+                name: "-1tile".to_string(),
+                width: 16,
+                height: 16,
+                rgba: vec![0; 16 * 16 * 4],
+                alpha_test: false,
+            },
+        ];
+        let anim = TextureAnimTable::from_textures(&bad_tex);
+        assert_eq!(anim.resolve(0, 1.0, 0.0), 0);
+
+        // BSP-5: RandomTileTable::resolve must not overflow in debug builds on saturated ext_min.
+        let rtiles = RandomTileTable::from_textures(&bad_tex);
+        let _ = rtiles.resolve(2, &bad_tex, f32::MAX, f32::MIN);
+
+        // BSP-1 & BSP-5: out-of-range first_face / first_mark_surface / head_nodes = i32::MIN /
+        // surf_edge = i32::MIN / gigantic vertex coordinates (BSP-3) must never panic or hang.
+        let mut map = brush_fixture(BRUSH_ENTS);
+        map.models[0].first_face = 9999;
+        map.models[0].num_faces = 10;
+        let _ = build_render_geometry(
+            &map.entities,
+            &map.planes,
+            &map.vertices_raw,
+            &map.texinfos,
+            &map.faces,
+            &map.lighting,
+            &map.edges,
+            &map.surf_edges,
+            &map.models,
+            &map.textures,
+        );
+        map.leafs.push(Leaf {
+            contents: -1,
+            vis_offset: 0,
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_mark_surface: 60_000,
+            num_mark_surfaces: 10,
+            ambient_levels: [0; 4],
+        });
+        map.nodes.push(Node {
+            plane: 0,
+            children: [-1, -2],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 60_000,
+            num_faces: 10,
+        });
+        let _ = map.sample_light_point(Vec3::ZERO);
+        let _ = map.floor_texture_name(Vec3::ZERO);
+        let _ = map.visible_world_face_mask(Vec3::ZERO);
+        map.models[0].head_nodes[0] = i32::MIN;
+        let _ = map.find_leaf(Vec3::ZERO);
+
+        // BSP-3 & BSP-5: extreme finite coordinates (+/-1e20) & i32::MIN surf_edge in DecalSpatialIndex
+        // and face_extents_and_st must neither panic nor hang.
+        let mut big = brush_fixture(BRUSH_ENTS);
+        big.vertices_raw[0] = Vec3::new(-1e20, -1e20, -1e20);
+        big.vertices_raw[2] = Vec3::new(1e20, 1e20, 1e20);
+        let _ = face_extents_and_st(
+            &big.faces[0],
+            &big.texinfos[0],
+            &big.vertices_raw,
+            &big.edges,
+            &big.surf_edges,
+        );
+        let idx = DecalSpatialIndex::build(&big);
+        assert!(
+            !idx.overflow_faces.is_empty(),
+            "extreme-span face must fall back to overflow_faces instead of hanging"
+        );
+        big.surf_edges[0] = i32::MIN;
+        assert!(
+            face_extents_and_st(
+                &big.faces[0],
+                &big.texinfos[0],
+                &big.vertices_raw,
+                &big.edges,
+                &big.surf_edges,
+            )
+            .is_none()
+        );
+        let _ = DecalSpatialIndex::build(&big);
+
+        // BSP-4: aliased brush entities referencing `*1` are deduplicated, and aliased embedded
+        // 512x512 miptex entries stay within the cumulative decoded pixel budget.
+        let mut dup_ents = Vec::new();
+        for _ in 0..500 {
+            dup_ents.push(Entity {
+                properties: vec![
+                    ("classname".into(), "func_wall".into()),
+                    ("model".into(), "*1".into()),
+                ],
+            });
+        }
+        let draw_models = collect_brush_draw_models(&dup_ents, &map.models);
+        assert_eq!(
+            draw_models.iter().filter(|d| d.model_index == 1).count(),
+            1,
+            "aliased *1 submodel must be deduplicated"
+        );
+
+        let vfs = Vfs::from_memory([]);
+        let n_alias = 400usize;
+        let miptex_off = 4 + n_alias * 4;
+        let w = 512u32;
+        let h = 512u32;
+        let mip0_len = (w * h) as usize;
+        let mip1_len = ((w / 2) * (h / 2)) as usize;
+        let mip2_len = ((w / 4) * (h / 4)) as usize;
+        let mip3_len = ((w / 8) * (h / 8)) as usize;
+        let mut lump =
+            vec![0u8; miptex_off + 40 + mip0_len + mip1_len + mip2_len + mip3_len + 2 + 768];
+        lump[0..4].copy_from_slice(&(n_alias as i32).to_le_bytes());
+        for i in 0..n_alias {
+            lump[4 + i * 4..8 + i * 4].copy_from_slice(&(miptex_off as i32).to_le_bytes());
+        }
+        lump[miptex_off..miptex_off + 5].copy_from_slice(b"alias");
+        lump[miptex_off + 16..miptex_off + 20].copy_from_slice(&w.to_le_bytes());
+        lump[miptex_off + 20..miptex_off + 24].copy_from_slice(&h.to_le_bytes());
+        let o0 = 40u32;
+        let o1 = o0 + mip0_len as u32;
+        let o2 = o1 + mip1_len as u32;
+        let o3 = o2 + mip2_len as u32;
+        lump[miptex_off + 24..miptex_off + 28].copy_from_slice(&o0.to_le_bytes());
+        lump[miptex_off + 28..miptex_off + 32].copy_from_slice(&o1.to_le_bytes());
+        lump[miptex_off + 32..miptex_off + 36].copy_from_slice(&o2.to_le_bytes());
+        lump[miptex_off + 36..miptex_off + 40].copy_from_slice(&o3.to_le_bytes());
+        let pal_off = miptex_off + o3 as usize + mip3_len;
+        lump[pal_off..pal_off + 2].copy_from_slice(&256u16.to_le_bytes());
+        let decoded = parse_and_resolve_textures(&lump, &[], &vfs);
+        assert_eq!(decoded.len(), n_alias);
+        let total_pixels: usize = decoded
+            .iter()
+            .map(|t| (t.width as usize) * (t.height as usize))
+            .sum();
+        assert!(
+            total_pixels <= 33 * 1024 * 1024,
+            "aliased 512x512 miptex bomb must stay within pixel budget, got {total_pixels}"
         );
     }
 }

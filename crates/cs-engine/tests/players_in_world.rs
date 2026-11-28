@@ -9,11 +9,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{FRAME, Harness, TestGame};
+use cs_engine::collision::Hull;
 use cs_engine::consts::{
     FL_CLIENT, FL_MONSTERCLIP, MOVETYPE_WALK, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_SLIDEBOX,
     SOLID_TRIGGER,
 };
-use cs_engine::collision::Hull;
 use cs_engine::{EdictId, EngineApi, EntTrace, ServerConfig};
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::delta::GoldSrcUserCmd;
@@ -101,7 +101,8 @@ fn player_edict_is_linked_after_each_command() {
         probe.queue_cmd(forward(10));
         // Runs at this frame's `start_frame`, after the command.
         h.server.game_mut().act(move |eng| {
-            let found = eng.entities_in_box(expected - Vec3::splat(0.1), expected + Vec3::splat(0.1));
+            let found =
+                eng.entities_in_box(expected - Vec3::splat(0.1), expected + Vec3::splat(0.1));
             sink.borrow_mut().push((expected, found));
         });
         h.step(&mut [&mut probe], 1);
@@ -133,11 +134,15 @@ fn walking_into_a_trigger_touches_it() {
     let mut h = harness(game);
     let mut probe = joined(&mut h);
     // The trigger spans x 40..60; the player (a box of 2 around its origin) starts at 0.
-    h.server
-        .game_mut()
-        .act(|eng| {
-            solid_box(eng, "test_trigger", SOLID_TRIGGER, Vec3::new(50.0, 0.0, 0.0), 10.0);
-        });
+    h.server.game_mut().act(|eng| {
+        solid_box(
+            eng,
+            "test_trigger",
+            SOLID_TRIGGER,
+            Vec3::new(50.0, 0.0, 0.0),
+            10.0,
+        );
+    });
     h.step(&mut [], 1);
     let trigger = find(&h, "test_trigger").expect("trigger");
     let me = player_id(&h);
@@ -147,7 +152,11 @@ fn walking_into_a_trigger_touches_it() {
         probe.queue_cmd(forward(10));
         h.step(&mut [&mut probe], 1);
     }
-    assert!(h.server.game().touch_log.is_empty(), "{:?}", h.server.game().touch_log);
+    assert!(
+        h.server.game().touch_log.is_empty(),
+        "{:?}",
+        h.server.game().touch_log
+    );
 
     // Another 200 ms carries the player through it.
     for _ in 0..20 {
@@ -158,7 +167,8 @@ fn walking_into_a_trigger_touches_it() {
     let log = &h.server.game().touch_log;
     assert!(!log.is_empty(), "the trigger was never touched");
     assert!(
-        log.iter().all(|&(t, o)| (t, o) == (trigger.index, me.index)),
+        log.iter()
+            .all(|&(t, o)| (t, o) == (trigger.index, me.index)),
         "{log:?}"
     );
     // It was touched while the player was inside, not afterwards: every command inside the
@@ -202,7 +212,11 @@ fn player_move_trace_ignores_triggers_and_self() {
         eng.ent_mut(dead).unwrap().flags |= FL_CLIENT;
         eng.ent_mut(dead).unwrap().health = 0.0;
         let flat = solid_box(eng, "flat", SOLID_BBOX, at(-50.0), 10.0);
-        eng.set_size(flat, Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 1.0));
+        eng.set_size(
+            flat,
+            Vec3::new(-10.0, -10.0, 0.0),
+            Vec3::new(10.0, 10.0, 1.0),
+        );
         let point = eng.create_entity("point").unwrap();
         eng.ent_mut(point).unwrap().solid = SOLID_BBOX;
         eng.set_origin(point, at(-40.0));
@@ -254,11 +268,9 @@ fn player_move_trace_is_refused_for_bad_input() {
 fn touches_the_movement_reports_arrive_as_impacts() {
     let mut h = harness(TestGame::default());
     let mut probe = joined(&mut h);
-    h.server
-        .game_mut()
-        .act(|eng| {
-            solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
-        });
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+    });
     h.step(&mut [&mut probe], 1);
     let wall = find(&h, "wall").expect("wall");
     let me = player_id(&h);
@@ -273,7 +285,9 @@ fn touches_the_movement_reports_arrive_as_impacts() {
     );
 
     // A player that is not solid gets no impacts.
-    h.server.game_mut().act(move |eng| eng.ent_mut(me).unwrap().solid = SOLID_NOT);
+    h.server
+        .game_mut()
+        .act(move |eng| eng.ent_mut(me).unwrap().solid = SOLID_NOT);
     h.step(&mut [&mut probe], 1);
     // The 0 ms command of that idle frame ran before the action made the player not solid, so
     // it reported its touch like any command (it no longer skipped, see `handle_move`).
@@ -301,11 +315,9 @@ fn touches_the_movement_reports_arrive_as_impacts() {
 fn post_usercmd_runs_after_the_impacts_of_the_command() {
     let mut h = harness(TestGame::default());
     let mut probe = joined(&mut h);
-    h.server
-        .game_mut()
-        .act(|eng| {
-            solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
-        });
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+    });
     h.step(&mut [&mut probe], 1);
     let wall = find(&h, "wall").expect("wall");
     h.server.game_mut().usercmd_touches = vec![wall];
@@ -316,22 +328,25 @@ fn post_usercmd_runs_after_the_impacts_of_the_command() {
     let game = h.server.game();
     // `PlayerPostThink` sees the touches of its command already delivered (the two of one
     // impact), and runs at the command's time.
-    let (time, touches) = *game.post_usercmd_marks[calls..].last().expect("post_usercmd ran");
+    let (time, touches) = *game.post_usercmd_marks[calls..]
+        .last()
+        .expect("post_usercmd ran");
     assert_eq!(touches, game.touch_log.len());
     assert!(touches >= 2, "{:?}", game.touch_log);
     assert_eq!(time, *game.usercmd_times[runs..].last().unwrap());
-    assert_eq!(game.post_usercmd_marks.len() - calls, game.usercmd_times.len() - runs);
+    assert_eq!(
+        game.post_usercmd_marks.len() - calls,
+        game.usercmd_times.len() - runs
+    );
 }
 
 #[test]
 fn the_touches_of_a_command_run_at_its_time() {
     let mut h = harness(TestGame::default());
     let mut probe = joined(&mut h);
-    h.server
-        .game_mut()
-        .act(|eng| {
-            solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
-        });
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+    });
     h.step(&mut [&mut probe], 1);
     let wall = find(&h, "wall").expect("wall");
     h.server.game_mut().usercmd_touches = vec![wall];
@@ -349,7 +364,11 @@ fn the_touches_of_a_command_run_at_its_time() {
     assert!(cmd_times.len() >= 3, "{cmd_times:?}");
     // Two touches per impact, one impact per command, in command order.
     let expected: Vec<f64> = cmd_times.iter().flat_map(|&t| [t, t]).collect();
-    assert_eq!(touch_times[..expected.len()], expected[..], "{touch_times:?}");
+    assert_eq!(
+        touch_times[..expected.len()],
+        expected[..],
+        "{touch_times:?}"
+    );
     assert!(cmd_times.windows(2).all(|w| w[0] < w[1]), "{cmd_times:?}");
 }
 
@@ -383,7 +402,11 @@ fn a_frozen_player_gets_commands_without_movement() {
     assert!(cmds.len() >= 3, "{}", cmds.len());
     for c in cmds {
         assert_eq!((c.msec, c.buttons, c.impulse), (0, 0, 0), "{c:?}");
-        assert_eq!((c.forwardmove, c.sidemove, c.upmove), (0.0, 0.0, 0.0), "{c:?}");
+        assert_eq!(
+            (c.forwardmove, c.sidemove, c.upmove),
+            (0.0, 0.0, 0.0),
+            "{c:?}"
+        );
         assert_eq!(c.viewangles, Vec3::new(0.0, 77.0, 0.0), "{c:?}");
     }
 
@@ -469,7 +492,10 @@ fn gap_004_triggers_found_by_the_relink_run_before_and_apart_from_the_impacts() 
         .filter(|((t, o), _)| *t == trigger.index && *o == me.index)
         .map(|(_, v)| *v)
         .collect();
-    assert!(!trigger_touches.is_empty(), "the relink touched the trigger: {seen:?}");
+    assert!(
+        !trigger_touches.is_empty(),
+        "the relink touched the trigger: {seen:?}"
+    );
     assert!(
         trigger_touches.iter().all(|v| *v == end_velocity),
         "triggers see the command's velocity: {seen:?}"
@@ -477,11 +503,16 @@ fn gap_004_triggers_found_by_the_relink_run_before_and_apart_from_the_impacts() 
     // The impact (wall, player) and its mirror ran under the impact velocity.
     let impact: Vec<Vec3> = seen
         .iter()
-        .filter(|((t, o), _)| (*t == wall.index && *o == me.index) || (*t == me.index && *o == wall.index))
+        .filter(|((t, o), _)| {
+            (*t == wall.index && *o == me.index) || (*t == me.index && *o == wall.index)
+        })
         .map(|(_, v)| *v)
         .collect();
     assert!(impact.contains(&Vec3::new(0.0, 321.0, 0.0)), "{seen:?}");
-    assert_eq!(h.server.edicts().get(me).unwrap().vars.velocity, end_velocity);
+    assert_eq!(
+        h.server.edicts().get(me).unwrap().vars.velocity,
+        end_velocity
+    );
 }
 
 /// GAP-004: the touches the movement reports with a `deltavelocity` are delivered while the
@@ -500,7 +531,9 @@ fn gap_004_impacts_run_under_their_deltavelocity() {
     let wall2 = find(&h, "wall2").expect("wall2");
     let me = player_id(&h);
     // `test_mover` toucher states are recorded with the toucher's velocity at touch time.
-    h.server.game_mut().act(move |eng| eng.ent_mut(me).unwrap().classname = "test_mover".into());
+    h.server
+        .game_mut()
+        .act(move |eng| eng.ent_mut(me).unwrap().classname = "test_mover".into());
     h.step(&mut [&mut probe], 1);
 
     let end_velocity = Vec3::new(1.0, 2.0, 3.0);
@@ -535,4 +568,113 @@ fn gap_004_impacts_run_under_their_deltavelocity() {
     );
     let velocity = h.server.edicts().get(me).unwrap().vars.velocity;
     assert_eq!(velocity, end_velocity, "the command's velocity is back");
+}
+
+/// GAP-004 (`swds.dll:0x1021ca30..0x1021ca88`): post-relink `sv_player->v.velocity` is
+/// unconditionally restored after the `SV_Impact` loop, even if a touch handler wrote to
+/// `sv_player->v.velocity`.
+#[test]
+fn gap_004_unconditionally_restores_velocity_after_touch_handler_writes() {
+    let mut h = harness(TestGame::default());
+    let mut probe = joined(&mut h);
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+    });
+    h.step(&mut [&mut probe], 1);
+    let wall = find(&h, "wall").expect("wall");
+    let me = player_id(&h);
+    h.server.game_mut().act(move |eng| {
+        eng.ent_mut(me).unwrap().classname = "test_mover".into();
+    });
+    h.step(&mut [&mut probe], 1);
+
+    let end_velocity = Vec3::new(11.0, 22.0, 33.0);
+    let touch_override = Vec3::new(999.0, -888.0, 777.0);
+    h.server.game_mut().mover_touch_velocity = Some(touch_override);
+    h.server.game_mut().usercmd_hook.set(move |eng, slot| {
+        let id = eng.client_edict(slot);
+        eng.ent_mut(id).unwrap().velocity = end_velocity;
+        eng.player_touched_with_velocity(id, wall, Vec3::new(0.0, 321.0, 0.0));
+    });
+    h.server.game_mut().mover_touch_states.clear();
+    probe.queue_cmd(forward(10));
+    h.step(&mut [&mut probe], 1);
+
+    assert!(
+        h.server
+            .game()
+            .mover_touch_states
+            .iter()
+            .any(|(idx, _, v, _)| *idx == me.index && *v == Vec3::new(0.0, 321.0, 0.0)),
+        "touch handler ran under impact deltavelocity"
+    );
+    assert_eq!(
+        h.server.edicts().get(me).unwrap().vars.velocity,
+        end_velocity,
+        "post-relink velocity must be restored unconditionally even after touch writes"
+    );
+}
+
+/// GAP-004 (`swds.dll:0x1021c90a..0x1021ca2b`): interleaved `[Some(dv1), None, Some(dv3)]`
+/// impacts dispatch in exact `0..numtouch` order without flushing an earlier `None` touch under a
+/// later impact's `deltavelocity`.
+#[test]
+fn gap_004_mixed_some_none_some_impacts_dispatch_in_exact_order() {
+    let mut h = harness(TestGame::default());
+    let mut probe = joined(&mut h);
+    h.server.game_mut().act(|eng| {
+        solid_box(eng, "wall1", SOLID_BBOX, Vec3::new(0.0, 500.0, 0.0), 8.0);
+        solid_box(eng, "wall2", SOLID_BBOX, Vec3::new(0.0, -500.0, 0.0), 8.0);
+        solid_box(eng, "wall3", SOLID_BBOX, Vec3::new(500.0, 0.0, 0.0), 8.0);
+    });
+    h.step(&mut [&mut probe], 1);
+    let wall1 = find(&h, "wall1").expect("wall1");
+    let wall2 = find(&h, "wall2").expect("wall2");
+    let wall3 = find(&h, "wall3").expect("wall3");
+    let me = player_id(&h);
+    h.server.game_mut().act(move |eng| {
+        eng.ent_mut(me).unwrap().classname = "test_mover".into();
+    });
+    h.step(&mut [&mut probe], 1);
+
+    let end_velocity = Vec3::new(4.0, 5.0, 6.0);
+    let dv1 = Vec3::new(100.0, 0.0, 0.0);
+    let dv3 = Vec3::new(0.0, 0.0, 300.0);
+    h.server.game_mut().usercmd_hook.set(move |eng, slot| {
+        let id = eng.client_edict(slot);
+        eng.ent_mut(id).unwrap().velocity = end_velocity;
+        eng.player_touched_with_velocity(id, wall1, dv1);
+        eng.player_touched(id, wall2);
+        eng.player_touched_with_velocity(id, wall3, dv3);
+    });
+    h.server.game_mut().mover_touch_states.clear();
+    let before_log = h.server.game().touch_log.len();
+    probe.queue_cmd(forward(10));
+    h.step(&mut [&mut probe], 1);
+
+    let seen_vels: Vec<Vec3> = h
+        .server
+        .game()
+        .mover_touch_states
+        .iter()
+        .filter(|(idx, ..)| *idx == me.index)
+        .map(|(_, _, v, _)| *v)
+        .collect();
+    assert_eq!(seen_vels, vec![dv1, end_velocity, dv3]);
+
+    let touched_walls: Vec<u16> = h.server.game().touch_log[before_log..]
+        .iter()
+        .filter(|(t, o)| {
+            *o == me.index
+                && [*t]
+                    .iter()
+                    .any(|w| [wall1.index, wall2.index, wall3.index].contains(w))
+        })
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(touched_walls, vec![wall1.index, wall2.index, wall3.index]);
+    assert_eq!(
+        h.server.edicts().get(me).unwrap().vars.velocity,
+        end_velocity
+    );
 }

@@ -158,11 +158,13 @@ Recorded: 2026-11-28.
 
 | Crate | Licence | Used for |
 |---|---|---|
-| `oxideav-speex` 0.0.12 (+ `oxideav-core` 0.1.43) | MIT | `voice_speex` narrowband decode/encode (`cs-client`, all targets incl. `wasm32`) |
+| `oxideav-speex` 0.0.12 (+ `oxideav-core` 0.1.43) | MIT (with Xiph.Org / `libspeex` BSD-3-Clause codebook tables) | `voice_speex` narrowband decode/encode (`cs-client`, all targets incl. `wasm32`) |
 | `opus-pure` 0.2.5 | BSD-3-Clause (Xiph.Org / Skype / CSIRO / Mozilla notices) | Opus encode/decode on `wasm32` (`cs-web`) |
 
 Both are GPL-3.0-or-later compatible, contain no C code and build for
-`wasm32-unknown-unknown`. `opus-pure` contains arch-specific `unsafe` SIMD (NEON/AVX2/SSE2)
+`wasm32-unknown-unknown`. `oxideav-speex` embeds Speex narrowband codebook tables derived from
+Xiph.Org `libspeex` (BSD-3-Clause); the Xiph.Org / `libspeex` copyright and permission notice is
+reproduced alongside `oxideav-speex`'s MIT notice in `THIRD-PARTY-NOTICES.md`. `opus-pure` contains arch-specific `unsafe` SIMD (NEON/AVX2/SSE2)
 that is not compiled for `wasm32` (verified with `#![forbid(unsafe_code)]`); first-party code stays `#![forbid(unsafe_code)]`. The
 libspeex 1.2.1 (BSD-3-Clause) reference implementation was built outside the repository solely
 to generate fixture streams. ReVoice (GPL-3.0) was read for the retail `voice_speex` frame-size

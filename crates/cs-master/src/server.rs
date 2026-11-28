@@ -1,25 +1,100 @@
 //! Non-blocking UDP + optional HTTP/1.1 GoldSrc Master Server.
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
 
 use crate::lobbies::{LobbyError, LobbyRegistry};
-use crate::protocol::{
-    MASTER_QUERY_OPCODE, MasterError, encode_query_reply, parse_query_request,
-};
+use crate::protocol::{MASTER_QUERY_OPCODE, MasterError, encode_query_reply, parse_query_request};
 use crate::registry::{
     DEFAULT_MAX_CHALLENGES, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_PER_PAGE, DEFAULT_TTL_SECS,
     MasterFilter, MasterRegistry,
 };
 
 const MAX_UDP_DATAGRAMS_PER_STEP: usize = 256;
-const MAX_HTTP_ACCEPTS_PER_STEP: usize = 64;
+const MAX_HTTP_ACCEPTS_PER_STEP: usize = 16;
 const MAX_HTTP_REQUEST_BYTES: usize = 4096;
 const MAX_HTTP_BODY_BYTES: usize = 8192;
-const HTTP_STREAM_TIMEOUT: Duration = Duration::from_millis(200);
+/// Absolute per-connection HTTP deadline (`SEC-17`): prevents Slowloris 1-byte trickling from
+/// blocking the single-threaded master loop.
+const HTTP_CONNECTION_DEADLINE: Duration = Duration::from_millis(250);
+/// Maximum cumulative time spent in `poll_http` per `step()` so UDP handling is never starved.
+const HTTP_STEP_BUDGET: Duration = Duration::from_millis(300);
+/// Maximum server entries returned on an unverified first-page (`0.0.0.0:0` cursor) `0x31` query
+/// (`SEC-16`), bounding reflection amplification; subsequent cursor pages use `max_per_page`.
+const FIRST_PAGE_MAX_ENTRIES: usize = 16;
+const UDP_LIMITER_MAX_IPS: usize = 4096;
+
+#[derive(Debug, Clone)]
+struct UdpRateLimiter {
+    per_ip: HashMap<Ipv4Addr, (f64, f64, u64)>,
+    by_touch: BTreeMap<u64, Ipv4Addr>,
+    next_touch: u64,
+    global_tokens: f64,
+    global_last: f64,
+    ip_burst: f64,
+    ip_rate: f64,
+    global_burst: f64,
+    global_rate: f64,
+}
+
+impl UdpRateLimiter {
+    fn new(ip_burst: f64, ip_rate: f64, global_burst: f64, global_rate: f64) -> Self {
+        Self {
+            per_ip: HashMap::new(),
+            by_touch: BTreeMap::new(),
+            next_touch: 0,
+            global_tokens: global_burst,
+            global_last: f64::NEG_INFINITY,
+            ip_burst,
+            ip_rate,
+            global_burst,
+            global_rate,
+        }
+    }
+
+    fn allow(&mut self, ip: Ipv4Addr, now: f64) -> bool {
+        if !now.is_finite() {
+            return false;
+        }
+        if self.global_last.is_finite() && now > self.global_last {
+            self.global_tokens = (self.global_tokens + (now - self.global_last) * self.global_rate)
+                .min(self.global_burst);
+        }
+        if !self.global_last.is_finite() || now > self.global_last {
+            self.global_last = now;
+        }
+        if self.global_tokens < 1.0 {
+            return false;
+        }
+
+        let touch = self.next_touch;
+        self.next_touch = self.next_touch.wrapping_add(1);
+        if !self.per_ip.contains_key(&ip)
+            && self.per_ip.len() >= UDP_LIMITER_MAX_IPS
+            && let Some((_, oldest)) = self.by_touch.pop_first()
+        {
+            self.per_ip.remove(&oldest);
+        }
+        let entry = self.per_ip.entry(ip).or_insert((self.ip_burst, now, touch));
+        self.by_touch.remove(&entry.2);
+        entry.2 = touch;
+        self.by_touch.insert(touch, ip);
+        if now > entry.1 {
+            entry.0 = (entry.0 + (now - entry.1) * self.ip_rate).min(self.ip_burst);
+            entry.1 = now;
+        }
+        if entry.0 < 1.0 {
+            return false;
+        }
+        entry.0 -= 1.0;
+        self.global_tokens -= 1.0;
+        true
+    }
+}
 
 /// Configuration for [`MasterServer`].
 #[derive(Debug, Clone)]
@@ -54,6 +129,8 @@ pub struct MasterServer {
     registry: MasterRegistry,
     lobbies: LobbyRegistry,
     max_per_page: usize,
+    query_limiter: UdpRateLimiter,
+    heartbeat_limiter: UdpRateLimiter,
 }
 
 impl MasterServer {
@@ -85,6 +162,8 @@ impl MasterServer {
             ),
             lobbies: LobbyRegistry::default(),
             max_per_page: config.max_per_page.max(1),
+            query_limiter: UdpRateLimiter::new(32.0, 8.0, 200.0, 100.0),
+            heartbeat_limiter: UdpRateLimiter::new(32.0, 8.0, 400.0, 200.0),
         })
     }
 
@@ -179,20 +258,31 @@ impl MasterServer {
         Ok(count)
     }
 
-    fn handle_udp_datagram(
-        &mut self,
-        peer: std::net::SocketAddrV4,
-        data: &[u8],
-        now_secs: f64,
-    ) {
+    fn handle_udp_datagram(&mut self, peer: std::net::SocketAddrV4, data: &[u8], now_secs: f64) {
         if data.first() == Some(&MASTER_QUERY_OPCODE) {
-            match parse_query_request(data)
-                .and_then(|req| Ok((req.cursor, MasterFilter::parse(req.region, &req.filter)?)))
-            {
-                Ok((cursor, filter)) => {
+            // SEC-16: enforce per-IP and global rate limits on `0x31` UDP queries.
+            if !self.query_limiter.allow(*peer.ip(), now_secs) {
+                debug!(%peer, "rate-limited 0x31 master query");
+                return;
+            }
+            match parse_query_request(data).and_then(|req| {
+                Ok((
+                    req.cursor,
+                    req.is_start_cursor(),
+                    MasterFilter::parse(req.region, &req.filter)?,
+                ))
+            }) {
+                Ok((cursor, is_first_page, filter)) => {
+                    // SEC-16: cap unverified first-page (`0.0.0.0:0`) query size to limit
+                    // amplification; paginated continuation queries use `self.max_per_page`.
+                    let page_limit = if is_first_page {
+                        self.max_per_page.min(FIRST_PAGE_MAX_ENTRIES)
+                    } else {
+                        self.max_per_page
+                    };
                     let (addrs, has_more) =
                         self.registry
-                            .query(&filter, Some(cursor), self.max_per_page, now_secs);
+                            .query(&filter, Some(cursor), page_limit, now_secs);
                     let reply = encode_query_reply(&addrs, has_more);
                     if let Err(err) = self.udp.send_to(&reply, SocketAddr::V4(peer)) {
                         warn!(%peer, %err, "failed to send master query reply");
@@ -202,6 +292,14 @@ impl MasterServer {
                     debug!(%peer, %err, "ignoring invalid master query packet");
                 }
             }
+            return;
+        }
+
+        // SEC-16: rate-limit heartbeat challenge (`q`) requests per-IP and globally.
+        let is_challenge_req = data.first() == Some(&b'q')
+            || (data.starts_with(&[0xFF; 4]) && data.get(4) == Some(&b'q'));
+        if is_challenge_req && !self.heartbeat_limiter.allow(*peer.ip(), now_secs) {
+            debug!(%peer, "rate-limited heartbeat challenge request");
             return;
         }
 
@@ -223,10 +321,11 @@ impl MasterServer {
             return Ok(0);
         };
 
+        let step_start = Instant::now();
         let mut accepted = Vec::new();
         for _ in 0..MAX_HTTP_ACCEPTS_PER_STEP {
             match listener.accept() {
-                Ok((stream, _peer)) => accepted.push(stream),
+                Ok((stream, peer)) => accepted.push((stream, peer)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e)
                     if matches!(
@@ -241,23 +340,36 @@ impl MasterServer {
                 Err(e) => return Err(MasterError::Io(e)),
             }
         }
-        let count = accepted.len();
-        for stream in accepted {
-            self.handle_http_connection(stream, now_secs);
+        let mut count = 0usize;
+        for (stream, peer) in accepted {
+            if step_start.elapsed() >= HTTP_STEP_BUDGET {
+                // Drop remaining accepted sockets instead of starving UDP processing.
+                break;
+            }
+            count += 1;
+            self.handle_http_connection(stream, peer.ip(), now_secs);
         }
         Ok(count)
     }
 
-    fn handle_http_connection(&mut self, mut stream: TcpStream, now_secs: f64) {
+    fn handle_http_connection(&mut self, mut stream: TcpStream, peer_ip: IpAddr, now_secs: f64) {
+        let deadline = Instant::now() + HTTP_CONNECTION_DEADLINE;
         let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(HTTP_STREAM_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(HTTP_STREAM_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(HTTP_CONNECTION_DEADLINE));
+        let _ = stream.set_write_timeout(Some(HTTP_CONNECTION_DEADLINE));
 
         let mut buf = [0u8; MAX_HTTP_REQUEST_BYTES];
         let mut total = 0usize;
         let mut header_end = None;
 
         while total < MAX_HTTP_REQUEST_BYTES {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(remaining));
             match stream.read(&mut buf[total..]) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -348,10 +460,13 @@ impl MasterServer {
             return;
         }
 
-        let mut content_len = 0usize;
+        let mut content_len: Option<usize> = None;
+        let mut header_token: Option<String> = None;
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("transfer-encoding") {
                     write_http_response(
                         &mut stream,
                         "400 Bad Request",
@@ -361,8 +476,19 @@ impl MasterServer {
                     );
                     return;
                 }
-                if k.trim().eq_ignore_ascii_case("content-length") {
-                    let Ok(parsed) = v.trim().parse::<usize>() else {
+                if key.eq_ignore_ascii_case("content-length") {
+                    // SEC-19: reject duplicate Content-Length headers.
+                    if content_len.is_some() {
+                        write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "text/plain; charset=utf-8",
+                            None,
+                            "Duplicate Content-Length\n",
+                        );
+                        return;
+                    }
+                    let Ok(parsed) = val.parse::<usize>() else {
                         write_http_response(
                             &mut stream,
                             "400 Bad Request",
@@ -382,10 +508,22 @@ impl MasterServer {
                         );
                         return;
                     }
-                    content_len = parsed;
+                    content_len = Some(parsed);
+                } else if key.eq_ignore_ascii_case("x-lobby-token") && !val.is_empty() {
+                    header_token = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("authorization")
+                    && header_token.is_none()
+                    && let Some(bearer) = val
+                        .strip_prefix("Bearer ")
+                        .or_else(|| val.strip_prefix("bearer "))
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                {
+                    header_token = Some(bearer.to_string());
                 }
             }
         }
+        let content_len = content_len.unwrap_or(0);
 
         let mut body = Vec::with_capacity(content_len);
         let leftover = &buf[head_end..total];
@@ -393,19 +531,58 @@ impl MasterServer {
             body.extend_from_slice(&leftover[..content_len]);
         } else {
             body.extend_from_slice(leftover);
-            let remaining = content_len - body.len();
-            let mut tail = vec![0u8; remaining];
-            if stream.read_exact(&mut tail).is_err() {
-                write_http_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    None,
-                    "Truncated request body\n",
-                );
-                return;
+            let mut chunk = [0u8; 1024];
+            while body.len() < content_len {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    write_http_response(
+                        &mut stream,
+                        "408 Request Timeout",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Request body timeout\n",
+                    );
+                    return;
+                };
+                if remaining.is_zero() {
+                    write_http_response(
+                        &mut stream,
+                        "408 Request Timeout",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Request body timeout\n",
+                    );
+                    return;
+                }
+                let _ = stream.set_read_timeout(Some(remaining));
+                let want = (content_len - body.len()).min(chunk.len());
+                match stream.read(&mut chunk[..want]) {
+                    Ok(0) => {
+                        write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "text/plain; charset=utf-8",
+                            None,
+                            "Truncated request body\n",
+                        );
+                        return;
+                    }
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                    Err(_) => {
+                        write_http_response(
+                            &mut stream,
+                            "408 Request Timeout",
+                            "text/plain; charset=utf-8",
+                            None,
+                            "Truncated request body\n",
+                        );
+                        return;
+                    }
+                }
             }
-            body.extend_from_slice(&tail);
+        }
+
+        if let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+            let _ = stream.set_write_timeout(Some(rem.max(Duration::from_millis(20))));
         }
 
         if method == "OPTIONS" {
@@ -413,7 +590,9 @@ impl MasterServer {
                 &mut stream,
                 "204 No Content",
                 "text/plain; charset=utf-8",
-                Some("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"),
+                Some(
+                    "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Lobby-Token\r\n",
+                ),
                 "",
             );
             return;
@@ -443,7 +622,16 @@ impl MasterServer {
                 );
             }
         } else if path == "/lobbies" || path.starts_with("/lobbies/") {
-            self.handle_lobby_http(&mut stream, method, path, query, &body, now_secs);
+            self.handle_lobby_http(
+                &mut stream,
+                method,
+                path,
+                query,
+                header_token.as_deref(),
+                peer_ip,
+                &body,
+                now_secs,
+            );
         } else {
             write_http_response(
                 &mut stream,
@@ -455,12 +643,15 @@ impl MasterServer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_lobby_http(
         &mut self,
         stream: &mut TcpStream,
         method: &str,
         path: &str,
         query: Option<&str>,
+        header_token: Option<&str>,
+        peer_ip: IpAddr,
         body: &[u8],
         now_secs: f64,
     ) {
@@ -476,7 +667,12 @@ impl MasterServer {
                         &json,
                     );
                 }
-                "POST" => match self.lobbies.upsert_from_json(body, now_secs) {
+                "POST" => match self.lobbies.upsert_from_json_with_ip(
+                    body,
+                    header_token,
+                    Some(peer_ip),
+                    now_secs,
+                ) {
                     Ok(info) => write_http_response(
                         stream,
                         "200 OK",
@@ -490,6 +686,20 @@ impl MasterServer {
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby owner token missing or wrong\"}",
+                    ),
+                    Err(LobbyError::TooManyForIp) => write_http_response(
+                        stream,
+                        "429 Too Many Requests",
+                        "application/json; charset=utf-8",
+                        None,
+                        "{\"error\":\"too many lobby rooms from this IP\"}",
+                    ),
+                    Err(LobbyError::CapacityReached) => write_http_response(
+                        stream,
+                        "503 Service Unavailable",
+                        "application/json; charset=utf-8",
+                        None,
+                        "{\"error\":\"lobby capacity reached\"}",
                     ),
                     Err(err) => write_http_response(
                         stream,
@@ -512,14 +722,30 @@ impl MasterServer {
 
         let rest = path.strip_prefix("/lobbies/").unwrap_or("");
         if let Some(room) = rest.strip_suffix("/signal") {
+            let query_token = query
+                .map(crate::lobbies::token_from_query)
+                .filter(|t| !t.is_empty());
+            let effective_token = header_token.or(query_token);
             match method {
-                "POST" => match self.lobbies.push_signal_from_json(room, body, now_secs) {
+                "POST" => match self.lobbies.push_signal_from_json_with_token(
+                    room,
+                    body,
+                    effective_token,
+                    now_secs,
+                ) {
                     Ok(sig) => write_http_response(
                         stream,
                         "200 OK",
                         "application/json; charset=utf-8",
                         None,
                         &sig.to_json(),
+                    ),
+                    Err(LobbyError::Forbidden) => write_http_response(
+                        stream,
+                        "403 Forbidden",
+                        "application/json; charset=utf-8",
+                        None,
+                        "{\"error\":\"lobby signal token missing or wrong\"}",
                     ),
                     Err(LobbyError::NotFound) => write_http_response(
                         stream,
@@ -538,16 +764,26 @@ impl MasterServer {
                 },
                 "GET" => {
                     let (since_id, target) = parse_signal_query(query.unwrap_or(""));
-                    match self
-                        .lobbies
-                        .poll_signals(room, since_id, target.as_deref(), now_secs)
-                    {
+                    match self.lobbies.poll_signals_with_token(
+                        room,
+                        since_id,
+                        target.as_deref(),
+                        effective_token,
+                        now_secs,
+                    ) {
                         Ok(sigs) => write_http_response(
                             stream,
                             "200 OK",
                             "application/json; charset=utf-8",
                             None,
                             &LobbyRegistry::signals_to_json(&sigs),
+                        ),
+                        Err(LobbyError::Forbidden) => write_http_response(
+                            stream,
+                            "403 Forbidden",
+                            "application/json; charset=utf-8",
+                            None,
+                            "{\"error\":\"lobby signal token missing or wrong\"}",
                         ),
                         Err(LobbyError::NotFound) => write_http_response(
                             stream,
@@ -594,7 +830,9 @@ impl MasterServer {
                 ),
             },
             "DELETE" => {
-                let token = crate::lobbies::token_from_query(query.unwrap_or(""));
+                // SEC-19: prefer `X-Lobby-Token` / `Authorization: Bearer` header over URL `?token=`.
+                let token = header_token
+                    .unwrap_or_else(|| crate::lobbies::token_from_query(query.unwrap_or("")));
                 match self.lobbies.remove(rest, token) {
                     Ok(()) => write_http_response(
                         stream,
@@ -878,7 +1116,10 @@ mod tests {
                 .unwrap_or(false)
         });
 
-        let empty_http = http_get(http_addr, "GET /servers HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let empty_http = http_get(
+            http_addr,
+            "GET /servers HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
         let (_, empty_body) = empty_http.split_once("\r\n\r\n").unwrap();
         assert_eq!(empty_body, "[]");
 
@@ -892,10 +1133,16 @@ mod tests {
                 lobby_body
             ),
         );
-        assert!(create_lobby.starts_with("HTTP/1.1 200 OK\r\n"), "{create_lobby}");
+        assert!(
+            create_lobby.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{create_lobby}"
+        );
         assert!(create_lobby.contains("?join=127.0.0.1:27016&room=alpha"));
 
-        let list_lobbies = http_get(http_addr, "GET /lobbies HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let list_lobbies = http_get(
+            http_addr,
+            "GET /lobbies HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
         assert!(list_lobbies.contains("\"room\":\"alpha\""));
 
         let sig_body = r#"{"from":"host","to":"guest","kind":"offer","payload":"sdp-offer"}"#;
@@ -916,7 +1163,8 @@ mod tests {
         assert!(poll_sig.contains("sdp-offer"));
 
         // GAP-045: another party can neither overwrite nor delete the room.
-        let steal_body = r#"{"room":"alpha","host":"6.6.6.6","port":1,"owner_token":"someone-else-secret-99"}"#;
+        let steal_body =
+            r#"{"room":"alpha","host":"6.6.6.6","port":1,"owner_token":"someone-else-secret-99"}"#;
         let steal = http_get(
             http_addr,
             &format!(
@@ -930,7 +1178,10 @@ mod tests {
             http_addr,
             "DELETE /lobbies/alpha HTTP/1.1\r\nHost: localhost\r\n\r\n",
         );
-        assert!(del_anon.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{del_anon}");
+        assert!(
+            del_anon.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "{del_anon}"
+        );
         let del_lobby = http_get(
             http_addr,
             "DELETE /lobbies/alpha?token=alpha-owner-secret-0001 HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -939,5 +1190,132 @@ mod tests {
 
         stop.store(true, Ordering::Release);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn sec_16_17_19_udp_rate_limits_slowloris_deadline_duplicate_cl_and_header_tokens() {
+        let config = MasterConfig {
+            udp_addr: "127.0.0.1:0".parse().unwrap(),
+            http_addr: Some("127.0.0.1:0".parse().unwrap()),
+            ttl_secs: 300.0,
+            max_entries: 128,
+            max_challenges: 128,
+            max_per_page: 200,
+        };
+        let mut server = MasterServer::bind(config).unwrap();
+        let udp_addr = server.udp_addr();
+        let http_addr = server.http_addr().unwrap();
+
+        // Populate 30 servers from distinct IPs directly in the registry.
+        for i in 1..=30u8 {
+            let s = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, i), 27015);
+            let ch = server.registry_mut().issue_challenge(s, 10.0);
+            let upd = encode_heartbeat_update(&[
+                ("protocol", "48"),
+                ("challenge", &ch.to_string()),
+                ("gamedir", "cstrike"),
+                ("map", "de_dust2"),
+            ]);
+            server
+                .registry_mut()
+                .handle_heartbeat(s, &upd, 10.0)
+                .unwrap();
+        }
+
+        // SEC-16: empty-cursor 4-byte amplification packet is ignored; first-page query is capped
+        // to FIRST_PAGE_MAX_ENTRIES; and flooding 0x31 is rate-limited.
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        sock.send_to(&[MASTER_QUERY_OPCODE, REGION_ALL, 0, 0], udp_addr)
+            .unwrap();
+        server.step(10.0).unwrap();
+        let mut buf = [0u8; 2048];
+        assert!(
+            sock.recv_from(&mut buf).is_err(),
+            "empty cursor 0x31 must be rejected"
+        );
+
+        let valid_q = crate::protocol::encode_query_request(REGION_ALL, "0.0.0.0:0", "");
+        let mut replies = 0usize;
+        for _ in 0..50 {
+            sock.send_to(&valid_q, udp_addr).unwrap();
+            server.step(10.0).unwrap();
+            if let Ok((n, _)) = sock.recv_from(&mut buf) {
+                replies += 1;
+                let (addrs, has_more) = crate::protocol::parse_query_reply(&buf[..n]).unwrap();
+                assert_eq!(addrs.len(), FIRST_PAGE_MAX_ENTRIES);
+                assert!(has_more);
+            }
+        }
+        assert!(
+            replies <= 32,
+            "0x31 query burst must be rate-limited, got {replies}"
+        );
+
+        // SEC-19: duplicate Content-Length is rejected with 400 Bad Request, and header token
+        // works for DELETE /lobbies/<room> and protected signaling.
+        let dup_thread = std::thread::spawn(move || {
+            let r1 = http_get(
+                http_addr,
+                "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            );
+            let body = r#"{"room":"secroom","host":"127.0.0.1","port":27016,"owner_token":"owner-secret-token-1234","signal_token":"signal-secret-token-5678"}"#;
+            let r2 = http_get(
+                http_addr,
+                &format!(
+                    "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                ),
+            );
+            let r3 = http_get(
+                http_addr,
+                "GET /lobbies/secroom/signal?since=0 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            );
+            let r4 = http_get(
+                http_addr,
+                "GET /lobbies/secroom/signal?since=0 HTTP/1.1\r\nHost: localhost\r\nX-Lobby-Token: signal-secret-token-5678\r\n\r\n",
+            );
+            let r5 = http_get(
+                http_addr,
+                "DELETE /lobbies/secroom HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owner-secret-token-1234\r\n\r\n",
+            );
+            (r1, r2, r3, r4, r5)
+        });
+        for _ in 0..50 {
+            server.step(20.0).unwrap();
+            if dup_thread.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (r1, r2, r3, r4, r5) = dup_thread.join().unwrap();
+        assert!(r1.starts_with("HTTP/1.1 400 Bad Request"), "{r1}");
+        assert!(r2.starts_with("HTTP/1.1 200 OK"), "{r2}");
+        assert!(r3.starts_with("HTTP/1.1 403 Forbidden"), "{r3}");
+        assert!(r4.starts_with("HTTP/1.1 200 OK"), "{r4}");
+        assert!(r5.contains("\"deleted\":true"), "{r5}");
+
+        // SEC-17: Slowloris 1-byte trickle is terminated by the absolute connection deadline.
+        let slow = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(http_addr).unwrap();
+            for _ in 0..8 {
+                if s.write_all(b"G").is_err() {
+                    break;
+                }
+                let _ = s.flush();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let t0 = Instant::now();
+        server.step(25.0).unwrap();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "Slowloris connection must abort at absolute deadline, took {elapsed:?}"
+        );
+        let _ = slow.join();
     }
 }

@@ -140,6 +140,12 @@ pub trait GameEntity: Send + 'static {
         FCAP_ACROSS_TRANSITION
     }
 
+    /// `CBaseEntity::OnControls(entvars_t *pevTest)`: whether `tester` is positioned at this
+    /// entity's controls (used by `func_tracktrain`; defaults to `false`).
+    fn on_controls(&self, _eng: &EngineApi<'_>, _id: EdictId, _tester: EdictId) -> bool {
+        false
+    }
+
     /// Team restriction of a `func_buyzone` (`0` any, `1` T, `2` CT); `None` for other classes.
     fn buy_zone_team(&self) -> Option<i32> {
         None
@@ -468,6 +474,12 @@ pub fn object_caps_of(eng: &EngineApi<'_>, id: EdictId) -> i32 {
         .map_or(0, |e| e.object_caps())
 }
 
+/// `CBaseEntity::OnControls(pevTest)` of entity `id`.
+pub fn on_controls_of(eng: &EngineApi<'_>, id: EdictId, tester: EdictId) -> bool {
+    eng.private::<Box<dyn GameEntity>>(id)
+        .is_some_and(|e| e.on_controls(eng, id, tester))
+}
+
 /// `pev->takedamage != DAMAGE_NO` of an entity that is not a player: what its class says. Like
 /// the source it does not look at `FL_KILLME`: a plain `UTIL_Remove` keeps `takedamage` (only
 /// `Killed` sets `DAMAGE_NO`), and the entity stays damageable until the engine frees it. An
@@ -785,8 +797,11 @@ pub(crate) fn entity_vehicle_driver(g: &GameState, eng: &EngineApi<'_>, id: Edic
     if let Some(&slot) = g.vehicle_drivers.get(&id) {
         return Some(slot);
     }
-    eng.private::<Box<dyn GameEntity>>(id)
-        .and_then(|e| (e.classify() == CLASS_VEHICLE).then(|| e.vehicle_driver()).flatten())
+    eng.private::<Box<dyn GameEntity>>(id).and_then(|e| {
+        (e.classify() == CLASS_VEHICLE)
+            .then(|| e.vehicle_driver())
+            .flatten()
+    })
 }
 
 /// Runs `call` on the entity that owns `id`, if any. The entity is out of the edict during the

@@ -140,7 +140,8 @@ impl SignonSnapshot {
                     self.deltas.insert((**schema).clone());
                 }
                 SvcMessage::NewUserMsg(desc) => {
-                    self.usermsgs.register(desc.id, desc.size, desc.name.clone());
+                    self.usermsgs
+                        .register(desc.id, desc.size, desc.name.clone());
                 }
                 SvcMessage::NewMoveVars(mv) => {
                     self.movevars = Some((**mv).clone());
@@ -207,9 +208,11 @@ impl SignonSnapshot {
                         .iter()
                         .filter_map(|(&number, (ent_type, rec))| {
                             let wire_type = wire_entity_type(*ent_type);
-                            let schema = self
-                                .deltas
-                                .get(entity_schema_name(number, wire_type, max_clients))?;
+                            let schema = self.deltas.get(entity_schema_name(
+                                number,
+                                wire_type,
+                                max_clients,
+                            ))?;
                             Some(GoldSrcEntityState::from_delta(
                                 number, wire_type, rec, schema,
                             ))
@@ -339,7 +342,7 @@ impl SignonSnapshot {
             let cd = GoldSrcClientData {
                 fov: 90.0,
                 maxspeed: 320.0,
-                iuser1: 4, // OBS_ROAMING spectator mode
+                iuser1: 3, // OBS_ROAMING spectator mode (retail client.dll/mp.dll = 3)
                 ..Default::default()
             };
             write_svc_clientdata(&mut w, cd_schema, None, &cd, f64::from(self.server_time));
@@ -410,9 +413,9 @@ impl SignonSnapshot {
         let st = f64::from(self.server_time);
         for (&entnum, (ent_type, rec)) in &self.baselines {
             let wire_type = wire_entity_type(*ent_type);
-            if let Some(schema) = self
-                .deltas
-                .get(entity_schema_name(entnum, wire_type, max_clients))
+            if let Some(schema) =
+                self.deltas
+                    .get(entity_schema_name(entnum, wire_type, max_clients))
                 && rec.values.len() == schema.fields.len()
             {
                 let zero = schema.zero_record();
@@ -557,9 +560,7 @@ impl DelayBuffer {
         self.capture_ctx.last_incoming_seq = seq;
 
         let (msgs, _err) = parse_svc_stream_partial(raw_svc, &mut self.capture_ctx);
-        let has_new_serverinfo = msgs
-            .iter()
-            .any(|m| matches!(m, SvcMessage::ServerInfo(_)));
+        let has_new_serverinfo = msgs.iter().any(|m| matches!(m, SvcMessage::ServerInfo(_)));
         self.captured_signon.apply_messages(&msgs);
 
         if has_new_serverinfo {
@@ -956,7 +957,10 @@ mod tests {
             parse_svc_stream(&pkt, &mut cctx)
                 .unwrap_or_else(|e| panic!("signon packet must parse cleanly: {e:?}"));
         }
-        assert_eq!(cctx.baselines.keys().copied().collect::<Vec<_>>(), vec![1, 40]);
+        assert_eq!(
+            cctx.baselines.keys().copied().collect::<Vec<_>>(),
+            vec![1, 40]
+        );
         assert!(
             cctx.instance_baselines.is_empty(),
             "forwarded instance baselines would make the client expect an instanced bit"
@@ -993,11 +997,31 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(si.player_slot, 15, "must not collide with live player slot 0");
+        assert_eq!(
+            si.player_slot, 15,
+            "must not collide with live player slot 0"
+        );
         let view = msgs.iter().find_map(|m| match m {
             SvcMessage::SetView(e) => Some(*e),
             _ => None,
         });
         assert_eq!(view, Some(16));
+    }
+
+    #[test]
+    fn gap_043_signon_clientdata_uses_retail_obs_roaming_3() {
+        let (snap, _) = snapshot_from(&build_signon_bytes("de_dust2", 3));
+        let mut ctx = SvcParseContext::new();
+        let mut cd = None;
+        for pkt in snap.encode_signon_packets(None, None, false) {
+            let msgs = parse_svc_stream(&pkt, &mut ctx).expect("parse signon");
+            for msg in msgs {
+                if let SvcMessage::ClientData { parsed, .. } = msg {
+                    cd = Some(parsed);
+                }
+            }
+        }
+        let cd = cd.expect("clientdata in signon");
+        assert_eq!(cd.iuser1, 3, "retail OBS_ROAMING is 3 (4 is OBS_IN_EYE)");
     }
 }
