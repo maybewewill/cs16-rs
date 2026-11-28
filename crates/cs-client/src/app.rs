@@ -431,7 +431,7 @@ impl Cs16App {
             .map(|p| p.display().to_string())
             .or_else(|| std::env::var("CS16_GAMEDIR").ok())
             .unwrap_or_default();
-        let (vfs, available_maps, palette, loc, setup_error) = if launch.demo {
+        let (mut vfs, mut available_maps, mut palette, mut loc, setup_error) = if launch.demo {
             let t0 = Instant::now();
             let pack = build_instant_demo_pack();
             let vfs = match Vfs::discover(launch.gamedir.as_deref(), vfs_cfg) {
@@ -506,6 +506,25 @@ impl Cs16App {
             }
         };
 
+        // `-game <mod>`: switch the mounted game directory (`<root>/<mod>`), then re-read what
+        // depends on it. A path given to `-game` was already taken as the root directory.
+        if let (Some(v), Some(game)) = (vfs.as_mut(), launch.game.as_deref())
+            && !Path::new(game).is_dir()
+        {
+            match v.set_game_dir(game) {
+                Ok(()) => {
+                    available_maps = v.list_maps();
+                    palette = VguiPalette::from(VguiColors::load(v));
+                    loc = Some(LocalizationTable::load_language(
+                        v,
+                        cvars.get_str("cl_language"),
+                    ));
+                    cvars.info(format!("Game directory: {game}"));
+                }
+                Err(e) => cvars.warn(format!("-game {game}: {e}; staying in {}", v.game_dir())),
+            }
+        }
+
         let mut console_ui = ConsoleUi::default();
         if launch.open_console {
             console_ui.open();
@@ -522,9 +541,7 @@ impl Cs16App {
         if launch.developer {
             cvars.set("developer", "1");
         }
-        if let Some(game) = &launch.game {
-            cvars.info(format!("Game directory: {game}"));
-        }
+
         cvars.clear_dirty();
 
         let mut menu_ui = MainMenuUi::default();
@@ -4896,7 +4913,7 @@ impl Cs16App {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
             lightgamma: finite_or(self.cvars.get_f32("lightgamma"), 2.5).clamp(1.8, 3.0),
-            brightness: finite_or(self.cvars.get_f32("brightness"), 1.0).clamp(0.0, 3.0),
+            brightness: finite_or(self.cvars.get_f32("brightness"), 0.0).clamp(0.0, 3.0),
             gl_overbright: self.cvars.get_bool("gl_overbright"),
             direct: finite_or(self.cvars.get_f32("direct"), 0.9).clamp(0.75, 1.0),
             gl_picmip: self.cvars.get_i32("gl_picmip").clamp(0, 4),
@@ -5168,7 +5185,14 @@ impl Cs16App {
             && let Some(win) = &rt.window
         {
             if req.fullscreen {
-                win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                let exclusive = self.launch.freq.and_then(|hz| {
+                    let monitor = win.current_monitor().or_else(|| win.primary_monitor())?;
+                    exclusive_video_mode(&monitor, req.width, req.height, hz)
+                });
+                win.set_fullscreen(Some(match exclusive {
+                    Some(mode) => Fullscreen::Exclusive(mode),
+                    None => Fullscreen::Borderless(None),
+                }));
             } else {
                 win.set_fullscreen(None);
                 let _ = win.request_inner_size(PhysicalSize::new(req.width, req.height));
@@ -5495,17 +5519,7 @@ impl ApplicationHandler for Cs16App {
                 let monitor = event_loop
                     .primary_monitor()
                     .or_else(|| event_loop.available_monitors().next())?;
-                let handles: Vec<_> = monitor.video_modes().collect();
-                let modes: Vec<(u32, u32, u32)> = handles
-                    .iter()
-                    .map(|m| {
-                        let s = m.size();
-                        (s.width, s.height, m.refresh_rate_millihertz())
-                    })
-                    .collect();
-                let idx =
-                    pick_video_mode_index(&modes, self.launch.width, self.launch.height, hz)?;
-                handles.into_iter().nth(idx)
+                exclusive_video_mode(&monitor, self.launch.width, self.launch.height, hz)
             });
             attrs = attrs.with_fullscreen(Some(match exclusive {
                 Some(mode) => Fullscreen::Exclusive(mode),
@@ -5711,6 +5725,25 @@ fn next_snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
         .map(|n| dir.join(format!("{prefix}{n:04}.bmp")))
         .find(|p| !p.exists())
         .unwrap_or_else(|| dir.join(format!("{prefix}9999.bmp")))
+}
+
+/// `-freq <hz>`: the exclusive video mode of `monitor` at `w x h` closest to `hz`.
+fn exclusive_video_mode(
+    monitor: &winit::monitor::MonitorHandle,
+    w: u32,
+    h: u32,
+    hz: u32,
+) -> Option<winit::monitor::VideoModeHandle> {
+    let handles: Vec<_> = monitor.video_modes().collect();
+    let modes: Vec<(u32, u32, u32)> = handles
+        .iter()
+        .map(|m| {
+            let s = m.size();
+            (s.width, s.height, m.refresh_rate_millihertz())
+        })
+        .collect();
+    let idx = pick_video_mode_index(&modes, w, h, hz)?;
+    handles.into_iter().nth(idx)
 }
 
 /// `-freq <hz>`: index of the video mode `(width, height, millihertz)` that matches the window

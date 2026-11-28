@@ -22,12 +22,37 @@ impl ChatInputUi {
         self.request_focus = true;
     }
 
-    /// Retail chat line limit: the say text (without the NUL) is at most 127 bytes.
-    pub const MAX_CHAT_BYTES: usize = 127;
+    /// Retail chat line limit: hw.dll `Key_Message` (0x102241D0) copies at most `0x77 - len`
+    /// bytes into the 120-byte line buffer, so the text is at most 119 bytes.
+    pub const MAX_CHAT_BYTES: usize = 119;
 
-    /// Prompt drawn before the typed text (`messagemode` / `messagemode2`).
+    /// Command name the engine keeps in its prompt variable (`unk_1031B980`, reset to `say`
+    /// by `Key_Message` Enter/Escape and set by `messagemode`/`messagemode2`). The engine draws
+    /// it itself, lower-case, followed by a separate `:` (hw.dll `Con_DrawNotify` 0x101BBA50).
     pub fn prompt(&self) -> &'static str {
-        if self.team_only { "Say_Team: " } else { "Say: " }
+        if self.team_only { "say_team" } else { "say" }
+    }
+
+    /// The pieces `Con_DrawNotify` draws left to right: `(text, gap_before_px)` = command name,
+    /// `:` 3 px later, the typed line 3 px after that (its tail when it is wider than a tenth of
+    /// the screen width in characters), then the blinking cursor glyph.
+    pub fn draw_segments(&self, screen_w: f32, cursor_on: bool) -> Vec<(String, f32)> {
+        let max_chars = ((screen_w / 10.0) as usize).max(1);
+        let chars: Vec<char> = self.buffer.chars().collect();
+        let shown: String = if chars.len() > max_chars {
+            chars[chars.len() - max_chars..].iter().collect()
+        } else {
+            self.buffer.clone()
+        };
+        let mut out = vec![
+            (self.prompt().to_string(), 0.0),
+            (":".to_string(), 3.0),
+            (shown, 3.0),
+        ];
+        if cursor_on {
+            out.push(("_".to_string(), 1.0));
+        }
+        out
     }
 
     /// Current typed text.
@@ -124,7 +149,9 @@ impl ChatInputUi {
         }
 
         // Authentic CS 1.6 `messagemode` HUD overlay at top-left `(8, 4)` with NO box/frame.
-        let line = format!("{}{}", self.prompt(), self.buffer);
+        // `(int)(con_cursorspeed * time) & 1` picks cursor glyph 10 or 11 (4 = retail default).
+        let cursor_on = ((ctx.input(|i| i.time) * 4.0) as i64) & 1 == 1;
+        let segments = self.draw_segments(screen.width(), cursor_on);
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("cs16_chat_input"),
@@ -132,37 +159,47 @@ impl ChatInputUi {
         let tracker_fonts = runtime.tracker_scheme.fonts.clone();
         let pos = Pos2::new(screen.left() + 8.0, screen.top() + 4.0);
         let rect = Rect::from_min_size(pos, Vec2::new((screen.width() - 16.0).max(200.0), 20.0));
-        let shadow_rect = rect.translate(Vec2::new(1.0, 1.0));
-        runtime.font_atlas.paint_text_with_scale(
-            &painter,
-            ctx,
-            vfs,
-            &tracker_fonts,
-            "tracker",
-            "EngineFont",
-            screen_h,
-            shadow_rect,
-            &line,
-            Color32::from_rgba_unmultiplied(0, 0, 0, 220),
-            TextAlignment::NorthWest,
-            false,
-            1.0,
-        );
-        runtime.font_atlas.paint_text_with_scale(
-            &painter,
-            ctx,
-            vfs,
-            &tracker_fonts,
-            "tracker",
-            "EngineFont",
-            screen_h,
-            rect,
-            &line,
-            prompt_col,
-            TextAlignment::NorthWest,
-            false,
-            1.0,
-        );
+        let mut x_off = 0.0f32;
+        for (text, gap) in &segments {
+            x_off += gap;
+            let seg_rect = rect.translate(Vec2::new(x_off, 0.0));
+            for (r, col) in [
+                (
+                    seg_rect.translate(Vec2::new(1.0, 1.0)),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 220),
+                ),
+                (seg_rect, prompt_col),
+            ] {
+                runtime.font_atlas.paint_text_with_scale(
+                    &painter,
+                    ctx,
+                    vfs,
+                    &tracker_fonts,
+                    "tracker",
+                    "EngineFont",
+                    screen_h,
+                    r,
+                    text,
+                    col,
+                    TextAlignment::NorthWest,
+                    false,
+                    1.0,
+                );
+            }
+            x_off += runtime
+                .font_atlas
+                .measure_text_with_scale(
+                    ctx,
+                    vfs,
+                    &tracker_fonts,
+                    "tracker",
+                    "EngineFont",
+                    screen_h,
+                    text,
+                    1.0,
+                )
+                .x;
+        }
         submitted
     }
 }
@@ -190,23 +227,38 @@ mod tests {
 
     #[test]
     fn gap_189_prompt_text_matches_retail_say_prompt() {
-        // Audit-specified prompt; retail hw.dll/client.dll/GameUI.dll contain no prompt literal
-        // (the engine draws it), so the team variant is an unverified assumption.
-        assert_eq!(opened(false).prompt(), "Say: ");
-        assert_eq!(opened(true).prompt(), "Say_Team: ");
+        // hw.dll `Con_DrawNotify`: the lower-case command name, then a separate ":".
+        assert_eq!(opened(false).prompt(), "say");
+        assert_eq!(opened(true).prompt(), "say_team");
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("hi".to_string())]);
+        assert_eq!(
+            c.draw_segments(1280.0, true),
+            vec![
+                ("say".to_string(), 0.0),
+                (":".to_string(), 3.0),
+                ("hi".to_string(), 3.0),
+                ("_".to_string(), 1.0)
+            ]
+        );
+        assert_eq!(c.draw_segments(1280.0, false).len(), 3);
+        // Longer than width/10 characters: only the tail is drawn.
+        let mut c = opened(false);
+        c.apply_events(&[Event::Text("abcdefghij".repeat(3))]);
+        assert_eq!(c.draw_segments(100.0, false)[2].0, "abcdefghij");
     }
 
     #[test]
-    fn gap_189_line_is_capped_at_127_bytes_not_120() {
+    fn gap_189_line_is_capped_at_119_bytes_like_key_message() {
         let mut c = opened(false);
         c.apply_events(&[Event::Text("a".repeat(200))]);
-        assert_eq!(c.text().len(), 127);
+        assert_eq!(c.text().len(), 119);
         // Multi-byte characters never split and never exceed the byte cap.
         let mut c = opened(false);
-        c.apply_events(&[Event::Text("a".repeat(126)), Event::Text("é".to_string())]);
-        assert_eq!(c.text().len(), 126, "2-byte char does not fit in the last byte");
+        c.apply_events(&[Event::Text("a".repeat(118)), Event::Text("é".to_string())]);
+        assert_eq!(c.text().len(), 118, "2-byte char does not fit in the last byte");
         c.apply_events(&[Event::Text("b".to_string())]);
-        assert_eq!(c.text().len(), 127);
+        assert_eq!(c.text().len(), 119);
     }
 
     #[test]
@@ -216,9 +268,9 @@ mod tests {
         assert_eq!(c.text(), "gg wp");
         let mut c = opened(true);
         c.apply_events(&[Event::Paste("x".repeat(500))]);
-        assert_eq!(c.text().len(), 127);
+        assert_eq!(c.text().len(), 119);
         let sent = c.apply_events(&[key(Key::Enter)]);
-        assert_eq!(sent, Some((true, "x".repeat(127))));
+        assert_eq!(sent, Some((true, "x".repeat(119))));
         assert!(!c.open);
     }
 

@@ -221,7 +221,7 @@ fn ensure_option_cvars(cvars: &mut CVarRegistry) {
     ensure_cvar(
         cvars,
         "cl_logocolor",
-        "#Valve_Orange",
+        "orange",
         "Spraypaint decal color preset",
     );
     ensure_cvar(
@@ -3820,7 +3820,8 @@ mod tests {
         let idx = SPRAY_COLOR_PRESETS
             .iter()
             .position(|(n, _)| n.eq_ignore_ascii_case(spray_color_preset_name(cvars.get_str("cl_logocolor"))));
-        assert_eq!(idx, Some(0), "retail default `#Valve_Orange` selects Orange");
+        assert_eq!(idx, Some(0), "retail hw.dll default `orange` selects Orange");
+        assert_eq!(spray_color_preset_name("#Valve_Orange"), "Orange");
         assert_eq!(spray_color_preset_name("#Valve_Ltblue"), "Ltblue");
         assert_eq!(spray_color_preset_name(" green "), "green");
         // Every preset is a retail GameUI `#Valve_<Name>` token (GameUI.dll strings).

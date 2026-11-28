@@ -65,7 +65,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "cl_crosshair_size",
-        "auto",
+        "0",
         arch,
         "Crosshair size: auto, small, medium, large",
     );
@@ -391,9 +391,9 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "gamma",
-        "2.5",
+        "2.2",
         arch,
-        "Display gamma (retail cstrike/config.cfg 2.5; hw.dll engine fallback 2.2)",
+        "Display gamma (hw.dll registration default 2.2)",
     );
     reg.register(
         "texgamma",
@@ -409,9 +409,9 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "brightness",
-        "1",
+        "0.0",
         arch,
-        "Display brightness factor (retail cstrike/config.cfg 1.0; hw.dll engine fallback 0.0)",
+        "Display brightness factor (hw.dll registration default 0.0)",
     );
     reg.register(
         "gl_overbright",
@@ -685,7 +685,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "voice_scale",
-        "0.75",
+        "1",
         arch,
         "Incoming voice receive gain multiplier",
     );
@@ -1128,7 +1128,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register("bot_enable", "1", srv, "Enable ZBot AI (0 or 1)");
     reg.register(
         "bot_quota",
-        "9",
+        "0",
         srv,
         "Target number of bots in local match (0..31)",
     );
@@ -1140,7 +1140,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "bot_difficulty",
-        "1",
+        "0",
         srv,
         "Bot skill level (0=Easy, 1=Normal, 2=Hard, 3=Expert)",
     );
@@ -1177,7 +1177,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "bot_defer_to_human",
-        "1",
+        "0",
         srv,
         "Bots defer bomb/hostage objectives to human teammates (0 or 1)",
     );
@@ -1486,7 +1486,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Filter dangerous svc_stufftext commands from servers",
     );
     reg.register("cl_logofile", "lambda", arch, "Custom spray logo name");
-    reg.register("cl_logocolor", "#Valve_Orange", arch, "Custom spray logo color");
+    reg.register("cl_logocolor", "orange", arch, "Custom spray logo color");
     reg.register(
         "scr_downloading",
         "0",

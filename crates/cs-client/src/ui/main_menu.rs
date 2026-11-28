@@ -1774,6 +1774,8 @@ mod tests {
         };
         let mut rt = VguiRuntime::new();
         let mut cvars = CVarRegistry::new_with_defaults();
+        // Retail `bot_quota` defaults to 0; these pages are exercised with bots enabled.
+        cvars.set("bot_quota", "9");
         new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
         let quota_before = cvars.get_i32("bot_quota");
         let diff_before = cvars.get_i32("bot_difficulty");
@@ -1815,6 +1817,9 @@ mod tests {
         };
         let mut rt = VguiRuntime::new();
         let mut cvars = CVarRegistry::new_with_defaults();
+        // Retail `bot_quota` defaults to 0; these pages are exercised with bots enabled.
+        cvars.set("bot_quota", "9");
+        cvars.set("bot_defer_to_human", "1");
         new_game_frame(&ctx, &mut ui, &mut rt, &mut cvars, Vec::new());
         assert!(ui.bot_allow_weapons.iter().all(|w| *w));
         // Sniper Rifles: weapon index 6 -> left column, 4th row (y 166 + 3 * 20).

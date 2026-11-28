@@ -7,12 +7,15 @@ fn gap_033_retail_build_10210_default_values() {
     for (name, want) in [
         ("rate", "30000"),
         ("cl_dlmax", "512"),
-        ("cl_crosshair_size", "auto"),
-        ("cl_logocolor", "#Valve_Orange"),
+        ("cl_crosshair_size", "0"),
+        ("cl_logocolor", "orange"),
         ("cl_filterstuffcmd", "0"),
         ("hud_fastswitch", "0"),
         ("mp3volume", "0.8"),
-        ("voice_scale", "0.75"),
+        ("voice_scale", "1"),
+        ("bot_quota", "0"),
+        ("bot_difficulty", "0"),
+        ("bot_defer_to_human", "0"),
         ("mp_roundtime", "5"),
         ("mp_freezetime", "6"),
         ("hud_takesshots", "0"),
@@ -56,14 +59,10 @@ fn gap_033_server_cvars_are_not_archived_like_retail() {
 }
 
 #[test]
-fn gap_138_gamma_and_brightness_defaults_match_retail_config() {
+fn gap_138_gamma_and_brightness_defaults_match_hw_dll_registration() {
+    // hw.dll registers `gamma "2.2"` / `brightness "0.0"`; `cstrike/config.cfg` (2.5 / 1.0) is a
+    // user's saved config, not a default.
     let reg = CVarRegistry::new_with_defaults();
-    assert!((reg.get_f32("gamma") - 2.5).abs() < 1e-6, "GAP-138 gamma");
-    assert!(
-        (reg.get_f32("brightness") - 1.0).abs() < 1e-6,
-        "GAP-138 brightness"
-    );
-    let cfg = reg.serialize_config();
-    assert!(cfg.contains("gamma \"2.5\""));
-    assert!(cfg.contains("brightness \"1\""));
+    assert!((reg.get_f32("gamma") - 2.2).abs() < 1e-6, "GAP-138 gamma");
+    assert_eq!(reg.get_f32("brightness"), 0.0, "GAP-138 brightness");
 }

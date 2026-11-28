@@ -20,12 +20,11 @@ pub struct GammaParams {
 impl Default for GammaParams {
     fn default() -> Self {
         Self {
-            // Retail Build 10210 `cstrike/config.cfg` ships `gamma "2.500000"` and
-            // `brightness "1.000000"` (the `hw.dll` engine fallback 2.2 / 0.0 only applies
-            // when no config is present).
-            gamma: 2.5,
+            // Retail `hw.dll` cvar registration defaults: `gamma "2.2"`, `brightness "0.0"`
+            // (a user's saved `config.cfg` may differ; it is not a default).
+            gamma: 2.2,
             texgamma: 2.0,
-            brightness: 1.0,
+            brightness: 0.0,
             lightgamma: 2.5,
             gl_overbright: false,
             software_mode: false,
@@ -101,34 +100,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gap_138_gamma_params_default_to_retail_config_values() {
+    fn gap_138_gamma_params_default_to_hw_dll_registration_values() {
         let p = GammaParams::default();
-        assert_eq!(p.gamma, 2.5);
-        assert_eq!(p.brightness, 1.0);
-        // Retail default must not be darker than the old 2.2/0.0 defaults for a mid-tone.
-        let old = GammaParams {
-            gamma: 2.2,
-            brightness: 0.0,
-            ..p
-        };
-        let new_mid = apply_goldsrc_gamma_rgb([0.5; 3], [0.5; 3], 0, 0, &p);
-        let old_mid = apply_goldsrc_gamma_rgb([0.5; 3], [0.5; 3], 0, 0, &old);
-        assert!(new_mid[0] > old_mid[0], "{new_mid:?} vs {old_mid:?}");
-        assert_eq!(
-            crate::render::RenderSettings::default().brightness,
-            1.0,
-            "RenderSettings default brightness follows retail config"
-        );
+        assert_eq!(p.gamma, 2.2);
+        assert_eq!(p.brightness, 0.0);
+        assert_eq!(crate::render::RenderSettings::default().brightness, 0.0);
     }
 
     #[test]
     fn gamma_texgamma_brightness_and_software_dither_work() {
-        let base = GammaParams {
-            brightness: 0.0,
-            ..GammaParams::default()
-        };
+        let base = GammaParams::default();
         let mid = apply_goldsrc_gamma_rgb([0.5; 3], [0.5; 3], 0, 0, &base);
-        // LUT evaluation matches `BuildGammaTable` + `R_BuildLightMap` (`gamma=2.5, brightness=0.0`)
+        // LUT evaluation matches `BuildGammaTable` + `R_BuildLightMap` (`gamma=2.2, brightness=0.0`)
         assert!(mid[0] > 0.15 && mid[0] < 0.45, "{mid:?}");
 
         let brighter = apply_goldsrc_gamma_rgb(

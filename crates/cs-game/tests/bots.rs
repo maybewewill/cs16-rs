@@ -136,6 +136,8 @@ fn bot_bench(ct_pos: &str, t_pos: &str, max_clients: u8) -> Bench {
     let _ = b.server.console_command("mp_freezetime 0");
     let _ = b.server.console_command("mp_autoteambalance 0");
     let _ = b.server.console_command("mp_limitteams 0");
+    // The retail default (`bot_difficulty 0`, easy) is too passive for these short scenarios.
+    let _ = b.server.console_command("bot_difficulty 1");
     b.idle_cmds = true;
     b
 }

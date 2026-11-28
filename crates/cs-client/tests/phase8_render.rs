@@ -153,11 +153,7 @@ fn map_spawn_origin(map: &BspMap) -> Vec3 {
 
 #[test]
 fn gamma_texgamma_brightness_overbright_curve() {
-    // Curve comparisons start from brightness 0 (the retail default is now 1.0, GAP-138).
-    let base = GammaParams {
-        brightness: 0.0,
-        ..GammaParams::default()
-    };
+    let base = GammaParams::default();
     let mid = apply_goldsrc_gamma_rgb([0.5; 3], [0.5; 3], 0, 0, &base);
     assert!(mid[0] > 0.15 && mid[0] < 0.45, "{mid:?}");
 

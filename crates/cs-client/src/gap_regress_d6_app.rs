@@ -183,3 +183,32 @@ fn gap_158_nosound_engine_has_no_device_and_accepts_commands() {
         "muted engine still accepts commands"
     );
 }
+
+#[test]
+fn gap_158_game_flag_switches_the_mounted_game_directory() {
+    let root = std::env::temp_dir().join(format!("cs16_gap158_game_{}", std::process::id()));
+    for d in ["cstrike", "czero", "valve"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::write(root.join("czero/only_cz.txt"), b"cz").unwrap();
+    let launch = LaunchConfig {
+        gamedir: Some(root.clone()),
+        game: Some("czero".to_string()),
+        headless: true,
+        ..LaunchConfig::default()
+    };
+    let app = Cs16App::new(launch);
+    let vfs = app.vfs.as_ref().expect("temp game root mounts");
+    assert_eq!(vfs.game_dir(), "czero");
+    assert!(vfs.exists("only_cz.txt"));
+    // An unknown mod keeps the default game directory instead of failing.
+    let launch = LaunchConfig {
+        gamedir: Some(root.clone()),
+        game: Some("nomod".to_string()),
+        headless: true,
+        ..LaunchConfig::default()
+    };
+    let app = Cs16App::new(launch);
+    assert_eq!(app.vfs.as_ref().unwrap().game_dir(), "cstrike");
+    let _ = std::fs::remove_dir_all(&root);
+}
