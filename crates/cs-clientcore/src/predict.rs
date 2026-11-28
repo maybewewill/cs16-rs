@@ -669,6 +669,9 @@ pub struct Predictor {
     /// impulse)`; empty unless [`record_steps`](Self::record_steps) is on.
     steps: Vec<(u8, u8)>,
     record_steps: bool,
+    /// `cl.paused`: the server told the client it is paused (`svc_setpause`); the prediction
+    /// stands still (see [`set_paused`](Self::set_paused)).
+    paused: bool,
 }
 
 impl Default for Predictor {
@@ -705,6 +708,7 @@ impl Predictor {
             checks: VecDeque::new(),
             steps: Vec::new(),
             record_steps: false,
+            paused: false,
         }
     }
 
@@ -913,6 +917,19 @@ impl Predictor {
         std::mem::take(&mut self.steps)
     }
 
+    /// `cl.paused` (`svc_setpause`): while set, [`update`](Self::update) still checks each new
+    /// frame against the earlier prediction but replays nothing, so the predicted player,
+    /// view and weapon freeze where the pause caught them. Clearing it resumes from the next
+    /// update.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Whether the prediction is frozen by a pause.
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
     fn is_predicted(&self, intermission: bool) -> bool {
         !self.settings.nopred && !intermission
     }
@@ -1029,6 +1046,11 @@ impl Predictor {
 
     /// `CL_PredictMovement(repredicting = false)`.
     fn predict(&mut self, inp: &PredictInputs<'_>, frame: &Frame, frametime: f32) {
+        // A paused game stands still: the server runs no command, so there is nothing to
+        // replay, and the prediction keeps the state it last had (`cl.paused`).
+        if self.paused {
+            return;
+        }
         let ack = inp.incoming_acknowledged;
         // "net hasn't delivered packets in a long time"
         if inp.outgoing_sequence.wrapping_sub(ack) >= UPDATE_MASK || inp.intermission {

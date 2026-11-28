@@ -33,6 +33,9 @@ impl GameDll for Rig {
     fn usermsgs(&self) -> UserMsgRegistry {
         self.game.usermsgs()
     }
+    fn manages_voice(&self) -> bool {
+        self.game.manages_voice()
+    }
     fn server_activate(&mut self, eng: &mut EngineApi<'_>) {
         for name in &self.precache_events {
             eng.precache_event(name);

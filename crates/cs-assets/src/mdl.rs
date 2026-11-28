@@ -1583,15 +1583,26 @@ pub const STUDIO_NUM_HULLS: usize = 128;
 /// `STUDIO_TRACE_HITBOX`: the model header flag that makes every trace use the hitboxes.
 pub const STUDIO_TRACE_HITBOX: i32 = 0x0200;
 
-/// `mstudiobone_t`, without the name.
+/// `mstudiobone_t`.
 #[derive(Debug, Clone, Copy)]
 pub struct RawBone {
+    /// `name`: 32 bytes, NUL padded.
+    pub name: [u8; 32],
     pub parent: i32,
     /// Controller (index into the adjustment array) of each of the six channels, `-1` for none.
     pub bonecontroller: [i32; 6],
     /// The channel defaults: position (0..3), then rotation (3..6, radians).
     pub value: [f32; 6],
     pub scale: [f32; 6],
+}
+
+impl RawBone {
+    /// Whether the bone's name is exactly `label` (C's `strcmp(name, label) == 0`: the name
+    /// ends at its first NUL).
+    pub fn is_named(&self, label: &str) -> bool {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        &self.name[..len] == label.as_bytes()
+    }
 }
 
 /// `mstudiobonecontroller_t`, without the bone.
@@ -1738,7 +1749,13 @@ impl StudioPoseData {
             if parent < -1 || parent >= i as i32 {
                 return Err(MdlError::Truncated("bone parent"));
             }
+            let mut name = [0u8; 32];
+            name.copy_from_slice(
+                data.get(base..base + 32)
+                    .ok_or(MdlError::Truncated("bone name"))?,
+            );
             let mut bone = RawBone {
+                name,
                 parent,
                 bonecontroller: [-1; 6],
                 value: [0.0; 6],

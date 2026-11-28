@@ -1335,6 +1335,23 @@ impl<G: GameDll> Server<G> {
             return;
         }
         let sender_bit = 1u32.checked_shl(u32::from(sender_slot)).unwrap_or(0);
+        // `SV_ParseVoiceData` (hw.dll build 10210 `0x1021B560`): the speaker's voice goes to
+        // the clients its `m_VoiceStreams` mask lists, which the game set with
+        // `pfnVoice_SetClientListening` (`CVoiceGameMgr::UpdateMasks`: `sv_alltalk`, team,
+        // life, `vban`). A game that does not manage the masks has every client hear every
+        // other, less the clients' own `vban`.
+        let managed = self.game.manages_voice();
+        let listeners = self.views[index].voice_listeners;
+        let hears = |rec_idx: usize, client: &Client| {
+            if managed {
+                u32::try_from(rec_idx)
+                    .ok()
+                    .and_then(|n| 1u32.checked_shl(n))
+                    .is_some_and(|bit| listeners & bit != 0)
+            } else {
+                (client.voice_ban_mask & sender_bit) == 0
+            }
+        };
         let transcode_active =
             sv_voice_transcode_enabled(&self.cvars) && self.voice_bridge.is_some();
 
@@ -1347,7 +1364,7 @@ impl<G: GameDll> Server<G> {
                     || client.is_free()
                     || client.fake
                     || client.state != ClientState::Active
-                    || (client.voice_ban_mask & sender_bit) != 0
+                    || !hears(rec_idx, client)
                 {
                     continue;
                 }
@@ -1370,7 +1387,7 @@ impl<G: GameDll> Server<G> {
                 let ok = !client.is_free()
                     && !client.fake
                     && client.state == ClientState::Active
-                    && (client.voice_ban_mask & sender_bit) == 0;
+                    && hears(rec_idx, client);
                 (ok, VoiceSlotKind::from_peer_addr(client.addr.as_ref()))
             };
             if !eligible {
@@ -1413,6 +1430,59 @@ impl<G: GameDll> Server<G> {
                 self.clients[rec_idx].queue_unreliable(pkt);
             }
         }
+    }
+
+    /// `svc_setpause` into the reliable datagram, which every client in the game gets
+    /// (`MSG_WriteByte(&sv.reliable_datagram, svc_setpause); MSG_WriteByte(.., sv.paused)`).
+    fn queue_setpause(&mut self) {
+        let mut w = MsgWriter::new();
+        cs_proto48::messages::write_svc_setpause(&mut w, self.paused);
+        self.outbox.push_reliable_all(w.as_slice());
+    }
+
+    /// `Host_TogglePause_f` run by a client (hw.dll build 10210 `0x101D05B0`): with `pausable` 0
+    /// the client is told `Pause not allowed.`; otherwise the pause is toggled, everybody is
+    /// told who did it, and the new state goes out as `svc_setpause`.
+    fn client_pause(&mut self, slot: u8) {
+        if self.cvars.get_f32("pausable") == 0.0 {
+            let mut w = MsgWriter::new();
+            cs_proto48::messages::write_svc_print(&mut w, "Pause not allowed.
+");
+            self.clients[usize::from(slot)]
+                .chan
+                .write_reliable(w.as_slice());
+            return;
+        }
+        self.paused = !self.paused;
+        let name = self.views[usize::from(slot)]
+            .userinfo
+            .get("name")
+            .unwrap_or("")
+            .to_string();
+        let text = if self.paused {
+            format!("{name} paused the game
+")
+        } else {
+            format!("{name} unpaused the game
+")
+        };
+        let mut w = MsgWriter::new();
+        cs_proto48::messages::write_svc_print(&mut w, &text);
+        self.outbox.push_reliable_all(w.as_slice());
+        self.queue_setpause();
+    }
+
+    /// The client commands `setpause` and `unpause` (hw.dll build 10210 `0x101CE970` and
+    /// `0x101D0640`; the client engine sends them when its window loses and regains the
+    /// focus): with `pausable` not 0 the game is paused or unpaused and `svc_setpause` goes
+    /// out, with no message and even when the state does not change; with `pausable` 0
+    /// nothing happens at all.
+    fn client_set_pause(&mut self, _slot: u8, paused: bool) {
+        if self.cvars.get_f32("pausable") == 0.0 {
+            return;
+        }
+        self.paused = paused;
+        self.queue_setpause();
     }
 
     /// Whether `slot` connected as an HLTV proxy (`*hltv` in the connect userinfo; a `*` key
@@ -1485,7 +1555,9 @@ impl<G: GameDll> Server<G> {
             }
             ("dlfile", _) => self.handle_dlfile(slot, &argv),
             ("disconnect" | "dropclient", _) => self.release_slot(slot, None),
-            ("vban", _) => {
+            // `vban` is the game's command when it keeps the voice masks (`CVoiceGameMgr::
+            // ClientCommand`), the engine's own mute otherwise.
+            ("vban", _) if !self.game.manages_voice() => {
                 if let Some(mask_arg) = argv.get(1) {
                     let trimmed = mask_arg
                         .trim()
@@ -1497,6 +1569,11 @@ impl<G: GameDll> Server<G> {
                     }
                 }
             }
+            // `pause`, `setpause` and `unpause` are commands of the engine a client may run
+            // (`Host_TogglePause_f` and its two siblings); the game never sees them.
+            ("pause", _) => self.client_pause(slot),
+            ("setpause", _) => self.client_set_pause(slot, true),
+            ("unpause", _) => self.client_set_pause(slot, false),
             // An HLTV proxy cannot reach the game's commands (`jointeam`, `joinclass`, `buy`,
             // `say`, ...): it is an observer that only takes part in the protocol.
             _ if self.is_proxy(slot) => {}

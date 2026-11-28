@@ -265,6 +265,8 @@ pub struct TestGame {
     pub usercmd_msecs: Vec<u8>,
     /// Every command `run_usercmd` received, in call order.
     pub usercmd_cmds: Vec<GoldSrcUserCmd>,
+    /// Whether the game keeps the voice masks (`GameDll::manages_voice`).
+    pub manages_voice: bool,
 
     /// `(classname, keys)` of every `spawn_entity` call, in call order.
     pub spawned: Vec<(String, Vec<(String, String)>)>,
@@ -650,6 +652,10 @@ impl GameDll for TestGame {
 
     fn client_userinfo_changed(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) {
         self.client_userinfo_changed_calls += 1;
+    }
+
+    fn manages_voice(&self) -> bool {
+        self.manages_voice
     }
 
     fn run_usercmd(

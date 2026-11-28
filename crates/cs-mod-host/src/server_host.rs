@@ -4636,6 +4636,10 @@ impl<G: GameDll + 'static> GameDll for ModdedGame<G> {
     fn has_delta_encoder(&self) -> bool {
         self.inner.has_delta_encoder()
     }
+
+    fn manages_voice(&self) -> bool {
+        self.inner.manages_voice()
+    }
 }
 
 fn detect_display_language(pkg: &LoadedPackage) -> String {

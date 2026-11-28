@@ -428,6 +428,11 @@ impl<T: PacketTransport> Connection<T> {
         self.run_prediction(now);
     }
 
+    /// `cl.paused`: the server told this client (`svc_setpause`) that the game is paused.
+    pub fn server_paused(&self) -> bool {
+        self.frames.paused
+    }
+
     /// `CL_PredictMovement`, once per pump, after the packets were read and the commands sent.
     fn run_prediction(&mut self, now: f64) {
         if self.state != ConnState::InGame {
@@ -438,6 +443,7 @@ impl<T: PacketTransport> Connection<T> {
         };
         let (ack, outgoing) = (chan.incoming_acknowledged, chan.outgoing_sequence);
         self.predict.apply_cvars(&self.cvars);
+        self.predict.set_paused(self.frames.paused);
         let poses = predict::player_poses(&mut self.frames);
         let movevars = self
             .movevars
@@ -1365,7 +1371,15 @@ impl<T: PacketTransport> Connection<T> {
             self.fx_local,
             prediction_active,
         );
+        let req_states = self.fx.hud.req_state_count;
         self.fx.handle(&message, &env);
+        // `ReqState` of the game's voice manager: the client answers with its
+        // `voice_modenable` (`VModEnable <0|1>`, client.dll), without which the game never lets
+        // it hear anybody (`CVoiceGameMgr::ClientCommand`).
+        if self.fx.hud.req_state_count != req_states {
+            let enabled = self.cvars.float("voice_modenable") != 0.0;
+            self.send_stringcmd(&format!("VModEnable {}", u8::from(enabled)));
+        }
 
         let signon = self.state == ConnState::Signon;
         // Task 4 hook: every parsed message goes to the frame store first.

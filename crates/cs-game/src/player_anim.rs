@@ -895,8 +895,10 @@ pub(crate) fn on_spawn(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     st.ideal_activity = ACT_IDLE;
     st.sequence_finished = true;
     let sequence = lookup_activity(model.as_deref(), ACT_IDLE, rng);
+    let state = studio_state(st);
     if let Some(v) = eng.ent_mut(id) {
         v.sequence = sequence as u16;
+        v.studio_state = state;
     }
 }
 
@@ -1054,6 +1056,18 @@ fn calculate_yaw_blend(st: &mut AnimState, origin: Vec3, angles_y: f32, frametim
     (blend_yaw as i64) as u8
 }
 
+/// The part of the player's animation state the retail game's studio bone setup reads
+/// (`Server_GetBlendingInterface`: `m_flYaw`, `m_flPitch`, `m_iGaitsequence`, `m_flGaityaw`),
+/// for the engine to pose the player's hitboxes with.
+pub(crate) fn studio_state(st: &AnimState) -> cs_engine::PlayerStudioState {
+    cs_engine::PlayerStudioState {
+        blend_x: st.yaw,
+        blend_y: st.pitch,
+        gait_sequence: st.gait_sequence,
+        gait_yaw: st.gait_yaw,
+    }
+}
+
 /// `CBasePlayer::StudioProcessGait` (`player.cpp`, read 2026-11-22), the end of `PostThink`:
 /// `pev->blending` from the view angles and the gait, and `m_flGaitframe` along the gait
 /// sequence. A `gaitsequence` outside the model ends it before the frame (C reads past the
@@ -1084,8 +1098,10 @@ pub(crate) fn studio_process_gait(g: &mut GameState, eng: &mut EngineApi<'_>, sl
     let dt = frametime.clamp(0.0, 1.0);
     let yaw = calculate_yaw_blend(&mut p.anim, origin, angles.y, frametime);
     let pitch = calculate_pitch_blend(&mut p.anim, angles.x);
+    let state = studio_state(&p.anim);
     if let Some(v) = eng.ent_mut(id) {
         v.blending = [yaw, pitch];
+        v.studio_state = state;
     }
     let Some(model) = model else {
         return;

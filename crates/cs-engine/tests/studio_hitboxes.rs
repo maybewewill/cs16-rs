@@ -351,7 +351,9 @@ fn the_pose_follows_the_blend_and_the_angles() {
         let unturned = along_y(eng);
         eng.ent_mut(id).unwrap().blending = [255, 0];
         let turned = along_y(eng);
-        // Back to the first blend, the entity itself turned a quarter about z: the same.
+        // Back to the first blend, the entity itself turned a quarter about z: the retail
+        // game's bone setup takes the yaw of an edict that is not a player as 0 (it answers
+        // with the yaw of the player at that index), so the box stays where it was.
         let v = eng.ent_mut(id).unwrap();
         v.blending = [0, 0];
         v.angles = Vec3::new(0.0, 90.0, 0.0);
@@ -361,7 +363,7 @@ fn the_pose_follows_the_blend_and_the_angles() {
     // The box is 2 deep in y when unturned, 20 when turned.
     assert!(near(unturned, (98.0 - 0.03125) / 200.0), "{unturned}");
     assert!(near(turned, (80.0 - 0.03125) / 200.0), "{turned}");
-    assert!((yawed - turned).abs() < 0.001, "{yawed} vs {turned}");
+    assert!((yawed - unturned).abs() < 0.001, "{yawed} vs {unturned}");
 }
 
 #[test]
@@ -600,6 +602,8 @@ fn sweep(h: &mut Harness, sequence: u16, frame: f32, shield_disabled: bool) -> V
         );
         let v = eng.ent_mut(id).unwrap();
         v.sequence = sequence;
+        // The game's player keeps the sequence of its legs; here they are the sequence's own.
+        v.studio_state.gait_sequence = i32::from(sequence);
         v.frame = frame;
         v.gamestate = i32::from(shield_disabled);
         let hits = (-60..=100)
@@ -876,4 +880,253 @@ fn the_game_reads_the_sequences_of_a_precached_studio_model() {
         )
     });
     assert_eq!(seen, (1, 1, String::new(), (0, 0, 0), true));
+}
+
+// ---- GAP-001: the retail game's bone setup (nine blends, gait, yaw) ----------------------------
+
+/// One bone of [`build_nine_model`]: its name, its parent and, for the sequence of nine blends
+/// and for the gait sequence, its rotation about z in thousandths of a radian.
+struct NineBone {
+    name: &'static str,
+    parent: i32,
+    grid: [i16; 9],
+    gait: i16,
+}
+
+/// An IDST v10 file of `bones` (all at the origin, one thin hitbox each along the bone's x axis),
+/// sequence 0 of nine blends and sequence 1, the gait, of one. Both have one frame.
+fn build_nine_model(bones: &[NineBone]) -> Vec<u8> {
+    let n = bones.len();
+    let bone_off = 244;
+    let box_off = bone_off + n * 112;
+    let seq_off = box_off + n * 32;
+    let anim0 = seq_off + 2 * 176;
+    let anim1 = anim0 + 9 * n * 12;
+    let runs = anim1 + n * 12;
+    let mut b = vec![0u8; runs + (9 + 1) * n * 4 + 16];
+    b[0..4].copy_from_slice(b"IDST");
+    put_i32(&mut b, 4, 10);
+    b[8..12].copy_from_slice(b"nine");
+    put_i32(&mut b, 140, n as i32);
+    put_i32(&mut b, 144, bone_off as i32);
+    put_i32(&mut b, 156, n as i32);
+    put_i32(&mut b, 160, box_off as i32);
+    put_i32(&mut b, 164, 2);
+    put_i32(&mut b, 168, seq_off as i32);
+    for (i, bone) in bones.iter().enumerate() {
+        let at = bone_off + i * 112;
+        b[at..at + bone.name.len()].copy_from_slice(bone.name.as_bytes());
+        put_i32(&mut b, at + 32, bone.parent);
+        for c in 0..6 {
+            put_i32(&mut b, at + 40 + c * 4, -1);
+            put_f32(&mut b, at + 88 + c * 4, 0.001);
+        }
+        let bx = box_off + i * 32;
+        put_i32(&mut b, bx, i as i32);
+        put_i32(&mut b, bx + 4, i as i32 + 1);
+        for (c, v) in [10.0f32, 2.0, 2.0].into_iter().enumerate() {
+            put_f32(&mut b, bx + 20 + c * 4, v);
+        }
+    }
+    for (seq, blends, anim) in [(0usize, 9usize, anim0), (1, 1, anim1)] {
+        let at = seq_off + seq * 176;
+        put_i32(&mut b, at + 56, 1);
+        put_i32(&mut b, at + 120, blends as i32);
+        put_i32(&mut b, at + 124, anim as i32);
+        for blend in 0..blends {
+            for (i, bone) in bones.iter().enumerate() {
+                let value = if seq == 0 { bone.grid[blend] } else { bone.gait };
+                let entry = anim + (blend * n + i) * 12;
+                let run = runs + ((if seq == 0 { 0 } else { 9 }) + blend) * n * 4 + i * 4;
+                b[run] = 1;
+                b[run + 1] = 1;
+                b[run + 2..run + 4].copy_from_slice(&value.to_le_bytes());
+                put_u16(&mut b, entry + 10, (run - entry) as u16);
+            }
+        }
+    }
+    b
+}
+
+/// The five bones of a player rig that matter, in the order of the player models: root, pelvis,
+/// thigh (legs), spine (upper body) and head (upper body).
+fn rig() -> Vec<NineBone> {
+    let grid = |base: i16| -> [i16; 9] { std::array::from_fn(|k| base + 40 * k as i16) };
+    vec![
+        NineBone { name: "Bip01", parent: -1, grid: grid(10), gait: 100 },
+        NineBone { name: "Bip01 Pelvis", parent: 0, grid: grid(20), gait: 200 },
+        NineBone { name: "Bip01 L Thigh", parent: 1, grid: grid(60), gait: 400 },
+        NineBone { name: "Bip01 Spine", parent: 1, grid: grid(30), gait: 300 },
+        NineBone { name: "Bip01 Head", parent: 3, grid: grid(70), gait: 500 },
+    ]
+}
+
+/// The yaw, in degrees, each hitbox of the entity is turned to: the direction of its x axis.
+fn box_yaws(h: &mut Harness, flags: u32, state: cs_engine::PlayerStudioState) -> Vec<f32> {
+    run(h, move |eng| {
+        let id = studio_entity(eng, Vec3::ZERO, STANDING_MINS, STANDING_MAXS, flags);
+        let v = eng.ent_mut(id).unwrap();
+        v.studio_state = state;
+        let boxes = eng.studio_hitbox_boxes(id).expect("a posed model");
+        boxes
+            .iter()
+            .map(|(_, c)| {
+                let d = c[1] - c[0];
+                d.y.atan2(d.x).to_degrees()
+            })
+            .collect()
+    })
+}
+
+fn state(x: f32, y: f32, gait: i32, yaw: f32) -> cs_engine::PlayerStudioState {
+    cs_engine::PlayerStudioState {
+        blend_x: x,
+        blend_y: y,
+        gait_sequence: gait,
+        gait_yaw: yaw,
+    }
+}
+
+/// The world yaw of every bone, in degrees, from its local angles in thousandths of a radian.
+fn world_yaws(rig: &[NineBone], local: impl Fn(usize) -> f32) -> Vec<f32> {
+    let mut world = vec![0.0f32; rig.len()];
+    for (i, bone) in rig.iter().enumerate() {
+        let parent = usize::try_from(bone.parent).ok().map_or(0.0, |p| world[p]);
+        world[i] = parent + (local(i) * 0.001).to_degrees();
+    }
+    world
+}
+
+/// The grid value at weights `x` and `y`: the cell of each axis, the weight inside it, and
+/// the bilinear blend of the four corners of the cell.
+fn grid_angle(grid: &[i16; 9], x: f32, y: f32) -> f32 {
+    let axis = |v: f32| {
+        if v > 127.0 {
+            (1usize, (2.0 * (v - 127.0) / 255.0f32).min(1.0))
+        } else {
+            (0, 2.0 * v / 255.0)
+        }
+    };
+    let (cx, wx) = axis(x);
+    let (cy, wy) = axis(y);
+    let at = |dx: usize, dy: usize| f32::from(grid[cx + dx + 3 * (cy + dy)]);
+    let row = |dy: usize| at(0, dy) * (1.0 - wx) + at(1, dy) * wx;
+    row(0) * (1.0 - wy) + row(1) * wy
+}
+
+fn assert_yaws(got: &[f32], want: &[f32], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g - w).abs() < 0.05,
+            "{what}: bone {i}: {g} vs {w} ({got:?} / {want:?})"
+        );
+    }
+}
+
+#[test]
+fn gap_001_nine_blend_sequence_is_a_bilinear_yaw_by_pitch_grid() {
+    let rig = rig();
+    let mut h = harness_with_model(build_nine_model(&rig));
+    // The grid of the player's blends (columns yaw, rows pitch) at the corners, the cell
+    // borders and inside the cells. The gait sequence is 0, the nine-blend sequence itself
+    // at blend 0, which decides the lower body (bones 0, 1 and 2).
+    for (x, y) in [
+        (0.0, 0.0),
+        (255.0, 0.0),
+        (0.0, 255.0),
+        (255.0, 255.0),
+        (127.0, 127.0),
+        (64.0, 200.0),
+        (200.0, 30.0),
+        (128.0, 128.0),
+    ] {
+        let got = box_yaws(&mut h, FL_CLIENT, state(x, y, 0, 0.0));
+        let local = |i: usize| {
+            if matches!(i, 0..=2) {
+                f32::from(rig[i].grid[0])
+            } else {
+                grid_angle(&rig[i].grid, x, y)
+            }
+        };
+        assert_yaws(&got, &world_yaws(&rig, local), &format!("x {x} y {y}"));
+    }
+}
+
+#[test]
+fn gap_001_gait_sequence_gives_the_lower_body_and_the_spine_keeps_the_upper() {
+    let rig = rig();
+    let mut h = harness_with_model(build_nine_model(&rig));
+    // Gait sequence 1: the bones before the spine and the legs (children of the pelvis) are
+    // the gait's; the spine and what hangs off it stay the grid's.
+    let got = box_yaws(&mut h, FL_CLIENT, state(255.0, 255.0, 1, 0.0));
+    let local = |i: usize| match i {
+        0..=2 => f32::from(rig[i].gait),
+        _ => grid_angle(&rig[i].grid, 255.0, 255.0),
+    };
+    assert_yaws(&got, &world_yaws(&rig, local), "gait 1");
+    // A gait sequence outside the model is sequence 0.
+    let outside = box_yaws(&mut h, FL_CLIENT, state(255.0, 255.0, 77, 0.0));
+    let zero = box_yaws(&mut h, FL_CLIENT, state(255.0, 255.0, 0, 0.0));
+    assert_yaws(&outside, &zero, "gait outside the model");
+    assert!(
+        got.iter().zip(&zero).any(|(a, b)| (a - b).abs() > 1.0),
+        "the gait sequence made no difference: {got:?} {zero:?}"
+    );
+}
+
+#[test]
+fn gap_001_the_model_turns_by_the_gait_yaw_of_a_player_and_not_at_all_for_other_edicts() {
+    let rig = rig();
+    let mut h = harness_with_model(build_nine_model(&rig));
+    let flat = box_yaws(&mut h, FL_CLIENT, state(0.0, 0.0, 1, 0.0));
+    let turned = box_yaws(&mut h, FL_CLIENT, state(0.0, 0.0, 1, 90.0));
+    let want: Vec<f32> = flat.iter().map(|y| y + 90.0).collect();
+    assert_yaws(&turned, &want, "gait yaw 90");
+    // A negative yaw is taken as 360 more.
+    let back = box_yaws(&mut h, FL_CLIENT, state(0.0, 0.0, 1, -90.0));
+    let want: Vec<f32> = flat.iter().map(|y| y - 90.0).collect();
+    assert_yaws(&back, &want, "gait yaw -90");
+    // An edict that is not a player: the game answers with yaw 0 whatever its own angles say.
+    let plain = box_yaws(&mut h, 0, state(0.0, 0.0, 1, 90.0));
+    let angled = run(&mut h, |eng| {
+        let id = studio_entity(eng, Vec3::ZERO, STANDING_MINS, STANDING_MAXS, 0);
+        eng.ent_mut(id).unwrap().angles = Vec3::new(0.0, 45.0, 0.0);
+        let c = eng.studio_hitbox_boxes(id).unwrap()[0].1;
+        let d = c[1] - c[0];
+        d.y.atan2(d.x).to_degrees()
+    });
+    assert!((angled - plain[0]).abs() < 0.05, "{angled} vs {}", plain[0]);
+}
+
+#[test]
+fn gap_001_a_sequence_of_two_blends_still_blends_by_the_engines_weight_and_takes_no_gait() {
+    // One bone; blend 1 turns it a quarter turn.
+    let mut bone = BoneDef::at(-1, [0.0, 0.0, 0.0]);
+    bone.rot_z_blend = [0, 1571];
+    bone.scale = 0.001;
+    let model = build_mdl(
+        &[bone],
+        &[BoxDef {
+            bone: 0,
+            group: CHEST,
+            min: [0.0, 0.0, 0.0],
+            max: [10.0, 2.0, 2.0],
+        }],
+        0,
+        2,
+    );
+    let mut h = harness_with_model(model);
+    let yaw = |h: &mut Harness, blend: u8| {
+        run(h, move |eng| {
+            let id = studio_entity(eng, Vec3::ZERO, STANDING_MINS, STANDING_MAXS, 0);
+            eng.ent_mut(id).unwrap().blending = [blend, 0];
+            let c = eng.studio_hitbox_boxes(id).unwrap()[0].1;
+            let d = c[1] - c[0];
+            d.y.atan2(d.x).to_degrees()
+        })
+    };
+    assert!(yaw(&mut h, 0).abs() < 0.05);
+    assert!((yaw(&mut h, 255) - 90.0).abs() < 0.1);
+    assert!((yaw(&mut h, 127) - 90.0 * 127.0 / 255.0).abs() < 0.2);
 }

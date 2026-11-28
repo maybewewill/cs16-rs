@@ -233,6 +233,10 @@ pub(crate) struct ClientView {
     pub(crate) auth_id: String,
     /// The transport address the slot's datagrams come from; `None` for a bot or a free slot.
     pub(crate) addr: Option<PeerAddr>,
+    /// `client_t::m_VoiceStreams`: the slots (bit `n` for slot `n`) whose clients hear this
+    /// one's voice, as the game set them with
+    /// [`EngineApi::voice_set_client_listening`]; 0 for a fresh connection.
+    pub(crate) voice_listeners: u32,
     /// `client_t::userid`; 0 for a free slot.
     pub(crate) userid: i32,
     /// Average round trip in milliseconds, refreshed before every call into the game.
@@ -518,6 +522,27 @@ impl EngineApi<'_> {
         self.outbox.fake_moves.push(FakeMove { slot, cmd });
     }
 
+    /// `pfnVoice_SetClientListening` (`PF_Voice_SetClientListening`): whether the client in slot
+    /// `receiver` hears the voice of the client in slot `sender` (a slot out of range or free
+    /// changes nothing and gives `false`).
+    pub fn voice_set_client_listening(&mut self, receiver: u8, sender: u8, listen: bool) -> bool {
+        let n = self.clients.len();
+        if usize::from(receiver) >= n || usize::from(sender) >= n || receiver >= 32 {
+            return false;
+        }
+        let view = &mut self.clients[usize::from(sender)];
+        if !view.in_use {
+            return false;
+        }
+        let bit = 1u32 << receiver;
+        if listen {
+            view.voice_listeners |= bit;
+        } else {
+            view.voice_listeners &= !bit;
+        }
+        true
+    }
+
     /// Queues a kick; a second kick of the same slot keeps the first reason.
     pub fn kick(&mut self, slot: u8, reason: &str) {
         if usize::from(slot) >= self.clients.len()
@@ -693,6 +718,16 @@ pub trait GameDll {
     /// always correct.
     fn has_delta_encoder(&self) -> bool {
         true
+    }
+
+    /// Whether the game keeps the voice listening masks itself, as the retail game's
+    /// `CVoiceGameMgr` does through `pfnVoice_SetClientListening`
+    /// ([`EngineApi::voice_set_client_listening`]): the engine then relays a client's voice to
+    /// exactly the clients the game said listen to it (`SV_ParseVoiceData`) and the `vban`
+    /// command is the game's. A game that does not (the default) has its voice relayed to every
+    /// other client in the game, minus the clients that muted the speaker with `vban`.
+    fn manages_voice(&self) -> bool {
+        false
     }
 }
 

@@ -12,6 +12,14 @@
 //! `frame.rs`). The latency is the average round trip of the acknowledged updates
 //! (`SV_CalcClientTime`, `sv_unlagsamples` of them).
 //!
+//! Checked against the retail engine (hw.dll build 10210, `SV_SetupMove` at `0x1021E400`,
+//! read 2026-11-28): it rewinds the origin and the absolute box (`absmin`, `absmax`) of each
+//! player and links the edict, and nothing else: no `mins`/`maxs`, `angles`, `sequence`,
+//! `gaitsequence`, `frame`, `animtime`, `controller`, `blending` or `gamestate`, so the hull and
+//! the hitbox pose a rewound player is traced with are the current ones, moved to the rewound
+//! origin. The frame it rewinds from is the first one whose send time is strictly before the
+//! target time (`target > sent_at`).
+//!
 //! Differences, kept on purpose:
 //! - `pfnAllowLagCompensation` of the game does not exist here; the game always allows it.
 //! - The target time is computed in `f64` (the original's `REHLDS_FIXES` branch); the latency

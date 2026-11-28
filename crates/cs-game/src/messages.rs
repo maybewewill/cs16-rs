@@ -117,6 +117,9 @@ pub(crate) const USER_MESSAGES: &[(&str, i8)] = &[
     ("HudTextArgs", -1),
     ("Account", 5),
     ("HealthInfo", 5),
+    // `CVoiceGameMgr::Init` (`InstallGameRules`): registered after `LinkUserMessages`.
+    ("VoiceMask", 8),
+    ("ReqState", 0),
 ];
 
 /// `MAX_MOTD_CHUNK` and `MAX_MOTD_LENGTH` (`gamerules.h`).

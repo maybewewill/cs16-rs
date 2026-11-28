@@ -7,6 +7,8 @@ use thiserror::Error;
 pub const WAD3_MAGIC: &[u8; 4] = b"WAD3";
 pub const MIPTEX_TYPE: u8 = 0x43;
 pub const DECAL_MIPTEX_TYPE: u8 = 0x40;
+/// `TYP_QPIC`: a plain picture (`PAUSED` and the loading screens' pictures of `gfx.wad`).
+pub const QPIC_TYPE: u8 = 0x42;
 
 #[derive(Debug, Error)]
 pub enum WadError {
@@ -120,6 +122,24 @@ impl WadArchive {
         Ok(Some(tex))
     }
 
+    /// Decodes a `qpic` lump (`gfx.wad`'s `PAUSED`, `LOADING`, ...; type `0x42`): width, height,
+    /// one palette index per pixel, then a 256-colour palette. Index 255 is the transparent
+    /// colour, as for the engine's `Draw_Pic`. `None` for a name that is not there or not a
+    /// pic.
+    pub fn decode_pic(&self, name: &str) -> Result<Option<DecodedTexture>, WadError> {
+        let Some(entry) = self.entries.get(&name.to_ascii_lowercase()) else {
+            return Ok(None);
+        };
+        if entry.entry_type != QPIC_TYPE {
+            return Ok(None);
+        }
+        let end = entry.offset.saturating_add(entry.size);
+        let Some(slice) = self.data.get(entry.offset..end) else {
+            return Err(WadError::Truncated("qpic entry slice"));
+        };
+        decode_qpic(&entry.name, slice).map(Some)
+    }
+
     /// Decode a decal entry (`decals.wad` / `tempdecal.wad` / `pldecal.wad`): handles both
     /// GoldSrc index-alpha monochrome decals (`palette[255]` tint, `idx` alpha) and blue-keyed
     /// custom player sprays (`palette[255] == [0, 0, 255]`).
@@ -229,6 +249,40 @@ pub fn decode_decal_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     })
 }
 
+/// Decodes a `qpic_t` block (see [`WadArchive::decode_pic`]).
+pub fn decode_qpic(name: &str, slice: &[u8]) -> Result<DecodedTexture, WadError> {
+    let width = read_u32_le(slice, 0)?;
+    let height = read_u32_le(slice, 4)?;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Err(WadError::Truncated("qpic size"));
+    }
+    let pixels = (width as usize) * (height as usize);
+    let palette_at = 8 + pixels + 2;
+    let (Some(indices), Some(palette)) = (
+        slice.get(8..8 + pixels),
+        slice.get(palette_at..palette_at + 768),
+    ) else {
+        return Err(WadError::Truncated("qpic data"));
+    };
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    for &index in indices {
+        let at = usize::from(index) * 3;
+        rgba.extend_from_slice(&[
+            palette[at],
+            palette[at + 1],
+            palette[at + 2],
+            if index == 255 { 0 } else { 255 },
+        ]);
+    }
+    Ok(DecodedTexture {
+        name: name.to_string(),
+        width,
+        height,
+        rgba,
+        alpha_test: true,
+    })
+}
+
 /// Decode a GoldSrc `MipTex` block (either from a WAD3 entry or embedded inside BSP `LUMP_TEXTURES`).
 pub fn decode_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     if slice.len() < 40 {
@@ -333,4 +387,62 @@ pub(crate) fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, WadError> 
 pub(crate) fn read_cstr(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+#[cfg(test)]
+mod qpic_tests {
+    use super::*;
+
+    /// A WAD3 file holding one `qpic` lump of 2x2 pixels, indices 0, 1, 255, 2, with a palette
+    /// whose colour `i` is `(i, 2 i, 3 i)`.
+    fn wad_with_pic() -> Vec<u8> {
+        let mut lump = Vec::new();
+        lump.extend_from_slice(&2u32.to_le_bytes());
+        lump.extend_from_slice(&2u32.to_le_bytes());
+        lump.extend_from_slice(&[0, 1, 255, 2]);
+        lump.extend_from_slice(&256u16.to_le_bytes());
+        for i in 0..=255u8 {
+            lump.extend_from_slice(&[i, i.wrapping_mul(2), i.wrapping_mul(3)]);
+        }
+        let mut wad = Vec::new();
+        wad.extend_from_slice(b"WAD3");
+        wad.extend_from_slice(&1u32.to_le_bytes());
+        wad.extend_from_slice(&(12 + lump.len() as u32).to_le_bytes());
+        wad.extend_from_slice(&lump);
+        wad.extend_from_slice(&12u32.to_le_bytes());
+        wad.extend_from_slice(&(lump.len() as u32).to_le_bytes());
+        wad.extend_from_slice(&(lump.len() as u32).to_le_bytes());
+        wad.push(QPIC_TYPE);
+        wad.push(0);
+        wad.extend_from_slice(&[0, 0]);
+        let mut name = [0u8; 16];
+        name[..6].copy_from_slice(b"PAUSED");
+        wad.extend_from_slice(&name);
+        wad
+    }
+
+    #[test]
+    fn gap_271_a_qpic_lump_decodes_with_index_255_transparent() {
+        let wad = WadArchive::parse(wad_with_pic()).expect("a WAD3 file");
+        let pic = wad.decode_pic("paused").unwrap().expect("the PAUSED lump");
+        assert_eq!((pic.width, pic.height), (2, 2));
+        assert_eq!(
+            pic.rgba,
+            [
+                0, 0, 0, 255, // index 0
+                1, 2, 3, 255, // index 1
+                255, 254, 253, 0, // index 255: transparent
+                2, 4, 6, 255, // index 2
+            ]
+        );
+        // Not a pic, and not there.
+        assert!(wad.decode_texture("paused").unwrap().is_none());
+        assert!(wad.decode_pic("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn gap_271_a_cut_short_qpic_is_an_error_not_a_panic() {
+        assert!(decode_qpic("x", &[2, 0, 0, 0, 2, 0, 0, 0, 1]).is_err());
+        assert!(decode_qpic("x", &[0; 4]).is_err());
+    }
 }

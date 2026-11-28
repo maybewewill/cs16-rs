@@ -52,6 +52,7 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
+mod voice;
 pub mod weapons;
 pub mod world;
 pub mod zones;
@@ -94,6 +95,8 @@ pub struct GameState {
     pub last_t_spawn: Option<EdictId>,
     /// The players, by slot, from `client_put_in_server` to `client_disconnect`.
     pub players: [Option<Player>; MAX_PLAYERS],
+    /// `g_VoiceGameMgr`: who hears whom.
+    pub(crate) voice: voice::VoiceMgr,
     /// The message of the day, the bytes of `motd.txt` (`motdfile`): empty for none. See
     /// [`CsGame::load_motd`].
     pub motd: Vec<u8>,
@@ -182,6 +185,7 @@ impl GameState {
             last_ct_spawn: None,
             last_t_spawn: None,
             players: std::array::from_fn(|_| None),
+            voice: voice::VoiceMgr::default(),
             motd: Vec::new(),
             num_terrorist_wins: 0,
             num_ct_wins: 0,
@@ -1248,8 +1252,15 @@ impl GameDll for CsGame {
     }
 
     /// `CHalfLifeMultiplay::ClientConnected`: every client may connect.
-    fn client_connect(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) -> Result<(), String> {
+    fn client_connect(&mut self, _eng: &mut EngineApi<'_>, slot: u8) -> Result<(), String> {
+        // `CHalfLifeMultiplay::ClientConnected`: `g_VoiceGameMgr.ClientConnected`.
+        voice::client_connected(&mut self.state, slot);
         Ok(())
+    }
+
+    /// The game keeps the voice masks (`CVoiceGameMgr`), see `voice.rs`.
+    fn manages_voice(&self) -> bool {
+        true
     }
 
     fn client_put_in_server(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
@@ -1262,6 +1273,10 @@ impl GameDll for CsGame {
     }
 
     fn client_command(&mut self, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
+        // `g_VoiceGameMgr.ClientCommand`: `vban` and `VModEnable`.
+        if voice::client_command(&mut self.state, eng, slot, argv) {
+            return;
+        }
         player::client_command(&mut self.state, eng, slot, argv);
     }
 
@@ -1286,9 +1301,11 @@ impl GameDll for CsGame {
     }
 
     /// `CHalfLifeMultiplay::Think`: the clock of the round and the match.
-    fn start_frame(&mut self, eng: &mut EngineApi<'_>, _frametime: f32) {
+    fn start_frame(&mut self, eng: &mut EngineApi<'_>, frametime: f32) {
         hostage_localnav::think(&mut self.state, eng);
         bots::start_frame(&mut self.state, eng);
+        // `CHalfLifeMultiplay::Think` starts with `g_VoiceGameMgr.Update(gpGlobals->frametime)`.
+        voice::update(&mut self.state, eng, frametime);
         rules::think(&mut self.state, eng);
     }
 
