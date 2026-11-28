@@ -6,6 +6,7 @@ pub mod bsp_renderer;
 pub mod decal_renderer;
 pub mod fsr;
 pub mod beam_geom;
+pub mod elights;
 pub mod fog;
 pub mod fx_renderer;
 pub mod gamma;
@@ -1675,6 +1676,7 @@ impl Renderer {
                     flip_winding: vm.flip_winding,
                     attached_model: vm.attached_model,
                     xray_color: None,
+                    entity_index: 0,
                 };
                 let vm_params = MdlPassParams {
                     view_proj: vm_vp,
@@ -1699,6 +1701,7 @@ impl Renderer {
                     sky_color: self.sky_color,
                     glow_shell_freq: self.glow_shell_freq,
                 };
+                self.mdl_view.set_elights(scene.elights);
                 prepared_viewmodel = Some(self.mdl_view.prepare_studio(
                     &self.device,
                     &self.queue,
@@ -1757,6 +1760,7 @@ impl Renderer {
                                     .and_then(|h| self.models.get(h))
                                     .map(|e| e.name.as_str()),
                                 xray_color: d.xray_color,
+                                entity_index: d.entity_index,
                             },
                         )
                     })
@@ -1791,6 +1795,7 @@ impl Renderer {
                     glow_shell_freq: self.glow_shell_freq,
                 };
                 if !studio.is_empty() {
+                    self.mdl_scene.set_elights(scene.elights);
                     prepared_scene_studio = Some(self.mdl_scene.prepare_studio(
                         &self.device,
                         &self.queue,

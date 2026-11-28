@@ -184,20 +184,31 @@ pub fn build_beam_pieces(spec: &BeamGeomSpec) -> Vec<BeamPiece> {
 /// - `BEAM_ENTS`: the start entity (`sequence`) -> the end entity (`skin`).
 ///
 /// `positions` is the flat entity-origin table; an entity that is not visible falls back to the
-/// beam's own `origin` / `angles`. Attachment indices are decoded ([`decode_beam_attachment`]) but
-/// the attachment offset needs the target's posed bones, which the beam path does not have, so the
-/// entity origin is used for them.
-pub fn entity_beam_endpoints(e: &VisibleEntity, positions: &[Option<Vec3>]) -> (Vec3, Vec3) {
-    let lookup = |n: u16| positions.get(usize::from(n)).copied().flatten();
-    let (start_ent, _start_att) = decode_beam_attachment(e.state.sequence);
-    let (end_ent, _end_att) = decode_beam_attachment(e.state.skin as u16);
+/// beam's own `origin` / `angles`. An endpoint entity with an attachment index `1..=4` (high four
+/// bits of `sequence` / `skin`) is placed at that attachment of its posed model: `attach(entity,
+/// attachment)` returns it (`None` falls back to the entity origin).
+pub fn entity_beam_endpoints(
+    e: &VisibleEntity,
+    positions: &[Option<Vec3>],
+    attach: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
+) -> (Vec3, Vec3) {
+    let (start_ent, start_att) = decode_beam_attachment(e.state.sequence);
+    let (end_ent, end_att) = decode_beam_attachment(e.state.skin as u16);
     let own_end = e.state.angles;
+    let mut lookup = |n: u16, att: u8| -> Option<Vec3> {
+        let origin = positions.get(usize::from(n)).copied().flatten()?;
+        if (1..=4).contains(&att) {
+            Some(attach(n, att).unwrap_or(origin))
+        } else {
+            Some(origin)
+        }
+    };
     match BeamType::from_rendermode(e.rendermode) {
         BeamType::Points | BeamType::Hose => (e.origin, own_end),
-        BeamType::EntPoint => (e.origin, lookup(end_ent).unwrap_or(own_end)),
+        BeamType::EntPoint => (e.origin, lookup(end_ent, end_att).unwrap_or(own_end)),
         BeamType::Ents => (
-            lookup(start_ent).unwrap_or(e.origin),
-            lookup(end_ent).unwrap_or(own_end),
+            lookup(start_ent, start_att).unwrap_or(e.origin),
+            lookup(end_ent, end_att).unwrap_or(own_end),
         ),
     }
 }
@@ -208,10 +219,11 @@ pub fn entity_beam_endpoints(e: &VisibleEntity, positions: &[Option<Vec3>]) -> (
 pub fn entity_beam_fx(
     e: &VisibleEntity,
     positions: &[Option<Vec3>],
+    attach: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
     time: f64,
     out: &mut Vec<FxBeam>,
 ) {
-    let (start, end) = entity_beam_endpoints(e, positions);
+    let (start, end) = entity_beam_endpoints(e, positions, attach);
     let brightness = f32::from(e.renderamt) / 255.0;
     if brightness <= 0.0 || e.state.scale <= 0.0 {
         return;
@@ -335,6 +347,10 @@ mod tests {
         assert_eq!(p[0].fade1, 0.0);
     }
 
+    fn no_att(_: u16, _: u8) -> Option<Vec3> {
+        None
+    }
+
     fn beam_entity(rendermode: u8, sequence: u16, skin: i16) -> VisibleEntity {
         use cs_clientcore::entities::ModelKind;
         use cs_clientcore::interp::EntityKind;
@@ -375,31 +391,62 @@ mod tests {
         // BEAM_POINTS: origin -> angles.
         let e = beam_entity(0, 0, 0);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos),
+            entity_beam_endpoints(&e, &pos, &mut no_att),
             (Vec3::new(1.0, 2.0, 3.0), Vec3::new(10.0, 20.0, 30.0))
         );
         // BEAM_ENTPOINT: origin -> end entity (skin), attachment bits ignored for the lookup.
         let e = beam_entity(1, 0, ((2 << 12) | 4) as i16);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos),
+            entity_beam_endpoints(&e, &pos, &mut no_att),
             (Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 100.0, 0.0))
         );
         // BEAM_ENTS: start entity (sequence) -> end entity (skin).
         let e = beam_entity(2, 3, 4);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos),
+            entity_beam_endpoints(&e, &pos, &mut no_att),
             (Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 100.0, 0.0))
         );
         // A missing entity falls back to the beam's own fields.
         let e = beam_entity(2, 9, 4);
-        assert_eq!(entity_beam_endpoints(&e, &pos).0, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            entity_beam_endpoints(&e, &pos, &mut no_att).0,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn gap_152_et_beam_endpoint_uses_the_entity_attachment_point() {
+        let mut pos = vec![None; 16];
+        pos[3] = Some(Vec3::new(100.0, 0.0, 0.0));
+        pos[4] = Some(Vec3::new(0.0, 100.0, 0.0));
+        // BEAM_ENTS from entity 3 attachment 2 to entity 4 attachment 1.
+        let e = beam_entity(2, (2 << 12) | 3, ((1 << 12) | 4) as i16);
+        let mut asked = Vec::new();
+        let mut attach = |ent: u16, att: u8| {
+            asked.push((ent, att));
+            Some(Vec3::new(f32::from(ent), f32::from(att), 7.0))
+        };
+        let (s, en) = entity_beam_endpoints(&e, &pos, &mut attach);
+        assert_eq!(s, Vec3::new(3.0, 2.0, 7.0));
+        assert_eq!(en, Vec3::new(4.0, 1.0, 7.0));
+        assert_eq!(asked, vec![(3, 2), (4, 1)]);
+        // An attachment the model does not have falls back to the entity origin.
+        let (s, _) = entity_beam_endpoints(&e, &pos, &mut no_att);
+        assert_eq!(s, Vec3::new(100.0, 0.0, 0.0));
+        // Attachment 0 never asks.
+        let e = beam_entity(2, 3, 4);
+        let mut attach = |_: u16, _: u8| -> Option<Vec3> { panic!("attachment 0 uses the origin") };
+        assert_eq!(
+            entity_beam_endpoints(&e, &pos, &mut attach).0,
+            Vec3::new(100.0, 0.0, 0.0)
+        );
     }
 
     #[test]
     fn gap_152_et_beam_is_textured_with_modelindex_scroll_and_additive() {
         let e = beam_entity(0, 0, 0);
         let mut out = Vec::new();
-        entity_beam_fx(&e, &[], 2.0, &mut out);
+        entity_beam_fx(&e, &[], &mut no_att, 2.0, &mut out);
         assert_eq!(out.len(), 1);
         let b = out[0];
         assert_eq!(b.tex, FxTex::Model(9));
@@ -407,14 +454,14 @@ mod tests {
         assert_eq!(b.width, 6.0);
         // animtime 10 * 0.1 = 1 repeat per second: t = 2.25 s scrolls by 0.25.
         out.clear();
-        entity_beam_fx(&e, &[], 2.25, &mut out);
+        entity_beam_fx(&e, &[], &mut no_att, 2.25, &mut out);
         assert!((out[0].v0 - 0.25).abs() < 1e-4);
         assert!((out[0].color[3] - 200.0 / 255.0).abs() < 1e-6);
         // Invisible beams emit nothing.
         let mut dark = beam_entity(0, 0, 0);
         dark.renderamt = 0;
         out.clear();
-        entity_beam_fx(&dark, &[], 1.0, &mut out);
+        entity_beam_fx(&dark, &[], &mut no_att, 1.0, &mut out);
         assert!(out.is_empty());
     }
 }

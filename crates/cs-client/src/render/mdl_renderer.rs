@@ -175,22 +175,34 @@ struct MdlUniforms {
     flags_params: [f32; 4],
     studio_light_vec: [f32; 4],
     studio_light_params: [f32; 4],
+    /// Up to three entity lights: xyz = world origin, w = radius squared.
+    elight_pos: [[f32; 4]; 3],
+    /// xyz = linear colour (`0..=1023`), w = 1 when the slot is used.
+    elight_col: [[f32; 4]; 3],
 }
 
-/// Packed 1024-entry `GammaTables::lightgammatable` (`2 x u16` per `u32`, `2,048` bytes).
+/// Packed `GammaTables` (`2 x u16` per `u32`, `2,048` bytes each): `lightgammatable` (entries
+/// `0..128`), `lineargammatable` (`128..256`) and `screengammatable` (`256..384`); the last two
+/// are the elight round trip (`R_StudioElight`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct LightGammaUniform {
-    entries: [[u32; 4]; 128],
+    entries: [[u32; 4]; 384],
 }
 
 fn pack_light_gamma_uniform(tables: &GammaTables) -> LightGammaUniform {
-    let mut entries = [[0u32; 4]; 128];
+    let mut entries = [[0u32; 4]; 384];
     for (i, vec) in entries.iter_mut().enumerate() {
+        let table = match i / 128 {
+            0 => &tables.lightgammatable,
+            1 => &tables.lineargammatable,
+            _ => &tables.screengammatable,
+        };
+        let row = i % 128;
         for (c, slot) in vec.iter_mut().enumerate() {
-            let base = i * 8 + c * 2;
-            let lo = u32::from(tables.lightgammatable[base]);
-            let hi = u32::from(tables.lightgammatable[base + 1]);
+            let base = row * 8 + c * 2;
+            let lo = u32::from(table[base]);
+            let hi = u32::from(table[base + 1]);
             *slot = lo | (hi << 16);
         }
     }
@@ -309,6 +321,8 @@ pub struct StudioInstance<'a> {
     pub attached_model: Option<&'a str>,
     /// Team-colored X-Ray silhouette (`spec_xray 1`) rendered through walls in a second pass.
     pub xray_color: Option<[f32; 3]>,
+    /// The entity number (`elight` keys address entities: `key & 0xFFF`).
+    pub entity_index: u16,
 }
 
 impl<'a> Default for StudioInstance<'a> {
@@ -338,6 +352,7 @@ impl<'a> Default for StudioInstance<'a> {
             flip_winding: false,
             attached_model: None,
             xray_color: None,
+            entity_index: 0,
         }
     }
 }
@@ -699,6 +714,19 @@ struct PreparedDraw {
     cull_mode: MdlCullMode,
     /// Bind the `sprites/shellchrome.spr` texture instead of the mesh skin.
     shell: bool,
+}
+
+/// Per-draw uniform slots of the selected entity lights.
+fn pack_elight_uniforms(
+    selected: &[crate::render::elights::StudioElight],
+) -> ([[f32; 4]; 3], [[f32; 4]; 3]) {
+    let mut pos = [[0.0f32; 4]; 3];
+    let mut col = [[0.0f32; 4]; 3];
+    for (i, e) in selected.iter().take(3).enumerate() {
+        pos[i] = [e.origin.x, e.origin.y, e.origin.z, e.radius2];
+        col[i] = [e.color[0], e.color[1], e.color[2], 1.0];
+    }
+    (pos, col)
 }
 
 /// Retail glow-shell texture (`IEngineStudio::GetChromeSprite`).
@@ -1127,6 +1155,8 @@ pub struct MdlRenderer {
     scratch_shadow_verts: Vec<MdlShadowVertex>,
     bone_scratch: BoneEvalScratch,
     frame_upload_bytes: u64,
+    /// Active `TE_ELIGHT`s of the frame and the client time (see [`MdlRenderer::set_elights`]).
+    elights: Vec<cs_clientcore::tempents::DynamicLight>,
     /// `sprites/shellchrome.spr` frame 0 (glow-shell texture), loaded on first use.
     shell_bg: Option<wgpu::BindGroup>,
     shell_tried: bool,
@@ -1598,7 +1628,15 @@ impl MdlRenderer {
             frame_upload_bytes: 0,
             shell_bg: None,
             shell_tried: false,
+            elights: Vec::new(),
         }
+    }
+
+    /// The frame's entity lights; each studio entity lights itself with up to three of them
+    /// (`R_StudioEntityLight`).
+    pub fn set_elights(&mut self, elights: &[cs_clientcore::tempents::DynamicLight]) {
+        self.elights.clear();
+        self.elights.extend_from_slice(elights);
     }
 
     /// Loads `sprites/shellchrome.spr` once (`kRenderFxGlowShell`).
@@ -2058,6 +2096,26 @@ impl MdlRenderer {
                 params.sky_color,
             );
 
+            let (elight_pos_u, elight_col_u) = {
+                let attachments = if self.elights.is_empty() {
+                    [inst.transform.w_axis.truncate(); 4]
+                } else {
+                    cached.mdl.evaluate_attachments(
+                        inst.transform,
+                        &self.bone_scratch.bones[..bone_count],
+                    )
+                };
+                let selected = crate::render::elights::select_studio_elights(
+                    inst.entity_index,
+                    inst.transform.w_axis.truncate(),
+                    &attachments,
+                    &self.elights,
+                    f64::from(inst.now),
+                    &self.cached_gamma_tables.lineargammatable,
+                );
+                pack_elight_uniforms(&selected)
+            };
+
             let mut push_posed_model = |m_id: u32,
                                         cached_m: &CachedGpuModel,
                                         bone_byte_offset: u32,
@@ -2167,6 +2225,8 @@ impl MdlRenderer {
                                 shell_chrome.y,
                                 shell_chrome.z,
                             ],
+                            elight_pos: elight_pos_u,
+                            elight_col: elight_col_u,
                         };
                         let start = self.scratch_uniform_bytes.len();
                         self.scratch_uniform_bytes.resize(start + uniform_stride, 0);
@@ -2904,7 +2964,7 @@ mod tests {
         let webgl2_limit =
             wgpu::Limits::downlevel_webgl2_defaults().max_uniform_buffer_binding_size as usize;
         assert_eq!(std::mem::size_of::<MdlBonesUniform>(), 6144);
-        assert_eq!(std::mem::size_of::<LightGammaUniform>(), 2048);
+        assert_eq!(std::mem::size_of::<LightGammaUniform>(), 6144);
         assert!(std::mem::size_of::<MdlUniforms>() <= webgl2_limit);
         assert!(std::mem::size_of::<MdlBonesUniform>() <= webgl2_limit);
         assert!(std::mem::size_of::<LightGammaUniform>() <= webgl2_limit);
@@ -3915,5 +3975,52 @@ mod gap_146_147_tests {
         assert!((p1 - (o + Vec3::new(0.0, 4000.0, 0.0))).length() < 0.5, "{p1:?}");
         let p2 = glow_shell_chrome_origin(o, 4.4, t / 2.0);
         assert!((p1 - p2).length() < 0.5);
+    }
+}
+
+#[cfg(test)]
+mod gap_146_elight_tests {
+    use super::*;
+    use crate::render::elights::StudioElight;
+
+    #[test]
+    fn gap_146_packed_gamma_rows_carry_light_linear_and_screen_tables() {
+        let t = GammaTables::build(GoldSrcGammaConfig::default().validated());
+        let u = pack_light_gamma_uniform(&t);
+        let at = |row: usize, i: usize| {
+            let v = u.entries[row + (i >> 3)];
+            let packed = v[(i >> 1) & 3];
+            if i & 1 == 1 { packed >> 16 } else { packed & 0xFFFF }
+        };
+        for i in [0usize, 1, 100, 512, 1023] {
+            assert_eq!(at(0, i), u32::from(t.lightgammatable[i]));
+            assert_eq!(at(128, i), u32::from(t.lineargammatable[i]));
+            assert_eq!(at(256, i), u32::from(t.screengammatable[i]));
+        }
+    }
+
+    #[test]
+    fn gap_146_selected_elights_reach_the_draw_uniform_slots() {
+        let sel = [
+            StudioElight {
+                origin: Vec3::new(1.0, 2.0, 3.0),
+                radius2: 400.0,
+                color: [10.0, 20.0, 30.0],
+            },
+            StudioElight {
+                origin: Vec3::new(4.0, 5.0, 6.0),
+                radius2: 900.0,
+                color: [1.0, 2.0, 3.0],
+            },
+        ];
+        let (pos, col) = pack_elight_uniforms(&sel);
+        assert_eq!(pos[0], [1.0, 2.0, 3.0, 400.0]);
+        assert_eq!(col[1], [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(col[2], [0.0; 4], "unused slot stays off");
+        let (_, none) = pack_elight_uniforms(&[]);
+        assert!(none.iter().all(|c| c[3] == 0.0));
+        // The shader applies them to every non-chrome vertex.
+        let src = include_str!("shaders/mdl.wgsl");
+        assert!(src.contains("apply_elights(out.color, wp, n)"));
     }
 }

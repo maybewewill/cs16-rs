@@ -2460,14 +2460,22 @@ impl ViewBuilder {
             added_tempent_client_model = true;
         }
 
+        let mut entity_beams = Vec::new();
         for e in emitted.entities.iter().filter(|e| e.kind == EntityKind::Beam) {
+            let scene_entities = &out.scene.entities;
+            let mut attach = |entity: u16, attachment: u8| {
+                let r = scene_entities.iter().find(|r| r.index == entity)?;
+                self.entity_attachment_world(r, usize::from(attachment - 1), entity_time)
+            };
             crate::render::beam_geom::entity_beam_fx(
                 e,
                 &out.entity_positions,
+                &mut attach,
                 inputs.now,
-                &mut out.beams,
+                &mut entity_beams,
             );
         }
+        out.beams.append(&mut entity_beams);
         self.beam_sys.emit_fx(now, &mut out.beams);
         out.points.extend(self.glows.iter().map(|g| {
             let fade = ((g.die - now) / 0.25).clamp(0.0, 1.0) as f32;
@@ -3224,6 +3232,46 @@ impl ViewBuilder {
         let side = if vm.right_hand { 1.0 } else { -1.0 };
         let att_side = if attachment == 1 { -side } else { side };
         eye + fwd * 24.0 + right * (6.0 * att_side) - up * 4.0
+    }
+
+    /// World position of attachment `attachment` (`0..4`) of a posed studio entity
+    /// (`ent->attachment[]`), `None` when its model has no such attachment.
+    fn entity_attachment_world(
+        &mut self,
+        r: &RenderEntity,
+        attachment: usize,
+        entity_time: f32,
+    ) -> Option<Vec3> {
+        self.vfs.as_ref()?;
+        let path = self.models.get(r.model).map(|e| e.name.clone())?;
+        let mdl = self.load_studio_model_cached(&path)?;
+        if mdl.sequences.is_empty() || attachment >= mdl.attachments.len().min(4) {
+            return None;
+        }
+        let seq_idx = (r.sequence.max(0) as usize).min(mdl.sequences.len() - 1);
+        let seq = &mdl.sequences[seq_idx];
+        let frame = studio_frame(
+            r.frame,
+            r.animtime,
+            r.framerate,
+            entity_time,
+            seq.fps,
+            seq.num_frames,
+            (seq.flags & STUDIO_LOOPING) != 0,
+        );
+        let bones = mdl.evaluate_bones_full(&cs_assets::mdl::BoneEvalParams {
+            sequence: seq_idx,
+            frame,
+            loop_anim: (seq.flags & STUDIO_LOOPING) != 0,
+            blending: r.blending,
+            controller: r.controllers,
+            mouth: r.mouth,
+            prev_sequence: None,
+            gait: None,
+        });
+        let ent_mat = crate::render::scene::studio_matrix(r.origin, r.angles, r.scale, r.player);
+        let pos = mdl.evaluate_attachments(ent_mat, &bones)[attachment];
+        pos.is_finite().then_some(pos)
     }
 
     fn resolve_third_person_muzzle_pos(

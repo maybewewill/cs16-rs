@@ -10,11 +10,14 @@ struct MdlUniforms {
     flags_params: vec4<f32>,        // x = ent_mode (0=Normal,1=TransColor,2=TransAdd,3=TransAlpha,4=Blend,5=GlowShell,6=XRay), y = tex_flags, z = shell_offset, w = light_mul
     studio_light_vec: vec4<f32>,    // xyz = plightvec (normalized), w = ambientlight
     studio_light_params: vec4<f32>, // x = shadelight, yzw = glow-shell chrome origin (world)
+    elight_pos: array<vec4<f32>, 3>, // xyz = entity light origin (world), w = radius^2
+    elight_col: array<vec4<f32>, 3>, // xyz = linear colour 0..1023, w = slot used
 };
 
-// Packed 1024-entry GoldSrc lightgammatable (2 x u16 per u32 -> 128 vec4<u32> = 2,048 bytes).
+// Packed GoldSrc gamma tables, 1024 entries each (2 x u16 per u32 -> 128 vec4<u32> = 2,048 bytes):
+// rows 0..128 lightgammatable, 128..256 lineargammatable, 256..384 screengammatable.
 struct LightGammaUniform {
-    entries: array<vec4<u32>, 128>,
+    entries: array<vec4<u32>, 384>,
 };
 
 // Up to 128 posed 3x4 affine bone matrices (row-major: 3 vec4<f32> per bone = 384 vec4<f32> = 6,144 bytes).
@@ -96,8 +99,13 @@ fn bone_origin(bone_idx: u32) -> vec3<f32> {
 }
 
 fn lookup_light_gamma(b_10bit: u32) -> f32 {
+    return lookup_gamma_table(b_10bit, 0u);
+}
+
+// `table` = 0 light, 128 linear, 256 screen (row offset).
+fn lookup_gamma_table(b_10bit: u32, table: u32) -> f32 {
     let idx = min(b_10bit, 1023u);
-    let v = light_gamma.entries[idx >> 3u];
+    let v = light_gamma.entries[table + (idx >> 3u)];
     let comp = (idx >> 1u) & 3u;
     var packed: u32 = v.x;
     if comp == 1u {
@@ -134,6 +142,43 @@ fn r_studio_lighting(tex_flags: u32, normal: vec3<f32>) -> f32 {
     return lookup_light_gamma(u32(clamped * 4.0));
 }
 
+// `R_StudioElight`: adds up to three entity lights per vertex in linear light (inverse-square,
+// facing-weighted) and returns to screen space through the gamma tables.
+fn apply_elights(color: vec3<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var accum = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i = i + 1) {
+        let col = u.elight_col[i];
+        if col.w < 0.5 {
+            continue;
+        }
+        let v = pos - u.elight_pos[i].xyz;
+        let facing = -dot(v, n);
+        if facing <= 0.0 {
+            continue;
+        }
+        let len2 = dot(v, v);
+        var factor = 1.0;
+        if len2 > 0.0 {
+            factor = u.elight_pos[i].w / (sqrt(len2) * len2);
+        }
+        accum = accum + col.xyz * (factor * facing);
+    }
+    if accum.x == 0.0 && accum.y == 0.0 && accum.z == 0.0 {
+        return color;
+    }
+    var out = vec3<f32>(0.0);
+    for (var c = 0; c < 3; c = c + 1) {
+        let idx = u32(clamp(i32(color[c] * 1023.0), 0, 1023));
+        let lin = lookup_gamma_table(idx, 128u) * 1023.0 + accum[c];
+        if i32(lin) <= 1023 {
+            out[c] = lookup_gamma_table(u32(max(i32(lin), 0)), 256u);
+        } else {
+            out[c] = 1.0;
+        }
+    }
+    return out;
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
@@ -145,6 +190,9 @@ fn vs_main(in: VsIn) -> VsOut {
     let tex_flags = u32(u.flags_params.y + 0.5);
     let lv = r_studio_lighting(tex_flags, n);
     out.color = u.light_color.rgb * lv;
+    if (tex_flags & TEX_FLAG_CHROME) == 0u {
+        out.color = apply_elights(out.color, wp, n);
+    }
     let is_shell = i32(u.flags_params.x + 0.5) == 5;
     if (tex_flags & TEX_FLAG_CHROME) != 0u || is_shell {
         // GoldSrc `R_StudioChrome`: build per-bone spherical reflection basis around
