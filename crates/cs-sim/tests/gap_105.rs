@@ -303,7 +303,7 @@ fn gap_105_jump_stamina_lowers_the_next_jump_and_runs_down() {
     let first = state.velocity.z;
     let lost = PM_JUMP_HEIGHT - first;
     assert!(lost > 0.0 && lost < 20.0, "rested jump: {first}");
-    assert!((state.fuser2 - 1315.789_4).abs() < 1.0);
+    assert!((state.fuser2 - 1_315.789_4).abs() < 1.0);
     // Land, 0.55 s of the 1.3 s of stamina have run when the player is back on the floor.
     let mut frames = 0;
     while !state.on_ground && frames < 200 {

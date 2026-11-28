@@ -314,13 +314,13 @@ impl BotChatterDb {
                     } else {
                         format!("{base_dir}{item}")
                     };
-                    if phrase.is_place {
-                        if let PhrasePlace::Any | PhrasePlace::Undefined = place {
-                            self.places
-                                .entry(phrase.name.to_ascii_lowercase())
-                                .or_default()
-                                .push(filename.clone());
-                        }
+                    if phrase.is_place
+                        && let PhrasePlace::Any | PhrasePlace::Undefined = place
+                    {
+                        self.places
+                            .entry(phrase.name.to_ascii_lowercase())
+                            .or_default()
+                            .push(filename.clone());
                     }
                     phrase.banks[bank].push(PhraseFile {
                         filename,

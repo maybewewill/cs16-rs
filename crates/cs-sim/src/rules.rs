@@ -1683,10 +1683,11 @@ impl MatchWorld {
             self.emit_sound("weapons/knife_slash1.wav", Some(eye), 0.7);
         }
         // Nothing was hit: the shorter wait of a miss.
-        if best_hit.is_none() && wall_tr.fraction >= 1.0 {
-            if let Some(p) = self.player_mut(attacker_id) {
-                p.attack_cooldown = if heavy_stab { 1.0 } else { 0.35 };
-            }
+        if best_hit.is_none()
+            && wall_tr.fraction >= 1.0
+            && let Some(p) = self.player_mut(attacker_id)
+        {
+            p.attack_cooldown = if heavy_stab { 1.0 } else { 0.35 };
         }
     }
 
