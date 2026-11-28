@@ -202,11 +202,12 @@ fn buy_zone_icon_on_spawn() {
     let shown = icons(&b);
     // The green icon, once.
     assert_eq!(shown, [(1, Some([0, 160, 0]))]);
-    let (name, raw) = encode_cs_usermsg(&CsUserMsg::StatusIcon {
+    let buyzone_icon = CsUserMsg::StatusIcon {
         status: 1,
         sprite_name: "buyzone".to_string(),
         color: shown[0].1,
-    });
+    };
+    let (name, raw) = encode_cs_usermsg(&buyzone_icon);
     assert_eq!(name, "StatusIcon");
     assert_eq!(raw, b"\x01buyzone\0\x00\xa0\x00");
 

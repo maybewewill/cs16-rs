@@ -1090,7 +1090,7 @@ impl HudState {
                     self.damage_history.push_back((d, now));
                 }
             }
-            CsUserMsg::HudText { text, style } => {
+            CsUserMsg::HudText { text, style } | CsUserMsg::HudTextPro { text, style } => {
                 if self.hud_texts.len() >= 16 {
                     self.hud_texts.pop_front();
                 }
@@ -1258,6 +1258,13 @@ impl HudState {
             | CsUserMsg::TaskTime { .. }
             | CsUserMsg::BotVoice { .. }
             | CsUserMsg::Location { .. } => {}
+            CsUserMsg::Geiger(range) => self.geiger_range = *range,
+            CsUserMsg::Train(gear) => self.train_speed = *gear,
+            CsUserMsg::VoiceMask { .. } => {}
+            CsUserMsg::BotProgress { .. } => {
+                let (_, payload) = cs_proto48::usermsg::encode_cs_usermsg(msg);
+                crate::cz_hud::apply_bot_progress(&mut self.bot_progress, &payload);
+            }
             CsUserMsg::ShadowIdx(index) => self.shadow_index = *index,
             CsUserMsg::Unknown { name, payload } => match name.as_str() {
                 "Geiger" => {

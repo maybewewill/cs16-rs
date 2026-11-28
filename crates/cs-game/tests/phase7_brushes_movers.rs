@@ -607,21 +607,21 @@ fn func_tracktrain_and_vehicle_controls_drive_and_send_train_hud() {
     });
 
     b.step(12);
-    let train_msgs: Vec<Vec<u8>> = b
+    let train_msgs: Vec<u8> = b
         .probe
         .messages()
         .iter()
         .filter_map(|m| match m {
             SvcMessage::UserMsg {
                 name,
-                decoded: cs_proto48::usermsg::CsUserMsg::Unknown { payload, .. },
+                decoded: cs_proto48::usermsg::CsUserMsg::Train(gear),
                 ..
-            } if name == "Train" => Some(payload.clone()),
+            } if name == "Train" => Some(*gear),
             _ => None,
         })
         .collect();
     assert!(
-        train_msgs.iter().any(|p| p.first().copied().unwrap_or(0) > 0),
+        train_msgs.iter().any(|&gear| gear > 0),
         "Train usermsg should be emitted on tracktrain/vehicle use, got {train_msgs:?}"
     );
 

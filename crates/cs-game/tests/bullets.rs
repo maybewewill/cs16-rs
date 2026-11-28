@@ -392,7 +392,11 @@ fn death_msgs(b: &Bench) -> Vec<(&'static str, Vec<u8>)> {
     b.messages()
         .iter()
         .filter(|m| matches!(m, CsUserMsg::DeathMsg { .. }))
-        .map(encode_cs_usermsg)
+        .map(|m| {
+            let (name, bytes) = encode_cs_usermsg(m);
+            assert_eq!(name, "DeathMsg");
+            ("DeathMsg", bytes)
+        })
         .collect()
 }
 
