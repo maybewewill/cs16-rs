@@ -3,8 +3,8 @@
 
 use cs_engine::consts::{
     EF_NODRAW, FL_BASEVELOCITY, FL_CLIENT, FL_KILLME, FL_MONSTER, FL_ONGROUND, FL_SPECTATOR,
-    MOVETYPE_NONE,
-    SOLID_NOT, SOLID_TRIGGER,
+    MOVETYPE_FOLLOW, MOVETYPE_NOCLIP, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BSP, SOLID_NOT,
+    SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::tempent;
@@ -507,7 +507,6 @@ impl GameEntity for TriggerHurt {
 /// `trigger_push` (`CTriggerPush`): accelerates touching entities along `movedir * speed`.
 #[derive(Default)]
 pub(crate) struct TriggerPush {
-    master: String,
     speed: f32,
     active: bool,
 }
@@ -518,8 +517,11 @@ impl GameEntity for TriggerPush {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.master = key_str(keys, "master").unwrap_or("").to_string();
-        self.speed = key_str(keys, "speed").map_or(100.0, atof);
+        // `CTriggerPush::Spawn` (mp.dll `0x100B5070`): `speed` 0 becomes 100.
+        self.speed = key_str(keys, "speed").map_or(0.0, atof);
+        if self.speed == 0.0 {
+            self.speed = 100.0;
+        }
         if !spawn_brush_trigger(eng, id) {
             return false;
         }
@@ -539,6 +541,8 @@ impl GameEntity for TriggerPush {
         true
     }
 
+    /// `CBaseTrigger::ToggleUse` (mp.dll `0x100B54E0`): flips `solid` between `SOLID_NOT` and
+    /// `SOLID_TRIGGER` whatever the use type, and raises `force_retouch` when it turns on.
     fn use_(
         &mut self,
         _g: &mut GameState,
@@ -546,14 +550,10 @@ impl GameEntity for TriggerPush {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        use_type: UseType,
+        _use_type: UseType,
         _value: f32,
     ) {
-        self.active = match use_type {
-            UseType::On => true,
-            UseType::Off => false,
-            _ => !self.active,
-        };
+        self.active = eng.ent(id).is_some_and(|v| v.solid == SOLID_NOT);
         if let Some(v) = eng.ent_mut(id) {
             v.solid = if self.active {
                 SOLID_TRIGGER
@@ -561,37 +561,61 @@ impl GameEntity for TriggerPush {
                 SOLID_NOT
             };
         }
+        if self.active {
+            eng.set_force_retouch(1.0);
+        }
         eng.link_entity(id, false);
     }
 
+    /// `CTriggerPush::Touch` (mp.dll `0x100B5620`). There is no master, `SF_TRIGGER_NOCLIENTS`
+    /// (bit 1 is `SF_TRIGGER_PUSH_START_OFF` here) or monster filter: anything whose movetype
+    /// is not NONE/PUSH/NOCLIP/FOLLOW and whose solid is neither NOT nor BSP is pushed. With
+    /// `SF_TRIGGER_PUSH_ONCE` the push is added to the velocity (clearing `FL_ONGROUND` when it
+    /// points up) and the trigger goes away; otherwise `speed * movedir / frametime` (1 for a
+    /// zero frame time) goes to the base velocity.
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if !self.active || !can_touch_trigger(g, eng, id, other) {
+        if !self.active {
             return;
         }
-        if !is_master_triggered(g, eng, &self.master, Some(other)) {
+        let Some((movetype, solid)) = eng.ent(other).map(|v| (v.movetype, v.solid)) else {
+            return;
+        };
+        if matches!(
+            movetype,
+            MOVETYPE_NONE | MOVETYPE_PUSH | MOVETYPE_NOCLIP | MOVETYPE_FOLLOW
+        ) || solid == SOLID_NOT
+            || solid == SOLID_BSP
+        {
             return;
         }
         let Some((dir, sf)) = eng.ent(id).map(|v| (v.movedir, v.spawnflags)) else {
             return;
         };
-        let push = dir * self.speed;
         crate::kz::on_player_push(g, eng, other);
         if sf & SF_TRIGGER_PUSH_ONCE != 0 {
             if let Some(ov) = eng.ent_mut(other) {
-                ov.velocity += push;
+                ov.velocity += dir * self.speed;
+                if ov.velocity.z > 0.0 {
+                    ov.flags &= !FL_ONGROUND;
+                }
             }
+            // `UTIL_Remove(this)` (mp.dll `0x100B8DA0`): the pad is gone for good.
             self.active = false;
-            if let Some(v) = eng.ent_mut(id) {
-                v.solid = SOLID_NOT;
-            }
-            eng.link_entity(id, false);
-        } else if let Some(ov) = eng.ent_mut(other) {
-            if ov.flags & FL_BASEVELOCITY != 0 {
-                ov.basevelocity += push;
+            eng.remove_entity(id);
+        } else {
+            let frametime = if eng.frametime() == 0.0 {
+                1.0
             } else {
+                eng.frametime()
+            };
+            let mut push = dir * self.speed / frametime;
+            if let Some(ov) = eng.ent_mut(other) {
+                if ov.flags & FL_BASEVELOCITY != 0 {
+                    push += ov.basevelocity;
+                }
                 ov.basevelocity = push;
+                ov.flags |= FL_BASEVELOCITY;
             }
-            ov.flags |= FL_BASEVELOCITY;
         }
     }
 

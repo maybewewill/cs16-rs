@@ -205,6 +205,9 @@ impl Bench {
             .messages()
             .iter()
             .filter_map(|m| match m {
+                // The voice manager asks every 0.3 s until the client answers `VModEnable`
+                // (these probes never do): not part of what the HUD tests pin.
+                SvcMessage::UserMsg { name, .. } if name == "ReqState" => None,
                 SvcMessage::UserMsg { name, decoded, .. } => Some((name.clone(), decoded.clone())),
                 _ => None,
             })
@@ -253,9 +256,7 @@ const REGAMEDLL_ORDER: &[(&str, i8)] = &[
     ("CZCareerHUD", -1), ("ShadowIdx", 4), ("TaskTime", 4), ("Scenario", -1), ("BotVoice", 2),
     ("BuyClose", 0), ("SpecHealth2", 2), ("BarTime2", 4), ("ItemStatus", 1), ("Location", -1),
     ("BotProgress", -1), ("Brass", -1), ("Fog", 7), ("ShowTimer", 0), ("HudTextArgs", -1),
-    ("Account", 5), ("HealthInfo", 5),
-    // The voice manager's (`CVoiceGameMgr::Init`, `InstallGameRules`), after `LinkUserMessages`.
-    ("VoiceMask", 8), ("ReqState", 0),
+    ("Account", 5), ("HealthInfo", 5), ("VoiceMask", 8), ("ReqState", 0), ("Logo", 1),
 ];
 
 #[test]
@@ -326,6 +327,9 @@ const FIRST_UPDATE: &[&str] = &[
     "ForceCam",
     "TeamInfo",
     "ScoreAttrib",
+    // `InitHUD`: the scoreboard values of the newcomer itself (no team yet: -1)
+    "HealthInfo",
+    "Account",
     // back in UpdateClientData
     "Money",
     "StatusIcon",
@@ -543,6 +547,8 @@ fn a_spawn_starts_the_hud_over_without_the_welcome() {
     ];
     expected.extend(std::iter::repeat_n("AmmoX", 32));
     expected.push("StatusIcon");
+    // The 5 s scoreboard update at the end of `UpdateClientData`.
+    expected.extend(["HealthInfo", "Account"]);
     // The first command that could buy queued `#Hint_press_buy_to_purchase` (a spawn point counts
     // as a buy zone on the stub map); the next command's `PreThink` shows it.
     expected.push("HudTextArgs");
@@ -644,7 +650,12 @@ fn health_and_armor_follow_the_player() {
     // those kept (a bullet is not a time-based kind), so it is sent once more, empty.
     // The spawn is over two seconds old: `m_flgeigerDelay` is due, and the Geiger counter tells
     // the client its starting range (1000 / 4 against the 1000 it was never told).
-    assert_eq!(names, ["Health", "Battery", "Damage", "Damage", "Geiger"]);
+    // `HealthInfo` of the changed health goes to the own team (itself included), at the end of
+    // `UpdateClientData`s health block order: after the `Damage` that follows the `Battery`.
+    assert_eq!(
+        names,
+        ["Health", "Battery", "Damage", "HealthInfo", "Damage", "Geiger"]
+    );
     // `ARMOR_RATIO` 0.5, `ARMOR_BONUS` 0.5: 10 points to the health (90 left), 5 to the armor.
     // The message's armor byte is always 0: nothing sets `dmg_save` in the original.
     assert_eq!(after[0].1, CsUserMsg::Health(90));
@@ -665,7 +676,7 @@ fn health_and_armor_follow_the_player() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        after[3].1,
+        after[4].1,
         CsUserMsg::Damage { armor_damage: 0, health_damage: 0, damage_bits: 0, .. }
     ));
     let before = b.messages(0).len();
@@ -759,9 +770,10 @@ fn full_server_init_hud_fits() {
     assert_eq!(teams, 34);
     let motd = last.iter().filter(|(n, _)| n == "MOTD").count();
     assert_eq!(motd, 26);
-    // The 31 players alive when it came in are on its radar.
+    // Build 10210 `InitHUD` (mp.dll 0x10088770) sends the radar of the living players of the
+    // newcomer's own team only; this one has none yet.
     let radar = last.iter().filter(|(n, _)| n == "Radar").count();
-    assert_eq!(radar, 31);
+    assert_eq!(radar, 0);
     // What InitHUD put on its reliable stream, as the bytes of the messages on the wire (the id,
     // the length byte of a variable message, the payload): well inside the reliable buffer of
     // a netchan, and the engine neither dropped nor kicked anyone.

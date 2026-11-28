@@ -41,8 +41,7 @@
 //!   each retry advances the map cycle, where vanilla `ChangeLevel` checks each item with
 //!   `IS_MAP_VALID` before it takes it (assumption, the body of `ChangeLevel` was not read for
 //!   this note); the engine's validity check is not reachable from the game.
-//! - `m_iCareer*`, bots, tutor, `m_flForceCameraValue`/`AllowSpec` change messages, the idle
-//!   kick and the voice manager are not ported.
+//! - `m_iCareer*`, bots and tutor are not ported.
 //!
 //! The money of a round (`m_iAccountCT`, `m_iAccountTerrorist`, the loser bonus and its streaks)
 //! is [`crate::money`]'s; `RestartRound` settles it here.
@@ -125,6 +124,9 @@ pub struct Rules {
     /// `m_iRoundTimeSecs`: seconds the round clock counts down from (the freeze time during the
     /// freeze period, then the round time).
     round_time_secs: i32,
+    /// `m_fMaxIdlePeriod`: seconds without a button press before `mp_autokick` drops a player
+    /// (two rounds).
+    max_idle_period: f64,
     /// `m_iRoundTime`: seconds of a round (`mp_roundtime`).
     round_time: i32,
     /// `m_iIntroRoundTime`: seconds of the freeze period (`mp_freezetime`).
@@ -235,6 +237,11 @@ pub struct Rules {
     pub(crate) knife_round: KnifeRoundState,
     /// Next server time `sv_showhitboxes` emits debug hitbox boxes.
     pub(crate) next_hitbox_draw: f64,
+    /// `m_flForceCameraValue`, `m_flForceChaseCamValue`, `m_flFadeToBlackValue` (`+0x280`..):
+    /// what `Think` last told the clients with `ForceCam` (all 0 until its first run).
+    force_cam_values: [f32; 3],
+    /// `m_iAllowSpectators` (`+0x27C`): what `Think` last told the clients with `AllowSpec`.
+    allow_spectators_value: i32,
 }
 
 impl Default for Rules {
@@ -243,6 +250,7 @@ impl Default for Rules {
             freeze_period: true,
             round_start_time: 0.0,
             round_time_secs: 0,
+            max_idle_period: 0.0,
             round_time: 0,
             intro_round_time: 0,
             restart_round_time: 0.0,
@@ -298,6 +306,8 @@ impl Default for Rules {
             lo3_state: Lo3State::Idle,
             knife_round: KnifeRoundState::Inactive,
             next_hitbox_draw: 0.0,
+            force_cam_values: [0.0; 3],
+            allow_spectators_value: 0,
         }
     }
 }
@@ -378,6 +388,7 @@ impl Rules {
             round_time = 60;
         }
         self.round_time = round_time;
+        self.max_idle_period = f64::from(round_time) * 2.0;
         let mut intro = eng.cvar_f32("mp_freezetime") as i32;
         if intro > 60 {
             eng.set_cvar("mp_freezetime", "60");
@@ -439,6 +450,11 @@ impl Rules {
     /// `m_bMapHasRescueZone`.
     pub fn map_has_rescue_zone(&self) -> bool {
         self.map_has_rescue_zone
+    }
+
+    /// `m_fMaxIdlePeriod`.
+    pub(crate) fn max_idle_period(&self) -> f64 {
+        self.max_idle_period
     }
 
     /// `m_bMapHasEscapeZone`.
@@ -1172,13 +1188,8 @@ pub(crate) fn on_disconnect(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8
         *entry = None;
     }
     if usize::from(slot) < g.map_votes.len() {
-        g.map_votes[usize::from(slot)] = None;
-        g.kick_votes[usize::from(slot)] = None;
-    }
-    for v in &mut g.kick_votes {
-        if *v == Some(slot) {
-            *v = None;
-        }
+        g.map_votes[usize::from(slot)] = 0;
+        g.kick_votes[usize::from(slot)] = 0;
     }
     crate::vip::on_disconnect(g, slot);
     g.kz.reset_player(slot);
@@ -2094,6 +2105,7 @@ pub(crate) fn think(g: &mut GameState, eng: &mut EngineApi<'_>) {
         menus::print_all(eng, menus::HUD_PRINTCENTER, msg, &[]);
         restart_round(g, eng);
     }
+    check_force_camera_change(g, eng);
     // Check game rules.
     if check_game_over(g, eng)
         || check_time_limit(g, eng)
@@ -2102,6 +2114,7 @@ pub(crate) fn think(g: &mut GameState, eng: &mut EngineApi<'_>) {
     {
         return;
     }
+    check_allow_spectators_change(g, eng);
     if eng.cvar_f32("mp_warmup_mode") != 0.0 {
         let to_respawn: Vec<u8> = g
             .players
@@ -2280,143 +2293,40 @@ pub(crate) fn timeleft_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
     );
 }
 
-/// The `listmaps` command (`ClientCommand_` `client.cpp:2766`, `CHalfLifeMultiplay::DisplayMaps`
-/// with no vote, read 2026-11-22): at most every 0.3 seconds per player, every map of the cycle
-/// as a console line `#Votes` with its number, its name and its votes. Voting (`votemap`, `vote`,
-/// `mp_mapvoteratio`) is phase 7's, so every map has 0 votes.
-pub(crate) fn listmaps_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let now = eng.time();
-    let Some(p) = g
-        .players
-        .get_mut(usize::from(slot))
-        .and_then(Option::as_mut)
-    else {
-        return;
-    };
-    if now < p.next_listmaps {
-        return;
-    }
-    p.next_listmaps = now + 0.3;
-    for (i, item) in g.map_cycle.items.iter().enumerate() {
-        let idx = i + 1;
-        let votes = g.map_votes.iter().filter(|&&v| v == Some(idx)).count();
-        chat::client_print(
-            eng,
-            slot,
-            chat::HUD_PRINTCONSOLE,
-            "#Votes",
-            &[&idx.to_string(), &item.map, &votes.to_string()],
-        );
+impl Rules {
+    /// The rules' constructor (mp.dll `0x100852A0`, `+0x27C`) takes `m_iAllowSpectators` from
+    /// `allow_spectators`; the `ForceCam` values start at 0.
+    pub(crate) fn init_allow_spectators(&mut self, cvar: f32) {
+        self.allow_spectators_value = cvar as i32;
     }
 }
 
-/// The `votemap <index|mapname>` command (`CHalfLifeMultiplay::ProcessClientCommand` + `CountMapVotes`).
-pub(crate) fn votemap_command(
-    g: &mut GameState,
-    eng: &mut EngineApi<'_>,
-    slot: u8,
-    argv: &[String],
-) {
-    let Some(arg) = argv.get(1) else {
-        listmaps_command(g, eng, slot);
-        return;
-    };
-    let ratio = eng.cvar_f32("mp_mapvoteratio");
-    if ratio <= 0.0 {
-        eng.client_print(slot, "Voting is disabled on this server.");
+/// The `ForceCam` check of `CHalfLifeMultiplay::Think` (mp.dll `0x1008BA07`): when
+/// `mp_forcecamera`, `mp_forcechasecam` or `mp_fadetoblack` differs from what was last sent,
+/// every client gets `ForceCam` (three bytes, each `value != 0`) and the new values are kept.
+fn check_force_camera_change(g: &mut GameState, eng: &mut EngineApi<'_>) {
+    let now = [
+        eng.cvar_f32("mp_forcecamera"),
+        eng.cvar_f32("mp_forcechasecam"),
+        eng.cvar_f32("mp_fadetoblack"),
+    ];
+    if now == g.rules.force_cam_values {
         return;
     }
-    let choice = if let Ok(num) = arg.parse::<usize>()
-        && (1..=g.map_cycle.items.len()).contains(&num)
-    {
-        Some(num)
-    } else {
-        g.map_cycle
-            .items
-            .iter()
-            .position(|m| m.map.eq_ignore_ascii_case(arg))
-            .map(|idx| idx + 1)
-    };
-    let Some(map_num) = choice else {
-        eng.client_print(slot, "Map not found in mapcycle.");
-        return;
-    };
-    g.map_votes[usize::from(slot)] = Some(map_num);
-    let voters = g.players.iter().flatten().count();
-    let needed = ((voters as f32 * ratio.clamp(0.0, 1.0)).ceil() as usize).max(1);
-    let tally = g.map_votes.iter().filter(|&&v| v == Some(map_num)).count();
-    let map_name = g.map_cycle.items[map_num - 1].map.clone();
-    eng.client_print(
-        slot,
-        &format!("Voted for {map_name} ({tally}/{needed} needed)."),
-    );
-    if tally >= needed {
-        eng.print_all(&format!("Map vote passed: changing to {map_name}."));
-        g.map_votes = [None; player::MAX_PLAYERS];
-        let _ = eng.change_level(&map_name);
-    }
+    let bytes = now.map(|v| u8::from(v != 0.0));
+    messages::send_raw(eng, MsgDest::All, "ForceCam", &bytes);
+    g.rules.force_cam_values = now;
 }
 
-/// The `vote <slot>` kick vote command (teammate vote against `mp_kickpercent`).
-pub(crate) fn vote_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
-    let Some(voter_team) = g
-        .players
-        .get(usize::from(slot))
-        .and_then(Option::as_ref)
-        .map(|p| p.team)
-    else {
-        return;
-    };
-    let Some(arg) = argv.get(1) else {
-        for (i, entry) in g.players.iter().enumerate() {
-            if let Some(p) = entry
-                && p.team == voter_team
-            {
-                let name = eng.client_key(i as u8, "name").unwrap_or("Player");
-                eng.client_print(slot, &format!("{} : {name}", i + 1));
-            }
-        }
-        return;
-    };
-    let Ok(one_based) = arg.parse::<usize>() else {
-        return;
-    };
-    if one_based == 0 || one_based > eng.max_clients() as usize {
+/// The `AllowSpec` check of `Think` (mp.dll `0x1008BDF1`): `allow_spectators` (as an int)
+/// different from what was last sent goes to every client as one byte.
+fn check_allow_spectators_change(g: &mut GameState, eng: &mut EngineApi<'_>) {
+    let value = eng.cvar_f32("allow_spectators");
+    if g.rules.allow_spectators_value as f32 == value {
         return;
     }
-    let target_slot = (one_based - 1) as u8;
-    let Some(target) = g.players[usize::from(target_slot)].as_ref() else {
-        return;
-    };
-    if target.team != voter_team {
-        return;
-    }
-    let ratio = eng.cvar_f32("mp_kickpercent").clamp(0.0, 1.0);
-    if ratio <= 0.0 {
-        eng.client_print(slot, "Kick voting is disabled.");
-        return;
-    }
-    g.kick_votes[usize::from(slot)] = Some(target_slot);
-    let team_count = g
-        .players
-        .iter()
-        .flatten()
-        .filter(|p| p.team == voter_team)
-        .count();
-    let needed = ((team_count as f32 * ratio).ceil() as usize).max(1);
-    let tally = g
-        .kick_votes
-        .iter()
-        .filter(|&&v| v == Some(target_slot))
-        .count();
-    if tally >= needed {
-        for v in &mut g.kick_votes {
-            if *v == Some(target_slot) {
-                *v = None;
-            }
-        }
-        eng.kick(target_slot, "Kicked by team vote");
-    }
+    g.rules.allow_spectators_value = value as i32;
+    messages::send_raw(eng, MsgDest::All, "AllowSpec", &[(value as i32) as u8]);
 }
 
 /// `CHalfLifeMultiplay::ChangeLevel`: asks the engine for the next map of the cycle. A cycle

@@ -312,11 +312,13 @@ fn italy_chickens_hide_and_restore_and_opera_plays_round_1() {
 /// Track 5.1.a & 5.1.c on real `cs_assault`:
 /// - CT pressing SWAT van camera button (`*51`) sends `SVC_SETVIEW` to `cam1`, expands server PVS
 ///   so warehouse player in slot 1 enters the CT's snapshot, and movement input exits back to player.
-/// - Unnamed double warehouse doors (`*71` & `*72`) open together when one is touched.
+/// - Unnamed warehouse doors (`*71` & `*72`) each open when touched (no neighbour linkage).
 /// - Destroying `spy_dev_destroyed` (`*54`) toggles monitor `func_wall` `*55` frame (`0 -> 1`) and
-///   `killtarget`s `spy_dev_mons` buttons (`*51..*53`), and `restart_round_now` restores both!
+///   `killtarget`s `spy_dev_mons` buttons (`*51..*53`); `restart_round_now` restores neither:
+///   `CleanUpMap` (mp.dll `0x10086D50`) restarts a fixed class list without `func_wall` and
+///   nothing re-creates what `UTIL_Remove` removed.
 #[test]
-fn assault_camera_pvs_double_doors_and_killtarget_restore() {
+fn assault_camera_pvs_doors_and_killtarget_stays_removed() {
     let Some(vfs) = discover() else {
         return;
     };
@@ -412,7 +414,9 @@ fn assault_camera_pvs_double_doors_and_killtarget_restore() {
         "exiting camera must send SVC_SETVIEW(1) back to player"
     );
 
-    // Unnamed double warehouse doors `*71` and `*72` open together when `*71` is touched.
+    // Unnamed double warehouse doors `*71` and `*72`: retail has no neighbour linkage
+    // (`DoorActivate` mp.dll `0x1006DB80`), so touching `*71` opens `*71` only; a player box
+    // that touches both opens both.
     b.run(|game, eng| {
         let d71 = find_by_model(eng, "*71").expect("warehouse door *71");
         let d72 = find_by_model(eng, "*72").expect("warehouse door *72");
@@ -423,14 +427,20 @@ fn assault_camera_pvs_double_doors_and_killtarget_restore() {
             "touched door *71 must open"
         );
         assert!(
+            eng.ent(d72).unwrap().velocity.length() < 1.0,
+            "an unnamed neighbour door *72 is not linked to *71"
+        );
+        game.touch(eng, d72, p0);
+        assert!(
             eng.ent(d72).unwrap().velocity.length() > 1.0,
-            "touching unnamed partner door *72 must open together with *71"
+            "touched door *72 opens"
         );
     });
 
     // Smashing camera console `*54` triggers `spy_dev_destroyed`:
     // toggles monitor `*55` frame (`0 -> 1`) and killtargets `spy_dev_mons` (`*51..*53`);
-    // `restart_round_now` restores monitor frame back to `0` and respawns all 3 `spy_dev_mons`!
+    // `restart_round_now` leaves both as they are (retail `CleanUpMap` has no func_wall restart
+    // and `KillTarget` is `UTIL_Remove` for good).
     let mon_wall = b.run(|game, eng| {
         let p0 = eng.client_edict(0);
         assert_eq!(find_by_targetname(eng, "spy_dev_mons").len(), 3);
@@ -455,13 +465,13 @@ fn assault_camera_pvs_double_doors_and_killtarget_restore() {
         game.restart_round_now(eng);
         assert_eq!(
             eng.ent(mon_wall).unwrap().frame,
-            0.0,
-            "round restart must restore func_wall *55 frame to 0"
+            1.0,
+            "CleanUpMap has no func_wall restart: the monitor frame stays"
         );
         assert_eq!(
             find_by_targetname(eng, "spy_dev_mons").len(),
-            3,
-            "SV_RestartRound must respawn killtarget-removed spy_dev_mons buttons"
+            0,
+            "nothing re-creates killtarget-removed entities"
         );
     });
 }

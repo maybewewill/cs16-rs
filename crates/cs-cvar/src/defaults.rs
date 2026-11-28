@@ -1745,6 +1745,8 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Send instanced entity baselines",
     );
+    // hw.dll `0x1031E0FC`: `v_dark` "0", no flags; `CWorld::Precache` (`startdark`) sets it.
+    reg.register("v_dark", "0", CVarFlags::NONE, "Fade the screen in from black");
     reg.register(
         "sv_newunit",
         "0",

@@ -1099,3 +1099,33 @@ fn accuracy_reaches_every_cap() {
         });
     }
 }
+
+/// `CSG552::SecondaryAttack` is the shared scope toggle (mp.dll `0x10002880`): FOV 90 <-> 55
+/// and `m_flNextSecondaryAttack` 0.3, with no `ResetMaxSpeed`, so the player's `maxspeed` stays
+/// what it was; `CSG552::GetMaxSpeed` (`0x1000E030`) answers 200 while zoomed, 235 otherwise.
+/// (The audit's "missing `ResetMaxSpeed`" is not in the retail DLL.)
+#[test]
+fn gap_080_sg552_scope_toggle_does_not_reset_the_player_speed() {
+    let sg = WeaponId::Sg552;
+    let mut a = armed(sg, 30, 90);
+    a.run(move |game, eng| {
+        let edict = eng.client_edict(0);
+        let walking = eng.ent(edict).unwrap().max_speed;
+        weapon(game, sg).next_secondary_attack = 0.0;
+        press(game, eng, 1 << 11);
+        assert_eq!(eng.ent(edict).unwrap().fov, 55.0, "scoped");
+        assert_eq!(weapon(game, sg).max_speed, 200.0, "GetMaxSpeed zoomed");
+        assert_eq!(
+            eng.ent(edict).unwrap().max_speed,
+            walking,
+            "the toggle does not call ResetMaxSpeed"
+        );
+        assert!(approx(weapon(game, sg).next_secondary_attack, 0.3 - ft(eng)));
+        weapon(game, sg).next_secondary_attack = 0.0;
+        press(game, eng, 0);
+        press(game, eng, 1 << 11);
+        assert_eq!(eng.ent(edict).unwrap().fov, 90.0);
+        assert_eq!(weapon(game, sg).max_speed, 235.0, "GetMaxSpeed unscoped");
+        assert_eq!(eng.ent(edict).unwrap().max_speed, walking);
+    });
+}
