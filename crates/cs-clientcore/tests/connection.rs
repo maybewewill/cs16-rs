@@ -460,6 +460,72 @@ fn a_flood_of_shell_commands_ends_the_connection() {
 }
 
 #[test]
+fn gap_235_retry_without_a_connection_says_so_and_does_not_connect() {
+    // hw.dll `CL_Retry_f` (`0x101a5100`): "Can't retry, no previous connection".
+    let (_server, mut conn) = new_pair(config());
+    conn.execute_local("retry");
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l == "Can't retry, no previous connection")
+    );
+    assert_eq!(conn.state(), &ConnState::Idle);
+}
+
+#[test]
+fn gap_235_retry_restarts_the_handshake_and_drops_the_stale_channel() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    assert_eq!(conn.state(), &ConnState::Signon);
+
+    conn.execute_local("retry");
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.starts_with("Commencing connection retry to "))
+    );
+    assert_eq!(conn.state(), &ConnState::AwaitChallenge);
+
+    // The next pump sends a connectionless `getchallenge`, not a packet of the old netchannel:
+    // the new channel is only made when the server accepts the connection.
+    now += STEP;
+    conn.pump(now);
+    let sent = server.recv_raw();
+    assert_eq!(sent.len(), 1, "one handshake packet");
+    assert_eq!(&sent[0][..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+    assert!(sent[0][4..].starts_with(b"getchallenge"));
+
+    // A late netchannel datagram of the previous session is not taken for the new one.
+    server.send_reliable(&msg(|w| write_svc_stufftext(w, "echo stale\n")));
+    now += STEP;
+    conn.pump(now);
+    assert!(!conn.console_log().iter().any(|l| l == "stale"));
+}
+
+#[test]
+fn gap_235_reconnect_while_connected_sends_new_again_on_the_same_channel() {
+    // hw.dll `Host_Reconnect_f` (`0x101cec00`): with the client past `ca_connecting` it
+    // restarts the signon with the string command `new` and no new handshake.
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    // The server acknowledges the first `new`, so the reliable channel is free again.
+    let ack = server.chan.build_packet(&[]);
+    server.send_raw(&ack);
+    now += STEP;
+    conn.pump(now);
+    server.recv_raw();
+    conn.execute_local("reconnect");
+    assert_eq!(conn.state(), &ConnState::Signon);
+    let mut cmds = Vec::new();
+    for _ in 0..30 {
+        now += STEP;
+        conn.pump(now);
+        cmds.extend(string_cmds(&server.recv_clc()));
+    }
+    assert_eq!(cmds, vec!["new".to_string()]);
+}
+
+#[test]
 fn gap_106_text_with_exec_is_refused_whole_with_the_retail_message() {
     // hw.dll `0x101aa3e0`: text the filter refuses never reaches the command buffer, so the
     // `spk` after the `exec` does not run either.

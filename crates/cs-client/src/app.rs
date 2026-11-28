@@ -2071,6 +2071,13 @@ impl Cs16App {
                             && let Some(m) = self.session.loaded_map().map(str::to_string)
                         {
                             self.start_local_map(&m);
+                        } else if matches!(
+                            self.session.state(),
+                            Some(ConnState::Signon | ConnState::InGame)
+                        ) {
+                            // hw.dll `Host_Reconnect_f` (`0x101cec00`): a connected client
+                            // keeps its channel and sends `new` again.
+                            self.session.execute_local("reconnect");
                         } else if let Some(addr) = self.last_connect_addr.clone() {
                             self.connect_remote(&addr);
                         } else {
