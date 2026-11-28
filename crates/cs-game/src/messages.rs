@@ -981,6 +981,74 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
     update_scoreboard_info(g, eng, slot);
 }
 
+/// `CBasePlayer::ForceClientDllUpdate` (`mp.dll:0x100968a0` + `ClientCommand` `"fullupdate"`
+/// `0x1006124d`): resets cached client HUD state and resends the full HUD snapshot (`ResetHud`,
+/// money, round timer, team scores, scoreboard/team info, weather, defuser/bomb icons, flashlight
+/// battery, health, armor, FOV, hide-HUD, reserve ammo, active/carried `CurWeapon`) so `record`
+/// demos and re-synced clients observe the complete HUD state.
+pub(crate) fn force_client_dll_update(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    let index = usize::from(slot);
+    let (account, has_defuser, flash_battery) = {
+        let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        p.client_health = -1;
+        p.client_battery = -1;
+        p.client_hide_hud = -1;
+        p.client_fov = 0;
+        p.train_new = true;
+        p.f_weapon = false;
+        p.client_active_item = None;
+        p.ammo_last.fill(-1);
+        for item in p.items.iter_mut().flatten() {
+            item.weapon.client_clip = -1;
+            item.weapon.client_weapon_state = -1;
+        }
+        (p.money, p.has_defuser, p.flash_battery)
+    };
+    eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::ResetHud);
+    money(eng, slot, account);
+    if has_defuser {
+        eng.send_usermsg(
+            MsgDest::One(slot),
+            &CsUserMsg::StatusIcon {
+                status: 1,
+                sprite_name: "defuser".to_string(),
+                color: Some([0, 160, 0]),
+            },
+        );
+    }
+    crate::buy::set_bomb_icon(g, eng, slot, false);
+    sync_round_timer(g, eng, slot);
+    crate::hostage::send_hostage_pos_to_player(g, eng, slot);
+    send_weather_info(g, eng, slot);
+    team_score(eng, slot, Team::Ct, g.num_ct_wins);
+    team_score(eng, slot, Team::Terrorist, g.num_terrorist_wins);
+    send_raw(
+        eng,
+        MsgDest::One(slot),
+        "FlashBat",
+        &[flash_battery.clamp(0, 100) as u8],
+    );
+    let settings = scoreboard_settings(eng);
+    for (i, other) in g.players.iter().enumerate() {
+        let Some(other) = other else { continue };
+        let ent_idx = entity_index(i);
+        team_info(eng, slot, ent_idx, other.team);
+        score_info_to(
+            eng,
+            MsgDest::One(slot),
+            u16::from(ent_idx),
+            other.frags,
+            other.deaths,
+            other.team,
+        );
+        score_attrib(eng, slot, ent_idx, other);
+        scoreboard_info_to(g, eng, slot, i, settings);
+    }
+    update_client_data(g, eng, slot);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

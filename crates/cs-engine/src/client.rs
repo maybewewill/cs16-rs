@@ -85,6 +85,8 @@ pub(crate) struct Client {
     pub(crate) voice_ban_mask: u32,
     /// Server time of the last accepted name change.
     pub(crate) last_name_change: Option<f64>,
+    /// Server `sv_time` of the last accepted `fullupdate` (`swds.dll:0x10536948`, 0.45 s cooldown).
+    pub(crate) last_fullupdate: f64,
     /// Server time of the last datagram the netchan accepted (of the connect, before any).
     pub(crate) last_heard: f64,
     /// Send times of recent datagrams and the round trips measured from them.
@@ -173,6 +175,7 @@ impl Client {
             voice_packets: TokenBucket::new(60.0, 20.0),
             voice_ban_mask: 0,
             last_name_change: None,
+            last_fullupdate: 0.0,
             last_heard: 0.0,
             pings: PingTracker::default(),
             frames: FrameRing::new(),
@@ -256,6 +259,7 @@ impl Client {
         self.expected_spray_md5 = None;
         self.pending_cvar_queries.clear();
         self.cvar_responses.clear();
+        self.last_fullupdate = 0.0;
         self.reset_frames();
         self.chan.clear();
     }
