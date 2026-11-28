@@ -107,6 +107,7 @@ pub struct HeartbeatInfo {
 pub enum HeartbeatPacket {
     ChallengeRequest,
     Update(Box<HeartbeatInfo>),
+    /// `b\n`: the server leaving (honoured only from a registered server's own address).
     Shutdown,
 }
 
@@ -269,7 +270,7 @@ pub fn encode_heartbeat_update(fields: &[(&str, &str)]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Encode a game server shutdown packet (`"b\n"`).
+/// Encode a game server shutdown packet (`"b\n"`, as retail `Master_Shutdown` sends it).
 pub fn encode_heartbeat_shutdown() -> Vec<u8> {
     b"b\n".to_vec()
 }
@@ -520,6 +521,7 @@ mod tests {
             parse_heartbeat_packet(b"\xFF\xFF\xFF\xFFb\n").unwrap(),
             HeartbeatPacket::Shutdown
         );
+        assert!(parse_heartbeat_packet(b"b\nxyz").is_err());
 
         let update = encode_heartbeat_update(&[
             ("protocol", "48"),

@@ -2351,6 +2351,29 @@ pub fn write_svc_packetentities_full_prepared(
     ops: &[PreparedEntityOp],
     server_time: f64,
 ) {
+    write_svc_packetentities_full_prepared_with_instances(
+        w,
+        reg,
+        max_clients,
+        entities,
+        ops,
+        server_time,
+        &[],
+    );
+}
+
+/// [`write_svc_packetentities_full_prepared`] for a client that holds `instance_baselines`
+/// (the instanced baselines of `svc_spawnbaseline`): each entity then carries the
+/// instanced-baseline bit the client reads (see [`write_entity_flag_bits`]).
+pub fn write_svc_packetentities_full_prepared_with_instances(
+    w: &mut MsgWriter,
+    reg: &DeltaRegistry,
+    max_clients: u8,
+    entities: &[GoldSrcEntityState],
+    ops: &[PreparedEntityOp],
+    server_time: f64,
+    instance_baselines: &[DeltaRecord],
+) {
     let Some(schemas) = EntitySchemas::from_registry(reg) else {
         return;
     };
@@ -2386,13 +2409,32 @@ pub fn write_svc_packetentities_full_prepared(
             }
         }
         num_base = num;
-        w.write_one_bit(custom);
-        w.write_one_bit(false); // no offset into this packet's earlier entities
+        write_entity_flag_bits(w, custom, instance_baselines, true);
         write_struct_delta_masked(w, schema, ent, mask, true, server_time);
     }
 
     w.write_bits(0, 16);
     w.end_bit_writing();
+}
+
+/// The flag bits after an entity's number, in the order the parser reads them: the `custom`
+/// bit; the instanced-baseline bit, present only when the client holds instanced baselines
+/// (`instance_baselines` not empty; this writer always sends 0: no entity is encoded against an
+/// instanced baseline, as retail's `CreateInstancedBaselines` of CS creates none); and, in a
+/// full update, the bit for "delta against an earlier entity of this packet" (never used).
+fn write_entity_flag_bits(
+    w: &mut MsgWriter,
+    custom: bool,
+    instance_baselines: &[DeltaRecord],
+    full: bool,
+) {
+    w.write_one_bit(custom);
+    if !instance_baselines.is_empty() {
+        w.write_one_bit(false);
+    }
+    if full {
+        w.write_one_bit(false);
+    }
 }
 
 /// Stage-1 mask evaluation for `svc_deltapacketentities`, returning `(expected_count, ops)`
@@ -2462,6 +2504,32 @@ pub fn write_svc_packetentities_delta_prepared(
     ops: &[PreparedEntityOp],
     server_time: f64,
 ) {
+    write_svc_packetentities_delta_prepared_with_instances(
+        w,
+        reg,
+        max_clients,
+        delta_seq,
+        expected_count,
+        to,
+        ops,
+        server_time,
+        &[],
+    );
+}
+
+/// [`write_svc_packetentities_delta_prepared`] for a client that holds `instance_baselines`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_svc_packetentities_delta_prepared_with_instances(
+    w: &mut MsgWriter,
+    reg: &DeltaRegistry,
+    max_clients: u8,
+    delta_seq: u8,
+    expected_count: u16,
+    to: &[GoldSrcEntityState],
+    ops: &[PreparedEntityOp],
+    server_time: f64,
+    instance_baselines: &[DeltaRecord],
+) {
     let Some(schemas) = EntitySchemas::from_registry(reg) else {
         return;
     };
@@ -2484,7 +2552,7 @@ pub fn write_svc_packetentities_delta_prepared(
                 let ent = &to[entity_idx];
                 let (_, schema) = schemas.for_state(ent, max_clients);
                 write_delta_entity_header(w, &mut num_base, ent.number, false);
-                w.write_one_bit(custom);
+                write_entity_flag_bits(w, custom, instance_baselines, false);
                 write_struct_delta_masked(w, schema, ent, mask, true, server_time);
             }
         }
@@ -2499,8 +2567,9 @@ pub fn write_svc_packetentities_delta_prepared(
 /// Each entity is delta-encoded against its entry in `baselines` (the records sent with
 /// `svc_spawnbaseline`, keyed by entity number, as the parser stores them in
 /// `SvcParseContext::baselines`) when that entry is of the same kind, and against the zero record
-/// otherwise — the same record the parser picks. Assumes no instance baselines were sent (the
-/// parser then reads no instance-baseline bit).
+/// otherwise — the same record the parser picks. Writes no instanced-baseline bit (the parser
+/// reads none while it holds no instanced baselines); for a client that holds some, use the
+/// `_with_instances` variants.
 pub fn write_svc_packetentities_full(
     w: &mut MsgWriter,
     reg: &DeltaRegistry,
@@ -2521,7 +2590,32 @@ pub fn write_svc_packetentities_full_encoded(
     baselines: &BTreeMap<u16, (u8, DeltaRecord)>,
     entities: &[GoldSrcEntityState],
     server_time: f64,
+    encode: Option<EntityEncodeFn<'_>>,
+) {
+    write_svc_packetentities_full_encoded_with_instances(
+        w,
+        reg,
+        max_clients,
+        baselines,
+        entities,
+        server_time,
+        encode,
+        &[],
+    );
+}
+
+/// [`write_svc_packetentities_full_encoded`] for a client that holds `instance_baselines`
+/// (see [`write_svc_packetentities_full_prepared_with_instances`]).
+#[allow(clippy::too_many_arguments)]
+pub fn write_svc_packetentities_full_encoded_with_instances(
+    w: &mut MsgWriter,
+    reg: &DeltaRegistry,
+    max_clients: u8,
+    baselines: &BTreeMap<u16, (u8, DeltaRecord)>,
+    entities: &[GoldSrcEntityState],
+    server_time: f64,
     mut encode: Option<EntityEncodeFn<'_>>,
+    instance_baselines: &[DeltaRecord],
 ) {
     let Some(schemas) = EntitySchemas::from_registry(reg) else {
         return;
@@ -2555,8 +2649,7 @@ pub fn write_svc_packetentities_full_encoded(
             }
         }
         num_base = num;
-        w.write_one_bit(custom);
-        w.write_one_bit(false); // no offset into this packet's earlier entities
+        write_entity_flag_bits(w, custom, instance_baselines, true);
         write_struct_delta_masked(w, schema, ent, mask, true, server_time);
     }
 
@@ -2589,7 +2682,7 @@ fn write_delta_entity_header(w: &mut MsgWriter, num_base: &mut u16, num: u16, re
 ///   the same kind, else against the zero record — the record the parser picks.
 /// - An entity whose kind changed is sent as a removal followed by a new entity.
 ///
-/// Assumes no instance baselines were sent, like [`write_svc_packetentities_full`].
+/// Writes no instanced-baseline bit, like [`write_svc_packetentities_full`].
 #[allow(clippy::too_many_arguments)]
 pub fn write_svc_packetentities_delta(
     w: &mut MsgWriter,
@@ -2619,7 +2712,26 @@ pub fn write_svc_packetentities_delta_encoded(
     from: &BTreeMap<u16, (u8, impl Borrow<DeltaRecord>)>,
     to: &[GoldSrcEntityState],
     server_time: f64,
+    encode: Option<EntityEncodeFn<'_>>,
+) {
+    write_svc_packetentities_delta_encoded_with_instances(
+        w, reg, max_clients, delta_seq, baselines, from, to, server_time, encode, &[],
+    );
+}
+
+/// [`write_svc_packetentities_delta_encoded`] for a client that holds `instance_baselines`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_svc_packetentities_delta_encoded_with_instances(
+    w: &mut MsgWriter,
+    reg: &DeltaRegistry,
+    max_clients: u8,
+    delta_seq: u8,
+    baselines: &BTreeMap<u16, (u8, DeltaRecord)>,
+    from: &BTreeMap<u16, (u8, impl Borrow<DeltaRecord>)>,
+    to: &[GoldSrcEntityState],
+    server_time: f64,
     mut encode: Option<EntityEncodeFn<'_>>,
+    instance_baselines: &[DeltaRecord],
 ) {
     let Some(schemas) = EntitySchemas::from_registry(reg) else {
         return;
@@ -2665,7 +2777,7 @@ pub fn write_svc_packetentities_delta_encoded(
             }
         };
         write_delta_entity_header(w, &mut num_base, num, false);
-        w.write_one_bit(custom);
+        write_entity_flag_bits(w, custom, instance_baselines, false);
         write_struct_delta_masked(w, schema, *ent, mask, true, server_time);
     }
 
@@ -3473,6 +3585,120 @@ mod tests {
             Some(SvcMessage::PacketEntities(pe)) => *pe,
             other => panic!("expected packet entities, got {other:?}"),
         }
+    }
+
+    /// GAP-022: a client that holds instanced baselines reads one more bit per entity; every
+    /// writer then sends it, so the entities after the first still parse (before the fix the
+    /// parser ate the first bit of the delta and the stream went out of step).
+    #[test]
+    fn gap_022_writers_send_the_instanced_baseline_bit_when_the_client_has_instances() {
+        let reg = DeltaRegistry::cs16_default();
+        let max_clients = 16;
+        let seq = 7;
+        let to = vec![
+            normal_ent(1, 100.0, 12),
+            normal_ent(20, 500.0, 30),
+            beam_ent(21, 7.0, 5),
+        ];
+        let instances = vec![DeltaRecord::default()];
+        let parse_with_instances = |stream: &[u8], frame: Option<(u8, EntityRecords)>| {
+            let mut ctx = SvcParseContext::new();
+            ctx.max_clients = max_clients;
+            ctx.server_time = 12.5;
+            // The instanced baselines the client got with `svc_spawnbaseline`; they are
+            // zero records of each kind, never a base here (the writer picks none).
+            ctx.instance_baselines = instances.clone();
+            if let Some((seq, from)) = frame {
+                ctx.entity_frames.insert(seq, from);
+                ctx.last_incoming_seq = seq.wrapping_add(1);
+            }
+            match parse_svc_stream(stream, &mut ctx).unwrap().pop() {
+                Some(SvcMessage::PacketEntities(pe)) => *pe,
+                other => panic!("expected packet entities, got {other:?}"),
+            }
+        };
+
+        // Full, plain and prepared stage-2 writers.
+        let mut full = MsgWriter::new();
+        write_svc_packetentities_full_encoded_with_instances(
+            &mut full,
+            &reg,
+            max_clients,
+            &BTreeMap::new(),
+            &to,
+            12.5,
+            None,
+            &instances,
+        );
+        let pe = parse_with_instances(full.as_slice(), None);
+        let seen = decode_entities(&reg, max_clients, &pe.entities);
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].origin, to[0].origin);
+        assert_eq!(seen[1].origin, to[1].origin);
+        assert_eq!(seen[2].origin, to[2].origin);
+
+        let ops = prepare_packetentities_full_ops(&reg, max_clients, &BTreeMap::new(), &to, None);
+        let mut prepared = MsgWriter::new();
+        write_svc_packetentities_full_prepared_with_instances(
+            &mut prepared,
+            &reg,
+            max_clients,
+            &to,
+            &ops,
+            12.5,
+            &instances,
+        );
+        assert_eq!(prepared.as_slice(), full.as_slice(), "stage 2 = one-shot writer");
+
+        // Without instances the stream is the old one, one bit shorter per entity.
+        let mut plain = MsgWriter::new();
+        write_svc_packetentities_full(&mut plain, &reg, max_clients, &BTreeMap::new(), &to, 12.5);
+        assert_ne!(plain.as_slice(), full.as_slice());
+        let pe = parse_entities(plain.as_slice(), max_clients, &BTreeMap::new(), None);
+        assert_eq!(decode_entities(&reg, max_clients, &pe.entities).len(), 3);
+
+        // Delta, one-shot and prepared.
+        let from = entity_records(&reg, max_clients, &to);
+        let moved = vec![
+            normal_ent(1, 132.5, 12),
+            normal_ent(20, 600.0, 30),
+            beam_ent(21, 9.0, 5),
+        ];
+        let mut delta = MsgWriter::new();
+        write_svc_packetentities_delta_encoded_with_instances(
+            &mut delta,
+            &reg,
+            max_clients,
+            seq,
+            &BTreeMap::new(),
+            &from,
+            &moved,
+            12.5,
+            None,
+            &instances,
+        );
+        let pe = parse_with_instances(delta.as_slice(), Some((seq, from.clone())));
+        let seen = decode_entities(&reg, max_clients, &pe.entities);
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].origin.x, 132.5);
+        assert_eq!(seen[1].origin.x, 600.0);
+        assert_eq!(seen[2].origin.x, 9.0);
+
+        let (count, dops) =
+            prepare_packetentities_delta_ops(&reg, max_clients, &BTreeMap::new(), &from, &moved, None);
+        let mut dprepared = MsgWriter::new();
+        write_svc_packetentities_delta_prepared_with_instances(
+            &mut dprepared,
+            &reg,
+            max_clients,
+            seq,
+            count,
+            &moved,
+            &dops,
+            12.5,
+            &instances,
+        );
+        assert_eq!(dprepared.as_slice(), delta.as_slice());
     }
 
     fn normal_ent(number: u16, x: f32, modelindex: u16) -> GoldSrcEntityState {

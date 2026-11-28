@@ -87,7 +87,7 @@ pub use signon::{
     INIT_BUFFER_BUDGET, MAX_SIGNON_BUFFER, SIGNON_BASELINE_RESERVE, SPAWN_TAIL_MAX,
 };
 pub use touch::MAX_TOUCHES_PER_FRAME;
-pub use trace_ents::{EntTrace, MoveFilter};
+pub use trace_ents::{EntTrace, FMOVE_IGNORE_GLASS, MoveFilter};
 pub use usercmd::{
     MAX_BANKED_MS, MAX_CONSECUTIVE_BAD_MOVES, MAX_DROPPED_REPLAY, MAX_USERCMD_STEP_MS, MsecBudget,
     STRINGCMD_BURST, STRINGCMD_RATE_PER_SEC, select_cmds_to_run, select_cmds_with_seeds, split_usercmd, usercmd_is_finite,

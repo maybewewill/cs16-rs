@@ -263,6 +263,14 @@ pub enum EngineAction {
     PlayDemo(String),
     /// `timedemo <name>`: benchmark playback of a `.dem` file.
     TimeDemo(String),
+    /// `dem_jump <seconds>` (DemoPlayer module): seek to the time, then pause.
+    DemoJump(f64),
+    /// `dem_forcehltv <0|1>` (DemoPlayer module): force HLTV-style playback of the demo.
+    DemoForceHltv(bool),
+    /// `dem_start` (DemoPlayer module): back to the start of the demo.
+    DemoStart,
+    /// `dem_save <filename>` (DemoPlayer module): write the viewed demo to a file.
+    DemoSave(String),
     /// `rcon <cmd>`: execute an RCON command against `rcon_address` / active server.
     RconCommand(String),
     /// `setmaster <add|remove|enable|disable|list> [ip:port]`.
@@ -550,6 +558,12 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("stop", "Stop recording the active demo file"),
     ("stopdemo", "Stop recording or playing the active demo file"),
     ("timedemo", "Benchmark playback of a .dem demo file"),
+    ("dem_jump", "Jump to a time (seconds) in the viewed demo"),
+    ("dem_forcehltv", "Force HLTV-style playback of the viewed demo"),
+    ("dem_pause", "Pause or resume the viewed demo"),
+    ("dem_speed", "Set the replay speed of the viewed demo"),
+    ("dem_start", "Jump back to the start of the viewed demo"),
+    ("dem_save", "Save the viewed demo to a file"),
     ("rcon", "Send an RCON command to a remote server"),
     ("setmaster", "Configure master server endpoints"),
     ("spec_mode", "Switch spectator camera mode"),
@@ -1869,6 +1883,36 @@ impl CVarRegistry {
                     self.info("Usage: timedemo <demoname>");
                 }
             }
+            // The DemoPlayer module's commands (retail `DemoPlayer.dll`, registered by `viewdemo`).
+            "dem_jump" => match args.first().and_then(|a| a.parse::<f64>().ok()) {
+                Some(secs) if secs.is_finite() => actions.push(EngineAction::DemoJump(secs)),
+                _ => self.info("dem_jump <seconds>"),
+            },
+            "dem_forcehltv" => match args.first() {
+                Some(a) => actions.push(EngineAction::DemoForceHltv(
+                    a.parse::<i32>().is_ok_and(|v| v == 1),
+                )),
+                None => self.info("dem_forcehltv <0|1>"),
+            },
+            // `dem_pause 1` pauses (only the value 1 does, as in the module); any other value resumes.
+            "dem_pause" => match args.first() {
+                Some(a) if a.parse::<i32>().is_ok_and(|v| v == 1) => {
+                    actions.push(EngineAction::DemoPause);
+                }
+                Some(_) => actions.push(EngineAction::DemoResume),
+                None => self.info("dem_pause <0|1>"),
+            },
+            "dem_speed" => match args.first().and_then(|a| a.parse::<f32>().ok()) {
+                Some(speed) if speed.is_finite() => {
+                    actions.push(EngineAction::DemoTimescale(speed));
+                }
+                _ => self.info("dem_speed <replayspeed>"),
+            },
+            "dem_start" => actions.push(EngineAction::DemoStart),
+            "dem_save" => match args.first() {
+                Some(name) => actions.push(EngineAction::DemoSave(name.clone())),
+                None => self.info("dem_save <filename>"),
+            },
             "setmaster" => {
                 actions.push(EngineAction::SetMaster(args.to_vec()));
             }
@@ -2942,5 +2986,38 @@ mod tests {
         assert_eq!(reg.get_str("_cl_addons_folder"), "1");
         reg.execute_script("_setaddons_folder 0");
         assert_eq!(reg.get_str("_cl_addons_folder"), "0");
+    }
+
+    #[test]
+    fn gap_121_demoplayer_module_commands_map_to_actions() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert_eq!(
+            reg.execute_script("dem_jump 12.5"),
+            vec![EngineAction::DemoJump(12.5)]
+        );
+        assert_eq!(
+            reg.execute_script("dem_pause 1"),
+            vec![EngineAction::DemoPause]
+        );
+        assert_eq!(
+            reg.execute_script("dem_pause 0"),
+            vec![EngineAction::DemoResume]
+        );
+        assert_eq!(
+            reg.execute_script("dem_speed 0.5"),
+            vec![EngineAction::DemoTimescale(0.5)]
+        );
+        assert_eq!(
+            reg.execute_script("dem_forcehltv 1"),
+            vec![EngineAction::DemoForceHltv(true)]
+        );
+        assert_eq!(reg.execute_script("dem_start"), vec![EngineAction::DemoStart]);
+        assert_eq!(
+            reg.execute_script("dem_save mydemo"),
+            vec![EngineAction::DemoSave("mydemo".into())]
+        );
+        // A missing argument prints the usage and queues nothing.
+        assert!(reg.execute_script("dem_jump").is_empty());
+        assert!(reg.execute_script("dem_speed fast").is_empty());
     }
 }

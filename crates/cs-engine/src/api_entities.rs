@@ -629,9 +629,33 @@ impl EngineApi<'_> {
     /// overlaps) and queues one impact for each, as `SV_Impact(other, player)`. Ignored for
     /// anything but a client's edict, a stale id, `other == player`, and past
     /// `MAX_PLAYER_IMPACTS` touches in one command. The original also sets the player's
-    /// velocity to the trace's `deltavelocity` for each touch; here the game sees the velocity
-    /// the command ended with.
+    /// velocity to the trace's `deltavelocity` for each touch: see
+    /// [`player_touched_with_velocity`](Self::player_touched_with_velocity); this form leaves
+    /// the velocity alone (the game sees the velocity the command ended with).
     pub fn player_touched(&mut self, player: EdictId, other: EdictId) {
+        self.player_touched_impl(player, other, None);
+    }
+
+    /// [`player_touched`](Self::player_touched) with the touch's `deltavelocity` (the
+    /// player's velocity at the impact, `pmtrace_t::deltavelocity`): while the touches of
+    /// this impact run, `player`'s velocity is `delta_velocity`, as in `SV_ProcessImpacts`
+    /// (`v.velocity = tr->deltavelocity` before `SV_Impact`). Once the command's impacts are
+    /// delivered the velocity the command ended with is put back, unless a touch changed it.
+    /// A non-finite `delta_velocity` is taken as none.
+    pub fn player_touched_with_velocity(
+        &mut self,
+        player: EdictId,
+        other: EdictId,
+        delta_velocity: Vec3,
+    ) {
+        self.player_touched_impl(
+            player,
+            other,
+            delta_velocity.is_finite().then_some(delta_velocity),
+        );
+    }
+
+    fn player_touched_impl(&mut self, player: EdictId, other: EdictId, dv: Option<Vec3>) {
         let is_client = (1..=u16::from(self.edicts.max_clients())).contains(&player.index);
         if !is_client
             || player.index == other.index
@@ -641,7 +665,7 @@ impl EngineApi<'_> {
         {
             return;
         }
-        self.world.player_impacts.push((player, other));
+        self.world.player_impacts.push((player, other, dv));
     }
 
     /// Whether a box with absolute corners `mins`/`maxs` is potentially visible (PVS) from

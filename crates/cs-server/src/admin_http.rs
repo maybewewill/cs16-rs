@@ -652,6 +652,11 @@ pub fn handle_lobby_request(
             }
             "POST" => match lobbies.upsert_from_json(req.body, now_secs) {
                 Ok(info) => AdminHttpResponse::cors_json(200, "OK", info.to_json()),
+                Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
+                    403,
+                    "Forbidden",
+                    "lobby owner token missing or wrong",
+                ),
                 Err(err) => {
                     AdminHttpResponse::cors_json_error(400, "Bad Request", &err.to_string())
                 }
@@ -718,10 +723,19 @@ pub fn handle_lobby_request(
             None => AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found"),
         },
         "DELETE" => {
-            if lobbies.remove(rest) {
-                AdminHttpResponse::cors_json(200, "OK", "{\"deleted\":true}".to_string())
-            } else {
-                AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found")
+            let token = cs_master::lobbies::token_from_query(req.query.unwrap_or(""));
+            match lobbies.remove(rest, token) {
+                Ok(()) => {
+                    AdminHttpResponse::cors_json(200, "OK", "{\"deleted\":true}".to_string())
+                }
+                Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
+                    403,
+                    "Forbidden",
+                    "lobby owner token missing or wrong",
+                ),
+                Err(_) => {
+                    AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found")
+                }
             }
         }
         _ => {
@@ -2065,7 +2079,7 @@ mod tests {
                 authorization: None,
                 x_admin_token: None,
                 host: None,
-                body: br#"{"room":"p2p-alpha","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc"}"#,
+                body: br#"{"room":"p2p-alpha","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc","owner_token":"p2p-alpha-owner-token"}"#,
             },
             &mut lobbies,
             10.0,
@@ -2104,11 +2118,26 @@ mod tests {
         assert_eq!(poll_sig.status_code, 200);
         assert!(String::from_utf8(poll_sig.body).unwrap().contains("\"kind\":\"join\""));
 
+        // GAP-045: no token, no delete.
+        let del_denied = handle_lobby_request(
+            &AdminHttpRequest {
+                method: "DELETE",
+                path: "/lobbies/p2p-alpha",
+                query: Some("token=guessed-by-attacker-1"),
+                authorization: None,
+                x_admin_token: None,
+                host: None,
+                body: b"",
+            },
+            &mut lobbies,
+            11.9,
+        );
+        assert_eq!(del_denied.status_code, 403);
         let del_room = handle_lobby_request(
             &AdminHttpRequest {
                 method: "DELETE",
                 path: "/lobbies/p2p-alpha",
-                query: None,
+                query: Some("token=p2p-alpha-owner-token"),
                 authorization: None,
                 x_admin_token: None,
                 host: None,

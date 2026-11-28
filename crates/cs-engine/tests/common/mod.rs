@@ -318,6 +318,8 @@ pub struct TestGame {
     pub post_usercmd_marks: Vec<(f64, usize)>,
     /// `eng.time()` of every `touch` call, parallel to `touch_log`.
     pub touch_times: Vec<f64>,
+    /// `velocity` of the `other` entity of every `touch` call, parallel to `touch_log`.
+    pub touch_other_velocities: Vec<Vec3>,
 
     pub server_activate_calls: usize,
     pub server_deactivate_calls: usize,
@@ -746,6 +748,8 @@ impl GameDll for TestGame {
     fn touch(&mut self, eng: &mut EngineApi<'_>, toucher: EdictId, other: EdictId) {
         self.touch_log.push((toucher.index, other.index));
         self.touch_times.push(eng.time());
+        self.touch_other_velocities
+            .push(eng.ent(other).map_or(Vec3::ZERO, |v| v.velocity));
         if let Some(v) = eng.ent(toucher).filter(|v| v.classname == "test_mover") {
             self.mover_touch_states
                 .push((toucher.index, v.origin, v.velocity, v.flags));
