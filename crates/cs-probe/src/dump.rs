@@ -172,6 +172,7 @@ pub fn decode_capture(records: &[CaptureRecord]) -> Decoded {
     let mut rx = NetChan::new(FRAGMENT_C2S_SIZE);
     let mut tx = NetChan::new(FRAGMENT_C2S_SIZE);
     let mut splits = SplitPacketAssembler::default();
+    let mut sent_splits = SplitPacketAssembler::default();
     let mut ctx = SvcParseContext::new();
     let mut tracker = Tracker::default();
     let mut seen_received = false;
@@ -226,11 +227,14 @@ pub fn decode_capture(records: &[CaptureRecord]) -> Decoded {
             }
             Direction::Sent => {
                 out.sent += 1;
-                if is_connectionless(&record.data) {
-                    out.lines.push(oob_line(record, i, &record.data));
+                let Some(datagram) = sent_splits.push(&record.data) else {
+                    continue;
+                };
+                if is_connectionless(&datagram) {
+                    out.lines.push(oob_line(record, i, &datagram));
                     continue;
                 }
-                let incoming = match tx.process_packet(&record.data) {
+                let incoming = match tx.process_packet(&datagram) {
                     Ok(Some(incoming)) => incoming,
                     Ok(None) => continue,
                     Err(e) => {
@@ -241,13 +245,20 @@ pub fn decode_capture(records: &[CaptureRecord]) -> Decoded {
                 let Some(schema) = ctx.deltas.get("usercmd_t") else {
                     continue;
                 };
-                match parse_clc_stream(&incoming.payload, schema, incoming.sequence) {
-                    Ok(messages) => {
-                        for msg in &messages {
-                            out.lines.push(clc_line(msg, record.time, i));
-                        }
+                let streams =
+                    std::iter::once(incoming.payload).chain(incoming.completed_normal_stream);
+                for stream in streams {
+                    if stream.is_empty() {
+                        continue;
                     }
-                    Err(e) => out.errors.push(format!("record {i}: clc stream: {e}")),
+                    match parse_clc_stream(&stream, schema, incoming.sequence) {
+                        Ok(messages) => {
+                            for msg in &messages {
+                                out.lines.push(clc_line(msg, record.time, i));
+                            }
+                        }
+                        Err(e) => out.errors.push(format!("record {i}: clc stream: {e}")),
+                    }
                 }
             }
         }
@@ -772,5 +783,92 @@ mod tests {
     fn user_name_comes_out_of_the_userinfo() {
         assert_eq!(userinfo_name("\\name\\Bob\\model\\gign"), Some("Bob".to_string()));
         assert_eq!(userinfo_without_name("\\name\\Bob\\model\\gign"), "\\model\\gign");
+    }
+
+    #[test]
+    fn gap_028_decode_capture_reassembles_c2s_split_packets_and_fragmented_resourcelist() {
+        use cs_proto48::bitbuf::MsgWriter;
+        use cs_proto48::messages::{ResourceEntry, write_clc_resourcelist, write_clc_stringcmd};
+        use cs_proto48::netchan::{FRAGMENT_S2C_MAX_SIZE, encode_split_packets};
+
+        let mut client = NetChan::new(FRAGMENT_C2S_SIZE);
+        let mut server_ack = NetChan::new(FRAGMENT_S2C_MAX_SIZE);
+        let mut records = Vec::new();
+
+        // 1. Build a large `clc_resourcelist` (> FRAGMENT_C2S_SIZE = 512B) so `NetChan`
+        //    fragments it across multiple datagrams into `completed_normal_stream`.
+        let entries: Vec<ResourceEntry> = (0..28)
+            .map(|i| ResourceEntry {
+                res_type: 2, // t_model
+                filename: format!("models/custom_pack/prop_asset_{i:02}.mdl"),
+                index: i as u16 + 1,
+                download_size: 4096 + i as u32,
+                flags: 0,
+                md5: None,
+                reserved: None,
+            })
+            .collect();
+        let mut rl_writer = MsgWriter::new();
+        write_clc_resourcelist(&mut rl_writer, &entries);
+        let rl_bytes = rl_writer.into_bytes();
+        assert!(
+            rl_bytes.len() > FRAGMENT_C2S_SIZE,
+            "fixture must exceed C2S fragment size ({})",
+            rl_bytes.len()
+        );
+        client.create_fragments(&rl_bytes);
+
+        let mut t = 1.0f64;
+        while client.has_pending_reliable() {
+            let datagram = client.build_packet(&[]);
+            records.push(CaptureRecord {
+                dir: Direction::Sent,
+                time: t,
+                data: datagram.clone(),
+            });
+            server_ack.process_packet(&datagram).unwrap();
+            let ack = server_ack.build_packet(&[]);
+            client.process_packet(&ack).unwrap();
+            t += 0.05;
+        }
+        assert!(
+            records.len() >= 2,
+            "resourcelist should span >=2 fragmented datagrams, got {}",
+            records.len()
+        );
+
+        // 2. Also send a C2S `clc_stringcmd` wrapped in a GoldSrc `0xFFFFFFFE` split packet.
+        let mut cmd_w = MsgWriter::new();
+        write_clc_stringcmd(&mut cmd_w, "say split_c2s_ok");
+        let full_dgram = client.build_packet(&cmd_w.into_bytes());
+        let split_chunks = encode_split_packets(&full_dgram, 42, 16).expect("must split");
+        assert!(split_chunks.len() >= 2);
+        for chunk in split_chunks {
+            records.push(CaptureRecord {
+                dir: Direction::Sent,
+                time: t,
+                data: chunk,
+            });
+            t += 0.01;
+        }
+
+        let decoded = decode_capture(&records);
+        assert!(decoded.errors.is_empty(), "decode errors: {:?}", decoded.errors);
+        assert!(
+            decoded
+                .lines
+                .iter()
+                .any(|l| l.kind == "clc_resourcelist" && l.fields.iter().any(|(k, v)| k == "count" && v == "28")),
+            "fragmented clc_resourcelist must be decoded from completed_normal_stream: {:?}",
+            decoded.lines
+        );
+        assert!(
+            decoded
+                .lines
+                .iter()
+                .any(|l| l.kind == "clc_stringcmd" && l.fields.iter().any(|(k, v)| k == "cmd" && v.contains("split_c2s_ok"))),
+            "split C2S packet must be reassembled and decoded: {:?}",
+            decoded.lines
+        );
     }
 }
