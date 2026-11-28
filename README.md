@@ -332,16 +332,16 @@ flowchart TD
 
 ## Parity Status & Verification
 
-Tracked honestly across 15 TOML ledgers via `cargo run -p xtask -- parity`:
+Tracked honestly across 15 TOML ledgers via `cargo xtask parity` (`v1.0.0`):
 
-- **Implemented:** **`100.0%`** (`1,784 / 1,784` tracked items across bots, cvars, delta, engine, entities, mods, movement, render, sound, tempents, ui, usermsg, weapons, web, wire — **`0` missing items**).
-- **Automated Test Coverage:** **`96.6%`** (`2,232` passing workspace tests across 194 test suites, zero warnings across `clippy --workspace --all-targets -- -D warnings`, full `wasm32-unknown-unknown` `-D warnings` clean check).
+- **Implemented:** **`100.0%`** (`1,774 / 1,774` tracked items across bots, cvars, delta, engine, entities, mods, movement, render, sound, tempents, ui, usermsg, weapons, web, wire — **`0` missing items**; **`304 / 304`** exhaustive zero-gap Steam Build 10210 audit items closed as **`291 VERIFIED`** + **`13 INVALID-CONFIRMED`** against retail Build 10210 DLLs and `cstrike/delta.lst`).
+- **Automated Test Coverage:** **`96.6%`** (`3,315` passing workspace tests across `265` test suites under `CS16_REQUIRE_RETAIL=1`, `0` failed, `4` ignored; zero warnings across `cargo clippy --workspace --all-targets -- -D warnings` and `cargo check -p cs-web --target wasm32-unknown-unknown`).
 - **Live Steam Build 10210 `hlds.exe` Differential Verification:** Verified `cs_office` (`218/218` edicts), `de_dust2` (`51/51` edicts, C4 plant/drop), `as_oilrig` (VIP), 25-map baseline audit (`24/25` exact), 65 s `cs-pm` movement trace (`0.00446 u` mean error), live head-to-head `hlds.exe` Build 10210 startup/RAM/tick/interop audit, and headless `--release` LTO `de_dust2` RGB visual parity (`(-0.4, -0.8, +0.0)` vs retail `(113, 96, 65) +/- 4`). Manual owner live-play sign-off checklists live in [`docs/parity/checklists/`](docs/parity/checklists/).
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p xtask -- parity
+cargo xtask parity
 cargo run --release -p xtask -- bench --suite all --gpu
 ```
 
@@ -353,5 +353,5 @@ cargo run --release -p xtask -- bench --suite all --gpu
 - [`docs/REWRITE_ADVANTAGES.md`](docs/REWRITE_ADVANTAGES.md) — Quantitative C/C++ GoldSrc (`hlds.exe` Build 10210) vs Safe Rust (`dev` & `--release` LTO) architecture & benchmark report
 - [`docs/MODDING.md`](docs/MODDING.md) — 5-language modding guide (Python 3, Rust, C++20, Go/WASI, AMX Mod X) & 15 built-in plugins
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — Dedicated server, Docker, TLS, Web Admin API & 2D replay guide
-- [`CHANGELOG.md`](CHANGELOG.md) — Release notes (`v0.4.0`)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release notes (`v1.0.0`)
 - [`docs/LICENSING.md`](docs/LICENSING.md) & [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) — **GPL-3.0-or-later** license and upstream reference attribution (`ReHLDS`, `ReGameDLL_CS`, `Xash3D FWGS`, `cs16-client`, `AMX Mod X`, `ReAPI`)
