@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::entity::{
-    DoorBlockSource, FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType, use_entity,
+    DoorBlockSource, FCAP_ACROSS_TRANSITION, FCAP_IMPULSE_USE, GameEntity, UseType,
     with_entity,
 };
 use crate::menus::atoi;
@@ -209,15 +209,6 @@ fn resolve_door_sounds(
     (move_snd, stop_snd)
 }
 
-fn bounds_touch(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3, pad: f32) -> bool {
-    a_min.x - pad <= b_max.x
-        && a_max.x + pad >= b_min.x
-        && a_min.y - pad <= b_max.y
-        && a_max.y + pad >= b_min.y
-        && a_min.z - pad <= b_max.z
-        && a_max.z + pad >= b_min.z
-}
-
 const SF_DOOR_START_OPEN: u32 = 1 << 0;
 const SF_DOOR_ROTATE_BACKWARDS: u32 = 1 << 1;
 const SF_DOOR_PASSABLE: u32 = 1 << 3;
@@ -315,8 +306,6 @@ pub(crate) struct FuncDoor {
     class: &'static str,
     pos1: Vec3,
     pos2: Vec3,
-    closed_absmin: Vec3,
-    closed_absmax: Vec3,
     speed: f32,
     wait: f32,
     damage: f32,
@@ -342,8 +331,6 @@ impl FuncDoor {
             class,
             pos1: Vec3::ZERO,
             pos2: Vec3::ZERO,
-            closed_absmin: Vec3::ZERO,
-            closed_absmax: Vec3::ZERO,
             speed: 100.0,
             wait: 3.0,
             damage: 0.0,
@@ -371,14 +358,11 @@ impl FuncDoor {
         let no_auto_return = eng
             .ent(id)
             .is_some_and(|v| v.spawnflags & SF_DOOR_NO_AUTO_RETURN != 0);
-        let activator = self.activator;
         if no_auto_return && self.state == DoorState::AtTop {
             self.go_down(eng, id);
-            self.trigger_touching_unnamed_partners(g, eng, id, activator, UseType::Off);
         } else {
             self.lock.play(eng, id, false, false);
             self.go_up(eng, id);
-            self.trigger_touching_unnamed_partners(g, eng, id, activator, UseType::On);
         }
         true
     }
@@ -427,46 +411,6 @@ impl FuncDoor {
         if !self.netname.is_empty() && !start_open {
             let name = self.netname.clone();
             crate::targets::fire_targets(g, eng, &name, activator, Some(id), UseType::Toggle, 0.0);
-        }
-    }
-
-    fn trigger_touching_unnamed_partners(
-        &self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        activator: Option<EdictId>,
-        use_type: UseType,
-    ) {
-        if self.is_water {
-            return;
-        }
-        if eng.ent(id).is_none_or(|v| !v.targetname.is_empty()) {
-            return;
-        }
-        let (a_min, a_max) = (self.closed_absmin, self.closed_absmax);
-        if (a_max - a_min).length_squared() <= 0.0 {
-            return;
-        }
-        let mut partners = Vec::new();
-        let mut cursor = None;
-        while let Some(other) = eng.find_by_classname(cursor, "func_door") {
-            cursor = Some(other);
-            if other == id {
-                continue;
-            }
-            let Some(ov) = eng.ent(other) else {
-                continue;
-            };
-            if !ov.targetname.is_empty() || ov.spawnflags & SF_DOOR_ACTUALLY_WATER != 0 {
-                continue;
-            }
-            if bounds_touch(a_min, a_max, ov.absmin, ov.absmax, 4.0) {
-                partners.push(other);
-            }
-        }
-        for partner in partners {
-            use_entity(g, eng, partner, activator, Some(id), use_type, 0.0);
         }
     }
 
@@ -597,10 +541,6 @@ impl GameEntity for FuncDoor {
         }
         self.state = DoorState::AtBottom;
         eng.link_entity(id, false);
-        if let Some(v) = eng.ent(id) {
-            self.closed_absmin = v.absmin;
-            self.closed_absmax = v.absmax;
-        }
         true
     }
 

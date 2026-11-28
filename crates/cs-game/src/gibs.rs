@@ -367,6 +367,10 @@ impl GameEntity for GibShooter {
         // `Precache`.
         let model = if self.is_env_shooter() {
             self.model.clone()
+        } else if eng.cvar_f32("sv_language") == 1.0 {
+            // `CGibShooter::Precache` (mp.dll `0x10071A70`): German gibs, under a name that
+            // `CWorld::Precache` (`germangibs.mdl`) does not use and no install has.
+            "models/germanygibs.mdl".to_string()
         } else {
             "models/hgibs.mdl".to_string()
         };

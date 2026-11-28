@@ -876,6 +876,14 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
         );
         p.client_hide_hud = p.hide_hud;
     }
+    if g.display_title {
+        // `gDisplayTitle`: the first client data after the map's `gametitle` carries it.
+        eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::GameTitle(0));
+        g.display_title = false;
+    }
+    let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) else {
+        return;
+    };
     if p.fov != p.client_fov {
         // The cache is updated at the end of the function, so the weapons' `UpdateClientData`
         // see that the FOV changed. `pev->fov = m_iFOV` first.

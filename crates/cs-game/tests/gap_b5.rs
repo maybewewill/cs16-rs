@@ -100,7 +100,11 @@ fn gap_054_listplayers_prints_userid_and_name_per_player() {
         .filter(|t| t.0 == 2)
         .map(|t| t.1)
         .collect();
-    assert_eq!(lines.len(), 5, "four players and the closing newline: {lines:?}");
+    assert_eq!(
+        lines.len(),
+        5,
+        "four players and the closing newline: {lines:?}"
+    );
     for (s, line) in lines.iter().take(4).enumerate() {
         assert!(
             line.starts_with(&format!("\n{} : ", ids[s])),
@@ -147,7 +151,11 @@ fn gap_054_votemap_locks_three_minutes_counts_places_and_changes_the_map() {
         b.probe.clear_messages();
         advance(&mut b, 3.2);
         command(&mut b, 0, bad);
-        assert!(said(&b, "#Game_votemap_usage").is_some(), "{bad}: {:?}", texts(&b));
+        assert!(
+            said(&b, "#Game_votemap_usage").is_some(),
+            "{bad}: {:?}",
+            texts(&b)
+        );
         // The list comes first: `#Votes <place> <map> <votes>`.
         assert!(
             texts(&b).iter().any(|t| t.1 == "#Votes"
@@ -194,7 +202,9 @@ fn gap_054_votemap_locks_three_minutes_counts_places_and_changes_the_map() {
 fn gap_054_voting_for_the_current_map_extends_the_time_limit() {
     let mut b = setup_bench(vec![], 4);
     b.run(|game, eng| {
-        game.state_mut().map_cycle.test_set_maps(&["test", "cs_office"]);
+        game.state_mut()
+            .map_cycle
+            .test_set_maps(&["test", "cs_office"]);
         eng.set_cvar("mp_mapvoteratio", "0.5");
         eng.set_cvar("mp_timelimit", "20");
     });
@@ -220,8 +230,10 @@ fn gap_054_voting_for_the_current_map_extends_the_time_limit() {
             && t.2 == ["2".to_string(), "cs_office".to_string(), "1".to_string()])
     );
     assert!(
-        texts(&b).iter().any(|t| t.1 == "#Votes"
-            && t.2 == ["1".to_string(), "test".to_string(), "0".to_string()])
+        texts(&b)
+            .iter()
+            .any(|t| t.1 == "#Votes"
+                && t.2 == ["1".to_string(), "test".to_string(), "0".to_string()])
     );
 }
 
@@ -237,7 +249,11 @@ fn gap_054_vote_kicks_a_teammate_by_userid_and_checks_the_voter() {
         b.probe.clear_messages();
         advance(&mut b, 3.2);
         command(&mut b, 0, bad);
-        assert!(said(&b, "#Game_vote_usage").is_some(), "{bad}: {:?}", texts(&b));
+        assert!(
+            said(&b, "#Game_vote_usage").is_some(),
+            "{bad}: {:?}",
+            texts(&b)
+        );
     }
     // Not found, with the id.
     b.probe.clear_messages();
@@ -277,11 +293,9 @@ fn gap_054_vote_kicks_a_teammate_by_userid_and_checks_the_voter() {
         !b.run(|game, _| game.state().players[2].is_some()),
         "the second vote kicks"
     );
-    assert!(
-        b.messages()
-            .iter()
-            .any(|m| matches!(m, CsUserMsg::TextMsg { dest: 4, message, .. } if message == "#Game_kicked"))
-    );
+    assert!(b.messages().iter().any(
+        |m| matches!(m, CsUserMsg::TextMsg { dest: 4, message, .. } if message == "#Game_kicked")
+    ));
 }
 
 #[test]
@@ -405,7 +419,15 @@ fn gap_259_a_start_off_push_switched_on_pushes_players() {
         game.touch(eng, pad, p0);
         assert_eq!(eng.ent(p0).unwrap().basevelocity, Vec3::ZERO);
         // `CBaseTrigger::ToggleUse` whatever the use type.
-        fire_targets(game.state_mut(), eng, "pad", Some(p0), Some(p0), UseType::Off, 0.0);
+        fire_targets(
+            game.state_mut(),
+            eng,
+            "pad",
+            Some(p0),
+            Some(p0),
+            UseType::Off,
+            0.0,
+        );
         let pad = size_trigger(eng);
         game.touch(eng, pad, p0);
         let ft = match eng.frametime() {
@@ -437,7 +459,11 @@ fn gap_259_once_push_lifts_the_player_off_the_ground_and_goes_away() {
         game.touch(eng, pad, p0);
         let v = eng.ent(p0).unwrap();
         assert_eq!(v.velocity.z, 300.0);
-        assert_eq!(v.flags & FL_ONGROUND, 0, "an upward push clears FL_ONGROUND");
+        assert_eq!(
+            v.flags & FL_ONGROUND,
+            0,
+            "an upward push clears FL_ONGROUND"
+        );
         // Once: the second touch does nothing.
         eng.ent_mut(p0).unwrap().velocity = Vec3::ZERO;
         game.touch(eng, pad, p0);
@@ -465,5 +491,254 @@ fn gap_259_push_skips_noclip_and_keeps_ground_for_a_flat_push() {
         let v = eng.ent(p0).unwrap();
         assert_eq!(v.velocity.x, 300.0);
         assert_ne!(v.flags & FL_ONGROUND, 0);
+    });
+}
+
+// ------------------------------------------------------------------------------- GAP-088
+
+fn bench_with_world(keys: &[(&str, &str)], extra: Vec<cs_assets::bsp::Entity>) -> Bench {
+    let mut map = spawns(2, 2);
+    let mut world = vec![("classname", "worldspawn")];
+    world.extend_from_slice(keys);
+    map[0] = entity(&world);
+    map.extend(extra);
+    Bench::with_userinfo(
+        cs_engine::ServerMap::stub_with_entities("test", map),
+        2,
+        &[],
+    )
+}
+
+/// `CWorld::KeyValue` (mp.dll `0x100C2150`) and `Precache` (`0x100C2440`): `sounds` is the CD
+/// track every joining client is sent twice (hw.dll `0x1020DDB0`), `startdark` sets `v_dark`,
+/// `newunit` sets `sv_newunit`, `gametitle` gives the first client data a `GameTitle`, and a
+/// `chaptertitle` makes an `env_message` that shows it 0.3 seconds into the map.
+#[test]
+fn gap_088_worldspawn_keys_sounds_startdark_gametitle_newunit_chaptertitle() {
+    let mut b = bench_with_world(
+        &[
+            ("sounds", "7"),
+            ("startdark", "1"),
+            ("gametitle", "1"),
+            ("newunit", "1"),
+            ("chaptertitle", "CHAPTER_ONE"),
+            ("message", "Ignored title"),
+        ],
+        vec![],
+    );
+    assert!(
+        b.probe.messages().iter().any(|m| matches!(
+            m,
+            cs_proto48::messages::SvcMessage::CdTrack {
+                track: 7,
+                loop_track: 7
+            }
+        )),
+        "the sign-on carries the world's CD track"
+    );
+    b.step(60);
+    b.run(|game, eng| {
+        assert_eq!(eng.cvar_f32("v_dark"), 1.0);
+        assert_eq!(eng.cvar_f32("sv_newunit"), 1.0);
+        assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+    });
+    b.step(40);
+    let titles = b
+        .messages()
+        .iter()
+        .filter(|m| matches!(m, CsUserMsg::GameTitle(0)))
+        .count();
+    assert_eq!(titles, 1, "GameTitle once: {:?}", b.messages());
+    // The chapter title is an `env_message` (`SF_MESSAGE_ONCE`) that used itself 0.3 seconds into
+    // the map, before anybody was there to read it: its think is spent.
+    b.run(|_, eng| {
+        let msg = eng
+            .find_by_classname(None, "env_message")
+            .expect("the chapter title's env_message");
+        let v = eng.ent(msg).unwrap();
+        assert_eq!(v.spawnflags, 1);
+        assert_eq!(v.nextthink, 0.0, "it thought at 0.3 s");
+    });
+    // A map without the keys: no title, `v_dark` 0.
+    let mut b = bench_with_world(&[], vec![]);
+    b.step(10);
+    b.run(|game, eng| {
+        assert_eq!(eng.cvar_f32("v_dark"), 0.0);
+        assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+    });
+    b.step(20);
+    assert!(
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, CsUserMsg::GameTitle(_)))
+    );
+}
+
+/// `CFuncWall::Use` (mp.dll `0x1005AB00`) is `ShouldToggle(useType, (int)frame)` and
+/// `CleanUpMap` (`0x10086D50`) restarts a fixed list of classes with no `func_wall`; `killtarget`
+/// is `UTIL_Remove` for good (`0x100B02E0`).
+#[test]
+fn gap_088_func_wall_use_follows_should_toggle_and_the_round_restart_leaves_walls_and_kills() {
+    let mut b = setup_bench(vec![], 2);
+    b.run(|game, eng| {
+        let spawn = |game: &mut cs_game::CsGame,
+                     eng: &mut cs_engine::EngineApi<'_>,
+                     class: &str,
+                     name: &str,
+                     extra: &[(&str, &str)]| {
+            let id = eng.create_entity(class).expect("free edict");
+            if let Some(v) = eng.ent_mut(id) {
+                v.targetname = name.to_string();
+                v.model = "*1".to_string();
+            }
+            let mut keys: Vec<(String, String)> = vec![
+                ("targetname".into(), name.into()),
+                ("model".into(), "*1".into()),
+            ];
+            keys.extend(
+                extra
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+            );
+            assert!(game.spawn_entity(eng, id, class, &keys), "spawn {class}");
+        };
+        spawn(game, eng, "func_wall", "monitor", &[]);
+        spawn(game, eng, "func_wall", "victim", &[]);
+        spawn(
+            game,
+            eng,
+            "trigger_relay",
+            "relay",
+            &[("killtarget", "victim")],
+        );
+    });
+    b.run(|game, eng| {
+        let wall = eng.find_by_classname(None, "func_wall").unwrap();
+        let p0 = eng.client_edict(0);
+        let frame = |eng: &cs_engine::EngineApi<'_>| eng.ent(wall).unwrap().frame;
+        assert_eq!(eng.ent(wall).unwrap().targetname, "monitor");
+        assert_eq!(frame(eng), 0.0);
+        let fire = |game: &mut cs_game::CsGame, eng: &mut cs_engine::EngineApi<'_>, t| {
+            fire_targets(game.state_mut(), eng, "monitor", Some(p0), Some(p0), t, 0.0)
+        };
+        fire(game, eng, UseType::Off);
+        assert_eq!(frame(eng), 0.0, "Off on frame 0 does nothing");
+        fire(game, eng, UseType::On);
+        assert_eq!(frame(eng), 1.0);
+        fire(game, eng, UseType::On);
+        assert_eq!(frame(eng), 1.0, "On on frame 1 does nothing");
+        fire(game, eng, UseType::Toggle);
+        assert_eq!(frame(eng), 0.0);
+        fire(game, eng, UseType::Toggle);
+        assert_eq!(frame(eng), 1.0);
+        // The relay kills `victim`.
+        fire_targets(
+            game.state_mut(),
+            eng,
+            "relay",
+            Some(p0),
+            Some(p0),
+            UseType::Toggle,
+            0.0,
+        );
+    });
+    b.step(2);
+    b.run(|game, eng| {
+        let victims = |eng: &cs_engine::EngineApi<'_>| {
+            let mut n = 0;
+            let mut cursor = None;
+            while let Some(id) = eng.find_by_classname(cursor, "func_wall") {
+                cursor = Some(id);
+                if eng.ent(id).unwrap().targetname == "victim" {
+                    n += 1;
+                }
+            }
+            n
+        };
+        assert_eq!(victims(eng), 0, "killtarget removed it");
+        game.restart_round_now(eng);
+        assert_eq!(
+            victims(eng),
+            0,
+            "and it stays removed after the round restart"
+        );
+        let monitor = eng.find_by_classname(None, "func_wall").unwrap();
+        assert_eq!(
+            eng.ent(monitor).unwrap().frame,
+            1.0,
+            "the wall keeps its frame"
+        );
+    });
+}
+
+/// `CTriggerCamera::Use` (mp.dll `0x100B5910`): `SET_MODEL(camera, STRING(player->pev->model))`.
+#[test]
+fn gap_088_trigger_camera_takes_the_players_model_when_used() {
+    let mut b = setup_bench(
+        vec![entity(&[
+            ("classname", "trigger_camera"),
+            ("targetname", "cam"),
+            ("origin", "0 0 500"),
+        ])],
+        1,
+    );
+    b.run(|game, eng| {
+        let cam = eng.find_by_classname(None, "trigger_camera").unwrap();
+        let p0 = eng.client_edict(0);
+        let player_model = eng.ent(p0).unwrap().model.clone();
+        assert!(!player_model.is_empty());
+        assert_eq!(eng.ent(cam).unwrap().modelindex, 0, "no model before");
+        fire_targets(
+            game.state_mut(),
+            eng,
+            "cam",
+            Some(p0),
+            Some(p0),
+            UseType::Toggle,
+            0.0,
+        );
+        let v = eng.ent(cam).unwrap();
+        assert_ne!(
+            v.modelindex, 0,
+            "a camera with no model is not sent to the clients"
+        );
+        assert_eq!(v.model, player_model);
+    });
+}
+
+/// `GetPlayerSpawnSpot` (mp.dll `0x1007B0C0`) does not fire the spawn point's targets.
+#[test]
+fn gap_088_spawn_spot_does_not_fire_its_target() {
+    let mut map = spawns(2, 2);
+    map.push(entity(&[
+        ("classname", "info_player_start"),
+        ("origin", "900 900 0"),
+        ("target", "spawn_target"),
+    ]));
+    map.push(entity(&[
+        ("classname", "test_target"),
+        ("targetname", "spawn_target"),
+        ("caps", "8"),
+    ]));
+    let mut b = Bench::with_userinfo(
+        cs_engine::ServerMap::stub_with_entities("test", map),
+        1,
+        &[],
+    );
+    b.step(4);
+    b.run(|game, eng| {
+        game.state_mut().dispatch_log.clear();
+        for _ in 0..6 {
+            assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        }
+        assert!(
+            !game
+                .state()
+                .dispatch_log
+                .iter()
+                .any(|e| matches!(e, cs_game::entity::DispatchEvent::Use { .. })),
+            "{:?}",
+            game.state().dispatch_log
+        );
     });
 }

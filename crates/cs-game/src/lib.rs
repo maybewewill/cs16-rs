@@ -131,11 +131,6 @@ pub struct GameState {
     /// (`CBaseDelay::m_flDelay`, `m_iszKillTarget`), by edict: what [`targets::use_targets`]
     /// reads for the entity that is being used up, which is out of its edict at the time.
     pub(crate) delay_keys: std::collections::HashMap<EdictId, targets::DelayKeys>,
-    /// Original classname and keyvalues of live map-spawned entities, so entities removed by
-    /// `killtarget` (e.g. `cs_assault` `spy_dev_mons` buttons) can be restored on `SV_RestartRound`.
-    pub(crate) map_entity_keys: std::collections::HashMap<EdictId, (String, Vec<(String, String)>)>,
-    /// Map entities removed via `killtarget` this round, respawned in [`inventory::clean_up_map`].
-    pub(crate) killed_map_entities: Vec<(String, Vec<(String, String)>)>,
     /// Global `CLocalNav` state (`node_value` CPU budget, FIFO queue, registered hostages).
     pub(crate) hostage_nav: hostage_localnav::LocalNavManager,
     /// `g_iHostageNumber`: 1-based counter incremented as each hostage spawns on the map.
@@ -165,6 +160,8 @@ pub struct GameState {
     pub(crate) kick_votes: [i32; MAX_PLAYERS],
     /// `CHalfLifeMultiplay::m_iMapVotes[1..=100]`: the votes each map of the cycle was last
     /// counted with (`CountMapVotes`); index 0 is unused.
+    /// `gDisplayTitle`: `worldspawn` `gametitle` makes the first client data carry `GameTitle`.
+    pub(crate) display_title: bool,
     pub(crate) map_vote_counts: [i32; vote::MAX_MAP_VOTES + 1],
     /// Recorded practice bullet impacts and wallbang exits (`sv_showimpacts`).
     pub practice_impacts: std::collections::VecDeque<PracticeImpact>,
@@ -206,8 +203,6 @@ impl GameState {
             rng: 0x2545_f491,
             pm_shared: pm_init(None),
             delay_keys: std::collections::HashMap::new(),
-            map_entity_keys: std::collections::HashMap::new(),
-            killed_map_entities: Vec::new(),
             hostage_nav: hostage_localnav::LocalNavManager::default(),
             next_hostage_number: 0,
             bots: bots::BotManager::default(),
@@ -221,6 +216,7 @@ impl GameState {
             world_sounds: Vec::new(),
             map_votes: [0; MAX_PLAYERS],
             kick_votes: [0; MAX_PLAYERS],
+            display_title: false,
             map_vote_counts: [0; vote::MAX_MAP_VOTES + 1],
             practice_impacts: std::collections::VecDeque::new(),
             round_damage: [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS],
@@ -247,8 +243,6 @@ impl GameState {
         self.num_ct_wins = 0;
         self.rules = rules::Rules::default();
         self.delay_keys.clear();
-        self.map_entity_keys.clear();
-        self.killed_map_entities.clear();
         self.map_info = None;
         self.hostage_nav.reset();
         self.next_hostage_number = 0;
@@ -1272,11 +1266,6 @@ impl GameDll for CsGame {
         if entity.is_delay() {
             targets::note_keys(&mut self.state, id, keys);
         }
-        if classname != "worldspawn" {
-            self.state
-                .map_entity_keys
-                .insert(id, (classname.to_string(), keys.to_vec()));
-        }
         attach(eng, id, entity);
         if classname == "hostage_entity" || classname == "monster_scientist" {
             self.state.next_hostage_number = self.state.next_hostage_number.saturating_add(1);
@@ -1291,6 +1280,11 @@ impl GameDll for CsGame {
         }
         if classname == "worldspawn" {
             world::precache_briefing(eng, &self.state.briefings);
+            self.state.display_title =
+                eng.ent(id).is_some_and(|v| v.spawnflags & world::SF_WORLD_TITLE != 0);
+            if let Some((_, title)) = keys.iter().find(|(k, _)| k == "chaptertitle") {
+                env::spawn_chapter_title(&mut self.state, eng, title);
+            }
         }
         match classname {
             "env_fog" => {

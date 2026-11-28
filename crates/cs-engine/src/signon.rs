@@ -198,6 +198,7 @@ pub(crate) fn write_new_stage(
     build: i32,
     deltas: &DeltaRegistry,
     move_vars: &MoveVarsMsg,
+    cd_track: i32,
     usermsgs: &UserMsgRegistry,
     userinfos: &[UserInfoEntry],
 ) {
@@ -206,7 +207,8 @@ pub(crate) fn write_new_stage(
     write_svc_sendextrainfo(w, "", false);
     write_svc_deltadescriptions(w, deltas);
     write_svc_newmovevars(w, move_vars);
-    write_svc_cdtrack(w, 0, 0);
+    // `svc_cdtrack` with `gpGlobals->cdAudioTrack` for the track and for the loop (hw.dll `0x1020DDB0`).
+    write_svc_cdtrack(w, cd_track as i8, cd_track as i8);
     write_svc_setview(w, u16::from(info.player_slot) + 1);
     write_svc_userregs(w, usermsgs);
     write_userinfos(w, userinfos);
@@ -330,6 +332,7 @@ mod tests {
             8684,
             &deltas,
             &mv,
+            0,
             &usermsgs,
             &[entry(0, 4, "\\name\\Other")],
         );

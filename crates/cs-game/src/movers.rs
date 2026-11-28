@@ -810,7 +810,7 @@ enum TrainState {
 }
 
 /// `ShouldToggle(useType, currentState)`.
-fn should_toggle(use_type: UseType, current: bool) -> bool {
+pub(crate) fn should_toggle(use_type: UseType, current: bool) -> bool {
     !(use_type != UseType::Toggle
         && use_type != UseType::Set
         && ((current && use_type == UseType::On) || (!current && use_type == UseType::Off)))

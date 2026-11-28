@@ -787,6 +787,7 @@ impl<G: GameDll> Server<G> {
             self.cfg.build,
             &self.deltas,
             &movevars,
+            self.world.cd_audio_track,
             &self.usermsgs,
             &userinfos,
         );
@@ -1657,6 +1658,7 @@ impl<G: GameDll> Server<G> {
             self.cfg.build,
             &self.deltas,
             &movevars,
+            self.world.cd_audio_track,
             &self.usermsgs,
             &userinfos,
         );

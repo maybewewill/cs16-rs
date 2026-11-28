@@ -1671,7 +1671,7 @@ fn gap_086_hostage_can_touch_open_sliding_and_rotating_doors() {
 }
 
 #[test]
-fn gap_086_double_sliding_doors_linked() {
+fn gap_086_touching_one_unnamed_door_does_not_open_its_neighbour() {
     let mut b = setup_stub_bench(Vec::new(), 1);
     b.run(|game, eng| {
         let door_a = spawn_brush_box(
@@ -1700,48 +1700,14 @@ fn gap_086_double_sliding_doors_linked() {
             eng.ent(door_a).unwrap().velocity.length() > 1.0,
             "touched door_a must open"
         );
+        // `CBaseDoor::DoorActivate`/`DoorGoUp` (mp.dll `0x1006DB80`/`0x1006DD70`) search for no
+        // neighbour: two doors that open together are both touched (or share a `targetname`).
         assert!(
-            eng.ent(door_b).unwrap().velocity.length() > 1.0,
-            "touching unnamed partner func_door door_b must open together with door_a"
+            eng.ent(door_b).unwrap().velocity.length() < 1.0,
+            "an unnamed neighbour is not linked to door_a"
         );
-    });
-}
-
-#[test]
-#[ignore = "GAP-086 not fixed: FuncDoorRotating lacks double-door partner linkage (trigger_touching_unnamed_partners is only called from FuncDoor)"]
-fn gap_086_double_rotating_doors_linked() {
-    let mut b = setup_stub_bench(Vec::new(), 1);
-    b.run(|game, eng| {
-        let rot_a = spawn_brush_box(
-            game,
-            eng,
-            "func_door_rotating",
-            Vec3::new(0.0, 200.0, 0.0),
-            Vec3::ZERO,
-            Vec3::new(64.0, 16.0, 64.0),
-            0,
-            &[("speed", "200"), ("distance", "90")],
-        );
-        let rot_b = spawn_brush_box(
-            game,
-            eng,
-            "func_door_rotating",
-            Vec3::new(64.0, 200.0, 0.0),
-            Vec3::ZERO,
-            Vec3::new(64.0, 16.0, 64.0),
-            0,
-            &[("speed", "200"), ("distance", "90")],
-        );
-        let p0 = eng.client_edict(0);
-        game.touch(eng, rot_a, p0);
-        assert!(
-            eng.ent(rot_a).unwrap().avelocity.length() > 1.0,
-            "touched rot_a must open"
-        );
-        assert!(
-            eng.ent(rot_b).unwrap().avelocity.length() > 1.0,
-            "touching unnamed partner func_door_rotating rot_b must open together with rot_a"
-        );
+        game.touch(eng, door_b, p0);
+        assert!(eng.ent(door_b).unwrap().velocity.length() > 1.0);
     });
 }
 

@@ -1311,6 +1311,35 @@ pub(crate) struct EnvMessage {
     sound: String,
     volume: f32,
     used: bool,
+    /// The chapter title's message `CWorld::Precache` makes: its think is `SUB_CallUseToggle`.
+    think_use: bool,
+}
+
+/// `CWorld::Precache`'s chapter title (mp.dll `0x100C2440`): `worldspawn` `chaptertitle` makes
+/// an `env_message` with that text, `SF_MESSAGE_ONCE`, which uses itself 0.3 seconds later.
+pub(crate) fn spawn_chapter_title(_g: &mut GameState, eng: &mut EngineApi<'_>, title: &str) {
+    if title.is_empty() {
+        return;
+    }
+    tracing::info!("Chapter title: {title}");
+    let Some(id) = eng.create_entity("env_message") else {
+        return;
+    };
+    let keys = vec![("message".to_string(), title.to_string())];
+    let mut msg = EnvMessage {
+        think_use: true,
+        ..EnvMessage::default()
+    };
+    if !msg.spawn(eng, id, &keys) {
+        eng.remove_entity(id);
+        return;
+    }
+    let now = eng.time();
+    if let Some(v) = eng.ent_mut(id) {
+        v.spawnflags = SF_MESSAGE_ONCE;
+        v.nextthink = now + 0.3;
+    }
+    crate::entity::attach(eng, id, Box::new(msg));
 }
 
 impl GameEntity for EnvMessage {
@@ -1371,6 +1400,13 @@ impl GameEntity for EnvMessage {
             );
         }
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.think_use {
+            // `SUB_CallUseToggle`: `Use(this, this, USE_TOGGLE, 0)`.
+            self.use_(g, eng, id, Some(id), Some(id), UseType::Toggle, 0.0);
+        }
     }
 
     fn restart(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {

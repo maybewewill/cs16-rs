@@ -280,9 +280,8 @@ pub(crate) fn vote_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8,
         );
         return;
     }
-    let target = connected(g).find(|&s| {
-        team_of(g, s) != Team::Unassigned && eng.client_userid(s as u8) == userid
-    });
+    let target = connected(g)
+        .find(|&s| team_of(g, s) != Team::Unassigned && eng.client_userid(s as u8) == userid);
     let Some(target) = target else {
         list_players(g, eng, slot);
         chat::client_print(
@@ -295,7 +294,13 @@ pub(crate) fn vote_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8,
         return;
     };
     if team_of(g, target) != team {
-        chat::client_print(eng, slot, HUD_PRINTCONSOLE, "#Game_vote_players_on_your_team", &[]);
+        chat::client_print(
+            eng,
+            slot,
+            HUD_PRINTCONSOLE,
+            "#Game_vote_players_on_your_team",
+            &[],
+        );
         return;
     }
     if target == i {
@@ -335,7 +340,10 @@ fn kick_vote(g: &mut GameState, eng: &mut EngineApi<'_>, voter: usize, target: u
     if votes < (team_players as f32 * ratio + 0.5) as i32 {
         return;
     }
-    let name = eng.client_key(target as u8, "name").unwrap_or("").to_string();
+    let name = eng
+        .client_key(target as u8, "name")
+        .unwrap_or("")
+        .to_string();
     chat::client_print_all(eng, HUD_PRINTCENTER, "#Game_kicked", &[&name]);
     // `kick # <userid>` at the server console.
     eng.kick(target as u8, "Kicked by server");
