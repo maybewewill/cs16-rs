@@ -768,3 +768,51 @@ fn gap_259_a_push_field_moves_the_player_about_speed_units_per_command() {
         "moved {moved} in 20 commands"
     );
 }
+
+// ------------------------------------------------------------------------ fix round (053/054)
+
+/// `KickVote` (`0x10067DA0`) runs `kick # %d` with no message: `Host_Kick_f` (hw.dll `0x102049E0`)
+/// drops the client with the reason `Kicked` (not the old invented "Kicked by server").
+#[test]
+fn gap_054_a_passed_kick_vote_drops_the_player_with_the_retail_reason() {
+    use cs_probe::ProbeState;
+    let mut b = setup_bench(vec![], 6);
+    b.run(|_, eng| eng.set_cvar("mp_kickpercent", "0.5"));
+    let target = userid(&mut b, 0);
+    advance(&mut b, 3.2);
+    command(&mut b, 2, &format!("vote {target}"));
+    advance(&mut b, 3.2);
+    command(&mut b, 4, &format!("vote {target}"));
+    b.step(10);
+    assert_eq!(
+        b.probe.state(),
+        &ProbeState::Disconnected("Kicked".to_string())
+    );
+}
+
+/// `mp_autokick_timeout` > 0 replaces the two-round idle limit (`0x1008554B`, `0x1008AAB0`).
+#[test]
+fn gap_053_mp_autokick_timeout_overrides_the_idle_period() {
+    use cs_probe::ProbeState;
+    for (timeout, kicked) in [("30", true), ("0", false)] {
+        let mut b = setup_bench(vec![], 1);
+        b.run(move |game, eng| {
+            eng.set_cvar("mp_autokick", "1");
+            eng.set_cvar("mp_roundtime", "9");
+            eng.set_cvar("mp_autokick_timeout", timeout);
+            game.restart_round_now(eng);
+            assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        });
+        b.step(10);
+        assert_eq!(b.probe.state(), &ProbeState::InGame);
+        advance(&mut b, 50.0);
+        let still_in = b.probe.state() == &ProbeState::InGame;
+        assert_eq!(still_in, !kicked, "mp_autokick_timeout {timeout}");
+        if kicked {
+            assert_eq!(
+                b.probe.state(),
+                &ProbeState::Disconnected("Kicked".to_string())
+            );
+        }
+    }
+}
