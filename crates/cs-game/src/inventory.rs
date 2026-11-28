@@ -456,7 +456,7 @@ fn is_weapon_useable(g: &GameState, id: WeaponId) -> bool {
 /// `pPlayer->IsBot() && !IsWeaponUseable(pItem)`: the bot may not have this weapon, whatever
 /// the rules (`CHalfLifeMultiplay::CanHavePlayerItem` 0x1007b030, `CWeaponBox::Touch`
 /// 0x100c1270).
-fn bot_refuses_weapon(g: &GameState, slot: u8, id: WeaponId) -> bool {
+pub(crate) fn bot_refuses_weapon(g: &GameState, slot: u8, id: WeaponId) -> bool {
     g.bots.is_zbot(slot) && !is_weapon_useable(g, id)
 }
 
@@ -473,9 +473,19 @@ fn can_have_ammo(p: &Player, name: &str, max_carry: i32) -> bool {
 /// `CGameRules::CanHavePlayerItem` (`gamerules.cpp` 72): only a living player may have an item;
 /// one that cannot carry more ammo of the weapon's kind may have the weapon only if it has no
 /// weapon of its class yet (and a weapon with no ammo, only if it has none of its class).
-fn can_have_player_item(eng: &EngineApi<'_>, p: &Player, slot: u8, id: WeaponId) -> bool {
+pub(crate) fn can_have_player_item(
+    eng: &EngineApi<'_>,
+    p: &Player,
+    slot: u8,
+    id: WeaponId,
+) -> bool {
     if !is_alive(eng, slot) {
         return false;
+    }
+    if id == WeaponId::None {
+        // `CHalfLifeMultiplay::CanHavePlayerItem` 0x1007b030 for a weapon with no `pszAmmo1`
+        // (the `cycler_weapon`): only the `HasPlayerItem` test is left.
+        return !has_player_item(p, id);
     }
     if p.owns_shield && (item_slot(id) == PRIMARY_WEAPON_SLOT || id == WeaponId::Elite) {
         return false;
@@ -637,6 +647,15 @@ fn extract_ammo_into_existing(
 fn add_to_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, item: &mut WeaponSlotItem) {
     let id = item.weapon.id;
     let Some(info) = item_info(id) else {
+        // `CBasePlayerItem::AddToPlayer` 0x100be020 of a weapon with no item info (the
+        // `cycler_weapon`): `GetAmmoIndex(NULL)` is -1 for both ammo types, the `ExtractAmmo` of
+        // `AddWeapon` has nothing to give, and `WeapPickup` carries id 0.
+        if let Some(p) = player_mut(g, slot) {
+            p.weapons |= id.bit();
+        }
+        item.weapon.primary_ammo_type = -1;
+        item.weapon.secondary_ammo_type = -1;
+        eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::WeapPickup(id as i32 as u8));
         return;
     };
     if let Some(p) = player_mut(g, slot) {

@@ -9,9 +9,10 @@
 //! switched off by death, and a spawn clears `EF_DIMLIGHT` with the rest of the effects, with
 //! no `Flashlight` message.
 //!
-//! The Geiger range is only ever lowered by radiation (`trigger_hurt` with radiation), which
-//! does not exist here; the counter then tells the client its starting range once, as the
-//! original does (`m_igeigerRangePrev` starts at 1000, the byte it sends at 250).
+//! The Geiger range is only ever lowered by radiation (`trigger_hurt` with `DMG_RADIATION`,
+//! `CTriggerHurt::RadiationThink`, see [`crate::triggers`]); without one the counter tells the
+//! client its starting range once, as the original does (`m_igeigerRangePrev` starts at 1000,
+//! the byte it sends at 250).
 //!
 //! `CheckSuitUpdate` goes on with the HEV voice in single player; a multiplayer game returns
 //! after the Geiger (`IsMultiplayer()`), so the suit sentences are not ported.

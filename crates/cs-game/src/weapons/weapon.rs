@@ -364,7 +364,11 @@ pub fn precache_all(eng: &mut EngineApi<'_>) {
 }
 
 /// The inventory slot (`iItemSlot()`, 1 to 5) of a weapon: the `ItemInfo` slot plus one. 0 for
-/// an id with no item info.
+/// an id with no item info, except `WEAPON_NONE`, the `cycler_weapon` a map can place
+/// (`CWeaponCycler::iItemSlot` returns 1, retail `mp.dll` vtable slot 79 = 0x10001a80).
 pub fn item_slot(id: WeaponId) -> usize {
+    if id == WeaponId::None {
+        return 1;
+    }
     item_info(id).map_or(0, |i| (i.slot + 1) as usize)
 }
