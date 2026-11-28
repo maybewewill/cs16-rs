@@ -24,6 +24,7 @@ mod walk;
 pub use materials::TextureTable;
 pub use sound::all_sample_names;
 pub use types::{MoveVars, PlayerMove, PmCmd, PmShared, PmTrace, PmWorld};
+pub use spectator::{RoamParams, spectator_roam};
 
 pub(crate) use types::PmCtx;
 
