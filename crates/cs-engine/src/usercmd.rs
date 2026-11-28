@@ -398,17 +398,16 @@ impl<G: GameDll> Server<G> {
         // Touches reported outside a command are not this command's.
         self.world.player_impacts.clear();
         self.sync_views();
-        // `SV_RunCmd` (ReHLDS `rehlds/engine/sv_user.cpp`, read 2026-11-22), before the game
-        // runs: `v.button` is the command's buttons, then `SV_CheckMovingGround` with the
-        // command's frame time, `(float)(ucmd->msec * 0.001)`: a conveyor under the player's
-        // feet sets its `basevelocity`, and a base velocity nothing renewed is folded into the
-        // `velocity`. Not ported here: `clbasevelocity` (no `EntVars` field for it), the
-        // `impulse 204` full update of the original, and the `v_angle` / `pmove->oldangles`
-        // update, which the game does itself (the engine has no `pmove` to hand the old angles
-        // to: cs-game owns `SV_SetupPMove`, and Task 8 of the pm_shared plan takes the angles).
-        // The `impulse` is stored before the game's `CmdStart` here, after it in the original.
+        // `SV_RunCmd` (`swds.dll:0x1021b443..0x1021b6a6`), before the game runs: clear
+        // `clbasevelocity`, copy `v.button`, then `SV_CheckMovingGround` with the command's
+        // frame time `(float)(ucmd->msec * 0.001)`: a conveyor under the player's feet sets its
+        // `basevelocity`, and a base velocity nothing renewed is folded into `velocity`.
+        // Capture `clbasevelocity` from `basevelocity` when non-zero (the game refreshes it
+        // again after `PlayerPreThink` and before `PM_Move`, whose `PM_AddCorrectGravity`
+        // zeroes `basevelocity.z`).
         let player = self.edicts.client(slot);
         if let Some(v) = self.edicts.get_mut(player).map(|e| &mut e.vars) {
+            v.clbasevelocity = glam::Vec3::ZERO;
             v.button = i32::from(step.buttons);
             // `if (ucmd->impulse) sv_player->v.impulse = ucmd->impulse;` (`SV_RunCmd`, read
             // 2026-11-22): a zero impulse leaves the last one for the game to clear.
@@ -417,6 +416,11 @@ impl<G: GameDll> Server<G> {
             }
         }
         self.check_moving_ground(player, (f64::from(step.msec) * 0.001) as f32);
+        if let Some(v) = self.edicts.get_mut(player).map(|e| &mut e.vars)
+            && v.basevelocity.length() > 0.0
+        {
+            v.clbasevelocity = v.basevelocity;
+        }
         // `SV_RunCmd`: the other players are where this client saw them for the command, and
         // are put back after `SV_ProcessImpacts`. Not for a fake client (`if
         // (!host_client->fakeclient) SV_SetupMove(host_client)`, `sv_user.cpp`, read 2026-11-23).

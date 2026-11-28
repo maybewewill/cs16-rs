@@ -94,11 +94,11 @@ impl PhysCvars {
 }
 
 impl<G: GameDll> Server<G> {
-    /// `SV_Physics_Toss` (the `REHLDS_FIXES` dispatch, where `TOSS` alone has this function;
-    /// ReHLDS `sv_phys.cpp`, read 2026-11-21): the water, the think and then, unless the entity
-    /// rests on the ground, gravity and `SV_FlyMove` (overbounce 1.1). Afterwards the entity is
-    /// marked as on the ground when a point under a corner of its box is solid world, linked
-    /// with trigger touching, and its water is checked again.
+    /// `SV_Physics_Toss`: the water, the think and then, unless the entity rests on the ground,
+    /// gravity and `SV_FlyMove` (overbounce 1.0 matching retail `swds.dll:0x102123fc`).
+    /// Afterwards the entity is marked as on the ground when a point under a corner of its box
+    /// is solid world or a `SOLID_BSP` brush, linked with trigger touching, and its water is
+    /// checked again.
     pub(crate) fn physics_toss(&mut self, id: EdictId) {
         self.check_water(id);
         if !self.run_think(id) || self.rests_on_ground(id) {
@@ -109,7 +109,7 @@ impl<G: GameDll> Server<G> {
         self.advance_angles(id);
         self.add_basevelocity(id);
         self.check_velocity(id);
-        self.fly_move(id, self.frametime as f32, 1.1);
+        self.fly_move(id, self.frametime as f32, 1.0);
         self.check_velocity(id);
         self.sub_basevelocity(id);
         self.check_velocity(id);
@@ -602,13 +602,42 @@ impl<G: GameDll> Server<G> {
                     .get(id)
                     .is_some_and(|e| e.vars.flags & FL_ONGROUND != 0);
                 if on_ground && movetype == MOVETYPE_TOSS {
-                    // Stops dead; what the touch leaves is the result.
+                    let basevel = self.edicts.get(id).map_or(Vec3::ZERO, |e| e.vars.basevelocity);
+                    if basevel == Vec3::ZERO {
+                        // Stops dead on static ground; zero both velocity and spin
+                        // (`swds.dll:0x1021256a..0x102125ca`).
+                        if let Some(v) = self.vars_mut(id) {
+                            v.origin = origin;
+                            v.velocity = Vec3::ZERO;
+                            v.avelocity = Vec3::ZERO;
+                        }
+                        self.impact_now(id, hit);
+                        return;
+                    }
+                    // Riding a moving surface (`func_conveyor`): zero relative velocity and spin,
+                    // keeping `basevelocity` (clipped only if pointing into the floor) so
+                    // `sub_basevelocity` leaves `velocity = 0` rather than `-B` and the next bump
+                    // carries the item smoothly along the belt.
+                    let belt_vel = if basevel.dot(normal) < 0.0 {
+                        clip_velocity(basevel, normal, 1.0)
+                    } else {
+                        basevel
+                    };
                     if let Some(v) = self.vars_mut(id) {
                         v.origin = origin;
-                        v.velocity = Vec3::ZERO;
+                        v.velocity = belt_vel;
+                        v.avelocity = Vec3::ZERO;
                     }
-                    self.impact_now(id, hit);
-                    return;
+                    if !self.impact_now(id, hit) {
+                        return;
+                    }
+                    let Some(v) = self.edicts.get(id).map(|e| &e.vars) else {
+                        return;
+                    };
+                    (origin, velocity) = (v.origin, v.velocity);
+                    original_velocity = velocity;
+                    time_left -= time_left * trace.trace.fraction;
+                    continue;
                 }
             }
 
