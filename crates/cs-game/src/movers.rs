@@ -1332,15 +1332,31 @@ const SF_TRACK_PASSABLE: u32 = 1 << 3;
 const SF_TRACK_FIXED_ORIENTATION: u32 = 1 << 4;
 const GEAR_SPEEDS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
-const VEHICLE_SOUNDS: [&str; 7] = [
+/// Retail `CFuncVehicle::Precache` (`mp.dll` `0x100bc8f0..0x100bc98a`): `sounds 1..=6` map to
+/// `vehicle1..4`, `vehicle6`, `vehicle7` (`vehicle5.wav` does not exist in retail Half-Life / CS).
+const VEHICLE_SOUNDS: [&str; 6] = [
     "plats/vehicle1.wav",
     "plats/vehicle2.wav",
     "plats/vehicle3.wav",
     "plats/vehicle4.wav",
-    "plats/vehicle5.wav",
     "plats/vehicle6.wav",
     "plats/vehicle7.wav",
 ];
+
+/// Resolves a `func_vehicle` `sounds` key (`CFuncVehicle::Spawn` `0x100bcbe3` defaults `0` to `3`,
+/// `CFuncVehicle::Precache` `0x100bc918..0x100bc98a` maps `1..=5` to `vehicle1..4,6` and `6`/other
+/// to `vehicle7`).
+pub(crate) fn vehicle_sound_for_index(sounds: i32) -> &'static str {
+    let s = if sounds == 0 { 3 } else { sounds };
+    match s {
+        1 => VEHICLE_SOUNDS[0],
+        2 => VEHICLE_SOUNDS[1],
+        3 => VEHICLE_SOUNDS[2],
+        4 => VEHICLE_SOUNDS[3],
+        5 => VEHICLE_SOUNDS[4],
+        _ => VEHICLE_SOUNDS[5],
+    }
+}
 
 /// Player-controllable `path_track` train (`func_tracktrain`, `CFuncTrackTrain`).
 pub(crate) struct FuncTrackTrain {
@@ -1683,6 +1699,8 @@ pub(crate) struct FuncVehicle {
     max_speed: f32,
     speed: f32,
     damage: f32,
+    length: f32,
+    width: f32,
     gear: u8,
     driver_slot: Option<u8>,
     engine_sound: Option<&'static str>,
@@ -1695,9 +1713,11 @@ impl Default for FuncVehicle {
     fn default() -> Self {
         Self {
             initial_target: String::new(),
-            max_speed: 300.0,
+            max_speed: 165.0,
             speed: 0.0,
             damage: 0.0,
+            length: 0.0,
+            width: 0.0,
             gear: 0,
             driver_slot: None,
             engine_sound: None,
@@ -1709,7 +1729,8 @@ impl Default for FuncVehicle {
 }
 
 impl FuncVehicle {
-    fn clear_driver(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+    fn clear_driver(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        g.vehicle_drivers.remove(&id);
         if let Some(slot) = self.driver_slot.take() {
             messages::train(eng, slot, 0);
             let pid = eng.client_edict(slot);
@@ -1760,6 +1781,14 @@ impl GameEntity for FuncVehicle {
         "func_vehicle"
     }
 
+    fn classify(&self) -> i32 {
+        crate::entity::CLASS_VEHICLE
+    }
+
+    fn vehicle_driver(&self) -> Option<u8> {
+        self.driver_slot
+    }
+
     fn object_caps(&self) -> i32 {
         FCAP_ACROSS_TRANSITION | FCAP_IMPULSE_USE
     }
@@ -1768,17 +1797,18 @@ impl GameEntity for FuncVehicle {
         let Some(solid) = mover_solid_kind(eng, id) else {
             return false;
         };
-        let speed = key_str(keys, "speed").map(atof).unwrap_or(300.0);
-        self.max_speed = if speed > 0.0 { speed } else { 300.0 };
+        let speed = key_str(keys, "speed").map(atof).unwrap_or(165.0);
+        self.max_speed = if speed > 0.0 { speed } else { 165.0 };
         self.damage = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
+        self.length = key_str(keys, "length").map(atof).unwrap_or(0.0);
+        self.width = key_str(keys, "width").map(atof).unwrap_or(0.0);
         self.initial_target = key_str(keys, "target").unwrap_or("").to_string();
-        let snd_idx = atoi(key_str(keys, "sounds").unwrap_or("1"));
-        self.engine_sound = usize::try_from(snd_idx.saturating_sub(1))
-            .ok()
-            .and_then(|i| VEHICLE_SOUNDS.get(i).copied());
-        if let Some(sample) = self.engine_sound {
-            let _ = eng.precache_sound(sample);
-        }
+        let snd_idx = key_str(keys, "sounds").map(atoi).unwrap_or(0);
+        let sample = vehicle_sound_for_index(snd_idx);
+        self.engine_sound = Some(sample);
+        let _ = eng.precache_sound(sample);
+        let _ = eng.precache_sound("plats/vehicle_brake1.wav");
+        let _ = eng.precache_sound("plats/vehicle_start1.wav");
         self.speed = 0.0;
         self.gear = 0;
         self.driver_slot = None;
@@ -1789,6 +1819,7 @@ impl GameEntity for FuncVehicle {
         };
         self.spawn_origin = v.origin;
         self.spawn_angles = v.angles;
+        v.speed = 0.0;
         v.movetype = MOVETYPE_PUSH;
         v.solid = solid;
         eng.link_entity(id, false);
@@ -1806,7 +1837,7 @@ impl GameEntity for FuncVehicle {
         value: f32,
     ) {
         if use_type == UseType::Off {
-            self.clear_driver(eng, id);
+            self.clear_driver(g, eng, id);
             self.speed = 0.0;
             self.gear = 0;
             if let Some(v) = eng.ent_mut(id) {
@@ -1826,9 +1857,10 @@ impl GameEntity for FuncVehicle {
         if let Some(old_slot) = self.driver_slot
             && old_slot != slot_u8
         {
-            self.clear_driver(eng, id);
+            self.clear_driver(g, eng, id);
         }
         self.driver_slot = Some(slot_u8);
+        g.vehicle_drivers.insert(id, slot_u8);
         if let Some(pv) = eng.ent_mut(act) {
             pv.flags |= FL_ONTRAIN;
         }
@@ -1848,6 +1880,7 @@ impl GameEntity for FuncVehicle {
             .map_or(Vec3::X, |v| cs_sim::pm::math::angle_vectors(v.angles).0);
         let vel = forward * self.speed;
         if let Some(v) = eng.ent_mut(id) {
+            v.speed = self.speed;
             v.velocity = vel;
             v.nextthink = v.ltime + 0.05;
         }
@@ -1863,7 +1896,7 @@ impl GameEntity for FuncVehicle {
                 .and_then(Option::as_ref)
                 .is_some_and(|p| p.alive);
             if !alive {
-                self.clear_driver(eng, id);
+                self.clear_driver(g, eng, id);
                 self.speed = 0.0;
                 self.gear = 0;
             } else if let Some(btn) = eng.ent(eng.client_edict(slot)).map(|v| v.button) {
@@ -1882,6 +1915,7 @@ impl GameEntity for FuncVehicle {
         }
         if self.speed.abs() < 1.0 && self.driver_slot.is_none() {
             if let Some(v) = eng.ent_mut(id) {
+                v.speed = 0.0;
                 v.velocity = Vec3::ZERO;
                 v.avelocity = Vec3::ZERO;
                 v.nextthink = 0.0;
@@ -1899,6 +1933,7 @@ impl GameEntity for FuncVehicle {
             Vec3::ZERO
         };
         if let Some(v) = eng.ent_mut(id) {
+            v.speed = self.speed;
             v.velocity = vel;
             v.avelocity = avel;
             v.nextthink = v.ltime + 0.05;
@@ -1906,24 +1941,100 @@ impl GameEntity for FuncVehicle {
         self.update_engine_sound(eng, id);
     }
 
+    /// `CFuncVehicle::Blocked` (`mp.dll` `0x100ba5f0..0x100ba8da`):
+    /// 1. Standing riders (`FL_ONGROUND && groundentity == Some(id)`) inherit vehicle velocity
+    ///    and return unharmed (`0x100ba607..0x100ba641`).
+    /// 2. Otherwise knocks the blocker away (`dir * pev->dmg`, `velocity.z += 300.0`,
+    ///    `0x100ba648..0x100ba733`, `+0x1e0 = pev->dmg`) and slows only `pev->velocity`
+    ///    (`velocity *= 0.85`, `0x100ba73a..0x100ba76a`; `pev->speed` untouched).
+    /// 3. Checks the oriented bounding box (`length * 0.5`, `width * 0.5`, `origin.z..origin.z + 2*|maxs.z-mins.z|`);
+    ///    if outside (`0x100ba857..0x100ba8d2`), deals `150.0` `DMG_CRUSH` (`TakeDamage(pev, pev, 150.0, DMG_CRUSH)`).
     fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        if self.damage > 0.0
-            && let Some(slot) = player_slot(g, eng, other)
-        {
-            player::take_damage(
-                g,
-                eng,
-                slot as u8,
-                Some(id),
-                Some(id),
-                self.damage,
-                dmg::CRUSH,
-            );
+        let Some((v_origin, v_vel, v_angles, v_mins, v_maxs)) = eng
+            .ent(id)
+            .map(|v| (v.origin, v.velocity, v.angles, v.mins, v.maxs))
+        else {
+            return;
+        };
+        let Some((o_origin, o_flags, o_ground)) = eng
+            .ent(other)
+            .map(|o| (o.origin, o.flags, o.groundentity))
+        else {
+            return;
+        };
+
+        // 1. Standing on top of the vehicle: carry passenger without crushing.
+        if (o_flags & cs_engine::consts::FL_ONGROUND != 0) && o_ground == Some(id) {
+            if let Some(o) = eng.ent_mut(other) {
+                o.velocity = v_vel;
+            }
+            return;
+        }
+
+        // 2. Collision knockback (`dir * pev->dmg + (0, 0, 300)`) & 0.85x `pev->velocity` slowdown.
+        let diff = o_origin - v_origin;
+        let len = diff.length();
+        let dir = if len > 0.0 { diff / len } else { Vec3::ZERO };
+        if let Some(o) = eng.ent_mut(other) {
+            let mut push = dir * self.damage;
+            push.z += 300.0;
+            o.velocity = push;
+        }
+        if let Some(v) = eng.ent_mut(id) {
+            v.velocity *= 0.85;
+        }
+
+        // 3. Oriented cabin box check (`0x100ba7a9..0x100ba8c2`).
+        let (fwd, right, _) = cs_sim::pm::math::angle_vectors(v_angles);
+        let half_len = self.length * 0.5;
+        let half_wid = self.width * 0.5;
+        let c1_x = v_origin.x + fwd.x * half_len - right.x * half_wid;
+        let c2_x = v_origin.x - fwd.x * half_len + right.x * half_wid;
+        let c1_y = v_origin.y + fwd.y * half_len - right.y * half_wid;
+        let c2_y = v_origin.y - fwd.y * half_len + right.y * half_wid;
+        let min_x = c1_x.min(c2_x);
+        let max_x = c1_x.max(c2_x);
+        let min_y = c1_y.min(c2_y);
+        let max_y = c1_y.max(c2_y);
+        let min_z = v_origin.z;
+        let max_z = v_origin.z + 2.0 * (v_maxs.z - v_mins.z).abs();
+
+        let outside = o_origin.x < min_x
+            || o_origin.x > max_x
+            || o_origin.y < min_y
+            || o_origin.y > max_y
+            || o_origin.z < min_z
+            || o_origin.z > max_z;
+        if outside {
+            const VEHICLE_CRUSH_DAMAGE: f32 = 150.0;
+            if let Some(slot) = player_slot(g, eng, other) {
+                player::take_damage(
+                    g,
+                    eng,
+                    slot as u8,
+                    Some(id),
+                    Some(id),
+                    VEHICLE_CRUSH_DAMAGE,
+                    dmg::CRUSH,
+                );
+            } else {
+                crate::entity::with_entity(g, eng, other, |ent, g, eng| {
+                    ent.take_damage(
+                        g,
+                        eng,
+                        other,
+                        Some(id),
+                        Some(id),
+                        VEHICLE_CRUSH_DAMAGE,
+                        dmg::CRUSH,
+                    );
+                });
+            }
         }
     }
 
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.clear_driver(eng, id);
+    fn restart(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.clear_driver(g, eng, id);
         self.speed = 0.0;
         self.gear = 0;
         let (org, ang) = (self.spawn_origin, self.spawn_angles);

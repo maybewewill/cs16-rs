@@ -263,4 +263,36 @@ mod tests {
         assert_eq!(c.items[1].min_players, 2);
         assert!(MapCycle::load(&cs_vfs::Vfs::from_memory([])).items.is_empty());
     }
+
+    /// Retail Build 10210 pin (GAP-104 INVALID): `mp.dll` `0x1008a6f2` (`ReloadMapCycleFile`)
+    /// delegates `\minplayers\N` / `\maxplayers\N` lookup to engine `pfnInfoKeyValue` (slot 107),
+    /// which calls `Info_ValueForKey` -> `Q_strcmp` (`hw.dll` `0x101d56c0` -> `0x101bb130`,
+    /// `swds.dll` `0x101d33e0` -> `0x101bb3d0`) — strictly case-sensitive.
+    #[test]
+    fn gap_104_mapcycle_info_keys_case_sensitive_retail_pin() {
+        let vfs = cs_vfs::Vfs::from_memory([
+            (
+                "mapcycle.txt".to_string(),
+                b"de_dust2 \\minplayers\\4\\maxplayers\\12\nde_inferno \\MinPlayers\\4\\MAXPLAYERS\\12\n"
+                    .to_vec(),
+            ),
+            ("maps/de_dust2.bsp".to_string(), Vec::new()),
+            ("maps/de_inferno.bsp".to_string(), Vec::new()),
+        ]);
+        let mut c = MapCycle::load(&vfs);
+        assert_eq!(c.items.len(), 2);
+        assert_eq!(c.items[0].min_players, 4);
+        assert_eq!(c.items[0].max_players, 12);
+        assert_eq!(
+            c.items[1].min_players, 0,
+            "uppercase/mixed-case \\MinPlayers must not match retail Q_strcmp"
+        );
+        assert_eq!(
+            c.items[1].max_players, 0,
+            "uppercase \\MAXPLAYERS must not match retail Q_strcmp"
+        );
+        // With 2 players, de_dust2 (minplayers=4) is skipped while de_inferno (ignored mixed-case)
+        // is selected as the fallback / next eligible entry.
+        assert_eq!(c.advance(2, 32).as_deref(), Some("de_inferno"));
+    }
 }

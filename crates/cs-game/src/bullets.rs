@@ -27,6 +27,7 @@
 //!   ([`GameEntity::trace_attack`](crate::GameEntity::trace_attack), [`GameEntity::take_damage`](crate::GameEntity::take_damage)):
 //!   a class that does not take damage adds nothing, as `CBaseEntity::TraceAttack` does.
 
+use cs_engine::collision::CONTENTS_WATER;
 use cs_engine::consts::{MOVETYPE_PUSHSTEP, SOLID_BSP};
 use cs_engine::{EdictId, EngineApi, EntTrace, MoveFilter, MsgDest};
 use cs_proto48::tempent;
@@ -536,11 +537,17 @@ pub fn fire_bullets3(
     };
     let shooter_slot = player_slot(g, eng, shooter).map(|s| s as u8);
     let mut walls_penetrated: u32 = 0;
+    let mut step: u32 = 0;
 
     while penetration != 0 {
         mm.clear();
         let tr = eng.trace_line(src, end, MoveFilter::Normal, Some(shooter));
         let hit = tr.ent.unwrap_or_else(|| eng.world());
+        let hit_is_bsp = hit == eng.world() || eng.ent(hit).is_some_and(|v| v.solid == SOLID_BSP);
+        if tr.trace.all_solid || (tr.trace.start_solid && (step > 0 || hit_is_bsp)) {
+            break;
+        }
+        step += 1;
         let tex = texture_hit(g, eng, hit, src, end);
         let material = penetration_material(tex);
         if let Some(factor) = material.power_factor {
@@ -700,6 +707,48 @@ fn record_server_impact(
     });
 }
 
+/// `UTIL_WaterLevel(position, minz, maxz)` (`mp.dll` `0x100b9ba0`): binary search for the top of
+/// `CONTENTS_WATER` between `minz` and `maxz`.
+fn water_level(eng: &EngineApi<'_>, position: Vec3, mut minz: f32, mut maxz: f32) -> f32 {
+    let mut mid = Vec3::new(position.x, position.y, minz);
+    if eng.point_contents_ents(mid) != CONTENTS_WATER {
+        return minz;
+    }
+    mid.z = maxz;
+    if eng.point_contents_ents(mid) == CONTENTS_WATER {
+        return maxz;
+    }
+    let mut diff = maxz - minz;
+    while diff > 1.0 {
+        mid.z = minz + diff * 0.5;
+        if eng.point_contents_ents(mid) == CONTENTS_WATER {
+            minz = mid.z;
+        } else {
+            maxz = mid.z;
+        }
+        diff = maxz - minz;
+    }
+    mid.z
+}
+
+/// `UTIL_BubbleTrail(from, to, count)` (`mp.dll` `0x100b7d50`): emits `TE_BUBBLETRAIL`
+/// (`MSG_BROADCAST`, `sprites/bubble.spr`, speed `8.0`) when either endpoint lies at least 8 units
+/// below the water surface.
+fn util_bubble_trail(eng: &mut EngineApi<'_>, from: Vec3, to: Vec3, count: i32) {
+    let mut height = water_level(eng, from, from.z, from.z + 256.0) - from.z;
+    if height < 8.0 {
+        height = water_level(eng, to, to.z, to.z + 256.0) - to.z;
+        if height < 8.0 {
+            return;
+        }
+        height = height + to.z - from.z;
+    }
+    let model = eng.model_index("sprites/bubble.spr").unwrap_or(0);
+    let count = count.clamp(0, 255) as u8;
+    let te = tempent::bubble_trail(from, to, height, model, count, 8.0);
+    eng.send_temp_entity(MsgDest::Broadcast, &te);
+}
+
 /// `CBaseEntity::FireBullets` (cbase.cpp, read 2026-11-22) as the shotguns call it
 /// (`FireBullets(9, src, aim, cone, 3000, BULLET_PLAYER_BUCKSHOT, 0, 0, NULL)`): `shots` pellets,
 /// each with a circular gaussian spread from the server's generator (`RANDOM_FLOAT` in a
@@ -752,6 +801,10 @@ pub fn fire_bullets(
                 trace_attack(g, eng, hit, Some(attacker), &mut mm, d.trunc(), dir, &tr, dmg::BULLET);
             }
         }
+        // `CBaseEntity::FireBullets` (`mp.dll` `0x1006ac10..0x1006ac73`): underwater bubble trail
+        // with `int(tr.flFraction * flDistance * 0.015625)` bubbles.
+        let bubble_count = (f64::from(tr.trace.fraction * distance) * 0.015625) as i32;
+        util_bubble_trail(eng, src, tr.trace.end_pos, bubble_count);
     }
     apply_multi_damage(g, eng, &mm, Some(shooter), Some(attacker));
 }

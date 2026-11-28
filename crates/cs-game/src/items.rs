@@ -16,28 +16,33 @@ use crate::weapons::max_ammo_carry;
 pub(crate) struct AmmoPickupEntity {
     class: &'static str,
     ammo_name: &'static str,
+    model: &'static str,
     amount: i32,
     picked_up: bool,
 }
 
 impl AmmoPickupEntity {
     pub(crate) fn for_class(classname: &str) -> Option<Self> {
-        let (class, ammo_name, amount) = match classname {
-            "ammo_338magnum" => ("ammo_338magnum", "338Magnum", 10),
-            "ammo_357sig" => ("ammo_357sig", "357SIG", 13),
-            "ammo_45acp" => ("ammo_45acp", "45acp", 12),
-            "ammo_50ae" => ("ammo_50ae", "50AE", 7),
-            "ammo_556nato" => ("ammo_556nato", "556Nato", 30),
-            "ammo_556natobox" => ("ammo_556natobox", "556NatoBox", 30),
-            "ammo_57mm" => ("ammo_57mm", "57mm", 50),
-            "ammo_762nato" => ("ammo_762nato", "762Nato", 30),
-            "ammo_9mm" => ("ammo_9mm", "9mm", 30),
-            "ammo_buckshot" => ("ammo_buckshot", "buckshot", 8),
+        // Retail `mp.dll` (`0x10055e50..0x10055eef`): `ammo_buckshot` uses `models/w_shotbox.mdl`
+        // (`0x10055e70`/`0x10055ec0`); the other nine `ammo_*` classes share `0x10055e50`/`0x10055e90`
+        // and use `models/w_9mmclip.mdl`.
+        let (class, ammo_name, model, amount) = match classname {
+            "ammo_338magnum" => ("ammo_338magnum", "338Magnum", "models/w_9mmclip.mdl", 10),
+            "ammo_357sig" => ("ammo_357sig", "357SIG", "models/w_9mmclip.mdl", 13),
+            "ammo_45acp" => ("ammo_45acp", "45acp", "models/w_9mmclip.mdl", 12),
+            "ammo_50ae" => ("ammo_50ae", "50AE", "models/w_9mmclip.mdl", 7),
+            "ammo_556nato" => ("ammo_556nato", "556Nato", "models/w_9mmclip.mdl", 30),
+            "ammo_556natobox" => ("ammo_556natobox", "556NatoBox", "models/w_9mmclip.mdl", 30),
+            "ammo_57mm" => ("ammo_57mm", "57mm", "models/w_9mmclip.mdl", 50),
+            "ammo_762nato" => ("ammo_762nato", "762Nato", "models/w_9mmclip.mdl", 30),
+            "ammo_9mm" => ("ammo_9mm", "9mm", "models/w_9mmclip.mdl", 30),
+            "ammo_buckshot" => ("ammo_buckshot", "buckshot", "models/w_shotbox.mdl", 8),
             _ => return None,
         };
         Some(Self {
             class,
             ammo_name,
+            model,
             amount,
             picked_up: false,
         })
@@ -50,9 +55,9 @@ impl GameEntity for AmmoPickupEntity {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
-        let _ = eng.precache_model("models/w_9mmclip.mdl");
+        let _ = eng.precache_model(self.model);
         let _ = eng.precache_sound("items/9mmclip1.wav");
-        eng.set_model(id, "models/w_9mmclip.mdl");
+        eng.set_model(id, self.model);
         eng.set_size(id, Vec3::new(-16.0, -16.0, 0.0), Vec3::new(16.0, 16.0, 16.0));
         self.picked_up = false;
         if let Some(v) = eng.ent_mut(id) {

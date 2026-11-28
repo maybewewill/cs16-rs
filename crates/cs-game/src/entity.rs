@@ -59,6 +59,14 @@ pub const FCAP_DIRECTIONAL_USE: i32 = 0x0000_0040;
 /// `DONT_BLEED` (`util.h`): the `BloodColor` of an entity that has no blood.
 pub const DONT_BLEED: i32 = -1;
 
+/// `CLASS_*` (`cbase.h` / retail `mp.dll`): entity classification used by `CKnife`,
+/// `AddToFullPack`, `UpdateStatusBar`, and `CHalfLifeMultiplay::PlayerKilled`.
+pub const CLASS_NONE: i32 = 0;
+pub const CLASS_MACHINE: i32 = 1;
+pub const CLASS_PLAYER: i32 = 2;
+pub const CLASS_HUMAN_PASSIVE: i32 = 3;
+pub const CLASS_VEHICLE: i32 = 14;
+
 /// `GIB_NORMAL` (`const.h`): the `iGib` of an ordinary death.
 pub const GIB_NORMAL: i32 = 0;
 
@@ -148,6 +156,16 @@ pub trait GameEntity: Send + 'static {
     /// `CBaseEntity::BloodColor`: `DONT_BLEED`.
     fn blood_color(&self) -> i32 {
         DONT_BLEED
+    }
+
+    /// `CBaseEntity::Classify` (`mp.dll` vtable `+0x24`): defaults to `CLASS_NONE`.
+    fn classify(&self) -> i32 {
+        CLASS_NONE
+    }
+
+    /// Active driver player slot for a `func_vehicle` (`CFuncVehicle::m_pDriver`), if any.
+    fn vehicle_driver(&self) -> Option<u8> {
+        None
     }
 
     /// `CBaseEntity::IsAlive`: `pev->deadflag == DEAD_NO && pev->health > 0`.
@@ -594,7 +612,7 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         #[cfg(feature = "test-hooks")]
         "test_target" => Box::new(TestTarget::default()),
         "armoury_entity" => Box::new(crate::inventory::Armoury::default()),
-        "item_thighpack" => Box::new(crate::inventory::ItemThighPack),
+        "item_thighpack" => Box::new(crate::inventory::ItemThighPack::default()),
         "weapon_shield" => Box::new(crate::inventory::WorldShield::default()),
         "game_player_equip" => Box::new(crate::inventory::GamePlayerEquip::default()),
         "multi_manager" => Box::new(crate::io::MultiManager::default()),
@@ -664,7 +682,7 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "func_snow" => Box::new(crate::env::EnvWeather::new("func_snow")),
         "light" => Box::new(crate::env::Light::new("light")),
         "light_spot" => Box::new(crate::env::Light::new("light_spot")),
-        "light_environment" => Box::new(crate::env::LightEnvironment),
+        "light_environment" => Box::new(crate::env::LightEnvironment::default()),
         "ambient_generic" => Box::new(crate::env::AmbientGeneric::default()),
         "env_sound" => Box::new(crate::env::EnvSound::default()),
         "speaker" => Box::new(crate::env::Speaker::default()),
@@ -735,6 +753,34 @@ impl GameEntity for Vacant {
 /// Stores `entity` as the game entity of `id`; a stale id is ignored.
 pub(crate) fn attach(eng: &mut EngineApi<'_>, id: EdictId, entity: Box<dyn GameEntity>) {
     eng.set_private::<Box<dyn GameEntity>>(id, entity);
+}
+
+/// Retail `CBaseEntity::Classify` (mp.dll): returns [`CLASS_PLAYER`] for connected player edicts,
+/// or delegates to [`GameEntity::classify`] for non-player entities (`CLASS_NONE` if unattached).
+pub(crate) fn entity_classify(g: &GameState, eng: &EngineApi<'_>, id: EdictId) -> i32 {
+    if crate::player::player_slot(g, eng, id).is_some() {
+        return CLASS_PLAYER;
+    }
+    if let Some(e) = eng.private::<Box<dyn GameEntity>>(id)
+        && !e.is_vacant()
+    {
+        return e.classify();
+    }
+    if g.vehicle_drivers.contains_key(&id)
+        || eng.ent(id).is_some_and(|v| v.classname == "func_vehicle")
+    {
+        return CLASS_VEHICLE;
+    }
+    CLASS_NONE
+}
+
+/// Returns the player slot driving `id` if `id` is a `CLASS_VEHICLE` entity with an active driver.
+pub(crate) fn entity_vehicle_driver(g: &GameState, eng: &EngineApi<'_>, id: EdictId) -> Option<u8> {
+    if let Some(&slot) = g.vehicle_drivers.get(&id) {
+        return Some(slot);
+    }
+    eng.private::<Box<dyn GameEntity>>(id)
+        .and_then(|e| (e.classify() == CLASS_VEHICLE).then(|| e.vehicle_driver()).flatten())
 }
 
 /// Runs `call` on the entity that owns `id`, if any. The entity is out of the edict during the
