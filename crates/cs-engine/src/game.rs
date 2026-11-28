@@ -114,6 +114,8 @@ pub(crate) struct Outbox {
     pub(crate) fake_moves_dropped: u64,
     /// Match stats / round lifecycle events emitted by the game for server tracking.
     pub(crate) stat_events: Vec<GameStatEvent>,
+    /// `UTIL_LogPrintf` lines (`ALERT( at_logged, .. )`) the game wrote; the server logs them.
+    pub(crate) log_lines: Vec<String>,
 }
 
 /// One `PF_RunPlayerMove_I` waiting to run.
@@ -148,6 +150,7 @@ impl Outbox {
             fake_moves: Vec::new(),
             fake_moves_dropped: 0,
             stat_events: Vec::new(),
+            log_lines: Vec::new(),
         }
     }
 
@@ -312,6 +315,14 @@ impl EngineApi<'_> {
     /// Returns true if the client in `slot` advertised mod capability (`_cs16rs_mods 1`).
     pub fn client_supports_mods(&self, slot: u8) -> bool {
         self.client_key(slot, MOD_CAPABILITY_KEY) == Some("1")
+    }
+
+    /// `UTIL_LogPrintf` (`ALERT( at_logged, .. )`): one line for the server log (`logaddress`
+    /// and the log file). The line's trailing newline is dropped when the server writes it.
+    pub fn log_print(&mut self, text: &str) {
+        if self.outbox.log_lines.len() < MAX_STAT_EVENTS {
+            self.outbox.log_lines.push(text.to_string());
+        }
     }
 
     /// Queues a match statistics / round lifecycle event for the host server.

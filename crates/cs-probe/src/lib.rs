@@ -74,9 +74,11 @@ impl<T: PacketTransport> ProbeClient<T> {
         core_cfg.consistency = ConsistencyPolicy::Refuse;
         // It observes: a stuffed `kill` must not make its player act.
         core_cfg.forward_stufftext = false;
-        Self {
-            core: Connection::new(transport, server, core_cfg),
-        }
+        let mut core = Connection::new(transport, server, core_cfg);
+        // The probe's tests step the clock at 100 Hz: keep that command cadence (the retail
+        // `cl_cmdrate` default the core now has is 60).
+        core.set_cvar("cl_cmdrate", "100");
+        Self { core }
     }
 
     /// The client core under the probe.

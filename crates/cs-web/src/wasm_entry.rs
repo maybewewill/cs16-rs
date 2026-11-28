@@ -975,16 +975,26 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             cam.yaw_deg = ang.y.rem_euclid(360.0);
             cam.roll_deg = ang.z.clamp(-90.0, 90.0);
         } else {
-            cam.position.z += v.shake_z;
+            cam.position += v.shake_origin;
+            if g.state.third_cam.third_person {
+                // `CL_CameraOffset`: behind the eye along the camera angles, looking along them.
+                let (origin, angles) = g
+                    .state
+                    .third_cam
+                    .view_from_eye([cam.position.x, cam.position.y, cam.position.z]);
+                cam.position = glam::Vec3::new(origin[0], origin[1], origin[2]);
+                cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
+                cam.yaw_deg = angles[1].rem_euclid(360.0);
+            }
             cam.pitch_deg =
-                (cam.pitch_deg + v.punch.x + v.shake_angles.x + idle.pitch).clamp(-89.0, 89.0);
-            cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y + idle.yaw).rem_euclid(360.0);
+                (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
+            cam.yaw_deg = (cam.yaw_deg + v.punch.y + idle.yaw).rem_euclid(360.0);
             let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
                 80.0
             } else {
                 0.0
             };
-            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_angles.z + idle.roll)
+            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll)
                 .clamp(-90.0, 90.0);
         }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
@@ -1137,6 +1147,16 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         });
         r.sync_modern_graphics(&state.cvars);
         r.set_entity_scene(scene);
+        r.set_screen_fade(
+            cs_client::view_effects::evaluate_screen_fade(
+                state.screen_fade().as_ref(),
+                state.session_time(),
+            )
+            .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
+                rgba: e.rgba,
+                modulate: e.modulate,
+            }),
+        );
         let vm_ref = viewmodel_inst
             .as_ref()
             .map(

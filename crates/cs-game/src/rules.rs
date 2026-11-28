@@ -1991,6 +1991,16 @@ pub(crate) fn go_to_intermission(g: &mut GameState, eng: &mut EngineApi<'_>) {
         // Intermission has already been triggered, so ignore.
         return;
     }
+    // mp.dll `GoToIntermission` (0x10088580): the final scores go to the server log first.
+    eng.log_print(&format!(
+        "Team \"CT\" scored \"{}\" with \"{}\" players\n",
+        g.num_ct_wins as i16, g.rules.num_ct
+    ));
+    eng.log_print(&format!(
+        "Team \"TERRORIST\" scored \"{}\" with \"{}\" players\n",
+        g.num_terrorist_wins as i16, g.rules.num_terrorist
+    ));
+    // Only a career match also sends `MATCH` messages and runs `setpause`; there is no unpause.
     eng.send(MsgDest::All, &[svc::INTERMISSION]);
     let chat_time = clamp_chat_time(eng);
     let now = eng.time();

@@ -375,6 +375,8 @@ pub struct Cs16App {
     paused_plaque: Option<Option<PausedPlaque>>,
     overview_map_name: String,
     scoreboard_toggled: bool,
+    /// `CAM_Think` state (`thirdperson` / `firstperson`).
+    third_cam: cs_clientcore::camera::CameraState,
     startup_ui_applied: bool,
     in_game_frames: u64,
 
@@ -639,6 +641,7 @@ impl Cs16App {
             paused_plaque: None,
             overview_map_name: String::new(),
             scoreboard_toggled: false,
+            third_cam: cs_clientcore::camera::CameraState::default(),
             startup_ui_applied: false,
             in_game_frames: 0,
             start_time: now,
@@ -1512,6 +1515,28 @@ impl Cs16App {
     }
 
     /// Moves what the HUD state collects into the timed logs the HUD draws.
+    /// `CAM_Think` (client.dll `0x10059cd0`): runs the `thirdperson` / `firstperson` commands,
+    /// the `+cam*` keys and writes the camera cvars back. The cursor is captured while playing,
+    /// so `+cammousemove` / `+camdistance` see no mouse offset.
+    fn think_third_person_camera(&mut self) {
+        let view = [self.camera.pitch_deg, self.camera.yaw_deg, 0.0];
+        let max_clients = u32::from(self.session.max_clients());
+        let actions = &self.input_state.active_actions;
+        self.third_cam.think_with_registry(
+            &mut self.cvars,
+            |n| actions.contains(n),
+            max_clients,
+            view,
+        );
+    }
+
+    /// `gHUD.m_iIntermission`: `svc_intermission` / `svc_finale` / `svc_cutscene` arrived.
+    fn hud_intermission(&mut self) -> bool {
+        self.session
+            .with_hud_mut(|hud| hud.intermission)
+            .unwrap_or(false)
+    }
+
     fn collect_hud_feeds(&mut self, now: f64) {
         let loc = self.loc.as_ref();
         let titles = Some(&self.titles);
@@ -2790,12 +2815,19 @@ impl Cs16App {
             return true;
         }
         self.sync_client_cvars_to_session(false);
+        // The stufftext command buffer resolves the user's aliases (`alias` / `+alias`).
+        self.session.set_aliases(self.cvars.alias_pairs());
 
         // 1. Apply pending server-forced view angles, keyboard turn/look, and latest raw mouse
         //    `dx/dy` immediately before `queue_usercmd` so this frame's motion hits same-frame!
         self.cvars.set_forward_unknown(self.session.is_active());
         self.apply_view_angle_updates();
-        if self.wants_mouse_capture() {
+        if self.hud_intermission() {
+            // The map is over: the view is the intermission camera, mouse and keyboard look
+            // are frozen (the motion is dropped, not queued for after the intermission).
+            self.pending_mouse_delta = (0.0, 0.0);
+            self.prev_mouse_delta = (0.0, 0.0);
+        } else if self.wants_mouse_capture() {
             let klook_params = KeyboardLookParams {
                 dt,
                 yawspeed: finite_or(self.cvars.get_f32("cl_yawspeed"), 210.0),
@@ -2808,8 +2840,9 @@ impl Cs16App {
                 .apply_keyboard_angles(&mut self.camera, &klook_params);
             self.sample_accumulated_mouse_delta();
         }
+        self.think_third_person_camera();
         self.queue_usercmd(f64::from(dt));
-        let timescale = finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
+        let timescale =finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
         self.session.advance(f64::from(dt * timescale));
         self.apply_view_angle_updates();
 
@@ -2960,8 +2993,10 @@ impl Cs16App {
             self.last_log_seen = total_logs;
         }
         let in_game = self.is_in_game();
+        // `CHudScoreboard`: the scoreboard is shown for the whole intermission.
         let show_scores = (self.input_state.active_actions.contains("showscores")
-            || self.scoreboard_toggled)
+            || self.scoreboard_toggled
+            || self.hud_intermission())
             && in_game
             && !self.menu_ui.visible;
         let master = finite_or(self.cvars.get_f32("volume"), 1.0).clamp(0.0, 1.0);
@@ -3588,7 +3623,9 @@ impl Cs16App {
                 now: sess_now_pre,
                 frametime: f64::from(dt),
                 right_hand: self.cvars.get_bool("cl_righthand"),
-                draw_viewmodel: self.cvars.get_bool("r_drawviewmodel"),
+                // `V_CalcIntermissionRefdef` clears the view model during the intermission.
+                draw_viewmodel: self.cvars.get_bool("r_drawviewmodel") && !self.hud_intermission(),
+                third_person: self.third_cam.third_person,
                 default_fov,
                 viewmodel_fov: finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0)
                     .clamp(50.0, 120.0),
@@ -4779,6 +4816,15 @@ impl Cs16App {
         rt.renderer.sync_swapchain_latency(gl_vsync, gl_lowlatency);
         rt.renderer.sync_modern_graphics(&self.cvars);
         rt.renderer.set_entity_scene(scene_for_frame);
+        let screen_fade_draw = self
+            .session
+            .with_hud(|h| cs_client::view_effects::evaluate_screen_fade(h.screen_fade.as_ref(), sess_now))
+            .flatten()
+            .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
+                rgba: e.rgba,
+                modulate: e.modulate,
+            });
+        rt.renderer.set_screen_fade(screen_fade_draw);
 
         let mut render_cam = self.camera.clone();
         let mut fov = default_fov;
@@ -4808,15 +4854,17 @@ impl Cs16App {
                 render_cam.yaw_deg = finite_or(ang.y, 0.0).rem_euclid(360.0);
                 render_cam.roll_deg = finite_or(ang.z, 0.0).clamp(-90.0, 90.0);
             } else {
-                render_cam.position.z += finite_or(v.shake_z, 0.0);
+                render_cam.position += Vec3::new(
+                    finite_or(v.shake_origin.x, 0.0),
+                    finite_or(v.shake_origin.y, 0.0),
+                    finite_or(v.shake_origin.z, 0.0),
+                );
                 render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
                     + punch_x
-                    + finite_or(v.shake_angles.x, 0.0)
                     + idle.pitch)
                     .clamp(-89.0, 89.0);
                 render_cam.yaw_deg = (finite_or(render_cam.yaw_deg, 0.0)
                     + punch_y
-                    + finite_or(v.shake_angles.y, 0.0)
                     + idle.yaw)
                     .rem_euclid(360.0);
                 let death_roll = if !alive
@@ -4832,9 +4880,19 @@ impl Cs16App {
                 render_cam.roll_deg = (punch_z
                     + finite_or(v.roll_deg, 0.0)
                     + death_roll
-                    + finite_or(v.shake_angles.z, 0.0)
+                    + finite_or(v.shake_roll, 0.0)
                     + idle.roll)
                     .clamp(-90.0, 90.0);
+            }
+            if self.third_cam.third_person && v.view_angles_override.is_none() {
+                // `CL_CameraOffset`: the view sits `cam_ofs[2]` behind the eye along the camera
+                // angles and looks along them (no world trace: the camera can clip walls).
+                let eye = render_cam.position;
+                let (origin, angles) = self.third_cam.view_from_eye([eye.x, eye.y, eye.z]);
+                render_cam.position = Vec3::new(origin[0], origin[1], origin[2]);
+                render_cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
+                render_cam.yaw_deg = angles[1].rem_euclid(360.0);
+                render_cam.roll_deg = 0.0;
             }
             let base_fov = finite_or(v.fov, default_fov).clamp(10.0, 120.0);
             fov = (base_fov + finite_or(v.underwater_fov_delta, 0.0)).clamp(10.0, 120.0);
@@ -6296,7 +6354,7 @@ fn classify_shell_command(cmd: &ConsoleCommand) -> Option<ShellStuffAction> {
         {
             Some(ShellStuffAction::Cd(cmd.args.clone()))
         }
-        "spk" | "play" => {
+        "spk" | "speak" | "play" => {
             if cmd.args.len() != 1 {
                 return None;
             }
@@ -6308,7 +6366,7 @@ fn classify_shell_command(cmd: &ConsoleCommand) -> Option<ShellStuffAction> {
             {
                 return None;
             }
-            if cmd.name.eq_ignore_ascii_case("spk")
+            if (cmd.name.eq_ignore_ascii_case("spk") || cmd.name.eq_ignore_ascii_case("speak"))
                 && !sample.to_ascii_lowercase().ends_with(".wav")
             {
                 Some(ShellStuffAction::SpeakSentence(sample.to_string()))

@@ -23,11 +23,13 @@ pub mod predict;
 pub mod rcon;
 pub mod resources;
 pub mod sound;
+pub mod camera;
 pub mod tempents;
 pub mod weapons_predict;
 
 pub use commands::{
     CMD_FILTERABLE, CMD_PRIVILEGED, CMD_STUFFTEXT_OK, CommandRegistry, ConsoleCommand,
+    stufftext_allowed,
 };
 pub use connection::{
     CONSISTENCY_REASON, ConnState, ConnStats, Connection, ConnectionConfig, ConsistencyPolicy,

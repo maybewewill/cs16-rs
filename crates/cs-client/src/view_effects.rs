@@ -2,18 +2,15 @@
 //! - View bob (`cl_bob`, `cl_bobcycle`, `cl_bobup` -> `V_CalcBob`)
 //! - Strafe view roll (`cl_rollangle`, `cl_rollspeed` -> `V_CalcRoll`)
 //! - Weapon viewmodel lag/sway (`cl_viewmodel_lag` -> `V_CalcViewModelLag`)
-//! - `ScreenShake` procedural pitch/yaw/roll jitter
-//! - `ScreenFade` (`FFADE_IN`, `FFADE_OUT`, `FFADE_MODULATE`, `FFADE_STAYOUT`, `FFADE_PURGE`)
+//! - `ScreenShake` engine shake (view-origin offset + roll, `pfnApplyShake`)
+//! - `ScreenFade` (`FFADE_IN`, `FFADE_OUT`, `FFADE_MODULATE`, `FFADE_STAYOUT`, `FFADE_LONGFADE`)
 //! - Underwater color tint and FOV sinusoidal warp (`CONTENTS_WATER` / `SLIME` / `LAVA`)
 
 use cs_clientcore::hud::{
-    FFADE_MODULATE, FFADE_OUT, FFADE_PURGE, FFADE_STAYOUT, ScreenFade, ScreenShake,
+    FFADE_LONGFADE, FFADE_MODULATE, FFADE_OUT, FFADE_STAYOUT, ScreenFade, ScreenShake,
 };
 use cs_pm::collision::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER};
 use glam::Vec3;
-
-/// GoldSrc fixed-point `1 << 12` (4096) scale for `ScreenFade` & `ScreenShake`.
-const FIXED_12: f32 = 4096.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BobParams {
@@ -173,27 +170,11 @@ impl ViewModelLagState {
     }
 }
 
-/// Evaluate active `ScreenShake` `(pitch_deg, yaw_deg, roll_deg, z_offset)` jitter.
-pub fn calc_screen_shake(shake: Option<&ScreenShake>, now: f64) -> (Vec3, f32) {
-    let Some(s) = shake else {
-        return (Vec3::ZERO, 0.0);
-    };
-    let dur = f64::from(s.duration) / f64::from(FIXED_12);
-    if dur <= 0.0 || now < s.started_at || now > s.started_at + dur {
-        return (Vec3::ZERO, 0.0);
-    }
-    let elapsed = now - s.started_at;
-    let frac = (1.0 - elapsed / dur).clamp(0.0, 1.0) as f32;
-    let amp = (f32::from(s.amplitude) / FIXED_12) * frac;
-    let freq = (f32::from(s.frequency) / FIXED_12 * 100.0).max(4.0);
-    let t = now as f32 * freq;
-    let angles = Vec3::new(
-        t.sin() * amp * 0.5,
-        (t * 1.3 + 0.7).cos() * amp * 0.5,
-        (t * 1.7 + 1.4).sin() * amp * 0.35,
-    );
-    let z = (t * 2.1).cos() * amp * 0.6;
-    (angles, z)
+/// The view-origin offset and roll `pfnApplyShake( vieworg, viewangles, 1.0 )` adds
+/// (`(origin_offset, roll_deg)`), from the engine shake state [`ScreenShake`] already updated
+/// for this frame.
+pub fn calc_screen_shake(shake: &ScreenShake) -> (Vec3, f32) {
+    (Vec3::from(shake.applied_offset), shake.applied_roll)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -202,51 +183,75 @@ pub struct EvaluatedScreenFade {
     pub modulate: bool,
 }
 
-/// Evaluate active `ScreenFade` with `FFADE_IN`, `FFADE_OUT`, `FFADE_MODULATE`, `FFADE_STAYOUT`,
-/// and `FFADE_PURGE` semantics (`color` normalized 0..1).
+/// Evaluate the engine's `ScreenFade` (hw.dll `0x10232160` message, `0x102316a0` alpha,
+/// `0x10243ea0` draw). `FFADE_LONGFADE` (8) makes `duration` / `hold_time` 8.8 instead of 4.12
+/// fixed point. For `FFADE_MODULATE` the returned `rgba` is the per-channel multiplier of the
+/// destination (`(alpha * (c - 255) + 65025) >> 8`, alpha 1.0); otherwise colour and alpha.
 pub fn evaluate_screen_fade(fade: Option<&ScreenFade>, now: f64) -> Option<EvaluatedScreenFade> {
     let f = fade?;
-    if f.flags & FFADE_PURGE != 0 {
-        return None;
-    }
     let stayout = f.flags & FFADE_STAYOUT != 0;
     let fade_out = f.flags & FFADE_OUT != 0;
     let modulate = f.flags & FFADE_MODULATE != 0;
-    let dur = f64::from(f.duration) / f64::from(FIXED_12);
-    let hold = f64::from(f.hold_time) / f64::from(FIXED_12);
-    let elapsed = (now - f.started_at).max(0.0);
-
-    let alpha_frac = if fade_out {
-        if dur <= 0.0 {
-            if stayout || elapsed <= hold { 1.0 } else { 0.0 }
-        } else if elapsed < dur {
-            (elapsed / dur).clamp(0.0, 1.0)
-        } else if stayout || elapsed <= dur + hold {
-            1.0
-        } else {
-            0.0
-        }
-    } else if elapsed < hold {
-        1.0
-    } else if dur > 0.0 && elapsed < hold + dur {
-        (1.0 - (elapsed - hold) / dur).clamp(0.0, 1.0)
+    let scale = if f.flags & FFADE_LONGFADE != 0 {
+        256.0
     } else {
-        0.0
+        4096.0
     };
-
-    if alpha_frac <= 0.001 {
+    let dur = f64::from(f.duration) / scale;
+    let hold = f64::from(f.hold_time) / scale;
+    let alpha = f64::from(f.color[3]);
+    let start = f.started_at;
+    // Message handler: a zero duration leaves the speed at 0 and the times unset.
+    let (speed, fade_end, fade_reset, total_end) = if f.duration == 0 {
+        (0.0, dur, 0.0, hold)
+    } else if !fade_out {
+        let total = hold + start;
+        (alpha / dur, total + dur, 0.0, total)
+    } else {
+        let end = dur + start;
+        (-alpha / dur, end, end, end + hold)
+    };
+    // `sub_102316A0`.
+    if now > total_end && now > fade_end && !stayout {
         return None;
     }
-    let a = (f32::from(f.color[3]) / 255.0) * alpha_frac as f32;
-    Some(EvaluatedScreenFade {
-        rgba: [
-            f32::from(f.color[0]) / 255.0,
-            f32::from(f.color[1]) / 255.0,
-            f32::from(f.color[2]) / 255.0,
-            a.clamp(0.0, 1.0),
-        ],
-        modulate,
-    })
+    let level = if !stayout {
+        let mut v = (fade_end - now) * speed;
+        if fade_out {
+            v += alpha;
+        }
+        v
+    } else if !fade_out || fade_reset <= now {
+        alpha
+    } else {
+        (fade_reset - now) * speed + alpha
+    };
+    let a = if (level as i32) <= i32::from(f.color[3]) {
+        (level as i32).max(0)
+    } else {
+        i32::from(f.color[3])
+    };
+    if a <= 0 {
+        return None;
+    }
+    if modulate {
+        let mul =
+            |c: u8| ((a * (i32::from(c) - 255) + 65025) >> 8).clamp(0, 255) as f32 / 255.0;
+        Some(EvaluatedScreenFade {
+            rgba: [mul(f.color[0]), mul(f.color[1]), mul(f.color[2]), 1.0],
+            modulate,
+        })
+    } else {
+        Some(EvaluatedScreenFade {
+            rgba: [
+                f32::from(f.color[0]) / 255.0,
+                f32::from(f.color[1]) / 255.0,
+                f32::from(f.color[2]) / 255.0,
+                a as f32 / 255.0,
+            ],
+            modulate,
+        })
+    }
 }
 
 /// Stateful GoldSrc stair smoothing (`V_CalcFirstPersonView` `FUN_1006ab20`).
@@ -354,16 +359,15 @@ mod tests {
         let off = lag.update(Vec3::new(0.8, 0.6, 0.0), 0.016, 1.0);
         assert!(off.length() > 0.0 && off.length() <= 1.5);
 
-        let shake = ScreenShake {
-            amplitude: 4096 * 4,
-            duration: 4096,
-            frequency: 4096 * 2,
-            started_at: 10.0,
-        };
-        let (ang, z) = calc_screen_shake(Some(&shake), 10.25);
-        assert!(ang.length() > 0.0 || z.abs() > 0.0);
-        let (ang_end, _) = calc_screen_shake(Some(&shake), 12.0);
-        assert_eq!(ang_end, Vec3::ZERO);
+        let mut shake = ScreenShake::default();
+        shake.message(4096 * 4, 4096, 256 * 2, 10.0);
+        let mut rng = cs_clientcore::tempents::FxRandom::new(7);
+        shake.update(10.25, 0.016, &mut rng);
+        let (off, roll) = calc_screen_shake(&shake);
+        assert!(off.length() > 0.0 || roll.abs() > 0.0);
+        shake.update(12.0, 0.016, &mut rng);
+        let (off_end, roll_end) = calc_screen_shake(&shake);
+        assert_eq!((off_end, roll_end), (Vec3::ZERO, 0.0));
     }
 
     #[test]
@@ -372,12 +376,16 @@ mod tests {
             duration: 4096 * 2,
             hold_time: 4096,
             flags: FFADE_MODULATE,
-            color: [255, 255, 255, 200],
+            color: [255, 128, 0, 200],
             started_at: 5.0,
         };
         let ev = evaluate_screen_fade(Some(&fade_in), 5.5).expect("hold");
         assert!(ev.modulate);
-        assert!((ev.rgba[3] - 200.0 / 255.0).abs() < 1e-3);
+        // Multiplicative: `(200 * (c - 255) + 65025) >> 8` per channel, alpha 1.
+        assert_eq!(ev.rgba[3], 1.0);
+        assert!((ev.rgba[0] - 255.0 / 255.0).abs() < 1e-3 || ev.rgba[0] > 0.99);
+        assert!((ev.rgba[1] - (((200 * (128 - 255) + 65025) >> 8) as f32 / 255.0)).abs() < 1e-3);
+        assert!((ev.rgba[2] - (((200 * (0 - 255) + 65025) >> 8) as f32 / 255.0)).abs() < 1e-3);
         assert!(evaluate_screen_fade(Some(&fade_in), 9.0).is_none());
 
         let fade_out = ScreenFade {
@@ -538,5 +546,63 @@ mod tests {
         assert!(close(left.z_axis, right.z_axis));
         assert!(close(left.w_axis, right.w_axis), "same origin");
         assert!(close(left.y_axis, -right.y_axis), "Y is the mirrored axis");
+    }
+
+    #[test]
+    fn gap_155_fade_alpha_follows_hw_dll_formula() {
+        // FFADE_IN: hold 1 s at full alpha, then linear to 0 over 2 s.
+        let f = ScreenFade {
+            duration: 2 * 4096,
+            hold_time: 4096,
+            flags: 0,
+            color: [255, 0, 0, 200],
+            started_at: 10.0,
+        };
+        let a = |t: f64| evaluate_screen_fade(Some(&f), t).map_or(0.0, |e| e.rgba[3] * 255.0);
+        assert!((a(10.5) - 200.0).abs() < 1.5);
+        assert!((a(12.0) - 100.0).abs() < 1.5);
+        assert_eq!(a(13.5), 0.0);
+        // FFADE_LONGFADE reads duration / hold as 8.8: 512/256 = 2 s, 256/256 = 1 s.
+        let long = ScreenFade {
+            duration: 512,
+            hold_time: 256,
+            flags: FFADE_LONGFADE,
+            ..f
+        };
+        let l = |t: f64| evaluate_screen_fade(Some(&long), t).map_or(0.0, |e| e.rgba[3] * 255.0);
+        assert!((l(12.0) - 100.0).abs() < 1.5);
+        assert_eq!(l(13.5), 0.0);
+        // FFADE_OUT | FFADE_STAYOUT ramps up over the duration, then stays at full alpha.
+        let out = ScreenFade {
+            duration: 4096,
+            hold_time: 0,
+            flags: FFADE_OUT | FFADE_STAYOUT,
+            ..f
+        };
+        let o = |t: f64| evaluate_screen_fade(Some(&out), t).map_or(0.0, |e| e.rgba[3] * 255.0);
+        assert_eq!(o(10.0), 0.0);
+        assert!((o(10.5) - 100.0).abs() < 1.5);
+        assert!((o(500.0) - 200.0).abs() < 1.0);
+        // The retail engine has no purge flag: 0x10 changes nothing.
+        let purge = ScreenFade { flags: 0x10, ..f };
+        assert!(evaluate_screen_fade(Some(&purge), 10.5).is_some());
+    }
+
+    #[test]
+    fn gap_155_modulate_fade_returns_a_per_channel_multiplier() {
+        let f = ScreenFade {
+            duration: 4096,
+            hold_time: 4096,
+            flags: FFADE_MODULATE,
+            color: [0, 128, 255, 255],
+            started_at: 0.0,
+        };
+        let e = evaluate_screen_fade(Some(&f), 0.5).unwrap();
+        assert!(e.modulate);
+        // alpha 255: (255 * (c - 255) + 65025) >> 8 = c * 255 / 256 (rounded down).
+        assert_eq!(e.rgba[3], 1.0);
+        assert_eq!(e.rgba[0], 0.0);
+        assert!((e.rgba[1] - 127.0 / 255.0).abs() < 2.0 / 255.0);
+        assert!(e.rgba[2] > 0.99);
     }
 }

@@ -688,10 +688,25 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         fired0[0].fx,
         EventFx::CreateSmoke { first: true, .. }
     ));
-    assert_eq!(fx.tempents.active_smoke_puff_count(), 20);
+    // GAP-118: the retail burst is 18 `CPartSmokeGrenade` puffs thrown outward.
+    assert_eq!(fx.tempents.active_smoke_puff_count(), 18);
 
-    // Follow-up SG_Smoke event (`iparam2 = 4`, `bparam2 = 0` on wire) sustains opacity with a
-    // small incremental puff burst (not respawning a full duplicate 20-puff cloud!).
+    // The first think of the puffs (0.001 s after the burst) makes the flagged one spawn the 19
+    // stationary puffs of the second ring.
+    let mut sounds = fx.sounds.clone();
+    fx.tempents.update(
+        TempEntClock {
+            time: 10.05,
+            frametime: 0.05,
+            gravity: 800.0,
+        },
+        &cs_clientcore::NoWorld,
+        &mut fx.rng,
+        &mut sounds,
+    );
+    assert_eq!(fx.tempents.active_smoke_puff_count(), 18 + 19);
+
+    // Follow-up SG_Smoke events keep adding their own small puff tick.
     let env1 = FxEnv::new(11.0, &precache, &ents, &cs_clientcore::NoWorld);
     fx.events.queue(
         fev::SERVER,
@@ -712,87 +727,63 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         fired1[0].fx,
         EventFx::CreateSmoke { first: false, .. }
     ));
-    let count_after_followup = fx.tempents.active_smoke_puff_count();
-    assert!(
-        (21..=26).contains(&count_after_followup),
-        "follow-up SG_Smoke tick should sustain cloud without respawning 20 puffs; got {count_after_followup}"
-    );
+    assert!(fx.tempents.active_smoke_puff_count() > 18 + 19);
 
-    // Verify 32-bit grey alpha layering (not additive white) and ~115-130 u effective cloud radius.
+    // Retail puffs: grey 155..175 alpha sprites, 175..225 units wide (64 pixel sprite).
     for t in fx.tempents.active() {
         assert_eq!(t.model, ModelRef::Client(GAS_PUFF_SPRITE));
         assert_eq!(t.render_mode, RenderMode::TransAlpha);
-        assert!(t.render_color[0] >= 100 && t.render_color[0] <= 145);
-        let horiz = Vec3::new(
-            t.origin.x - burst_origin.x,
-            t.origin.y - burst_origin.y,
-            0.0,
-        )
-        .length();
-        assert!(
-            horiz <= 135.0,
-            "puff center within ~130 u smoke radius: {horiz}"
-        );
-        assert!(t.scale >= 2.5 && t.scale <= 3.3, "scale={}", t.scale);
+        if t.smoke.is_some() {
+            assert!((155..=175).contains(&t.render_color[0]));
+            assert!(t.scale >= 175.0 / 64.0 && t.scale <= 225.0 / 64.0, "scale={}", t.scale);
+        }
     }
 
-    // Hold for 25s (at t = 34.5 -> 24.5s elapsed, still full 255), fade over 25..30s (at t = 37.5 -> ~half).
-    fx.tempents.update(
-        TempEntClock {
-            time: 34.5,
-            frametime: 1.0,
-            gravity: 800.0,
-        },
-        &cs_clientcore::NoWorld,
-        &mut fx.rng,
-        &mut fx.sounds,
-    );
-    assert_eq!(fx.tempents.active_smoke_puff_count(), 20);
+    // The 20 s burst puffs are gone by t = 40; the 30 s second ring is gone by t = 45.
+    let mut now = 11.0;
+    while now < 41.0 {
+        now += 0.1;
+        fx.tempents.update(
+            TempEntClock {
+                time: now,
+                frametime: 0.1,
+                gravity: 800.0,
+            },
+            &cs_clientcore::NoWorld,
+            &mut fx.rng,
+            &mut sounds,
+        );
+    }
     assert!(
         fx.tempents
             .active()
             .iter()
-            .all(|t| (t.render_amt - 255.0).abs() < 1e-3)
+            .filter(|t| t.smoke.is_some())
+            .all(|t| t.smoke.as_ref().unwrap().stationary)
     );
-
-    fx.tempents.update(
-        TempEntClock {
-            time: 37.5,
-            frametime: 2.5,
-            gravity: 800.0,
-        },
-        &cs_clientcore::NoWorld,
-        &mut fx.rng,
-        &mut fx.sounds,
-    );
-    assert!(
-        fx.tempents
-            .active()
-            .iter()
-            .all(|t| t.render_amt > 100.0 && t.render_amt < 150.0)
-    );
-
-    // Expire after 30s.
-    fx.tempents.update(
-        TempEntClock {
-            time: 40.1,
-            frametime: 0.1,
-            gravity: 800.0,
-        },
-        &cs_clientcore::NoWorld,
-        &mut fx.rng,
-        &mut fx.sounds,
-    );
+    while now < 60.0 {
+        now += 0.1;
+        fx.tempents.update(
+            TempEntClock {
+                time: now,
+                frametime: 0.1,
+                gravity: 800.0,
+            },
+            &cs_clientcore::NoWorld,
+            &mut fx.rng,
+            &mut sounds,
+        );
+    }
     assert_eq!(fx.tempents.active_smoke_puff_count(), 0);
 
-    // Check max_smokepuffs and fastsprites caps.
+    // `max_smokepuffs` caps the pool.
     fx.set_smoke_cvars(12, 0);
-    let env_cap = FxEnv::new(50.0, &precache, &ents, &cs_clientcore::NoWorld);
+    let env_cap = FxEnv::new(70.0, &precache, &ents, &cs_clientcore::NoWorld);
     fx.events.queue(
         fev::SERVER,
         1,
         0.0,
-        50.0,
+        70.0,
         EventArgs {
             origin: burst_origin,
             iparam2: 1,

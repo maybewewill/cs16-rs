@@ -889,3 +889,32 @@ fn spectating_in_the_freeze_period_gives_up_the_inventory() {
         "`CurWeapon 0 0 0` of RemoveAllItems: {weapon_messages:?}"
     );
 }
+
+#[test]
+fn gap_256_the_intermission_logs_the_final_team_scores_like_mp_dll() {
+    let mut b = match_under_way(3, &[0], &[1]);
+    b.server.logger_mut().enabled = true;
+    b.run(|_, eng| {
+        eng.set_cvar("mp_maxrounds", "1");
+        eng.set_cvar("mp_chattime", "10");
+    });
+    b.step(frames(1.2));
+    kill_player(&mut b, 1);
+    b.step(frames(5.5));
+    assert!(rules(&b).game_over());
+    let history: Vec<String> = b.server.logger().history.iter().cloned().collect();
+    let ct = history
+        .iter()
+        .position(|l| l.contains("Team \"CT\" scored \"0\" with \"1\" players"));
+    let t = history
+        .iter()
+        .position(|l| l.contains("Team \"TERRORIST\" scored \"1\" with \"1\" players"));
+    assert!(ct.is_some() && t.is_some(), "{history:?}");
+    assert!(ct < t, "CT line comes first: {history:?}");
+    // Logged exactly once for the one intermission.
+    assert_eq!(
+        history.iter().filter(|l| l.contains("scored")).count(),
+        2,
+        "{history:?}"
+    );
+}

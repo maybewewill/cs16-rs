@@ -572,6 +572,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("spec_mode", "Switch spectator camera mode"),
     ("spec_toggleinset", "Step the spectator picture-in-picture inset"),
     ("spec_menu", "Show or hide spectator menu bar"),
+    ("thirdperson", "Switch to the third-person camera (single-player only)"),
+    ("firstperson", "Switch back to the first-person view"),
     ("toggleconsole", "Open or close the developer console"),
     ("cancelselect", "Toggle pause menu"),
     ("new", "Protocol 48 signon stage 1 command"),
@@ -1067,6 +1069,11 @@ impl CVarRegistry {
 
     pub fn clear_dirty(&mut self) {
         self.dirty = false;
+    }
+
+    /// The `alias` table as `(name, body)` pairs.
+    pub fn alias_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.aliases.iter().map(|(n, b)| (n.as_str(), b.as_str()))
     }
 
     pub fn log_lines(&self) -> &VecDeque<ConsoleLine> {
@@ -1937,6 +1944,13 @@ impl CVarRegistry {
                     .and_then(|s| s.parse::<i32>().ok())
                     .is_some_and(|v| v != 0);
                 self.set("_cl_addons_folder", if on { "1" } else { "0" });
+            }
+            // client.dll `0x10059790`: both only set `cam_command`; `CAM_Think` acts on it.
+            "thirdperson" => {
+                self.set("cam_command", "1");
+            }
+            "firstperson" => {
+                self.set("cam_command", "2");
             }
             "toggleconsole" => actions.push(EngineAction::ToggleConsole),
             "cancelselect" => actions.push(EngineAction::ToggleMenu),
@@ -3023,5 +3037,32 @@ mod tests {
         // A missing argument prints the usage and queues nothing.
         assert!(reg.execute_script("dem_jump").is_empty());
         assert!(reg.execute_script("dem_speed fast").is_empty());
+    }
+
+    #[test]
+    fn gap_156_camera_cvars_have_client_dll_defaults_and_commands_set_cam_command() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        for (name, value) in [
+            ("cam_command", "0"),
+            ("cam_snapto", "0"),
+            ("cam_idealyaw", "90"),
+            ("cam_idealpitch", "0"),
+            ("cam_idealdist", "64"),
+            ("c_maxpitch", "90.0"),
+            ("c_minpitch", "0.0"),
+            ("c_maxyaw", "135.0"),
+            ("c_minyaw", "-135.0"),
+            ("c_maxdistance", "200.0"),
+            ("c_mindistance", "30.0"),
+        ] {
+            assert_eq!(reg.get_str(name), value, "{name}");
+        }
+        assert!(reg.execute_script("thirdperson").is_empty());
+        assert_eq!(reg.get_str("cam_command"), "1");
+        reg.execute_script("firstperson");
+        assert_eq!(reg.get_str("cam_command"), "2");
+        // The hold keys are input actions.
+        let actions = reg.execute_script("+camin; +campitchup");
+        assert_eq!(actions.len(), 2);
     }
 }
