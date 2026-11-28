@@ -384,6 +384,11 @@ impl Default for BotManager {
 }
 
 impl BotManager {
+    /// `CBasePlayer::IsBot()` (the virtual only a ZBot answers `true` to) for `slot`.
+    pub(crate) fn is_zbot(&self, slot: u8) -> bool {
+        self.slots.get(usize::from(slot)).is_some_and(Option::is_some)
+    }
+
     pub(crate) fn reset(&mut self) {
         let quota_enabled = self.quota_enabled;
         let settings = self.settings.clone();

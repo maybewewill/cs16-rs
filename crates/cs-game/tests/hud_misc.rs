@@ -821,3 +821,39 @@ fn the_radar_is_sent_at_most_once_a_second() {
     hop(&mut b, 1300.0);
     assert_eq!(radars(&b), 2);
 }
+
+/// GAP-238: `CBasePlayer::Radio` (mp.dll 0x1009d140) tests an observer's target only by team
+/// (`target->m_iTeam == m_iTeam`): a target with `FL_DORMANT` set is still heard through, and
+/// the split between players and observers is `CBasePlayer::IsPlayer()` (`!FL_SPECTATOR`), not
+/// `IsAlive()`: the observer hears, the dead non-observer teammate hears.
+#[test]
+fn gap_238_observer_hears_its_dormant_targets_team_and_the_split_is_is_player_not_is_alive() {
+    let mut b = late_probe_watches("4");
+    for _ in 0..6 {
+        if probe_vars(&mut b) == (4, 3) {
+            break;
+        }
+        pump(&mut b, 0, 30);
+        b.run(|game, eng| game.client_command(eng, 0, &["follownext".into()]));
+    }
+    assert_eq!(probe_vars(&mut b), (4, 3));
+    // The followed player (edict 3) is flagged dormant: retail does not look at that.
+    b.run(|_, eng| {
+        let target = eng.client_edict(2);
+        eng.ent_mut(target).unwrap().flags |= cs_engine::consts::FL_DORMANT;
+    });
+    wait_out_radio(&mut b);
+    let got = send(&mut b, 2, "coverme");
+    assert_eq!(
+        audio(&got).len(),
+        1,
+        "the observer still hears the team of a dormant target"
+    );
+    b.run(|_, eng| {
+        let target = eng.client_edict(2);
+        eng.ent_mut(target).unwrap().flags &= !cs_engine::consts::FL_DORMANT;
+    });
+    // An enemy of the target still does not reach the observer.
+    wait_out_radio(&mut b);
+    assert!(audio(&send(&mut b, 1, "coverme")).is_empty());
+}

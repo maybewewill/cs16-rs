@@ -224,7 +224,7 @@ impl EngineApi<'_> {
         self.precache.model_index(name)
     }
 
-    /// `MODEL_FRAMES`: number of frames in precached sprite `index` (1 if unknown or non-sprite).
+    /// `MODEL_FRAMES`: frames of precached sprite `index`, body variations of a studio model (1 if unknown).
     pub fn model_frames(&self, index: u16) -> u32 {
         self.precache.model_frames(index)
     }
@@ -301,6 +301,31 @@ impl EngineApi<'_> {
         match self.map.collision() {
             Some(c) => c.trace_world(start, end, hull),
             None => TraceResult::clear(end),
+        }
+    }
+
+    /// `tr.fInOpen && tr.fInWater` of a point trace from `start` to `end` through the world:
+    /// the line crosses both air and liquid (`false` without collision data or outside the
+    /// world).
+    pub fn line_crosses_open_and_water(&self, start: Vec3, end: Vec3) -> bool {
+        if !in_world(start) || !in_world(end) {
+            return false;
+        }
+        self.map
+            .collision()
+            .is_some_and(|c| c.line_crosses_open_and_water(start, end))
+    }
+
+    /// Whether the leaf of `target` is in the potentially visible set of the leaf of `source`
+    /// (`Mod_LeafPVS`, as `PF_checkclient_I` and `PF_FindClientInPvs` test it). `true` where the
+    /// map has no visibility data or a point is in solid or outside the world (leaf 0).
+    pub fn point_in_pvs_of(&self, source: Vec3, target: Vec3) -> bool {
+        if !source.is_finite() || !target.is_finite() {
+            return false;
+        }
+        match self.map.pvs_row(source) {
+            Some(row) => self.map.pvs_row_contains(row, target),
+            None => true,
         }
     }
 
