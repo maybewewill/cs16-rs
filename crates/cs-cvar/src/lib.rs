@@ -3042,7 +3042,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn gap_248_cancelselect_command_and_escape_bind_dispatch_toggle_menu() {
         let mut reg = CVarRegistry::new_with_defaults();
         assert!(
@@ -3093,7 +3092,9 @@ mod tests {
                 pressed: false,
             }]
         );
-=======
+    }
+
+    #[test]
     fn gap_156_camera_cvars_have_client_dll_defaults_and_commands_set_cam_command() {
         let mut reg = CVarRegistry::new_with_defaults();
         for (name, value) in [
@@ -3118,6 +3119,5 @@ mod tests {
         // The hold keys are input actions.
         let actions = reg.execute_script("+camin; +campitchup");
         assert_eq!(actions.len(), 2);
->>>>>>> main
     }
 }
