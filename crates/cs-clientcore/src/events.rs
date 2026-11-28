@@ -600,7 +600,6 @@ enum Pick {
     Random,
     M4a1,
     Usp,
-    Glock,
 }
 
 /// How a script derives the spread of its bullets.
@@ -773,11 +772,12 @@ static WEAPONS: &[Weapon] = &[
         )
     },
     Weapon {
-        pick: Pick::Glock,
         distance: 4096.0,
         ..weapon!(
             "glock18",
-            &["weapons/glock18-1.wav", "weapons/glock18-2.wav"],
+            // client.dll `0x10009550` (`EV_FireGlock`) plays `glock18-2.wav` at `0x1000986d`
+            // for every shot; `glock18-1.wav` appears only in the precache routine.
+            &["weapons/glock18-2.wav"],
             Anim::Glock,
             std_shell(PSHELL, 36.0, -14.0, 14.0),
             BulletType::Nine,
@@ -1205,7 +1205,7 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
         Pick::Usp => a.bparam2 != 0,
         _ => false,
     };
-    let sound_name = pick_sound(w, a, env, rng);
+    let sound_name = pick_sound(w, a, rng);
     let sound = Some(event_sound(
         sound_name,
         ev,
@@ -1285,21 +1285,16 @@ fn pick_anim(w: &Weapon, a: &EventArgs, env: &FxEnv, rng: &mut FxRandom) -> Opti
                 rng.long(1, 3)
             }
         }
+        // client.dll `0x10009550`: the shield (`byte_1010F860 == 1`) plays 1, or 3 when the
+        // magazine is empty (`bparam1`); everything else plays 5, or 6 when it is empty. The
+        // burst mode has no sequence of its own.
         Anim::Glock => {
-            // `WPNSTATE_GLOCK18_BURST_MODE` is bit 1 of the weapon state.
-            let burst = env.weapon_state & 2 != 0;
-            if a.bparam1 == 0 {
-                if env.holding_shield {
-                    rng.long(1, 2)
-                } else if burst {
-                    3
-                } else {
-                    5
-                }
-            } else if env.holding_shield {
-                3
-            } else {
+            if env.holding_shield {
+                if a.bparam1 != 0 { 3 } else { 1 }
+            } else if a.bparam1 != 0 {
                 6
+            } else {
+                5
             }
         }
         Anim::P228 => {
@@ -1341,7 +1336,7 @@ fn pick_anim(w: &Weapon, a: &EventArgs, env: &FxEnv, rng: &mut FxRandom) -> Opti
     })
 }
 
-fn pick_sound(w: &Weapon, a: &EventArgs, env: &FxEnv, rng: &mut FxRandom) -> &'static str {
+fn pick_sound(w: &Weapon, a: &EventArgs, rng: &mut FxRandom) -> &'static str {
     let last = w.sounds.len() as i32 - 1;
     match w.pick {
         Pick::Random => w.sounds[rng.long(0, last) as usize],
@@ -1358,14 +1353,6 @@ fn pick_sound(w: &Weapon, a: &EventArgs, env: &FxEnv, rng: &mut FxRandom) -> &'s
                 w.sounds[1]
             } else {
                 w.sounds[0]
-            }
-        }
-        Pick::Glock => {
-            let burst = env.weapon_state & 2 != 0;
-            if burst && !env.holding_shield {
-                w.sounds[0]
-            } else {
-                w.sounds[1]
             }
         }
     }
@@ -2110,6 +2097,55 @@ mod tests {
             (o.x - 34.0).abs() < 1e-3 && (o.y + 11.0).abs() < 1e-3,
             "{o:?}"
         );
+    }
+
+    #[test]
+    fn gap_241_glock_always_plays_glock18_2_and_the_burst_has_no_sequence_of_its_own() {
+        // client.dll `0x10009550`: one sound, `glock18-2.wav` (`0x1000986d`).
+        let precache = events_table(&["events/glock18.sc"]);
+        let mut entities = BTreeMap::new();
+        entities.insert(1, state(1, Vec3::ZERO, Vec3::ZERO));
+        entities.insert(2, state(2, Vec3::ZERO, Vec3::ZERO));
+        let mut seen = std::collections::BTreeSet::new();
+        for weapon_state in [0, 2] {
+            for entity in [1, 2] {
+                let mut env = FxEnv::new(0.0, &precache, &entities, &NoWorld);
+                env.local_player = 1;
+                env.right_hand = true;
+                // The local weapon state leaks into remote glocks and must not matter.
+                env.weapon_state = weapon_state;
+                let mut rng = FxRandom::new(5);
+                for (empty, shield, want) in [
+                    (0, false, 5),
+                    (0, true, 1),
+                    (1, false, 6),
+                    (1, true, 3),
+                ] {
+                    env.holding_shield = shield;
+                    let ev = QueuedEvent {
+                        index: 1,
+                        flags: fev::SERVER,
+                        fire_time: 0.0,
+                        args: EventArgs {
+                            entindex: entity,
+                            bparam1: empty,
+                            ..Default::default()
+                        },
+                        velocity: Vec3::ZERO,
+                    };
+                    let EventFx::Weapon(fx) = resolve("events/glock18.sc", &ev, &env, &mut rng)
+                    else {
+                        panic!("glock18 is a weapon event");
+                    };
+                    seen.insert(fx.sound.unwrap().name.unwrap());
+                    if entity == 1 {
+                        assert_eq!(fx.view_anim.unwrap().sequence, want, "empty={empty} shield={shield} state={weapon_state}");
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 1);
+        assert!(seen.contains("weapons/glock18-2.wav"));
     }
 
     #[test]
