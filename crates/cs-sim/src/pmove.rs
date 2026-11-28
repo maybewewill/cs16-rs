@@ -34,6 +34,15 @@ impl MoveWorld for BspCollision {
     }
 }
 
+/// `PM_Jump`'s impulse, `sqrt(2 * 800 * 45)`.
+pub const PM_JUMP_HEIGHT: f32 = 268.328_16;
+
+/// `(100 - fuser2 * 0.001 * 19) * 0.01` (a `double` expression stored into a `float`): what the
+/// jump stamina does to the next jump and to the ground speed.
+pub fn stamina_ratio(fuser2: f32) -> f32 {
+    ((100.0 - f64::from(fuser2) * 0.001 * 19.0) * 0.01) as f32
+}
+
 pub const VEC_VIEW: f32 = 17.0;
 pub const VEC_DUCK_VIEW: f32 = 12.0;
 pub const STOP_EPSILON: f32 = 0.1;
@@ -92,6 +101,9 @@ pub struct PlayerMoveState {
     pub old_jump_held: bool,
     pub fall_velocity: f32,
     pub step_distance: f32,
+    /// `pmove->fuser2`: the jump stamina (milliseconds left of the penalty, 0 when rested).
+    #[serde(default)]
+    pub fuser2: f32,
 }
 
 impl Default for PlayerMoveState {
@@ -107,6 +119,7 @@ impl Default for PlayerMoveState {
             old_jump_held: false,
             fall_velocity: 0.0,
             step_distance: 0.0,
+            fuser2: 0.0,
         }
     }
 }
@@ -152,6 +165,11 @@ pub fn step_player_move<W: MoveWorld + ?Sized>(
     dt: f32,
 ) -> MoveStepEvents {
     let mut events = MoveStepEvents::default();
+
+    // `PM_ReduceTimers`: the jump stamina runs down by the milliseconds of the command.
+    if state.fuser2 > 0.0 {
+        state.fuser2 = (state.fuser2 - dt * 1000.0).max(0.0);
+    }
 
     // 1. Noclip debug mode
     if state.noclip {
@@ -204,8 +222,14 @@ pub fn step_player_move<W: MoveWorld + ?Sized>(
     // 6. Jump (on ground; allows clean bunnyhop when jump is pressed/tapped!)
     if cmd.jump && state.on_ground && !state.old_jump_held {
         state.on_ground = false;
-        // Classic GoldSrc jump impulse: sqrt(2 * g * 45) ≈ 268.328
-        state.velocity.z = (2.0 * params.gravity * 45.0).sqrt();
+        // `PM_Jump`: the impulse is `sqrt(2 * 800 * 45)`, whatever `sv_gravity` is, and a jump
+        // while the stamina has not run out (`fuser2 > 0`) is lowered by its ratio; every jump
+        // sets the stamina to 1315.789429.
+        state.velocity.z = PM_JUMP_HEIGHT;
+        if state.fuser2 > 0.0 {
+            state.velocity.z *= stamina_ratio(state.fuser2);
+        }
+        state.fuser2 = 1_315.789_4;
         // Half-gravity start (GoldSrc half-step integration)
         state.velocity.z -= params.gravity * 0.5 * dt;
         events.jumped = true;
@@ -228,6 +252,12 @@ pub fn step_player_move<W: MoveWorld + ?Sized>(
     let prev_pos = state.origin;
 
     if state.on_ground {
+        // `PM_WalkMove`'s jump penalty: the horizontal speed scales by the stamina ratio first.
+        if state.fuser2 > 0.0 {
+            let ratio = stamina_ratio(state.fuser2);
+            state.velocity.x *= ratio;
+            state.velocity.y *= ratio;
+        }
         state.velocity.z = 0.0;
         pm_friction(state, params, dt);
         pm_accelerate(state, wish_dir, wish_speed, params.accelerate, dt);

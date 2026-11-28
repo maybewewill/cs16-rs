@@ -1970,25 +1970,68 @@ pub fn perceive_most_relevant_sound(ctx: &TacticalContext<'_>) -> Option<(Vec3, 
     best.map(|(_, pos, kind)| (pos, kind))
 }
 
-/// Segment-sphere intersection test against active CS 1.6 smoke clouds.
+/// Retail smoke sphere radius (`mp.dll` `0x100D6A60` holds `115.0^2 = 13225.0`).
+pub const SMOKE_SPHERE_RADIUS: f32 = 115.0;
+/// The smoked chord length above which a ray is blocked (`0x100D6A58`: `80.5 = 0.7 * 115`).
+pub const SMOKE_MAX_BLOCKED_LENGTH: f32 = 80.5;
+
+/// `CBotManager::IsLineBlockedBySmoke` (mp.dll `0x10031B90`, read 2026-11-28): the lengths of
+/// the parts of the segment `a -> b` that lie inside each active smoke sphere are added up and
+/// the line is blocked when the sum is above [`SMOKE_MAX_BLOCKED_LENGTH`]. The sphere is
+/// centred on the detonation origin itself (no height offset). Each sphere takes the point of
+/// the segment closest to its centre (clamped to the segment) and, when that point is inside
+/// the sphere, the half chord `sqrt(R^2 - d^2)` is split by where `a` and `b` are: both outside
+/// gives the whole chord, one inside the chord up to that end, both inside `|b - a|`. The
+/// original's branches for `a` outside and `b` inside look at the sign of `(b - center) . dir`
+/// (and, with `a` inside, of the projection of the centre on the segment), reproduced here.
 pub fn segment_blocked_by_smoke(a: Vec3, b: Vec3, smokes: &[SmokeCloud]) -> bool {
-    let ab = b - a;
-    let ab_len_sq = ab.length_squared();
+    let delta = b - a;
+    let length = delta.length();
+    let dir = if length > 0.0 {
+        delta / length
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let mut total = 0.0_f32;
     for s in smokes {
         let r_sq = s.radius * s.radius;
-        if ab_len_sq < 1e-4 {
-            if a.distance_squared(s.center) <= r_sq {
-                return true;
-            }
+        let to_center = s.center - a;
+        let proj = to_center.dot(dir);
+        let closest = if proj >= 0.0 {
+            if proj >= length { b } else { a + dir * proj }
+        } else {
+            a
+        };
+        let d_sq = closest.distance_squared(s.center);
+        if d_sq >= r_sq {
             continue;
         }
-        let t = ((s.center - a).dot(ab) / ab_len_sq).clamp(0.0, 1.0);
-        let closest = a + ab * t;
-        if closest.distance_squared(s.center) <= r_sq {
-            return true;
+        let b_in = b.distance_squared(s.center) < r_sq;
+        let a_in = to_center.length_squared() < r_sq;
+        let half = (r_sq - d_sq).sqrt();
+        if !a_in {
+            if !b_in {
+                total += half + half;
+            } else {
+                let to_b = closest.distance(b);
+                if (b - s.center).dot(dir) <= 0.0 {
+                    total += half - to_b;
+                } else {
+                    total += to_b + half;
+                }
+            }
+        } else if b_in {
+            total += delta.length();
+        } else {
+            let to_a = closest.distance(a);
+            if proj <= 0.0 {
+                total += half - to_a;
+            } else {
+                total += to_a + half;
+            }
         }
     }
-    false
+    total > SMOKE_MAX_BLOCKED_LENGTH
 }
 
 fn pick_tactical_grenade(
@@ -2563,9 +2606,9 @@ mod tests {
         let prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
         let settings = BotSettings::default();
 
-        // 1. Elevated smoke sphere (`smoke_origin + (0,0,55)`, radius 115) blocks standing eye rays (`z=64`).
+        // 1. A smoke sphere centred on the detonation origin (no height offset, radius 115) blocks standing eye rays (`z=64`).
         let smoke = [SmokeCloud {
-            center: Vec3::new(250.0, 0.0, 4.0) + Vec3::new(0.0, 0.0, 55.0),
+            center: Vec3::new(250.0, 0.0, 4.0),
             radius: 115.0,
         }];
         assert!(segment_blocked_by_smoke(
@@ -2936,5 +2979,77 @@ mod tests {
         ctx.planted_bomb_pos = None;
         ctx.inventory.active_weapon = Some(BotWeapon::Usp);
         assert!(!BotTacticalBrain::default().step(&ctx).walk);
+    }
+
+    fn sphere(x: f32, y: f32, z: f32) -> SmokeCloud {
+        SmokeCloud {
+            center: Vec3::new(x, y, z),
+            radius: SMOKE_SPHERE_RADIUS,
+        }
+    }
+
+    /// mp.dll `0x10031B90`: only the chord length counts. A ray that grazes a sphere (chord
+    /// 76.5 < 80.5) is not blocked, though the closest point is inside it.
+    #[test]
+    fn gap_262_a_graze_under_the_chord_threshold_does_not_block() {
+        let a = Vec3::new(0.0, 0.0, 64.0);
+        let b = Vec3::new(500.0, 0.0, 64.0);
+        // The line passes 108 units from the centre: half chord sqrt(115^2 - 108^2) = 38.
+        assert!(!segment_blocked_by_smoke(a, b, &[sphere(250.0, 87.0, 0.0)]));
+        // 20 units nearer: a 146 unit chord blocks.
+        assert!(segment_blocked_by_smoke(a, b, &[sphere(250.0, 60.0, 0.0)]));
+    }
+
+    /// The lengths through several clouds add up: two grazes of 76.5 block together.
+    #[test]
+    fn gap_262_chords_of_two_clouds_add_up() {
+        let a = Vec3::new(0.0, 0.0, 64.0);
+        let b = Vec3::new(600.0, 0.0, 64.0);
+        let one = sphere(150.0, 87.0, 0.0);
+        let two = sphere(450.0, -87.0, 0.0);
+        assert!(!segment_blocked_by_smoke(a, b, &[one]));
+        assert!(!segment_blocked_by_smoke(a, b, &[two]));
+        assert!(segment_blocked_by_smoke(a, b, &[one, two]));
+    }
+
+    /// Both ends inside the sphere count `|b - a|`; one end inside counts the chord up to it.
+    #[test]
+    fn gap_262_ends_inside_a_cloud_count_the_part_that_lies_in_it() {
+        let c = [sphere(0.0, 0.0, 0.0)];
+        // Both inside: 120 units long, blocks; 50 units long does not.
+        assert!(segment_blocked_by_smoke(
+            Vec3::new(-60.0, 0.0, 64.0),
+            Vec3::new(60.0, 0.0, 64.0),
+            &c
+        ));
+        assert!(!segment_blocked_by_smoke(
+            Vec3::new(0.0, 0.0, 64.0),
+            Vec3::new(50.0, 0.0, 64.0),
+            &c
+        ));
+        // Outside to the centre: the whole radius (115) is inside, blocks.
+        assert!(segment_blocked_by_smoke(
+            Vec3::new(-300.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            &c
+        ));
+        // Outside to 15 units inside the edge: the original adds half chord - |P - b| = 56.8 (its
+        // closest point is b itself, so this is not the 15 units that lie inside), no block.
+        assert!(!segment_blocked_by_smoke(
+            Vec3::new(-300.0, 0.0, 0.0),
+            Vec3::new(-100.0, 0.0, 0.0),
+            &c
+        ));
+        // Starting inside and leaving through the far side counts the same.
+        assert!(!segment_blocked_by_smoke(
+            Vec3::new(-100.0, 0.0, 0.0),
+            Vec3::new(-300.0, 0.0, 0.0),
+            &c
+        ));
+        assert!(segment_blocked_by_smoke(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(300.0, 0.0, 0.0),
+            &c
+        ));
     }
 }

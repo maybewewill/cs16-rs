@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bots::{BotBrain, BotObservation, CLASSIC_BOT_NAMES, NavGraph, think_bot};
 use crate::grenades::{ActiveGrenade, GrenadeEvent, GrenadeKind, SmokeCloud, step_grenades};
+use crate::weapons::BulletState;
 use crate::pmove::{
     MoveInputCmd, MoveParams, PlayerMoveState, snap_spawn_to_floor, step_player_move,
 };
@@ -26,6 +27,34 @@ pub const KEVLAR_PRICE: i32 = 650;
 pub const KEVLAR_HELMET_PRICE: i32 = 1000;
 pub const DEFUSER_PRICE: i32 = 200;
 pub const NVG_PRICE: i32 = 1250;
+/// `RadiusDamage` of a grenade (mp.dll `CGrenade::Explode3`, cs-game `grenade.rs`): `pev->dmg`
+/// 100, radius `100 * 3.5`, measured from one unit above the grenade to the entity's origin,
+/// through walls (the vanilla build has no line-of-sight test), `damage - distance *
+/// (damage / radius)`, never below 0.
+pub fn he_damage_at(grenade: Vec3, victim_origin: Vec3) -> f32 {
+    const DAMAGE: f32 = 100.0;
+    const RADIUS: f32 = (DAMAGE as f64 * 3.5) as f32;
+    let src = grenade + Vec3::Z;
+    let distance = (src - victim_origin).length();
+    if distance > RADIUS {
+        return 0.0;
+    }
+    (DAMAGE - distance * (DAMAGE / RADIUS)).max(0.0)
+}
+
+/// The frags and money of a kill (`PlayerKilled`, cs-game `score.rs`/`money.rs`): a player that
+/// kills itself (its own grenade, the planter in its own blast) loses a frag and gets no money;
+/// killing a teammate costs a frag and 3300 dollars; an enemy gives a frag and 300 dollars.
+pub fn kill_score(suicide: bool, teammate: bool) -> (i32, i32) {
+    if suicide {
+        (-1, 0)
+    } else if teammate {
+        (-1, -3300)
+    } else {
+        (1, 300)
+    }
+}
+
 pub const C4_PLANT_TIME: f32 = 3.2;
 pub const C4_DEFUSE_TIME: f32 = 10.0;
 pub const C4_DEFUSE_KIT_TIME: f32 = 5.0;
@@ -250,6 +279,9 @@ pub struct PlantedC4 {
     pub timer: f32,
     pub beep_accum: f32,
     pub defuser_id: Option<u32>,
+    /// Who planted it: the owner of the bomb whose blast `CGrenade::Explode3` blames.
+    #[serde(default)]
+    pub planter_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1502,7 +1534,11 @@ impl MatchWorld {
             self.players[idx].burst_timer -= dt;
             if self.players[idx].burst_timer <= 0.0 {
                 self.players[idx].burst_remaining -= 1;
-                self.players[idx].burst_timer = 0.065;
+                self.players[idx].burst_timer = if self.players[idx].active_weapon_id() == WeaponId::Famas {
+                    crate::weapons::FAMAS_BURST_INTERVAL
+                } else {
+                    crate::weapons::GLOCK_BURST_INTERVAL
+                };
                 self.fire_gun(pid, true);
             }
         }
@@ -1543,9 +1579,16 @@ impl MatchWorld {
                     } else {
                         self.fire_gun(pid, false);
                         if burst_on && let Some(p) = self.player_mut(pid) {
+                            // The first shot waits as long as the burst mode's cycle time says;
+                            // the next two come at the weapon's burst interval.
+                            let (interval, cooldown) = if wid == WeaponId::Famas {
+                                (crate::weapons::FAMAS_BURST_INTERVAL, crate::weapons::FAMAS_BURST_COOLDOWN)
+                            } else {
+                                (crate::weapons::GLOCK_BURST_INTERVAL, crate::weapons::GLOCK_BURST_COOLDOWN)
+                            };
                             p.burst_remaining = 2;
-                            p.burst_timer = 0.065;
-                            p.attack_cooldown = 0.45;
+                            p.burst_timer = interval;
+                            p.attack_cooldown = cooldown;
                         }
                     }
                 }
@@ -1564,13 +1607,15 @@ impl MatchWorld {
         let Some(p) = self.player_mut(attacker_id) else {
             return;
         };
+        // A hit waits 1.1 s (stab) or 0.4 s (swing); a miss 1.0 s or 0.35 s (set below).
         p.attack_cooldown = if heavy_stab { 1.1 } else { 0.4 };
         p.view_anim = ViewAnimKind::Shoot;
         p.view_anim_time = 0.0;
         let eye = p.eye_pos();
         let dir = p.forward_dir();
         let team = p.team;
-        let range = if heavy_stab { 56.0 } else { 68.0 };
+        // `KNIFE_STAB_DISTANCE` 32, `KNIFE_SWING_DISTANCE` 48.
+        let range = if heavy_stab { 32.0 } else { 48.0 };
         let end = eye + dir * range;
 
         // Check players first
@@ -1590,16 +1635,19 @@ impl MatchWorld {
                 victim.mv.ducking,
             ) && best_hit.is_none_or(|(_, bf, _, _)| frac < bf)
             {
+                // `CKnife::Stab`: tripled when the stabber's flat, normalised view direction
+                // against the victim's forward vector is above 0.80.
                 let v_fwd = Vec3::new(
                     victim.yaw_deg.to_radians().cos(),
                     victim.yaw_deg.to_radians().sin(),
                     0.0,
                 );
-                let backstab = dir.dot(v_fwd) > 0.5;
+                let flat = Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
+                let backstab = flat.dot(v_fwd) > 0.80;
                 let dmg = if heavy_stab {
-                    if backstab { 195.0 } else { 65.0 }
+                    if backstab { 65.0 * 3.0 } else { 65.0 }
                 } else {
-                    20.0
+                    15.0
                 };
                 best_hit = Some((victim.id, frac, pos, dmg));
             }
@@ -1626,13 +1674,20 @@ impl MatchWorld {
             if let Some((mid, b_frac, hit_pos, mat)) = self.collision.raycast_breakable(eye, end)
                 && b_frac <= wall_tr.fraction + 0.01
             {
-                let dmg = if heavy_stab { 65.0 } else { 25.0 };
+                let dmg = if heavy_stab { 65.0 } else { 15.0 };
                 self.damage_breakable(mid, dmg, hit_pos, mat);
             }
             self.emit_sound("weapons/knife_hitwall1.wav", Some(wall_tr.end_pos), 0.75);
             self.push_decal(wall_tr.end_pos, wall_tr.plane_normal, false);
         } else {
             self.emit_sound("weapons/knife_slash1.wav", Some(eye), 0.7);
+        }
+        // Nothing was hit: the shorter wait of a miss.
+        if best_hit.is_none()
+            && wall_tr.fraction >= 1.0
+            && let Some(p) = self.player_mut(attacker_id)
+        {
+            p.attack_cooldown = if heavy_stab { 1.0 } else { 0.35 };
         }
     }
 
@@ -1670,11 +1725,8 @@ impl MatchWorld {
             kind,
             position: eye + dir * 18.0,
             velocity: launch_vel,
-            fuse_remaining: match kind {
-                GrenadeKind::He => 1.65,
-                GrenadeKind::Flashbang => 1.5,
-                GrenadeKind::Smoke => 1.75,
-            },
+            fuse_remaining: crate::grenades::GRENADE_FUSE,
+            on_ground: false,
         });
 
         self.emit_sound("weapons/pinpull.wav", Some(eye), 0.7);
@@ -1683,18 +1735,18 @@ impl MatchWorld {
 
     fn fire_gun(&mut self, shooter_id: u32, is_burst_followup: bool) {
         let rand_dir_u32 = self.next_rand_u64() as u32;
-        let (spec, silenced, eye, base_dir, horiz_speed, on_ground, ducking, zoom, shots_fired, team) = {
+        let (spec, silenced, burst_mode, eye, base_dir, horiz_speed, on_ground, ducking, zoom, shots_fired, team) = {
             let Some(p) = self.player_mut(shooter_id) else {
                 return;
             };
             let wid = p.active_weapon_id();
             let spec = wid.spec();
-            let (has_ammo, silenced) = match p.active_weapon_mut() {
+            let (has_ammo, silenced, burst_mode) = match p.active_weapon_mut() {
                 Some(w) if w.clip > 0 => {
                     w.clip -= 1;
-                    (true, w.silenced)
+                    (true, w.silenced, w.burst_mode)
                 }
-                _ => (false, false),
+                _ => (false, false, false),
             };
             if !has_ammo {
                 if !is_burst_followup {
@@ -1741,6 +1793,7 @@ impl MatchWorld {
             (
                 spec,
                 silenced,
+                burst_mode,
                 p.eye_pos(),
                 p.forward_dir(),
                 horiz,
@@ -1765,6 +1818,9 @@ impl MatchWorld {
             });
         }
 
+        // The silencer and the Famas burst change the damage (and the M4A1's falloff).
+        let (damage, range_modifier) =
+            crate::weapons::shot_damage_and_range(spec.id, silenced, burst_mode, !is_burst_followup);
         let spread = compute_shot_spread(&spec, horiz_speed, on_ground, ducking, zoom, shots_fired);
         let up_ref = if base_dir.z.abs() > 0.95 { Vec3::X } else { Vec3::Z };
         let right = base_dir.cross(up_ref).normalize();
@@ -1774,10 +1830,17 @@ impl MatchWorld {
             let sx = (self.next_rand_f32() + self.next_rand_f32() - 1.0) * spread;
             let sy = (self.next_rand_f32() + self.next_rand_f32() - 1.0) * spread;
             let shot_dir = (base_dir + right * sx + up * sy).normalize();
-            self.trace_bullet_with_wallbang(shooter_id, team, eye, shot_dir, &spec);
+            self.trace_bullet_with_wallbang(shooter_id, team, eye, shot_dir, &spec, damage, range_modifier);
         }
     }
 
+    /// `CBaseEntity::FireBullets3` (cs-game `bullets.rs`): up to `iPenetration` passes; the
+    /// texture under each hit lowers the penetration power and may set the damage modifier
+    /// ([`BulletState`]), a hit on a player or on the last pass lets the bullet go on 42 units
+    /// past the hit with a modifier of 0.75, a brush with the (lowered) power; each pass that hit
+    /// something hurts it with the damage the range left. `damage` and `range_modifier` are the
+    /// shot's own ([`crate::weapons::shot_damage_and_range`]).
+    #[allow(clippy::too_many_arguments)]
     fn trace_bullet_with_wallbang(
         &mut self,
         shooter_id: u32,
@@ -1785,18 +1848,20 @@ impl MatchWorld {
         start: Vec3,
         dir: Vec3,
         spec: &crate::weapons::WeaponSpec,
+        damage: f32,
+        range_modifier: f32,
     ) {
-        let mut cur_start = start;
-        let mut remaining_dist = 8192.0f32;
-        let mut damage = spec.damage;
-        let mut penetrations_left = if spec.penetration_power >= 2.0 { 2 } else if spec.penetration_power >= 1.0 { 1 } else { 0 };
-        let mut total_dist = 0.0f32;
+        let Some(profile) = spec.id.bullet_profile() else {
+            return;
+        };
+        let mut bullet = BulletState::new(profile, damage, range_modifier);
+        let mut src = start;
+        let mut end = src + dir * bullet.distance;
 
-        loop {
-            let end = cur_start + dir * remaining_dist;
-            let wall_tr = self.collision.trace_hull(cur_start, end, Hull::Point);
+        while bullet.penetration != 0 {
+            let wall_tr = self.collision.trace_hull(src, end, Hull::Point);
 
-            // Check player hitbox intersections up to `wall_tr.fraction`
+            // The nearest player the line meets before the wall.
             let mut best_player: Option<(u32, f32, Vec3, HitGroup)> = None;
             for victim in &self.players {
                 if !victim.alive || victim.id == shooter_id {
@@ -1806,7 +1871,7 @@ impl MatchWorld {
                     continue;
                 }
                 if let Some((frac, pos, hg)) = raycast_player_hitboxes(
-                    cur_start,
+                    src,
                     end,
                     victim.mv.origin,
                     victim.yaw_deg,
@@ -1818,74 +1883,48 @@ impl MatchWorld {
                 }
             }
 
+            // What the line hit first: a player, or the world (a flesh hit has no texture).
+            let material = if best_player.is_some() {
+                None
+            } else {
+                self.collision.material_along(src, end)
+            };
+            if let Some(material) = material {
+                bullet.apply_material(material);
+            }
+
             if let Some((vid, frac, hit_pos, hitgroup)) = best_player {
-                let seg_dist = remaining_dist * frac;
-                total_dist += seg_dist;
-                self.tracers.push(BulletTracer {
-                    start: cur_start,
-                    end: hit_pos,
-                    remaining: 0.06,
-                });
-                let dmg_after_dist = damage * spec.range_modifier.powf(total_dist / 500.0);
+                self.tracers.push(BulletTracer { start: src, end: hit_pos, remaining: 0.06 });
+                let pass = bullet.hit(frac, false);
                 self.apply_damage(
                     shooter_id,
                     vid,
-                    dmg_after_dist,
+                    pass.damage as f32,
                     spec.armor_ratio,
                     hitgroup,
                     spec.console_name,
                     hit_pos,
                 );
-                return;
+                src = hit_pos + dir * pass.advance;
+                end = src + dir * bullet.distance;
+                continue;
             }
 
-            // Bullet hit world wall / sky / max range
-            self.tracers.push(BulletTracer {
-                start: cur_start,
-                end: wall_tr.end_pos,
-                remaining: 0.06,
-            });
+            // The world, sky or the end of the range.
+            self.tracers.push(BulletTracer { start: src, end: wall_tr.end_pos, remaining: 0.06 });
             if wall_tr.fraction >= 1.0 || wall_tr.hit_sky {
                 return;
             }
-            // Damage & shatter `func_breakable` glass/vents if hit!
-            if let Some((mid, b_frac, hit_pos, mat)) = self.collision.raycast_breakable(cur_start, end)
+            let pass = bullet.hit(wall_tr.fraction, true);
+            // Damage & shatter `func_breakable` glass/vents if hit.
+            if let Some((mid, b_frac, hit_pos, mat)) = self.collision.raycast_breakable(src, end)
                 && b_frac <= wall_tr.fraction + 0.005
             {
-                self.damage_breakable(mid, damage, hit_pos, mat);
+                self.damage_breakable(mid, pass.damage as f32, hit_pos, mat);
             }
             self.push_decal(wall_tr.end_pos, wall_tr.plane_normal, false);
-
-            // Try classic CS 1.6 wallbang penetration through crates/doors/thin walls!
-            if penetrations_left == 0 {
-                return;
-            }
-            let mat = self.surface_material_at(wall_tr.end_pos - wall_tr.plane_normal * 4.0);
-            let max_thickness = 18.0 * spec.penetration_power * mat.penetration_modifier();
-            let mut exit_point = None;
-            let mut step = 6.0f32;
-            while step <= max_thickness {
-                let probe = wall_tr.end_pos + dir * step;
-                if self.collision.point_contents(probe, Hull::Point) != crate::trace::CONTENTS_SOLID {
-                    exit_point = Some((probe, step));
-                    break;
-                }
-                step += 6.0;
-            }
-
-            if let Some((exit, thickness)) = exit_point {
-                penetrations_left -= 1;
-                let seg_dist = (wall_tr.end_pos - cur_start).length() + thickness;
-                total_dist += seg_dist;
-                remaining_dist = (remaining_dist - seg_dist).max(0.0);
-                damage *= mat.penetration_modifier() * 0.72;
-                if damage < 5.0 || remaining_dist < 16.0 {
-                    return;
-                }
-                cur_start = exit;
-            } else {
-                return;
-            }
+            src = wall_tr.end_pos + dir * pass.advance;
+            end = src + dir * bullet.distance;
         }
     }
 
@@ -1994,20 +2033,13 @@ impl MatchWorld {
             });
         }
 
-        let (killer_name, killer_team) = if attacker_id != victim_id {
-            if let Some(a) = self.player_mut(attacker_id) {
-                if a.team != victim_team {
-                    a.frags += 1;
-                    a.money = (a.money + 300).min(MAX_MONEY);
-                } else {
-                    a.frags -= 1;
-                }
-                (a.name.clone(), a.team)
-            } else {
-                ("World".to_string(), victim_team)
-            }
+        let (killer_name, killer_team) = if let Some(a) = self.player_mut(attacker_id) {
+            let (frags, money) = kill_score(attacker_id == victim_id, a.team == victim_team);
+            a.frags += frags;
+            a.money = (a.money + money).clamp(0, MAX_MONEY);
+            (a.name.clone(), a.team)
         } else {
-            (victim_name.clone(), victim_team)
+            ("World".to_string(), victim_team)
         };
 
         let die_snd = ["player/die1.wav", "player/die2.wav", "player/die3.wav"]
@@ -2051,6 +2083,7 @@ impl MatchWorld {
                     timer: self.config.c4_timer_sec,
                     beep_accum: 0.0,
                     defuser_id: None,
+                    planter_id: Some(pid),
                 });
                 self.phase = RoundPhase::BombPlanted;
                 self.phase_timer = self.config.c4_timer_sec;
@@ -2112,6 +2145,7 @@ impl MatchWorld {
     fn step_planted_c4(&mut self, dt: f32) {
         let mut beep_to_play: Option<(&'static str, Vec3)> = None;
         let mut explode_pos: Option<Vec3> = None;
+        let planter = self.planted_c4.as_ref().and_then(|c| c.planter_id);
 
         if let Some(c4) = &mut self.planted_c4 {
             c4.timer -= dt;
@@ -2161,7 +2195,13 @@ impl MatchWorld {
             for (vid, dist) in targets {
                 if dist < 1100.0 {
                     let dmg = (1.0 - dist / 1100.0) * 450.0;
-                    self.apply_damage(vid, vid, dmg, 1.0, HitGroup::Chest, "c4", pos);
+                    // The blast is the planter's: it frags (or, against a teammate or itself,
+                    // costs) the planter; with no planter any more it is the world's, which
+                    // changes nobody's frags (no player has this id).
+                    let attacker = planter
+                        .filter(|p| self.players.iter().any(|q| q.id == *p))
+                        .unwrap_or(u32::MAX);
+                    self.apply_damage(attacker, vid, dmg, 1.0, HitGroup::Chest, "c4", pos);
                 }
             }
             self.end_round(SpawnTeam::Terrorist, "Target Successfully Bombed!");
@@ -2176,21 +2216,22 @@ impl MatchWorld {
                     position: pos,
                     is_c4: false,
                 });
-                let targets: Vec<(u32, Vec3)> = self
+                let owner_team = self.players.iter().find(|p| p.id == owner_id).map(|p| p.team);
+                let targets: Vec<(u32, Vec3, SpawnTeam)> = self
                     .players
                     .iter()
                     .filter(|p| p.alive)
-                    .map(|p| (p.id, p.mv.origin))
+                    .map(|p| (p.id, p.mv.origin, p.team))
                     .collect();
-                for (vid, vpos) in targets {
-                    let dist = vpos.distance(pos);
-                    if dist < 360.0 {
-                        let occluded = !self.collision.has_line_of_sight(pos + Vec3::Z * 8.0, vpos + Vec3::Z * 12.0);
-                        let mult = if occluded { 0.45 } else { 1.0 };
-                        let dmg = (1.0 - dist / 360.0) * 98.0 * mult;
-                        if dmg >= 1.0 {
-                            self.apply_damage(owner_id, vid, dmg, 1.2, HitGroup::Chest, "hegrenade", vpos);
-                        }
+                for (vid, vpos, vteam) in targets {
+                    // `DMG_EXPLOSION` of a grenade spares a teammate of the thrower unless
+                    // friendly fire is on (the thrower itself is hurt).
+                    if vid != owner_id && owner_team == Some(vteam) && !self.config.friendly_fire {
+                        continue;
+                    }
+                    let dmg = he_damage_at(pos, vpos);
+                    if dmg > 0.0 {
+                        self.apply_damage(owner_id, vid, dmg, 1.0, HitGroup::Chest, "hegrenade", vpos);
                     }
                 }
             }

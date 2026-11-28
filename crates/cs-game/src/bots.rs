@@ -32,8 +32,11 @@ use cs_bot::tactics::{
     SoundKind, TacticalContext, TacticalDecision, TacticalHostage, TacticalSpot,
 };
 use cs_engine::collision::{Hull, TraceResult};
-use cs_engine::consts::{EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, MOVETYPE_FLY, SOLID_NOT};
-use cs_engine::{EdictId, EngineApi, MoveFilter};
+use cs_engine::consts::{
+    EF_NODRAW, FL_DUCKING, FL_FROZEN, FL_ONGROUND, FL_SPECTATOR, MOVETYPE_FLY, SOLID_NOT,
+};
+use cs_engine::{EdictId, EngineApi, MoveFilter, MsgDest};
+use cs_proto48::usermsg::CsUserMsg;
 use cs_platform::ConfigStorage;
 use cs_sim::pm::consts::{
     IN_ATTACK, IN_ATTACK2, IN_BACK, IN_DUCK, IN_FORWARD, IN_JUMP, IN_MOVELEFT, IN_MOVERIGHT,
@@ -58,9 +61,6 @@ const MAX_RADIO_EVENTS: usize = 32;
 const SF_DOOR_USE_ONLY: u32 = 1 << 8;
 /// `SF_BREAK_TRIGGER_ONLY` (`breakables.rs` / ReGameDLL `func_break.h`): cannot be damaged by weapons.
 const SF_BREAK_TRIGGER_ONLY: u32 = 1 << 0;
-/// Elevated smoke cloud occlusion sphere anchor (`smoke_origin + (0, 0, 55)`, radius `115u`).
-const SMOKE_SPHERE_Z_OFFSET: f32 = 55.0;
-const SMOKE_SPHERE_RADIUS: f32 = 115.0;
 
 /// Engine-backed [`NavWorld`] bridge for Condition Zero automatic navmesh generation.
 struct EngineNavWorld<'a, 'b>(&'a EngineApi<'b>);
@@ -327,6 +327,10 @@ pub(crate) struct BotManager {
     pub(crate) profile_db: BotProfileDb,
     pub(crate) chatter_db: BotChatterDb,
     loaded_profile_db_name: String,
+    /// A `BotProfile.db` was read from the game files: bots are then added exactly as retail
+    /// does (no bot when no profile fits, no invented profile for a name). Without one the
+    /// builtin roster is the no-data fallback and picks leniently.
+    profile_db_from_file: bool,
     pub(crate) nav_mesh: Option<NavMesh>,
     nav_map_name: String,
     pub(crate) nav_loaded_from_file: bool,
@@ -345,6 +349,14 @@ pub(crate) struct BotManager {
     last_team_radio_time: [f64; 2],
     last_team_event_time: [HashMap<BotChatterEvent, f64>; 2],
     sound_events: Vec<SoundEvent>,
+    /// `CBotManager::m_activeGrenadeList` for the smoke grenades (see [`TrackedSmoke`]).
+    smoke_clouds: Vec<TrackedSmoke>,
+    /// The voice banks of the chatter database: `BotChatter.db` itself, then each `VoiceBank` a
+    /// profile names (mp.dll `0x100327B0`), so a profile's bank is its position here.
+    voice_banks: Vec<String>,
+    /// The time a bot's current phrase ends (`m_voiceEndTimestamp`, 0 when it says nothing),
+    /// by slot: `BotVoice` stops then.
+    voice_end: [f64; MAX_PLAYERS],
     next_quota_check: f64,
     slots: [Option<BotSlot>; MAX_PLAYERS],
     path_scratch: PathScratch,
@@ -358,6 +370,7 @@ impl Default for BotManager {
             profile_db: BotProfileDb::builtin(),
             chatter_db: BotChatterDb::builtin(),
             loaded_profile_db_name: String::from("BotProfile.db"),
+            profile_db_from_file: false,
             nav_mesh: None,
             nav_map_name: String::new(),
             nav_loaded_from_file: false,
@@ -376,6 +389,9 @@ impl Default for BotManager {
             last_team_radio_time: [-100.0; 2],
             last_team_event_time: [HashMap::new(), HashMap::new()],
             sound_events: Vec::new(),
+            smoke_clouds: Vec::new(),
+            voice_banks: vec![String::from("BotChatter.db")],
+            voice_end: [0.0; MAX_PLAYERS],
             next_quota_check: 0.0,
             slots: std::array::from_fn(|_| None),
             path_scratch: PathScratch::new(),
@@ -395,6 +411,7 @@ impl BotManager {
         let profile_db = self.profile_db.clone();
         let chatter_db = self.chatter_db.clone();
         let loaded_profile_db_name = self.loaded_profile_db_name.clone();
+        let profile_db_from_file = self.profile_db_from_file;
         #[cfg(not(target_arch = "wasm32"))]
         let nav_cache_dir_override = self.nav_cache_dir_override.take();
         let nav_cache_storage = self.nav_cache_storage.take();
@@ -404,6 +421,7 @@ impl BotManager {
         self.profile_db = profile_db;
         self.chatter_db = chatter_db;
         self.loaded_profile_db_name = loaded_profile_db_name;
+        self.profile_db_from_file = profile_db_from_file;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.nav_cache_dir_override = nav_cache_dir_override;
@@ -411,20 +429,60 @@ impl BotManager {
         self.nav_cache_storage = nav_cache_storage;
     }
 
+    /// Loads the chatter banks (mp.dll `0x100218A0`, `0x1001B2A0`): `BotChatter.db` as bank 0,
+    /// then the file of every `VoiceBank` the loaded profiles name, each as the next bank. A
+    /// missing or broken file leaves its bank without phrases; the first error of a file ends
+    /// its read and the phrases before it stay.
     pub(crate) fn load_chatter_db(&mut self, vfs: &cs_vfs::Vfs) {
-        for cand in ["BotChatter.db", "cstrike/BotChatter.db"] {
-            if let Ok(bytes) = vfs.read_bytes(cand)
-                && let Ok(text) = std::str::from_utf8(&bytes)
+        let read = |name: &str| -> Option<String> {
+            [name.to_string(), format!("cstrike/{name}")]
+                .iter()
+                .find_map(|cand| vfs.read_bytes(cand).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        };
+        let mut db = BotChatterDb::builtin();
+        if let Some(text) = read("BotChatter.db")
+            && let Err(err) = db.load_bank(&text, 0)
+        {
+            tracing::warn!(?err, "error parsing BotChatter.db, keeping the phrases read before it");
+        }
+        let mut banks = vec![String::from("BotChatter.db")];
+        for profile in &self.profile_db.profiles {
+            if let Some(bank) = profile.voice_bank.as_deref()
+                && !banks.iter().any(|b| b.eq_ignore_ascii_case(bank))
             {
-                self.chatter_db = BotChatterDb::parse(text);
-                return;
+                banks.push(bank.to_string());
             }
         }
-        self.chatter_db = BotChatterDb::builtin();
+        for (index, name) in banks.iter().enumerate().skip(1) {
+            if let Some(text) = read(name)
+                && let Err(err) = db.load_bank(&text, index)
+            {
+                tracing::warn!(?err, bank = %name, "error parsing a voice bank, keeping the phrases read before it");
+            }
+        }
+        self.chatter_db = db;
+        self.voice_banks = banks;
+    }
+
+    /// The voice bank of a profile (`BotProfile::m_voiceBank`): its `VoiceBank` file's position
+    /// in the bank list, 0 (`BotChatter.db`) without one.
+    pub(crate) fn voice_bank_of(&self, profile: &BotProfile) -> usize {
+        profile.voice_bank.as_deref().map_or(0, |name| {
+            self.voice_banks
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case(name))
+                .unwrap_or(0)
+        })
     }
 
     pub(crate) fn load_profile_db(&mut self, vfs: &cs_vfs::Vfs, path: &str) {
+        self.load_profile_db_file(vfs, path);
+        // The voice banks come after the profiles, which name them.
         self.load_chatter_db(vfs);
+    }
+
+    fn load_profile_db_file(&mut self, vfs: &cs_vfs::Vfs, path: &str) {
         let trimmed = path.trim();
         let candidates = [
             trimmed.to_string(),
@@ -439,19 +497,22 @@ impl BotManager {
             if let Ok(bytes) = vfs.read_bytes(&cand)
                 && let Ok(text) = std::str::from_utf8(&bytes)
             {
-                match BotProfileDb::parse(text) {
-                    Ok(db) if !db.profiles.is_empty() => {
-                        self.profile_db = db;
-                        self.loaded_profile_db_name = trimmed.to_string();
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!(%err, path = %cand, "failed to parse BotProfile.db, using builtin");
-                    }
+                // mp.dll `0x10032AC0`: the first error ends the read and the profiles before it
+                // stay, so a file with an unknown template reference still gives its earlier
+                // profiles.
+                let db = BotProfileDb::parse(text);
+                if let Some(err) = &db.parse_error {
+                    tracing::warn!(%err, path = %cand, "error parsing BotProfile.db, keeping the profiles read before it");
                 }
+                // A file that is there is the roster, whatever it holds (retail has no other).
+                self.profile_db = db;
+                self.profile_db_from_file = true;
+                self.loaded_profile_db_name = trimmed.to_string();
+                return;
             }
         }
+        // No `BotProfile.db` at all: the builtin roster is the no-data fallback.
+        self.profile_db_from_file = false;
         self.profile_db = BotProfileDb::builtin();
         self.loaded_profile_db_name = trimmed.to_string();
     }
@@ -886,7 +947,15 @@ fn select_bot_profile_and_name(
     eng: &EngineApi<'_>,
     requested_diff: Option<BotDifficulty>,
     requested_name: Option<&str>,
-) -> (BotProfile, String) {
+    team: Team,
+) -> Option<(BotProfile, String)> {
+    // `GetRandomProfile(difficulty, team)` (mp.dll `0x10032940`, called by the bot add command
+    // `0x10022280`) with the team the bot will join (`Team = T | CT | ANY` of the profile).
+    let profile_team = match team {
+        Team::Terrorist => Some(cs_bot::profile::BotTeam::Terrorist),
+        Team::Ct => Some(cs_bot::profile::BotTeam::CounterTerrorist),
+        _ => None,
+    };
     let diff = requested_diff.unwrap_or(g.bots.settings.bot_difficulty);
     let max_clients = usize::from(eng.max_clients());
     let prefix = g.bots.settings.bot_prefix.trim();
@@ -905,16 +974,33 @@ fn select_bot_profile_and_name(
         .collect();
     let used_refs: Vec<&str> = stripped_names.iter().map(String::as_str).collect();
 
+    let strict = g.bots.profile_db_from_file;
     let profile = if let Some(req) = requested_name.filter(|s| !s.trim().is_empty()) {
-        g.bots
-            .profile_db
-            .find_by_name(req)
-            .cloned()
-            .unwrap_or_else(|| BotProfile::fallback(req, diff))
+        let found = g.bots.profile_db.find_by_name(req).cloned();
+        if strict {
+            // `Error - %s is already in the game.` / `Error - no profile for '%s' exists.`
+            // (mp.dll `0x10022280`): no bot, and no invented profile.
+            let p = found.filter(|p| p.is_valid_for_team(profile_team))?;
+            if used_refs.iter().any(|u| u.eq_ignore_ascii_case(&p.name)) {
+                return None;
+            }
+            p
+        } else {
+            found.unwrap_or_else(|| BotProfile::fallback(req, diff))
+        }
     } else {
         let seed = u64::from(g.rng) ^ ((eng.time() * 1000.0) as u64);
         g.rng = g.rng.wrapping_add(1);
-        g.bots.profile_db.select_profile(diff, &used_refs, seed)
+        if strict {
+            // "All bot profiles at this difficulty level are in use.": no bot.
+            g.bots
+                .profile_db
+                .pick_strict(diff, profile_team, &used_refs, seed)?
+        } else {
+            g.bots
+                .profile_db
+                .select_profile_for_team(diff, profile_team, &used_refs, seed)
+        }
     };
 
     let base_name = requested_name
@@ -927,7 +1013,7 @@ fn select_bot_profile_and_name(
         format!("{prefix} {base_name}")
     };
 
-    (profile, full_name)
+    Some((profile, full_name))
 }
 
 /// Spawns one fake-client bot, joins a team + class, and queues it to spawn.
@@ -961,7 +1047,7 @@ pub(crate) fn add_bot(
 
     // Settle the team before creating the fake client so a full team costs no slot.
     let team = teams::bot_team_slot(g, eng, eff_team_pref)?;
-    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name);
+    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name, team)?;
 
     let slot = eng.create_fake_client(&chosen_name)?;
     player::put_in_server(g, eng, slot);
@@ -1275,21 +1361,66 @@ fn find_dropped_c4(eng: &EngineApi<'_>) -> Option<Vec3> {
     None
 }
 
-fn find_smoke_clouds(eng: &EngineApi<'_>) -> Vec<SmokeCloud> {
-    let mut clouds = Vec::new();
+/// An `ActiveGrenade` of a smoke grenade (mp.dll `0x100319F0`, made by `CGrenade::SG_Detonate`
+/// `0x1007D2E0` with the grenade's origin): valid while the grenade entity exists
+/// (`0x10031440`), and for 4 more seconds after it is gone (`0x100315C0`: type 9 sets the die
+/// time to `gpGlobals->time + 4.0`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrackedSmoke {
+    entity: EdictId,
+    center: Vec3,
+    gone_at: Option<f32>,
+}
+
+/// How long a smoke cloud still blocks bots' sight after its grenade entity is gone.
+const SMOKE_LINGER_SECS: f32 = 4.0;
+
+/// Updates the tracked smoke clouds from the grenade entities and returns the clouds that are
+/// valid at `now`. The sphere sits on `m_vSmokeDetonate` itself (mp.dll `0x10031B90`).
+fn track_smoke_clouds(g: &mut GameState, eng: &EngineApi<'_>, now: f32) -> Vec<SmokeCloud> {
+    let mut live = Vec::new();
     let mut cursor = None;
     while let Some(id) = eng.find_by_classname(cursor, "grenade") {
         if let Some(ent) = eng.private::<Box<dyn GameEntity>>(id)
             && let Some(origin) = ent.smoke_cloud_center()
         {
-            clouds.push(SmokeCloud {
-                center: origin + Vec3::new(0.0, 0.0, SMOKE_SPHERE_Z_OFFSET),
-                radius: SMOKE_SPHERE_RADIUS,
-            });
+            live.push((id, origin));
         }
         cursor = Some(id);
     }
-    clouds
+    advance_smoke_clouds(&mut g.bots.smoke_clouds, &live, now)
+}
+
+/// The bookkeeping of [`track_smoke_clouds`] on the list of smoking grenades `live` (entity and
+/// detonation origin): new ones are tracked, one whose entity is gone starts its 4 s of
+/// lingering, and a cloud past that is dropped.
+fn advance_smoke_clouds(
+    tracked: &mut Vec<TrackedSmoke>,
+    live: &[(EdictId, Vec3)],
+    now: f32,
+) -> Vec<SmokeCloud> {
+    for cloud in tracked.iter_mut() {
+        let alive = live.iter().any(|&(id, c)| id == cloud.entity && c == cloud.center);
+        if !alive && cloud.gone_at.is_none() {
+            cloud.gone_at = Some(now + SMOKE_LINGER_SECS);
+        }
+    }
+    tracked.retain(|c| c.gone_at.is_none_or(|t| now <= t));
+    for &(id, center) in live {
+        if !tracked
+            .iter()
+            .any(|c| c.entity == id && c.center == center && c.gone_at.is_none())
+        {
+            tracked.push(TrackedSmoke { entity: id, center, gone_at: None });
+        }
+    }
+    tracked
+        .iter()
+        .map(|c| SmokeCloud {
+            center: c.center,
+            radius: cs_bot::tactics::SMOKE_SPHERE_RADIUS,
+        })
+        .collect()
 }
 
 fn collect_obstacles(eng: &EngineApi<'_>) -> PathObstacles {
@@ -2592,6 +2723,117 @@ pub(crate) fn on_player_radio(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, 
     });
 }
 
+/// A bot says a `BotChatter.db` phrase instead of the radio call (`BotStatement::Update`, mp.dll
+/// `0x1001D970`): unless the chatter is radio only (`bot_chatter radio`), the phrase of the
+/// event or radio message that fits the bot's place is picked in its voice bank
+/// ([`BotChatterDb::speakable`]); the sample goes to the team as `SendAudio` with the bot's
+/// `VoicePitch` (`0x1009D140`) and every teammate is sent `BotVoice(1, bot)` (`0x10029AA0`),
+/// which ends one second after the sample (`BotVoice(0, bot)` to everyone, `0x100293A0`).
+/// Returns whether a sample was said; otherwise the caller says the radio message.
+fn bot_speak(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    pitch: u16,
+    out_radio: &cs_bot::tactics::OutgoingRadio,
+) -> bool {
+    use cs_bot::tactics::BotChatterMode;
+    if !matches!(
+        g.bots.settings.bot_chatter,
+        BotChatterMode::Normal | BotChatterMode::Minimal
+    ) {
+        return false;
+    }
+    let Some(name) = out_radio
+        .chatter_event
+        .and_then(cs_bot::tactics::BotChatterEvent::phrase_name)
+        .or_else(|| out_radio.message.phrase_name())
+    else {
+        return false;
+    };
+    let Some(profile) = g.bots.slots[usize::from(slot)].as_ref().map(|b| &b.profile) else {
+        return false;
+    };
+    let bank = g.bots.voice_bank_of(profile);
+    let vfs = g.vfs.clone();
+    let wav_ms = |path: &str| -> u32 {
+        vfs.as_ref().map_or(0, |vfs| {
+            [path.to_string(), format!("cstrike/{path}")]
+                .iter()
+                .find_map(|cand| vfs.read_bytes(cand).ok())
+                .map_or(0, |bytes| cs_bot::chatter::wav_play_length_ms(&bytes))
+        })
+    };
+    // Retail passes the count of enemies seen for `EnemySpotted`; the radio call carries none, so
+    // the samples for many enemies and those with no count are the ones that fit.
+    let Some((file, duration)) = g.bots.chatter_db.speakable(
+        name,
+        bank,
+        out_radio.place_name.as_deref(),
+        4,
+        &wav_ms,
+    ) else {
+        return false;
+    };
+    crate::hud_misc::radio_with_place(
+        g,
+        eng,
+        slot,
+        &file,
+        "",
+        None,
+        i16::try_from(pitch).unwrap_or(PITCH_NORM as i16),
+        false,
+    );
+    let bot_index = eng.client_edict(slot).index.min(u16::from(u8::MAX)) as u8;
+    let team = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team);
+    for listener in 0..eng.max_clients() {
+        let Some(other) = g.players.get(usize::from(listener)).and_then(Option::as_ref) else {
+            continue;
+        };
+        let hears = if eng
+            .ent(eng.client_edict(listener))
+            .is_some_and(|v| v.flags & FL_SPECTATOR != 0)
+        {
+            other
+                .obs
+                .target
+                .and_then(|t| g.players.get(usize::from(t)).and_then(Option::as_ref))
+                .is_some_and(|t| Some(t.team) == team)
+        } else {
+            Some(other.team) == team
+        };
+        if hears {
+            eng.send_usermsg(
+                MsgDest::One(listener),
+                &CsUserMsg::BotVoice { active: true, player: bot_index },
+            );
+        }
+    }
+    g.bots.voice_end[usize::from(slot)] = eng.time() + f64::from(duration) + 1.0;
+    true
+}
+
+/// `BotVoice(0, bot)` to everyone for each bot whose phrase has ended or that has died
+/// (mp.dll `0x100293A0`).
+fn stop_finished_voices(g: &mut GameState, eng: &mut EngineApi<'_>, now: f64) {
+    for slot in 0..MAX_PLAYERS {
+        let end = g.bots.voice_end[slot];
+        if end <= 0.0 {
+            continue;
+        }
+        let alive = g.players[slot].as_ref().is_some_and(|p| p.alive);
+        if now >= end || !alive {
+            g.bots.voice_end[slot] = 0.0;
+            let bot_index = eng.client_edict(slot as u8).index.min(u16::from(u8::MAX)) as u8;
+            eng.send_usermsg(
+                MsgDest::All,
+                &CsUserMsg::BotVoice { active: false, player: bot_index },
+            );
+        }
+    }
+}
+
 fn dispatch_bot_radio(
     g: &mut GameState,
     eng: &mut EngineApi<'_>,
@@ -2623,7 +2865,10 @@ fn dispatch_bot_radio(
     }
     g.bots.last_team_radio_time[team_idx] = now;
 
-    if let Some((sentence, text)) = crate::hud_misc::radio_payload(out_radio.message.alias()) {
+    let spoke = bot_speak(g, eng, slot, pitch, out_radio);
+    if !spoke
+        && let Some((sentence, text)) = crate::hud_misc::radio_payload(out_radio.message.alias())
+    {
         crate::hud_misc::radio_with_place(
             g,
             eng,
@@ -2632,6 +2877,7 @@ fn dispatch_bot_radio(
             text,
             out_radio.place_name.as_deref(),
             i16::try_from(pitch).unwrap_or(PITCH_NORM as i16),
+            true,
         );
     }
     if g.bots.incoming_radios.len() >= MAX_RADIO_EVENTS {
@@ -2682,6 +2928,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
     }
 
     let now_f32 = now as f32;
+    stop_finished_voices(g, eng, now);
     let frame_dt = f64::from(eng.frametime()).clamp(0.001, 0.1);
     g.bots.sound_events.retain(|s| now_f32 - s.time <= 2.5);
     g.bots.incoming_radios.retain(|r| now_f32 - r.time <= 4.0);
@@ -2777,7 +3024,7 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
         } else {
             find_vip_pos(g, eng, max_clients)
         };
-        let smokes = find_smoke_clouds(eng);
+        let smokes = track_smoke_clouds(g, eng, now_f32);
         let obstacles = collect_obstacles(eng);
         let has_buyzones = g.rules.map_has_buy_zone();
         let has_spawn_equip = has_spawn_game_player_equip(eng);
@@ -3755,6 +4002,8 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
     g.bots.last_team_event_time[0].clear();
     g.bots.last_team_event_time[1].clear();
     g.bots.sound_events.clear();
+    // `CBotManager::RestartRound` forgets the active grenades.
+    g.bots.smoke_clouds.clear();
     if let Some(mesh) = g.bots.nav_mesh.as_mut() {
         mesh.clear_blocked();
     }
@@ -4606,5 +4855,67 @@ mod gap_092_tests {
         // After 0.75 s the flag is gone and the jump goes out again.
         assert_eq!(jump_crouch_step(&mut since, true, true, 20.76), (true, false));
         assert_eq!(since, Some(20.76));
+    }
+}
+
+#[cfg(test)]
+mod gap_262_tests {
+    use super::{TrackedSmoke, advance_smoke_clouds, compute_flash_alpha};
+    use crate::player::Player;
+    use cs_engine::EdictId;
+    use glam::Vec3;
+
+    fn edict(index: u16) -> EdictId {
+        EdictId { index, serial: 1 }
+    }
+
+    /// `ActiveGrenade::OnEntityGone` (mp.dll `0x100315C0`): a smoke's entity gone, the cloud still
+    /// blocks for 4.0 s (`IsValid` `0x10031440`), then it is dropped. The sphere is the detonation
+    /// origin (no height offset).
+    #[test]
+    fn gap_262_a_smoke_cloud_lingers_four_seconds_after_its_grenade_is_gone() {
+        let mut tracked: Vec<TrackedSmoke> = Vec::new();
+        let origin = Vec3::new(10.0, 20.0, 4.0);
+        let clouds = advance_smoke_clouds(&mut tracked, &[(edict(9), origin)], 100.0);
+        assert_eq!(clouds.len(), 1);
+        assert_eq!(clouds[0].center, origin, "the sphere sits on m_vSmokeDetonate, z + 0");
+        assert_eq!(clouds[0].radius, 115.0);
+        // Still there while the entity lives.
+        assert_eq!(advance_smoke_clouds(&mut tracked, &[(edict(9), origin)], 120.0).len(), 1);
+        // The entity is gone at t = 121.1: the cloud stays 4 more seconds.
+        assert_eq!(advance_smoke_clouds(&mut tracked, &[], 121.1).len(), 1);
+        assert_eq!(advance_smoke_clouds(&mut tracked, &[], 125.0).len(), 1);
+        assert_eq!(advance_smoke_clouds(&mut tracked, &[], 125.2).len(), 0);
+    }
+
+    /// A new grenade that reuses the edict slot (another serial) is a new cloud, the old one
+    /// lingers on its own.
+    #[test]
+    fn gap_262_a_reused_edict_slot_is_a_new_cloud() {
+        let mut tracked = Vec::new();
+        let a = Vec3::new(0.0, 0.0, 0.0);
+        let b = Vec3::new(500.0, 0.0, 0.0);
+        advance_smoke_clouds(&mut tracked, &[(edict(9), a)], 10.0);
+        let reused = EdictId { index: 9, serial: 2 };
+        let clouds = advance_smoke_clouds(&mut tracked, &[(reused, b)], 11.0);
+        assert_eq!(clouds.len(), 2);
+        let clouds = advance_smoke_clouds(&mut tracked, &[(reused, b)], 15.5);
+        assert_eq!(clouds.len(), 1);
+        assert_eq!(clouds[0].center, b);
+    }
+
+    /// GAP-099 (flash part): a flash holds its whole `blind_alpha` for the hold time, then fades
+    /// linearly to nothing over the fade time.
+    #[test]
+    fn gap_099_the_flash_alpha_holds_blind_alpha_then_fades() {
+        let mut p = Player::new(800);
+        p.blind(10.0, 0.99, 2.0, 3.0, 200);
+        // During the hold: the full alpha, not scaled by the short `blind_until_time`.
+        let hold = compute_flash_alpha(&p, 11.5);
+        assert!((hold - 200.0 / 255.0).abs() < 1e-5, "{hold}");
+        // Half way through the fade.
+        let mid = compute_flash_alpha(&p, 13.5);
+        assert!((mid - 100.0 / 255.0).abs() < 1e-4, "{mid}");
+        assert_eq!(compute_flash_alpha(&p, 15.1), 0.0);
     }
 }

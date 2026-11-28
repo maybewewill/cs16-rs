@@ -113,6 +113,23 @@ impl BspCollision {
         }
     }
 
+    /// The surface material of the texture the line `start..end` first crosses in the world
+    /// (`TRACE_TEXTURE` then `PM_FindTextureType`, as `UTIL_TextureHit`): the name loses the
+    /// `-0`/`+0` animation prefix and then one of `{!~ `, is cut to 16 characters and looked up
+    /// in `materials.txt`. `None` where the line crosses no face.
+    pub fn material_along(&self, start: Vec3, end: Vec3) -> Option<SurfaceMaterial> {
+        let name = self.world.trace_texture(0, start, end)?;
+        let mut name = name;
+        if name.starts_with(['-', '+']) {
+            name = name.get(2..).unwrap_or("");
+        }
+        if name.starts_with(['{', '!', '~', ' ']) {
+            name = &name[1..];
+        }
+        let name: String = name.chars().take(16).collect();
+        Some(self.materials.lookup(&name))
+    }
+
     pub fn world_bounds(&self) -> (Vec3, Vec3) {
         self.world_bounds
     }
@@ -329,14 +346,15 @@ pub fn raycast_player_hitboxes(
     // Anatomical boxes relative to GoldSrc hull center (`origin`):
     // Standing hull: z in [-36, +36], head at z in [+19, +34].
     // Crouched hull: z in [-18, +18], head at z in [+6, +18].
-    let boxes: [(Vec3, Vec3, HitGroup); 6] = if crouched {
+    let boxes: [(Vec3, Vec3, HitGroup); 7] = if crouched {
         [
             (Vec3::new(-5.5, -5.5, 5.5), Vec3::new(5.5, 5.5, 18.0), HitGroup::Head),
             (Vec3::new(-8.5, -10.5, -4.0), Vec3::new(8.5, 10.5, 5.5), HitGroup::Chest),
             (Vec3::new(-8.0, -9.0, -10.0), Vec3::new(8.0, 9.0, -4.0), HitGroup::Stomach),
             (Vec3::new(-5.5, 10.5, -5.0), Vec3::new(5.5, 15.5, 5.0), HitGroup::LeftArm),
             (Vec3::new(-5.5, -15.5, -5.0), Vec3::new(5.5, -10.5, 5.0), HitGroup::RightArm),
-            (Vec3::new(-8.0, -9.5, -18.0), Vec3::new(8.0, 9.5, -10.0), HitGroup::LeftLeg),
+            (Vec3::new(-8.0, 0.0, -18.0), Vec3::new(8.0, 9.5, -10.0), HitGroup::LeftLeg),
+            (Vec3::new(-8.0, -9.5, -18.0), Vec3::new(8.0, 0.0, -10.0), HitGroup::RightLeg),
         ]
     } else {
         [
@@ -345,7 +363,8 @@ pub fn raycast_player_hitboxes(
             (Vec3::new(-8.0, -9.5, -6.0), Vec3::new(8.0, 9.5, 4.0), HitGroup::Stomach),
             (Vec3::new(-5.0, 10.5, 2.0), Vec3::new(5.0, 15.5, 18.0), HitGroup::LeftArm),
             (Vec3::new(-5.0, -15.5, 2.0), Vec3::new(5.0, -10.5, 18.0), HitGroup::RightArm),
-            (Vec3::new(-7.5, -9.5, -36.0), Vec3::new(7.5, 9.5, -6.0), HitGroup::LeftLeg),
+            (Vec3::new(-7.5, 0.0, -36.0), Vec3::new(7.5, 9.5, -6.0), HitGroup::LeftLeg),
+            (Vec3::new(-7.5, -9.5, -36.0), Vec3::new(7.5, 0.0, -6.0), HitGroup::RightLeg),
         ]
     };
 

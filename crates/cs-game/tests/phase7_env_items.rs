@@ -461,7 +461,9 @@ fn ammo_boxes_grant_rounds_and_respawn_on_round_restart() {
         }
 
         game.restart_round_now(eng);
-        assert_eq!(
+        // The `ammo_*` boxes are not restarted by `CleanUpMap` (mp.dll 0x10086D50 restarts only
+        // twelve classes): a taken box stays gone (GAP-088 fix round).
+        assert_ne!(
             eng.ent(eng.find_by_classname(None, "ammo_9mm").unwrap())
                 .unwrap()
                 .effects
@@ -509,7 +511,9 @@ fn item_kevlar_assaultsuit_and_generic() {
         assert!(eng.find_by_classname(None, "item_generic").is_none());
 
         game.restart_round_now(eng);
-        assert_eq!(eng.ent(kevlar_id).unwrap().effects & EF_NODRAW, 0);
+        // `item_kevlar` is not restarted by `CleanUpMap` (mp.dll 0x10086D50): a taken vest stays
+        // gone (GAP-088 fix round).
+        assert_ne!(eng.ent(kevlar_id).unwrap().effects & EF_NODRAW, 0);
     });
 }
 

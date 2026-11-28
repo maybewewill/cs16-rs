@@ -768,3 +768,98 @@ fn gap_259_a_push_field_moves_the_player_about_speed_units_per_command() {
         "moved {moved} in 20 commands"
     );
 }
+
+// ------------------------------------------------------------------------ fix round (053/054)
+
+/// `KickVote` (`0x10067DA0`) runs `kick # %d` with no message: `Host_Kick_f` (hw.dll `0x102049E0`)
+/// drops the client with the reason `Kicked` (not the old invented "Kicked by server"). The
+/// `Kicked by Console` print that retail sends first is dropped by cs-engine's farewell, which
+/// clears the pending reliable data (reported as a finding).
+#[test]
+fn gap_054_a_passed_kick_vote_drops_the_player_with_the_retail_reason() {
+    use cs_probe::ProbeState;
+    let mut b = setup_bench(vec![], 6);
+    b.run(|_, eng| eng.set_cvar("mp_kickpercent", "0.5"));
+    let target = userid(&mut b, 0);
+    advance(&mut b, 3.2);
+    command(&mut b, 2, &format!("vote {target}"));
+    advance(&mut b, 3.2);
+    command(&mut b, 4, &format!("vote {target}"));
+    b.step(10);
+    assert_eq!(
+        b.probe.state(),
+        &ProbeState::Disconnected("Kicked".to_string())
+    );
+}
+
+/// `mp_autokick_timeout` > 0 replaces the two-round idle limit (`0x1008554B`, `0x1008AAB0`).
+#[test]
+fn gap_053_mp_autokick_timeout_overrides_the_idle_period() {
+    use cs_probe::ProbeState;
+    for (timeout, kicked) in [("30", true), ("0", false)] {
+        let mut b = setup_bench(vec![], 1);
+        b.run(move |game, eng| {
+            eng.set_cvar("mp_autokick", "1");
+            eng.set_cvar("mp_roundtime", "9");
+            eng.set_cvar("mp_autokick_timeout", timeout);
+            game.restart_round_now(eng);
+            assert!(game.spawn_player(eng, 0, Team::Ct, 0));
+        });
+        b.step(10);
+        assert_eq!(b.probe.state(), &ProbeState::InGame);
+        advance(&mut b, 50.0);
+        let still_in = b.probe.state() == &ProbeState::InGame;
+        assert_eq!(still_in, !kicked, "mp_autokick_timeout {timeout}");
+        if kicked {
+            assert_eq!(
+                b.probe.state(),
+                &ProbeState::Disconnected("Kicked".to_string())
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- GAP-074
+
+/// `cs_set_user_money`, `cs_set_user_team` and `cs_set_user_deaths` (through the hook the AMXX
+/// natives call) tell the clients: `Money` (with the flash) to the player, `TeamInfo` and
+/// `ScoreInfo` to everyone, instead of writing the fields silently.
+#[test]
+fn gap_074_amxx_setters_send_the_hud_and_scoreboard_messages() {
+    use cs_amxx::natives::AmxxCsHooks;
+    use cs_game::amxx_hooks::GameStateAmxxHooks;
+    let mut b = setup_bench(vec![], 2);
+    // Slot 1 (a client of its own) is the player whose account, team and deaths change; the probe
+    // (slot 0) hears the broadcasts.
+    b.run(|game, eng| {
+        let mut hooks = GameStateAmxxHooks(game.state_mut());
+        hooks.set_user_money(0, eng, 4321, true);
+        hooks.set_user_team(1, eng, 2);
+        hooks.set_user_deaths(1, eng, 7, true);
+        hooks.set_user_deaths(1, eng, 9, false);
+    });
+    b.step(2);
+    let msgs = b.messages();
+    assert!(
+        msgs.iter().any(|m| matches!(m, CsUserMsg::Money { amount: 4321, flash: true })),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "CT")),
+        "{msgs:?}"
+    );
+    // The first call announces 7 deaths; the second asked for no scoreboard line.
+    let deaths: Vec<i16> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            CsUserMsg::ScoreInfo { player_id: 2, deaths, .. } => Some(*deaths),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deaths, vec![7], "{msgs:?}");
+    let (money, team, died) = b.run(|game, _| {
+        let hooks = GameStateAmxxHooks(game.state_mut());
+        (hooks.get_user_money(0), hooks.get_user_team(1), hooks.get_user_deaths(1))
+    });
+    assert_eq!((money, team, died), (4321, 2, 9));
+}
