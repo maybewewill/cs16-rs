@@ -369,7 +369,9 @@ impl Lexer {
                             }
                         }
                         if *self.indent_stack.last().unwrap_or(&0) != indent {
-                            return Err(self.err("unindent does not match any outer indentation level"));
+                            return Err(
+                                self.err("unindent does not match any outer indentation level")
+                            );
                         }
                     }
                     return Ok(());
@@ -462,7 +464,9 @@ impl Lexer {
     fn lex_string(&mut self, is_fstr: bool, is_raw: bool) -> Result<Token, PyError> {
         let start_line = self.line;
         let start_col = self.col;
-        let quote = self.bump().ok_or_else(|| self.err("expected string quote"))?;
+        let quote = self
+            .bump()
+            .ok_or_else(|| self.err("expected string quote"))?;
         let triple = self.peek() == Some(quote) && self.peek_at(1) == Some(quote);
         if triple {
             self.bump();
@@ -634,8 +638,9 @@ impl Lexer {
                     break;
                 }
             }
-            let val = i64::from_str_radix(&digits, radix)
-                .map_err(|_| PyError::syntax(&self.file, start_line, start_col, "invalid integer literal"))?;
+            let val = i64::from_str_radix(&digits, radix).map_err(|_| {
+                PyError::syntax(&self.file, start_line, start_col, "invalid integer literal")
+            })?;
             return Ok(Token {
                 kind: TokenKind::Int(val),
                 line: start_line,
@@ -703,18 +708,18 @@ impl Lexer {
         }
 
         if is_float {
-            let val = buf
-                .parse::<f64>()
-                .map_err(|_| PyError::syntax(&self.file, start_line, start_col, "invalid float literal"))?;
+            let val = buf.parse::<f64>().map_err(|_| {
+                PyError::syntax(&self.file, start_line, start_col, "invalid float literal")
+            })?;
             Ok(Token {
                 kind: TokenKind::Float(val),
                 line: start_line,
                 col: start_col,
             })
         } else {
-            let val = buf
-                .parse::<i64>()
-                .map_err(|_| PyError::syntax(&self.file, start_line, start_col, "invalid integer literal"))?;
+            let val = buf.parse::<i64>().map_err(|_| {
+                PyError::syntax(&self.file, start_line, start_col, "invalid integer literal")
+            })?;
             Ok(Token {
                 kind: TokenKind::Int(val),
                 line: start_line,

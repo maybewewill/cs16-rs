@@ -98,7 +98,11 @@ fn precache(eng: &mut EngineApi<'_>, id: WeaponId) {
             "weapons/he_bounce-1.wav",
             "weapons/pinpull.wav",
         ],
-        WeaponId::Flashbang => &["weapons/flashbang-1.wav", "weapons/flashbang-2.wav", "weapons/pinpull.wav"],
+        WeaponId::Flashbang => &[
+            "weapons/flashbang-1.wav",
+            "weapons/flashbang-2.wav",
+            "weapons/pinpull.wav",
+        ],
         _ => &["weapons/pinpull.wav", "weapons/sg_explode.wav"],
     };
     for s in sounds {
@@ -227,7 +231,13 @@ pub(crate) fn retire_weapon(me: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '
         return;
     }
     let current = w.weapon.id;
-    let ids: Vec<WeaponId> = w.player().items.iter().flatten().map(|i| i.weapon.id).collect();
+    let ids: Vec<WeaponId> = w
+        .player()
+        .items
+        .iter()
+        .flatten()
+        .map(|i| i.weapon.id)
+        .collect();
     let mut best_weight = -1;
     let mut best = None;
     for id in ids {
@@ -285,7 +295,11 @@ fn throw_it(w: &mut WeaponCtx<'_, '_>) {
     let src = origin + view_ofs + forward * 16.0;
     let throw = forward * vel + velocity;
     let id = w.weapon.id;
-    if let Some(p) = w.g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) =
+        w.g.players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+    {
         p.last_grenade = Some(crate::player::LastGrenadeThrow {
             weapon: id,
             origin: src,
@@ -354,7 +368,11 @@ fn weapon_idle(me: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
         w.weapon.release_throw = -1.0;
     } else if w.ammo(ammo_type) != 0 {
         // The flashbang and the smoke grenade draw this number first, the HE grenade not at all.
-        let rand = if id == WeaponId::HeGrenade { 0.0 } else { w.random_float(0.0, 1.0) };
+        let rand = if id == WeaponId::HeGrenade {
+            0.0
+        } else {
+            w.random_float(0.0, 1.0)
+        };
         if w.has_shield() {
             w.weapon.time_weapon_idle = 20.0;
             if w.weapon.weapon_state & WPNSTATE_SHIELD_DRAWN != 0 {
@@ -373,7 +391,11 @@ fn weapon_idle(me: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
             } else {
                 // The flashbang's `iAnim = *(int *)&flRand` (a bug of the source); the smoke
                 // grenade plays its idle.
-                anim = if id == WeaponId::Flashbang { rand.to_bits() as i32 } else { IDLE };
+                anim = if id == WeaponId::Flashbang {
+                    rand.to_bits() as i32
+                } else {
+                    IDLE
+                };
                 w.weapon.time_weapon_idle = 75.0 / 30.0;
             }
             w.send_weapon_anim(anim, true);
@@ -441,13 +463,19 @@ macro_rules! grenade_weapon {
 
 grenade_weapon!(
     /// The HE grenade (`CHEGrenade`).
-    HeGrenade, WeaponId::HeGrenade, false
+    HeGrenade,
+    WeaponId::HeGrenade,
+    false
 );
 grenade_weapon!(
     /// The flashbang (`CFlashbang`); `IsPistol()` is true in vanilla.
-    Flashbang, WeaponId::Flashbang, true
+    Flashbang,
+    WeaponId::Flashbang,
+    true
 );
 grenade_weapon!(
     /// The smoke grenade (`CSmokeGrenade`).
-    SmokeGrenade, WeaponId::SmokeGrenade, false
+    SmokeGrenade,
+    WeaponId::SmokeGrenade,
+    false
 );

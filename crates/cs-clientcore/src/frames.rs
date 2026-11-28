@@ -421,7 +421,8 @@ impl ClientFrames {
         // Which entities were in the frame this update is based on: those that are not are
         // new (the first update has no base, so all of them are).
         let old = old_packet.and_then(|seq| {
-            let base = incoming_sequence.checked_sub(incoming_sequence.wrapping_sub(u32::from(seq)) & 0xFF)?;
+            let base = incoming_sequence
+                .checked_sub(incoming_sequence.wrapping_sub(u32::from(seq)) & 0xFF)?;
             self.ring.get(base)
         });
         let mut entities = Vec::with_capacity(update.entities.len());

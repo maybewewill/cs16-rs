@@ -1166,7 +1166,10 @@ impl GoldSrcMixer {
                 .map(|f| quantize_i8(wav.samples[f * channels]))
                 .collect();
             let entity = ch.entity;
-            self.mouth_state.entry(entity).or_default().feed_chunk(&data);
+            self.mouth_state
+                .entry(entity)
+                .or_default()
+                .feed_chunk(&data);
         }
         for (slot, vs) in self.voice_streams.iter_mut().enumerate() {
             let chunk = std::mem::take(&mut vs.chunk);
@@ -1818,14 +1821,16 @@ mod tests {
     fn gap_148_chan_voice_sound_drives_entity_mouth_and_closes_when_it_ends() {
         let mut mixer = GoldSrcMixer::new();
         let table = mixer.mouth_table();
-        let wav = crate::audio::wav::decode_wav(&sine_wav8(22_050, 300.0, 4_410, 0.5)).expect("wav");
+        let wav =
+            crate::audio::wav::decode_wav(&sine_wav8(22_050, 300.0, 4_410, 0.5)).expect("wav");
         mixer.start_2d_decoded(7, chan::VOICE, wav.clone(), 1.0, 100);
         // The same wave on a non-voice channel of another entity must not move a mouth.
         mixer.start_2d_decoded(9, chan::WEAPON, wav.clone(), 1.0, 100);
         // Channel type 5 (CHAN_STREAM) lip-syncs too, as in `hw.dll`.
         mixer.start_2d_decoded(10, chan::STREAM, wav, 1.0, 100);
         // A 16-bit wave never moves a mouth (retail only reads `width == 1`).
-        let wav16 = crate::audio::wav::decode_wav(&sine_wav(22_050, 300.0, 4_410, 0.5)).expect("wav");
+        let wav16 =
+            crate::audio::wav::decode_wav(&sine_wav(22_050, 300.0, 4_410, 0.5)).expect("wav");
         mixer.start_2d_decoded(11, chan::VOICE, wav16, 1.0, 100);
         let mut out = vec![0.0f32; 2 * 4096];
         mixer.mix_frames(&mut out);
@@ -1834,7 +1839,11 @@ mod tests {
             (16..=64).contains(&open),
             "a 0.5-scale tone averages ~ 0.64 * 64 = 40 mouthopen, got {open}"
         );
-        assert_eq!(table.get(10), open, "CHAN_STREAM drives the mouth like CHAN_VOICE");
+        assert_eq!(
+            table.get(10),
+            open,
+            "CHAN_STREAM drives the mouth like CHAN_VOICE"
+        );
         assert_eq!(table.get(9), 0, "CHAN_WEAPON does not lip-sync");
         assert_eq!(table.get(11), 0, "16-bit waves do not lip-sync");
         assert_eq!(table.get(8), 0);
@@ -1868,13 +1877,15 @@ mod tests {
         let mut mixer = GoldSrcMixer::new();
         let table = mixer.mouth_table();
         // Player slot 2 speaks: entity 3.
-        let pcm: Vec<f32> = (0..16_000)
-            .map(|i| 0.6 * (i as f32 * 0.2).sin())
-            .collect();
+        let pcm: Vec<f32> = (0..16_000).map(|i| 0.6 * (i as f32 * 0.2).sin()).collect();
         mixer.push_voice_pcm(2, 16_000, &pcm, 1.0);
         let mut out = vec![0.0f32; 2 * 4096];
         mixer.mix_frames(&mut out);
-        assert!(table.get(3) > 20, "speaking slot 2 -> entity 3: {}", table.get(3));
+        assert!(
+            table.get(3) > 20,
+            "speaking slot 2 -> entity 3: {}",
+            table.get(3)
+        );
         assert_eq!(table.get(2), 0);
         // Run the buffer dry (1 s of voice at 16 kHz ~ 44100 output frames).
         for _ in 0..12 {
@@ -1923,8 +1934,16 @@ mod tests {
                 .map(|f| f[off].abs())
                 .fold(0.0f32, f32::max)
         };
-        assert!(peak(1) > 0.1, "right output carries the downmix: {}", peak(1));
-        assert!(peak(0) < 1e-4, "hard-right source leaves left silent: {}", peak(0));
+        assert!(
+            peak(1) > 0.1,
+            "right output carries the downmix: {}",
+            peak(1)
+        );
+        assert!(
+            peak(0) < 1e-4,
+            "hard-right source leaves left silent: {}",
+            peak(0)
+        );
         // A 2D stereo sound (UI/menu) keeps its own channels.
         let mut m2 = GoldSrcMixer::new();
         m2.set_volumes(1.0, 0.25);
@@ -1940,7 +1959,10 @@ mod tests {
         let (frames2, _) = out2.as_chunks::<2>();
         let pl = frames2.iter().map(|f| f[0].abs()).fold(0.0f32, f32::max);
         let pr = frames2.iter().map(|f| f[1].abs()).fold(0.0f32, f32::max);
-        assert!(pl > 0.1 && pr < 1e-4, "2D stereo stays untouched: {pl} {pr}");
+        assert!(
+            pl > 0.1 && pr < 1e-4,
+            "2D stereo stays untouched: {pl} {pr}"
+        );
     }
 
     #[test]
@@ -1955,11 +1977,19 @@ mod tests {
         mixer.update_listener_and_entities(dry, &HashMap::new(), None);
         assert_eq!(mixer.active_room_type(), 5);
         mixer.update_listener_and_entities(wet, &HashMap::new(), None);
-        assert_eq!(mixer.active_room_type(), 14, "retail waterroom_type default");
+        assert_eq!(
+            mixer.active_room_type(),
+            14,
+            "retail waterroom_type default"
+        );
         mixer.set_water_room_type(9);
         assert_eq!(mixer.active_room_type(), 9);
         mixer.set_water_room_type(99);
-        assert_eq!(mixer.active_room_type(), 0, "out of range falls back to off");
+        assert_eq!(
+            mixer.active_room_type(),
+            0,
+            "out of range falls back to off"
+        );
         // waterlevel 2 (waist deep) is not underwater.
         let waist = ListenerState {
             waterlevel: 2,
@@ -2001,7 +2031,10 @@ mod tests {
         assert!(Arc::ptr_eq(&same, &wav), "t0 shares the original");
         let short = time_compress_wav(Arc::clone(&wav), 30);
         let ratio = short.frame_count() as f64 / wav.frame_count() as f64;
-        assert!((ratio - 0.7).abs() < 0.01, "t30 plays in 70% of the time: {ratio}");
+        assert!(
+            (ratio - 0.7).abs() < 0.01,
+            "t30 plays in 70% of the time: {ratio}"
+        );
         // Pitch preserved: zero crossings per second stay at ~2 * 440.
         let crossings = |w: &DecodedWav| {
             w.samples

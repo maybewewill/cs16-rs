@@ -399,7 +399,9 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
     }
 
     if cmd.eq_ignore_ascii_case("challenge")
-        && tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("rcon"))
+        && tokens
+            .get(1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("rcon"))
     {
         if let Some(ch) = tokens.get(2).and_then(|s| s.parse::<u32>().ok()) {
             return Ok(OobPacket::S2cChallengeRcon(ch));
@@ -411,7 +413,12 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
         let challenge = tokens
             .get(1)
             .and_then(|s| s.parse::<i64>().ok())
-            .and_then(|v| i32::try_from(v).ok().map(|v| v as u32).or_else(|| u32::try_from(v).ok()))
+            .and_then(|v| {
+                i32::try_from(v)
+                    .ok()
+                    .map(|v| v as u32)
+                    .or_else(|| u32::try_from(v).ok())
+            })
             .unwrap_or(0);
         let password = tokens.get(2).cloned().unwrap_or_default();
         let command = extract_rcon_command(&line);
@@ -476,7 +483,12 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
         let challenge = tokens[2]
             .parse::<i64>()
             .ok()
-            .and_then(|v| i32::try_from(v).ok().map(|v| v as u32).or_else(|| u32::try_from(v).ok()))
+            .and_then(|v| {
+                i32::try_from(v)
+                    .ok()
+                    .map(|v| v as u32)
+                    .or_else(|| u32::try_from(v).ok())
+            })
             .unwrap_or(0);
         let protinfo = InfoString::parse(&tokens[3]);
         let userinfo = InfoString::parse(&tokens[4]);
@@ -689,7 +701,8 @@ mod tests {
             }
         );
 
-        let steam = encode_s2c_challenge_with_auth(99, AUTH_PROTOCOL_STEAM, 90071992547409920, true);
+        let steam =
+            encode_s2c_challenge_with_auth(99, AUTH_PROTOCOL_STEAM, 90071992547409920, true);
         assert_eq!(&steam[4..], b"A00000000 99 3 90071992547409920 1\n\0");
         assert_eq!(
             parse_oob_packet(&steam).unwrap(),
@@ -714,12 +727,33 @@ mod tests {
         );
 
         // Legacy GoldSrc OOB text queries parse cleanly (and `info`/`infostring` are not misparsed as A2A_PING `'i'`).
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFinfo\0").unwrap(), OobPacket::LegacyInfo);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFdetails\n").unwrap(), OobPacket::LegacyDetails);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFinfostring\0").unwrap(), OobPacket::LegacyInfoString);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFplayers\n").unwrap(), OobPacket::LegacyPlayers);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFrules\n").unwrap(), OobPacket::LegacyRules);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFi\0").unwrap(), OobPacket::A2aPing);
-        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFi").unwrap(), OobPacket::A2aPing);
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFinfo\0").unwrap(),
+            OobPacket::LegacyInfo
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFdetails\n").unwrap(),
+            OobPacket::LegacyDetails
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFinfostring\0").unwrap(),
+            OobPacket::LegacyInfoString
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFplayers\n").unwrap(),
+            OobPacket::LegacyPlayers
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFrules\n").unwrap(),
+            OobPacket::LegacyRules
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFi\0").unwrap(),
+            OobPacket::A2aPing
+        );
+        assert_eq!(
+            parse_oob_packet(b"\xFF\xFF\xFF\xFFi").unwrap(),
+            OobPacket::A2aPing
+        );
     }
 }

@@ -191,7 +191,11 @@ impl HpakArchive {
         Ok(Self { lumps })
     }
 
-    pub fn insert(&mut self, mut resource: HpakResource, payload: Vec<u8>) -> Result<(), HpakError> {
+    pub fn insert(
+        &mut self,
+        mut resource: HpakResource,
+        payload: Vec<u8>,
+    ) -> Result<(), HpakError> {
         if !(HPAK_ENTRY_MIN_SIZE..=HPAK_ENTRY_MAX_SIZE).contains(&payload.len()) {
             return Err(HpakError::InvalidLumpSize(payload.len()));
         }
@@ -218,9 +222,7 @@ impl HpakArchive {
 
     /// Verifies each lump's MD5 using a caller-supplied digest function.
     pub fn verify_checksums(&self, md5_fn: impl Fn(&[u8]) -> [u8; 16]) -> bool {
-        self.lumps
-            .iter()
-            .all(|l| md5_fn(&l.data) == l.resource.md5)
+        self.lumps.iter().all(|l| md5_fn(&l.data) == l.resource.md5)
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, HpakError> {

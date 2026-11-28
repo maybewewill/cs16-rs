@@ -438,7 +438,11 @@ impl SpectatorVguiUi {
                 },
             );
         }
-        painter.rect_filled(Rect::from_min_size(div_rect.min, Vec2::new(1.0, div_rect.height())), 0.0, border_col);
+        painter.rect_filled(
+            Rect::from_min_size(div_rect.min, Vec2::new(1.0, div_rect.height())),
+            0.0,
+            border_col,
+        );
         if let Some(tex) = runtime.ensure_texture(ctx, s.vfs, "gfx/vgui/timer") {
             draw_vgui_image_panel(&painter, timer_img_rect, Some(&tex), amber);
         }
@@ -528,23 +532,58 @@ impl SpectatorVguiUi {
             if let Some(ref doc) = bottom_doc
                 && let Some(spec) = doc.find(field)
             {
-                let x = spec.xpos.resolve_pos(bot_rect.left(), bot_rect.width(), sx.min(sy));
-                let y = bot_rect.top() + match spec.ypos {
-                    cs_assets::vgui_res::VguiCoord::Abs(v) => v * sy,
-                    other => other.resolve_pos(0.0, bot_rect.height(), sy),
-                };
-                let w = spec.wide.resolve_size(x - bot_rect.left(), bot_rect.width(), sx);
+                let x = spec
+                    .xpos
+                    .resolve_pos(bot_rect.left(), bot_rect.width(), sx.min(sy));
+                let y = bot_rect.top()
+                    + match spec.ypos {
+                        cs_assets::vgui_res::VguiCoord::Abs(v) => v * sy,
+                        other => other.resolve_pos(0.0, bot_rect.height(), sy),
+                    };
+                let w = spec
+                    .wide
+                    .resolve_size(x - bot_rect.left(), bot_rect.width(), sx);
                 let h = spec.tall.resolve_size(0.0, bot_rect.height(), sy);
                 return Rect::from_min_size(Pos2::new(x, y), Vec2::new(w.max(18.0), h.max(18.0)));
             }
             fb
         };
 
-        let r_settings = bot_rect_of("settingscombo", Rect::from_min_size(Pos2::new(bot_rect.left() + 8.0, bot_rect.top() + 20.0), Vec2::new(135.0, 22.0)));
-        let r_prev = bot_rect_of("playerprev", Rect::from_min_size(Pos2::new(bot_rect.center().x - 175.0, bot_rect.top() + 20.0), Vec2::new(22.0, 22.0)));
-        let r_player = bot_rect_of("playercombo", Rect::from_min_size(Pos2::new(bot_rect.center().x - 150.0, bot_rect.top() + 20.0), Vec2::new(300.0, 22.0)));
-        let r_next = bot_rect_of("playernext", Rect::from_min_size(Pos2::new(bot_rect.center().x + 155.0, bot_rect.top() + 20.0), Vec2::new(22.0, 22.0)));
-        let r_view = bot_rect_of("viewcombo", Rect::from_min_size(Pos2::new(bot_rect.right() - 144.0, bot_rect.top() + 20.0), Vec2::new(135.0, 22.0)));
+        let r_settings = bot_rect_of(
+            "settingscombo",
+            Rect::from_min_size(
+                Pos2::new(bot_rect.left() + 8.0, bot_rect.top() + 20.0),
+                Vec2::new(135.0, 22.0),
+            ),
+        );
+        let r_prev = bot_rect_of(
+            "playerprev",
+            Rect::from_min_size(
+                Pos2::new(bot_rect.center().x - 175.0, bot_rect.top() + 20.0),
+                Vec2::new(22.0, 22.0),
+            ),
+        );
+        let r_player = bot_rect_of(
+            "playercombo",
+            Rect::from_min_size(
+                Pos2::new(bot_rect.center().x - 150.0, bot_rect.top() + 20.0),
+                Vec2::new(300.0, 22.0),
+            ),
+        );
+        let r_next = bot_rect_of(
+            "playernext",
+            Rect::from_min_size(
+                Pos2::new(bot_rect.center().x + 155.0, bot_rect.top() + 20.0),
+                Vec2::new(22.0, 22.0),
+            ),
+        );
+        let r_view = bot_rect_of(
+            "viewcombo",
+            Rect::from_min_size(
+                Pos2::new(bot_rect.right() - 144.0, bot_rect.top() + 20.0),
+                Vec2::new(135.0, 22.0),
+            ),
+        );
 
         let view_label = loc_lbl(self.mode.obs_token(), self.mode.label());
         let target_label = if s.players.is_empty() {
@@ -692,7 +731,10 @@ impl SpectatorVguiUi {
                                     let lbl = loc_lbl(&item.label, &item.label);
                                     let checked = item.is_toggle && cvars.get_bool(&item.command);
                                     let show_lbl = if checked { format!("[x] {lbl}") } else { lbl };
-                                    let (rr, _) = ui.allocate_exact_size(Vec2::new(190.0, 20.0), egui::Sense::hover());
+                                    let (rr, _) = ui.allocate_exact_size(
+                                        Vec2::new(190.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
                                     if runtime
                                         .draw_client_button(
                                             ui,
@@ -732,7 +774,10 @@ impl SpectatorVguiUi {
                                 .enumerate()
                                 {
                                     let on = cvars.get_bool(cvar);
-                                    let (rr, _) = ui.allocate_exact_size(Vec2::new(190.0, 20.0), egui::Sense::hover());
+                                    let (rr, _) = ui.allocate_exact_size(
+                                        Vec2::new(190.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
                                     if runtime
                                         .draw_client_button(
                                             ui,
@@ -770,17 +815,22 @@ impl SpectatorVguiUi {
                         .inner_margin(egui::Margin::same(4))
                         .show(ui, |ui| {
                             let entries: Vec<(String, SpectatorMode)> = match &self.cam_menu_tree {
-                                Some(tree) if !cam_menu_modes(tree).is_empty() => cam_menu_modes(tree)
-                                    .into_iter()
-                                    .map(|(tok, m)| (loc_lbl(&tok, m.label()), m))
-                                    .collect(),
+                                Some(tree) if !cam_menu_modes(tree).is_empty() => {
+                                    cam_menu_modes(tree)
+                                        .into_iter()
+                                        .map(|(tok, m)| (loc_lbl(&tok, m.label()), m))
+                                        .collect()
+                                }
                                 _ => SpectatorMode::ALL
                                     .iter()
                                     .map(|(m, l)| (loc_lbl(m.obs_token(), l), *m))
                                     .collect(),
                             };
                             for (label, m) in entries.iter().map(|(l, m)| (l.as_str(), *m)) {
-                                let (rr, _) = ui.allocate_exact_size(Vec2::new(r_view.width().max(145.0), 20.0), egui::Sense::hover());
+                                let (rr, _) = ui.allocate_exact_size(
+                                    Vec2::new(r_view.width().max(145.0), 20.0),
+                                    egui::Sense::hover(),
+                                );
                                 if runtime
                                     .draw_client_button(
                                         ui,
@@ -800,7 +850,8 @@ impl SpectatorVguiUi {
                                 {
                                     self.mode = m;
                                     self.view_popup = false;
-                                    actions.push(EngineAction::SpecMode(vec![(m as i32).to_string()]));
+                                    actions
+                                        .push(EngineAction::SpecMode(vec![(m as i32).to_string()]));
                                 }
                             }
                         });
@@ -819,7 +870,10 @@ impl SpectatorVguiUi {
                         .inner_margin(egui::Margin::same(4))
                         .show(ui, |ui| {
                             for (i, (_, name)) in s.players.iter().enumerate() {
-                                let (rr, _) = ui.allocate_exact_size(Vec2::new(r_player.width().max(200.0), 20.0), egui::Sense::hover());
+                                let (rr, _) = ui.allocate_exact_size(
+                                    Vec2::new(r_player.width().max(200.0), 20.0),
+                                    egui::Sense::hover(),
+                                );
                                 if runtime
                                     .draw_client_button(
                                         ui,
@@ -893,9 +947,16 @@ fn draw_spec_hud_bars(
             painter.rect_filled(rect, 0.0, bg);
 
             // Crisp 2px team accent strip along the outer screen edge (`0px` corners).
-            let strip_x = if is_ct { rect.left() } else { rect.right() - 2.0 };
+            let strip_x = if is_ct {
+                rect.left()
+            } else {
+                rect.right() - 2.0
+            };
             painter.rect_filled(
-                Rect::from_min_size(Pos2::new(strip_x, rect.top()), Vec2::new(2.0, rect.height())),
+                Rect::from_min_size(
+                    Pos2::new(strip_x, rect.top()),
+                    Vec2::new(2.0, rect.height()),
+                ),
                 0.0,
                 if p.alive {
                     accent
@@ -909,7 +970,11 @@ fn draw_spec_hud_bars(
                 let hp_frac = (p.health as f32 / 100.0).clamp(0.0, 1.0);
                 let hp_h = (3.0 * sy).round().max(2.0);
                 let hp_w = (rect.width() - 2.0).max(0.0) * hp_frac;
-                let hp_x = if is_ct { rect.left() + 2.0 } else { rect.left() };
+                let hp_x = if is_ct {
+                    rect.left() + 2.0
+                } else {
+                    rect.left()
+                };
                 let hp_rect = Rect::from_min_size(
                     Pos2::new(hp_x, rect.bottom() - hp_h),
                     Vec2::new(hp_w, hp_h),
@@ -927,7 +992,10 @@ fn draw_spec_hud_bars(
             let border = if p.observed {
                 Stroke::new(1.0, hud_amber)
             } else if p.alive {
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145))
+                Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 145),
+                )
             } else {
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 110, 110, 95))
             };
@@ -950,7 +1018,10 @@ fn draw_spec_hud_bars(
             );
             let kd_txt = format!("{} / {}", p.frags, p.deaths);
             painter.hinted_text(
-                Pos2::new(rect.right() - if is_ct { 5.0 } else { 6.0 }, rect.top() + 3.0),
+                Pos2::new(
+                    rect.right() - if is_ct { 5.0 } else { 6.0 },
+                    rect.top() + 3.0,
+                ),
                 egui::Align2::RIGHT_TOP,
                 kd_txt,
                 font_xs,
@@ -969,7 +1040,11 @@ fn draw_spec_hud_bars(
                 egui::Align2::LEFT_TOP,
                 hp_txt,
                 font_xs,
-                if p.alive { accent } else { Color32::from_rgb(128, 128, 128) },
+                if p.alive {
+                    accent
+                } else {
+                    Color32::from_rgb(128, 128, 128)
+                },
             );
 
             let mut badge_x = rect.left() + (52.0 * sy).round();
@@ -1013,7 +1088,10 @@ fn draw_spec_hud_bars(
                 if let Some(sp) = sprites {
                     let icon_scale = (0.28 * sy).clamp(0.22, 0.42);
                     let pos = Pos2::new(rect.right() - (46.0 * sy).round(), row2_y - 2.0);
-                    if sp.draw_weapon_card(&painter, wpn, pos, icon_scale, text_col).is_some() {
+                    if sp
+                        .draw_weapon_card(&painter, wpn, pos, icon_scale, text_col)
+                        .is_some()
+                    {
                         drew_spr = true;
                     }
                 }
@@ -1127,12 +1205,23 @@ mod tests {
 ",
         );
         assert_eq!(
-            spec_loc(Some(&loc), None, SpectatorMode::MapOverviewChase.obs_token(), "x"),
+            spec_loc(
+                Some(&loc),
+                None,
+                SpectatorMode::MapOverviewChase.obs_token(),
+                "x"
+            ),
             "Chase Overview"
         );
         // Unknown token falls back to the English label.
-        assert_eq!(spec_loc(Some(&loc), None, "#OBS_ROAMING", "Free Look"), "Free Look");
-        assert_eq!(spec_loc(Some(&loc), None, "#Spec_Mode2", "?"), "Free Chase Cam");
+        assert_eq!(
+            spec_loc(Some(&loc), None, "#OBS_ROAMING", "Free Look"),
+            "Free Look"
+        );
+        assert_eq!(
+            spec_loc(Some(&loc), None, "#Spec_Mode2", "?"),
+            "Free Chase Cam"
+        );
         assert_eq!(SpectatorMode::FirstPerson.obs_token(), "#OBS_IN_EYE");
         assert_eq!(SpectatorMode::FreeLook.obs_token(), "#OBS_ROAMING");
     }

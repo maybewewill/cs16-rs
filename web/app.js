@@ -169,16 +169,20 @@ function applyDualModeDefaults(invite) {
   updateMixedContentHint(wsUrlInput?.value || '');
 }
 
-function parseInviteParams(search, pageProtocol, pageOrigin = '') {
+export function parseInviteParams(search, pageProtocol, pageOrigin = '', hash = '') {
   const params = new URLSearchParams(search || '');
+  const hashStr = String(hash || '').replace(/^#/, '');
+  const hashParams = new URLSearchParams(hashStr);
   const rawJoin = (params.get('join') || '').trim();
   const rawRoom = (params.get('room') || '').trim();
   const rawP2p = (params.get('p2p') || '').trim();
   const rawSignal = (params.get('signal') || '').trim();
+  const rawSignalToken = (hashParams.get('signal_token') || params.get('signal_token') || '').trim();
   const rawWt = (params.get('wt') || '').trim();
   const rawWtHash = (params.get('wtHash') || '').trim();
   const room = /^[A-Za-z0-9_-]{1,32}$/.test(rawRoom) ? rawRoom : '';
   const p2pRoom = /^[A-Za-z0-9_-]{1,32}$/.test(rawP2p) ? rawP2p : '';
+  const signalToken = /^[A-Za-z0-9._~-]{1,128}$/.test(rawSignalToken) ? rawSignalToken : '';
   const fallbackSignal = /^https?:\/\//i.test(pageOrigin) ? pageOrigin : '';
   const signalOrigin = /^https?:\/\/[A-Za-z0-9._:-]+(\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?$/i.test(rawSignal)
     ? rawSignal.replace(/\/+$/, '')
@@ -188,11 +192,11 @@ function parseInviteParams(search, pageProtocol, pageOrigin = '') {
     : '';
   const wtCertHash = /^[A-Za-z0-9+/_=:-]{43,96}$/.test(rawWtHash) ? rawWtHash : '';
   if (!rawJoin) {
-    return { wsUrl: '', joinLabel: '', room, p2pRoom, signalOrigin, webTransportUrl, wtCertHash };
+    return { wsUrl: '', joinLabel: '', room, p2pRoom, signalOrigin, signalToken, webTransportUrl, wtCertHash };
   }
   const scheme = pageProtocol === 'https:' ? 'wss://' : 'ws://';
   if (/^(wss?|https):\/\/[A-Za-z0-9._:\[\]-]+(\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?$/i.test(rawJoin)) {
-    return { wsUrl: rawJoin, joinLabel: rawJoin, room, p2pRoom, signalOrigin, webTransportUrl, wtCertHash };
+    return { wsUrl: rawJoin, joinLabel: rawJoin, room, p2pRoom, signalOrigin, signalToken, webTransportUrl, wtCertHash };
   }
   if (/^[A-Za-z0-9._-]+(:\d{1,5})?$/.test(rawJoin)) {
     return {
@@ -201,11 +205,17 @@ function parseInviteParams(search, pageProtocol, pageOrigin = '') {
       room,
       p2pRoom,
       signalOrigin,
+      signalToken,
       webTransportUrl,
       wtCertHash
     };
   }
-  return { wsUrl: '', joinLabel: '', room, p2pRoom, signalOrigin, webTransportUrl, wtCertHash };
+  return { wsUrl: '', joinLabel: '', room, p2pRoom, signalOrigin, signalToken, webTransportUrl, wtCertHash };
+}
+
+export function buildP2pInviteUrl(pageOrigin, pagePathname, room, signalOrigin, signalToken = '') {
+  const base = `${pageOrigin}${pagePathname}?p2p=${encodeURIComponent(room)}&signal=${encodeURIComponent(signalOrigin)}`;
+  return signalToken ? `${base}#signal_token=${encodeURIComponent(signalToken)}` : base;
 }
 
 function closeActiveTransports() {
@@ -264,7 +274,7 @@ async function connectToWsUrl(url, transportOpts = {}) {
   input?.lockPointer();
 }
 
-async function connectToP2pRoom(room, signalOrigin) {
+async function connectToP2pRoom(room, signalOrigin, signalToken = '') {
   if (!room || !signalOrigin) {
     throw new Error('Missing P2P room or signaling URL');
   }
@@ -273,6 +283,7 @@ async function connectToP2pRoom(room, signalOrigin) {
   closeActiveTransports();
   cs16Web?.connectRemote?.();
   net = new WebRtcGuestTransport(signalOrigin, room, {
+    signalToken: signalToken || undefined,
     onPacket: (pkt) => cs16Web?.pushNetPacket?.(pkt),
     onStateChange: (st) => setStatus(`P2P (${room}): ${st}`)
   });
@@ -311,9 +322,9 @@ async function mountBatch(loaderPromise) {
   refreshMaps();
   setAssetStatus(`Mounted ${mounted.length} files (${cs16Web.listMaps?.().length || 0} maps)`);
   if (pendingP2pInvite) {
-    const { p2pRoom, signalOrigin } = pendingP2pInvite;
+    const { p2pRoom, signalOrigin, signalToken } = pendingP2pInvite;
     pendingP2pInvite = null;
-    connectToP2pRoom(p2pRoom, signalOrigin).catch((err) => {
+    connectToP2pRoom(p2pRoom, signalOrigin, signalToken).catch((err) => {
       setStatus(`P2P invite failed: ${err.message}`);
     });
   }
@@ -354,7 +365,8 @@ async function main() {
   const invite = parseInviteParams(
     window.location.search,
     window.location.protocol,
-    window.location.origin
+    window.location.origin,
+    window.location.hash
   );
   applyDualModeDefaults(invite);
   if (invite.wsUrl && wsUrlInput) {
@@ -423,11 +435,15 @@ async function main() {
   if (invite.p2pRoom && invite.signalOrigin) {
     if (cached > 0) {
       setStatus(`Joining P2P room ${invite.p2pRoom}...`);
-      connectToP2pRoom(invite.p2pRoom, invite.signalOrigin).catch((err) => {
+      connectToP2pRoom(invite.p2pRoom, invite.signalOrigin, invite.signalToken).catch((err) => {
         setStatus(`P2P invite failed: ${err.message}`);
       });
     } else {
-      pendingP2pInvite = { p2pRoom: invite.p2pRoom, signalOrigin: invite.signalOrigin };
+      pendingP2pInvite = {
+        p2pRoom: invite.p2pRoom,
+        signalOrigin: invite.signalOrigin,
+        signalToken: invite.signalToken
+      };
       setStatus(`P2P invite ready (${invite.p2pRoom}) — mount Half-Life folder to join`);
     }
   } else if (invite.wsUrl) {
@@ -570,7 +586,13 @@ async function main() {
     });
     try {
       await p2pHost.start();
-      const shareUrl = `${window.location.origin}${window.location.pathname}?p2p=${encodeURIComponent(room)}&signal=${encodeURIComponent(signalOrigin)}`;
+      const shareUrl = buildP2pInviteUrl(
+        window.location.origin,
+        window.location.pathname,
+        room,
+        signalOrigin,
+        p2pHost.signalToken
+      );
       if (wsUrlInput) wsUrlInput.value = shareUrl;
       let copied = false;
       try {
@@ -596,9 +618,9 @@ async function main() {
     if (!url) return;
     if (/^https?:\/\/.*[?&]p2p=/i.test(url)) {
       const parsed = new URL(url);
-      const inviteUrl = parseInviteParams(parsed.search, parsed.protocol, parsed.origin);
+      const inviteUrl = parseInviteParams(parsed.search, parsed.protocol, parsed.origin, parsed.hash);
       if (inviteUrl.p2pRoom && inviteUrl.signalOrigin) {
-        await connectToP2pRoom(inviteUrl.p2pRoom, inviteUrl.signalOrigin);
+        await connectToP2pRoom(inviteUrl.p2pRoom, inviteUrl.signalOrigin, inviteUrl.signalToken);
         return;
       }
     }

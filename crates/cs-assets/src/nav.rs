@@ -546,9 +546,7 @@ impl NavArea {
         if other_id == self.id {
             return true;
         }
-        self.connections
-            .iter()
-            .any(|list| list.contains(&other_id))
+        self.connections.iter().any(|list| list.contains(&other_id))
     }
 
     /// Compute `(portal_center, half_width)` along `dir` to `other`.
@@ -951,7 +949,11 @@ impl NavFile {
         Ok(buf)
     }
 
-    fn write_area(buf: &mut Vec<u8>, area: &NavArea, place_dict_len: usize) -> Result<(), NavError> {
+    fn write_area(
+        buf: &mut Vec<u8>,
+        area: &NavArea,
+        place_dict_len: usize,
+    ) -> Result<(), NavError> {
         buf.extend_from_slice(&area.id.to_le_bytes());
         buf.push((area.attributes.bits() & 0xFF) as u8);
         write_vec3(buf, area.nw_corner);

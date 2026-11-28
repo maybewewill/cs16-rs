@@ -7,8 +7,8 @@ mod common;
 use common::{FRAME, GAME_KICK_REASON, Harness, TestGame};
 use cs_cvar::CVarRegistry;
 use cs_engine::{
-    ClientState, MAX_EDICTS_WIRE, MAX_RELIABLE_BACKLOG, PINGS_INTERVAL_SECS, PrecacheError, SETINFO_BURST,
-    SETINFO_RATE_PER_SEC, Server, ServerConfig, ServerMap, SignonStage,
+    ClientState, MAX_EDICTS_WIRE, MAX_RELIABLE_BACKLOG, PINGS_INTERVAL_SECS, PrecacheError,
+    SETINFO_BURST, SETINFO_RATE_PER_SEC, Server, ServerConfig, ServerMap, SignonStage,
 };
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::delta::DeltaRegistry;
@@ -452,7 +452,10 @@ fn pings_only_sent_while_in_score_held_and_throttled() {
         h.step(&mut [&mut a], 1);
     }
     let pings = opcodes(&a, svc::PINGS) - before_held;
-    assert!((2..=3).contains(&pings), "{pings} svc_pings in 5 s while IN_SCORE held");
+    assert!(
+        (2..=3).contains(&pings),
+        "{pings} svc_pings in 5 s while IN_SCORE held"
+    );
     assert_eq!(PINGS_INTERVAL_SECS, 2.0);
 
     // Releasing `IN_SCORE` immediately stops `svc_pings` emission again.
@@ -713,7 +716,11 @@ fn two_clients_survive_changelevel() {
     assert_eq!(name_of(&b, slot_a).as_deref(), Some("A"));
     let game = h.server.game();
     // Nobody is in the server while the new map activates.
-    assert!(game.active_at_activate.is_empty(), "{:?}", game.active_at_activate);
+    assert!(
+        game.active_at_activate.is_empty(),
+        "{:?}",
+        game.active_at_activate
+    );
     assert_eq!(game.server_activate_calls, 2);
     assert_eq!(game.server_deactivate_calls, 1);
     assert_eq!(game.client_disconnect_calls, 0);
@@ -893,7 +900,10 @@ fn changelevel_twice_before_signon() {
     h.step(&mut [&mut a], 50);
     assert_eq!(a.state(), &ProbeState::InGame);
     assert_eq!(h.server.spawn_count(), spawn_count + 2);
-    assert_eq!(a.server_info().map(|i| i.spawn_count), Some(spawn_count + 2));
+    assert_eq!(
+        a.server_info().map(|i| i.spawn_count),
+        Some(spawn_count + 2)
+    );
     assert_eq!(h.server.client_state(0), ClientState::Active);
     assert_eq!(h.server.game().client_put_in_server_calls, put_in + 1);
     // One `reconnect`, then the stuffed text of one sign-on.
@@ -1009,7 +1019,8 @@ fn duplicated_reconnect_is_harmless() {
     for _ in 0..500 {
         h.step(&mut [&mut a], 1);
         let in_game = a.state() == &ProbeState::InGame
-            && a.server_info().is_some_and(|i| i.map_path.contains("second"));
+            && a.server_info()
+                .is_some_and(|i| i.map_path.contains("second"));
         if in_game && !was_in_game {
             entered += 1;
         }

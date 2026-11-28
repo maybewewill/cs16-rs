@@ -650,9 +650,15 @@ fn gap_091_env_bubbles_sends_te_fizz_with_entity_index_model_and_density() {
         (id.index, eng.model_index("sprites/bubble.spr").unwrap_or(0))
     });
     // The first fizz is two seconds after the spawn (`pev->nextthink = time + 2.0`).
-    assert!(frames_until_fizz(&mut b, 1, 150).is_none(), "nothing in the first 1.5 s");
+    assert!(
+        frames_until_fizz(&mut b, 1, 150).is_none(),
+        "nothing in the first 1.5 s"
+    );
     let at = frames_until_fizz(&mut b, 1, 100).expect("the first fizz");
-    assert!(at <= 60, "within two seconds of the spawn (took {at} more frames)");
+    assert!(
+        at <= 60,
+        "within two seconds of the spawn (took {at} more frames)"
+    );
     let msgs = fizz_messages(&b);
     assert_eq!(msgs[0].len(), 5, "short entity, short model, byte density");
     assert_eq!(u16::from_le_bytes([msgs[0][0], msgs[0][1]]), ent_index);
@@ -714,7 +720,11 @@ fn gap_091_env_bubbles_is_a_transparent_not_solid_brush_with_no_restart() {
         assert_eq!(v.solid, cs_engine::consts::SOLID_NOT);
         assert_eq!(v.rendermode, 2, "kRenderTransTexture");
         assert_eq!(v.renderamt, 0);
-        assert_eq!(v.effects & EF_NODRAW, 0, "retail hides it by renderamt, not EF_NODRAW");
+        assert_eq!(
+            v.effects & EF_NODRAW,
+            0,
+            "retail hides it by renderamt, not EF_NODRAW"
+        );
         // The current's speed in rendercolor: 300 >> 8, 300 & 255, negative.
         assert_eq!(v.rendercolor, [1, 44, 1]);
         assert_eq!(v.speed, -300.0);
@@ -807,7 +817,10 @@ fn gap_091_trigger_hurt_hurts_again_only_after_half_a_second() {
 
 #[test]
 fn gap_091_trigger_hurt_fires_its_target_only_when_something_took_damage() {
-    let mut b = hurt_bench(&[("damage", "10"), ("target", "hit"), ("spawnflags", "1")], vec![counter()]);
+    let mut b = hurt_bench(
+        &[("damage", "10"), ("target", "hit"), ("spawnflags", "1")],
+        vec![counter()],
+    );
     b.run(|game, eng| {
         let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
         let p0 = eng.client_edict(0);
@@ -818,7 +831,11 @@ fn gap_091_trigger_hurt_fires_its_target_only_when_something_took_damage() {
     b.run(|game, eng| {
         let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
         game.touch(eng, hurt, eng.client_edict(0));
-        assert_eq!(hits(eng), 1.0, "SF_TRIGGER_HURT_TARGETONCE clears pev->target");
+        assert_eq!(
+            hits(eng),
+            1.0,
+            "SF_TRIGGER_HURT_TARGETONCE clears pev->target"
+        );
     });
     // A dead player has `takedamage` 0: HurtTouch returns before the target is fired.
     let mut b = hurt_bench(&[("damage", "10"), ("target", "hit")], vec![counter()]);
@@ -833,26 +850,43 @@ fn gap_091_trigger_hurt_fires_its_target_only_when_something_took_damage() {
 #[test]
 fn gap_091_trigger_hurt_ignores_master_and_use_toggles_whatever_the_type() {
     let mut b = hurt_bench(
-        &[("damage", "20"), ("master", "never"), ("targetname", "pain")],
-        vec![entity(&[("classname", "multisource"), ("targetname", "never")])],
+        &[
+            ("damage", "20"),
+            ("master", "never"),
+            ("targetname", "pain"),
+        ],
+        vec![entity(&[
+            ("classname", "multisource"),
+            ("targetname", "never"),
+        ])],
     );
     b.run(|game, eng| {
         let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
         let before = health(game);
         game.touch(eng, hurt, eng.client_edict(0));
-        assert_eq!(health(game), before - 10.0, "HurtTouch never looks at master");
+        assert_eq!(
+            health(game),
+            before - 10.0,
+            "HurtTouch never looks at master"
+        );
         // `ToggleUse` ignores the use type: even USE_ON switches a live trigger off.
         game.test_use_entity_typed(eng, hurt, cs_game::entity::UseType::On);
         assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_NOT);
         game.test_use_entity_typed(eng, hurt, cs_game::entity::UseType::Off);
-        assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_TRIGGER);
+        assert_eq!(
+            eng.ent(hurt).unwrap().solid,
+            cs_engine::consts::SOLID_TRIGGER
+        );
     });
     // Without a targetname the trigger has no Use at all.
     let mut b = hurt_bench(&[("damage", "20")], vec![]);
     b.run(|game, eng| {
         let hurt = eng.find_by_classname(None, "trigger_hurt").unwrap();
         game.test_use_entity(eng, hurt);
-        assert_eq!(eng.ent(hurt).unwrap().solid, cs_engine::consts::SOLID_TRIGGER);
+        assert_eq!(
+            eng.ent(hurt).unwrap().solid,
+            cs_engine::consts::SOLID_TRIGGER
+        );
     });
 }
 
@@ -892,10 +926,12 @@ fn gap_091_trigger_hurt_radiation_drives_the_geiger_counter_by_box_distance() {
     quiet.run(|game, _| game.test_set_suit(0, true));
     quiet.probe.clear_messages();
     quiet.step(600);
-    assert!(quiet
-        .messages()
-        .iter()
-        .all(|m| !matches!(m, CsUserMsg::Geiger(range) if *range != 250)));
+    assert!(
+        quiet
+            .messages()
+            .iter()
+            .all(|m| !matches!(m, CsUserMsg::Geiger(range) if *range != 250))
+    );
 }
 
 #[test]
@@ -928,7 +964,8 @@ fn gap_091_info_decal_on_a_brush_entity_names_the_entity_and_its_model() {
     for name in vfs.list_maps().into_iter().take(12) {
         let map = common::map_named(&vfs, &name);
         let mut b = Bench::on(map);
-        b.server.set_decals(vec!["{shot1".to_string(), "{scorch1".to_string()]);
+        b.server
+            .set_decals(vec!["{shot1".to_string(), "{scorch1".to_string()]);
         b.step(4);
         // A solid brush entity whose middle is inside its own hull: the trace of `TriggerDecal`
         // (`origin -+ 5`, `ignore_monsters`) then hits that entity and not the world.

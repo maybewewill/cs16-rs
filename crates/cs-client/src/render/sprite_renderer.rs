@@ -880,15 +880,7 @@ mod tests {
             fog: None,
             time_sec: 0.0,
         };
-        let prep = renderer.prepare(
-            &device,
-            &queue,
-            &vfs,
-            &draws,
-            &paths,
-            &view,
-            &params,
-        );
+        let prep = renderer.prepare(&device, &queue, &vfs, &draws, &paths, &view, &params);
         assert_eq!(prep.sprite_count(), 45);
         assert_eq!(
             prep.batch_count(),
@@ -1078,7 +1070,11 @@ mod gap_143_tests {
             renderer.prepared_batches[0].frame
         };
         assert_eq!(shown(0.0, 3.0), 0, "plain first frame");
-        assert_eq!(shown(2.0, 0.0), 4, "ent.frame 2 is the frame after the group");
+        assert_eq!(
+            shown(2.0, 0.0),
+            4,
+            "ent.frame 2 is the frame after the group"
+        );
         assert_eq!(shown(1.0, 0.05), 1);
         assert_eq!(shown(1.0, 0.2), 2);
         assert_eq!(shown(1.0, 0.45), 3);
@@ -1087,7 +1083,9 @@ mod gap_143_tests {
 
     #[test]
     fn gap_150_shadow_quad_uvs_match_retail_triapi_and_tint_black() {
-        use crate::render::scene::{ModelHandle, ModelRegistry, SceneFrame, StudioShadow, build_draw_lists};
+        use crate::render::scene::{
+            ModelHandle, ModelRegistry, SceneFrame, StudioShadow, build_draw_lists,
+        };
         use glam::Vec3;
 
         let corners = [
@@ -1129,23 +1127,20 @@ mod gap_143_tests {
                 eprintln!("no wgpu adapter: skipping GPU vertex check in gap_150");
                 return;
             };
-            let Ok((device, queue)) =
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            let Ok((device, queue)) = pollster::block_on(
+                adapter.request_device(&wgpu::DeviceDescriptor {
                     label: Some("gap150"),
                     required_features: wgpu::Features::empty(),
                     required_limits: wgpu::Limits::downlevel_webgl2_defaults()
                         .using_resolution(adapter.limits()),
                     ..Default::default()
-                }))
-            else {
+                }),
+            ) else {
                 return;
             };
 
-            let reg = ModelRegistry::from_precache(&[
-                "",
-                "maps/test.bsp",
-                "sprites/shadow_circle.spr",
-            ]);
+            let reg =
+                ModelRegistry::from_precache(&["", "maps/test.bsp", "sprites/shadow_circle.spr"]);
             let sprite_h = reg.resolve(2).unwrap_or(ModelHandle(2));
             let view = ViewBasis::from_angles(Vec3::new(0.0, 0.0, 64.0), Vec3::ZERO);
             let lists = build_draw_lists(
@@ -1324,7 +1319,11 @@ mod gap_143_tests {
             let corner = &mapped[0..4];
             let center_off = 8 * 256 + 8 * 4;
             let center = &mapped[center_off..center_off + 4];
-            assert_eq!(&corner[..3], &[255, 255, 255], "corner stays white (transparent)");
+            assert_eq!(
+                &corner[..3],
+                &[255, 255, 255],
+                "corner stays white (transparent)"
+            );
             assert!(
                 center[0] < 180 && center[1] < 180 && center[2] < 180,
                 "retail shadow_circle.spr must darken white floor, got center RGB={:?}",

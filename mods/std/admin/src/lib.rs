@@ -182,10 +182,18 @@ fn handle_admin_hud_chat(host: &mut impl HostBridge, admin: Player, msg: &str) -
         return HookAction::Supercede;
     }
     let (rgba, body) = match rest.as_bytes().first().copied() {
-        Some(b'r' | b'R') if rest.as_bytes().get(1) == Some(&b' ') => ([255, 64, 64, 255], rest[2..].trim()),
-        Some(b'g' | b'G') if rest.as_bytes().get(1) == Some(&b' ') => ([116, 212, 116, 255], rest[2..].trim()),
-        Some(b'b' | b'B') if rest.as_bytes().get(1) == Some(&b' ') => ([153, 204, 255, 255], rest[2..].trim()),
-        Some(b'y' | b'Y') if rest.as_bytes().get(1) == Some(&b' ') => ([255, 176, 0, 255], rest[2..].trim()),
+        Some(b'r' | b'R') if rest.as_bytes().get(1) == Some(&b' ') => {
+            ([255, 64, 64, 255], rest[2..].trim())
+        }
+        Some(b'g' | b'G') if rest.as_bytes().get(1) == Some(&b' ') => {
+            ([116, 212, 116, 255], rest[2..].trim())
+        }
+        Some(b'b' | b'B') if rest.as_bytes().get(1) == Some(&b' ') => {
+            ([153, 204, 255, 255], rest[2..].trim())
+        }
+        Some(b'y' | b'Y') if rest.as_bytes().get(1) == Some(&b' ') => {
+            ([255, 176, 0, 255], rest[2..].trim())
+        }
         _ => ([255, 255, 255, 255], rest),
     };
     let admin_name = admin.name(host);
@@ -204,14 +212,21 @@ fn handle_admin_hud_chat(host: &mut impl HostBridge, admin: Player, msg: &str) -
         fxtime: 0.0,
         text: formatted,
     });
-    broadcast_tr(host, "ADMIN_CHAT_PREFIX", &[("admin", &admin_name), ("msg", body)]);
+    broadcast_tr(
+        host,
+        "ADMIN_CHAT_PREFIX",
+        &[("admin", &admin_name), ("msg", body)],
+    );
     HookAction::Supercede
 }
 
 fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
     let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
     let admin = Player::new(slot);
-    let cmd = host.hook_arg_str(0).unwrap_or_default().to_ascii_lowercase();
+    let cmd = host
+        .hook_arg_str(0)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let full = host.hook_arg_str(2).unwrap_or_default();
     let mut parts = full.split_whitespace();
     let _ = parts.next();
@@ -239,11 +254,23 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                     return HookAction::Handled;
                 }
                 let reason: String = parts.collect::<Vec<_>>().join(" ");
-                let reason_ref = if reason.is_empty() { "Kicked by admin" } else { reason.as_str() };
+                let reason_ref = if reason.is_empty() {
+                    "Kicked by admin"
+                } else {
+                    reason.as_str()
+                };
                 let tname = target.name(host);
                 let aname = admin.name(host);
                 target.kick(host, reason_ref);
-                broadcast_tr(host, "ADMIN_KICKED", &[("admin", &aname), ("target", &tname), ("reason", reason_ref)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_KICKED",
+                    &[
+                        ("admin", &aname),
+                        ("target", &tname),
+                        ("reason", reason_ref),
+                    ],
+                );
             }
             HookAction::Handled
         }
@@ -261,7 +288,11 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                     return HookAction::Handled;
                 }
                 let reason = parts.collect::<Vec<_>>().join(" ");
-                let reason_ref = if reason.is_empty() { "Banned by admin" } else { reason.as_str() };
+                let reason_ref = if reason.is_empty() {
+                    "Banned by admin"
+                } else {
+                    reason.as_str()
+                };
                 let tname = target.name(host);
                 let aname = admin.name(host);
                 let sid = target.steamid(host);
@@ -272,7 +303,15 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                 } else {
                     target.kick(host, reason_ref);
                 }
-                broadcast_tr(host, "ADMIN_BANNED", &[("admin", &aname), ("target", &tname), ("reason", reason_ref)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_BANNED",
+                    &[
+                        ("admin", &aname),
+                        ("target", &tname),
+                        ("reason", reason_ref),
+                    ],
+                );
             }
             HookAction::Handled
         }
@@ -284,13 +323,21 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
             if let Some(q) = parts.next()
                 && let Some(tslot) = find_target_slot(host, q)
             {
-                let dmg = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(5).clamp(0, 99);
+                let dmg = parts
+                    .next()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(5)
+                    .clamp(0, 99);
                 let target = Player::new(tslot);
                 let tname = target.name(host);
                 let aname = admin.name(host);
                 target.slap(host, dmg, true);
                 let dmg_s = dmg.to_string();
-                broadcast_tr(host, "ADMIN_SLAPPED", &[("admin", &aname), ("target", &tname), ("dmg", &dmg_s)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_SLAPPED",
+                    &[("admin", &aname), ("target", &tname), ("dmg", &dmg_s)],
+                );
             }
             HookAction::Handled
         }
@@ -306,7 +353,11 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                 let tname = target.name(host);
                 let aname = admin.name(host);
                 target.slay(host, false);
-                broadcast_tr(host, "ADMIN_SLAYED", &[("admin", &aname), ("target", &tname)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_SLAYED",
+                    &[("admin", &aname), ("target", &tname)],
+                );
             }
             HookAction::Handled
         }
@@ -317,7 +368,11 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
             }
             if let Some(map) = parts.next() {
                 let aname = admin.name(host);
-                broadcast_tr(host, "ADMIN_MAP_CHANGED", &[("admin", &aname), ("map", map)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_MAP_CHANGED",
+                    &[("admin", &aname), ("map", map)],
+                );
                 host.change_level(map);
             }
             HookAction::Handled
@@ -330,7 +385,11 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
             if let (Some(cvar), Some(val)) = (parts.next(), parts.next()) {
                 host.cvar_set_str(cvar, val);
                 let aname = admin.name(host);
-                broadcast_tr(host, "ADMIN_CVAR_SET", &[("admin", &aname), ("cvar", cvar), ("value", val)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_CVAR_SET",
+                    &[("admin", &aname), ("cvar", cvar), ("value", val)],
+                );
             }
             HookAction::Handled
         }
@@ -390,7 +449,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             if trimmed.starts_with('@') {
                 return handle_admin_hud_chat(host, Player::new(slot), trimmed);
             }
-            if trimmed.eq_ignore_ascii_case("/admin") || trimmed.eq_ignore_ascii_case("/amxmodmenu") {
+            if trimmed.eq_ignore_ascii_case("/admin") || trimmed.eq_ignore_ascii_case("/amxmodmenu")
+            {
                 let admin = Player::new(slot);
                 if admin.has_flag(host, 'u') {
                     open_main_menu(host, admin);
@@ -461,7 +521,15 @@ pub fn dispatch_menu(
                 }
                 let tname = target.name(host);
                 target.kick(host, "Kicked via amxmodmenu");
-                broadcast_tr(host, "ADMIN_KICKED", &[("admin", &aname), ("target", &tname), ("reason", "amxmodmenu")]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_KICKED",
+                    &[
+                        ("admin", &aname),
+                        ("target", &tname),
+                        ("reason", "amxmodmenu"),
+                    ],
+                );
             }
         }
         CB_BAN_MENU => {
@@ -482,7 +550,15 @@ pub fn dispatch_menu(
                 } else {
                     target.kick(host, "Banned via amxmodmenu");
                 }
-                broadcast_tr(host, "ADMIN_BANNED", &[("admin", &aname), ("target", &tname), ("reason", "amxmodmenu")]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_BANNED",
+                    &[
+                        ("admin", &aname),
+                        ("target", &tname),
+                        ("reason", "amxmodmenu"),
+                    ],
+                );
             }
         }
         CB_SLAP_MENU => {
@@ -490,7 +566,11 @@ pub fn dispatch_menu(
                 let target = Player::new(tslot);
                 let tname = target.name(host);
                 target.slap(host, 5, true);
-                broadcast_tr(host, "ADMIN_SLAPPED", &[("admin", &aname), ("target", &tname), ("dmg", "5")]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_SLAPPED",
+                    &[("admin", &aname), ("target", &tname), ("dmg", "5")],
+                );
             }
         }
         CB_TEAM_MENU => {
@@ -509,28 +589,68 @@ pub fn dispatch_menu(
                 };
                 let tname = target.name(host);
                 target.set_team(host, next, None);
-                broadcast_tr(host, "ADMIN_TEAM_MOVED", &[("admin", &aname), ("target", &tname), ("team", label)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_TEAM_MOVED",
+                    &[("admin", &aname), ("target", &tname), ("team", label)],
+                );
             }
         }
         CB_MAP_MENU => {
-            broadcast_tr(host, "ADMIN_MAP_CHANGED", &[("admin", &aname), ("map", &info)]);
+            broadcast_tr(
+                host,
+                "ADMIN_MAP_CHANGED",
+                &[("admin", &aname), ("map", &info)],
+            );
             host.change_level(&info);
         }
         CB_CVAR_MENU => match info.as_str() {
             "ff" => {
-                let next = if host.cvar_get_f32("mp_friendlyfire") > 0.5 { "0" } else { "1" };
+                let next = if host.cvar_get_f32("mp_friendlyfire") > 0.5 {
+                    "0"
+                } else {
+                    "1"
+                };
                 host.cvar_set_str("mp_friendlyfire", next);
-                broadcast_tr(host, "ADMIN_CVAR_SET", &[("admin", &aname), ("cvar", "mp_friendlyfire"), ("value", next)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_CVAR_SET",
+                    &[
+                        ("admin", &aname),
+                        ("cvar", "mp_friendlyfire"),
+                        ("value", next),
+                    ],
+                );
             }
             "gravity" => {
-                let next = if host.cvar_get_f32("sv_gravity") < 600.0 { "800" } else { "400" };
+                let next = if host.cvar_get_f32("sv_gravity") < 600.0 {
+                    "800"
+                } else {
+                    "400"
+                };
                 host.cvar_set_str("sv_gravity", next);
-                broadcast_tr(host, "ADMIN_CVAR_SET", &[("admin", &aname), ("cvar", "sv_gravity"), ("value", next)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_CVAR_SET",
+                    &[("admin", &aname), ("cvar", "sv_gravity"), ("value", next)],
+                );
             }
             "freezetime" => {
-                let next = if host.cvar_get_f32("mp_freezetime") > 0.5 { "0" } else { "6" };
+                let next = if host.cvar_get_f32("mp_freezetime") > 0.5 {
+                    "0"
+                } else {
+                    "6"
+                };
                 host.cvar_set_str("mp_freezetime", next);
-                broadcast_tr(host, "ADMIN_CVAR_SET", &[("admin", &aname), ("cvar", "mp_freezetime"), ("value", next)]);
+                broadcast_tr(
+                    host,
+                    "ADMIN_CVAR_SET",
+                    &[
+                        ("admin", &aname),
+                        ("cvar", "mp_freezetime"),
+                        ("value", next),
+                    ],
+                );
             }
             "restart" => {
                 host.server_exec("sv_restart 1");

@@ -36,10 +36,10 @@ use cs_sim::pm::math::angle_vectors;
 use cs_sim::pm::pm_find_texture_type;
 use glam::Vec3;
 
+use crate::GameState;
 use crate::entity;
 use crate::player::{self, HITGROUP_SHIELD, dmg, player_slot};
 use crate::weapons::{BulletType, WeaponId, shared_random_float};
-use crate::GameState;
 
 /// `DMG_NEVERGIB`, `DMG_ALWAYSGIB` (`common/const.h`).
 pub(crate) const DMG_NEVERGIB: u32 = 1 << 12;
@@ -73,12 +73,48 @@ pub mod decal_number {
 /// The names of the decal table `gDecals` (`decals.h` order; `util.cpp`/`globals.cpp` hold the
 /// names, which the fetched sources do not include: assumption, the Half-Life SDK's table).
 const DECAL_NAMES: [&str; 42] = [
-    "{shot1", "{shot2", "{shot3", "{shot4", "{shot5", "{lambda01", "{lambda02", "{lambda03",
-    "{lambda04", "{lambda05", "{lambda06", "{scorch1", "{scorch2", "{blood1", "{blood2",
-    "{blood3", "{blood4", "{blood5", "{blood6", "{yblood1", "{yblood2", "{yblood3", "{yblood4",
-    "{yblood5", "{yblood6", "{break1", "{break2", "{break3", "{bigshot1", "{bigshot2",
-    "{bigshot3", "{bigshot4", "{bigshot5", "{spit1", "{spit2", "{bproof1", "{gargstomp",
-    "{smscorch1", "{smscorch2", "{smscorch3", "{mommablob", "{mommablob2",
+    "{shot1",
+    "{shot2",
+    "{shot3",
+    "{shot4",
+    "{shot5",
+    "{lambda01",
+    "{lambda02",
+    "{lambda03",
+    "{lambda04",
+    "{lambda05",
+    "{lambda06",
+    "{scorch1",
+    "{scorch2",
+    "{blood1",
+    "{blood2",
+    "{blood3",
+    "{blood4",
+    "{blood5",
+    "{blood6",
+    "{yblood1",
+    "{yblood2",
+    "{yblood3",
+    "{yblood4",
+    "{yblood5",
+    "{yblood6",
+    "{break1",
+    "{break2",
+    "{break3",
+    "{bigshot1",
+    "{bigshot2",
+    "{bigshot3",
+    "{bigshot4",
+    "{bigshot5",
+    "{spit1",
+    "{spit2",
+    "{bproof1",
+    "{gargstomp",
+    "{smscorch1",
+    "{smscorch2",
+    "{smscorch3",
+    "{mommablob",
+    "{mommablob2",
 ];
 
 /// `RANDOM_FLOAT(low, high)` of the engine, from the game's generator (assumption: the engine's
@@ -119,7 +155,12 @@ pub struct MultiDamage {
 impl MultiDamage {
     /// A cleared accumulator for an attacker holding `weapon`.
     pub fn new(weapon: Option<WeaponId>) -> Self {
-        Self { entity: None, amount: 0.0, bits: 0, weapon }
+        Self {
+            entity: None,
+            amount: 0.0,
+            bits: 0,
+            weapon,
+        }
     }
 
     /// `ClearMultiDamage`.
@@ -152,7 +193,9 @@ pub fn apply_multi_damage(
 ) {
     let Some(victim) = mm.entity else { return };
     if let Some(slot) = player_slot(g, eng, victim) {
-        player::take_damage_with(g, eng, slot as u8, inflictor, None, attacker, mm.weapon, mm.amount, mm.bits);
+        player::take_damage_with(
+            g, eng, slot as u8, inflictor, None, attacker, mm.weapon, mm.amount, mm.bits,
+        );
     } else {
         // `hEnt->TakeDamage(...)` of an entity that is not a player (a stale one is no entity).
         entity::take_damage_of(g, eng, victim, inflictor, attacker, mm.amount, mm.bits);
@@ -197,7 +240,11 @@ fn show_blood(eng: &EngineApi<'_>) -> bool {
 
 /// Whether human (`violence_hgibs`) or alien (`violence_agibs`) gibs are enabled.
 pub fn show_gibs(eng: &EngineApi<'_>, human: bool) -> bool {
-    let cvar = if human { "violence_hgibs" } else { "violence_agibs" };
+    let cvar = if human {
+        "violence_hgibs"
+    } else {
+        "violence_agibs"
+    };
     eng.cvar_str(cvar)
         .is_none_or(|v| v.trim().parse::<f32>() != Ok(0.0))
 }
@@ -230,7 +277,8 @@ pub(crate) fn is_bsp_model_vars(solid: u8, movetype: u8) -> bool {
 
 /// `IsBSPModel` of the entity `id`.
 pub(crate) fn is_bsp_model(eng: &EngineApi<'_>, id: EdictId) -> bool {
-    eng.ent(id).is_some_and(|v| is_bsp_model_vars(v.solid, v.movetype))
+    eng.ent(id)
+        .is_some_and(|v| is_bsp_model_vars(v.solid, v.movetype))
 }
 
 /// `UTIL_DecalTrace(pTrace, decalNumber)`: a decal where a trace ended, on the world or on a
@@ -238,7 +286,9 @@ pub(crate) fn is_bsp_model(eng: &EngineApi<'_>, id: EdictId) -> bool {
 /// Nothing for a number the table does not have, a decal the server does not know, a trace that
 /// hit nothing, or a hit that is not a brush model.
 pub fn decal_trace(eng: &mut EngineApi<'_>, trace: &EntTrace, decal_number: usize) {
-    let Some(name) = DECAL_NAMES.get(decal_number) else { return };
+    let Some(name) = DECAL_NAMES.get(decal_number) else {
+        return;
+    };
     let index = eng.decal_index(name);
     if index < 0 || trace.trace.fraction == 1.0 {
         return;
@@ -271,7 +321,9 @@ pub fn gunshot_decal_trace(
     decal_number: usize,
     client_only_to: Option<u8>,
 ) {
-    let Some(name) = DECAL_NAMES.get(decal_number) else { return };
+    let Some(name) = DECAL_NAMES.get(decal_number) else {
+        return;
+    };
     let index = eng.decal_index(name);
     if !(0..=255).contains(&index) || trace.trace.fraction == 1.0 {
         return;
@@ -331,7 +383,12 @@ pub fn trace_bleed(
         trace_dir.x += random_float(g, -noise, noise);
         trace_dir.y += random_float(g, -noise, noise);
         trace_dir.z += random_float(g, -noise, noise);
-        let blood = eng.trace_line(end_pos, end_pos + trace_dir * -172.0, MoveFilter::NoMonsters, Some(victim));
+        let blood = eng.trace_line(
+            end_pos,
+            end_pos + trace_dir * -172.0,
+            MoveFilter::NoMonsters,
+            Some(victim),
+        );
         if blood.trace.fraction != 1.0 {
             // QUIRK (vanilla): only one in three decals is made (`REGAMEDLL_FIXES` flips a coin
             // before the trace instead).
@@ -346,13 +403,26 @@ pub fn trace_bleed(
 /// (`RANDOM_LONG(0, 1)`), sparks, and a punch of the entity's view. QUIRK (vanilla, kept):
 /// `punchangle.x` is `flDamage * RANDOM_FLOAT(-0.15, 0.15)` and then set to -4 whenever it is
 /// below 4, which is always, so it ends as -4 (ReGameDLL pull 919).
-pub fn hit_shield(g: &mut GameState, eng: &mut EngineApi<'_>, ent: EdictId, damage: f32, end_pos: Vec3) {
+pub fn hit_shield(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    ent: EdictId,
+    damage: f32,
+    end_pos: Vec3,
+) {
     let sample = if g.random_range(0, 1) != 0 {
         "weapons/ric_metal-1.wav"
     } else {
         "weapons/ric_metal-2.wav"
     };
-    eng.emit_sound(ent, player::CHAN_VOICE, sample, 1.0, player::ATTN_NORM, player::PITCH_NORM);
+    eng.emit_sound(
+        ent,
+        player::CHAN_VOICE,
+        sample,
+        1.0,
+        player::ATTN_NORM,
+        player::PITCH_NORM,
+    );
     sparks(eng, end_pos);
     let x = damage * random_float(g, -0.15, 0.15);
     let z = (damage * random_float(g, -0.15, 0.15)).clamp(-5.0, 5.0);
@@ -366,17 +436,13 @@ pub fn hit_shield(g: &mut GameState, eng: &mut EngineApi<'_>, ent: EdictId, dama
 /// player is flesh (`Classify()` is not `CLASS_NONE`); for the rest the texture name comes from
 /// `TRACE_TEXTURE`, loses a leading `-` or `+` and the character after it, then one of `{!~ `,
 /// is cut to 16 characters and looked up in the material table. `0` when there is no texture.
-pub fn texture_hit(
-    g: &GameState,
-    eng: &EngineApi<'_>,
-    hit: EdictId,
-    src: Vec3,
-    end: Vec3,
-) -> u8 {
+pub fn texture_hit(g: &GameState, eng: &EngineApi<'_>, hit: EdictId, src: Vec3, end: Vec3) -> u8 {
     if player_slot(g, eng, hit).is_some() {
         return CHAR_TEX_FLESH;
     }
-    let Some(name) = eng.trace_texture(hit, src, end) else { return 0 };
+    let Some(name) = eng.trace_texture(hit, src, end) else {
+        return 0;
+    };
     let mut name = name.as_str();
     if name.starts_with(['-', '+']) {
         name = name.get(2..).unwrap_or("");
@@ -410,7 +476,11 @@ pub fn penetration_material(c: u8) -> PenetrationMaterial {
         CHAR_TEX_WOOD => (None, Some(0.6), false),
         _ => (None, None, false),
     };
-    PenetrationMaterial { power_factor, damage_modifier, metal }
+    PenetrationMaterial {
+        power_factor,
+        damage_modifier,
+        metal,
+    }
 }
 
 /// The penetration power and distance of a bullet kind (the first `switch` of `FireBullets3`);
@@ -508,8 +578,10 @@ pub fn fire_bullets3(
     if player_slot(g, eng, shooter).is_some() {
         // Use player's random seed: a circular gaussian spread.
         let seed = bullet.shared_rand;
-        x = shared_random_float(seed, -0.5, 0.5) + shared_random_float(seed.wrapping_add(1), -0.5, 0.5);
-        y = shared_random_float(seed.wrapping_add(2), -0.5, 0.5) + shared_random_float(seed.wrapping_add(3), -0.5, 0.5);
+        x = shared_random_float(seed, -0.5, 0.5)
+            + shared_random_float(seed.wrapping_add(1), -0.5, 0.5);
+        y = shared_random_float(seed.wrapping_add(2), -0.5, 0.5)
+            + shared_random_float(seed.wrapping_add(3), -0.5, 0.5);
     } else {
         loop {
             let a = random_float(g, -0.5, 0.5) + random_float(g, -0.5, 0.5);
@@ -522,8 +594,11 @@ pub fn fire_bullets3(
         }
     }
 
-    if !(bullet.src.is_finite() && bullet.dir.is_finite() && bullet.spread.is_finite()
-        && bullet.distance.is_finite() && bullet.range_modifier.is_finite())
+    if !(bullet.src.is_finite()
+        && bullet.dir.is_finite()
+        && bullet.spread.is_finite()
+        && bullet.distance.is_finite()
+        && bullet.range_modifier.is_finite())
     {
         return Vec3::ZERO;
     }
@@ -676,7 +751,11 @@ fn record_server_impact(
             let thickness = (ex - entry_pos).length();
             if thickness > 0.1 {
                 *walls_penetrated += 1;
-                let wall_word = if *walls_penetrated == 1 { "wall" } else { "walls" };
+                let wall_word = if *walls_penetrated == 1 {
+                    "wall"
+                } else {
+                    "walls"
+                };
                 let dmg_after = (dmg_before as f32 * damage_modifier) as i32;
                 let wname = weapon.map_or("bullet", weapon_short_name);
                 let mname = material_name(tex);
@@ -793,12 +872,36 @@ pub fn fire_bullets(
         if tr.trace.fraction != 1.0 {
             let hit = tr.ent.unwrap_or_else(|| eng.world());
             if damage != 0 {
-                let gib = if damage > 16 { DMG_ALWAYSGIB } else { DMG_NEVERGIB };
-                trace_attack(g, eng, hit, Some(attacker), &mut mm, damage as f32, dir, &tr, dmg::BULLET | gib);
+                let gib = if damage > 16 {
+                    DMG_ALWAYSGIB
+                } else {
+                    DMG_NEVERGIB
+                };
+                trace_attack(
+                    g,
+                    eng,
+                    hit,
+                    Some(attacker),
+                    &mut mm,
+                    damage as f32,
+                    dir,
+                    &tr,
+                    dmg::BULLET | gib,
+                );
                 decal_gunshot();
             } else if kind == BulletType::PlayerBuckshot {
                 let d = (1.0 - tr.trace.fraction) * 20.0;
-                trace_attack(g, eng, hit, Some(attacker), &mut mm, d.trunc(), dir, &tr, dmg::BULLET);
+                trace_attack(
+                    g,
+                    eng,
+                    hit,
+                    Some(attacker),
+                    &mut mm,
+                    d.trunc(),
+                    dir,
+                    &tr,
+                    dmg::BULLET,
+                );
             }
         }
         // `CBaseEntity::FireBullets` (`mp.dll` `0x1006ac10..0x1006ac73`): underwater bubble trail
@@ -852,7 +955,16 @@ impl crate::CsGame {
     ) -> Vec3 {
         let shooter = eng.client_edict(slot);
         let (_, right, up) = angle_vectors(angles);
-        fire_bullets3(&mut self.state, eng, shooter, None, weapon, right, up, bullet)
+        fire_bullets3(
+            &mut self.state,
+            eng,
+            shooter,
+            None,
+            weapon,
+            right,
+            up,
+            bullet,
+        )
     }
 
     /// `FireBullets` of the shotguns for the player of `slot`.
@@ -870,8 +982,20 @@ impl crate::CsGame {
         let shooter = eng.client_edict(slot);
         let (forward, right, up) = angle_vectors(angles);
         fire_bullets(
-            &mut self.state, eng, shooter, None, None, right, up, shots, src, forward, spread,
-            distance, BulletType::PlayerBuckshot, 0,
+            &mut self.state,
+            eng,
+            shooter,
+            None,
+            None,
+            right,
+            up,
+            shots,
+            src,
+            forward,
+            spread,
+            distance,
+            BulletType::PlayerBuckshot,
+            0,
         );
     }
 
@@ -897,7 +1021,14 @@ impl crate::CsGame {
         let mut mm = MultiDamage::new(weapon);
         mm.bits = dmg::BULLET | DMG_NEVERGIB;
         trace_attack(
-            &mut self.state, eng, victim, Some(shooter), &mut mm, damage, Vec3::X, &trace,
+            &mut self.state,
+            eng,
+            victim,
+            Some(shooter),
+            &mut mm,
+            damage,
+            Vec3::X,
+            &trace,
             dmg::BULLET | DMG_NEVERGIB,
         );
         apply_multi_damage(&mut self.state, eng, &mm, Some(shooter), Some(shooter));
@@ -915,7 +1046,17 @@ impl crate::CsGame {
         bits: u32,
     ) -> bool {
         let attacker = attacker.map(|a| eng.client_edict(a));
-        player::take_damage_with(&mut self.state, eng, slot, attacker, None, attacker, weapon, damage, bits)
+        player::take_damage_with(
+            &mut self.state,
+            eng,
+            slot,
+            attacker,
+            None,
+            attacker,
+            weapon,
+            damage,
+            bits,
+        )
     }
 }
 

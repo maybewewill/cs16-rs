@@ -209,9 +209,7 @@ fn collect_packages_recursive(
             } else {
                 collect_packages_recursive(&path, out)?;
             }
-        } else if path.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("csmod")
-        {
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("csmod") {
             let bytes = fs::read(&path).map_err(|source| PackageError::Io {
                 path: path.clone(),
                 source,
@@ -305,8 +303,7 @@ fn read_or_compile_entry_disk(dir: &Path, rel: &str) -> Result<Vec<u8>, PackageE
                 path: wat_path,
                 source,
             })?;
-            return compile_wat_to_wasm(&text)
-                .map_err(|e| PackageError::EntryCompile(wat_rel, e));
+            return compile_wat_to_wasm(&text).map_err(|e| PackageError::EntryCompile(wat_rel, e));
         }
     }
     Err(PackageError::Io {
@@ -327,8 +324,7 @@ fn read_or_compile_entry_map(
         if let Some(bytes) = entries.get(&wat_rel) {
             let text = std::str::from_utf8(bytes)
                 .map_err(|e| PackageError::EntryCompile(wat_rel.clone(), e.to_string()))?;
-            return compile_wat_to_wasm(text)
-                .map_err(|e| PackageError::EntryCompile(wat_rel, e));
+            return compile_wat_to_wasm(text).map_err(|e| PackageError::EntryCompile(wat_rel, e));
         }
     }
     if let Some(stem) = rel.strip_suffix(".wat") {
@@ -347,7 +343,9 @@ fn maybe_compile_wat(rel: &str, bytes: Vec<u8>) -> Result<Vec<u8>, PackageError>
     if rel.to_ascii_lowercase().ends_with(".py") {
         return Ok(bytes);
     }
-    if rel.ends_with(".wat") || (!bytes.starts_with(b"\0asm") && bytes.trim_ascii_start().starts_with(b"(")) {
+    if rel.ends_with(".wat")
+        || (!bytes.starts_with(b"\0asm") && bytes.trim_ascii_start().starts_with(b"("))
+    {
         let text = std::str::from_utf8(&bytes)
             .map_err(|e| PackageError::EntryCompile(rel.to_string(), e.to_string()))?;
         compile_wat_to_wasm(text).map_err(|e| PackageError::EntryCompile(rel.to_string(), e))

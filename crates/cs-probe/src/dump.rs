@@ -10,8 +10,7 @@ use std::fmt::Write as _;
 use cs_proto48::CONNECTIONLESS_HEADER;
 use cs_proto48::delta::{DeltaFieldDesc, DeltaRecord, DeltaSchema, DeltaValue};
 use cs_proto48::messages::{
-    ClcMessage, SvcMessage, SvcParseContext, entity_schema_name, parse_clc_stream,
-    parse_svc_stream,
+    ClcMessage, SvcMessage, SvcParseContext, entity_schema_name, parse_clc_stream, parse_svc_stream,
 };
 use cs_proto48::netchan::{FRAGMENT_C2S_SIZE, NetChan, SplitPacketAssembler};
 use cs_proto48::usermsg::CsUserMsg;
@@ -276,7 +275,13 @@ fn oob_line(record: &CaptureRecord, index: usize, datagram: &[u8]) -> DumpLine {
         .iter()
         .skip(4)
         .take(MAX_OOB_CHARS)
-        .map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { ' ' })
+        .map(|&b| {
+            if (0x20..0x7F).contains(&b) {
+                b as char
+            } else {
+                ' '
+            }
+        })
         .collect();
     let word = text.split([' ', '\n']).next().unwrap_or("").to_string();
     DumpLine::new(record.time, record.dir, index, format!("oob:{word}"))
@@ -290,7 +295,9 @@ fn clc_line(msg: &ClcMessage, time: f64, record: usize) -> DumpLine {
         } => {
             let mut line = new("clc_move").field(
                 "cmds",
-                cmds.len().saturating_sub(usize::from(*num_backup)).to_string(),
+                cmds.len()
+                    .saturating_sub(usize::from(*num_backup))
+                    .to_string(),
             );
             if let Some(newest) = cmds.first() {
                 line = line
@@ -417,9 +424,7 @@ fn svc_line(
     };
     let mut line = new(kind);
     match msg {
-        SvcMessage::UserMsg {
-            name, decoded, ..
-        } => {
+        SvcMessage::UserMsg { name, decoded, .. } => {
             line.kind = format!("usermsg:{name}");
             line.fields = match decoded {
                 CsUserMsg::Unknown { payload, .. } => vec![("payload".to_string(), hex(payload))],
@@ -451,15 +456,18 @@ fn svc_line(
             let mut numbers = BTreeSet::new();
             for (&number, (ty, rec)) in baselines {
                 numbers.insert(format!("#{number}"));
-                if let Some(schema) = ctx
-                    .deltas
-                    .get(entity_schema_name(number, *ty, ctx.max_clients))
+                if let Some(schema) =
+                    ctx.deltas
+                        .get(entity_schema_name(number, *ty, ctx.max_clients))
                 {
                     let list: Vec<String> = changed_fields(schema, None, rec, "")
                         .iter()
                         .map(|(n, v)| format!("{n}={v}"))
                         .collect();
-                    line = line.field(&format!("#{number}"), format!("type={ty} [{}]", list.join(" ")));
+                    line = line.field(
+                        &format!("#{number}"),
+                        format!("type={ty} [{}]", list.join(" ")),
+                    );
                 }
             }
             line.sets.push(("baseline entities".to_string(), numbers));
@@ -553,7 +561,8 @@ fn svc_line(
                         wrec,
                         &prefix,
                     ));
-                    line.state.extend(changed_fields(schema, None, wrec, &prefix));
+                    line.state
+                        .extend(changed_fields(schema, None, wrec, &prefix));
                     tracker.weapons.insert(*idx, wrec.clone());
                 }
             }
@@ -703,8 +712,14 @@ mod tests {
         let (_, fields) = split_debug("SayText { text: \"a, b: {c}\", params: [\"x\", \"y\"] }");
         assert_eq!(fields[0].1, "\"a, b: {c}\"");
         assert_eq!(fields[1].1, "[\"x\", \"y\"]");
-        assert_eq!(split_debug("Health(100)").1, [("v".to_string(), "100".to_string())]);
-        assert_eq!(split_debug("ResetHud"), ("ResetHud".to_string(), Vec::new()));
+        assert_eq!(
+            split_debug("Health(100)").1,
+            [("v".to_string(), "100".to_string())]
+        );
+        assert_eq!(
+            split_debug("ResetHud"),
+            ("ResetHud".to_string(), Vec::new())
+        );
     }
 
     #[test]
@@ -713,7 +728,14 @@ mod tests {
             .oob_from_server(0.0, b"challenge steam 1")
             .register(0.4)
             .server(0.5, |w, reg| {
-                write_usermsg(w, reg, &CsUserMsg::Money { amount: 800, flash: true });
+                write_usermsg(
+                    w,
+                    reg,
+                    &CsUserMsg::Money {
+                        amount: 800,
+                        flash: true,
+                    },
+                );
                 write_stufftext(w, "cd stop\n");
             })
             .client_stringcmd(0.6, "jointeam 2")
@@ -737,10 +759,16 @@ mod tests {
             ]
         );
         let text = format_dump(&decoded, &DumpOptions::default());
-        assert!(text.contains("usermsg:Money amount=800 flash=true"), "{text}");
+        assert!(
+            text.contains("usermsg:Money amount=800 flash=true"),
+            "{text}"
+        );
         assert!(text.contains("svc_stufftext text=\"cd stop\\n\""), "{text}");
         assert!(text.contains("clc_stringcmd cmd=\"jointeam 2\""), "{text}");
-        assert!(text.contains("# 4 datagrams from the server, 1 from the client"), "{text}");
+        assert!(
+            text.contains("# 4 datagrams from the server, 1 from the client"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -759,7 +787,10 @@ mod tests {
                 entities: true,
             },
         );
-        assert!(text.contains("two") && !text.contains("one") && !text.contains("three"), "{text}");
+        assert!(
+            text.contains("two") && !text.contains("one") && !text.contains("three"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -781,8 +812,14 @@ mod tests {
 
     #[test]
     fn user_name_comes_out_of_the_userinfo() {
-        assert_eq!(userinfo_name("\\name\\Bob\\model\\gign"), Some("Bob".to_string()));
-        assert_eq!(userinfo_without_name("\\name\\Bob\\model\\gign"), "\\model\\gign");
+        assert_eq!(
+            userinfo_name("\\name\\Bob\\model\\gign"),
+            Some("Bob".to_string())
+        );
+        assert_eq!(
+            userinfo_without_name("\\name\\Bob\\model\\gign"),
+            "\\model\\gign"
+        );
     }
 
     #[test]
@@ -853,20 +890,22 @@ mod tests {
         }
 
         let decoded = decode_capture(&records);
-        assert!(decoded.errors.is_empty(), "decode errors: {:?}", decoded.errors);
         assert!(
-            decoded
-                .lines
-                .iter()
-                .any(|l| l.kind == "clc_resourcelist" && l.fields.iter().any(|(k, v)| k == "count" && v == "28")),
+            decoded.errors.is_empty(),
+            "decode errors: {:?}",
+            decoded.errors
+        );
+        assert!(
+            decoded.lines.iter().any(|l| l.kind == "clc_resourcelist"
+                && l.fields.iter().any(|(k, v)| k == "count" && v == "28")),
             "fragmented clc_resourcelist must be decoded from completed_normal_stream: {:?}",
             decoded.lines
         );
         assert!(
-            decoded
-                .lines
-                .iter()
-                .any(|l| l.kind == "clc_stringcmd" && l.fields.iter().any(|(k, v)| k == "cmd" && v.contains("split_c2s_ok"))),
+            decoded.lines.iter().any(|l| l.kind == "clc_stringcmd"
+                && l.fields
+                    .iter()
+                    .any(|(k, v)| k == "cmd" && v.contains("split_c2s_ok"))),
             "split C2S packet must be reassembled and decoded: {:?}",
             decoded.lines
         );

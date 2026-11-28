@@ -2,20 +2,20 @@
 //! models, studio models, sprites), flat 3D FX (beams, glows), the depth-cleared first-person
 //! view model, and the VGUI2/HUD overlay.
 
+pub mod beam_geom;
 pub mod bsp_renderer;
 pub mod decal_renderer;
-pub mod fsr;
-pub mod beam_geom;
 pub mod elights;
 pub mod fog;
+pub mod fsr;
 pub mod fx_renderer;
 pub mod gamma;
-pub mod screen_fade;
 pub mod lighting;
 pub mod mdl_renderer;
 pub mod particles;
 pub mod rtx;
 pub mod scene;
+pub mod screen_fade;
 pub mod skybox;
 pub mod sprite_renderer;
 
@@ -796,7 +796,13 @@ impl Renderer {
             if t.samples != samples {
                 t.depth_view = create_depth_view(&self.device, size.0, size.1, samples);
                 t.msaa_view = (samples > 1).then(|| {
-                    create_msaa_color_view(&self.device, self.config.format, size.0, size.1, samples)
+                    create_msaa_color_view(
+                        &self.device,
+                        self.config.format,
+                        size.0,
+                        size.1,
+                        samples,
+                    )
                 });
                 t.samples = samples;
             }
@@ -1984,8 +1990,7 @@ impl Renderer {
                     Some(msaa) => (msaa, Some(&view), &t.depth_view),
                     None => (&view, None, &t.depth_view),
                 }
-            } else if use_rtx && let Some((rtx_col, rtx_dep)) = self.rtx.scene_input_views()
-            {
+            } else if use_rtx && let Some((rtx_col, rtx_dep)) = self.rtx.scene_input_views() {
                 (rtx_col, None, rtx_dep)
             } else if use_fsr && let Some((fsr_col, fsr_msaa, fsr_dep)) = self.fsr.scene_views() {
                 match fsr_msaa {
@@ -2270,21 +2275,20 @@ impl Renderer {
 
         // 3c. The engine's ScreenFade quad (after the world, before the HUD).
         if !inset_pass && let Some(fade) = self.pending_fade {
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("cs16_screen_fade_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    ..Default::default()
-                });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cs16_screen_fade_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
             self.screen_fade.draw(&self.queue, &mut pass, fade);
         }
 
@@ -2769,11 +2773,9 @@ mod tests {
     #[test]
     fn gap_139_pool_dlights_brighten_lightmap_texels_through_the_uniform() {
         use crate::render::lighting::DLightPool;
-        use cs_clientcore::tempents::DynamicLight;
-        use cs_assets::bsp::{
-            BspModel, Face, LIGHTMAP_ATLAS_SIZE, LightmapAtlas, Plane, TexInfo,
-        };
+        use cs_assets::bsp::{BspModel, Face, LIGHTMAP_ATLAS_SIZE, LightmapAtlas, Plane, TexInfo};
         use cs_assets::gamma::GammaTables;
+        use cs_clientcore::tempents::DynamicLight;
 
         let quad = [
             Vec3::new(0.0, 0.0, 0.0),
@@ -2858,7 +2860,10 @@ mod tests {
         let tables = GammaTables::default();
         let styles = [1.0f32; 64];
         let texel = |a: &LightmapAtlas| {
-            let (x, y) = (rect.atlas_x + rect.width / 2, rect.atlas_y + rect.height / 2);
+            let (x, y) = (
+                rect.atlas_x + rect.width / 2,
+                rect.atlas_y + rect.height / 2,
+            );
             let i = ((y * a.width + x) * 4) as usize;
             u32::from(a.rgba[i]) + u32::from(a.rgba[i + 1]) + u32::from(a.rgba[i + 2])
         };
@@ -2904,7 +2909,10 @@ mod tests {
             false,
             false,
         );
-        assert!(!dirty.is_empty(), "the dlight dirties the face's lightmap rect");
+        assert!(
+            !dirty.is_empty(),
+            "the dlight dirties the face's lightmap rect"
+        );
         assert!(
             texel(&atlas) > base,
             "dlight must brighten the lit texel: {base} -> {}",

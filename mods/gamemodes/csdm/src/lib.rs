@@ -143,7 +143,10 @@ fn equip_loadout(host: &mut impl HostBridge, slot: u8, primary: &str) {
     p.give_item(host, primary);
     p.give_item(host, "weapon_deagle");
     p.set_armor(host, 100, ArmorKind::VestHelm);
-    let label = primary.strip_prefix("weapon_").unwrap_or(primary).to_ascii_uppercase();
+    let label = primary
+        .strip_prefix("weapon_")
+        .unwrap_or(primary)
+        .to_ascii_uppercase();
     p.say_tr(host, "CSDM_EQUIPPED", &[("weapon", &label)]);
 }
 
@@ -151,12 +154,19 @@ fn open_guns_menu(host: &mut impl HostBridge, slot: u8) {
     let p = Player::new(slot);
     let title = format!("\\y{}\\w", p.tr(host, "CSDM_GUNS_TITLE", &[]));
     let rem_lbl = p.tr(host, "CSDM_REMEMBER", &[]);
-    let remember = state().lock().unwrap_or_else(|e| e.into_inner()).remember_enabled[usize::from(slot)];
+    let remember = state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remember_enabled[usize::from(slot)];
     let mut menu = PaginatedMenu::new(title, CB_GUNS_MENU).per_page(7);
     for (label, item) in PRIMARY_GUNS {
         menu = menu.item(label, item);
     }
-    let rem_tag = if remember { "\\y[ON]\\w" } else { "\\d[OFF]\\w" };
+    let rem_tag = if remember {
+        "\\y[ON]\\w"
+    } else {
+        "\\d[OFF]\\w"
+    };
     menu = menu.item(format!("{rem_lbl} \\R{rem_tag}"), "__toggle_remember__");
     menu.display_to(host, slot, 0, 20);
 }
@@ -214,7 +224,8 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             }
             let (remember, saved) = hydrate_slot_pref(host, slot);
             apply_spawn_protection(host, slot);
-            let streak = state().lock().unwrap_or_else(|e| e.into_inner()).streaks[usize::from(slot)];
+            let streak =
+                state().lock().unwrap_or_else(|e| e.into_inner()).streaks[usize::from(slot)];
             send_hud_state(host, slot, streak, true);
             if remember && let Some(ref wep) = saved {
                 equip_loadout(host, slot, wep);
@@ -239,7 +250,10 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         (HookId::PlayerTakeDamage, HookPhase::Pre) => {
             let victim = host.hook_arg_i32(0).clamp(0, 31) as usize;
             let now = host.time_ms();
-            let until = state().lock().unwrap_or_else(|e| e.into_inner()).protected_until_ms[victim];
+            let until = state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .protected_until_ms[victim];
             if now < until {
                 return HookAction::Supercede;
             }
@@ -267,11 +281,17 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
         }
         (HookId::ClientCommand, HookPhase::Pre) => {
             let slot = host.hook_arg_i32(0).clamp(0, 31) as u8;
-            let cmd = host.hook_arg_str(0).unwrap_or_default().to_ascii_lowercase();
+            let cmd = host
+                .hook_arg_str(0)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             match cmd.as_str() {
                 "guns" => {
                     let _ = hydrate_slot_pref(host, slot);
-                    state().lock().unwrap_or_else(|e| e.into_inner()).remember_enabled[usize::from(slot)] = false;
+                    state()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remember_enabled[usize::from(slot)] = false;
                     persist_slot_pref(host, slot);
                     open_guns_menu(host, slot);
                     HookAction::Handled
@@ -290,7 +310,10 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
             let tok = msg.trim().split_whitespace().next().unwrap_or("");
             if tok.eq_ignore_ascii_case("guns") || tok.eq_ignore_ascii_case("/guns") {
                 let _ = hydrate_slot_pref(host, slot);
-                state().lock().unwrap_or_else(|e| e.into_inner()).remember_enabled[usize::from(slot)] = false;
+                state()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remember_enabled[usize::from(slot)] = false;
                 persist_slot_pref(host, slot);
                 open_guns_menu(host, slot);
                 return HookAction::Supercede;

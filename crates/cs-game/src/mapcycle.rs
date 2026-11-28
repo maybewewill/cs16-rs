@@ -95,7 +95,11 @@ impl MapCycle {
 
     /// Loads a map cycle list from the specified VFS path (`mapcyclefile` cvar).
     pub fn load_from(vfs: &cs_vfs::Vfs, path: &str) -> Self {
-        let path = if path.trim().is_empty() { "mapcycle.txt" } else { path.trim() };
+        let path = if path.trim().is_empty() {
+            "mapcycle.txt"
+        } else {
+            path.trim()
+        };
         let text = match vfs.read_string_lossy(path) {
             Ok(text) => text,
             Err(cs_vfs::VfsError::NotFound(_)) => String::new(),
@@ -242,7 +246,10 @@ mod tests {
         );
         assert_eq!(tokenize_line("\"de_nuke\""), ["de_nuke"]);
         assert!(tokenize_line("// only a comment").is_empty());
-        assert_eq!(info_number("\\minplayers\\4\\maxplayers\\8", "maxplayers"), 8);
+        assert_eq!(
+            info_number("\\minplayers\\4\\maxplayers\\8", "maxplayers"),
+            8
+        );
         assert_eq!(info_number("\\minplayers\\4", "maxplayers"), 0);
         assert_eq!(info_number("", "minplayers"), 0);
     }
@@ -261,7 +268,11 @@ mod tests {
         let maps: Vec<_> = c.items.iter().map(|i| i.map.as_str()).collect();
         assert_eq!(maps, ["de_dust2", "de_nuke"]);
         assert_eq!(c.items[1].min_players, 2);
-        assert!(MapCycle::load(&cs_vfs::Vfs::from_memory([])).items.is_empty());
+        assert!(
+            MapCycle::load(&cs_vfs::Vfs::from_memory([]))
+                .items
+                .is_empty()
+        );
     }
 
     /// Retail Build 10210 pin (GAP-104 INVALID): `mp.dll` `0x1008a6f2` (`ReloadMapCycleFile`)

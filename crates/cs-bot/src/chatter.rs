@@ -451,7 +451,10 @@ impl RadioMessage {
 fn radio_event(name: &str) -> Option<Option<RadioMessage>> {
     let upper = name.to_ascii_uppercase();
     // Event numbers 65 to 87 are accepted (`0x1001B7D9`): `EVENT_START_RADIO_1` (64) is not.
-    if matches!(upper.as_str(), "EVENT_START_RADIO_2" | "EVENT_START_RADIO_3") {
+    if matches!(
+        upper.as_str(),
+        "EVENT_START_RADIO_2" | "EVENT_START_RADIO_3"
+    ) {
         return Some(None);
     }
     let message = match upper.strip_prefix("EVENT_RADIO_")? {
@@ -519,9 +522,7 @@ impl<'a> ChatterTokens<'a> {
             self.rest = body.get(end + 1..).unwrap_or("");
             return Some(body[..end].to_string());
         }
-        let end = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         let token = &rest[..end];
         self.rest = &rest[end..];
         Some(token.to_string())
@@ -539,8 +540,12 @@ pub fn wav_play_length_ms(bytes: &[u8]) -> u32 {
     let mut bytes_per_sec = 0u64;
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
-            as usize;
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         let body = pos + 8;
         if id == b"fmt " && body + 12 <= bytes.len() {
             bytes_per_sec = u64::from(u32::from_le_bytes([
@@ -642,18 +647,31 @@ mod tests {
         };
         // At Mid: a, b, c in turn (d is for no place), then round to a.
         let pick = |db: &mut BotChatterDb, place: Option<&str>| {
-            db.speakable("KilledMyEnemy", 0, place, 4, &lengths).unwrap()
+            db.speakable("KilledMyEnemy", 0, place, 4, &lengths)
+                .unwrap()
         };
-        assert_eq!(pick(&mut db, Some("Mid")), ("radio/bot/a.wav".to_string(), 1.5));
-        assert_eq!(pick(&mut db, Some("Mid")), ("radio/bot/b.wav".to_string(), 1.0));
-        assert_eq!(pick(&mut db, Some("mid")), ("radio/bot/c.wav".to_string(), 2.25));
+        assert_eq!(
+            pick(&mut db, Some("Mid")),
+            ("radio/bot/a.wav".to_string(), 1.5)
+        );
+        assert_eq!(
+            pick(&mut db, Some("Mid")),
+            ("radio/bot/b.wav".to_string(), 1.0)
+        );
+        assert_eq!(
+            pick(&mut db, Some("mid")),
+            ("radio/bot/c.wav".to_string(), 2.25)
+        );
         assert_eq!(pick(&mut db, Some("Mid")).0, "radio/bot/a.wav");
         // Nowhere in particular: the ANY samples and the UNDEFINED one.
         assert_eq!(pick(&mut db, None).0, "radio/bot/b.wav");
         assert_eq!(pick(&mut db, None).0, "radio/bot/d.wav");
         // An unknown phrase or a bank without samples says nothing.
         assert!(db.speakable("Nothing", 0, None, 4, &lengths).is_none());
-        assert!(db.speakable("KilledMyEnemy", 1, None, 4, &lengths).is_none());
+        assert!(
+            db.speakable("KilledMyEnemy", 1, None, 4, &lengths)
+                .is_none()
+        );
     }
 
     /// A count that does not fit, and a second bank that adds its samples to the first's phrases
@@ -664,12 +682,21 @@ mod tests {
             "Chatter EnemySpotted\n Count 1\n one.wav\n Count 2\n two.wav\nEnd\n",
         );
         let none = |_: &str| 0;
-        assert_eq!(db.speakable("EnemySpotted", 0, None, 2, &none).unwrap().0, "two.wav");
-        assert_eq!(db.speakable("EnemySpotted", 0, None, 1, &none).unwrap().0, "one.wav");
+        assert_eq!(
+            db.speakable("EnemySpotted", 0, None, 2, &none).unwrap().0,
+            "two.wav"
+        );
+        assert_eq!(
+            db.speakable("EnemySpotted", 0, None, 1, &none).unwrap().0,
+            "one.wav"
+        );
         assert!(db.speakable("EnemySpotted", 0, None, 3, &none).is_none());
         db.load_bank("Chatter EnemySpotted\n  Count 3\n voiceb.wav\nEnd\n", 1)
             .unwrap();
-        assert_eq!(db.speakable("EnemySpotted", 1, None, 3, &none).unwrap().0, "voiceb.wav");
+        assert_eq!(
+            db.speakable("EnemySpotted", 1, None, 3, &none).unwrap().0,
+            "voiceb.wav"
+        );
         assert_eq!(
             db.load_bank("Chatter Mystery\n x.wav\nEnd\n", 1),
             Err(ChatterParseError::UnknownPhrase("Mystery".to_string()))
@@ -685,7 +712,12 @@ mod tests {
             "Chatter Clear\n a.wav\nEnd\nChatter Help\n Radio EVENT_RADIO_NOT_A_THING\nEnd\nChatter Late\n z.wav\nEnd\n",
             0,
         );
-        assert_eq!(err, Err(ChatterParseError::InvalidRadioEvent("EVENT_RADIO_NOT_A_THING".to_string())));
+        assert_eq!(
+            err,
+            Err(ChatterParseError::InvalidRadioEvent(
+                "EVENT_RADIO_NOT_A_THING".to_string()
+            ))
+        );
         assert!(db.phrase("Clear").is_some());
         assert!(db.phrase("Late").is_none());
         let mut db = BotChatterDb::builtin();
@@ -695,10 +727,15 @@ mod tests {
         );
         // Radio event numbers 65 to 87 only (`0x1001B7D9`): the first start marker is outside.
         let mut db = BotChatterDb::builtin();
-        assert!(db.load_bank("Chatter A\n Radio EVENT_START_RADIO_2\nEnd\n", 0).is_ok());
+        assert!(
+            db.load_bank("Chatter A\n Radio EVENT_START_RADIO_2\nEnd\n", 0)
+                .is_ok()
+        );
         assert_eq!(
             db.load_bank("Chatter B\n Radio EVENT_START_RADIO_1\nEnd\n", 0),
-            Err(ChatterParseError::InvalidRadioEvent("EVENT_START_RADIO_1".to_string()))
+            Err(ChatterParseError::InvalidRadioEvent(
+                "EVENT_START_RADIO_1".to_string()
+            ))
         );
     }
 

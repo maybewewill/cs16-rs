@@ -75,7 +75,12 @@ pub(crate) fn client_connected(g: &mut GameState, slot: u8) {
 
 /// `CVoiceGameMgr::ClientCommand`: `vban <hexmask>` and `VModEnable <0|1>` of a client. `true`
 /// when the command is the voice manager's (even one it refuses), so the game goes no further.
-pub(crate) fn client_command(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, argv: &[String]) -> bool {
+pub(crate) fn client_command(
+    g: &mut GameState,
+    eng: &EngineApi<'_>,
+    slot: u8,
+    argv: &[String],
+) -> bool {
     let Some(cmd) = argv.first() else {
         return false;
     };

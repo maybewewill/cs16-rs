@@ -33,18 +33,30 @@ fn miptex(name: &str, palette_colors: u16, palette_rgb: usize) -> Vec<u8> {
 #[test]
 fn gap_292_zero_palette_is_rejected_by_both_decoders() {
     let m = miptex("wall", 0, 0);
-    assert!(matches!(decode_miptex(&m), Err(WadError::InvalidPalette(0))));
+    assert!(matches!(
+        decode_miptex(&m),
+        Err(WadError::InvalidPalette(0))
+    ));
     let d = miptex("{decal", 0, 0);
-    assert!(matches!(decode_decal_miptex(&d), Err(WadError::InvalidPalette(0))));
+    assert!(matches!(
+        decode_decal_miptex(&d),
+        Err(WadError::InvalidPalette(0))
+    ));
 }
 
 #[test]
 fn gap_292_oversized_palette_is_rejected_by_both_decoders() {
     // 257 colours declared (and present): a valid GoldSrc palette never exceeds 256.
     let m = miptex("wall", 257, 257);
-    assert!(matches!(decode_miptex(&m), Err(WadError::InvalidPalette(257))));
+    assert!(matches!(
+        decode_miptex(&m),
+        Err(WadError::InvalidPalette(257))
+    ));
     let d = miptex("{decal", 0xFFFF, 10);
-    assert!(matches!(decode_decal_miptex(&d), Err(WadError::InvalidPalette(0xFFFF))));
+    assert!(matches!(
+        decode_decal_miptex(&d),
+        Err(WadError::InvalidPalette(0xFFFF))
+    ));
 }
 
 #[test]

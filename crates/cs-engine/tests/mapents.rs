@@ -2,7 +2,6 @@
 
 mod common;
 
-
 use common::{Harness, TestGame};
 use cs_assets::bsp::Entity;
 use cs_engine::{
@@ -372,7 +371,10 @@ fn rejected_entries_reuse_their_slots_during_activation() {
     // is spawned, freed and its slot reused by the next.
     let mut lump = vec![world()];
     for i in 0..2000 {
-        lump.push(ent(&[("classname", "test_drop"), ("targetname", &i.to_string())]));
+        lump.push(ent(&[
+            ("classname", "test_drop"),
+            ("targetname", &i.to_string()),
+        ]));
     }
     let h = harness_on(4, lump, TestGame::default());
     assert_eq!(h.server.game().spawned.len(), 1 + 2000);
@@ -389,7 +391,10 @@ fn changelevel_after_the_load_grace_still_reuses_slots_of_refused_entries() {
     assert!(h.now > 1.0);
     let mut lump = vec![world()];
     for i in 0..2000 {
-        lump.push(ent(&[("classname", "test_drop"), ("targetname", &i.to_string())]));
+        lump.push(ent(&[
+            ("classname", "test_drop"),
+            ("targetname", &i.to_string()),
+        ]));
     }
     let before = h.server.game().spawned.len();
     h.server
@@ -506,7 +511,11 @@ fn the_world_has_its_model_a_baseline_and_is_never_sent() {
     let mut probe = h.add_probe("A");
     h.step(&mut [&mut probe], 200);
     assert_eq!(probe.state(), &ProbeState::InGame);
-    assert!(probe.baselines().contains_key(&0), "{:?}", probe.baselines().keys());
+    assert!(
+        probe.baselines().contains_key(&0),
+        "{:?}",
+        probe.baselines().keys()
+    );
     assert!(!h.server.game().add_to_full_pack_ents.contains(&0));
     assert!(!probe.entities().contains_key(&0));
 }
@@ -539,8 +548,15 @@ fn gap_087_spawn_passes_duplicate_pairs_in_file_order_and_sets_standard_vars() {
         .filter(|(k, _)| k == "weapon_ak47")
         .map(|(_, v)| v.as_str())
         .collect();
-    assert_eq!(ak, ["1", "2", "3"], "every repeat reaches the game, in order");
-    assert_eq!(keys[0].0, "weapon_ak47", "file order, not sorted or classname first");
+    assert_eq!(
+        ak,
+        ["1", "2", "3"],
+        "every repeat reaches the game, in order"
+    );
+    assert_eq!(
+        keys[0].0, "weapon_ak47",
+        "file order, not sorted or classname first"
+    );
     assert!(keys.contains(&("message".into(), "hello".into())));
     assert!(keys.contains(&("sounds".into(), "4".into())));
 

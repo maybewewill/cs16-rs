@@ -335,9 +335,9 @@ impl EdictPool {
         let index = (first..self.slots.len()).find(|&i| {
             let slot = &self.slots[i];
             !slot.live
-                && slot.freed_at.is_none_or(|t| {
-                    t <= EDICT_REUSE_ALWAYS_BEFORE || now - t >= EDICT_REUSE_DELAY
-                })
+                && slot
+                    .freed_at
+                    .is_none_or(|t| t <= EDICT_REUSE_ALWAYS_BEFORE || now - t >= EDICT_REUSE_DELAY)
         })?;
         let slot = &mut self.slots[index];
         slot.live = true;

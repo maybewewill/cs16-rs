@@ -87,10 +87,15 @@ impl SentenceTable {
                 return self.entries.get(idx).map(|(_, b)| b.as_str());
             }
             let key = rest.to_ascii_uppercase();
-            return self.by_name.get(&key).map(|&idx| self.entries[idx].1.as_str());
+            return self
+                .by_name
+                .get(&key)
+                .map(|&idx| self.entries[idx].1.as_str());
         }
         let key = trimmed.trim_start_matches('#').to_ascii_uppercase();
-        self.by_name.get(&key).map(|&idx| self.entries[idx].1.as_str())
+        self.by_name
+            .get(&key)
+            .map(|&idx| self.entries[idx].1.as_str())
     }
 
     /// Resolve `!SENTENCE`, `!42`, `%!MRAD_*`, or raw VOX words (such as `spk "vox/hello world"`).

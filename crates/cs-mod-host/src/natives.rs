@@ -119,56 +119,204 @@ pub trait RpcDispatcher: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineOp {
     // --- ABI v1 ops ---
-    CreateEntity { classname: String },
-    RemoveEntity { index: u16 },
-    SetHealth { index: u16, health: f32 },
-    SetOrigin { index: u16, origin: [f32; 3] },
-    SetVelocity { index: u16, velocity: [f32; 3] },
-    SetFlags { index: u16, flags: u32 },
-    PrintClient { slot: u8, text: String },
-    PrintAll { text: String },
-    CenterPrint { slot: Option<u8>, text: String },
-    SayText { slot: Option<u8>, text: String },
-    ShowMenu { slot: u8, keys: u16, time_sec: i8, text: String },
-    SendCustomUserMsg { slot: Option<u8>, name: String, data: Vec<u8> },
-    SetCvar { name: String, value: String },
-    EmitSound { ent_index: u16, channel: u8, sample: String, volume: f32 },
-    PrecacheSound { sample: String },
-    Kick { slot: u8, reason: String },
-    ChangeLevel { map: String },
-    RegisterCommand { name: String },
-    ServerExec { line: String },
-    ClientExec { line: String },
+    CreateEntity {
+        classname: String,
+    },
+    RemoveEntity {
+        index: u16,
+    },
+    SetHealth {
+        index: u16,
+        health: f32,
+    },
+    SetOrigin {
+        index: u16,
+        origin: [f32; 3],
+    },
+    SetVelocity {
+        index: u16,
+        velocity: [f32; 3],
+    },
+    SetFlags {
+        index: u16,
+        flags: u32,
+    },
+    PrintClient {
+        slot: u8,
+        text: String,
+    },
+    PrintAll {
+        text: String,
+    },
+    CenterPrint {
+        slot: Option<u8>,
+        text: String,
+    },
+    SayText {
+        slot: Option<u8>,
+        text: String,
+    },
+    ShowMenu {
+        slot: u8,
+        keys: u16,
+        time_sec: i8,
+        text: String,
+    },
+    SendCustomUserMsg {
+        slot: Option<u8>,
+        name: String,
+        data: Vec<u8>,
+    },
+    SetCvar {
+        name: String,
+        value: String,
+    },
+    EmitSound {
+        ent_index: u16,
+        channel: u8,
+        sample: String,
+        volume: f32,
+    },
+    PrecacheSound {
+        sample: String,
+    },
+    Kick {
+        slot: u8,
+        reason: String,
+    },
+    ChangeLevel {
+        map: String,
+    },
+    RegisterCommand {
+        name: String,
+    },
+    ServerExec {
+        line: String,
+    },
+    ClientExec {
+        line: String,
+    },
     // --- ABI v2 CS / Fun / Engine / CStrike Player Natives ---
-    SetPlayerHealth { slot: u8, health: f32 },
-    SetPlayerMaxHealth { slot: u8, max_health: f32 },
-    SetPlayerArmor { slot: u8, armor: i32, kind: ArmorKind },
-    SetPlayerMoney { slot: u8, amount: i32, flash: bool },
-    AddPlayerMoney { slot: u8, delta: i32, flash: bool },
-    SetPlayerScore { slot: u8, frags: i32, deaths: i32 },
-    SetPlayerTeam { slot: u8, team: TeamKind, model_class: Option<u8> },
-    RespawnPlayer { slot: u8 },
-    SlapPlayer { slot: u8, power: i32, random_dir: bool },
-    SlayPlayer { slot: u8, preserve_frags: bool },
-    DamagePlayer { victim: u8, attacker: Option<u8>, damage: f32, bits: u32 },
-    SetPlayerGodmode { slot: u8, enabled: bool },
-    SetPlayerNoclip { slot: u8, enabled: bool },
-    SetPlayerMaxspeed { slot: u8, maxspeed: f32 },
-    SetPlayerGravity { slot: u8, gravity: f32 },
-    SetPlayerFootsteps { slot: u8, silent: bool },
-    SetPlayerRendering { slot: u8, fx: u8, rgb: [u8; 3], mode: u8, amount: u8 },
-    SetPlayerModel { slot: u8, model: String },
-    ResetPlayerModel { slot: u8 },
-    GiveItem { slot: u8, item: String },
-    StripUserWeapons { slot: u8 },
-    SetWeaponClip { slot: u8, weapon_id: u8, clip: i32 },
-    SetUserBpAmmo { slot: u8, weapon_id: u8, amount: i32 },
-    SetUserDefuser { slot: u8, has: bool },
-    SetUserNvg { slot: u8, has: bool },
-    DropSlot { slot: u8, inv_slot: u8 },
+    SetPlayerHealth {
+        slot: u8,
+        health: f32,
+    },
+    SetPlayerMaxHealth {
+        slot: u8,
+        max_health: f32,
+    },
+    SetPlayerArmor {
+        slot: u8,
+        armor: i32,
+        kind: ArmorKind,
+    },
+    SetPlayerMoney {
+        slot: u8,
+        amount: i32,
+        flash: bool,
+    },
+    AddPlayerMoney {
+        slot: u8,
+        delta: i32,
+        flash: bool,
+    },
+    SetPlayerScore {
+        slot: u8,
+        frags: i32,
+        deaths: i32,
+    },
+    SetPlayerTeam {
+        slot: u8,
+        team: TeamKind,
+        model_class: Option<u8>,
+    },
+    RespawnPlayer {
+        slot: u8,
+    },
+    SlapPlayer {
+        slot: u8,
+        power: i32,
+        random_dir: bool,
+    },
+    SlayPlayer {
+        slot: u8,
+        preserve_frags: bool,
+    },
+    DamagePlayer {
+        victim: u8,
+        attacker: Option<u8>,
+        damage: f32,
+        bits: u32,
+    },
+    SetPlayerGodmode {
+        slot: u8,
+        enabled: bool,
+    },
+    SetPlayerNoclip {
+        slot: u8,
+        enabled: bool,
+    },
+    SetPlayerMaxspeed {
+        slot: u8,
+        maxspeed: f32,
+    },
+    SetPlayerGravity {
+        slot: u8,
+        gravity: f32,
+    },
+    SetPlayerFootsteps {
+        slot: u8,
+        silent: bool,
+    },
+    SetPlayerRendering {
+        slot: u8,
+        fx: u8,
+        rgb: [u8; 3],
+        mode: u8,
+        amount: u8,
+    },
+    SetPlayerModel {
+        slot: u8,
+        model: String,
+    },
+    ResetPlayerModel {
+        slot: u8,
+    },
+    GiveItem {
+        slot: u8,
+        item: String,
+    },
+    StripUserWeapons {
+        slot: u8,
+    },
+    SetWeaponClip {
+        slot: u8,
+        weapon_id: u8,
+        clip: i32,
+    },
+    SetUserBpAmmo {
+        slot: u8,
+        weapon_id: u8,
+        amount: i32,
+    },
+    SetUserDefuser {
+        slot: u8,
+        has: bool,
+    },
+    SetUserNvg {
+        slot: u8,
+        has: bool,
+    },
+    DropSlot {
+        slot: u8,
+        inv_slot: u8,
+    },
     // --- ABI v2 Custom Weapons, VFX, Menus, HUD/DHUD/MOTD, RPC Events & Webhooks ---
     RegisterCustomWeapon(CustomWeaponSpec),
-    GiveCustomWeapon { slot: u8, id_name: String },
+    GiveCustomWeapon {
+        slot: u8,
+        id_name: String,
+    },
     EmitVfx(VfxOp),
     MenuDisplay(MenuDisplaySpec),
     HudMessage(HudMessageSpec),

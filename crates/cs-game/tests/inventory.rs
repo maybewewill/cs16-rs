@@ -848,7 +848,11 @@ fn gap_049_shield_owner_cannot_take_guns_from_a_weapon_box() {
 
     set_shield(&mut b, true);
     touch(&mut b, found[0]);
-    assert_eq!(carried(&b), [WeaponId::Glock18, WeaponId::Knife], "AK47 refused");
+    assert_eq!(
+        carried(&b),
+        [WeaponId::Glock18, WeaponId::Knife],
+        "AK47 refused"
+    );
     assert_eq!(boxes(&mut b), found, "the box keeps the rifle");
 
     set_shield(&mut b, false);
@@ -908,8 +912,7 @@ fn gap_047_drop_throws_along_the_view_pitch_like_retail() {
                 eng.ent(me).unwrap().origin,
             )
         });
-        let (forward, ..) =
-            cs_sim::pm::math::angle_vectors(glam::Vec3::new(-angles_x, 90.0, 0.0));
+        let (forward, ..) = cs_sim::pm::math::angle_vectors(glam::Vec3::new(-angles_x, 90.0, 0.0));
         assert!(
             (velocity - forward * 400.0).length() < 0.5,
             "angles.x {angles_x}: velocity {velocity:?}"

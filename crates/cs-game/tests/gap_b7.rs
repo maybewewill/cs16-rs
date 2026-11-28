@@ -1176,14 +1176,7 @@ fn gap_103_bot_commands_quota_decrement_prefix_pin_and_human_c4_handoff() {
         max_update_rate: 102,
         ..ServerConfig::default()
     };
-    let mut b = Bench::with_game(
-        floor_bsp("de_test", map),
-        cfg,
-        &[],
-        true,
-        &[],
-        game,
-    );
+    let mut b = Bench::with_game(floor_bsp("de_test", map), cfg, &[], true, &[], game);
     b.idle_cmds = true;
     let _ = b.server.console_command("mp_freezetime 0");
     let _ = b.server.console_command("mp_limitteams 0");
@@ -1644,7 +1637,10 @@ fn gap_289_func_vehicle_blocked_and_driver_kill_attribution() {
             200.0
         ));
         let v_vel = eng.ent(veh).unwrap().velocity;
-        assert!(v_vel.x < -60.0, "vehicle should be reversing, got {v_vel:?}");
+        assert!(
+            v_vel.x < -60.0,
+            "vehicle should be reversing, got {v_vel:?}"
+        );
         let p1 = eng.client_edict(1);
         game.place_player(eng, 1, Vec3::new(0.0, 0.0, 100.0));
         if let Some(v) = eng.ent_mut(p1) {

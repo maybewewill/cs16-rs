@@ -157,9 +157,7 @@ pub(crate) fn player_killed(
             .and_then(|a| crate::entity::entity_vehicle_driver(g, eng, a))
             .map(usize::from)
     });
-    let killer_edict = killer
-        .map(|k| eng.client_edict(k as u8))
-        .or(attacker);
+    let killer_edict = killer.map(|k| eng.client_edict(k as u8)).or(attacker);
 
     // Retail `CHalfLifeMultiplay::PlayerKilled` (`mp.dll 0x10089841..0x10089857`): always fire
     // `"game_playerdie"` after `DeathNotice` and vehicle-driver resolution.
@@ -173,9 +171,8 @@ pub(crate) fn player_killed(
         0.0,
     );
 
-    let friendly_fire = killer.is_some_and(|k| {
-        k != index && g.players[k].as_ref().map(|p| p.team) == Some(victim_team)
-    });
+    let friendly_fire = killer
+        .is_some_and(|k| k != index && g.players[k].as_ref().map(|p| p.team) == Some(victim_team));
     eng.emit_stat_event(cs_engine::GameStatEvent::Kill {
         killer_slot: killer.map(|k| k as u8),
         victim_slot: slot,

@@ -259,8 +259,7 @@ impl ScreenShake {
         let scale = (f64::from(phase) * now).sin() as f32 * (fraction * fraction);
         self.applied_offset = self.offset.map(|o| o * scale);
         self.applied_roll = self.angle * scale;
-        self.amplitude -=
-            (frametime as f32 / (self.frequency * self.duration)) * self.amplitude;
+        self.amplitude -= (frametime as f32 / (self.frequency * self.duration)) * self.amplitude;
     }
 }
 
@@ -2552,7 +2551,10 @@ mod tests {
         h.handle(&um("NVGToggle", CsUserMsg::NvgToggle(true)), 11.0);
         assert!(h.night_vision);
         h.handle(&um("ResetHUD", CsUserMsg::ResetHud), 12.0);
-        assert!(!h.night_vision, "CHudNightVision::Reset switches the overlay off (gap_219)");
+        assert!(
+            !h.night_vision,
+            "CHudNightVision::Reset switches the overlay off (gap_219)"
+        );
         assert!(h.radio_flashes.is_empty());
     }
 

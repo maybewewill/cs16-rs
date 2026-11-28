@@ -256,7 +256,11 @@ mod tests {
         // Multi-byte characters never split and never exceed the byte cap.
         let mut c = opened(false);
         c.apply_events(&[Event::Text("a".repeat(118)), Event::Text("é".to_string())]);
-        assert_eq!(c.text().len(), 118, "2-byte char does not fit in the last byte");
+        assert_eq!(
+            c.text().len(),
+            118,
+            "2-byte char does not fit in the last byte"
+        );
         c.apply_events(&[Event::Text("b".to_string())]);
         assert_eq!(c.text().len(), 119);
     }
@@ -264,7 +268,10 @@ mod tests {
     #[test]
     fn gap_189_ctrl_v_paste_inserts_first_line_and_respects_cap() {
         let mut c = opened(false);
-        c.apply_events(&[Event::Text("gg ".to_string()), Event::Paste("wp\r\nsecond line".to_string())]);
+        c.apply_events(&[
+            Event::Text("gg ".to_string()),
+            Event::Paste("wp\r\nsecond line".to_string()),
+        ]);
         assert_eq!(c.text(), "gg wp");
         let mut c = opened(true);
         c.apply_events(&[Event::Paste("x".repeat(500))]);
@@ -279,7 +286,10 @@ mod tests {
         let mut c = opened(false);
         c.apply_events(&[Event::Text("hello".to_string()), key(Key::Backspace)]);
         assert_eq!(c.text(), "hell");
-        assert_eq!(c.apply_events(&[key(Key::Enter)]), Some((false, "hell".to_string())));
+        assert_eq!(
+            c.apply_events(&[key(Key::Enter)]),
+            Some((false, "hell".to_string()))
+        );
         let mut c = opened(false);
         c.apply_events(&[Event::Text("x".to_string()), key(Key::Escape)]);
         assert!(!c.open && c.text().is_empty());

@@ -2489,9 +2489,7 @@ impl MdlRenderer {
         self.draw_filtered(pass, prepared, |k| {
             matches!(
                 k,
-                MdlPipelineKind::Alpha
-                    | MdlPipelineKind::AlphaDepth
-                    | MdlPipelineKind::Additive
+                MdlPipelineKind::Alpha | MdlPipelineKind::AlphaDepth | MdlPipelineKind::Additive
             )
         })
     }
@@ -3932,7 +3930,10 @@ mod gap_146_147_tests {
         let add = studio_draw_state(EntRenderMode::TransAdd, 0.5, 0.4, false, false);
         assert_eq!(add.pipe_kind, MdlPipelineKind::Additive);
         let col = studio_draw_state(EntRenderMode::TransColor, 0.5, 0.4, false, false);
-        assert_eq!((col.shader_mode, col.pipe_kind), (1.0, MdlPipelineKind::Alpha));
+        assert_eq!(
+            (col.shader_mode, col.pipe_kind),
+            (1.0, MdlPipelineKind::Alpha)
+        );
         assert_eq!(col.alpha, 0.5);
         let opaque = studio_draw_state(EntRenderMode::Normal, 1.0, 1.0, false, false);
         assert_eq!(opaque.pipe_kind, MdlPipelineKind::Opaque);
@@ -3996,7 +3997,10 @@ mod gap_146_147_tests {
         // Retail `hw.dll:0x101f4f63..0x101f4fea`: world-space
         // `(cos(t) * 4000, sin(t) * 4000, cos(t * 0.33) * 4000)`, never offset by `entity_origin`.
         let p0 = glow_shell_chrome_origin(2.2, 0.0);
-        assert!((p0 - Vec3::new(4000.0, 0.0, 4000.0)).length() < 1e-2, "{p0:?}");
+        assert!(
+            (p0 - Vec3::new(4000.0, 0.0, 4000.0)).length() < 1e-2,
+            "{p0:?}"
+        );
         let t = std::f32::consts::FRAC_PI_2 / 2.2;
         let p1 = glow_shell_chrome_origin(2.2, t);
         let expected_z = ((std::f64::consts::FRAC_PI_2 * 0.33).cos() * 4000.0) as f32;
@@ -4021,7 +4025,11 @@ mod gap_146_elight_tests {
         let at = |row: usize, i: usize| {
             let v = u.entries[row + (i >> 3)];
             let packed = v[(i >> 1) & 3];
-            if i & 1 == 1 { packed >> 16 } else { packed & 0xFFFF }
+            if i & 1 == 1 {
+                packed >> 16
+            } else {
+                packed & 0xFFFF
+            }
         };
         for i in [0usize, 1, 100, 512, 1023] {
             assert_eq!(at(0, i), u32::from(t.lightgammatable[i]));
@@ -4054,8 +4062,10 @@ mod gap_146_elight_tests {
         let src = include_str!("shaders/mdl.wgsl");
         assert!(src.contains("apply_elights(out.color, wp, n)"));
         assert!(
-            !src.contains("(tex_flags & TEX_FLAG_CHROME) == 0u {
-        out.color"),
+            !src.contains(
+                "(tex_flags & TEX_FLAG_CHROME) == 0u {
+        out.color"
+            ),
             "chrome meshes are lit by elights like plain ones"
         );
     }
@@ -4093,11 +4103,8 @@ mod gap_149_bonemerge_tests {
     #[test]
     fn gap_149_bonemerge_attachment_inherits_parent_body_modulo_nummodels() {
         let player = build_player_mdl("models/player/urban/urban.mdl", CT_PALETTE);
-        let weapon_single = build_world_or_player_weapon_mdl(
-            "models/p_single.mdl",
-            WeaponStyle::Ak47,
-            true,
-        );
+        let weapon_single =
+            build_world_or_player_weapon_mdl("models/p_single.mdl", WeaponStyle::Ak47, true);
         let weapon_multi = with_empty_second_submodel(build_world_or_player_weapon_mdl(
             "models/p_test.mdl",
             WeaponStyle::Ak47,
@@ -4130,8 +4137,8 @@ mod gap_149_bonemerge_tests {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("gap149"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(adapter.limits()),
+                required_limits:
+                    wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
                 ..Default::default()
             }))
         else {
@@ -4139,17 +4146,18 @@ mod gap_149_bonemerge_tests {
         };
         let mut renderer = MdlRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
         let params = MdlPassParams::default();
-        let draws = |renderer: &mut MdlRenderer, parent_body: i32, attached: Option<&'static str>| {
-            let inst = StudioInstance {
-                model_path: "models/player/urban/urban.mdl",
-                body: parent_body,
-                attached_model: attached,
-                ..StudioInstance::default()
+        let draws =
+            |renderer: &mut MdlRenderer, parent_body: i32, attached: Option<&'static str>| {
+                let inst = StudioInstance {
+                    model_path: "models/player/urban/urban.mdl",
+                    body: parent_body,
+                    attached_model: attached,
+                    ..StudioInstance::default()
+                };
+                renderer
+                    .prepare_studio(&device, &queue, &vfs, &[inst], &params)
+                    .total_draws()
             };
-            renderer
-                .prepare_studio(&device, &queue, &vfs, &[inst], &params)
-                .total_draws()
-        };
         let alone = draws(&mut renderer, 1, None);
         let merged_body0 = draws(&mut renderer, 0, Some("models/p_test.mdl"));
         let merged_body1 = draws(&mut renderer, 1, Some("models/p_test.mdl"));

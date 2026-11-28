@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::SPLIT_PACKET_HEADER;
 use crate::bitbuf::{MsgReader, MsgWriter, ProtoError};
 use crate::compress::decompress_stream;
 use crate::crypto::{com_munge2, com_unmunge2};
-use crate::SPLIT_PACKET_HEADER;
 
 /// Mask of the 30-bit packet sequence of a netchan header (bit 30 marks fragments, bit 31 the
 /// reliable payload).
@@ -580,7 +580,8 @@ impl NetChan {
             self.reliable_buf.clear();
             // The file stream is done when its last fragment is the one acknowledged: the name
             // of that transfer (the oldest) is released, those queued behind it are not.
-            if self.reliable_fragment[FRAG_FILE_STREAM] && self.fragbufs[FRAG_FILE_STREAM].is_empty()
+            if self.reliable_fragment[FRAG_FILE_STREAM]
+                && self.fragbufs[FRAG_FILE_STREAM].is_empty()
             {
                 let _ = self.active_file_names.pop_front();
             }
@@ -1065,7 +1066,10 @@ mod tests {
     fn gap_021_split_assembler_validates_pieces_and_bounds_memory() {
         let mut rx = SplitPacketAssembler::default();
         // A normal packet passes through; a bare header is dropped.
-        assert_eq!(rx.push(b"\xff\xff\xff\xffhello"), Some(b"\xff\xff\xff\xffhello".to_vec()));
+        assert_eq!(
+            rx.push(b"\xff\xff\xff\xffhello"),
+            Some(b"\xff\xff\xff\xffhello".to_vec())
+        );
         assert_eq!(rx.push(&split_piece(1, 0, 1, b"")), None);
         // idx >= total is refused and holds nothing (this used to count towards completion).
         assert_eq!(rx.push(&split_piece(5, 3, 2, b"x")), None);
@@ -1074,21 +1078,31 @@ mod tests {
         // total 0 is refused.
         assert_eq!(rx.push(&split_piece(5, 0, 0, b"x")), None);
         // An oversized piece is refused.
-        assert_eq!(rx.push(&split_piece(6, 0, 2, &vec![0; MAX_SPLIT_PIECE_BYTES + 1])), None);
+        assert_eq!(
+            rx.push(&split_piece(6, 0, 2, &vec![0; MAX_SPLIT_PIECE_BYTES + 1])),
+            None
+        );
         assert_eq!(rx.in_flight_count(), 0);
 
         // Out of order, with a duplicate piece (the first copy is kept).
         assert_eq!(rx.push(&split_piece(7, 1, 3, b"BBB")), None);
         assert_eq!(rx.push(&split_piece(7, 1, 3, b"zzz")), None);
         assert_eq!(rx.push(&split_piece(7, 2, 3, b"CCC")), None);
-        assert_eq!(rx.push(&split_piece(7, 0, 3, b"AAA")), Some(b"AAABBBCCC".to_vec()));
+        assert_eq!(
+            rx.push(&split_piece(7, 0, 3, b"AAA")),
+            Some(b"AAABBBCCC".to_vec())
+        );
         assert_eq!(rx.in_flight_count(), 0);
 
         // A piece that disagrees about the total drops the whole packet.
         assert_eq!(rx.push(&split_piece(8, 0, 2, b"A")), None);
         assert_eq!(rx.push(&split_piece(8, 1, 3, b"B")), None);
         assert_eq!(rx.in_flight_count(), 0);
-        assert_eq!(rx.push(&split_piece(8, 1, 2, b"B")), None, "restarted: only one piece");
+        assert_eq!(
+            rx.push(&split_piece(8, 1, 2, b"B")),
+            None,
+            "restarted: only one piece"
+        );
 
         // Unfinished packets are bounded: the oldest is dropped for a new one.
         let mut rx = SplitPacketAssembler::default();
@@ -1096,7 +1110,9 @@ mod tests {
             assert_eq!(rx.push(&split_piece(seq, 0, 2, &[7u8; 1000])), None);
         }
         assert_eq!(rx.in_flight_count(), MAX_SPLIT_IN_FLIGHT);
-        assert!(rx.buffered_bytes() <= MAX_SPLIT_IN_FLIGHT * MAX_SPLIT_PIECE_BYTES * MAX_SPLIT_CHUNKS);
+        assert!(
+            rx.buffered_bytes() <= MAX_SPLIT_IN_FLIGHT * MAX_SPLIT_PIECE_BYTES * MAX_SPLIT_CHUNKS
+        );
         // The first sequences are gone: their second piece starts a new packet, not a finish.
         assert_eq!(rx.push(&split_piece(0, 1, 2, b"late")), None);
         // A recent one still completes.
@@ -1130,7 +1146,10 @@ mod tests {
             encode_split_packets(b"short", 1, SPLIT_MAX_DATAGRAM),
             Some(vec![b"short".to_vec()])
         );
-        assert_eq!(encode_split_packets(&vec![0; 1391 * 15 + 1], 1, SPLIT_MAX_DATAGRAM), None);
+        assert_eq!(
+            encode_split_packets(&vec![0; 1391 * 15 + 1], 1, SPLIT_MAX_DATAGRAM),
+            None
+        );
         assert!(encode_split_packets(&vec![0; 1391 * 15], 1, SPLIT_MAX_DATAGRAM).is_some());
         assert_eq!(encode_split_packets(&big, 1, SPLIT_HEADER_LEN), None);
         // The retail counter never reaches 0 or goes negative.
@@ -1152,7 +1171,11 @@ mod tests {
         let pkt = server.build_packet(&[]);
         let w1 = u32::from_le_bytes(pkt[0..4].try_into().unwrap());
         assert_eq!(w1 & NETCHAN_SEQUENCE_MASK, NETCHAN_SEQUENCE_MASK);
-        assert_eq!(w1 >> 30, 0, "no fragments or reliable flag from the sequence");
+        assert_eq!(
+            w1 >> 30,
+            0,
+            "no fragments or reliable flag from the sequence"
+        );
         assert_eq!(server.outgoing_sequence, 0, "wrapped inside 30 bits");
         // A raw u32 carry into bit 30 (an unmasked counter) is also folded.
         server.outgoing_sequence = 1 << 30;
@@ -1203,7 +1226,10 @@ mod tests {
             let ack = client.build_packet(&[]);
             server.process_packet(&ack).unwrap();
         }
-        assert!(server.is_file_transfer_active("c.bin"), "idle acks must not pop a queued name");
+        assert!(
+            server.is_file_transfer_active("c.bin"),
+            "idle acks must not pop a queued name"
+        );
     }
 
     #[test]

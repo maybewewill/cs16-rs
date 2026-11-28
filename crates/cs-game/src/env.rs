@@ -47,7 +47,6 @@ const SF_RENDER_MASKCOLOR: u32 = 1 << 3;
 const SF_MESSAGE_ONCE: u32 = 1 << 0;
 const SF_MESSAGE_ALL: u32 = 1 << 1;
 
-
 const SF_BLOOD_STREAM: u32 = 1 << 1;
 
 const SF_BUBBLES_STARTOFF: u32 = 1 << 0;
@@ -148,7 +147,10 @@ impl GameEntity for EnvSprite {
         v.movetype = MOVETYPE_NONE;
         v.effects = 0;
         v.frame = 0.0;
-        let (named, starton) = (!v.targetname.is_empty(), v.spawnflags & SF_SPRITE_STARTON != 0);
+        let (named, starton) = (
+            !v.targetname.is_empty(),
+            v.spawnflags & SF_SPRITE_STARTON != 0,
+        );
         // Worldcraft only sets y rotation, copy to Z.
         if v.angles.y != 0.0 && v.angles.z == 0.0 {
             v.angles.z = v.angles.y;
@@ -425,7 +427,11 @@ impl BeamEntity {
         let mut beam_type = BEAM_ENTS;
         let mut points = false;
         if start_point {
-            beam_type = if end_point { BEAM_POINTS } else { BEAM_ENTPOINT };
+            beam_type = if end_point {
+                BEAM_POINTS
+            } else {
+                BEAM_ENTPOINT
+            };
             points = true;
         } else if end_point {
             std::mem::swap(&mut start, &mut end);
@@ -436,8 +442,12 @@ impl BeamEntity {
         let end_origin = end.and_then(|s| eng.ent(s)).map(|v| v.origin);
         self.start_ent = start;
         self.end_ent = end;
-        let (width, noise, frame, scroll) =
-            (f32::from(self.width), self.noise, self.frame_start, self.scroll);
+        let (width, noise, frame, scroll) = (
+            f32::from(self.width),
+            self.noise,
+            self.frame_start,
+            self.scroll,
+        );
         let Some(v) = eng.ent_mut(id) else {
             return;
         };
@@ -847,9 +857,7 @@ impl EnvSpark {
 
     /// `pev->nextthink = time + 0.1 + RANDOM_FLOAT(0, m_flDelay)`.
     fn schedule(&self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let due = eng.time()
-            + f64::from(crate::bullets::random_float(g, 0.0, self.delay))
-            + 0.1;
+        let due = eng.time() + f64::from(crate::bullets::random_float(g, 0.0, self.delay)) + 0.1;
         if let Some(v) = eng.ent_mut(id) {
             v.nextthink = due;
         }
@@ -1184,8 +1192,7 @@ impl GameEntity for EnvExplosion {
         );
         let mut origin = start;
         if tr.trace.fraction != 1.0 {
-            origin = tr.trace.end_pos
-                + tr.trace.plane_normal * (self.magnitude - 24) as f32 * 0.6;
+            origin = tr.trace.end_pos + tr.trace.plane_normal * (self.magnitude - 24) as f32 * 0.6;
             if let Some(v) = eng.ent_mut(id) {
                 v.origin = origin;
             }
@@ -1983,12 +1990,8 @@ impl GameEntity for FuncMortarField {
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        self.x_controller = key_str(keys, "m_iszXController")
-            .unwrap_or("")
-            .to_string();
-        self.y_controller = key_str(keys, "m_iszYController")
-            .unwrap_or("")
-            .to_string();
+        self.x_controller = key_str(keys, "m_iszXController").unwrap_or("").to_string();
+        self.y_controller = key_str(keys, "m_iszYController").unwrap_or("").to_string();
         self.spread = key_str(keys, "m_flSpread").map_or(0.0, atof);
         self.count = key_str(keys, "m_iCount").map_or(0, atoi);
         self.control = key_str(keys, "m_fControl").map_or(0, atoi);

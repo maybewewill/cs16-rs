@@ -610,12 +610,19 @@ mod tests {
         assert_eq!(vars_from(&[("speed", "12abc")]).speed, 12.0);
         assert_eq!(vars_from(&[("speed", "  -3.5e1x")]).speed, -35.0);
         assert_eq!(vars_from(&[("speed", "abc")]).speed, 0.0);
-        assert_eq!(vars_from(&[("speed", "1e999")]).speed, 0.0, "not finite: ignored");
+        assert_eq!(
+            vars_from(&[("speed", "1e999")]).speed,
+            0.0,
+            "not finite: ignored"
+        );
         assert_eq!(vars_from(&[("waterlevel", "7x")]).waterlevel, 7);
         assert_eq!(vars_from(&[("waterlevel", "x7")]).waterlevel, 0);
         assert_eq!(vars_from(&[("button", "99999999999")]).button, i32::MAX);
         assert_eq!(vars_from(&[("effects", "-1")]).effects, u32::MAX);
         // A later pair wins.
-        assert_eq!(vars_from(&[("health", "10"), ("health", "20")]).health, 20.0);
+        assert_eq!(
+            vars_from(&[("health", "10"), ("health", "20")]).health,
+            20.0
+        );
     }
 }

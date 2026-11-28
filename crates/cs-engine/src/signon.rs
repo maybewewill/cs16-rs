@@ -465,7 +465,10 @@ mod tests {
         let SvcMessage::SetAngle(angles) = msgs[5 + 64] else {
             panic!("expected setangle");
         };
-        assert!((angles.y - 90.0).abs() < 0.01 && angles.z == 0.0, "{angles:?}");
+        assert!(
+            (angles.y - 90.0).abs() < 0.01 && angles.z == 0.0,
+            "{angles:?}"
+        );
         assert_eq!(msgs[5 + 65], SvcMessage::SignonNum(1));
         assert_eq!(msgs[5 + 66].opcode(), svc::VOICEINIT);
     }

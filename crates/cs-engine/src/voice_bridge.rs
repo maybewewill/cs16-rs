@@ -84,15 +84,14 @@ mod native {
     pub const CSVO_CODEC_OPUS: u8 = 1;
     pub const CSVO_CODEC_ADPCM: u8 = 2;
 
-    const IMA_INDEX_TABLE: [i32; 16] =
-        [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
     const IMA_STEP_TABLE: [i32; 89] = [
         7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
         66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
-        408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707,
-        1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
-        7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
-        27086, 29794, 32767,
+        408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+        2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+        8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+        29794, 32767,
     ];
 
     #[derive(Default)]
@@ -131,8 +130,7 @@ mod native {
                 self.predictor += delta;
             }
             self.predictor = self.predictor.clamp(-32_768, 32_767);
-            self.step_index =
-                (self.step_index + IMA_INDEX_TABLE[usize::from(nibble)]).clamp(0, 88);
+            self.step_index = (self.step_index + IMA_INDEX_TABLE[usize::from(nibble)]).clamp(0, 88);
             nibble
         }
 
@@ -534,8 +532,7 @@ mod native {
                         } else {
                             raw
                         };
-                        let room =
-                            MAX_ADPCM_SAMPLES_PER_PACKET.saturating_sub(combined_pcm.len());
+                        let room = MAX_ADPCM_SAMPLES_PER_PACKET.saturating_sub(combined_pcm.len());
                         combined_pcm.resize(combined_pcm.len() + scaled.min(room), 0);
                     }
                     SteamChunk::Reset => {
@@ -797,9 +794,11 @@ pub use native::{
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-    use cs_proto48::delta::DeltaRegistry;
-    use cs_proto48::messages::{SvcMessage, SvcParseContext, parse_svc_stream, write_clc_voicedata};
     use cs_proto48::bitbuf::MsgWriter;
+    use cs_proto48::delta::DeltaRegistry;
+    use cs_proto48::messages::{
+        SvcMessage, SvcParseContext, parse_svc_stream, write_clc_voicedata,
+    };
 
     use super::*;
     use crate::{Server, ServerConfig, ServerMap};
@@ -827,15 +826,19 @@ mod tests {
 
     #[test]
     fn voice_slot_kind_and_cvar_default_to_enabled() {
-        assert_eq!(VoiceSlotKind::from_peer_addr(None), VoiceSlotKind::NativeOrRetail);
+        assert_eq!(
+            VoiceSlotKind::from_peer_addr(None),
+            VoiceSlotKind::NativeOrRetail
+        );
         assert_eq!(
             VoiceSlotKind::from_peer_addr(Some(&PeerAddr::Loopback(1))),
             VoiceSlotKind::NativeOrRetail
         );
         assert_eq!(
-            VoiceSlotKind::from_peer_addr(Some(&PeerAddr::Udp(SocketAddr::V4(
-                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 27015)
-            )))),
+            VoiceSlotKind::from_peer_addr(Some(&PeerAddr::Udp(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::LOCALHOST,
+                27015
+            ))))),
             VoiceSlotKind::NativeOrRetail
         );
         assert_eq!(
@@ -849,7 +852,12 @@ mod tests {
 
         let mut cvars = CVarRegistry::new_with_defaults();
         assert!(sv_voice_transcode_enabled(&cvars));
-        cvars.register("sv_voice_transcode", "1", cs_cvar::CVarFlags::NONE, "voice transcode");
+        cvars.register(
+            "sv_voice_transcode",
+            "1",
+            cs_cvar::CVarFlags::NONE,
+            "voice transcode",
+        );
         assert!(sv_voice_transcode_enabled(&cvars));
         cvars.set("sv_voice_transcode", "0");
         assert!(!sv_voice_transcode_enabled(&cvars));
@@ -879,7 +887,11 @@ mod tests {
             ) -> bool {
                 false
             }
-            fn client_connect(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) -> Result<(), String> {
+            fn client_connect(
+                &mut self,
+                _eng: &mut EngineApi<'_>,
+                _slot: u8,
+            ) -> Result<(), String> {
                 Ok(())
             }
             fn client_put_in_server(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) {}
@@ -895,13 +907,22 @@ mod tests {
             ) {
             }
             fn start_frame(&mut self, _eng: &mut EngineApi<'_>, _frametime: f32) {}
-            fn update_client_data(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) -> GoldSrcClientData {
+            fn update_client_data(
+                &mut self,
+                _eng: &mut EngineApi<'_>,
+                _slot: u8,
+            ) -> GoldSrcClientData {
                 GoldSrcClientData::default()
             }
         }
 
         let mut cvars = CVarRegistry::new_with_defaults();
-        cvars.register("sv_voice_transcode", "1", cs_cvar::CVarFlags::NONE, "voice transcode");
+        cvars.register(
+            "sv_voice_transcode",
+            "1",
+            cs_cvar::CVarFlags::NONE,
+            "voice transcode",
+        );
         let mut server = Server::new(
             ServerConfig::default(),
             ServerMap::stub("de_dust2"),

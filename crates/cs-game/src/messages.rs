@@ -466,7 +466,9 @@ fn scoreboard_info_to(
     settings: (i32, i32),
 ) {
     let (Some(r), Some(s)) = (
-        g.players.get(usize::from(receiver)).and_then(Option::as_ref),
+        g.players
+            .get(usize::from(receiver))
+            .and_then(Option::as_ref),
         g.players.get(subject).and_then(Option::as_ref),
     ) else {
         return;

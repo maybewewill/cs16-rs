@@ -94,7 +94,10 @@ const SG550_DRAW: i32 = 4;
 
 /// `UTIL_MakeVectors(pev->v_angle + pev->punchangle)`, then `gpGlobals->v_forward`.
 pub(super) fn view_forward(w: &WeaponCtx<'_, '_>) -> Vec3 {
-    let angles = w.eng.ent(w.edict()).map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle);
+    let angles = w
+        .eng
+        .ent(w.edict())
+        .map_or(Vec3::ZERO, |v| v.v_angle + v.punchangle);
     angle_vectors(angles).0
 }
 
@@ -139,7 +142,9 @@ pub(super) fn set_shell(w: &mut WeaponCtx<'_, '_>, model: &str) {
 
 /// `m_pPlayer->pev->velocity.Length2D()`.
 fn speed_2d(w: &WeaponCtx<'_, '_>) -> f32 {
-    w.eng.ent(w.edict()).map_or(0.0, |v| (v.velocity.x * v.velocity.x + v.velocity.y * v.velocity.y).sqrt())
+    w.eng.ent(w.edict()).map_or(0.0, |v| {
+        (v.velocity.x * v.velocity.x + v.velocity.y * v.velocity.y).sqrt()
+    })
 }
 
 /// `m_pPlayer->pev->flags`.
@@ -150,18 +155,27 @@ fn flags(w: &WeaponCtx<'_, '_>) -> u32 {
 /// The speed the weapon's `GetMaxSpeed` answers for the player's current zoom, kept in the
 /// weapon's `m_fMaxSpeed` (see the module notes).
 fn sync_speed(w: &mut WeaponCtx<'_, '_>, normal: f32, zoomed: f32) {
-    w.weapon.max_speed = if w.player().fov == DEFAULT_FOV { normal } else { zoomed };
+    w.weapon.max_speed = if w.player().fov == DEFAULT_FOV {
+        normal
+    } else {
+        zoomed
+    };
 }
 
 /// What `GetMaxSpeed` returns: the synced field, the unzoomed speed before the first sync.
 fn synced_speed(w: &Weapon, normal: f32) -> f32 {
-    if w.max_speed == 0.0 { normal } else { w.max_speed }
+    if w.max_speed == 0.0 {
+        normal
+    } else {
+        w.max_speed
+    }
 }
 
 /// `EMIT_SOUND(m_pPlayer->edict(), CHAN_ITEM, "weapons/zoom.wav", 0.2, 2.4)`.
 fn zoom_sound(w: &mut WeaponCtx<'_, '_>) {
     let id = w.edict();
-    w.eng.emit_sound(id, CHAN_ITEM, "weapons/zoom.wav", 0.2, 2.4, PITCH_NORM);
+    w.eng
+        .emit_sound(id, CHAN_ITEM, "weapons/zoom.wav", 0.2, 2.4, PITCH_NORM);
 }
 
 /// `UTIL_WeaponTimeBase() + 60`, the idle that waits for the next shot or reload: the idle
@@ -186,8 +200,18 @@ fn playback(
 ) {
     let id = w.edict();
     w.eng.playback_event(
-        FEV_NOTHOST, Some(id), event, 0.0, Vec3::ZERO, angles, fparam1, fparam2, iparam1, iparam2,
-        bparam1, false,
+        FEV_NOTHOST,
+        Some(id),
+        event,
+        0.0,
+        Vec3::ZERO,
+        angles,
+        fparam1,
+        fparam2,
+        iparam1,
+        iparam2,
+        bparam1,
+        false,
     );
 }
 
@@ -241,14 +265,32 @@ impl Scout {
         let id = w.edict();
         let seed = w.player().random_seed;
         let dir = w.fire_bullets3(
-            src, forward, spread, 8192.0, 3, BulletType::Player762mm, SCOUT_DAMAGE as i32,
-            SCOUT_RANGE_MODIFER, Some(id), true, seed,
+            src,
+            forward,
+            spread,
+            8192.0,
+            3,
+            BulletType::Player762mm,
+            SCOUT_DAMAGE as i32,
+            SCOUT_RANGE_MODIFER,
+            Some(id),
+            true,
+            seed,
         );
 
         let event = event_index(w, "events/scout.sc");
         let angles = w.eng.ent(id).map_or(Vec3::ZERO, |v| v.angles);
         let punch_x = (punch(w).x * 100.0) as i32;
-        playback(w, event, angles, dir.x * 1000.0, dir.y * 1000.0, punch_x, punch_x, false);
+        playback(
+            w,
+            event,
+            angles,
+            dir.x * 1000.0,
+            dir.y * 1000.0,
+            punch_x,
+            punch_x,
+            false,
+        );
 
         let next = w.get_next_attack_delay(cycle_time);
         w.weapon.next_primary_attack = next;
@@ -289,7 +331,12 @@ impl WeaponBehavior for Scout {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         set_shell(w, "models/rshell_big.mdl");
         let deployed = w.default_deploy(
-            &*self, "models/v_scout.mdl", "models/p_scout.mdl", SCOUT_DRAW, "rifle", true,
+            &*self,
+            "models/v_scout.mdl",
+            "models/p_scout.mdl",
+            SCOUT_DRAW,
+            "rifle",
+            true,
         );
         sync_speed(w, SCOUT_MAX_SPEED, SCOUT_MAX_SPEED_ZOOM);
         if deployed {
@@ -406,8 +453,17 @@ impl Awp {
         let id = w.edict();
         let seed = w.player().random_seed;
         let dir = w.fire_bullets3(
-            src, forward, spread, 8192.0, 3, BulletType::Player338mag, AWP_DAMAGE as i32,
-            AWP_RANGE_MODIFER, Some(id), true, seed,
+            src,
+            forward,
+            spread,
+            8192.0,
+            3,
+            BulletType::Player338mag,
+            AWP_DAMAGE as i32,
+            AWP_RANGE_MODIFER,
+            Some(id),
+            true,
+            seed,
         );
 
         let event = event_index(w, "events/awp.sc");
@@ -453,8 +509,14 @@ impl WeaponBehavior for Awp {
     /// `CAWP::Deploy`: the player waits 1.45 s and so does the weapon.
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         set_shell(w, "models/rshell_big.mdl");
-        let deployed =
-            w.default_deploy(&*self, "models/v_awp.mdl", "models/p_awp.mdl", AWP_DRAW, "rifle", true);
+        let deployed = w.default_deploy(
+            &*self,
+            "models/v_awp.mdl",
+            "models/p_awp.mdl",
+            AWP_DRAW,
+            "rifle",
+            true,
+        );
         sync_speed(w, AWP_MAX_SPEED, AWP_MAX_SPEED_ZOOM);
         if deployed {
             let next = w.get_next_attack_delay(1.45);
@@ -572,8 +634,17 @@ impl G3sg1 {
         let seed = w.player().random_seed;
         let accuracy = w.weapon.accuracy;
         let dir = w.fire_bullets3(
-            src, forward, (1.0 - accuracy) * spread, 8192.0, 3, BulletType::Player762mm,
-            G3SG1_DAMAGE as i32, G3SG1_RANGE_MODIFER, Some(id), true, seed,
+            src,
+            forward,
+            (1.0 - accuracy) * spread,
+            8192.0,
+            3,
+            BulletType::Player762mm,
+            G3SG1_DAMAGE as i32,
+            G3SG1_RANGE_MODIFER,
+            Some(id),
+            true,
+            seed,
         );
 
         let event = event_index(w, "events/g3sg1.sc");
@@ -619,7 +690,12 @@ impl WeaponBehavior for G3sg1 {
         w.weapon.accuracy = 0.2;
         set_shell(w, "models/rshell.mdl");
         let deployed = w.default_deploy(
-            &*self, "models/v_g3sg1.mdl", "models/p_g3sg1.mdl", G3SG1_DRAW, "mp5", true,
+            &*self,
+            "models/v_g3sg1.mdl",
+            "models/p_g3sg1.mdl",
+            G3SG1_DRAW,
+            "mp5",
+            true,
         );
         sync_speed(w, G3SG1_MAX_SPEED, G3SG1_MAX_SPEED_ZOOM);
         deployed
@@ -728,8 +804,17 @@ impl Sg550 {
         let id = w.edict();
         let seed = w.player().random_seed;
         let dir = w.fire_bullets3(
-            src, forward, spread, 8192.0, 2, BulletType::Player556mm, SG550_DAMAGE as i32,
-            SG550_RANGE_MODIFER, Some(id), true, seed,
+            src,
+            forward,
+            spread,
+            8192.0,
+            2,
+            BulletType::Player556mm,
+            SG550_DAMAGE as i32,
+            SG550_RANGE_MODIFER,
+            Some(id),
+            true,
+            seed,
         );
 
         let event = event_index(w, "events/sg550.sc");
@@ -775,7 +860,12 @@ impl WeaponBehavior for Sg550 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         set_shell(w, "models/rshell.mdl");
         let deployed = w.default_deploy(
-            &*self, "models/v_sg550.mdl", "models/p_sg550.mdl", SG550_DRAW, "rifle", true,
+            &*self,
+            "models/v_sg550.mdl",
+            "models/p_sg550.mdl",
+            SG550_DRAW,
+            "rifle",
+            true,
         );
         sync_speed(w, SG550_MAX_SPEED, SG550_MAX_SPEED_ZOOM);
         deployed

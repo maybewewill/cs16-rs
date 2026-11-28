@@ -47,9 +47,9 @@
 
 use cs_assets::bsp::SpawnTeam;
 use cs_engine::consts::{
-    FL_CLIENT, FL_DORMANT, FL_DUCKING, FL_FAKECLIENT, FL_INWATER, FL_NOTARGET, FL_ONGROUND, FL_PROXY,
-    FL_SPECTATOR, MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_NONE, MOVETYPE_TOSS, MOVETYPE_WALK,
-    SOLID_NOT, SOLID_SLIDEBOX,
+    FL_CLIENT, FL_DORMANT, FL_DUCKING, FL_FAKECLIENT, FL_INWATER, FL_NOTARGET, FL_ONGROUND,
+    FL_PROXY, FL_SPECTATOR, MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_NONE, MOVETYPE_TOSS,
+    MOVETYPE_WALK, SOLID_NOT, SOLID_SLIDEBOX,
 };
 use cs_engine::{EdictId, EngineApi, EntTrace, MsgDest};
 use cs_proto48::delta::{GoldSrcClientData, GoldSrcUserCmd};
@@ -1857,7 +1857,11 @@ pub(crate) fn kick_by_console(eng: &mut EngineApi<'_>, slot: u8) {
 fn drop_idle_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let now = eng.time();
     let max_idle = g.rules.max_idle_period();
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if !(now >= p.idle_check_time || p.idle_check_time == 0.0) {
@@ -1876,7 +1880,11 @@ fn drop_idle_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let name = teams::player_name(eng, slot);
     menus::print_all(eng, menus::HUD_PRINTCONSOLE, "#Game_idle_kick", &[&name]);
     kick_by_console(eng, slot);
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.last_movement = now;
     }
 }
@@ -1929,7 +1937,10 @@ fn run_cmd_body(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cmd: &Gold
     // `PreThink` start: a button change is the player's movement (`m_fLastMovement`).
     {
         let now = eng.time();
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+        if let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
             && ((cmd.buttons ^ oldbuttons) != 0 || p.last_movement == 0.0)
         {
             p.last_movement = now;
@@ -3413,9 +3424,7 @@ pub(crate) fn client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) 
     if g.players.get(usize::from(slot)).is_none_or(Option::is_none) {
         return;
     }
-    let health = eng
-        .ent(eng.client_edict(slot))
-        .map_or(0.0, |v| v.health);
+    let health = eng.ent(eng.client_edict(slot)).map_or(0.0, |v| v.health);
     if health <= 0.0 {
         eng.client_print(slot, "Can't suicide -- already dead!\n");
         return;
@@ -3496,12 +3505,10 @@ pub(crate) fn disappear(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     // `SendFOV(0)`.
     messages::set_fov(eng, slot, 0);
     rules::check_win_conditions(g, eng);
-    let (has_c4, has_defuser) = g.players[index]
-        .as_mut()
-        .map_or((false, false), |p| {
-            p.not_killed = false;
-            (p.has_c4, p.has_defuser)
-        });
+    let (has_c4, has_defuser) = g.players[index].as_mut().map_or((false, false), |p| {
+        p.not_killed = false;
+        (p.has_c4, p.has_defuser)
+    });
     if has_c4 {
         crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
         // Vanilla (`!REGAMEDLL_FIXES`): clears progress bar a second time.
@@ -3648,12 +3655,10 @@ fn killed(
     messages::set_fov(eng, slot, 0);
     // A team may be out of players now (`CheckWinConditions` of `Killed`).
     rules::check_win_conditions(g, eng);
-    let (has_c4, has_defuser) = g.players[index]
-        .as_mut()
-        .map_or((false, false), |p| {
-            p.not_killed = false;
-            (p.has_c4, p.has_defuser)
-        });
+    let (has_c4, has_defuser) = g.players[index].as_mut().map_or((false, false), |p| {
+        p.not_killed = false;
+        (p.has_c4, p.has_defuser)
+    });
     if has_c4 {
         crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
         // Vanilla (`!REGAMEDLL_FIXES`): clears progress bar a second time.
@@ -4299,7 +4304,11 @@ pub(crate) fn client_command(
             // Retail `mp.dll:0x1006124d..0x100612a7`: 0.6 s per-player cooldown (`0x100d0968`),
             // then `CBasePlayer::ForceClientDllUpdate` (`0x100968a0`).
             let now = eng.time();
-            if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            if let Some(p) = g
+                .players
+                .get_mut(usize::from(slot))
+                .and_then(Option::as_mut)
+            {
                 if p.next_fullupdate > now {
                     return;
                 }

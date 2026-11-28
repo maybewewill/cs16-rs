@@ -227,7 +227,10 @@ impl ResourceManager {
             {
                 com_unmunge(&mut reserved, spawn_count as i32);
                 check = CheckType::from_wire(reserved[0]).ok_or_else(|| {
-                    format!("unknown consistency type {} for {}", reserved[0], entry.filename)
+                    format!(
+                        "unknown consistency type {} for {}",
+                        reserved[0], entry.filename
+                    )
                 })?;
             }
             self.consistency.push(ConsistencyItem {
@@ -419,9 +422,7 @@ impl ResourceManager {
                 | CheckType::ModelSpecifyBoundsIfAvail => {
                     // A missing file answers with the "no model" box (`Mod_GetStudioBounds`
                     // failing is a host error in the original; sending the box is milder).
-                    let (mins, maxs) = files
-                        .studio_bounds(&path)
-                        .unwrap_or(([-1.0; 3], [-1.0; 3]));
+                    let (mins, maxs) = files.studio_bounds(&path).unwrap_or(([-1.0; 3], [-1.0; 3]));
                     for v in mins.into_iter().chain(maxs) {
                         w.write_bits(v.to_bits(), 32);
                     }
@@ -471,8 +472,7 @@ impl ResourceManager {
                 let try_bz2 = !key.ends_with(".bz2");
                 if fetcher.start_fetch(&first_url, &rel_path, try_bz2) {
                     item.requested = true;
-                    self.http_inflight
-                        .insert(key, (rel_path, 0usize, try_bz2));
+                    self.http_inflight.insert(key, (rel_path, 0usize, try_bz2));
                 }
             }
         }
@@ -636,13 +636,18 @@ pub fn resource_path(entry: &ResourceEntry) -> String {
 /// A root-level `.wad` is accepted separately (custom maps list their texture packs, see
 /// [`is_safe_to_download`]); `.mp3` is accepted under `sound/` only.
 const SAFE_DIRS: [&str; 8] = [
-    "models", "sound", "sprites", "maps", "gfx", "events", "resource", "overviews",
+    "models",
+    "sound",
+    "sprites",
+    "maps",
+    "gfx",
+    "events",
+    "resource",
+    "overviews",
 ];
 /// `.mdl` models, `.wav` sounds, `.spr` sprites, `.bsp` maps, `.tga`/`.bmp` images, `.sc` event
 /// scripts, `.txt`/`.res` text lists. Nothing the OS or the engine would run.
-const SAFE_EXTENSIONS: [&str; 9] = [
-    "mdl", "wav", "spr", "bsp", "tga", "bmp", "sc", "txt", "res",
-];
+const SAFE_EXTENSIONS: [&str; 9] = ["mdl", "wav", "spr", "bsp", "tga", "bmp", "sc", "txt", "res"];
 
 /// Windows device names, which open a device whatever the extension.
 fn is_device_name(component: &str) -> bool {
@@ -653,11 +658,13 @@ fn is_device_name(component: &str) -> bool {
         .unwrap_or("")
         .trim_end_matches([' ', '.'])
         .to_ascii_lowercase();
-    matches!(stem.as_str(), "con" | "aux" | "nul" | "prn" | "conin$" | "conout$")
-        || ["com", "lpt"].iter().any(|p| {
-            stem.strip_prefix(p)
-                .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
-        })
+    matches!(
+        stem.as_str(),
+        "con" | "aux" | "nul" | "prn" | "conin$" | "conout$"
+    ) || ["com", "lpt"].iter().any(|p| {
+        stem.strip_prefix(p)
+            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+    })
 }
 
 /// Whether a server may make the client write `path`: a whitelist, standing in for
@@ -807,7 +814,13 @@ mod tests {
 
     #[test]
     fn a_fatal_missing_file_without_downloads_is_reported() {
-        let list = [entry(res_type::MODEL, "models/a.mdl", 2, 100, RES_FATALIFMISSING)];
+        let list = [entry(
+            res_type::MODEL,
+            "models/a.mdl",
+            2,
+            100,
+            RES_FATALIFMISSING,
+        )];
         let mut m = ResourceManager::default();
         m.begin(&list, &[], 3).unwrap();
         m.estimate_missing(&Files(vec![]));
@@ -825,7 +838,17 @@ mod tests {
         // Texture packs of custom maps, and music under sound/.
         assert!(is_safe_to_download("cs_custom-2.WAD"));
         assert!(is_safe_to_download("sound/music/a.mp3"));
-        for bad in ["models/a.mp3", "a.mp3", ".wad", "con.wad", "a b.wad", "x..wad", "a.wad.", "sub/a.wad", "a.dll"] {
+        for bad in [
+            "models/a.mp3",
+            "a.mp3",
+            ".wad",
+            "con.wad",
+            "a b.wad",
+            "x..wad",
+            "a.wad.",
+            "sub/a.wad",
+            "a.dll",
+        ] {
             assert!(!is_safe_to_download(bad), "{bad:?} must be refused");
         }
         for bad in [
@@ -883,7 +906,10 @@ mod tests {
         r.start_bit_reading();
         let mut seen = Vec::new();
         while r.read_one_bit() {
-            seen.push((r.read_bits(CONSISTENCY_RESPONSE_INDEX_BITS), r.read_bits(32)));
+            seen.push((
+                r.read_bits(CONSISTENCY_RESPONSE_INDEX_BITS),
+                r.read_bits(32),
+            ));
         }
         let first = u32::from(b"models/a.mdl".len() as u8);
         // The missing file repeats the previous md5.
@@ -921,20 +947,41 @@ mod tests {
         // Customizations and unsafe names.
         assert_eq!(parse_file_stream(&stream("!MD5abc", "", 3, b"abc")), None);
         assert_eq!(parse_file_stream(&stream("../a.mdl", "", 3, b"abc")), None);
-        assert_eq!(parse_file_stream(&stream("models/x.dll.", "", 3, b"abc")), None);
-        assert_eq!(parse_file_stream(&stream("models/x.dll ", "", 3, b"abc")), None);
-        assert_eq!(parse_file_stream(&stream("models/con.mdl", "", 3, b"abc")), None);
+        assert_eq!(
+            parse_file_stream(&stream("models/x.dll.", "", 3, b"abc")),
+            None
+        );
+        assert_eq!(
+            parse_file_stream(&stream("models/x.dll ", "", 3, b"abc")),
+            None
+        );
+        assert_eq!(
+            parse_file_stream(&stream("models/con.mdl", "", 3, b"abc")),
+            None
+        );
         // Declared size against the real one, zero and over the limit.
-        assert_eq!(parse_file_stream(&stream("models/a.mdl", "", 4, b"abc")), None);
-        assert_eq!(parse_file_stream(&stream("models/a.mdl", "", 2, b"abc")), None);
+        assert_eq!(
+            parse_file_stream(&stream("models/a.mdl", "", 4, b"abc")),
+            None
+        );
+        assert_eq!(
+            parse_file_stream(&stream("models/a.mdl", "", 2, b"abc")),
+            None
+        );
         assert_eq!(parse_file_stream(&stream("models/a.mdl", "", 0, b"")), None);
         assert_eq!(
             parse_file_stream(&stream("models/a.mdl", "", MAX_FILE_SIZE + 1, b"abc")),
             None
         );
         // A compressor other than bz2, and bz2 that is not bzip2.
-        assert_eq!(parse_file_stream(&stream("models/a.mdl", "lzss", 3, b"abc")), None);
-        assert_eq!(parse_file_stream(&stream("models/a.mdl", "bz2", 3, b"abc")), None);
+        assert_eq!(
+            parse_file_stream(&stream("models/a.mdl", "lzss", 3, b"abc")),
+            None
+        );
+        assert_eq!(
+            parse_file_stream(&stream("models/a.mdl", "bz2", 3, b"abc")),
+            None
+        );
     }
 
     #[test]
@@ -961,7 +1008,8 @@ mod tests {
         model.reserved = Some(reserved);
         let plain = entry(res_type::MODEL, "models/q.mdl", 3, 1, 0);
         let mut m = ResourceManager::default();
-        m.begin(&[model.clone(), plain], &[0, 1], spawn_count).unwrap();
+        m.begin(&[model.clone(), plain], &[0, 1], spawn_count)
+            .unwrap();
         assert_eq!(m.consistency()[0].check, CheckType::ModelSameBounds);
         assert_eq!(m.consistency()[1].check, CheckType::ExactFile);
         // An unknown type is an error, as in the original.
@@ -1054,7 +1102,8 @@ mod tests {
             entry(res_type::MODEL, "models/b.mdl", 3, 10, 0),
         ];
         let mut m = ResourceManager::default();
-        m.add_download_locations("http://cdn.example/cstrike").unwrap();
+        m.add_download_locations("http://cdn.example/cstrike")
+            .unwrap();
         m.begin(&list, &[], 1).unwrap();
         let mut files = WritableFiles::default();
         m.estimate_missing(&files);
@@ -1140,14 +1189,18 @@ mod tests {
             RES_FATALIFMISSING,
         )];
         let mut m = ResourceManager::default();
-        m.add_download_locations("https://cdn.example/cstrike").unwrap();
+        m.add_download_locations("https://cdn.example/cstrike")
+            .unwrap();
         m.begin(&list, &[], 1).unwrap();
         let mut files = WritableFiles::default();
         m.estimate_missing(&files);
 
         let mut http = MockHttp::default();
         let out = m.batch_request_with_http(true, true, Some(&mut http));
-        assert!(out.dlfiles.is_empty(), "https is not skipped in favour of dlfile");
+        assert!(
+            out.dlfiles.is_empty(),
+            "https is not skipped in favour of dlfile"
+        );
         assert_eq!(http.started.len(), 1);
         assert_eq!(http.started[0].0, "https://cdn.example/cstrike");
         assert_eq!(http.started[0].1, "models/my model.mdl");

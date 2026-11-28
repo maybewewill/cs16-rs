@@ -250,7 +250,10 @@ fn a_bot_defuses_a_planted_bomb() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "-220 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
         entity(&[("classname", "func_bomb_target"), ("origin", "0 0 0")]),
     ];
     let mut b = Bench::with_config(
@@ -330,9 +333,8 @@ fn a_bot_defuses_a_planted_bomb() {
     let mut ct_wins = 0;
     for _ in 0..120 {
         b.step(20);
-        let (wins, bomb_defused) = b.run(|game, _| {
-            (game.state().num_ct_wins, game.state().rules.bomb_defused)
-        });
+        let (wins, bomb_defused) =
+            b.run(|game, _| (game.state().num_ct_wins, game.state().rules.bomb_defused));
         if bomb_defused {
             defused_seen = true;
         }

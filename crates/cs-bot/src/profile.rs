@@ -742,7 +742,8 @@ impl BotProfileDb {
                     patches: Vec::new(),
                 });
             } else if tokens[0].eq_ignore_ascii_case("Template") {
-                let (name, parents) = tri!('lines, parse_template_header(&tokens[1..], line_no, stripped));
+                let (name, parents) =
+                    tri!('lines, parse_template_header(&tokens[1..], line_no, stripped));
                 current = Some(ActiveBlock::Template {
                     name,
                     parents,
@@ -750,7 +751,8 @@ impl BotProfileDb {
                     line: line_no,
                 });
             } else {
-                let (name, parents) = tri!('lines, parse_profile_header(&tokens, line_no, stripped));
+                let (name, parents) =
+                    tri!('lines, parse_profile_header(&tokens, line_no, stripped));
                 current = Some(ActiveBlock::Profile {
                     name,
                     parents,
@@ -839,7 +841,9 @@ impl BotProfileDb {
         let tier: Vec<&BotProfile> = self
             .profiles
             .iter()
-            .filter(|p| p.matches_difficulty(difficulty) && !is_used(&p.name) && p.is_valid_for_team(team))
+            .filter(|p| {
+                p.matches_difficulty(difficulty) && !is_used(&p.name) && p.is_valid_for_team(team)
+            })
             .collect();
         (!tier.is_empty()).then(|| tier[(mix64(rng_seed) as usize) % tier.len()].clone())
     }
@@ -862,7 +866,9 @@ impl BotProfileDb {
 
         // The retail candidates first; then, where the original adds no bot, the older choices,
         // still preferring a profile that suits the team.
-        for (any_difficulty, allow_used) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (any_difficulty, allow_used) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let tier: Vec<&BotProfile> = self
                 .profiles
                 .iter()
@@ -1732,17 +1738,25 @@ End
         // Without the definitions the reference is the error of the first test.
         let bare = BotProfileDb::parse("Fair Nobody\nEnd\n");
         assert!(bare.profiles.is_empty());
-        assert!(matches!(bare.parse_error, Some(ProfileParseError::UnknownTemplate { .. })));
+        assert!(matches!(
+            bare.parse_error,
+            Some(ProfileParseError::UnknownTemplate { .. })
+        ));
     }
 
     /// An unknown template reference and a cycle of the extended `Template A : B` form each end
     /// the read with an error (kept under the name the parity registry cites).
     #[test]
     fn errors_on_unknown_and_cyclic_templates() {
-        let missing = BotProfileDb::parse("UnknownTpl BotOne
+        let missing = BotProfileDb::parse(
+            "UnknownTpl BotOne
 End
-");
-        assert!(matches!(missing.parse_error, Some(ProfileParseError::UnknownTemplate { .. })));
+",
+        );
+        assert!(matches!(
+            missing.parse_error,
+            Some(ProfileParseError::UnknownTemplate { .. })
+        ));
         assert!(missing.profiles.is_empty());
         let cycle = r#"
 Template A : B
@@ -1778,8 +1792,14 @@ End
 "#;
         let db = BotProfileDb::parse(src);
         assert_eq!(db.parse_error, None);
-        assert_eq!(db.find_by_name("Terry").unwrap().team, Some(BotTeam::Terrorist));
-        assert_eq!(db.find_by_name("Cathy").unwrap().team, Some(BotTeam::CounterTerrorist));
+        assert_eq!(
+            db.find_by_name("Terry").unwrap().team,
+            Some(BotTeam::Terrorist)
+        );
+        assert_eq!(
+            db.find_by_name("Cathy").unwrap().team,
+            Some(BotTeam::CounterTerrorist)
+        );
         for seed in 0..64 {
             let ct = db.select_profile_for_team(
                 BotDifficulty::Normal,
@@ -1798,7 +1818,10 @@ End
         }
         // Every profile is a candidate for a bot that has no team yet.
         let any: std::collections::HashSet<String> = (0..64)
-            .map(|seed| db.select_profile_for_team(BotDifficulty::Normal, None, &[], seed).name)
+            .map(|seed| {
+                db.select_profile_for_team(BotDifficulty::Normal, None, &[], seed)
+                    .name
+            })
             .collect();
         assert_eq!(any.len(), 3);
         // With every name the team may use in use, the fallback reuses one of them rather than
@@ -1813,12 +1836,14 @@ End
             assert_ne!(last.name, "Terry", "seed {seed}");
         }
         // `Team = <anything else>` is ANY (mp.dll `0x10033641`), not an error.
-        let odd = BotProfileDb::parse("Oddball
+        let odd = BotProfileDb::parse(
+            "Oddball
  Team = Terrorist
 End
 After
 End
-");
+",
+        );
         assert_eq!(odd.parse_error, None);
         assert_eq!(odd.find_by_name("Oddball").unwrap().team, None);
         assert!(odd.find_by_name("After").is_some());
@@ -1827,18 +1852,28 @@ End
     /// The strict pick of the original: nothing when nothing fits.
     #[test]
     fn gap_102_pick_strict_adds_nothing_when_no_profile_fits() {
-        let db = BotProfileDb::parse("Default
+        let db = BotProfileDb::parse(
+            "Default
  Difficulty = NORMAL
 End
 Terry
  Team = T
 End
-");
+",
+        );
         let ct = Some(BotTeam::CounterTerrorist);
         assert!(db.pick_strict(BotDifficulty::Normal, ct, &[], 1).is_none());
         assert!(db.pick_strict(BotDifficulty::Easy, None, &[], 1).is_none());
-        assert!(db.pick_strict(BotDifficulty::Normal, None, &["terry"], 1).is_none());
-        assert_eq!(db.pick_strict(BotDifficulty::Normal, Some(BotTeam::Terrorist), &[], 1).unwrap().name, "Terry");
+        assert!(
+            db.pick_strict(BotDifficulty::Normal, None, &["terry"], 1)
+                .is_none()
+        );
+        assert_eq!(
+            db.pick_strict(BotDifficulty::Normal, Some(BotTeam::Terrorist), &[], 1)
+                .unwrap()
+                .name,
+            "Terry"
+        );
     }
 
     #[test]

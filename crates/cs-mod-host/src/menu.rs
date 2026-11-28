@@ -5,9 +5,7 @@
 use cs_engine::{EngineApi, MsgDest};
 use cs_proto48::usermsg::CsUserMsg;
 
-pub use cs_mod_api::services::{
-    ManagedMenu, MenuManager, MenuSelectOutcome, RenderedMenu, mprop,
-};
+pub use cs_mod_api::services::{ManagedMenu, MenuManager, MenuSelectOutcome, RenderedMenu, mprop};
 
 /// Maximum UTF-8 bytes sent in a single `ShowMenu` chunk (matching AMX Mod X `show_menu` /
 /// HLSDK `ShowMenu` 175-byte safety ceiling so 255-byte usermsg limit is never exceeded).

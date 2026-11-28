@@ -9,8 +9,8 @@ mod duck;
 mod jump;
 mod ladder;
 mod materials;
-mod spectator;
 mod sound;
+mod spectator;
 mod stuck;
 mod toss;
 mod water;
@@ -23,29 +23,30 @@ mod walk;
 
 pub use materials::TextureTable;
 pub use sound::all_sample_names;
-pub use types::{MoveVars, PlayerMove, PmCmd, PmShared, PmTrace, PmWorld};
 pub use spectator::{RoamParams, spectator_roam};
+pub use types::{MoveVars, PlayerMove, PmCmd, PmShared, PmTrace, PmWorld};
 
 pub(crate) use types::PmCtx;
 
 use consts::{
-    DEAD_DEAD, FL_ONGROUND, FL_ONTRAIN, IN_JUMP, MOVETYPE_BOUNCE, MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_NONE,
-    MOVETYPE_TOSS, MOVETYPE_WALK,
+    DEAD_DEAD, FL_ONGROUND, FL_ONTRAIN, IN_JUMP, MOVETYPE_BOUNCE, MOVETYPE_FLY, MOVETYPE_NOCLIP,
+    MOVETYPE_NONE, MOVETYPE_TOSS, MOVETYPE_WALK,
 };
 use duck::pm_duck;
 use jump::pm_jump;
 use ladder::{pm_ladder, pm_ladder_move};
 use math::{angle_vectors, vector_subtract};
 use position::{
-    pm_categorize_position, pm_check_falling, pm_check_parameters, pm_check_water, pm_in_water, pm_reduce_timers,
+    pm_categorize_position, pm_check_falling, pm_check_parameters, pm_check_water, pm_in_water,
+    pm_reduce_timers,
 };
 use sound::pm_update_step_sound;
 use spectator::pm_spectator_move;
 use stuck::{pm_check_stuck, pm_create_stuck_table};
 use toss::{pm_noclip, pm_physics_toss};
 use walk::{
-    pm_add_correct_gravity, pm_air_move, pm_check_velocity, pm_fixup_gravity_velocity, pm_fly_move, pm_friction,
-    pm_walk_move,
+    pm_add_correct_gravity, pm_air_move, pm_check_velocity, pm_fixup_gravity_velocity, pm_fly_move,
+    pm_friction, pm_walk_move,
 };
 use water::{pm_check_water_jump, pm_play_water_sounds, pm_water_jump, pm_water_move};
 
@@ -91,7 +92,10 @@ pub fn pm_move(pm: &mut PlayerMove, sh: &mut PmShared, world: &mut dyn PmWorld, 
 /// `PM_FindTextureType` (exported to the engine for bullet materials): the `CHAR_TEX_*` letter of
 /// `name`, `b'C'` when it is not in the table.
 pub fn pm_find_texture_type(sh: &PmShared, name: &str) -> u8 {
-    debug_assert!(sh.initialized, "PM_FindTextureType before PM_Init (DbgAssert in the source)");
+    debug_assert!(
+        sh.initialized,
+        "PM_FindTextureType before PM_Init (DbgAssert in the source)"
+    );
     sh.textures.find(name)
 }
 

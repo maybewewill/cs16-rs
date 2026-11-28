@@ -104,7 +104,11 @@ impl OverviewSpec {
     /// `8192/(aspect*zoom)`.
     pub fn world_to_overview_uv_aspect(&self, world_xy: [f32; 2], aspect: f32) -> [f32; 2] {
         let zoom = self.zoom.max(0.05);
-        let aspect = if aspect.is_finite() && aspect > 0.1 { aspect } else { OVERVIEW_DESIGN_ASPECT };
+        let aspect = if aspect.is_finite() && aspect > 0.1 {
+            aspect
+        } else {
+            OVERVIEW_DESIGN_ASPECT
+        };
         let dx = world_xy[0] - self.origin[0];
         let dy = world_xy[1] - self.origin[1];
         if self.rotated {
@@ -218,13 +222,22 @@ fn parse_scr_option(cvar: String, tokens: &[String], i: &mut usize) -> Option<Sc
     let mut kind = ScrOptionKind::String;
     if tokens.get(*i).map(String::as_str) == Some("{") {
         *i += 1;
-        let ty = tokens.get(*i).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+        let ty = tokens
+            .get(*i)
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_default();
         *i += 1;
         match ty.as_str() {
             "BOOL" => kind = ScrOptionKind::Bool,
             "NUMBER" => {
-                let min = tokens.get(*i).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-                let max = tokens.get(*i + 1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(-1.0);
+                let min = tokens
+                    .get(*i)
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(0.0);
+                let max = tokens
+                    .get(*i + 1)
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(-1.0);
                 *i += 2;
                 kind = ScrOptionKind::Number { min, max };
             }
@@ -334,15 +347,21 @@ fn parse_cmd_items(tokens: &[String], cursor: &mut usize) -> Vec<CommandMenuItem
                 map_filter = Some(tokens[*cursor + 1].clone());
                 *cursor += 2;
             } else if tok.eq_ignore_ascii_case("TOGGLE") && *cursor + 1 < tokens.len() {
-                toggle_default = Some(tokens[*cursor + 1].eq_ignore_ascii_case("true") || tokens[*cursor + 1] == "1");
+                toggle_default = Some(
+                    tokens[*cursor + 1].eq_ignore_ascii_case("true") || tokens[*cursor + 1] == "1",
+                );
                 *cursor += 2;
             } else {
                 break;
             }
         }
-        let Some(key) = tokens.get(*cursor).cloned() else { break };
+        let Some(key) = tokens.get(*cursor).cloned() else {
+            break;
+        };
         *cursor += 1;
-        let Some(label) = tokens.get(*cursor).cloned() else { break };
+        let Some(label) = tokens.get(*cursor).cloned() else {
+            break;
+        };
         *cursor += 1;
         if tokens.get(*cursor).map(String::as_str) == Some("{") {
             *cursor += 1;
@@ -430,7 +449,10 @@ impl TitlesTable {
                 if let Some(&directive) = parts.first() {
                     match directive.to_ascii_lowercase().as_str() {
                         "position" if parts.len() >= 3 => {
-                            position = [parts[1].parse().unwrap_or(-1.0), parts[2].parse().unwrap_or(-1.0)];
+                            position = [
+                                parts[1].parse().unwrap_or(-1.0),
+                                parts[2].parse().unwrap_or(-1.0),
+                            ];
                         }
                         "effect" if parts.len() >= 2 => effect = parts[1].parse().unwrap_or(0),
                         "color" if parts.len() >= 4 => {
@@ -451,7 +473,9 @@ impl TitlesTable {
                         }
                         "fadein" if parts.len() >= 2 => fadein = parts[1].parse().unwrap_or(0.25),
                         "fadeout" if parts.len() >= 2 => fadeout = parts[1].parse().unwrap_or(0.5),
-                        "holdtime" if parts.len() >= 2 => holdtime = parts[1].parse().unwrap_or(3.0),
+                        "holdtime" if parts.len() >= 2 => {
+                            holdtime = parts[1].parse().unwrap_or(3.0)
+                        }
                         "fxtime" if parts.len() >= 2 => fxtime = parts[1].parse().unwrap_or(0.25),
                         _ => {}
                     }
@@ -679,7 +703,8 @@ mod tests {
         assert_eq!(none.inset, None);
         // 640 wide: k = 1.5 -> default 4,4, 360x270.
         assert_eq!(none.inset_rect(640.0), [4.0, 4.0, 360.0, 270.0]);
-        let ov = OverviewSpec::parse("global { ZOOM 2 INSET 10 20 200 100 ORIGIN 1 2 3 ROTATED 1 }");
+        let ov =
+            OverviewSpec::parse("global { ZOOM 2 INSET 10 20 200 100 ORIGIN 1 2 3 ROTATED 1 }");
         assert_eq!(ov.inset, Some([10.0, 20.0, 200.0, 100.0]));
         assert_eq!(ov.origin, [1.0, 2.0, 3.0]);
         assert!(ov.rotated);
@@ -688,7 +713,9 @@ mod tests {
 
     #[test]
     fn parses_overview_scr_cmdmenu_and_titles() {
-        let ov = OverviewSpec::parse("global { ZOOM 1.50 ORIGIN -223 1097 -192 ROTATED 0 } layer { IMAGE \"overviews/de_dust2.bmp\" HEIGHT -192 }");
+        let ov = OverviewSpec::parse(
+            "global { ZOOM 1.50 ORIGIN -223 1097 -192 ROTATED 0 } layer { IMAGE \"overviews/de_dust2.bmp\" HEIGHT -192 }",
+        );
         assert!((ov.zoom - 1.5).abs() < 1e-4);
         assert_eq!(ov.image, "overviews/de_dust2.bmp");
         let uv = ov.world_to_overview_uv([-223.0, 1097.0]);
@@ -700,10 +727,14 @@ mod tests {
         assert_eq!(scr.options.len(), 2);
         assert_eq!(scr.options[1].kind, ScrOptionKind::Bool);
 
-        let cm = CommandMenuTree::parse(r#""1" "Help" { CUSTOM "1" "Brief" "!MAPBRIEFING" } "2" "Team" "chooseteam""#);
+        let cm = CommandMenuTree::parse(
+            r#""1" "Help" { CUSTOM "1" "Brief" "!MAPBRIEFING" } "2" "Team" "chooseteam""#,
+        );
         assert_eq!(cm.items.len(), 2);
 
-        let titles = TitlesTable::parse("$position -1 0.4\n$color 255 180 0\n\nGAMEOVER\n{\nMatch Finished\n}\n");
+        let titles = TitlesTable::parse(
+            "$position -1 0.4\n$color 255 180 0\n\nGAMEOVER\n{\nMatch Finished\n}\n",
+        );
         assert_eq!(titles.get("GAMEOVER").unwrap().text, "Match Finished");
     }
 
@@ -717,7 +748,8 @@ mod tests {
                 ),
                 (
                     "valve/titles.txt".to_string(),
-                    b"SHARED_TITLE\n{\nValve Base\n}\nC0A0TITLE\n{\nBLACK MESA INBOUND\n}\n".to_vec(),
+                    b"SHARED_TITLE\n{\nValve Base\n}\nC0A0TITLE\n{\nBLACK MESA INBOUND\n}\n"
+                        .to_vec(),
                 ),
             ],
             cs_vfs::VfsConfig::default(),

@@ -139,7 +139,12 @@ fn cmd(msec: u8, lerp: i16) -> GoldSrcUserCmd {
 }
 
 fn places(h: &Harness, slot: u8) -> (Vec3, Vec3, Vec3) {
-    let v = &h.server.edicts().get(h.server.edicts().client(slot)).unwrap().vars;
+    let v = &h
+        .server
+        .edicts()
+        .get(h.server.edicts().client(slot))
+        .unwrap()
+        .vars;
     (v.origin, v.absmin, v.absmax)
 }
 
@@ -252,7 +257,9 @@ fn run(scn: &Scenario) -> Outcome {
     // On a real map the target runs from a spawn point, where there is room.
     let (mut h, lane) = harness(scn);
     for &(name, value) in &scn.cvars {
-        h.server.game_mut().act(move |eng| eng.set_cvar(name, value));
+        h.server
+            .game_mut()
+            .act(move |eng| eng.set_cvar(name, value));
     }
     let mut shooter = joined(&mut h, "Shooter");
     let mut target = joined(&mut h, "Target");
@@ -263,7 +270,11 @@ fn run(scn: &Scenario) -> Outcome {
         }
     });
     // An update for the shooter every frame, so that its history has no gaps.
-    let rate = if scn.update_rate == 0 { 100 } else { scn.update_rate };
+    let rate = if scn.update_rate == 0 {
+        100
+    } else {
+        scn.update_rate
+    };
     shooter.send_stringcmd(&format!("setinfo cl_updaterate {rate}"));
     for (key, value) in &scn.shooter_info {
         shooter.send_stringcmd(&format!("setinfo {key} {value}"));
@@ -272,7 +283,11 @@ fn run(scn: &Scenario) -> Outcome {
 
     // The schedule: the measured command is sent at the first pump after `now0` and read at
     // `time`; the target's place is a function of the time of the frame that sets it.
-    let prime_len = if scn.prime > 0 { (scn.prime + 1) as f64 * FRAME } else { 0.0 };
+    let prime_len = if scn.prime > 0 {
+        (scn.prime + 1) as f64 * FRAME
+    } else {
+        0.0
+    };
     let now0 = h.now + 40.0 * FRAME + prime_len;
     let time = now0 + (scn.hold + 1) as f64 * FRAME;
     let t_start = h.now;
@@ -283,7 +298,13 @@ fn run(scn: &Scenario) -> Outcome {
         let jumped = jump_at.is_some_and(|j| t >= j);
         speed * (t - t_start) as f32 + if jumped { JUMP } else { 0.0 }
     });
-    let health_at = move |t: f64| if die_at.is_some_and(|d| t >= d) { 0.0 } else { 100.0 };
+    let health_at = move |t: f64| {
+        if die_at.is_some_and(|d| t >= d) {
+            0.0
+        } else {
+            100.0
+        }
+    };
     let true_x = pos(now0 + scn.hold as f64 * FRAME);
 
     let seen_vars = Rc::new(RefCell::new(EntVars::default()));
@@ -490,7 +511,12 @@ fn shooter_sees_target_where_its_client_saw_it() {
         o.true_x
     );
     // It is a real rewind: about 0.16 s of running.
-    assert!(o.true_x - o.seen.0.x > SPEED * 0.13, "{} {}", o.seen.0.x, o.true_x);
+    assert!(
+        o.true_x - o.seen.0.x > SPEED * 0.13,
+        "{} {}",
+        o.seen.0.x,
+        o.true_x
+    );
     // The game's traces hit where the target was seen, not where it is.
     assert!(o.line_hits_seen && !o.line_hits_true);
     // The movement code meets the target where it really is.
@@ -501,9 +527,17 @@ fn shooter_sees_target_where_its_client_saw_it() {
     assert_eq!(o.before.1.x, o.before.0.x - 17.0);
 
     // A longer interpolation delay sees the target further back.
-    let slower = run(&Scenario { lerp: 100, ..scn.clone() });
+    let slower = run(&Scenario {
+        lerp: 100,
+        ..scn.clone()
+    });
     assert!((slower.seen.0.x - expected_x(&slower, ping(10), 100, FRAME)).abs() <= TOLERANCE);
-    assert!(slower.seen.0.x < o.seen.0.x - SPEED * 0.04, "{} {}", slower.seen.0.x, o.seen.0.x);
+    assert!(
+        slower.seen.0.x < o.seen.0.x - SPEED * 0.04,
+        "{} {}",
+        slower.seen.0.x,
+        o.seen.0.x
+    );
 }
 
 #[test]
@@ -514,9 +548,18 @@ fn unlag_off_traces_current_positions() {
         ..Scenario::default()
     };
     let off = [
-        Scenario { cvars: vec![("sv_unlag", "0")], ..base.clone() },
-        Scenario { shooter_info: vec![("cl_lc", "0")], ..base.clone() },
-        Scenario { shooter_info: vec![("cl_lw", "0")], ..base.clone() },
+        Scenario {
+            cvars: vec![("sv_unlag", "0")],
+            ..base.clone()
+        },
+        Scenario {
+            shooter_info: vec![("cl_lc", "0")],
+            ..base.clone()
+        },
+        Scenario {
+            shooter_info: vec![("cl_lw", "0")],
+            ..base.clone()
+        },
     ];
     for scn in &off {
         let o = run(scn);
@@ -533,14 +576,38 @@ fn unlag_off_traces_current_positions() {
 fn unlag_bounds_and_restores_exactly() {
     let cases = [
         // No ping at all.
-        Scenario { lerp: i16::MAX, ..Scenario::default() },
-        Scenario { lerp: -1, ..Scenario::default() },
+        Scenario {
+            lerp: i16::MAX,
+            ..Scenario::default()
+        },
+        Scenario {
+            lerp: -1,
+            ..Scenario::default()
+        },
         // 100 ms of ping.
-        Scenario { lerp: i16::MAX, hold: 10, ..Scenario::default() },
-        Scenario { lerp: -1, hold: 10, ..Scenario::default() },
+        Scenario {
+            lerp: i16::MAX,
+            hold: 10,
+            ..Scenario::default()
+        },
+        Scenario {
+            lerp: -1,
+            hold: 10,
+            ..Scenario::default()
+        },
         // 5 s of ping, with updates slow enough (10 a second) for the frames to span it.
-        Scenario { lerp: i16::MAX, hold: 500, update_rate: 10, ..Scenario::default() },
-        Scenario { lerp: -1, hold: 500, update_rate: 10, ..Scenario::default() },
+        Scenario {
+            lerp: i16::MAX,
+            hold: 500,
+            update_rate: 10,
+            ..Scenario::default()
+        },
+        Scenario {
+            lerp: -1,
+            hold: 500,
+            update_rate: 10,
+            ..Scenario::default()
+        },
     ];
     for scn in &cases {
         let o = run(scn);
@@ -551,8 +618,19 @@ fn unlag_bounds_and_restores_exactly() {
         // Never behind `sv_maxunlag` (0.5 s) plus the longest interpolation (0.1 s), and
         // never ahead of the true place.
         let deepest = o.true_x - SPEED * 0.61 - TOLERANCE;
-        assert!(o.seen.0.x >= deepest, "hold {}: seen {} true {}", scn.hold, o.seen.0.x, o.true_x);
-        assert!(o.seen.0.x <= o.true_x, "seen {} true {}", o.seen.0.x, o.true_x);
+        assert!(
+            o.seen.0.x >= deepest,
+            "hold {}: seen {} true {}",
+            scn.hold,
+            o.seen.0.x,
+            o.true_x
+        );
+        assert!(
+            o.seen.0.x <= o.true_x,
+            "seen {} true {}",
+            o.seen.0.x,
+            o.true_x
+        );
         // The rewind is where the formula puts it: the ping capped, plus the interpolation
         // delay `lerp_msec` gives, capped at 0.1 s, but at least the update interval.
         let expected = expected_x(&o, ping(scn.hold), scn.lerp, interval);
@@ -602,16 +680,29 @@ fn teleported_or_dead_targets_are_not_interpolated() {
     };
     // A jump after the rewind's target time: the frames the rewind walks span it, so the
     // target stays where it is.
-    let o = run(&Scenario { jump_before: Some(0.08), ..base.clone() });
+    let o = run(&Scenario {
+        jump_before: Some(0.08),
+        ..base.clone()
+    });
     assert_eq!(o.seen.0.x, o.true_x, "teleported");
     assert!(same_bits(o.before, o.after));
     // A jump long before it is behind every frame the rewind looks at.
-    let o = run(&Scenario { jump_before: Some(0.5), ..base.clone() });
+    let o = run(&Scenario {
+        jump_before: Some(0.5),
+        ..base.clone()
+    });
     let expected = expected_x(&o, ping(10), 50, FRAME);
-    assert!((o.seen.0.x - expected).abs() <= TOLERANCE, "{} {expected}", o.seen.0.x);
+    assert!(
+        (o.seen.0.x - expected).abs() <= TOLERANCE,
+        "{} {expected}",
+        o.seen.0.x
+    );
     assert!(o.true_x - o.seen.0.x > SPEED * 0.13);
     // A dead target is left alone.
-    let o = run(&Scenario { die_before: Some(0.08), ..base.clone() });
+    let o = run(&Scenario {
+        die_before: Some(0.08),
+        ..base.clone()
+    });
     assert_eq!(o.seen.0.x, o.true_x, "dead");
 }
 
@@ -661,14 +752,19 @@ fn rewinding_and_restoring_touch_no_triggers() {
     assert!(o.true_x - o.seen.0.x > SPEED * 0.13);
     // (The target really stands in the other trigger, so that one is touched.)
     assert!(
-        o.touches.iter().all(|&(a, b)| a != o.rewound_trigger && b != o.rewound_trigger),
+        o.touches
+            .iter()
+            .all(|&(a, b)| a != o.rewound_trigger && b != o.rewound_trigger),
         "{:?}",
         o.touches
     );
     // And the rewind does not change what that trigger is touched by: the same run without a
     // rewind (`sv_unlag 0`) has the same touches of it.
     let of_true_trigger = |o: &Outcome| {
-        o.touches.iter().filter(|&&(a, b)| a != o.rewound_trigger && b != o.rewound_trigger).count()
+        o.touches
+            .iter()
+            .filter(|&&(a, b)| a != o.rewound_trigger && b != o.rewound_trigger)
+            .count()
     };
     let plain = run(&Scenario {
         lerp: 50,
@@ -678,7 +774,13 @@ fn rewinding_and_restoring_touch_no_triggers() {
         ..Scenario::default()
     });
     assert!(of_true_trigger(&o) > 0, "{:?}", o.touches);
-    assert_eq!(of_true_trigger(&o), of_true_trigger(&plain), "{:?} {:?}", o.touches, plain.touches);
+    assert_eq!(
+        of_true_trigger(&o),
+        of_true_trigger(&plain),
+        "{:?} {:?}",
+        o.touches,
+        plain.touches
+    );
 }
 
 #[test]
@@ -705,7 +807,10 @@ fn links_and_leaves_are_the_same_after_the_restore() {
     });
     assert!(o.true_x - o.seen.0.x > 200.0, "{} {}", o.seen.0.x, o.true_x);
     assert!(same_bits(o.before, o.after));
-    let (before, after) = (o.link_before.expect("linked"), o.link_after.expect("linked"));
+    let (before, after) = (
+        o.link_before.expect("linked"),
+        o.link_after.expect("linked"),
+    );
     assert!(!before.leafnums.is_empty(), "the target touches some leaf");
     assert_eq!(before, after);
 }
@@ -721,7 +826,11 @@ fn a_ping_beyond_the_frames_kept_keeps_the_last_latency() {
         ..Scenario::default()
     });
     let expected = expected_x(&o, ping(30), 50, FRAME);
-    assert!((o.seen.0.x - expected).abs() <= TOLERANCE, "{} {expected}", o.seen.0.x);
+    assert!(
+        (o.seen.0.x - expected).abs() <= TOLERANCE,
+        "{} {expected}",
+        o.seen.0.x
+    );
     assert!(same_bits(o.before, o.after));
 }
 
@@ -741,7 +850,12 @@ fn gap_003_the_rewind_moves_the_origin_and_the_box_and_nothing_of_the_pose() {
         ..Scenario::default()
     });
     // A real rewind of 0.15 s.
-    assert!(o.true_x - o.seen.0.x > SPEED * 0.13, "{} {}", o.seen.0.x, o.true_x);
+    assert!(
+        o.true_x - o.seen.0.x > SPEED * 0.13,
+        "{} {}",
+        o.seen.0.x,
+        o.true_x
+    );
     let (seen, now) = (&o.seen_vars, &o.before_vars);
     assert_ne!(seen.origin, now.origin);
     // The pose and the hull of the target during the command are those it has for real.

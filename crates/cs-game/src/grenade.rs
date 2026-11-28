@@ -47,9 +47,7 @@
 //!   victim's team (the entity is checked out of its edict while it explodes).
 
 use cs_engine::collision::CONTENTS_WATER;
-use cs_engine::consts::{
-    FL_ONGROUND, MOVETYPE_BOUNCE, MOVETYPE_TOSS, SOLID_BBOX, SOLID_NOT,
-};
+use cs_engine::consts::{FL_ONGROUND, MOVETYPE_BOUNCE, MOVETYPE_TOSS, SOLID_BBOX, SOLID_NOT};
 use cs_engine::{EdictId, EngineApi, EntTrace, MoveFilter, MsgDest};
 use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::messages::SND_FL_STOP;
@@ -67,8 +65,8 @@ use crate::player::{
     ATTN_NORM, CHAN_ITEM, CHAN_VOICE, DEAD_NO, EF_NODRAW, PITCH_NORM, Team, dmg, player_slot,
     take_damage_from_grenade,
 };
-use crate::weapons::core::CHAN_WEAPON;
 use crate::weapons::WeaponId;
+use crate::weapons::core::CHAN_WEAPON;
 
 const ATTN_NONE: f32 = 0.0;
 const SF_DETONATE: u32 = 1 << 0;
@@ -312,7 +310,11 @@ impl Grenade {
             Some(WeaponId::Flashbang) => [255, 255, 160],
             Some(WeaponId::SmokeGrenade) => [120, 220, 240],
             _ => {
-                if dmg > 40.0 { [60, 255, 80] } else { [255, 255, 160] }
+                if dmg > 40.0 {
+                    [60, 255, 80]
+                } else {
+                    [255, 255, 160]
+                }
             }
         }
     }
@@ -356,7 +358,12 @@ impl Grenade {
     fn trace_down(eng: &EngineApi<'_>, id: EdictId) -> Option<EntTrace> {
         let origin = eng.ent(id)?.origin;
         let spot = origin + Vec3::new(0.0, 0.0, 8.0);
-        Some(eng.trace_line(spot, spot + Vec3::new(0.0, 0.0, -40.0), MoveFilter::NoMonsters, Some(id)))
+        Some(eng.trace_line(
+            spot,
+            spot + Vec3::new(0.0, 0.0, -40.0),
+            MoveFilter::NoMonsters,
+            Some(id),
+        ))
     }
 
     /// The beginning every explosion shares (`pev->model = iStringNull`, `pev->solid =
@@ -377,7 +384,11 @@ impl Grenade {
 
     /// The scorch mark of an explosion: `RANDOM_FLOAT(0, 1) < 0.5` picks the first of two.
     fn scorch(g: &mut GameState, eng: &mut EngineApi<'_>, tr: &EntTrace) {
-        let number = if random_float(g, 0.0, 1.0) < 0.5 { DECAL_SCORCH1 } else { DECAL_SCORCH2 };
+        let number = if random_float(g, 0.0, 1.0) < 0.5 {
+            DECAL_SCORCH1
+        } else {
+            DECAL_SCORCH2
+        };
         decal_trace(eng, tr, number);
     }
 
@@ -394,7 +405,14 @@ impl Grenade {
     /// quirks kept: the grenade's owner is cleared before the flash (so a trace ignoring the
     /// grenade no longer ignores the thrower); `flRndSound` is drawn and never used; the sparks
     /// are made only out of the water.
-    fn explode_flashbang(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, tr: &EntTrace, bits: u32) {
+    fn explode_flashbang(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        tr: &EntTrace,
+        bits: u32,
+    ) {
         self.record_trail(eng, id, false);
         Self::flash_explosion(g, eng, id, tr, bits);
         self.set_think(Think::Smoke);
@@ -404,7 +422,13 @@ impl Grenade {
     /// The body of `CGrenade::Explode(pTrace, bitsDamageType)` that any entity can run (retail
     /// mp.dll 0x1007ccb0, which `CAirtank::Killed` and `CMortar::MortarExplode` call on
     /// themselves): the caller then thinks `Smoke` 0.3 s later ([`Grenade::smoke_once`]).
-    pub(crate) fn flash_explosion(g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, tr: &EntTrace, bits: u32) {
+    pub(crate) fn flash_explosion(
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        tr: &EntTrace,
+        bits: u32,
+    ) {
         Self::begin_explosion(eng, id, tr);
         let Some(v) = eng.ent(id) else {
             return;
@@ -435,7 +459,14 @@ impl Grenade {
     }
 
     /// `CGrenade::Explode3(pTrace, bitsDamageType)` (`ggrenade.cpp` 254-329, the HE grenade's).
-    fn explode3(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, tr: &EntTrace, bits: u32) {
+    fn explode3(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        tr: &EntTrace,
+        bits: u32,
+    ) {
         self.record_trail(eng, id, false);
         Self::begin_explosion(eng, id, tr);
         let Some(v) = eng.ent(id) else {
@@ -490,7 +521,12 @@ impl Grenade {
     /// origin is under water: what the `Smoke*` thinks have in common.
     fn smoke_puff(eng: &mut EngineApi<'_>, origin: Vec3, at: Vec3, scale: u8, framerate: u8) {
         if eng.point_contents_ents(origin) == CONTENTS_WATER {
-            bubbles(eng, origin - Vec3::new(64.0, 64.0, 64.0), origin + Vec3::new(64.0, 64.0, 64.0), 100);
+            bubbles(
+                eng,
+                origin - Vec3::new(64.0, 64.0, 64.0),
+                origin + Vec3::new(64.0, 64.0, 64.0),
+                100,
+            );
         } else {
             let te = tempent::smoke(at, sprite(eng, "sprites/steam1.spr"), scale, framerate);
             eng.send_temp_entity(MsgDest::Pvs(origin), &te);
@@ -518,7 +554,13 @@ impl Grenade {
         let y = origin.y + random_float(g, -128.0, 128.0);
         let z = origin.z + random_float(g, -10.0, 10.0);
         let scale = (15.0 + random_float(g, 0.0, 10.0)) as i32 as u8;
-        Self::smoke_puff(eng, origin, Vec3::new(x, y, z), scale, if b { 10 } else { 12 });
+        Self::smoke_puff(
+            eng,
+            origin,
+            Vec3::new(x, y, z),
+            scale,
+            if b { 10 } else { 12 },
+        );
         if b {
             schedule(eng, id, 0.15);
             self.set_think(Think::Smoke3A);
@@ -605,7 +647,11 @@ impl Grenade {
         let scale = ((dmg_val - 275.0) * 0.6) as i32 as u8;
 
         for (pos, spr, bright) in [
-            (origin - Vec3::new(0.0, 0.0, 10.0), "sprites/fexplo.spr", 150u8),
+            (
+                origin - Vec3::new(0.0, 0.0, 10.0),
+                "sprites/fexplo.spr",
+                150u8,
+            ),
             (
                 Vec3::new(
                     origin.x + random_float(g, -512.0, 512.0),
@@ -639,7 +685,14 @@ impl Grenade {
         }
 
         // Sound! for everyone
-        eng.emit_sound(id, CHAN_WEAPON, "weapons/c4_explode1.wav", 1.0, 0.25, PITCH_NORM);
+        eng.emit_sound(
+            id,
+            CHAN_WEAPON,
+            "weapons/c4_explode1.wav",
+            1.0,
+            0.25,
+            PITCH_NORM,
+        );
 
         if let Some(v) = eng.ent_mut(id) {
             v.owner = None;
@@ -700,7 +753,11 @@ impl Grenade {
         self.defuse_countdown = now + secs as f32;
         crate::player::set_progress_bar_time(g, eng, slot, secs);
 
-        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        if let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.is_defusing = true;
         }
         self.bomb_defuser = Some(slot);
@@ -708,7 +765,14 @@ impl Grenade {
         self.next_defuse = now + NEXT_DEFUSE_TIME;
 
         // Vanilla (`!REGAMEDLL_FIXES`): emits on the defuser's edict rather than the bomb.
-        eng.emit_sound(player_edict, CHAN_ITEM, "weapons/c4_disarm.wav", 1.0, ATTN_NORM, PITCH_NORM);
+        eng.emit_sound(
+            player_edict,
+            CHAN_ITEM,
+            "weapons/c4_disarm.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
         if let Some(pos) = eng.ent(player_edict).map(|v| v.origin) {
             crate::bots::emit_sound_event(
                 g,
@@ -777,7 +841,11 @@ impl Grenade {
 
                 self.just_blew = true;
                 crate::player::reset_max_speed(g, eng, slot);
-                if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+                if let Some(p) = g
+                    .players
+                    .get_mut(usize::from(slot))
+                    .and_then(Option::as_mut)
+                {
                     p.is_defusing = false;
                 }
 
@@ -797,7 +865,11 @@ impl Grenade {
                     sink.on_bomb_defused(g, eng, cs_mod_api::HookPhase::Post, &mut defused_ctx)
                 });
 
-                if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+                if let Some(p) = g
+                    .players
+                    .get_mut(usize::from(slot))
+                    .and_then(Option::as_mut)
+                {
                     p.frags += 3;
                 }
 
@@ -808,19 +880,35 @@ impl Grenade {
             } else {
                 // Vanilla (`!REGAMEDLL_FIXES`): no `SetProgressBarTime(0)` when defuser died.
                 crate::player::reset_max_speed(g, eng, slot);
-                if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+                if let Some(p) = g
+                    .players
+                    .get_mut(usize::from(slot))
+                    .and_then(Option::as_mut)
+                {
                     p.is_defusing = false;
                 }
                 self.start_defuse = false;
                 self.bomb_defuser = None;
             }
         } else {
-            let on_ground = eng.ent(player_edict).is_some_and(|v| v.flags & FL_ONGROUND != 0);
+            let on_ground = eng
+                .ent(player_edict)
+                .is_some_and(|v| v.flags & FL_ONGROUND != 0);
             if !on_ground {
-                client_print(eng, slot, HUD_PRINTCENTER, "#C4_Defuse_Must_Be_On_Ground", &[]);
+                client_print(
+                    eng,
+                    slot,
+                    HUD_PRINTCENTER,
+                    "#C4_Defuse_Must_Be_On_Ground",
+                    &[],
+                );
             }
             crate::player::reset_max_speed(g, eng, slot);
-            if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            if let Some(p) = g
+                .players
+                .get_mut(usize::from(slot))
+                .and_then(Option::as_mut)
+            {
                 p.is_defusing = false;
             }
             crate::player::set_progress_bar_time(g, eng, slot, 0);
@@ -832,8 +920,9 @@ impl Grenade {
 
     /// `CGrenade::C4Think()` (`ggrenade.cpp` 1403-1591, vanilla).
     fn c4_think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let Some((origin, velocity, owner, waterlevel)) =
-            eng.ent(id).map(|v| (v.origin, v.velocity, v.owner, v.waterlevel))
+        let Some((origin, velocity, owner, waterlevel)) = eng
+            .ent(id)
+            .map(|v| (v.origin, v.velocity, v.owner, v.waterlevel))
         else {
             return;
         };
@@ -944,8 +1033,9 @@ impl Grenade {
             }
             let player_edict = eng.client_edict(defuser_slot);
             if now < self.defuse_countdown {
-                let on_ground =
-                    eng.ent(player_edict).is_some_and(|v| v.flags & FL_ONGROUND != 0);
+                let on_ground = eng
+                    .ent(player_edict)
+                    .is_some_and(|v| v.flags & FL_ONGROUND != 0);
                 if now > self.next_defuse || !on_ground {
                     self.defuse_bomb_end(g, eng, id, defuser_slot, false);
                 }
@@ -973,7 +1063,14 @@ impl Grenade {
         let Some(origin) = eng.ent(id).map(|v| v.origin) else {
             return;
         };
-        eng.emit_sound(id, CHAN_WEAPON, "weapons/sg_explode.wav", 1.0, ATTN_NORM, PITCH_NORM);
+        eng.emit_sound(
+            id,
+            CHAN_WEAPON,
+            "weapons/sg_explode.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
         let now = now_f32(eng);
         let mut find = None;
         while let Some(other) = eng.find_by_classname(find, "grenade") {
@@ -1028,7 +1125,12 @@ impl Grenade {
             return;
         };
         if eng.point_contents_ents(origin) == CONTENTS_WATER {
-            bubbles(eng, origin - Vec3::new(64.0, 64.0, 64.0), origin + Vec3::new(64.0, 64.0, 64.0), 100);
+            bubbles(
+                eng,
+                origin - Vec3::new(64.0, 64.0, 64.0),
+                origin + Vec3::new(64.0, 64.0, 64.0),
+                100,
+            );
         } else {
             let (forward, _, _) = angle_vectors(angles);
             let along = forward * random_float(g, 3.0, 8.0);
@@ -1087,7 +1189,11 @@ impl Grenade {
             return;
         };
         if v.dmgtime <= now {
-            self.think = if v.dmg <= 40.0 { Think::Detonate } else { Think::Detonate3 };
+            self.think = if v.dmg <= 40.0 {
+                Think::Detonate
+            } else {
+                Think::Detonate3
+            };
         }
         if v.waterlevel != 0 {
             v.velocity *= 0.5;
@@ -1140,7 +1246,14 @@ impl Grenade {
             eng.time(),
         );
         if damage > 50.0 {
-            eng.emit_sound(id, CHAN_VOICE, "weapons/he_bounce-1.wav", 0.25, ATTN_NORM, PITCH_NORM);
+            eng.emit_sound(
+                id,
+                CHAN_VOICE,
+                "weapons/he_bounce-1.wav",
+                0.25,
+                ATTN_NORM,
+                PITCH_NORM,
+            );
             return;
         }
         let sample = match g.random_range(0, 2) {
@@ -1158,7 +1271,13 @@ impl Grenade {
     /// by its speed: full rate at 200 units a second or more, none below 100. QUIRKS kept:
     /// `pev->sequence = RANDOM_LONG(1, 1)` draws a number; the sound list's danger entry
     /// (`m_fRegisteredSound`) is not ported.
-    pub fn bounce_touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+    pub fn bounce_touch(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        other: EdictId,
+    ) {
         let Some(v) = eng.ent(id) else {
             return;
         };
@@ -1210,7 +1329,13 @@ impl Grenade {
 
     /// `CGrenade::SlideTouch` (`ggrenade.cpp` 757-772): the C4's touch. Ignores the thrower; on
     /// the ground a little static friction (5%), in the air a bounce sound.
-    pub fn slide_touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+    pub fn slide_touch(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        other: EdictId,
+    ) {
         let Some(v) = eng.ent_mut(id) else {
             return;
         };
@@ -1363,7 +1488,11 @@ pub(crate) fn throw_grenade_with_angles(
     let owner = eng.client_edict(slot);
     let spawned = match id {
         WeaponId::HeGrenade => {
-            let team = g.players.get(usize::from(slot))?.as_ref().map_or(0, |p| i32::from(p.team.id()));
+            let team = g
+                .players
+                .get(usize::from(slot))?
+                .as_ref()
+                .map_or(0, |p| i32::from(p.team.id()));
             let event = eng.precache_event("events/createexplo.sc");
             shoot_timed2(g, eng, owner, src, velocity, time, team, event)
         }
@@ -1656,7 +1785,11 @@ pub(crate) fn screen_shake(
             continue;
         }
         let local_amp = if radius > 0.0 {
-            if (center - v.origin).length() < radius { amplitude } else { 0.0 }
+            if (center - v.origin).length() < radius {
+                amplitude
+            } else {
+                0.0
+            }
         } else {
             amplitude
         };
@@ -1688,11 +1821,30 @@ fn monster_radius_damage(
 ) {
     if damage > 80.0 {
         let radius = (f64::from(damage) * 3.5) as f32;
-        radius_damage(g, eng, origin, Some(inflictor), None, attacker, damage, radius, bits);
+        radius_damage(
+            g,
+            eng,
+            origin,
+            Some(inflictor),
+            None,
+            attacker,
+            damage,
+            radius,
+            bits,
+        );
     } else {
         let mult = random_float(g, 0.5, 1.5) + 3.0;
         let radius = (f64::from(damage) * f64::from(mult)) as f32;
-        radius_damage2(g, eng, origin, Some(inflictor), attacker, damage, radius, bits);
+        radius_damage2(
+            g,
+            eng,
+            origin,
+            Some(inflictor),
+            attacker,
+            damage,
+            radius,
+            bits,
+        );
     }
 }
 
@@ -1714,7 +1866,17 @@ fn grenade_radius_damage(
     bits: u32,
 ) {
     let radius = (f64::from(damage) * 3.5) as f32;
-    radius_damage(g, eng, origin, Some(inflictor), Some(team), attacker, damage, radius, bits);
+    radius_damage(
+        g,
+        eng,
+        origin,
+        Some(inflictor),
+        Some(team),
+        attacker,
+        damage,
+        radius,
+        bits,
+    );
 }
 
 /// `RadiusDamage(vecSrc, pevInflictor, pevAttacker, flDamage, flRadius, iClassIgnore,
@@ -1771,7 +1933,16 @@ pub(crate) fn radius_damage(
         }
         match slot {
             Some(s) => {
-                take_damage_from_grenade(g, eng, s as u8, inflictor, inflictor_team, attacker, adjusted, bits);
+                take_damage_from_grenade(
+                    g,
+                    eng,
+                    s as u8,
+                    inflictor,
+                    inflictor_team,
+                    attacker,
+                    adjusted,
+                    bits,
+                );
             }
             None => {
                 crate::entity::take_damage_of(g, eng, entity, inflictor, attacker, adjusted, bits);
@@ -1842,7 +2013,9 @@ pub fn radius_damage2(
                 let mut mm = crate::bullets::MultiDamage::new(None);
                 mm.clear();
                 let dir = crate::bullets::normalize_reciprocal(tr.trace.end_pos - src);
-                crate::bullets::trace_attack(g, eng, entity, inflictor, &mut mm, adjusted, dir, &tr, bits);
+                crate::bullets::trace_attack(
+                    g, eng, entity, inflictor, &mut mm, adjusted, dir, &tr, bits,
+                );
                 crate::bullets::apply_multi_damage(g, eng, &mm, inflictor, attacker);
             }
         }
@@ -1866,13 +2039,19 @@ pub(crate) fn player_blind(
     screen_fade_color(eng, slot, WHITE, fade_time, fade_hold, alpha_byte, FFADE_IN);
     if eng.cvar_f32("mp_fadetoblack") != FADETOBLACK_STAY as f32 {
         for observer in crate::hud_misc::followers(g, eng, slot) {
-            screen_fade_color(eng, observer, WHITE, fade_time, fade_hold, alpha_byte, FFADE_IN);
+            screen_fade_color(
+                eng, observer, WHITE, fade_time, fade_hold, alpha_byte, FFADE_IN,
+            );
         }
     }
     // `float flDurationTime = fadeTime * 0.33` (a `double` product).
     let duration = (f64::from(fade_time) * 0.33) as f32;
     let now = now_f32(eng);
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.blind(now, duration, fade_hold, fade_time, alpha);
     }
 }
@@ -1952,9 +2131,17 @@ pub(crate) fn radius_flash(
         let dot = los.dot(forward);
         // `fadeTime = flAdjustedDamage * 1.75` and the like are `float * double`.
         let (alpha, mut fade_time, mut fade_hold) = if dot < 0.0 {
-            (200, (f64::from(adjusted) * 1.75) as f32, (f64::from(adjusted) / 3.5) as f32)
+            (
+                200,
+                (f64::from(adjusted) * 1.75) as f32,
+                (f64::from(adjusted) / 3.5) as f32,
+            )
         } else {
-            (255, (f64::from(adjusted) * 3.0) as f32, (f64::from(adjusted) / 1.5) as f32)
+            (
+                255,
+                (f64::from(adjusted) * 3.0) as f32,
+                (f64::from(adjusted) / 1.5) as f32,
+            )
         };
         let mut alpha = alpha;
         let now = now_f32(eng);
@@ -2134,19 +2321,46 @@ impl crate::CsGame {
         attacker: Option<EdictId>,
         damage: f32,
     ) {
-        radius_flash(&mut self.state, eng, src, inflictor, attacker, damage, dmg::BLAST);
+        radius_flash(
+            &mut self.state,
+            eng,
+            src,
+            inflictor,
+            attacker,
+            damage,
+            dmg::BLAST,
+        );
     }
 
     /// The blind fields of the player of `slot`:
     /// `(m_blindUntilTime, m_blindStartTime, m_blindHoldTime, m_blindFadeTime, m_blindAlpha)`.
     pub fn blind_state(&self, slot: u8) -> Option<(f32, f32, f32, f32, i32)> {
         let p = self.state.players.get(usize::from(slot))?.as_ref()?;
-        Some((p.blind_until_time, p.blind_start_time, p.blind_hold_time, p.blind_fade_time, p.blind_alpha))
+        Some((
+            p.blind_until_time,
+            p.blind_start_time,
+            p.blind_hold_time,
+            p.blind_fade_time,
+            p.blind_alpha,
+        ))
     }
 
     /// Sets the blind fields of the player of `slot` as a flash did at `now`.
-    pub fn set_blind(&mut self, slot: u8, now: f32, duration: f32, hold: f32, fade: f32, alpha: i32) {
-        if let Some(p) = self.state.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    pub fn set_blind(
+        &mut self,
+        slot: u8,
+        now: f32,
+        duration: f32,
+        hold: f32,
+        fade: f32,
+        alpha: i32,
+    ) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
             p.blind(now, duration, hold, fade, alpha);
         }
     }

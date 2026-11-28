@@ -1649,12 +1649,19 @@ pub const FAMAS_BURST_COOLDOWN: f32 = 0.55;
 
 /// The `iDamage` and `flRangeModifier` of one shot of `id` (`spec.damage` and
 /// `spec.range_modifier` unless the silencer or the burst changes them).
-pub fn shot_damage_and_range(id: WeaponId, silenced: bool, burst_mode: bool, first_of_burst: bool) -> (f32, f32) {
+pub fn shot_damage_and_range(
+    id: WeaponId,
+    silenced: bool,
+    burst_mode: bool,
+    first_of_burst: bool,
+) -> (f32, f32) {
     let spec = id.spec();
     match id {
         WeaponId::Usp if silenced => (USP_SILENCED_DAMAGE, spec.range_modifier),
         WeaponId::M4a1 if silenced => (M4A1_SILENCED_DAMAGE, M4A1_SILENCED_RANGE_MODIFIER),
-        WeaponId::Famas if burst_mode && first_of_burst => (FAMAS_BURST_FIRST_DAMAGE, spec.range_modifier),
+        WeaponId::Famas if burst_mode && first_of_burst => {
+            (FAMAS_BURST_FIRST_DAMAGE, spec.range_modifier)
+        }
         _ => (spec.damage, spec.range_modifier),
     }
 }
@@ -1702,7 +1709,12 @@ impl WeaponId {
             Self::M3 | Self::Xm1014 => (1, bullet(21, 800.0), 3000.0),
             _ => return None,
         };
-        Some(BulletProfile { penetration, power, pen_distance, max_distance })
+        Some(BulletProfile {
+            penetration,
+            power,
+            pen_distance,
+            max_distance,
+        })
     }
 }
 
@@ -1710,7 +1722,9 @@ impl WeaponId {
 /// `FireBullets3`): the factor of the penetration power (the product is truncated back to an
 /// `int`) and the damage modifier it sets, if any. The same table as `cs-game`'s
 /// `penetration_material`.
-pub fn penetration_effect(material: cs_assets::materials::SurfaceMaterial) -> (Option<f64>, Option<f32>) {
+pub fn penetration_effect(
+    material: cs_assets::materials::SurfaceMaterial,
+) -> (Option<f64>, Option<f32>) {
     use cs_assets::materials::SurfaceMaterial as M;
     match material {
         M::Metal => (Some(0.15), Some(0.2)),
@@ -1802,7 +1816,10 @@ impl BulletState {
         } else {
             0.5
         };
-        let hit = PassHit { damage: self.damage, advance: self.power as f32 };
+        let hit = PassHit {
+            damage: self.damage,
+            advance: self.power as f32,
+        };
         self.distance = (self.distance - current_distance) * distance_modifier;
         self.damage = (self.damage as f32 * self.damage_modifier) as i32;
         hit

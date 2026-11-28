@@ -14,7 +14,8 @@ mod tests {
     fn sine_440_i16(samples: usize) -> Vec<i16> {
         (0..samples)
             .map(|i| {
-                let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (VOICE_SAMPLE_RATE as f32))
+                let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32)
+                    / (VOICE_SAMPLE_RATE as f32))
                     .sin();
                 (s * 12_000.0) as i16
             })
@@ -23,7 +24,6 @@ mod tests {
 
     #[test]
     fn udp_and_websocket_server_bridges_voice_two_ways() {
-        use std::time::Duration;
         use cs_clientcore::{ConnState, Connection, ConnectionConfig};
         use cs_cvar::CVarRegistry;
         use cs_engine::{Server, ServerConfig, ServerMap};
@@ -35,6 +35,7 @@ mod tests {
             MultiTransport, PeerAddr, PeerKind, UdpTransport, WsClientTransport, WsServerConfig,
             WsServerTransport,
         };
+        use std::time::Duration;
 
         let udp = UdpTransport::bind("127.0.0.1:0").unwrap();
         let udp_addr = udp.local_addr();
@@ -130,7 +131,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(ws_got_csvo, "WebSocket client must receive transcoded CSVO ADPCM");
+        assert!(
+            ws_got_csvo,
+            "WebSocket client must receive transcoded CSVO ADPCM"
+        );
 
         // 2. WS client sends CSVO ADPCM -> UDP client receives valid CRC32 SteamOpusPlc.
         let csvo_pkt = encode_csvo_packet(5, CSVO_CODEC_ADPCM, &encode_ima_adpcm(&pcm));
@@ -159,6 +163,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(udp_got_steam, "UDP client must receive transcoded SteamOpusPlc");
+        assert!(
+            udp_got_steam,
+            "UDP client must receive transcoded SteamOpusPlc"
+        );
     }
 }

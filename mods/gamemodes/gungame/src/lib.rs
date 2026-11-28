@@ -93,7 +93,12 @@ fn equip_level(host: &mut impl HostBridge, slot: u8, level: u8) {
         hold: 5.0,
         fadeout: 0.2,
         fxtime: 0.0,
-        text: format!("GG LVL {}/26 {} {}", level + 1, wep.to_ascii_uppercase(), bar),
+        text: format!(
+            "GG LVL {}/26 {} {}",
+            level + 1,
+            wep.to_ascii_uppercase(),
+            bar
+        ),
     });
 }
 
@@ -152,7 +157,11 @@ fn advance_player(host: &mut impl HostBridge, slot: u8) {
     equip_level(host, slot, new_level);
     let lv_s = (new_level + 1).to_string();
     let wep = LADDER[usize::from(new_level)].to_ascii_uppercase();
-    broadcast_tr(host, "GG_LEVEL_UP", &[("player", &name), ("level", &lv_s), ("weapon", &wep)]);
+    broadcast_tr(
+        host,
+        "GG_LEVEL_UP",
+        &[("player", &name), ("level", &lv_s), ("weapon", &wep)],
+    );
     refresh_leader_glow(host);
 }
 
@@ -192,7 +201,11 @@ pub fn dispatch_hook(host: &mut impl HostBridge, hook: HookId, phase: HookPhase)
                         let v_lv = &mut st.levels[usize::from(victim)];
                         *v_lv = v_lv.saturating_sub(1);
                     }
-                    broadcast_tr(host, "GG_STEAL", &[("killer", &k_name), ("victim", &v_name)]);
+                    broadcast_tr(
+                        host,
+                        "GG_STEAL",
+                        &[("killer", &k_name), ("victim", &v_name)],
+                    );
                 }
                 advance_player(host, kslot);
             }

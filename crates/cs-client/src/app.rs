@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use cs_assets::bsp::BspMap;
 use cs_assets::demo_pack::{DEMO_MAP_NAME, build_instant_demo_pack};
-use cs_assets::scheme::{
-    LocalizationTable, SkyboxTextures, VguiColors, load_menu_background_hd,
-};
+use cs_assets::scheme::{LocalizationTable, SkyboxTextures, VguiColors, load_menu_background_hd};
 use cs_assets::vgui_scripts::TitlesTable;
 use cs_clientcore::hud::{DeathNotice, HudState, VguiMenuState};
 use cs_clientcore::{ConnState, ConsoleCommand, SoundCommand, ViewAngleUpdate};
@@ -234,8 +232,7 @@ impl HudFeeds {
         for wid in hud.weapon_pickups.drain(..) {
             let empty = matches!(hud.clips.get(&wid), Some(&0))
                 && hud.weapons.get(&wid).is_some_and(|w| {
-                    w.ammo1_type != 255
-                        && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
+                    w.ammo1_type != 255 && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
                 });
             if let Some(existing) = self.pickups.iter_mut().find(
                 |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
@@ -256,9 +253,11 @@ impl HudFeeds {
             }
         }
         for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
-            if let Some(existing) = self.pickups.iter_mut().find(
-                |e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id),
-            ) {
+            if let Some(existing) = self
+                .pickups
+                .iter_mut()
+                .find(|e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id))
+            {
                 existing.kind = PickupKind::Ammo { ammo_id, amount };
                 existing.end_time = now + life;
             } else {
@@ -269,9 +268,11 @@ impl HudFeeds {
             }
         }
         for classname in hud.item_pickups.drain(..) {
-            if let Some(existing) = self.pickups.iter_mut().find(
-                |e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname),
-            ) {
+            if let Some(existing) = self
+                .pickups
+                .iter_mut()
+                .find(|e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname))
+            {
                 existing.end_time = now + life;
             } else {
                 self.pickups.push(PickupHistoryEntry {
@@ -856,14 +857,13 @@ impl Cs16App {
             return;
         }
         let pip = self.cvars.get_i32("spec_pip");
-        let out = cs_client::spectator_inset::check_settings(
-            cs_client::spectator_inset::CheckInput {
+        let out =
+            cs_client::spectator_inset::check_settings(cs_client::spectator_inset::CheckInput {
                 main_mode,
                 pip,
                 intermission: false,
                 team: self.local_team_number(),
-            },
-        );
+            });
         if out.pip != pip {
             self.cvars.set("spec_pip", out.pip.to_string());
         }
@@ -1005,8 +1005,7 @@ impl Cs16App {
                 .unwrap_or_else(|| PathBuf::from("."));
             next_snapshot_path(&dir, &map)
         });
-        self.cvars
-            .info(format!("Wrote {}", path.display()));
+        self.cvars.info(format!("Wrote {}", path.display()));
         self.pending_screenshot = Some(path);
     }
 
@@ -1305,12 +1304,10 @@ impl Cs16App {
         {
             self.mounted_mod_ids.push(pkt.entry.id);
         }
-        if !self.mod_transfer.ingest_usermsg(
-            name,
-            payload,
-            &mut self.mod_host,
-            self.vfs.as_mut(),
-        ) {
+        if !self
+            .mod_transfer
+            .ingest_usermsg(name, payload, &mut self.mod_host, self.vfs.as_mut())
+        {
             self.mod_host.on_usermsg(name, payload);
         }
     }
@@ -2903,7 +2900,7 @@ impl Cs16App {
         }
         self.think_third_person_camera();
         self.queue_usercmd(f64::from(dt));
-        let timescale =finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
+        let timescale = finite_or(self.cvars.get_f32("host_timescale"), 1.0).clamp(0.05, 10.0);
         self.session.advance(f64::from(dt * timescale));
         self.apply_view_angle_updates();
 
@@ -3459,10 +3456,13 @@ impl Cs16App {
                                     .unwrap_or(Vec3::ZERO);
                                 for (_, ent) in srv.edicts().iter_live() {
                                     if ent.vars.classname == "weaponbox" {
-                                        let delta = (ent.vars.origin + Vec3::new(0.0, 0.0, 4.0)) - eye;
-                                        let horiz = (delta.x * delta.x + delta.y * delta.y).sqrt().max(1.0);
+                                        let delta =
+                                            (ent.vars.origin + Vec3::new(0.0, 0.0, 4.0)) - eye;
+                                        let horiz =
+                                            (delta.x * delta.x + delta.y * delta.y).sqrt().max(1.0);
                                         let yaw = delta.y.atan2(delta.x).to_degrees();
-                                        let pitch = (-delta.z).atan2(horiz).to_degrees().clamp(-60.0, 75.0);
+                                        let pitch =
+                                            (-delta.z).atan2(horiz).to_degrees().clamp(-60.0, 75.0);
                                         aim_wb = Some((yaw, pitch));
                                         break;
                                     }
@@ -4176,10 +4176,7 @@ impl Cs16App {
                 // Spectator inset (`spec_pip`), retail `V_CalcSpectatorRefdef` second pass: over a 3D
                 // main view the inset is the overview map (drawn by the HUD), over the overview main
                 // modes it is a real 3D scene from the inset camera, rendered into the inset target.
-                let local_ent = self
-                    .session
-                    .local_slot()
-                    .map_or(0, |s| u16::from(s) + 1);
+                let local_ent = self.session.local_slot().map_or(0, |s| u16::from(s) + 1);
                 let inset_plan = if !alive && observer_mode != 0 {
                     cs_client::spectator_inset::plan_inset(
                         observer_mode,
@@ -4907,7 +4904,9 @@ impl Cs16App {
         rt.renderer.set_entity_scene(scene_for_frame);
         let screen_fade_draw = self
             .session
-            .with_hud(|h| cs_client::view_effects::evaluate_screen_fade(h.screen_fade.as_ref(), sess_now))
+            .with_hud(|h| {
+                cs_client::view_effects::evaluate_screen_fade(h.screen_fade.as_ref(), sess_now)
+            })
             .flatten()
             .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
                 rgba: e.rgba,
@@ -4948,14 +4947,11 @@ impl Cs16App {
                     finite_or(v.shake_origin.y, 0.0),
                     finite_or(v.shake_origin.z, 0.0),
                 );
-                render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
-                    + punch_x
-                    + idle.pitch)
-                    .clamp(-89.0, 89.0);
-                render_cam.yaw_deg = (finite_or(render_cam.yaw_deg, 0.0)
-                    + punch_y
-                    + idle.yaw)
-                    .rem_euclid(360.0);
+                render_cam.pitch_deg =
+                    (finite_or(render_cam.pitch_deg, 0.0) + punch_x + idle.pitch)
+                        .clamp(-89.0, 89.0);
+                render_cam.yaw_deg =
+                    (finite_or(render_cam.yaw_deg, 0.0) + punch_y + idle.yaw).rem_euclid(360.0);
                 let death_roll = if !alive
                     && observer_mode == 0
                     && local_has_team
@@ -5082,10 +5078,11 @@ impl Cs16App {
             rt.renderer.map_wave_height(),
             movevars_world.is_some(),
         );
-        rt.renderer.set_z_far(cs_client::world_range::effective_z_far(
-            movevars_world,
-            self.cvars.get_f32("gl_zmax"),
-        ));
+        rt.renderer
+            .set_z_far(cs_client::world_range::effective_z_far(
+                movevars_world,
+                self.cvars.get_f32("gl_zmax"),
+            ));
         rt.renderer.set_detail_textures_enabled(
             self.cvars.get_bool("r_detailtextures")
                 && self.cvars.get_bool("r_detailtexturessupported"),
@@ -5274,7 +5271,8 @@ impl Cs16App {
         if let Some(vban) = vban_cmd {
             let bytes = encode_voice_ban_file(&self.player_list_ui.muted_ids);
             if let Err(err) = std::fs::write(self.voice_ban_path(), bytes) {
-                self.cvars.error(format!("Failed to write voice_ban.dt: {err}"));
+                self.cvars
+                    .error(format!("Failed to write voice_ban.dt: {err}"));
             }
             self.forward_to_server(&vban);
         }
@@ -5428,24 +5426,24 @@ impl Cs16App {
         self.overview_map_name.clear();
         self.menu_ui.clear_texture_caches();
 
-        let (new_renderer, backend) = match create_window_renderer(Arc::clone(&win), desired_backend)
-        {
-            Ok(r) => (r, desired_backend.to_string()),
-            Err(err) => {
-                self.cvars.warn(format!(
+        let (new_renderer, backend) =
+            match create_window_renderer(Arc::clone(&win), desired_backend) {
+                Ok(r) => (r, desired_backend.to_string()),
+                Err(err) => {
+                    self.cvars.warn(format!(
                     "GPU backend `{desired_backend}` unavailable ({err}); keeping current backend."
                 ));
-                match create_window_renderer(Arc::clone(&win), &previous_backend) {
-                    Ok(r) => (r, previous_backend),
-                    Err(err) => {
-                        self.cvars.error(format!(
-                            "GPU backend `{previous_backend}` could not be restored ({err})."
-                        ));
-                        return;
+                    match create_window_renderer(Arc::clone(&win), &previous_backend) {
+                        Ok(r) => (r, previous_backend),
+                        Err(err) => {
+                            self.cvars.error(format!(
+                                "GPU backend `{previous_backend}` could not be restored ({err})."
+                            ));
+                            return;
+                        }
                     }
                 }
-            }
-        };
+            };
         let mut new_renderer = new_renderer;
         new_renderer.sync_swapchain_latency(
             self.cvars.get_bool("gl_vsync"),
@@ -5539,7 +5537,8 @@ impl Cs16App {
                     self.cvars.set("bot_quota", "0");
                     self.cvars.set("mp_startmoney", "16000");
                 }
-                "ak47" | "drop:ak47" | "aztec:water" | "m4a1:silenced" | "awp:scope" | "aug:zoom" => {
+                "ak47" | "drop:ak47" | "aztec:water" | "m4a1:silenced" | "awp:scope"
+                | "aug:zoom" => {
                     self.cvars.set("bot_quota", "0");
                     self.cvars.set("mp_startmoney", "16000");
                     self.cvars.set("mp_freezetime", "0");
@@ -6989,7 +6988,9 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
-        server.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
         let server_addr = server.local_addr().unwrap();
 
         let mut app = Cs16App::new(LaunchConfig::default());
@@ -7006,8 +7007,12 @@ mod tests {
         // 1) `challenge rcon` goes out; answer it like a server.
         let mut buf = [0u8; 2048];
         let (n, from) = server.recv_from(&mut buf).expect("challenge request");
-        assert!(buf[..n].ends_with(b"challenge rcon
- ") || buf[..n].windows(14).any(|w| w == b"challenge rcon"));
+        assert!(
+            buf[..n].ends_with(
+                b"challenge rcon
+ "
+            ) || buf[..n].windows(14).any(|w| w == b"challenge rcon")
+        );
         server
             .send_to(&cs_proto48::handshake::encode_s2c_challenge_rcon(777), from)
             .unwrap();
@@ -7029,7 +7034,10 @@ mod tests {
         );
         // The password never reaches the console log.
         assert!(
-            !app.cvars.log_lines().iter().any(|l| l.text.contains("hunter2")),
+            !app.cvars
+                .log_lines()
+                .iter()
+                .any(|l| l.text.contains("hunter2")),
             "password echoed locally"
         );
     }
@@ -7038,14 +7046,24 @@ mod tests {
     fn gap_029_rcon_without_password_or_target_prints_the_retail_messages() {
         let mut app = Cs16App::new(LaunchConfig::default());
         app.issue_rcon_command(&["status".to_string()]);
-        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        let lines: Vec<String> = app
+            .cvars
+            .log_lines()
+            .iter()
+            .map(|l| l.text.clone())
+            .collect();
         assert!(
             lines.iter().any(|l| l == "issuing an rcon command."),
             "{lines:?}"
         );
         app.cvars.set("rcon_password", "pw");
         app.issue_rcon_command(&["status".to_string()]);
-        let lines: Vec<String> = app.cvars.log_lines().iter().map(|l| l.text.clone()).collect();
+        let lines: Vec<String> = app
+            .cvars
+            .log_lines()
+            .iter()
+            .map(|l| l.text.clone())
+            .collect();
         assert!(
             lines.iter().any(|l| l == "to issue rcon commands"),
             "{lines:?}"
@@ -7121,7 +7139,11 @@ mod tests {
         let archive_a = build_csmod_archive("server_a_hud", b"SERVER_A_HUD", "sprites/srv_a.txt");
         install_csmod(&mut app, 0, "server_a_hud", &archive_a);
         assert_eq!(
-            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            app.vfs
+                .as_ref()
+                .unwrap()
+                .read_bytes("sprites/hud.txt")
+                .unwrap(),
             b"SERVER_A_HUD"
         );
         assert!(app.vfs.as_ref().unwrap().exists("sprites/srv_a.txt"));
@@ -7130,7 +7152,11 @@ mod tests {
         app.end_session();
         assert!(!app.session.is_active());
         assert_eq!(
-            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            app.vfs
+                .as_ref()
+                .unwrap()
+                .read_bytes("sprites/hud.txt")
+                .unwrap(),
             retail_hud,
             "end_session must restore retail sprites/hud.txt"
         );
@@ -7145,12 +7171,20 @@ mod tests {
         let archive_b = build_csmod_archive("server_b_hud", b"SERVER_B_HUD", "sprites/srv_b.txt");
         install_csmod(&mut app, 0, "server_b_hud", &archive_b);
         assert_eq!(
-            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            app.vfs
+                .as_ref()
+                .unwrap()
+                .read_bytes("sprites/hud.txt")
+                .unwrap(),
             b"SERVER_B_HUD"
         );
         app.start_local_map(DEMO_MAP_NAME);
         assert_eq!(
-            app.vfs.as_ref().unwrap().read_bytes("sprites/hud.txt").unwrap(),
+            app.vfs
+                .as_ref()
+                .unwrap()
+                .read_bytes("sprites/hud.txt")
+                .unwrap(),
             retail_hud,
             "starting next local game must unmount prior session mod overlays"
         );

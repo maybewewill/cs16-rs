@@ -125,7 +125,11 @@ pub(crate) fn hint_message_ex(
     if !display_if_dead && !alive {
         return false;
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     if override_hints || p.show_hints {
@@ -144,7 +148,15 @@ pub(crate) fn hint_message(
     display_if_dead: bool,
     override_hints: bool,
 ) -> bool {
-    hint_message_ex(g, eng, slot, text, HINT_DURATION, display_if_dead, override_hints)
+    hint_message_ex(
+        g,
+        eng,
+        slot,
+        text,
+        HINT_DURATION,
+        display_if_dead,
+        override_hints,
+    )
 }
 
 /// `CBasePlayer::HintMessage(text)` with the default arguments (`FALSE`, `FALSE`).
@@ -155,7 +167,11 @@ pub(crate) fn hint(g: &mut GameState, eng: &EngineApi<'_>, slot: u8, text: &str)
 /// The `m_flDisplayHistory` test the hint call sites share: the player has not been shown the
 /// hint `flag` yet. Sets the flag and returns `true` when it is the first time.
 pub(crate) fn first_time(g: &mut GameState, slot: u8, flag: u32) -> bool {
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return false;
     };
     if p.display_history & flag != 0 {
@@ -169,7 +185,11 @@ pub(crate) fn first_time(g: &mut GameState, slot: u8, flag: u32) -> bool {
 /// game is over"): shows the next hint if the last one has had its time.
 pub(crate) fn update_queue(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let now = eng.time() as f32;
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if let Some(msg) = p.hint_queue.next_due(now) {

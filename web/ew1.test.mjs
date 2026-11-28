@@ -18,7 +18,12 @@ import {
   deriveServerInfoUrl,
   isRelayUrl
 } from './transport.js';
-import { shouldHideTopbar, watchDevicePixelRatio } from './app.js';
+import {
+  buildP2pInviteUrl,
+  parseInviteParams,
+  shouldHideTopbar,
+  watchDevicePixelRatio
+} from './app.js';
 import { WebInputController } from './input.js';
 import {
   MAX_VFS_ZIP_BYTES,
@@ -655,5 +660,238 @@ test('e1 carry-over: vfs_loader enforces ZIP entry/byte caps and forwards fallba
     globalThis.document = prevDoc;
     globalThis.window = prevWin2;
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
+});
+
+test('sec_19 WebRTC P2P signal_token sync, X-Lobby-Token auth headers, and invite URL fragment handling', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevRTC = globalThis.RTCPeerConnection;
+
+  const calls = [];
+  const issuedSignalToken = 'sig_cap_0123456789abcdef0123456789abcdef';
+
+  class FakePC {
+    constructor() {
+      this.connectionState = 'new';
+      this.localDescription = null;
+      this.onicecandidate = null;
+      this.ondatachannel = null;
+      this.onconnectionstatechange = null;
+    }
+    createDataChannel() {
+      return {
+        binaryType: 'arraybuffer',
+        readyState: 'open',
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        send() {},
+        close() {}
+      };
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0-offer' };
+    }
+    async createAnswer() {
+      return { type: 'answer', sdp: 'v=0-answer' };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+      // Trigger a trickle ICE candidate so onicecandidate header forwarding is also tested.
+      this.onicecandidate?.({ candidate: { candidate: 'candidate:1 1 UDP 1 127.0.0.1 9999 typ host' } });
+    }
+    async setRemoteDescription() {}
+    async addIceCandidate() {}
+    close() {}
+  }
+
+  try {
+    globalThis.RTCPeerConnection = FakePC;
+
+    // 1. WebRtcHostHub captures signal_token from POST /lobbies and sends X-Lobby-Token on GET/POST /signal and DELETE.
+    let pollPhase = 0;
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || null, body: init.body || null });
+      if (String(url).endsWith('/lobbies') && init.method === 'POST') {
+        return {
+          ok: true,
+          async json() {
+            return { room: 'p2p-sec19', signal_token: issuedSignalToken };
+          }
+        };
+      }
+      if (String(url).includes('/lobbies/p2p-sec19/signal') && (!init.method || init.method === 'GET')) {
+        pollPhase += 1;
+        return {
+          ok: true,
+          async json() {
+            return pollPhase === 1
+              ? [{ id: 1, from: 'guest-a', to: 'host', kind: 'join', payload: '' }]
+              : [];
+          }
+        };
+      }
+      if (String(url).includes('/lobbies/p2p-sec19/signal') && init.method === 'POST') {
+        return {
+          ok: true,
+          async json() {
+            return { id: 2 };
+          }
+        };
+      }
+      if (String(url).includes('/lobbies/p2p-sec19') && init.method === 'DELETE') {
+        return {
+          ok: true,
+          async json() {
+            return { deleted: true };
+          }
+        };
+      }
+      throw new Error(`Unexpected fetch: ${init.method || 'GET'} ${url}`);
+    };
+
+    const hub = new WebRtcHostHub({ signalBaseUrl: 'https://sig.example', room: 'p2p-sec19' });
+    await hub._registerLobby();
+    assert.equal(hub.signalToken, issuedSignalToken, 'host must capture signal_token from POST /lobbies');
+
+    await hub._pollSignals();
+    // Poll (GET /signal) + offer (POST /signal) + trickle ICE (POST /signal) must carry X-Lobby-Token.
+    const hostGet = calls.find((c) => c.method === 'GET' && c.url.includes('/signal'));
+    assert.ok(hostGet, 'host GET /signal recorded');
+    assert.equal(hostGet.headers?.['X-Lobby-Token'], issuedSignalToken);
+
+    const hostPosts = calls.filter((c) => c.method === 'POST' && c.url.includes('/signal'));
+    assert.equal(hostPosts.length, 2, 'host must POST both trickle ICE and offer signals');
+    for (const p of hostPosts) {
+      assert.equal(p.headers?.['Content-Type'], 'application/json', 'postJson must preserve Content-Type');
+      assert.equal(p.headers?.['X-Lobby-Token'], issuedSignalToken, 'host POST /signal must include X-Lobby-Token');
+    }
+
+    hub.close();
+    const delCall = calls.find((c) => c.method === 'DELETE');
+    assert.ok(delCall, 'host close() must send DELETE /lobbies/<room>');
+    assert.equal(delCall.url, 'https://sig.example/lobbies/p2p-sec19', 'DELETE URL must not embed ?token= query');
+    assert.equal(delCall.url.includes('?token='), false);
+    assert.equal(delCall.headers?.['X-Lobby-Token'], hub.ownerToken, 'DELETE must send ownerToken in X-Lobby-Token');
+
+    // 2. Non-JSON 200 response from POST /lobbies returns null gracefully without throwing.
+    globalThis.fetch = async () => ({
+      ok: true,
+      async json() {
+        throw new SyntaxError('Unexpected end of JSON input');
+      }
+    });
+    const hubEmpty = new WebRtcHostHub({ signalBaseUrl: 'https://sig.example', room: 'p2p-empty' });
+    await hubEmpty._registerLobby();
+    assert.equal(hubEmpty.signalToken, null);
+    hubEmpty.close();
+
+    // 3. WebRtcGuestTransport forwards options.signalToken on GET/POST /signal (join, poll, answer, ice).
+    const guestCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      guestCalls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || null, body: init.body || null });
+      if ((!init.method || init.method === 'GET') && String(url).includes('/signal')) {
+        return {
+          ok: true,
+          async json() {
+            return [{ id: 5, from: 'host', to: 'guest-z', kind: 'offer', payload: JSON.stringify({ type: 'offer', sdp: 'v=0' }) }];
+          }
+        };
+      }
+      return { ok: true, async json() { return { ok: true }; } };
+    };
+
+    const guest = new WebRtcGuestTransport('https://sig.example', 'p2p-sec19', {
+      peerLabel: 'guest-z',
+      signalToken: issuedSignalToken
+    });
+    guest.pc = new FakePC();
+    guest.pc.onicecandidate = (ev) => {
+      if (!ev.candidate || guest.closed) return;
+      // Triggered via FakePC.setLocalDescription below; emulate connect()'s handler via connect() path next.
+    };
+    await guest._pollSignals();
+    guest.close();
+
+    const guestGet = guestCalls.find((c) => c.method === 'GET');
+    assert.ok(guestGet, 'guest GET /signal recorded');
+    assert.equal(guestGet.headers?.['X-Lobby-Token'], issuedSignalToken);
+
+    const guestAnswer = guestCalls.find((c) => c.method === 'POST');
+    assert.ok(guestAnswer, 'guest POST answer recorded');
+    assert.equal(guestAnswer.headers?.['Content-Type'], 'application/json');
+    assert.equal(guestAnswer.headers?.['X-Lobby-Token'], issuedSignalToken);
+
+    // Full connect() path: join POST + poll GET + answer POST + ice POST all include X-Lobby-Token.
+    const connectCalls = [];
+    globalThis.RTCPeerConnection = class OpeningFakePC extends FakePC {
+      async setLocalDescription(desc) {
+        await super.setLocalDescription(desc);
+        const dc = {
+          binaryType: 'arraybuffer',
+          readyState: 'open',
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          send() {},
+          close() {}
+        };
+        queueMicrotask(() => {
+          this.ondatachannel?.({ channel: dc });
+          dc.onopen?.();
+        });
+      }
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      connectCalls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || null, body: init.body || null });
+      if (!init.method || init.method === 'GET') {
+        return {
+          ok: true,
+          async json() {
+            return [{ id: 9, from: 'host', to: 'guest-conn', kind: 'offer', payload: JSON.stringify({ type: 'offer', sdp: 'v=0' }) }];
+          }
+        };
+      }
+      return { ok: true, async json() { return { ok: true }; } };
+    };
+    const guestConn = new WebRtcGuestTransport('https://sig.example', 'p2p-sec19', {
+      peerLabel: 'guest-conn',
+      signalToken: issuedSignalToken
+    });
+    await guestConn.connect();
+    guestConn.close();
+    assert.ok(connectCalls.length >= 4, 'expected join + poll + ice + answer requests');
+    for (const c of connectCalls) {
+      assert.equal(c.headers?.['X-Lobby-Token'], issuedSignalToken, `missing X-Lobby-Token on ${c.method} ${c.url}`);
+      if (c.method === 'POST') {
+        assert.equal(c.headers?.['Content-Type'], 'application/json');
+      }
+    }
+
+    // 4. Invite URL builder & parser handle #signal_token fragment, ?signal_token fallback, and non-P2P links.
+    const p2pUrl = buildP2pInviteUrl('https://play.example', '/', 'p2p-sec19', 'https://sig.example', issuedSignalToken);
+    assert.equal(
+      p2pUrl,
+      `https://play.example/?p2p=p2p-sec19&signal=https%3A%2F%2Fsig.example#signal_token=${issuedSignalToken}`
+    );
+    const parsedUrl = new URL(p2pUrl);
+    const parsedInvite = parseInviteParams(parsedUrl.search, parsedUrl.protocol, parsedUrl.origin, parsedUrl.hash);
+    assert.equal(parsedInvite.p2pRoom, 'p2p-sec19');
+    assert.equal(parsedInvite.signalOrigin, 'https://sig.example');
+    assert.equal(parsedInvite.signalToken, issuedSignalToken);
+
+    const noTokenUrl = buildP2pInviteUrl('https://play.example', '/', 'p2p-sec19', 'https://sig.example', '');
+    assert.equal(noTokenUrl.includes('#'), false, 'no hash fragment when signalToken is unset');
+
+    const queryFallback = parseInviteParams('?p2p=p2p-sec19&signal=https%3A%2F%2Fsig.example&signal_token=tok_query_123456', 'https:', 'https://play.example', '');
+    assert.equal(queryFallback.signalToken, 'tok_query_123456');
+
+    const wsInvite = parseInviteParams('?join=play.example:27016&room=dust-01', 'https:', 'https://play.example', '');
+    assert.equal(wsInvite.wsUrl, 'wss://play.example:27016/ws');
+    assert.equal(wsInvite.room, 'dust-01');
+    assert.equal(wsInvite.signalToken, '');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.RTCPeerConnection = prevRTC;
   }
 });

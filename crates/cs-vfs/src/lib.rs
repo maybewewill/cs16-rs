@@ -19,7 +19,9 @@ use tracing::{debug, info};
 
 #[derive(Debug, Error)]
 pub enum VfsError {
-    #[error("could not locate Half-Life / Counter-Strike 1.6 directory; pass --gamedir <path> or set CS16_GAMEDIR")]
+    #[error(
+        "could not locate Half-Life / Counter-Strike 1.6 directory; pass --gamedir <path> or set CS16_GAMEDIR"
+    )]
     GameDirNotFound,
     #[error("game directory does not exist or lacks cstrike/valve folders: {0}")]
     InvalidGameDir(PathBuf),
@@ -507,7 +509,15 @@ impl Vfs {
                 break;
             }
             seen_games.push(fb.clone());
-            push_game_layer_stack(&mut layer_names, &fb, false, lang.as_deref(), lv, addons, hd);
+            push_game_layer_stack(
+                &mut layer_names,
+                &fb,
+                false,
+                lang.as_deref(),
+                lv,
+                addons,
+                hd,
+            );
             cur_game = fb;
         }
 
@@ -603,7 +613,9 @@ impl Vfs {
         let norm = Self::normalize(rel_path);
         !norm.is_empty()
             && !norm.contains('\0')
-            && !norm.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            && !norm
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     }
 
     fn lookup_source(&self, normalized_key: &str) -> Option<&Source> {
@@ -752,9 +764,9 @@ impl Vfs {
                 && !reserved
                 && !seg.ends_with('.')
                 && !seg.ends_with(' ')
-                && !seg
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|' | '~'))
+                && !seg.chars().any(|c| {
+                    c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|' | '~')
+                })
         })
     }
 
@@ -809,9 +821,7 @@ impl Vfs {
             Some(Source::Disk(path)) => fs::metadata(path).ok().map(|m| m.len()),
             Some(Source::Pak { size, .. }) => Some(*size as u64),
             Some(Source::Memory(bytes)) => Some(bytes.len() as u64),
-            Some(Source::Backend(backend)) => {
-                backend.read_bytes(&key).ok().map(|b| b.len() as u64)
-            }
+            Some(Source::Backend(backend)) => backend.read_bytes(&key).ok().map(|b| b.len() as u64),
             None => {
                 if let Some(backend) = &self.backend
                     && backend.contains(&key)
@@ -1136,7 +1146,9 @@ fn index_pak_file(
     let dir_len = u64::from(u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]));
     if dir_len == 0
         || !dir_len.is_multiple_of(PAK_ENTRY_BYTES as u64)
-        || dir_offset.checked_add(dir_len).is_none_or(|end| end > file_len)
+        || dir_offset
+            .checked_add(dir_len)
+            .is_none_or(|end| end > file_len)
     {
         return;
     }
@@ -1166,8 +1178,12 @@ fn index_pak_file(
         if !Vfs::is_safe_overlay_path(&key) {
             continue;
         }
-        let offset = u64::from(u32::from_le_bytes([entry[56], entry[57], entry[58], entry[59]]));
-        let size = u64::from(u32::from_le_bytes([entry[60], entry[61], entry[62], entry[63]]));
+        let offset = u64::from(u32::from_le_bytes([
+            entry[56], entry[57], entry[58], entry[59],
+        ]));
+        let size = u64::from(u32::from_le_bytes([
+            entry[60], entry[61], entry[62], entry[63],
+        ]));
         if size > MAX_DOWNLOAD_FILE_BYTES as u64
             || offset.checked_add(size).is_none_or(|end| end > file_len)
         {
@@ -1385,10 +1401,7 @@ pub fn candidate_user_config_paths_with(
     env: &cs_platform::xdg::PlatformEnv,
     filename: &str,
 ) -> Vec<PathBuf> {
-    if filename.is_empty()
-        || filename.contains(['/', '\\', '\0'])
-        || filename.contains("..")
-    {
+    if filename.is_empty() || filename.contains(['/', '\\', '\0']) || filename.contains("..") {
         return Vec::new();
     }
     let mut paths = Vec::new();
@@ -1525,8 +1538,14 @@ mod tests {
                 "Half-Life/cstrike/sprites/hud.txt".to_string(),
                 b"cs-hud".to_vec(),
             ),
-            ("Half-Life/valve/sprites/hud.txt".to_string(), b"valve-hud".to_vec()),
-            ("Half-Life/valve/gfx/palette.lmp".to_string(), b"pal".to_vec()),
+            (
+                "Half-Life/valve/sprites/hud.txt".to_string(),
+                b"valve-hud".to_vec(),
+            ),
+            (
+                "Half-Life/valve/gfx/palette.lmp".to_string(),
+                b"pal".to_vec(),
+            ),
             (
                 "Half-Life/cstrike_hd/models/v_ak47.mdl".to_string(),
                 b"hd-ak".to_vec(),
@@ -1606,9 +1625,10 @@ mod tests {
     #[test]
     fn mod_asset_overlay_overrides_cstrike_and_unmounts_cleanly() {
         let mut vfs = Vfs::from_layered_memory(
-            [
-                ("Half-Life/cstrike/sprites/hud.txt".to_string(), b"base-hud".to_vec()),
-            ],
+            [(
+                "Half-Life/cstrike/sprites/hud.txt".to_string(),
+                b"base-hud".to_vec(),
+            )],
             VfsConfig::default(),
         );
         assert_eq!(vfs.read_bytes("sprites/hud.txt").unwrap(), b"base-hud");
@@ -1643,7 +1663,9 @@ mod tests {
         };
         let dirs = candidate_game_dirs_with(&env, &|_| None);
         assert_eq!(dirs.first(), Some(&PathBuf::from("/override/Half-Life")));
-        assert!(dirs.contains(&PathBuf::from("/srv/xdg-data/Steam/steamapps/common/Half-Life")));
+        assert!(dirs.contains(&PathBuf::from(
+            "/srv/xdg-data/Steam/steamapps/common/Half-Life"
+        )));
         assert!(dirs.contains(&PathBuf::from("/srv/xdg-data/cs16-rs/Half-Life")));
 
         let cfg_paths = candidate_user_config_paths_with(&env, "config.cfg");
@@ -1725,7 +1747,10 @@ mod tests {
                 b"cstrike-layer".to_vec(),
             ]
         );
-        assert_eq!(disk.read_bytes("sound/materials.txt").unwrap(), b"cstrike-layer");
+        assert_eq!(
+            disk.read_bytes("sound/materials.txt").unwrap(),
+            b"cstrike-layer"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1808,13 +1833,25 @@ mod tests {
         }
         // Valve HD & addon unique assets.
         fs::create_dir_all(root.join("valve_hd/models")).unwrap();
-        fs::write(root.join("valve_hd/models/v_crowbar.mdl"), b"valve-hd-model").unwrap();
+        fs::write(
+            root.join("valve_hd/models/v_crowbar.mdl"),
+            b"valve-hd-model",
+        )
+        .unwrap();
         // Download-only custom map still loads when absent from stock `cstrike`.
         fs::create_dir_all(root.join("cstrike_downloads/maps")).unwrap();
-        fs::write(root.join("cstrike_downloads/maps/fy_pool_day.bsp"), b"dl-map").unwrap();
+        fs::write(
+            root.join("cstrike_downloads/maps/fy_pool_day.bsp"),
+            b"dl-map",
+        )
+        .unwrap();
         // On-disk `<root>/mods/custom/sprites/priority.txt` must be ignored unless `enable_mods`.
         fs::create_dir_all(root.join("mods/custom/sprites")).unwrap();
-        fs::write(root.join("mods/custom/sprites/priority.txt"), b"mod-override").unwrap();
+        fs::write(
+            root.join("mods/custom/sprites/priority.txt"),
+            b"mod-override",
+        )
+        .unwrap();
         fs::write(root.join("mods/custom/sprites/mod_only.txt"), b"mod-only").unwrap();
 
         let cfg = VfsConfig {
@@ -1826,30 +1863,55 @@ mod tests {
             enable_mods: false,
         };
         let mut vfs = Vfs::open(&root, cfg.clone()).unwrap();
-        let expected_layers: Vec<Vec<u8>> =
-            ordered_layers.iter().map(|s| s.as_bytes().to_vec()).collect();
+        let expected_layers: Vec<Vec<u8>> = ordered_layers
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
         assert_eq!(vfs.read_all_layers("sprites/priority.txt"), expected_layers);
-        assert_eq!(vfs.read_bytes("sprites/priority.txt").unwrap(), b"cstrike_lv");
-        assert_eq!(vfs.read_bytes("models/v_crowbar.mdl").unwrap(), b"valve-hd-model");
+        assert_eq!(
+            vfs.read_bytes("sprites/priority.txt").unwrap(),
+            b"cstrike_lv"
+        );
+        assert_eq!(
+            vfs.read_bytes("models/v_crowbar.mdl").unwrap(),
+            b"valve-hd-model"
+        );
         assert_eq!(vfs.read_bytes("maps/fy_pool_day.bsp").unwrap(), b"dl-map");
-        assert!(!vfs.exists("sprites/mod_only.txt"), "mods/* must stay disabled by default");
+        assert!(
+            !vfs.exists("sprites/mod_only.txt"),
+            "mods/* must stay disabled by default"
+        );
 
         // With only stock + downloads enabled, `cstrike` beats `cstrike_downloads`.
         let stock_vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
-        assert_eq!(stock_vfs.read_bytes("sprites/priority.txt").unwrap(), b"cstrike");
-        assert_eq!(stock_vfs.read_bytes("maps/fy_pool_day.bsp").unwrap(), b"dl-map");
+        assert_eq!(
+            stock_vfs.read_bytes("sprites/priority.txt").unwrap(),
+            b"cstrike"
+        );
+        assert_eq!(
+            stock_vfs.read_bytes("maps/fy_pool_day.bsp").unwrap(),
+            b"dl-map"
+        );
         assert!(!stock_vfs.exists("sprites/mod_only.txt"));
 
         // Opting in mounts `<root>/mods/*`.
         vfs.set_mods_enabled(true);
-        assert_eq!(vfs.read_bytes("sprites/priority.txt").unwrap(), b"mod-override");
+        assert_eq!(
+            vfs.read_bytes("sprites/priority.txt").unwrap(),
+            b"mod-override"
+        );
         assert_eq!(vfs.read_bytes("sprites/mod_only.txt").unwrap(), b"mod-only");
 
         // Verify identical priority order in `from_layered_memory` (wasm32 path).
         let mem_entries: Vec<(String, Vec<u8>)> = ordered_layers
             .iter()
             .rev() // deliberately reverse input order
-            .map(|dir| (format!("Half-Life/{dir}/sprites/priority.txt"), dir.as_bytes().to_vec()))
+            .map(|dir| {
+                (
+                    format!("Half-Life/{dir}/sprites/priority.txt"),
+                    dir.as_bytes().to_vec(),
+                )
+            })
             .chain(std::iter::once((
                 "Half-Life/mods/custom/sprites/mod_only.txt".to_string(),
                 b"mod-only".to_vec(),
@@ -1857,7 +1919,10 @@ mod tests {
             .collect();
         let mem = Vfs::from_layered_memory(mem_entries.clone(), cfg);
         assert_eq!(mem.read_all_layers("sprites/priority.txt"), expected_layers);
-        assert_eq!(mem.read_bytes("sprites/priority.txt").unwrap(), b"cstrike_lv");
+        assert_eq!(
+            mem.read_bytes("sprites/priority.txt").unwrap(),
+            b"cstrike_lv"
+        );
         assert!(!mem.exists("sprites/mod_only.txt"));
 
         let mem_mods = Vfs::from_layered_memory(
@@ -1867,8 +1932,14 @@ mod tests {
                 ..VfsConfig::default()
             },
         );
-        assert_eq!(mem_mods.read_bytes("sprites/priority.txt").unwrap(), b"cstrike");
-        assert_eq!(mem_mods.read_bytes("sprites/mod_only.txt").unwrap(), b"mod-only");
+        assert_eq!(
+            mem_mods.read_bytes("sprites/priority.txt").unwrap(),
+            b"cstrike"
+        );
+        assert_eq!(
+            mem_mods.read_bytes("sprites/mod_only.txt").unwrap(),
+            b"mod-only"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1901,7 +1972,10 @@ mod tests {
         let vfs = Vfs::open(&root, VfsConfig::default()).unwrap();
         assert_eq!(vfs.read_bytes("sound/only_pak0.wav").unwrap(), b"from-pak0");
         assert_eq!(vfs.read_bytes("sound/override.wav").unwrap(), b"pak1-ver");
-        assert_eq!(vfs.read_bytes("sound/loose_wins.wav").unwrap(), b"loose-ver");
+        assert_eq!(
+            vfs.read_bytes("sound/loose_wins.wav").unwrap(),
+            b"loose-ver"
+        );
         assert!(!vfs.exists("escape.txt"));
         assert!(vfs.resolve("sound/only_pak0.wav").is_none());
         assert_eq!(

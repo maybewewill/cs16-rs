@@ -71,7 +71,13 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             .map_or(0, |p| p.deaths)
     }
 
-    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        eng: &mut EngineApi<'_>,
+        deaths: i32,
+        scoreboard: bool,
+    ) {
         let Some(p) = self
             .0
             .players
@@ -106,13 +112,7 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             .map_or(0, |p| p.armor.round() as i32)
     }
 
-    fn set_user_armor(
-        &mut self,
-        slot: u8,
-        eng: &mut EngineApi<'_>,
-        armor: i32,
-        armor_type: i32,
-    ) {
+    fn set_user_armor(&mut self, slot: u8, eng: &mut EngineApi<'_>, armor: i32, armor_type: i32) {
         let kind = match armor_type {
             CS_ARMOR_KEVLAR => ArmorKind::Kevlar,
             CS_ARMOR_VESTHELM => ArmorKind::VestHelm,
@@ -159,7 +159,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
     }
 
     fn get_active_weapon(&self, slot: u8) -> (i32, i32, i32) {
-        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return (0, 0, 0);
         };
         let wid = p.active_item().map_or(0, |w| w as i32);
@@ -180,13 +185,7 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
         mod_hooks::get_user_bpammo(self.0, slot, weapon_id)
     }
 
-    fn set_user_bpammo(
-        &mut self,
-        slot: u8,
-        eng: &mut EngineApi<'_>,
-        weapon_id: u8,
-        amount: i32,
-    ) {
+    fn set_user_bpammo(&mut self, slot: u8, eng: &mut EngineApi<'_>, weapon_id: u8, amount: i32) {
         let _ = mod_hooks::set_user_bpammo(self.0, eng, slot, weapon_id, amount);
     }
 
@@ -195,7 +194,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             return 0;
         }
         let slot = (ent_index - 1) as u8;
-        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return 0;
         };
         match member {
@@ -220,7 +224,13 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
         }
     }
 
-    fn set_member(&mut self, ent_index: u16, eng: &mut EngineApi<'_>, member: i32, val: i32) -> bool {
+    fn set_member(
+        &mut self,
+        ent_index: u16,
+        eng: &mut EngineApi<'_>,
+        member: i32,
+        val: i32,
+    ) -> bool {
         if ent_index == 0 || ent_index > u16::from(eng.max_clients()) {
             return false;
         }
@@ -232,8 +242,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
                 self.set_user_armor(slot, eng, armor, val);
                 true
             }
-            reapi_member::M_B_HAS_DEFUSER => mod_hooks::set_user_defuser(self.0, eng, slot, val != 0),
-            reapi_member::M_B_HAS_NIGHTVISION => mod_hooks::set_user_nvg(self.0, eng, slot, val != 0),
+            reapi_member::M_B_HAS_DEFUSER => {
+                mod_hooks::set_user_defuser(self.0, eng, slot, val != 0)
+            }
+            reapi_member::M_B_HAS_NIGHTVISION => {
+                mod_hooks::set_user_nvg(self.0, eng, slot, val != 0)
+            }
             reapi_member::M_I_TEAM => {
                 mod_hooks::set_player_team(self.0, eng, slot, TeamKind::from_i32(val), None)
             }
@@ -321,7 +335,8 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             }
             HamFunction::TakeDamage => {
                 let attacker_idx = args.get(1).copied().unwrap_or(0);
-                let attacker = if attacker_idx >= 1 && attacker_idx <= i32::from(eng.max_clients()) {
+                let attacker = if attacker_idx >= 1 && attacker_idx <= i32::from(eng.max_clients())
+                {
                     Some((attacker_idx - 1) as u8)
                 } else {
                     None
@@ -332,7 +347,9 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
                     .map(|b| f32::from_bits(b as u32))
                     .unwrap_or(0.0);
                 let bits = args.get(3).copied().unwrap_or(0) as u32;
-                i32::from(mod_hooks::apply_damage(self.0, eng, slot, attacker, dmg, bits))
+                i32::from(mod_hooks::apply_damage(
+                    self.0, eng, slot, attacker, dmg, bits,
+                ))
             }
             HamFunction::Killed => i32::from(mod_hooks::slay_player(self.0, eng, slot, false)),
             HamFunction::IsAlive => i32::from(mod_hooks::is_player_alive(self.0, eng, slot)),
@@ -428,7 +445,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
     }
 
     fn get_weapon_silen(&self, slot: u8, weapon_id: u8) -> bool {
-        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return false;
         };
         let wid = if weapon_id == 0 {
@@ -491,7 +513,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
     }
 
     fn get_weapon_burst(&self, slot: u8, weapon_id: u8) -> bool {
-        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return false;
         };
         let wid = if weapon_id == 0 {
@@ -553,7 +580,12 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
     }
 
     fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
-        if let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) {
+        if let Some(p) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        {
             return p.frags;
         }
         eng.ent(eng.client_edict(slot))
@@ -602,7 +634,11 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             return false;
         };
         let act_id = (activator > 0)
-            .then(|| eng.entity_ids().into_iter().find(|id| id.index == activator))
+            .then(|| {
+                eng.entity_ids()
+                    .into_iter()
+                    .find(|id| id.index == activator)
+            })
             .flatten();
         crate::entity::use_entity(
             self.0,
@@ -703,7 +739,13 @@ impl AmxxCsHooks for CsGame {
             .map_or(0, |p| p.deaths)
     }
 
-    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        eng: &mut EngineApi<'_>,
+        deaths: i32,
+        scoreboard: bool,
+    ) {
         GameStateAmxxHooks(&mut self.state).set_user_deaths(slot, eng, deaths, scoreboard);
     }
 
@@ -723,13 +765,7 @@ impl AmxxCsHooks for CsGame {
             .map_or(0, |p| p.armor.round() as i32)
     }
 
-    fn set_user_armor(
-        &mut self,
-        slot: u8,
-        eng: &mut EngineApi<'_>,
-        armor: i32,
-        armor_type: i32,
-    ) {
+    fn set_user_armor(&mut self, slot: u8, eng: &mut EngineApi<'_>, armor: i32, armor_type: i32) {
         GameStateAmxxHooks(&mut self.state).set_user_armor(slot, eng, armor, armor_type);
     }
 
@@ -758,7 +794,12 @@ impl AmxxCsHooks for CsGame {
     }
 
     fn get_active_weapon(&self, slot: u8) -> (i32, i32, i32) {
-        let Some(p) = self.state.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return (0, 0, 0);
         };
         let wid = p.active_item().map_or(0, |w| w as i32);
@@ -779,13 +820,7 @@ impl AmxxCsHooks for CsGame {
         mod_hooks::get_user_bpammo(&self.state, slot, weapon_id)
     }
 
-    fn set_user_bpammo(
-        &mut self,
-        slot: u8,
-        eng: &mut EngineApi<'_>,
-        weapon_id: u8,
-        amount: i32,
-    ) {
+    fn set_user_bpammo(&mut self, slot: u8, eng: &mut EngineApi<'_>, weapon_id: u8, amount: i32) {
         GameStateAmxxHooks(&mut self.state).set_user_bpammo(slot, eng, weapon_id, amount);
     }
 
@@ -794,7 +829,12 @@ impl AmxxCsHooks for CsGame {
             return 0;
         }
         let slot = (ent_index - 1) as u8;
-        let Some(p) = self.state.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+        let Some(p) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
             return 0;
         };
         match member {
@@ -819,7 +859,13 @@ impl AmxxCsHooks for CsGame {
         }
     }
 
-    fn set_member(&mut self, ent_index: u16, eng: &mut EngineApi<'_>, member: i32, val: i32) -> bool {
+    fn set_member(
+        &mut self,
+        ent_index: u16,
+        eng: &mut EngineApi<'_>,
+        member: i32,
+        val: i32,
+    ) -> bool {
         GameStateAmxxHooks(&mut self.state).set_member(ent_index, eng, member, val)
     }
 

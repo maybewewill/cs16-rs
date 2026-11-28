@@ -68,8 +68,8 @@ impl CsModArchive {
             let name_bytes = name.as_bytes();
             let comp_len = u32::try_from(payload.len())
                 .map_err(|_| ArchiveError::LimitExceeded("entry size"))?;
-            let uncomp_len = u32::try_from(data.len())
-                .map_err(|_| ArchiveError::LimitExceeded("entry size"))?;
+            let uncomp_len =
+                u32::try_from(data.len()).map_err(|_| ArchiveError::LimitExceeded("entry size"))?;
 
             // Local file header (30 + name)
             local_out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
@@ -278,7 +278,9 @@ impl CsModArchive {
                     dec.read_to_end(&mut out)
                         .map_err(|_| ArchiveError::Decompress(name.clone()))?;
                     if out.len() != uncomp_size {
-                        return Err(ArchiveError::LimitExceeded("declared uncompressed size mismatch"));
+                        return Err(ArchiveError::LimitExceeded(
+                            "declared uncompressed size mismatch",
+                        ));
                     }
                     out
                 }
@@ -353,7 +355,9 @@ mod tests {
         corrupted[last_local_idx] ^= 0xFF;
         assert!(matches!(
             CsModArchive::read_zip(&corrupted),
-            Err(ArchiveError::CrcMismatch(_) | ArchiveError::Decompress(_) | ArchiveError::InvalidZip)
+            Err(ArchiveError::CrcMismatch(_)
+                | ArchiveError::Decompress(_)
+                | ArchiveError::InvalidZip)
         ));
     }
 
@@ -361,14 +365,21 @@ mod tests {
     fn sec_archive_checked_offset_arithmetic_rejects_overflow_and_oob() {
         // Direct read_u16 / read_u32 near usize::MAX must return InvalidZip, never wrap/panic.
         assert_eq!(read_u16(b"abcd", usize::MAX), Err(ArchiveError::InvalidZip));
-        assert_eq!(read_u16(b"abcd", usize::MAX - 1), Err(ArchiveError::InvalidZip));
+        assert_eq!(
+            read_u16(b"abcd", usize::MAX - 1),
+            Err(ArchiveError::InvalidZip)
+        );
         assert_eq!(read_u32(b"abcd", usize::MAX), Err(ArchiveError::InvalidZip));
-        assert_eq!(read_u32(b"abcd", usize::MAX - 3), Err(ArchiveError::InvalidZip));
+        assert_eq!(
+            read_u32(b"abcd", usize::MAX - 3),
+            Err(ArchiveError::InvalidZip)
+        );
 
         // Craft a ZIP whose central-directory `local_off` is u32::MAX (which would overflow
         // `local_off + 30` on 32-bit wasm32 usize without checked_add).
-        let mut zip = CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
-            .expect("write zip");
+        let mut zip =
+            CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
+                .expect("write zip");
         let eocd = find_eocd(&zip).expect("eocd");
         let cd_off = usize::try_from(read_u32(&zip, eocd + 16).unwrap()).unwrap();
         // Overwrite local header offset at cd_off + 42 with 0xFFFF_FFFF.
@@ -376,8 +387,9 @@ mod tests {
         assert_eq!(CsModArchive::read_zip(&zip), Err(ArchiveError::InvalidZip));
 
         // Overwrite central-directory extra_len / comment_len to overflow cd_end.
-        let mut zip2 = CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
-            .expect("write zip");
+        let mut zip2 =
+            CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
+                .expect("write zip");
         let eocd2 = find_eocd(&zip2).expect("eocd");
         let cd_off2 = usize::try_from(read_u32(&zip2, eocd2 + 16).unwrap()).unwrap();
         zip2[cd_off2 + 30..cd_off2 + 32].copy_from_slice(&u16::MAX.to_le_bytes());

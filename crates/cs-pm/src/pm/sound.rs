@@ -3,11 +3,10 @@
 //! (vanilla), read 2026-11-22.
 
 use super::consts::{
-    ATTN_NORM, CHAN_BODY, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_GRATE, CHAR_TEX_METAL, CHAR_TEX_SLOSH,
-    CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CONTENTS_WATER, FL_DUCKING, FL_FROZEN, MAX_TEXTURENAME_LENGHT,
-    MOVETYPE_FLY, PITCH_NORM,
-    STEP_CONCRETE, STEP_DIRT, STEP_GRATE, STEP_LADDER, STEP_METAL, STEP_SLOSH, STEP_SNOW, STEP_TILE, STEP_VENT,
-    STEP_WADE,
+    ATTN_NORM, CHAN_BODY, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_GRATE, CHAR_TEX_METAL,
+    CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CONTENTS_WATER, FL_DUCKING,
+    FL_FROZEN, MAX_TEXTURENAME_LENGHT, MOVETYPE_FLY, PITCH_NORM, STEP_CONCRETE, STEP_DIRT,
+    STEP_GRATE, STEP_LADDER, STEP_METAL, STEP_SLOSH, STEP_SNOW, STEP_TILE, STEP_VENT, STEP_WADE,
 };
 use super::math::length;
 use super::types::PmCtx;
@@ -149,7 +148,9 @@ pub(crate) fn pm_play_step_sound(c: &mut PmCtx<'_>, step: i32, fvol: f32) {
     }
 
     // Wrapping like the C `int` arithmetic: a hostile RNG value must not panic in debug.
-    let mut irand = c.w.random_long(0, 1).wrapping_add(c.pm.i_step_left.wrapping_mul(2));
+    let mut irand =
+        c.w.random_long(0, 1)
+            .wrapping_add(c.pm.i_step_left.wrapping_mul(2));
 
     // FIXME mp_footsteps needs to be a movevar
     if c.pm.multiplayer && !c.pm.movevars.footsteps {
@@ -285,7 +286,12 @@ mod tests {
 
     impl SoundWorld {
         fn new() -> Self {
-            Self { water_below: f32::NEG_INFINITY, texture: None, sounds: Vec::new(), contents_calls: 0 }
+            Self {
+                water_below: f32::NEG_INFINITY,
+                texture: None,
+                sounds: Vec::new(),
+                contents_calls: 0,
+            }
         }
     }
 
@@ -298,7 +304,11 @@ mod tests {
         }
         fn point_contents(&mut self, p: Vec3) -> (i32, i32) {
             self.contents_calls += 1;
-            if p[2] < self.water_below { (CONTENTS_WATER, CONTENTS_WATER) } else { (CONTENTS_EMPTY, CONTENTS_EMPTY) }
+            if p[2] < self.water_below {
+                (CONTENTS_WATER, CONTENTS_WATER)
+            } else {
+                (CONTENTS_EMPTY, CONTENTS_EMPTY)
+            }
         }
         fn num_moveents(&self) -> usize {
             0
@@ -321,8 +331,19 @@ mod tests {
         fn trace_texture(&mut self, _g: i32, _s: Vec3, _e: Vec3) -> Option<String> {
             self.texture.clone()
         }
-        fn play_sound(&mut self, channel: i32, sample: &str, volume: f32, attn: f32, flags: i32, pitch: i32) {
-            assert_eq!((channel, attn, flags, pitch), (CHAN_BODY, ATTN_NORM, 0, PITCH_NORM));
+        fn play_sound(
+            &mut self,
+            channel: i32,
+            sample: &str,
+            volume: f32,
+            attn: f32,
+            flags: i32,
+            pitch: i32,
+        ) {
+            assert_eq!(
+                (channel, attn, flags, pitch),
+                (CHAN_BODY, ATTN_NORM, 0, PITCH_NORM)
+            );
             self.sounds.push((sample.to_string(), volume));
         }
         fn random_long(&mut self, low: i32, _high: i32) -> i32 {
@@ -360,9 +381,15 @@ mod tests {
         let mut w = SoundWorld::new();
         update(&mut pm, &mut w);
         // fvol 0.35, 350 + 100 ms; i_step_left toggles 0 -> 1, RandomLong(0,1)=0 -> irand 2 -> "2".
-        assert_eq!(w.sounds, [("player/pl_ladder2.wav".to_string(), 0.35_f64 as f32)]);
+        assert_eq!(
+            w.sounds,
+            [("player/pl_ladder2.wav".to_string(), 0.35_f64 as f32)]
+        );
         assert_eq!(pm.fl_time_step_sound, 450);
-        assert_eq!(w.contents_calls, 0, "the ladder branch never probes the knee or the feet");
+        assert_eq!(
+            w.contents_calls, 0,
+            "the ladder branch never probes the knee or the feet"
+        );
     }
 
     #[test]
@@ -425,7 +452,10 @@ mod tests {
         pm.velocity = Vec3::new(150.0, 0.0, 0.0);
         let mut w = SoundWorld::new();
         update(&mut pm, &mut w);
-        assert_eq!((pm.fl_time_step_sound, w.sounds.len(), w.contents_calls), (400, 0, 0));
+        assert_eq!(
+            (pm.fl_time_step_sound, w.sounds.len(), w.contents_calls),
+            (400, 0, 0)
+        );
 
         // Frozen: returns before the speed test, the timer stays.
         let mut pm = runner();
@@ -469,7 +499,12 @@ mod tests {
             (b'?', STEP_CONCRETE),
             (0, STEP_CONCRETE),
         ] {
-            assert_eq!(pm_map_texture_type_step_type(ch), step, "letter {}", ch as char);
+            assert_eq!(
+                pm_map_texture_type_step_type(ch),
+                step,
+                "letter {}",
+                ch as char
+            );
         }
     }
 
@@ -479,7 +514,11 @@ mod tests {
         let mut sh = pm_init(None);
         let mut w = SoundWorld::new();
         {
-            let mut c = PmCtx { pm: &mut pm, sh: &mut sh, w: &mut w };
+            let mut c = PmCtx {
+                pm: &mut pm,
+                sh: &mut sh,
+                w: &mut w,
+            };
             pm_play_step_sound(&mut c, STEP_SNOW, 0.5);
             // `default:` of the switch is concrete.
             pm_play_step_sound(&mut c, 42, 0.5);
@@ -487,7 +526,10 @@ mod tests {
         // First call: left foot 1, RandomLong 0 -> irand 2 -> "2"; second: left 0 -> irand 0 -> "1".
         assert_eq!(
             w.sounds,
-            [("player/pl_snow2.wav".to_string(), 0.5), ("player/pl_step1.wav".to_string(), 0.5)]
+            [
+                ("player/pl_snow2.wav".to_string(), 0.5),
+                ("player/pl_step1.wav".to_string(), 0.5)
+            ]
         );
     }
 }

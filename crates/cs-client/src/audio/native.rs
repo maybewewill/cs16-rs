@@ -695,9 +695,7 @@ impl AudioEngine {
 
     /// `nosound`: stops the mixer starting new sounds (retail cvar, default 0).
     pub fn set_nosound(&mut self, nosound: bool) {
-        if self.last_nosound != Some(nosound)
-            && self.try_send(AudioCommand::SetNoSound(nosound))
-        {
+        if self.last_nosound != Some(nosound) && self.try_send(AudioCommand::SetNoSound(nosound)) {
             self.last_nosound = Some(nosound);
         }
     }
@@ -1488,7 +1486,11 @@ mod tests {
         assert!(engine.is_wav_cached("ambience/fastdl.wav"));
         // An existing but undecodable file is a remembered failure, not retried every call.
         assert!(vfs.store_download("sound/ambience/junk.wav", b"definitely not a wav"));
-        assert!(engine.load_or_decode_wav(Some(&vfs), "ambience/junk.wav").is_none());
+        assert!(
+            engine
+                .load_or_decode_wav(Some(&vfs), "ambience/junk.wav")
+                .is_none()
+        );
         assert!(!engine.is_wav_cached("ambience/junk.wav"));
     }
 

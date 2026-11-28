@@ -15,7 +15,11 @@ use super::walk::{pm_add_to_touched, pm_check_velocity, pm_clip_velocity};
 /// `PM_AddGravity` (2403-2417): a full gravity step (the toss physics; walking uses the half-step
 /// pair in `walk.rs`).
 pub(crate) fn pm_add_gravity(c: &mut PmCtx<'_>) {
-    let ent_gravity: f32 = if c.pm.gravity != 0.0 { c.pm.gravity } else { 1.0 };
+    let ent_gravity: f32 = if c.pm.gravity != 0.0 {
+        c.pm.gravity
+    } else {
+        1.0
+    };
 
     c.pm.velocity[2] -= ent_gravity * c.pm.movevars.gravity * c.pm.frametime;
     c.pm.velocity[2] += c.pm.basevelocity[2] * c.pm.frametime;
@@ -52,7 +56,9 @@ pub(crate) fn pm_physics_toss(c: &mut PmCtx<'_>) {
     }
 
     // If on ground and not moving, return.
-    if c.pm.onground != -1 && vector_compare(c.pm.basevelocity, Vec3::ZERO) && vector_compare(c.pm.velocity, Vec3::ZERO)
+    if c.pm.onground != -1
+        && vector_compare(c.pm.basevelocity, Vec3::ZERO)
+        && vector_compare(c.pm.velocity, Vec3::ZERO)
     {
         return;
     }
@@ -60,7 +66,10 @@ pub(crate) fn pm_physics_toss(c: &mut PmCtx<'_>) {
     pm_check_velocity(c);
 
     // add gravity
-    if c.pm.movetype != MOVETYPE_FLY && c.pm.movetype != MOVETYPE_BOUNCEMISSILE && c.pm.movetype != MOVETYPE_FLYMISSILE {
+    if c.pm.movetype != MOVETYPE_FLY
+        && c.pm.movetype != MOVETYPE_BOUNCEMISSILE
+        && c.pm.movetype != MOVETYPE_FLYMISSILE
+    {
         pm_add_gravity(c);
     }
 
@@ -111,7 +120,9 @@ pub(crate) fn pm_physics_toss(c: &mut PmCtx<'_>) {
 
         let vel = dot(c.pm.velocity, c.pm.velocity);
 
-        if vel < (30 * 30) as f32 || (c.pm.movetype != MOVETYPE_BOUNCE && c.pm.movetype != MOVETYPE_BOUNCEMISSILE) {
+        if vel < (30 * 30) as f32
+            || (c.pm.movetype != MOVETYPE_BOUNCE && c.pm.movetype != MOVETYPE_BOUNCEMISSILE)
+        {
             c.pm.onground = trace.ent;
             c.pm.velocity = Vec3::ZERO;
         } else {

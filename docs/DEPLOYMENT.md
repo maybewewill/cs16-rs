@@ -150,7 +150,7 @@ API & HTTP endpoints (admin `/api/*` routes are authenticated via `Authorization
 
 ---
 
-## 5. Lobby Invite Links
+## 5. Lobby Invite Links & `cs-master` Signaling
 
 Use the **One-Click Lobby Invite Builder** in `/admin` (or `GET /api/invite?host=<host>&port=27016&room=<code>`) to generate shareable web join links:
 
@@ -163,6 +163,21 @@ Native GoldSrc and `cs-client` players can join directly from console with:
 ```text
 connect play.example.com:27015
 ```
+
+### Standalone Master & WebRTC Signaling Server (`cs-master`)
+
+Run `cs-master` when hosting an external server directory (`--udp`) or HTTP JSON lobby/WebRTC signaling service (`--http`):
+
+```bash
+cargo build --release -p cs-master --bin cs-master
+./target/release/cs-master \
+  --udp 0.0.0.0:27010 \
+  --http 0.0.0.0:27080 \
+  --allow-origin https://play.example.com
+```
+
+- `--allow-origin <origin>` (repeatable, default: none): Explicitly allowlists CORS `Origin` values for the `cs-master` HTTP API (`/servers`, `/lobbies`, `/lobbies/<room>/signal`). Wildcard `Access-Control-Allow-Origin: *` is disabled by default, so you must pass `--allow-origin <origin>` for each browser UI origin (e.g. GitHub Pages or a separately hosted web frontend) that queries `cs-master` cross-origin.
+- Browser WebRTC P2P rooms receive a per-room `signal_token` on `POST /lobbies`, append it to the share link fragment (`#signal_token=<token>`), and authenticate signaling requests with the `X-Lobby-Token` header (`Access-Control-Allow-Headers: Content-Type, Authorization, X-Lobby-Token`).
 
 ---
 

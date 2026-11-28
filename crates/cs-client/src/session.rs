@@ -10,8 +10,8 @@ use std::sync::Arc;
 use cs_clientcore::events::FiredEvent;
 use cs_clientcore::hud::HudState;
 use cs_clientcore::{
-    ConnState, Connection, ConnectionConfig, ConsoleCommand, DemoPlayer,
-    SoundCommand, ViewAngleUpdate, VoiceEvent,
+    ConnState, Connection, ConnectionConfig, ConsoleCommand, DemoPlayer, SoundCommand,
+    ViewAngleUpdate, VoiceEvent,
 };
 use cs_local::{FRAME_SECS, LocalGame, LocalOptions};
 use cs_pm::collision::WorldCollision;
@@ -1091,10 +1091,7 @@ mod tests {
             .iter()
             .find(|e| e.description == "LOADING")
             .expect("a record typed in game still writes the LOADING signon section");
-        assert!(
-            loading.frames.len() > 1,
-            "the spooled signon is in LOADING"
-        );
+        assert!(loading.frames.len() > 1, "the spooled signon is in LOADING");
         let playback = parsed
             .directory
             .iter()

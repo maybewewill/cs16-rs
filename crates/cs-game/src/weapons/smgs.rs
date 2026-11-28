@@ -22,9 +22,9 @@
 //!
 //! The helpers shared with [`super::rifles`] are `pub(super)` here.
 
+use cs_engine::EngineApi;
 use cs_engine::consts::{FL_DUCKING, FL_ONGROUND};
 use cs_engine::event_flags::FEV_NOTHOST;
-use cs_engine::EngineApi;
 use cs_sim::pm::math::angle_vectors;
 use glam::Vec3;
 
@@ -43,11 +43,18 @@ pub(super) struct Stance {
 /// The player's [`Stance`] now.
 pub(super) fn stance(w: &WeaponCtx<'_, '_>) -> Stance {
     let id = w.edict();
-    w.eng.ent(id).map_or(Stance { on_ground: false, ducking: false, speed_2d: 0.0 }, |v| Stance {
-        on_ground: v.flags & FL_ONGROUND != 0,
-        ducking: v.flags & FL_DUCKING != 0,
-        speed_2d: v.velocity.truncate().length(),
-    })
+    w.eng.ent(id).map_or(
+        Stance {
+            on_ground: false,
+            ducking: false,
+            speed_2d: 0.0,
+        },
+        |v| Stance {
+            on_ground: v.flags & FL_ONGROUND != 0,
+            ducking: v.flags & FL_DUCKING != 0,
+            speed_2d: v.velocity.truncate().length(),
+        },
+    )
 }
 
 /// The id of the fire event `name` (`events/mac10.sc`), the `m_usFireMAC10` of the C class.
@@ -163,7 +170,14 @@ impl WeaponBehavior for Mac10 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.15;
         w.weapon.delay_fire = false;
-        w.default_deploy(&*self, "models/v_mac10.mdl", "models/p_mac10.mdl", MAC10_DRAW, "onehanded", true)
+        w.default_deploy(
+            &*self,
+            "models/v_mac10.mdl",
+            "models/p_mac10.mdl",
+            MAC10_DRAW,
+            "onehanded",
+            true,
+        )
     }
 
     /// `CMAC10::PrimaryAttack`: `double` spreads, handed to the `float` parameter.
@@ -219,14 +233,30 @@ fn mac10_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 1, BulletType::Player45acp, MAC10_DAMAGE as i32,
-        MAC10_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        1,
+        BulletType::Player45acp,
+        MAC10_DAMAGE as i32,
+        MAC10_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/mac10.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -283,7 +313,14 @@ impl WeaponBehavior for Tmp {
         w.weapon.accuracy = 0.2;
         w.weapon.shots_fired = 0;
         w.weapon.delay_fire = false;
-        w.default_deploy(&*self, "models/v_tmp.mdl", "models/p_tmp.mdl", TMP_DRAW, "onehanded", true)
+        w.default_deploy(
+            &*self,
+            "models/v_tmp.mdl",
+            "models/p_tmp.mdl",
+            TMP_DRAW,
+            "onehanded",
+            true,
+        )
     }
 
     /// `CTMP::PrimaryAttack`.
@@ -335,14 +372,30 @@ fn tmp_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 1, BulletType::Player9mm, TMP_DAMAGE as i32,
-        TMP_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        1,
+        BulletType::Player9mm,
+        TMP_DAMAGE as i32,
+        TMP_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/tmp.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), true, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        true,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -405,7 +458,14 @@ impl WeaponBehavior for Mp5n {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.0;
         w.weapon.delay_fire = false;
-        w.default_deploy(&*self, "models/v_mp5.mdl", "models/p_mp5.mdl", MP5N_DRAW, "mp5", true)
+        w.default_deploy(
+            &*self,
+            "models/v_mp5.mdl",
+            "models/p_mp5.mdl",
+            MP5N_DRAW,
+            "mp5",
+            true,
+        )
     }
 
     /// `CMP5N::PrimaryAttack`.
@@ -448,8 +508,7 @@ fn mp5n_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     w.weapon.delay_fire = true;
     w.weapon.shots_fired += 1;
     let squared = w.weapon.shots_fired.wrapping_mul(w.weapon.shots_fired);
-    w.weapon.accuracy =
-        (f64::from(squared) / MP5N_ACCURACY_DIVISOR + f64::from(0.45_f32)) as f32;
+    w.weapon.accuracy = (f64::from(squared) / MP5N_ACCURACY_DIVISOR + f64::from(0.45_f32)) as f32;
     if w.weapon.accuracy > 0.75 {
         w.weapon.accuracy = 0.75;
     }
@@ -467,14 +526,30 @@ fn mp5n_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 1, BulletType::Player9mm, MP5N_DAMAGE as i32,
-        MP5N_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        1,
+        BulletType::Player9mm,
+        MP5N_DAMAGE as i32,
+        MP5N_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/mp5n.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -535,7 +610,14 @@ impl WeaponBehavior for Ump45 {
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         w.weapon.accuracy = 0.0;
         w.weapon.delay_fire = false;
-        w.default_deploy(&*self, "models/v_ump45.mdl", "models/p_ump45.mdl", UMP45_DRAW, "carbine", true)
+        w.default_deploy(
+            &*self,
+            "models/v_ump45.mdl",
+            "models/p_ump45.mdl",
+            UMP45_DRAW,
+            "carbine",
+            true,
+        )
     }
 
     /// `CUMP45::PrimaryAttack`.
@@ -591,14 +673,30 @@ fn ump45_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 1, BulletType::Player45acp, UMP45_DAMAGE as i32,
-        UMP45_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        1,
+        BulletType::Player45acp,
+        UMP45_DAMAGE as i32,
+        UMP45_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/ump45.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), false, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        false,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);
@@ -661,7 +759,14 @@ impl WeaponBehavior for P90 {
         w.weapon.shots_fired = 0;
         w.weapon.delay_fire = false;
         w.weapon.accuracy = 0.2;
-        w.default_deploy(&*self, "models/v_p90.mdl", "models/p_p90.mdl", P90_DRAW, "carbine", true)
+        w.default_deploy(
+            &*self,
+            "models/v_p90.mdl",
+            "models/p_p90.mdl",
+            P90_DRAW,
+            "carbine",
+            true,
+        )
     }
 
     /// `CP90::PrimaryAttack`: the middle case is a speed over 170 (not "moving").
@@ -721,14 +826,30 @@ fn p90_fire(w: &mut WeaponCtx<'_, '_>, spread: f32, cycle_time: f32) {
     let edict = w.edict();
     let seed = w.player().random_seed;
     let dir = w.fire_bullets3(
-        src, aiming, spread, 8192.0, 1, BulletType::Player57mm, P90_DAMAGE as i32,
-        P90_RANGE_MODIFER, Some(edict), false, seed,
+        src,
+        aiming,
+        spread,
+        8192.0,
+        1,
+        BulletType::Player57mm,
+        P90_DAMAGE as i32,
+        P90_RANGE_MODIFER,
+        Some(edict),
+        false,
+        seed,
     );
 
     let punch = punch(w);
     let event = event_index(w, "events/p90.sc");
     w.playback_event(
-        FEV_NOTHOST, event, dir.x, dir.y, int_x100(punch.x), int_x100(punch.y), true, false,
+        FEV_NOTHOST,
+        event,
+        dir.x,
+        dir.y,
+        int_x100(punch.x),
+        int_x100(punch.y),
+        true,
+        false,
     );
 
     w.weapon.next_primary_attack = w.get_next_attack_delay(cycle_time);

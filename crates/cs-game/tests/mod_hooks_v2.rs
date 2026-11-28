@@ -114,7 +114,14 @@ impl CsHookSink for RecordingSink {
                 assert!(mod_hooks::set_user_defuser(g, eng, 0, true));
                 assert!(mod_hooks::set_user_nvg(g, eng, 0, true));
                 assert!(mod_hooks::set_player_gravity(eng, 0, 0.5));
-                assert!(mod_hooks::set_player_rendering(eng, 0, 19, [255, 0, 0], 0, 20));
+                assert!(mod_hooks::set_player_rendering(
+                    eng,
+                    0,
+                    19,
+                    [255, 0, 0],
+                    0,
+                    20
+                ));
                 let p = g.players[0].as_ref().unwrap();
                 assert_eq!(p.money, 12345);
                 assert!(p.silent_footsteps);
@@ -249,7 +256,11 @@ impl CsHookSink for RecordingSink {
         ctx: &mut PlayerKilledCtx,
     ) -> HookAction {
         if phase == HookPhase::Post {
-            self.rec.lock().unwrap().kills.push((ctx.killer, ctx.victim));
+            self.rec
+                .lock()
+                .unwrap()
+                .kills
+                .push((ctx.killer, ctx.victim));
         }
         HookAction::Continue
     }

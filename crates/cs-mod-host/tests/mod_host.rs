@@ -28,7 +28,12 @@ use cs_sim::walk_game::WalkGame;
 use cs_transport::{LoopbackHub, PeerAddr};
 use cs_vfs::Vfs;
 
-fn make_pkg(id: &str, toml_extra: &str, server_wat: Option<&str>, client_wat: Option<&str>) -> LoadedPackage {
+fn make_pkg(
+    id: &str,
+    toml_extra: &str,
+    server_wat: Option<&str>,
+    client_wat: Option<&str>,
+) -> LoadedPackage {
     let manifest = ModManifest::parse_toml(&format!(
         "id = \"{id}\"\nversion = \"1.0.0\"\napi_version = 1\n{toml_extra}"
     ))
@@ -100,10 +105,20 @@ fn wasmi_runtime_enforces_fuel_and_memory_limits_and_isolates_faults() {
         )
     "#;
 
-    host.load_package(make_pkg("looper", "fuel_per_frame = 2000\n", Some(loop_wat), None))
-        .unwrap();
-    host.load_package(make_pkg("oomer", "max_memory_bytes = 262144\n", Some(oom_wat), None))
-        .unwrap();
+    host.load_package(make_pkg(
+        "looper",
+        "fuel_per_frame = 2000\n",
+        Some(loop_wat),
+        None,
+    ))
+    .unwrap();
+    host.load_package(make_pkg(
+        "oomer",
+        "max_memory_bytes = 262144\n",
+        Some(oom_wat),
+        None,
+    ))
+    .unwrap();
     host.load_package(make_pkg(
         "healthy",
         "permissions = [\"messages\"]\n",
@@ -217,16 +232,33 @@ impl ModInstance for MockInst {
             ..Default::default()
         })
     }
-    fn call_timer(&mut self, _: i32, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_timer(
+        &mut self,
+        _: i32,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_hud(&mut self, _: i32, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_hud(
+        &mut self,
+        _: i32,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_usermsg(&mut self, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_usermsg(
+        &mut self,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
-    fn call_client_input(&mut self, _: i32, _: bool, _: &ModExecContext<'_>) -> Result<ModCallOutcome, RuntimeError> {
+    fn call_client_input(
+        &mut self,
+        _: i32,
+        _: bool,
+        _: &ModExecContext<'_>,
+    ) -> Result<ModCallOutcome, RuntimeError> {
         Ok(ModCallOutcome::default())
     }
     fn memory_bytes(&self) -> usize {
@@ -237,14 +269,21 @@ impl ModRuntime for MockRuntime {
     fn name(&self) -> &'static str {
         "mock-jit"
     }
-    fn instantiate(&self, _: &str, _: &[u8], _: Permissions, _: usize) -> Result<Box<dyn ModInstance>, RuntimeError> {
+    fn instantiate(
+        &self,
+        _: &str,
+        _: &[u8],
+        _: Permissions,
+        _: usize,
+    ) -> Result<Box<dyn ModInstance>, RuntimeError> {
         Ok(Box::new(MockInst))
     }
 }
 
 #[test]
 fn custom_mod_runtime_trait_seam_plugs_into_host() {
-    let mut host = ServerModHost::with_runtime(Box::new(MockRuntime), Box::new(MemoryStorage::default()));
+    let mut host =
+        ServerModHost::with_runtime(Box::new(MockRuntime), Box::new(MemoryStorage::default()));
     let mut pkg = LoadedPackage {
         manifest: ModManifest::parse_toml("id = \"jit_demo\"\nversion = \"1.0\"\n").unwrap(),
         source_path: None,
@@ -347,10 +386,7 @@ fn hookchains_run_pre_post_and_support_override_and_supercede() {
         .unwrap();
 
     let ents = vec![cs_assets::bsp::Entity {
-        properties: vec![(
-            "classname".to_string(),
-            "blocked_entity".to_string(),
-        )],
+        properties: vec![("classname".to_string(), "blocked_entity".to_string())],
     }];
     let mut server = Server::new(
         ServerConfig::default(),
@@ -446,7 +482,11 @@ fn package_loader_resolves_deps_and_hot_reloads_mods() {
         "id = \"base_mod\"\nversion = \"1.0.0\"\napi_version = 1\nside = \"server\"\nentry_server = \"server.wat\"\n",
     )
     .unwrap();
-    std::fs::write(dep_dir.join("server.wat"), "(module (func (export \"cs_mod_init\") (result i32) (i32.const 0)))").unwrap();
+    std::fs::write(
+        dep_dir.join("server.wat"),
+        "(module (func (export \"cs_mod_init\") (result i32) (i32.const 0)))",
+    )
+    .unwrap();
 
     // Child mod packaged as `.csmod` depending on `base_mod`
     let child_zip = CsModArchive::write_zip([
@@ -530,10 +570,15 @@ fn client_wasm_mod_draws_hud_and_handles_custom_usermsg_and_input() {
     let cmds = client_host.render_hud(16, 80, 100, 16000);
     assert_eq!(cmds.len(), 3);
     assert!(matches!(&cmds[0], HudDrawCmd::Panel { title, .. } if title == "MOD STATUS"));
-    assert!(matches!(&cmds[1], HudDrawCmd::ProgressBar { fraction, .. } if (*fraction - 0.8).abs() < 0.01));
+    assert!(
+        matches!(&cmds[1], HudDrawCmd::ProgressBar { fraction, .. } if (*fraction - 0.8).abs() < 0.01)
+    );
 
     assert_eq!(client_host.on_input(74, true), HookAction::Handled);
-    assert_eq!(client_host.take_execs(), vec!["say hello_from_mod".to_string()]);
+    assert_eq!(
+        client_host.take_execs(),
+        vec!["say hello_from_mod".to_string()]
+    );
 }
 
 #[test]
@@ -553,7 +598,8 @@ fn auto_download_verifies_sha256_enforces_prompt_and_skips_original_clients() {
         None,
         Some(client_wat),
     );
-    pkg.assets.insert("sprites/mod_flag.txt".to_string(), b"downloaded".to_vec());
+    pkg.assets
+        .insert("sprites/mod_flag.txt".to_string(), b"downloaded".to_vec());
     pkg.build_client_bundle().unwrap();
 
     let mut host = ServerModHost::new();
@@ -638,14 +684,23 @@ fn auto_download_verifies_sha256_enforces_prompt_and_skips_original_clients() {
     // Mod-capable client approved, downloaded chunks, verified SHA-256, mounted assets, and rendered HUD!
     let errs_diag = transfer.take_errors();
     let pending_diag = transfer.pending_approvals();
-    let mod_msgs: Vec<String> = mod_conn.fx().hud.user_messages.values().map(|u| u.name.clone()).collect();
+    let mod_msgs: Vec<String> = mod_conn
+        .fx()
+        .hud
+        .user_messages
+        .values()
+        .map(|u| u.name.clone())
+        .collect();
     assert_eq!(
         client_host.status("hud_dl"),
         Some(&ClientModStatus::Active),
         "errs={errs_diag:?} pending={pending_diag:?} usermsgs={mod_msgs:?} raw_unknown={:?}",
         mod_conn.fx().hud.unknown_messages
     );
-    assert_eq!(vfs.read_bytes("sprites/mod_flag.txt").unwrap(), b"downloaded");
+    assert_eq!(
+        vfs.read_bytes("sprites/mod_flag.txt").unwrap(),
+        b"downloaded"
+    );
     assert_eq!(client_host.render_hud(16, 100, 100, 800).len(), 1);
 
     // Tampered download SHA-256 check
@@ -674,7 +729,10 @@ fn auto_download_verifies_sha256_enforces_prompt_and_skips_original_clients() {
     .unwrap();
     bad_transfer.ingest_usermsg("CsModChunk", &chunk_pkt, &mut bad_host, None);
     let errs = bad_transfer.take_errors();
-    assert!(matches!(errs.as_slice(), [TransferError::ShaMismatch { .. }]));
+    assert!(matches!(
+        errs.as_slice(),
+        [TransferError::ShaMismatch { .. }]
+    ));
 }
 
 #[test]

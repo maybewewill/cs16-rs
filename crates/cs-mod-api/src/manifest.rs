@@ -281,7 +281,11 @@ impl ModManifest {
             return Err(ManifestError::UnsupportedApiVersion(api_version));
         }
 
-        for p in entry_server.iter().chain(entry_client.iter()).chain(assets.iter()) {
+        for p in entry_server
+            .iter()
+            .chain(entry_client.iter())
+            .chain(assets.iter())
+        {
             if !is_safe_rel_path(p) {
                 return Err(ManifestError::UnsafePath(p.clone()));
             }
@@ -327,7 +331,10 @@ impl ModManifest {
             s.push_str(&format!("entry_client = \"{}\"\n", escape_toml(e)));
         }
         if !self.dependencies.is_empty() {
-            s.push_str(&format!("dependencies = {}\n", fmt_str_array(&self.dependencies)));
+            s.push_str(&format!(
+                "dependencies = {}\n",
+                fmt_str_array(&self.dependencies)
+            ));
         }
         let mut perm_names: Vec<String> = self
             .permissions
@@ -690,8 +697,8 @@ mod tests {
         let round = ModManifest::parse_toml(&m.to_toml()).unwrap();
         assert_eq!(round, m);
 
-        let v2 = ModManifest::parse_toml("id = \"vip\"\nversion = \"2.0\"\napi_version = 2\n")
-            .unwrap();
+        let v2 =
+            ModManifest::parse_toml("id = \"vip\"\nversion = \"2.0\"\napi_version = 2\n").unwrap();
         assert_eq!(v2.api_version, 2);
 
         let bad_abi = "id = \"x\"\nversion = \"1.0\"\napi_version = 99\n";

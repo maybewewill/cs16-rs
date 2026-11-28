@@ -13,10 +13,10 @@ use cs_assets::bsp::Entity;
 use cs_cvar::CVarRegistry;
 use cs_engine::consts::{SOLID_NOT, SOLID_TRIGGER};
 use cs_engine::{EdictId, EngineApi, Server, ServerConfig};
+use cs_game::CsGame;
 use cs_game::buy::{SIGNAL_BOMB, SIGNAL_BUY, SIGNAL_ESCAPE, SIGNAL_RESCUE, SIGNAL_VIPSAFETY};
 use cs_game::player::{DEAD_NO, Team};
 use cs_game::zones::MapInfo;
-use cs_game::CsGame;
 use cs_proto48::delta::DeltaRegistry;
 use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
@@ -104,7 +104,9 @@ fn with_player<T>(b: &Bench, f: impl FnOnce(&cs_game::player::Player) -> T) -> T
 }
 
 fn set_player(b: &mut Bench, f: impl FnOnce(&mut cs_game::player::Player)) {
-    f(b.server.game_mut().game.state_mut().players[0].as_mut().unwrap());
+    f(b.server.game_mut().game.state_mut().players[0]
+        .as_mut()
+        .unwrap());
 }
 
 fn signals(b: &Bench) -> u8 {
@@ -213,7 +215,10 @@ fn zones_raise_their_signals_and_icons() {
     );
     assert!(!with_player(&b, |p| p.escaped));
     let id = b.run(|_, eng| eng.client_edict(0));
-    assert_eq!(b.run(move |_, eng| eng.ent(id).unwrap().solid), cs_engine::consts::SOLID_SLIDEBOX);
+    assert_eq!(
+        b.run(move |_, eng| eng.ent(id).unwrap().solid),
+        cs_engine::consts::SOLID_SLIDEBOX
+    );
 }
 
 #[test]
@@ -294,7 +299,10 @@ fn map_flags_as_check_map_conditions() {
         [true, false, false, false, false]
     );
     assert_eq!(
-        flags_of(&[zone("info_bomb_target", "0 0 0"), zone("func_bomb_target", "0 0 0")]),
+        flags_of(&[
+            zone("info_bomb_target", "0 0 0"),
+            zone("func_bomb_target", "0 0 0")
+        ]),
         [true, true, false, false, false]
     );
     assert_eq!(
@@ -302,7 +310,10 @@ fn map_flags_as_check_map_conditions() {
         [false, false, true, false, false]
     );
     // The legacy `info_hostage_rescue` does not make a rescue zone.
-    assert_eq!(flags_of(&[zone("info_hostage_rescue", "0 0 0")]), [false; 5]);
+    assert_eq!(
+        flags_of(&[zone("info_hostage_rescue", "0 0 0")]),
+        [false; 5]
+    );
     assert_eq!(
         flags_of(&[zone("func_escapezone", "0 0 0")]),
         [false, false, false, true, false]
@@ -348,12 +359,27 @@ fn map_parameters_buying_and_bombradius() {
     // The entity's own defaults.
     assert_eq!(rules_of(&[params(&[])]), (500.0, false, false));
     // `buying`: 0 everyone, 1 only CTs, 2 only Ts, 3 no one, anything else everyone.
-    assert_eq!(rules_of(&[params(&[("buying", "0")])]), (500.0, false, false));
-    assert_eq!(rules_of(&[params(&[("buying", "1")])]), (500.0, false, true));
-    assert_eq!(rules_of(&[params(&[("buying", "2")])]), (500.0, true, false));
+    assert_eq!(
+        rules_of(&[params(&[("buying", "0")])]),
+        (500.0, false, false)
+    );
+    assert_eq!(
+        rules_of(&[params(&[("buying", "1")])]),
+        (500.0, false, true)
+    );
+    assert_eq!(
+        rules_of(&[params(&[("buying", "2")])]),
+        (500.0, true, false)
+    );
     assert_eq!(rules_of(&[params(&[("buying", "3")])]), (500.0, true, true));
-    assert_eq!(rules_of(&[params(&[("buying", "4")])]), (500.0, false, false));
-    assert_eq!(rules_of(&[params(&[("buying", "-1")])]), (500.0, false, false));
+    assert_eq!(
+        rules_of(&[params(&[("buying", "4")])]),
+        (500.0, false, false)
+    );
+    assert_eq!(
+        rules_of(&[params(&[("buying", "-1")])]),
+        (500.0, false, false)
+    );
     // `bombradius` is read as an integer and is at most 2048.
     assert_eq!(rules_of(&[params(&[("bombradius", "1500")])]).0, 1500.0);
     assert_eq!(rules_of(&[params(&[("bombradius", "2048")])]).0, 2048.0);
@@ -371,8 +397,14 @@ fn map_parameters_refuse_purchases_of_the_team_kept_out() {
     // A buy zone for each team round their spawn points; only the terrorists may buy.
     let mut map = stub_spawns();
     map.push(params(&[("buying", "2")]));
-    map.push(entity(&[("classname", "func_buyzone"), ("origin", "200 0 0")]));
-    map.push(entity(&[("classname", "func_buyzone"), ("origin", "-200 0 0")]));
+    map.push(entity(&[
+        ("classname", "func_buyzone"),
+        ("origin", "200 0 0"),
+    ]));
+    map.push(entity(&[
+        ("classname", "func_buyzone"),
+        ("origin", "-200 0 0"),
+    ]));
     let mut b = bench(map);
     for (team, vest_origin, cant_buy) in [
         (Team::Ct, Vec3::new(200.0, 0.0, 0.0), true),
@@ -403,7 +435,10 @@ fn map_parameters_refuse_purchases_of_the_team_kept_out() {
         game.restart_round_now(eng);
     });
     let r = &b.server.game().game.state().rules;
-    assert_eq!((r.bomb_radius(), r.ct_cant_buy(), r.t_cant_buy()), (700.0, true, true));
+    assert_eq!(
+        (r.bomb_radius(), r.ct_cant_buy(), r.t_cant_buy()),
+        (700.0, true, true)
+    );
 }
 
 /// A probe of `team` in a buy zone of a stub map with `extra` entities, that tries `vest`: the
@@ -411,7 +446,10 @@ fn map_parameters_refuse_purchases_of_the_team_kept_out() {
 fn try_vest(extra: Vec<Entity>, team: Team, vip: bool) -> (i32, Vec<String>) {
     let mut map = stub_spawns();
     map.extend(extra);
-    map.push(entity(&[("classname", "func_buyzone"), ("origin", "200 0 0")]));
+    map.push(entity(&[
+        ("classname", "func_buyzone"),
+        ("origin", "200 0 0"),
+    ]));
     let mut b = bench(map);
     spawn_at(&mut b, team, Vec3::new(200.0, 0.0, 0.0));
     set_player(&mut b, |p| {
@@ -428,7 +466,10 @@ fn try_vest(extra: Vec<Entity>, team: Team, vip: bool) -> (i32, Vec<String>) {
 
 #[test]
 fn buying_3_refuses_both_teams() {
-    for (team, text) in [(Team::Ct, "#CT_cant_buy"), (Team::Terrorist, "#Terrorist_cant_buy")] {
+    for (team, text) in [
+        (Team::Ct, "#CT_cant_buy"),
+        (Team::Terrorist, "#Terrorist_cant_buy"),
+    ] {
         let (money, told) = try_vest(vec![params(&[("buying", "3")])], team, false);
         assert_eq!(money, 16000, "{team:?} bought");
         assert_eq!(told, [text]);
@@ -438,7 +479,10 @@ fn buying_3_refuses_both_teams() {
 #[test]
 fn buying_1_refuses_the_terrorists_only() {
     let (money, told) = try_vest(vec![params(&[("buying", "1")])], Team::Terrorist, false);
-    assert_eq!((money, told), (16000, vec!["#Terrorist_cant_buy".to_string()]));
+    assert_eq!(
+        (money, told),
+        (16000, vec!["#Terrorist_cant_buy".to_string()])
+    );
     let (money, told) = try_vest(vec![params(&[("buying", "1")])], Team::Ct, false);
     assert!(money < 16000, "{told:?}");
 }
@@ -464,7 +508,10 @@ fn a_terrorist_in_a_vip_safety_zone_is_told_once_what_it_is() {
             .collect()
     };
     let texts = hints(&b);
-    assert!(texts.contains(&"#Hint_terrorist_vip_zone".to_string()), "{texts:?}");
+    assert!(
+        texts.contains(&"#Hint_terrorist_vip_zone".to_string()),
+        "{texts:?}"
+    );
     // Leaving and coming back does not repeat it (`DHF_IN_VIPSAFETY_ZONE`).
     b.probe.clear_messages();
     place(&mut b, NOWHERE);
@@ -498,7 +545,10 @@ fn bomb_target_use_fires_targets() {
         b.run(|_, eng| {
             eng.entity_ids()
                 .into_iter()
-                .filter(|id| eng.ent(*id).is_some_and(|v| v.classname == "test_use_counter"))
+                .filter(|id| {
+                    eng.ent(*id)
+                        .is_some_and(|v| v.classname == "test_use_counter")
+                })
                 .map(|id| eng.ent(id).unwrap().health)
                 .collect()
         })
@@ -530,7 +580,10 @@ fn old_zone_fallbacks_without_entities() {
     // The player has no bomb: the icon `BombTargetFlash_Set` sends is a hide (`SetBombIcon`),
     // never a show.
     let c4 = icons(&b, "c4");
-    assert!(!c4.is_empty() && c4.iter().all(|i| *i == (STATUSICON_HIDE, None)), "{c4:?}");
+    assert!(
+        !c4.is_empty() && c4.iter().all(|i| *i == (STATUSICON_HIDE, None)),
+        "{c4:?}"
+    );
     place(&mut b, BOMB_AT + Vec3::new(257.0, 0.0, 0.0));
     settle(&mut b);
     assert_eq!(signals(&b) & SIGNAL_BOMB, 0);
@@ -603,7 +656,10 @@ fn cs_office_edict_numbers_as_hlds() {
     assert_eq!(hlds.len(), 218);
     let only_hlds: Vec<u16> = hlds.difference(&ours).copied().collect();
     let only_ours: Vec<u16> = ours.difference(&hlds).copied().collect();
-    assert!(only_hlds.is_empty(), "missing from ours vs HLDS: {only_hlds:?}");
+    assert!(
+        only_hlds.is_empty(),
+        "missing from ours vs HLDS: {only_hlds:?}"
+    );
     assert!(only_ours.is_empty(), "extra in ours vs HLDS: {only_ours:?}");
     assert_eq!(ours, hlds);
 }
@@ -631,7 +687,10 @@ fn gap_067_an_observer_does_not_escape_or_collect_the_vip_reward() {
     spectator(&mut b, true);
     place(&mut b, ESCAPE_AT);
     b.step(5);
-    assert!(!with_player(&b, |p| p.escaped), "an observer does not escape");
+    assert!(
+        !with_player(&b, |p| p.escaped),
+        "an observer does not escape"
+    );
     spectator(&mut b, false);
     place(&mut b, NOWHERE);
     b.step(2);
@@ -650,7 +709,11 @@ fn gap_067_an_observer_does_not_escape_or_collect_the_vip_reward() {
     b.step(10);
     assert!(!with_player(&b, |p| p.escaped));
     assert_eq!(with_player(&b, |p| p.money), 1000);
-    assert_eq!(signals(&b) & SIGNAL_VIPSAFETY, 0, "an observer does not signal the zone");
+    assert_eq!(
+        signals(&b) & SIGNAL_VIPSAFETY,
+        0,
+        "an observer does not signal the zone"
+    );
     spectator(&mut b, false);
     place(&mut b, NOWHERE);
     b.step(2);

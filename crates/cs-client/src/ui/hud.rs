@@ -199,7 +199,8 @@ pub fn radar_is_bomb_or_vip_blip(attrib: u8, local_team: Option<&str>) -> bool {
         Some(t) if t.eq_ignore_ascii_case("SPECTATOR") => 3,
         _ => 0,
     };
-    (attrib & 2 != 0 && team_number < 2) || (attrib & 4 != 0 && (team_number == 2 || team_number == 0))
+    (attrib & 2 != 0 && team_number < 2)
+        || (attrib & 4 != 0 && (team_number == 2 || team_number == 0))
 }
 
 /// Filter active killfeed notices by `hud_deathnotice_time` (`client.dll` `FUN_10047d70`, `FUN_10048270`),
@@ -370,14 +371,14 @@ impl HudSprites {
             }
         }
 
-        let mut weapon_txt_stems: std::collections::BTreeSet<String> = WEAPON_CARD_FILES
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let mut weapon_txt_stems: std::collections::BTreeSet<String> =
+            WEAPON_CARD_FILES.iter().map(|s| (*s).to_string()).collect();
         for fname in vfs.list_dir("sprites", Some("txt")) {
             let lower = fname.to_ascii_lowercase();
             if lower.starts_with("weapon_")
-                && let Some(stem) = fname.strip_suffix(".txt").or_else(|| fname.strip_suffix(".TXT"))
+                && let Some(stem) = fname
+                    .strip_suffix(".txt")
+                    .or_else(|| fname.strip_suffix(".TXT"))
             {
                 weapon_txt_stems.insert(stem.to_string());
             }
@@ -667,7 +668,9 @@ impl HudSprites {
 
     /// Hud sprite names of one `hud.txt` resolution in file order (test/diagnostic access).
     pub fn sprite_order_for(&self, resolution: u32) -> &[String] {
-        self.sprite_order.get(&resolution).map_or(&[], Vec::as_slice)
+        self.sprite_order
+            .get(&resolution)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Retail `gHUD.m_iFontHeight` (`CHud::VidInit` `0x100512db..0x10051473`): height of
@@ -2654,8 +2657,7 @@ fn draw_cs16_hud_impl(
             };
             let a = (alpha_f.clamp(0.0, 1.0) * 255.0) as u8;
             let col = Color32::from_rgba_unmultiplied(c1[0], c1[1], c1[2], a);
-            let col2 =
-                Color32::from_rgba_unmultiplied(te.color2[0], te.color2[1], te.color2[2], a);
+            let col2 = Color32::from_rgba_unmultiplied(te.color2[0], te.color2[1], te.color2[2], a);
             let lines = msg.split('\n').count();
             let (anchor_x, left) = message_anchor_x(screen, te.position[0]);
             let y0 = message_first_line_y(screen, te.position[1], lines, line_h);
@@ -3084,7 +3086,10 @@ fn message_anchor_x(screen: Rect, x_frac: f32) -> (f32, bool) {
     if x_frac < 0.0 {
         (screen.center().x, false)
     } else {
-        (screen.left() + screen.width() * x_frac.clamp(0.0, 1.0), true)
+        (
+            screen.left() + screen.width() * x_frac.clamp(0.0, 1.0),
+            true,
+        )
     }
 }
 
@@ -4283,11 +4288,7 @@ mod tests {
         assert!(filter_active_chat_entries(&chat, Some(&chat_times), 10.0, -1.0).is_empty());
     }
 
-    fn radar_fill_colors(
-        hud: &mut HudState,
-        local_team: &str,
-        eye: Vec3,
-    ) -> Vec<Color32> {
+    fn radar_fill_colors(hud: &mut HudState, local_team: &str, eye: Vec3) -> Vec<Color32> {
         let names = BTreeMap::new();
         let owned = HashSet::new();
         let view = HudView {
@@ -4352,20 +4353,35 @@ mod tests {
             hud.radar.insert(slot, Vec3::new(x, 0.0, 0.0));
         }
         let t_view = radar_fill_colors(&mut hud, "TERRORIST", Vec3::ZERO);
-        assert_eq!(t_view.iter().filter(|c| **c == violet).count(), 1, "one live teammate");
-        assert_eq!(t_view.iter().filter(|c| **c == red).count(), 1, "bomb carrier is red");
+        assert_eq!(
+            t_view.iter().filter(|c| **c == violet).count(),
+            1,
+            "one live teammate"
+        );
+        assert_eq!(
+            t_view.iter().filter(|c| **c == red).count(),
+            1,
+            "bomb carrier is red"
+        );
 
         // The CT viewer never sees the T bomb carrier or T players (not on the same team).
         let ct_view = radar_fill_colors(&mut hud, "CT", Vec3::ZERO);
         assert_eq!(ct_view.iter().filter(|c| **c == red).count(), 0);
-        assert_eq!(ct_view.iter().filter(|c| **c == violet).count(), 1, "only the CT mate");
+        assert_eq!(
+            ct_view.iter().filter(|c| **c == violet).count(),
+            1,
+            "only the CT mate"
+        );
 
         // A dropped (not planted) C4 blip is Terrorist-only.
         hud.radar.clear();
         hud.bomb = Some((Vec3::new(50.0, 0.0, 0.0), false));
         let ct_bomb = radar_fill_colors(&mut hud, "CT", Vec3::ZERO);
         let t_bomb = radar_fill_colors(&mut hud, "TERRORIST", Vec3::ZERO);
-        assert!(t_bomb.len() > ct_bomb.len(), "the T radar draws an extra C4 blip");
+        assert!(
+            t_bomb.len() > ct_bomb.len(),
+            "the T radar draws an extra C4 blip"
+        );
     }
 
     #[test]
@@ -4617,7 +4633,10 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let loaded = HudSprites::load(&ctx, &vfs);
-        assert!(loaded.has_sheet("crosshairs"), "crosshairs.spr from hud.txt");
+        assert!(
+            loaded.has_sheet("crosshairs"),
+            "crosshairs.spr from hud.txt"
+        );
         assert!(loaded.has_sheet("320hud3"), "320hud3.spr from hud.txt");
         assert!(loaded.has_sheet("320hud4"), "320hud4.spr from hud.txt");
         for entry in load_hud_txt(&vfs).expect("retail hud.txt parses") {
@@ -4726,9 +4745,18 @@ mod tests {
         assert_eq!(plate_rects[0].1, voice_team_bg_color(Some("CT")));
         assert_eq!(plate_rects[1].1, voice_team_bg_color(Some("TERRORIST")));
         assert_eq!(plate_rects[2].1, voice_team_bg_color(Some("SPECTATOR")));
-        assert_eq!(plate_rects[0].1, Color32::from_rgba_unmultiplied(153, 204, 255, 180));
-        assert_eq!(plate_rects[1].1, Color32::from_rgba_unmultiplied(255, 64, 64, 180));
-        assert_eq!(plate_rects[2].1, Color32::from_rgba_unmultiplied(204, 204, 204, 180));
+        assert_eq!(
+            plate_rects[0].1,
+            Color32::from_rgba_unmultiplied(153, 204, 255, 180)
+        );
+        assert_eq!(
+            plate_rects[1].1,
+            Color32::from_rgba_unmultiplied(255, 64, 64, 180)
+        );
+        assert_eq!(
+            plate_rects[2].1,
+            Color32::from_rgba_unmultiplied(204, 204, 204, 180)
+        );
 
         // Untinted 16x16 speaker4 icons + white text with 3 trailing spaces (`0x100cbf00`).
         assert_eq!(speaker_icon_rects.len(), 3);
@@ -4840,9 +4868,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Mesh(m) if m.texture_id == local.id() => {
-                    Some(m.calc_bounds())
-                }
+                egui::epaint::Shape::Mesh(m) if m.texture_id == local.id() => Some(m.calc_bounds()),
                 _ => None,
             })
             .expect("320x240 local talking must paint icntlk_pl.tga");

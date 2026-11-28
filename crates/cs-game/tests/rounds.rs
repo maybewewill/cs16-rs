@@ -97,9 +97,9 @@ fn said(b: &Bench, dest: u8, text: &str) -> bool {
 }
 
 fn audio(b: &Bench, code: &str) -> bool {
-    b.messages().iter().any(
-        |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code == code),
-    )
+    b.messages()
+        .iter()
+        .any(|m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code == code))
 }
 
 /// Seconds left on the round clock.
@@ -405,7 +405,10 @@ fn restart_round_cvar() {
 fn cycle(maps: &[&str]) -> Vfs {
     let mut files = vec![(
         "mapcycle.txt".to_string(),
-        maps.iter().map(|m| format!("{m}\n")).collect::<String>().into_bytes(),
+        maps.iter()
+            .map(|m| format!("{m}\n"))
+            .collect::<String>()
+            .into_bytes(),
     )];
     files.extend(maps.iter().map(|m| (format!("maps/{m}.bsp"), Vec::new())));
     Vfs::from_memory(files)
@@ -571,22 +574,49 @@ fn leaving_players_end_the_round_as_regamedll() {
             if message == "#Game_disconnected" && params.len() == 1)
     });
     let attrib = position(&b, "leaver ScoreAttrib", |m| {
-        matches!(m, CsUserMsg::ScoreAttrib { player_id: 2, flags: 1 })
+        matches!(
+            m,
+            CsUserMsg::ScoreAttrib {
+                player_id: 2,
+                flags: 1
+            }
+        )
     });
     let info = position(&b, "leaver ScoreInfo", |m| {
-        matches!(m, CsUserMsg::ScoreInfo { player_id: 2, frags: 0, deaths: 0, class_id: 0, team_id: 0 })
+        matches!(
+            m,
+            CsUserMsg::ScoreInfo {
+                player_id: 2,
+                frags: 0,
+                deaths: 0,
+                class_id: 0,
+                team_id: 0
+            }
+        )
     });
-    let team = position(&b, "leaver TeamInfo", |m| {
-        matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "UNASSIGNED")
-    });
-    let win_audio = position(&b, "ctwin", |m| {
-        matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code == "%!MRAD_ctwin")
-    });
-    let win_text = position(&b, "#CTs_Win", |m| {
-        matches!(m, CsUserMsg::TextMsg { message, .. } if message == "#CTs_Win")
-    });
-    assert!(attrib < notice && notice < info && info < team, "{notice} {attrib} {info} {team}");
-    assert!(team < win_audio && team < win_text, "{team} {win_audio} {win_text}");
+    let team = position(
+        &b,
+        "leaver TeamInfo",
+        |m| matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "UNASSIGNED"),
+    );
+    let win_audio = position(
+        &b,
+        "ctwin",
+        |m| matches!(m, CsUserMsg::SendAudio { audio_code, .. } if audio_code == "%!MRAD_ctwin"),
+    );
+    let win_text = position(
+        &b,
+        "#CTs_Win",
+        |m| matches!(m, CsUserMsg::TextMsg { message, .. } if message == "#CTs_Win"),
+    );
+    assert!(
+        attrib < notice && notice < info && info < team,
+        "{notice} {attrib} {info} {team}"
+    );
+    assert!(
+        team < win_audio && team < win_text,
+        "{team} {win_audio} {win_text}"
+    );
 
     // The last counter-terrorist leaves in the middle of a round: it is dormant, so the
     // terrorists do not win anything; `NeededPlayersCheck` finds nobody on the other side, the
@@ -622,14 +652,27 @@ fn the_last_ct_leaving_a_one_on_one_wins_nothing() {
     // `CheckWinConditions` is the last thing `ClientDisconnected` does: the scoreboard line and
     // the team went out before `#Game_scoring`.
     let info = position(&b, "leaver ScoreInfo", |m| {
-        matches!(m, CsUserMsg::ScoreInfo { player_id: 2, frags: 0, deaths: 0, class_id: 0, team_id: 0 })
+        matches!(
+            m,
+            CsUserMsg::ScoreInfo {
+                player_id: 2,
+                frags: 0,
+                deaths: 0,
+                class_id: 0,
+                team_id: 0
+            }
+        )
     });
-    let team = position(&b, "leaver TeamInfo", |m| {
-        matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "UNASSIGNED")
-    });
-    let scoring = position(&b, "#Game_scoring", |m| {
-        matches!(m, CsUserMsg::TextMsg { dest: 2, message, .. } if message == "#Game_scoring")
-    });
+    let team = position(
+        &b,
+        "leaver TeamInfo",
+        |m| matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "UNASSIGNED"),
+    );
+    let scoring = position(
+        &b,
+        "#Game_scoring",
+        |m| matches!(m, CsUserMsg::TextMsg { dest: 2, message, .. } if message == "#Game_scoring"),
+    );
     assert!(info < team && team < scoring, "{info} {team} {scoring}");
 }
 
@@ -768,7 +811,10 @@ fn nobody_gets_into_the_game_during_the_intermission() {
         commands_of(game, eng, 2, 20);
     });
     let p = player(&b, 2);
-    assert_eq!((p.joining, p.alive, p.num_spawns), (JoinState::ShowLText, false, 0));
+    assert_eq!(
+        (p.joining, p.alive, p.num_spawns),
+        (JoinState::ShowLText, false, 0)
+    );
 }
 
 #[test]
@@ -861,16 +907,33 @@ fn spectating_in_the_freeze_period_gives_up_the_inventory() {
         assert!(game.give_weapon(eng, 0, new_weapon(WeaponId::Ak47).unwrap(), 30, 90));
         assert!(game.select_weapon(eng, 0, WeaponId::Ak47));
     });
-    assert!(b.server.game().game.carried_weapons(0).contains(&WeaponId::Ak47));
+    assert!(
+        b.server
+            .game()
+            .game
+            .carried_weapons(0)
+            .contains(&WeaponId::Ak47)
+    );
     let before = b.run(|game, eng| game.update_client_data(eng, 0).weapons);
-    assert_ne!(before & (1 << WeaponId::Ak47 as u32), 0, "the AK is in `pev->weapons`");
+    assert_ne!(
+        before & (1 << WeaponId::Ak47 as u32),
+        0,
+        "the AK is in `pev->weapons`"
+    );
 
     b.probe.clear_messages();
     command(&mut b, 0, "jointeam 6");
     b.step(3);
     assert_eq!(player(&b, 0).team, Team::Spectator);
-    assert!(b.server.game().game.carried_weapons(0).is_empty(), "no weapon is kept");
-    let ammo = b.server.game().game.player_ammo(0, ammo_index("762Nato") as usize);
+    assert!(
+        b.server.game().game.carried_weapons(0).is_empty(),
+        "no weapon is kept"
+    );
+    let ammo = b
+        .server
+        .game()
+        .game
+        .player_ammo(0, ammo_index("762Nato") as usize);
     assert_eq!(ammo, Some(0), "no ammo is kept");
     let after = b.run(|game, eng| game.update_client_data(eng, 0).weapons);
     assert_eq!(after, 0, "`pev->weapons` is empty, the suit's bit too");
@@ -878,9 +941,11 @@ fn spectating_in_the_freeze_period_gives_up_the_inventory() {
         .messages()
         .into_iter()
         .filter_map(|m| match m {
-            CsUserMsg::CurWeapon { is_active, weapon_id, clip_ammo } => {
-                Some((is_active, weapon_id, clip_ammo))
-            }
+            CsUserMsg::CurWeapon {
+                is_active,
+                weapon_id,
+                clip_ammo,
+            } => Some((is_active, weapon_id, clip_ammo)),
             _ => None,
         })
         .collect();

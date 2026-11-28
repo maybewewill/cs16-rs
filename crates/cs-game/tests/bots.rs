@@ -127,7 +127,10 @@ fn arena_entities(ct_pos: &str, t_pos: &str) -> Vec<Entity> {
         entity(&[("classname", "info_player_start"), ("origin", ct_pos)]),
         entity(&[("classname", "info_player_start"), ("origin", "200 120 36")]),
         entity(&[("classname", "info_player_deathmatch"), ("origin", t_pos)]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 120 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 120 36"),
+        ]),
     ]
 }
 
@@ -164,7 +167,10 @@ fn bot_add_joins_a_team_and_spawns() {
     assert!(bots.iter().any(|(_, t, ..)| *t == Team::Terrorist));
     assert!(bots.iter().any(|(_, t, ..)| *t == Team::Ct));
     for (s, t, alive, deadflag, has_weapon, joining) in bots {
-        assert!(alive, "bot slot {s} ({t:?}, joining={joining:?}, deadflag={deadflag}) must spawn alive");
+        assert!(
+            alive,
+            "bot slot {s} ({t:?}, joining={joining:?}, deadflag={deadflag}) must spawn alive"
+        );
         assert_eq!(deadflag, DEAD_NO);
         assert!(has_weapon, "bot must hold a starting weapon");
     }
@@ -207,7 +213,10 @@ fn bots_move_and_shoot_an_enemy() {
         (any_moved, any_hurt)
     });
     assert!(moved, "bots must move from their spawn points");
-    assert!(hurt_or_dead, "opposing bots in line of sight must shoot and deal damage");
+    assert!(
+        hurt_or_dead,
+        "opposing bots in line of sight must shoot and deal damage"
+    );
 }
 
 #[test]
@@ -239,9 +248,15 @@ fn bots_buy_at_round_start() {
     });
     assert_eq!(bought.len(), 2);
     for (team, money, armor, has_bought_primary) in bought {
-        assert!(has_bought_primary, "{team:?} bot should buy & equip a primary weapon or shield");
+        assert!(
+            has_bought_primary,
+            "{team:?} bot should buy & equip a primary weapon or shield"
+        );
         assert!(armor > 0.0, "{team:?} bot should buy armor");
-        assert!(money < 5000, "{team:?} bot should spend money buying gear, remaining={money}");
+        assert!(
+            money < 5000,
+            "{team:?} bot should spend money buying gear, remaining={money}"
+        );
     }
 }
 
@@ -257,7 +272,12 @@ fn bot_kick_frees_the_slot() {
         b.run(|game, eng| {
             (0..eng.max_clients())
                 .filter(|&s| eng.is_fake_client(s))
-                .map(|s| (s, game.state().players[usize::from(s)].as_ref().unwrap().team))
+                .map(|s| {
+                    (
+                        s,
+                        game.state().players[usize::from(s)].as_ref().unwrap().team,
+                    )
+                })
                 .collect()
         })
     };
@@ -276,7 +296,10 @@ fn bot_kick_frees_the_slot() {
     let ct_freed = b.run(move |game, eng| {
         !eng.is_fake_client(ct_slot) && game.state().players[usize::from(ct_slot)].is_none()
     });
-    assert!(ct_freed, "bot_kick ct must free the CT bot slot and clear Player state");
+    assert!(
+        ct_freed,
+        "bot_kick ct must free the CT bot slot and clear Player state"
+    );
 
     let _ = b.server.console_command("bot_kick");
     b.step(5);
@@ -317,11 +340,17 @@ fn a_round_with_bots_ends() {
 fn a_map_without_bots_builds_no_nav() {
     let mut b = bot_bench("200 0 36", "-200 0 36", 8);
     b.step(40);
-    assert!(!b.run(|game, _| game.bot_nav_built()), "no bot, no navigation graph");
+    assert!(
+        !b.run(|game, _| game.bot_nav_built()),
+        "no bot, no navigation graph"
+    );
 
     let _ = b.server.console_command("bot_add_ct");
     b.step(10);
-    assert!(b.run(|game, _| game.bot_nav_built()), "the first bot builds it");
+    assert!(
+        b.run(|game, _| game.bot_nav_built()),
+        "the first bot builds it"
+    );
 }
 
 /// `CCSBotManager::AddBot` (`cs_bot_manager.cpp` 1577-1613) refuses a full team before it
@@ -334,13 +363,19 @@ fn a_full_team_costs_no_fake_client() {
     let _ = b.server.console_command("bot_add_ct");
     b.step(10);
     let fakes = |b: &mut Bench| -> usize {
-        b.run(|_, eng| (0..eng.max_clients()).filter(|&s| eng.is_fake_client(s)).count())
+        b.run(|_, eng| {
+            (0..eng.max_clients())
+                .filter(|&s| eng.is_fake_client(s))
+                .count()
+        })
     };
     assert_eq!(fakes(&mut b), 2);
     // Inside one closure: a fake client that is made and kicked would still be there.
     let after = b.run(|game, eng| {
         let reply = game.server_command(eng, &["bot_add_ct".to_string()]);
-        let count = (0..eng.max_clients()).filter(|&s| eng.is_fake_client(s)).count();
+        let count = (0..eng.max_clients())
+            .filter(|&s| eng.is_fake_client(s))
+            .count();
         (reply, count)
     });
     assert_eq!(after.1, 2, "a full team must not create a fake client");

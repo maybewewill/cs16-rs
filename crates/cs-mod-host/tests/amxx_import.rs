@@ -284,7 +284,10 @@ linux addons/legacy_hook/legacy_mm.so\n\
     assert_eq!(report.disabled_plugins.len(), 4);
     assert_eq!(report.maps_imported.len(), 3);
     assert_eq!(report.maps_imported[0].name, "de_dust2");
-    assert_eq!(report.maps_imported[0].display_name.as_deref(), Some("Dust II"));
+    assert_eq!(
+        report.maps_imported[0].display_name.as_deref(),
+        Some("Dust II")
+    );
     assert_eq!(report.maps_imported[0].min_players, Some(2));
     assert_eq!(report.maps_imported[0].max_players, Some(32));
     assert_eq!(report.maps_imported[1].name, "de_inferno");
@@ -301,11 +304,17 @@ linux addons/legacy_hook/legacy_mm.so\n\
 
     let summary = report.summary();
     assert!(summary.contains("Admins imported:        6"), "{summary}");
-    assert!(summary.contains("Stock AMXX upgraded:    14 -> 5"), "{summary}");
+    assert!(
+        summary.contains("Stock AMXX upgraded:    14 -> 5"),
+        "{summary}"
+    );
     assert!(summary.contains("Custom .amxx mounted:   2"), "{summary}");
     assert!(summary.contains("Language files indexed: 1"), "{summary}");
     assert!(summary.contains("resemiclip_mm_i386.so"), "{summary}");
-    assert!(summary.contains("Unsupported native modules (7)"), "{summary}");
+    assert!(
+        summary.contains("Unsupported native modules (7)"),
+        "{summary}"
+    );
 
     // --- Verify generated configs/admins.toml loads cleanly into AdminRegistry ---
     let mut admins = AdminRegistry::new();
@@ -357,7 +366,10 @@ linux addons/legacy_hook/legacy_mm.so\n\
 
     // --- Verify generated configs/lang/amxx/ loads directly into LangCatalog ---
     let mut direct_lang = LangCatalog::new();
-    let loaded_lang = load_lang_dir(&mut direct_lang, &out.join("configs").join("lang").join("amxx"));
+    let loaded_lang = load_lang_dir(
+        &mut direct_lang,
+        &out.join("configs").join("lang").join("amxx"),
+    );
     assert_eq!(loaded_lang, 2);
     direct_lang.set_player_lang(0, None, "en");
     direct_lang.set_player_lang(1, None, "ru");
@@ -461,7 +473,10 @@ fn direct_amxmodx_root_directory_migrates_without_cstrike_parent() {
 
     let report = import_amxx_dir(&amxx, &out).expect("direct amxmodx dir should migrate");
     assert_eq!(report.admins_imported, 1);
-    assert_eq!(report.native_mods_enabled, vec!["std_admin", "std_mapmanager"]);
+    assert_eq!(
+        report.native_mods_enabled,
+        vec!["std_admin", "std_mapmanager"]
+    );
     assert!(out.join("configs").join("admins.toml").is_file());
     assert!(out.join("configs").join("plugins.toml").is_file());
 }
@@ -668,7 +683,10 @@ fn gap_204_import_amxx_roundtrip_loads_only_enabled_native_mods_and_skips_gamemo
     let (wasm_cnt, amxx_cnt) = host
         .load_plugins_toml(&out.join("configs/plugins.toml"))
         .expect("load migrated plugins.toml");
-    assert_eq!(wasm_cnt, 2, "std_admin + std_statsx should load (python skipped without runtime)");
+    assert_eq!(
+        wasm_cnt, 2,
+        "std_admin + std_statsx should load (python skipped without runtime)"
+    );
     assert_eq!(amxx_cnt, 1);
     let ids: Vec<String> = host.list_mods().into_iter().map(|m| m.id).collect();
     assert!(ids.contains(&"std_admin".to_string()), "ids={ids:?}");
@@ -680,11 +698,7 @@ fn gap_204_import_amxx_roundtrip_loads_only_enabled_native_mods_and_skips_gamemo
     // Also verify `[native].enabled` alone (without top-level `mods = [...]`) is parsed by
     // `parse_plugins_toml`, and a legacy `mods_dir = "../mods"` skips `mods/gamemodes/*`.
     let native_only_toml = out.join("configs/native_only.toml");
-    fs::write(
-        &native_only_toml,
-        "[native]\nenabled = [\"std_admin\"]\n",
-    )
-    .unwrap();
+    fs::write(&native_only_toml, "[native]\nenabled = [\"std_admin\"]\n").unwrap();
     let mut host_native = ServerModHost::new();
     let (w2, a2) = host_native.load_plugins_toml(&native_only_toml).unwrap();
     assert_eq!((w2, a2), (1, 0));
@@ -694,8 +708,16 @@ fn gap_204_import_amxx_roundtrip_loads_only_enabled_native_mods_and_skips_gamemo
     let legacy_mods_dir_toml = out.join("configs/legacy_mods_dir.toml");
     fs::write(&legacy_mods_dir_toml, "mods_dir = \"../mods\"\n").unwrap();
     let mut host_legacy = ServerModHost::new();
-    let _ = host_legacy.load_plugins_toml(&legacy_mods_dir_toml).unwrap();
+    let _ = host_legacy
+        .load_plugins_toml(&legacy_mods_dir_toml)
+        .unwrap();
     let ids3: Vec<String> = host_legacy.list_mods().into_iter().map(|m| m.id).collect();
-    assert!(!ids3.contains(&"csdm".to_string()), "mods_dir must skip gamemodes: {ids3:?}");
-    assert!(!ids3.contains(&"gungame".to_string()), "mods_dir must skip gamemodes: {ids3:?}");
+    assert!(
+        !ids3.contains(&"csdm".to_string()),
+        "mods_dir must skip gamemodes: {ids3:?}"
+    );
+    assert!(
+        !ids3.contains(&"gungame".to_string()),
+        "mods_dir must skip gamemodes: {ids3:?}"
+    );
 }

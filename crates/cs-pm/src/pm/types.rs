@@ -260,7 +260,14 @@ impl PlayerMove {
 /// method must be implemented: a silent default would show up as a client-side mispredict.
 pub trait PmWorld {
     /// `PM_PlayerTrace(start, end, trace_flags, ignore_pe)` with `pmove->usehull` = `usehull`.
-    fn player_trace(&mut self, start: Vec3, end: Vec3, usehull: i32, trace_flags: i32, ignore_pe: i32) -> PmTrace;
+    fn player_trace(
+        &mut self,
+        start: Vec3,
+        end: Vec3,
+        usehull: i32,
+        trace_flags: i32,
+        ignore_pe: i32,
+    ) -> PmTrace;
     /// `PM_TestPlayerPosition(pos, &trace)`: the physent index the hull at `pos` is stuck in (-1 =
     /// free) and the trace. QUIRK of the engine: the returned trace starts at `pm_origin`
     /// (`pmove->origin`), not at `pos`.
@@ -281,7 +288,15 @@ pub trait PmWorld {
     /// `PM_TraceTexture(ground, start, end)`: the texture name hit on physent `ground`.
     fn trace_texture(&mut self, ground: i32, start: Vec3, end: Vec3) -> Option<String>;
     /// `PM_PlaySound(channel, sample, volume, attenuation, flags, pitch)`.
-    fn play_sound(&mut self, channel: i32, sample: &str, volume: f32, attenuation: f32, flags: i32, pitch: i32);
+    fn play_sound(
+        &mut self,
+        channel: i32,
+        sample: &str,
+        volume: f32,
+        attenuation: f32,
+        flags: i32,
+        pitch: i32,
+    );
     /// `RandomLong(low, high)` (the engine's RNG; server and client streams are independent).
     fn random_long(&mut self, low: i32, high: i32) -> i32;
     /// `Sys_FloatTime()` in seconds.
@@ -327,11 +342,13 @@ pub(crate) struct PmCtx<'a> {
 impl PmCtx<'_> {
     /// `pmove->PM_PlayerTrace(start, end, PM_NORMAL, -1)` with the player's current `usehull`.
     pub(crate) fn trace(&mut self, start: Vec3, end: Vec3) -> PmTrace {
-        self.w.player_trace(start, end, self.pm.usehull, PM_NORMAL, -1)
+        self.w
+            .player_trace(start, end, self.pm.usehull, PM_NORMAL, -1)
     }
 
     /// `pmove->PM_TestPlayerPosition(pos, &trace)` with the player's current `usehull`.
     pub(crate) fn test_position(&mut self, pos: Vec3) -> (i32, PmTrace) {
-        self.w.test_player_position(self.pm.origin, pos, self.pm.usehull)
+        self.w
+            .test_player_position(self.pm.origin, pos, self.pm.usehull)
     }
 }

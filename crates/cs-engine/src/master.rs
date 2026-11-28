@@ -157,7 +157,10 @@ mod tests {
         assert!(reg.add(addr, 0.0));
         assert!(!reg.add(addr, 0.0));
         assert!(reg.is_registered(&addr));
-        assert_eq!(MasterRegistration::parse_challenge_reply(b"\xFF\xFF\xFF\xFFs\n\x01\x00\x00\x00"), Some(1));
+        assert_eq!(
+            MasterRegistration::parse_challenge_reply(b"\xFF\xFF\xFF\xFFs\n\x01\x00\x00\x00"),
+            Some(1)
+        );
 
         let pkt = MasterRegistration::encode_heartbeat_update(
             77,

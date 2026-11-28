@@ -136,9 +136,8 @@ mod tests {
     #[test]
     fn the_walk_finds_the_face_the_line_crosses_inside_its_box() {
         let coll = WorldCollision::from_bsp(&one_face_bsp());
-        let down = |x: f32, y: f32| {
-            coll.trace_texture(0, Vec3::new(x, y, 10.0), Vec3::new(x, y, -10.0))
-        };
+        let down =
+            |x: f32, y: f32| coll.trace_texture(0, Vec3::new(x, y, 10.0), Vec3::new(x, y, -10.0));
         assert_eq!(down(32.0, 32.0), Some("floor"));
         assert_eq!(down(100.0, 32.0), None);
         // A line that stays on one side of the plane crosses nothing.
@@ -177,7 +176,11 @@ mod tests {
         // The 64 x 64 polygon box does not hold (500, 500); a turbulent face's does.
         assert_eq!(down_over("floor", 16, 0, 500.0, 500.0), None);
         for name in ["!water", "!lava", "WATER_1", "laser1", "Laser2"] {
-            assert_eq!(down_over(name, 16, 0, 500.0, 500.0).as_deref(), Some(name), "{name}");
+            assert_eq!(
+                down_over(name, 16, 0, 500.0, 500.0).as_deref(),
+                Some(name),
+                "{name}"
+            );
             assert_eq!(
                 down_over(name, 16, 0, -8000.0, 8000.0).as_deref(),
                 Some(name),
@@ -231,7 +234,10 @@ mod tests {
         bsp.nodes.push(tail);
         let start = Vec3::new(32.0, 32.0, 10.0);
         let end = Vec3::new(32.0, 32.0, -10.0);
-        assert_eq!(WorldCollision::from_bsp(&bsp).trace_texture(0, start, end), None);
+        assert_eq!(
+            WorldCollision::from_bsp(&bsp).trace_texture(0, start, end),
+            None
+        );
         // The same line is found when the chain is short.
         bsp.nodes.drain(5..depth);
         for (i, n) in bsp.nodes.iter_mut().enumerate().take(5) {

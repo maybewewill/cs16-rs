@@ -68,11 +68,13 @@ impl StudioHull {
     #[inline]
     fn empty() -> Self {
         Self {
-            hull: BoxHull::from_planes([Plane {
-                normal: Vec3::Z,
-                dist: 0.0,
-                plane_type: PLANE_NOT_AXIAL,
-            }; 6]),
+            hull: BoxHull::from_planes(
+                [Plane {
+                    normal: Vec3::Z,
+                    dist: 0.0,
+                    plane_type: PLANE_NOT_AXIAL,
+                }; 6],
+            ),
             group: 0,
         }
     }
@@ -259,8 +261,8 @@ impl StudioCache {
             return slot;
         }
 
-        let expected = model.hitboxes.len()
-            - usize::from(skip_shield && model.hitboxes.len() > SHIELD_HITBOX);
+        let expected =
+            model.hitboxes.len() - usize::from(skip_shield && model.hitboxes.len() > SHIELD_HITBOX);
         let transforms = &self.transforms;
         if expected <= MAX_INLINE_STUDIO_HULLS {
             if !matches!(entry.hulls, Some(StudioHullSet::Inline { .. })) {
@@ -280,7 +282,8 @@ impl StudioCache {
                         valid = false;
                         break;
                     };
-                    hulls[count] = make_studio_hull(bone, hitbox.bbmin, hitbox.bbmax, size, hitbox.group);
+                    hulls[count] =
+                        make_studio_hull(bone, hitbox.bbmin, hitbox.bbmax, size, hitbox.group);
                     count += 1;
                 }
                 *len = count as u8;
@@ -457,9 +460,8 @@ fn calc_bone_adj(model: &StudioPoseData, controller: [u8; 4]) -> [f32; 8] {
             if f64::from(v) > 1.0 {
                 v = 1.0;
             }
-            value =
-                ((1.0 - f64::from(v)) * f64::from(bc.start) + f64::from(v) * f64::from(bc.end))
-                    as f32;
+            value = ((1.0 - f64::from(v)) * f64::from(bc.start) + f64::from(v) * f64::from(bc.end))
+                as f32;
         } else {
             let c = |k: usize| f32::from(controller.get(k).copied().unwrap_or(0));
             let i = i as usize;
@@ -534,7 +536,8 @@ fn calc_bone_quaternion(
             angle1[j] = bone.value[j + 3];
             angle2[j] = bone.value[j + 3];
         } else {
-            let (pos, k, valid, total) = find_run(model, base + usize::from(offsets[j + 3]), frame)?;
+            let (pos, k, valid, total) =
+                find_run(model, base + usize::from(offsets[j + 3]), frame)?;
             let (a1, a2);
             // "Bah, missing blend!": the frames of a run are not blended here, the two angles
             // are the neighbours and `s` blends the quaternions below.
@@ -860,13 +863,7 @@ fn hull_plane(bone: &Mat34, k: usize, dist: f32) -> Plane {
 }
 
 /// Builds a single world-space hitbox `StudioHull` grown by `size` from its bone transform.
-fn make_studio_hull(
-    bone: &Mat34,
-    bbmin: Vec3,
-    bbmax: Vec3,
-    size: Vec3,
-    group: i32,
-) -> StudioHull {
+fn make_studio_hull(bone: &Mat34, bbmin: Vec3, bbmax: Vec3, size: Vec3, group: i32) -> StudioHull {
     let mut planes = [Plane {
         normal: Vec3::Z,
         dist: 0.0,
@@ -964,10 +961,7 @@ impl EngineApi<'_> {
             if is_client {
                 // The cvar's default is 1 (`sv_clienttrace` of `sv_main.cpp`); a value that is
                 // not a finite number counts as 0, as `cvar_f32` does.
-                let clienttrace = self
-                    .cvars
-                    .get("sv_clienttrace")
-                    .map_or(1.0, |c| c.as_f32());
+                let clienttrace = self.cvars.get("sv_clienttrace").map_or(1.0, |c| c.as_f32());
                 let clienttrace = if clienttrace.is_finite() {
                     clienttrace
                 } else {

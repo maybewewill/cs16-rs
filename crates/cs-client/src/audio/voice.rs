@@ -139,7 +139,8 @@ impl ImaAdpcmState {
             self.predictor += delta;
         }
         self.predictor = self.predictor.clamp(-32_768, 32_767);
-        self.step_index = (self.step_index + IMA_INDEX_TABLE[usize::from(nibble & 15)]).clamp(0, 88);
+        self.step_index =
+            (self.step_index + IMA_INDEX_TABLE[usize::from(nibble & 15)]).clamp(0, 88);
         self.predictor as i16
     }
 }
@@ -230,7 +231,8 @@ pub fn encode_steam_voice_packet(
                     opus_len_pos = Some(out.len());
                     out.extend_from_slice(&0u16.to_le_bytes());
                 }
-                let frame_len = i16::try_from(data.len().min(i16::MAX as usize)).unwrap_or(i16::MAX);
+                let frame_len =
+                    i16::try_from(data.len().min(i16::MAX as usize)).unwrap_or(i16::MAX);
                 out.extend_from_slice(&frame_len.to_le_bytes());
                 out.extend_from_slice(&seq.to_le_bytes());
                 out.extend_from_slice(&data[..frame_len as usize]);
@@ -258,7 +260,12 @@ pub fn encode_steam_voice_packet(
 }
 
 /// SteamPipe GoldSrc `OPUS_PLC` wire packet encoder (CRC32 validated).
-pub fn encode_steam_opus_plc(steam_id: u64, sample_rate: u16, seq: u16, opus_frame: &[u8]) -> Vec<u8> {
+pub fn encode_steam_opus_plc(
+    steam_id: u64,
+    sample_rate: u16,
+    seq: u16,
+    opus_frame: &[u8],
+) -> Vec<u8> {
     encode_steam_voice_packet(
         steam_id,
         sample_rate,
@@ -375,8 +382,12 @@ pub fn decode_steam_opus_plc(packet: &[u8]) -> Option<SteamOpusPlcPacket<'_>> {
 /// Result of per-packet codec sniffing on incoming `svc_voicedata` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SniffedVoicePacket {
-    CsvoOpus { seq: u16 },
-    CsvoAdpcm { seq: u16 },
+    CsvoOpus {
+        seq: u16,
+    },
+    CsvoAdpcm {
+        seq: u16,
+    },
     SteamOpusPlc {
         first_seq: Option<u16>,
         sample_rate: u16,
@@ -384,7 +395,9 @@ pub enum SniffedVoicePacket {
         has_silence: bool,
     },
     /// Raw headerless `voice_speex` frames (identified by the `svc_voiceinit` codec).
-    SpeexNb { quality: u8 },
+    SpeexNb {
+        quality: u8,
+    },
     /// Raw headerless `voice_miles` IMA-ADPCM (identified by the `svc_voiceinit` codec).
     MilesAdpcm,
     /// Unframed bytes that match no known wire format for the negotiated codec; dropped.
@@ -603,9 +616,12 @@ struct NativeOpusCodec {
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeOpusCodec {
     fn new_encoder() -> Option<opus::Encoder> {
-        let mut encoder =
-            opus::Encoder::new(VOICE_SAMPLE_RATE, opus::Channels::Mono, opus::Application::Voip)
-                .ok()?;
+        let mut encoder = opus::Encoder::new(
+            VOICE_SAMPLE_RATE,
+            opus::Channels::Mono,
+            opus::Application::Voip,
+        )
+        .ok()?;
         let _ = encoder.set_bitrate(opus::Bitrate::Bits(24_000));
         Some(encoder)
     }
@@ -635,7 +651,12 @@ impl NativeOpusCodec {
         Some(out)
     }
 
-    fn decode_frame(&mut self, slot: u8, sample_rate: u32, payload: Option<&[u8]>) -> Option<Vec<i16>> {
+    fn decode_frame(
+        &mut self,
+        slot: u8,
+        sample_rate: u32,
+        payload: Option<&[u8]>,
+    ) -> Option<Vec<i16>> {
         let rate = sanitize_opus_rate(sample_rate);
         let needs_new = self
             .decoders
@@ -921,7 +942,10 @@ impl VoiceManager {
         let outbound_steam = self.uses_steam_outbound();
         let compat_adpcm_fallback = self.steam_compat
             && !outbound_steam
-            && matches!(self.codec, VoiceCodecKind::SpeexNb { .. } | VoiceCodecKind::MilesAdpcm);
+            && matches!(
+                self.codec,
+                VoiceCodecKind::SpeexNb { .. } | VoiceCodecKind::MilesAdpcm
+            );
         let target_rate = if outbound_steam || compat_adpcm_fallback {
             VOICE_SAMPLE_RATE
         } else {
@@ -955,7 +979,8 @@ impl VoiceManager {
                 .collect();
             let seq = self.send_seq;
             self.send_seq = self.send_seq.wrapping_add(1);
-            if let Some(pkt) = self.encode_packet(seq, &pcm_i16, outbound_steam, compat_adpcm_fallback)
+            if let Some(pkt) =
+                self.encode_packet(seq, &pcm_i16, outbound_steam, compat_adpcm_fallback)
             {
                 self.was_recording = true;
                 self.transmitted_in_spurt = true;
@@ -1021,7 +1046,12 @@ impl VoiceManager {
 
     /// Encodes one 160-sample frame as a raw, headerless retail `voice_speex` frame.
     fn encode_speex_frame(&mut self, quality: u8, pcm_i16: &[i16]) -> Option<Vec<u8>> {
-        if self.speex_encoder.as_ref().map(SpeexNbEncoder::voice_quality) != Some(quality) {
+        if self
+            .speex_encoder
+            .as_ref()
+            .map(SpeexNbEncoder::voice_quality)
+            != Some(quality)
+        {
             self.speex_encoder = SpeexNbEncoder::new(quality);
         }
         self.speex_encoder.as_mut()?.encode_frame(pcm_i16)
@@ -1042,7 +1072,11 @@ impl VoiceManager {
         let mut out = Vec::new();
         let slots: Vec<u8> = self.speakers.keys().copied().collect();
         for slot in slots {
-            while let Some(item) = self.speakers.get_mut(&slot).and_then(VoiceJitterBuffer::pop_frame) {
+            while let Some(item) = self
+                .speakers
+                .get_mut(&slot)
+                .and_then(VoiceJitterBuffer::pop_frame)
+            {
                 if let Some((rate, pcm)) = self.decode_one(slot, item.as_deref()) {
                     out.push((slot, rate, pcm));
                 }
@@ -1067,7 +1101,10 @@ impl VoiceManager {
                 Some(SniffedVoicePacket::Unrecognized) => (false, self.codec.nominal_sample_rate()),
                 Some(SniffedVoicePacket::MilesAdpcm) => (false, 11_025),
                 None => (
-                    matches!(self.codec, VoiceCodecKind::NativeOpus | VoiceCodecKind::SteamOpusPlc),
+                    matches!(
+                        self.codec,
+                        VoiceCodecKind::NativeOpus | VoiceCodecKind::SteamOpusPlc
+                    ),
                     self.codec.nominal_sample_rate(),
                 ),
             };
@@ -1135,7 +1172,9 @@ impl VoiceManager {
             VoiceCodecKind::SpeexNb { quality } => {
                 let decoder = match self.speex_decoders.entry(slot) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert(SpeexNbDecoder::new()?),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(SpeexNbDecoder::new()?)
+                    }
                 };
                 let pcm = decoder.decode(quality, pkt)?;
                 Some((SPEEX_NB_SAMPLE_RATE, to_f32(pcm)))
@@ -1271,8 +1310,20 @@ mod tests {
             sniff_voice_packet(&c0, mgr.codec()),
             SniffedVoicePacket::CsvoAdpcm { seq: 0 }
         );
-        mgr.handle_event(VoiceEvent::Data { player_slot: 1, data: c0 }, 1.0);
-        mgr.handle_event(VoiceEvent::Data { player_slot: 1, data: c1 }, 1.02);
+        mgr.handle_event(
+            VoiceEvent::Data {
+                player_slot: 1,
+                data: c0,
+            },
+            1.0,
+        );
+        mgr.handle_event(
+            VoiceEvent::Data {
+                player_slot: 1,
+                data: c1,
+            },
+            1.02,
+        );
 
         // Speaker 2 sends SteamOpusPlc (e.g. retail hl.exe) + silence tag.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1284,7 +1335,10 @@ mod tests {
                 76561197960265729,
                 24_000,
                 &[
-                    SteamVoiceChunk::OpusFrame { seq: 10, data: &op0 },
+                    SteamVoiceChunk::OpusFrame {
+                        seq: 10,
+                        data: &op0,
+                    },
                     SteamVoiceChunk::Silence { samples: 120 },
                 ],
             );
@@ -1298,14 +1352,30 @@ mod tests {
                     has_silence: true,
                 }
             ));
-            mgr.handle_event(VoiceEvent::Data { player_slot: 2, data: s0 }, 1.0);
-            mgr.handle_event(VoiceEvent::Data { player_slot: 2, data: s1 }, 1.02);
+            mgr.handle_event(
+                VoiceEvent::Data {
+                    player_slot: 2,
+                    data: s0,
+                },
+                1.0,
+            );
+            mgr.handle_event(
+                VoiceEvent::Data {
+                    player_slot: 2,
+                    data: s1,
+                },
+                1.02,
+            );
         }
 
         let decoded = mgr.drain_decoded(true);
         let s1_frames: Vec<_> = decoded.iter().filter(|(slot, _, _)| *slot == 1).collect();
         assert_eq!(s1_frames.len(), 2);
-        assert!(s1_frames.iter().all(|(_, rate, pcm)| *rate == 24_000 && pcm.len() == 480));
+        assert!(
+            s1_frames
+                .iter()
+                .all(|(_, rate, pcm)| *rate == 24_000 && pcm.len() == 480)
+        );
 
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1322,7 +1392,10 @@ mod tests {
     #[test]
     fn outbound_steam_compat_emits_steam_opus_plc_and_reset_on_release() {
         let mut mgr = VoiceManager::new();
-        assert!(mgr.steam_compat(), "voice_steam_compat must default to enabled");
+        assert!(
+            mgr.steam_compat(),
+            "voice_steam_compat must default to enabled"
+        );
         mgr.handle_event(
             VoiceEvent::Init {
                 codec: "voice_speex".to_string(),
@@ -1339,7 +1412,11 @@ mod tests {
         mgr.set_recording(false);
 
         let out = mgr.take_outgoing();
-        assert_eq!(out.len(), 3, "2 Opus frames + 1 end-of-spurt -1 reset packet");
+        assert_eq!(
+            out.len(),
+            3,
+            "2 Opus frames + 1 end-of-spurt -1 reset packet"
+        );
         assert!(decode_steam_opus_plc(&out[0]).is_some());
         assert!(decode_steam_opus_plc(&out[1]).is_some());
         let reset = parse_steam_voice_packet(&out[2]).expect("valid reset trailer packet");
@@ -1377,8 +1454,20 @@ mod tests {
         let op = enc.encode_frame(&pcm_i16).unwrap();
         let spurt2_a = encode_steam_opus_plc(DEFAULT_STEAM_VOICE_ID, 24_000, 0, &op);
         let spurt2_b = encode_steam_opus_plc(DEFAULT_STEAM_VOICE_ID, 24_000, 1, &op);
-        rx.handle_event(VoiceEvent::Data { player_slot: 5, data: spurt2_a }, 2.0);
-        rx.handle_event(VoiceEvent::Data { player_slot: 5, data: spurt2_b }, 2.02);
+        rx.handle_event(
+            VoiceEvent::Data {
+                player_slot: 5,
+                data: spurt2_a,
+            },
+            2.0,
+        );
+        rx.handle_event(
+            VoiceEvent::Data {
+                player_slot: 5,
+                data: spurt2_b,
+            },
+            2.02,
+        );
         let spurt2 = rx.drain_decoded(true);
         assert_eq!(spurt2.len(), 2);
     }
@@ -1400,7 +1489,11 @@ mod tests {
         mgr.push_mic_samples(&mic, 24_000, 1.0, true, false, 0.5, 5.0);
         mgr.set_recording(false);
         let out = mgr.take_outgoing();
-        assert_eq!(out.len(), 1, "no Steam reset packet when steam_compat=false");
+        assert_eq!(
+            out.len(),
+            1,
+            "no Steam reset packet when steam_compat=false"
+        );
         assert!(matches!(
             sniff_voice_packet(&out[0], mgr.codec()),
             SniffedVoicePacket::CsvoOpus { seq: 0 }

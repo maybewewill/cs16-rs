@@ -6,8 +6,8 @@ mod common;
 
 use common::{Bench, discover, dust2, entity, spawn_at, stub_spawns};
 use cs_engine::consts::{
-    FL_CLIENT, FL_DORMANT, FL_ONGROUND, FL_SPECTATOR, MOVETYPE_NOCLIP, MOVETYPE_TOSS, MOVETYPE_WALK,
-    SOLID_NOT, SOLID_SLIDEBOX,
+    FL_CLIENT, FL_DORMANT, FL_ONGROUND, FL_SPECTATOR, MOVETYPE_NOCLIP, MOVETYPE_TOSS,
+    MOVETYPE_WALK, SOLID_NOT, SOLID_SLIDEBOX,
 };
 use cs_engine::{EngineApi, GameDll};
 use cs_game::CsGame;
@@ -191,7 +191,9 @@ fn fall_damage_as_regamedll() {
             game.place_player(eng, 0, top);
             // Re-baselined: the movement takes its gravity from the `sv_gravity` cvar (the
             // `movevars` of `SV_SetupPMove`), not from the game's own parameters.
-            let saved = eng.cvar_str("sv_gravity").unwrap_or_else(|| "800".to_string());
+            let saved = eng
+                .cvar_str("sv_gravity")
+                .unwrap_or_else(|| "800".to_string());
             eng.set_cvar("sv_gravity", &gravity.to_string());
             let mut last_vz = 0.0;
             let mut landed = false;
@@ -661,7 +663,11 @@ fn connecting_and_leaving_are_announced_to_everyone() {
         b.messages()
             .into_iter()
             .filter_map(|m| match m {
-                CsUserMsg::TextMsg { dest: 1, message, params } if message == text => Some(params),
+                CsUserMsg::TextMsg {
+                    dest: 1,
+                    message,
+                    params,
+                } if message == text => Some(params),
                 _ => None,
             })
             .collect()
@@ -735,18 +741,34 @@ fn a_death_sends_its_messages_in_the_order_of_killed() {
     // capture of HLDS has the `TeamInfo` and `ScoreInfo` of a spawn after the messages of the
     // `PreThink` that follows it in the same way.
     let killed_order = [
-        "NVGToggle", "ADStop", "ScoreAttrib", "Health", "CurWeapon", "SetFOV", "StatusIcon",
-        "DeathMsg", "ScoreInfo", "TextMsg",
+        "NVGToggle",
+        "ADStop",
+        "ScoreAttrib",
+        "Health",
+        "CurWeapon",
+        "SetFOV",
+        "StatusIcon",
+        "DeathMsg",
+        "ScoreInfo",
+        "TextMsg",
     ];
     assert_eq!(names_of(&msgs)[..killed_order.len()], killed_order);
     assert_eq!(msgs[3], CsUserMsg::Health(0));
     assert_eq!(
         msgs[4],
-        CsUserMsg::CurWeapon { is_active: false, weapon_id: 0xFF, clip_ammo: -1 }
+        CsUserMsg::CurWeapon {
+            is_active: false,
+            weapon_id: 0xFF,
+            clip_ammo: -1
+        }
     );
     assert_eq!(msgs[5], CsUserMsg::SetFov(0));
-    assert!(matches!(&msgs[6], CsUserMsg::StatusIcon { status: 0, sprite_name, .. } if sprite_name == "buyzone"));
-    assert!(matches!(&msgs[9], CsUserMsg::TextMsg { message, .. } if message == "#Game_Commencing"));
+    assert!(
+        matches!(&msgs[6], CsUserMsg::StatusIcon { status: 0, sprite_name, .. } if sprite_name == "buyzone")
+    );
+    assert!(
+        matches!(&msgs[9], CsUserMsg::TextMsg { message, .. } if message == "#Game_Commencing")
+    );
 
     // With `mp_fadetoblack 1` the fade replaces `ADStop` at the same place.
     b.run(|game, eng| {
@@ -779,14 +801,18 @@ fn the_player_entity_carries_colormap_friction_gravity_and_blending() {
         let id = eng.client_edict(0);
         eng.ent(id).unwrap().blending
     });
-    let state = b.probe.entities().get(&1).expect("the player is in its own packet").clone();
+    let state = b
+        .probe
+        .entities()
+        .get(&1)
+        .expect("the player is in its own packet")
+        .clone();
     assert_eq!(state.colormap, 1);
     assert_eq!((state.friction, state.gravity), (1.0, 1.0));
     assert_eq!(state.blending, edict_blending);
     // `CalculatePitchBlend` of a level view: (45 - 0) / 90 * 255 = 127.
     assert_eq!(state.blending[1], 127);
 }
-
 
 /// Spawns slot 0 (the victim, a CT) and slot 1 (the attacker, a terrorist), aims them, hurts
 /// the victim in `hit_group` (ducking or not) and returns the victim's velocity and angles the
@@ -890,7 +916,10 @@ fn cheats_notarget_and_fly_and_mirrordamage_and_motd() {
         assert_ne!(v.flags & cs_engine::consts::FL_NOTARGET, 0);
         assert_eq!(v.movetype, cs_engine::consts::MOVETYPE_FLY);
         game.client_command(eng, 0, &["fly".to_string()]);
-        assert_eq!(eng.ent(eng.client_edict(0)).unwrap().movetype, MOVETYPE_WALK);
+        assert_eq!(
+            eng.ent(eng.client_edict(0)).unwrap().movetype,
+            MOVETYPE_WALK
+        );
     });
 
     // mp_mirrordamage reflects a fraction of teammate damage back to attacker under friendlyfire.
@@ -900,10 +929,15 @@ fn cheats_notarget_and_fly_and_mirrordamage_and_motd() {
         game.damage_player(eng, 1, Some(0), 20.0, dmg::BULLET);
         game.state().players[0].as_ref().unwrap().health
     });
-    assert!(hp_attacker < 100.0, "expected mirror damage, got {hp_attacker}");
+    assert!(
+        hp_attacker < 100.0,
+        "expected mirror damage, got {hp_attacker}"
+    );
 
     // motd_write updates MOTD and motd prints it cleanly.
-    let _ = b.server.console_command("motd_write \"Welcome to cs16-rs\"");
+    let _ = b
+        .server
+        .console_command("motd_write \"Welcome to cs16-rs\"");
     let motd_out = b.server.console_command("motd");
     assert!(
         matches!(motd_out, cs_engine::ConsoleOutcome::Output(ref s) if s.contains("Welcome to cs16-rs")),

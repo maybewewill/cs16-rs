@@ -363,7 +363,9 @@ fn parse_amxx_v2(bytes: &[u8]) -> Result<ParsedAmx, AmxError> {
     let (disksize, imagesize, memsize, offs) =
         chosen.ok_or_else(|| AmxError::Format("no 32-bit cellsize=4 section in .amxx".into()))?;
     if disksize < 0 || imagesize <= 0 || memsize < 0 || offs < 0 {
-        return Err(AmxError::Format("negative sizes/offset in .amxx entry".into()));
+        return Err(AmxError::Format(
+            "negative sizes/offset in .amxx entry".into(),
+        ));
     }
     let offs_u = offs as usize;
     let disk_u = disksize as usize;
@@ -422,7 +424,9 @@ fn parse_amxx_v1(bytes: &[u8]) -> Result<ParsedAmx, AmxError> {
         return Err(AmxError::Format("invalid .amxx v1 section bounds".into()));
     }
     if (orig_size as usize) > MAX_DECOMPRESSED_SIZE {
-        return Err(AmxError::Format("declared size exceeds 16 MiB limit".into()));
+        return Err(AmxError::Format(
+            "declared size exceeds 16 MiB limit".into(),
+        ));
     }
     let mut image = decompress_zlib_bounded(&bytes[offset as usize..end], MAX_DECOMPRESSED_SIZE)?;
     if image.len() < orig_size as usize {
@@ -507,7 +511,9 @@ fn expand_compact(code: &mut [u8], codesize: usize, mut memsize: usize) -> Resul
         }
     }
     if memsize != 0 || sc != 0 {
-        return Err(AmxError::Format("compact expansion did not finish cleanly".into()));
+        return Err(AmxError::Format(
+            "compact expansion did not finish cleanly".into(),
+        ));
     }
     Ok(())
 }
@@ -805,7 +811,16 @@ mod tests {
 
     #[test]
     fn skips_64bit_entry_and_selects_32bit_section() {
-        let raw32 = build_raw_amx_image(&[("main_pub", 8)], &[], &[], &[120, 0, 46, 11, 7, 48], &[], 1024, 0, 0);
+        let raw32 = build_raw_amx_image(
+            &[("main_pub", 8)],
+            &[],
+            &[],
+            &[120, 0, 46, 11, 7, 48],
+            &[],
+            1024,
+            0,
+            0,
+        );
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
         enc.write_all(&raw32).unwrap();
         let comp32 = enc.finish().unwrap();
@@ -836,7 +851,16 @@ mod tests {
 
     #[test]
     fn compact_flag_expands_positive_and_negative_cells() {
-        let cells = [120u32, 0, 46, 11, (-123456i32) as u32, 48, 0x1234_5678, (-1i32) as u32];
+        let cells = [
+            120u32,
+            0,
+            46,
+            11,
+            (-123456i32) as u32,
+            48,
+            0x1234_5678,
+            (-1i32) as u32,
+        ];
         let mut raw = build_raw_amx_image(&[], &[], &[], &cells, &[], 1024, 0, AMX_FLAG_COMPACT);
         let cod = read_i32_le(&raw, 12).unwrap() as usize;
         let hea = read_i32_le(&raw, 20).unwrap() as usize;

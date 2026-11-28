@@ -1043,8 +1043,7 @@ impl TempEnts {
         let (s270, c270) = 270f32.to_radians().sin_cos();
         launches.push((Vec3::new(c270 * 375.0, s270 * 375.0, 120.0), true));
         for (velocity, spawns_ring) in launches {
-            if !self.spawn_retail_puff(origin, velocity, false, spawns_ring, cfg, world, rng, now)
-            {
+            if !self.spawn_retail_puff(origin, velocity, false, spawns_ring, cfg, world, rng, now) {
                 return;
             }
         }
@@ -3566,7 +3565,13 @@ mod tests {
         let world = NoWorld;
         let mut rng = FxRandom::new(9);
         let mut ents = TempEnts::default();
-        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &world, &mut rng, 10.0);
+        ents.spawn_smoke_clouds_ex(
+            Vec3::ZERO,
+            SmokeCloudConfig::default(),
+            &world,
+            &mut rng,
+            10.0,
+        );
         let puffs: Vec<&TempEnt> = ents.active().iter().filter(|t| t.smoke.is_some()).collect();
         assert_eq!(puffs.len(), 18);
         // 8 outward at up 165, 8 at up 265, then yaw 45 and 270 at up 120; horizontal speed 375.
@@ -3580,10 +3585,20 @@ mod tests {
             assert!((155..=175).contains(&t.render_color[0]));
             assert_eq!(t.render_color[0], t.render_color[2]);
             // `RandomFloat(175, 225)` units wide, the sprite is 64 pixels.
-            assert!((175.0 / 64.0..=225.0 / 64.0).contains(&t.scale), "{}", t.scale);
+            assert!(
+                (175.0 / 64.0..=225.0 / 64.0).contains(&t.scale),
+                "{}",
+                t.scale
+            );
             assert_eq!(t.render_amt, 190.0);
         }
-        assert_eq!(puffs.iter().filter(|t| t.smoke.as_ref().unwrap().spawns_ring).count(), 1);
+        assert_eq!(
+            puffs
+                .iter()
+                .filter(|t| t.smoke.as_ref().unwrap().spawns_ring)
+                .count(),
+            1
+        );
 
         let mut capped = TempEnts::default();
         capped.spawn_smoke_clouds_ex(
@@ -3617,7 +3632,13 @@ mod tests {
     fn gap_118_puffs_burst_out_then_slow_to_3_5_percent_and_the_flagged_one_adds_19_more() {
         let mut rng = FxRandom::new(3);
         let mut ents = TempEnts::default();
-        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &NoWorld, &mut rng, 10.0);
+        ents.spawn_smoke_clouds_ex(
+            Vec3::ZERO,
+            SmokeCloudConfig::default(),
+            &NoWorld,
+            &mut rng,
+            10.0,
+        );
         // First think (`+72 = now + 0.001`): the burst phase starts and the flagged puff
         // spawns the stationary second ring.
         gap_118_step(&mut ents, &mut rng, 10.01, 0.01);
@@ -3629,8 +3650,16 @@ mod tests {
             .collect();
         assert_eq!(ring.len(), 19);
         assert!(ring.iter().all(|t| t.velocity == Vec3::ZERO));
-        assert!(ring.iter().any(|t| t.origin == Vec3::ZERO), "the centre puff");
-        assert!(ring.iter().filter(|t| (t.origin.z - 45.0).abs() < 1e-3).count() == 8);
+        assert!(
+            ring.iter().any(|t| t.origin == Vec3::ZERO),
+            "the centre puff"
+        );
+        assert!(
+            ring.iter()
+                .filter(|t| (t.origin.z - 45.0).abs() < 1e-3)
+                .count()
+                == 8
+        );
         // 0.2 s later every burst puff keeps 3.5% of its velocity.
         gap_118_step(&mut ents, &mut rng, 10.25, 0.24);
         let burst: Vec<&TempEnt> = ents
@@ -3649,19 +3678,32 @@ mod tests {
     fn gap_118_puffs_live_20s_and_30s_fading_in_the_last_5s() {
         let mut rng = FxRandom::new(4);
         let mut ents = TempEnts::default();
-        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &NoWorld, &mut rng, 0.0);
+        ents.spawn_smoke_clouds_ex(
+            Vec3::ZERO,
+            SmokeCloudConfig::default(),
+            &NoWorld,
+            &mut rng,
+            0.0,
+        );
         let mut t = 0.0;
         while t < 14.9 {
             t += 0.1;
             gap_118_step(&mut ents, &mut rng, t, 0.1);
         }
-        assert!(ents.active().iter().all(|e| e.render_amt == 190.0), "no fade before the last 5 s");
+        assert!(
+            ents.active().iter().all(|e| e.render_amt == 190.0),
+            "no fade before the last 5 s"
+        );
         while t < 20.5 {
             t += 0.05;
             gap_118_step(&mut ents, &mut rng, t, 0.05);
         }
         // The 20 s burst puffs are gone, the 30 s ring puffs are still full.
-        assert!(ents.active().iter().all(|e| e.smoke.as_ref().unwrap().stationary));
+        assert!(
+            ents.active()
+                .iter()
+                .all(|e| e.smoke.as_ref().unwrap().stationary)
+        );
         assert_eq!(ents.active_smoke_puff_count(), 19);
         while t < 31.0 {
             t += 0.05;
@@ -3719,7 +3761,10 @@ mod tests {
         assert_eq!(b.framerate, 20.0);
         // First velocity: (3, 4, 2.5) * ((int)RANDOM_FLOAT(5, 10) + RANDOM_LONG(0, 5)).
         let k = a.velocity.x / 3.0;
-        assert!((5.0..=15.0).contains(&k) && (k - k.round()).abs() < 1e-3, "{k}");
+        assert!(
+            (5.0..=15.0).contains(&k) && (k - k.round()).abs() < 1e-3,
+            "{k}"
+        );
         assert!((a.velocity.y - 4.0 * k).abs() < 1e-3 && (a.velocity.z - 2.5 * k).abs() < 1e-3);
         // Second: the drift turned 15 degrees, times 0.75, times (int)RANDOM_FLOAT(2, 5) + 0..5.
         let (s, c) = 15f32.to_radians().sin_cos();
@@ -3729,7 +3774,10 @@ mod tests {
             2.5 * 0.75,
         );
         let k = b.velocity.x / turned.x;
-        assert!((2.0..=10.0).contains(&k) && (k - k.round()).abs() < 1e-3, "{k}");
+        assert!(
+            (2.0..=10.0).contains(&k) && (k - k.round()).abs() < 1e-3,
+            "{k}"
+        );
         assert!((b.velocity.y - turned.y * k).abs() < 1e-2);
         assert!((b.velocity.z - turned.z * k).abs() < 1e-2);
     }
@@ -3867,7 +3915,10 @@ mod tests {
         assert_eq!(puff_hit_velocity(Vec3::ZERO, Vec3::Z), Vec3::ZERO);
         // The speed is capped at 2000 before the 1.5.
         let fast = puff_hit_velocity(Vec3::new(5000.0, 0.0, -5000.0), Vec3::Z);
-        assert!((fast.length() - 3000.0 / 2f32.sqrt()).abs() < 1.0, "{fast:?}");
+        assert!(
+            (fast.length() - 3000.0 / 2f32.sqrt()).abs() < 1.0,
+            "{fast:?}"
+        );
     }
 
     #[test]

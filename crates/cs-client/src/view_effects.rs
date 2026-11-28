@@ -235,8 +235,7 @@ pub fn evaluate_screen_fade(fade: Option<&ScreenFade>, now: f64) -> Option<Evalu
         return None;
     }
     if modulate {
-        let mul =
-            |c: u8| ((a * (i32::from(c) - 255) + 65025) >> 8).clamp(0, 255) as f32 / 255.0;
+        let mul = |c: u8| ((a * (i32::from(c) - 255) + 65025) >> 8).clamp(0, 255) as f32 / 255.0;
         Some(EvaluatedScreenFade {
             rgba: [mul(f.color[0]), mul(f.color[1]), mul(f.color[2]), 1.0],
             modulate,
@@ -402,7 +401,11 @@ mod tests {
         // Retail hw.dll has no underwater FOV warp: the delta stays 0 at every time.
         assert!(tint.is_some());
         for t in [0.0, 0.2, 0.5, 1.7, 9.3] {
-            assert_eq!(underwater_tint_and_fov(CONTENTS_WATER, 3, t).1, 0.0, "t={t} dfov={dfov}");
+            assert_eq!(
+                underwater_tint_and_fov(CONTENTS_WATER, 3, t).1,
+                0.0,
+                "t={t} dfov={dfov}"
+            );
         }
         assert_eq!(underwater_tint_and_fov(CONTENTS_WATER, 1, 0.5), (None, 0.0));
     }

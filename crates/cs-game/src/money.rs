@@ -430,7 +430,10 @@ mod tests {
         let mut e = Economy::default();
         e.settle(WinStatus::Draw, 0, 0, false);
         assert_eq!((e.account_ct(), e.account_terrorist()), (0, 0));
-        assert_eq!(e.consecutive_ct_loses() + e.consecutive_terrorist_loses(), 0);
+        assert_eq!(
+            e.consecutive_ct_loses() + e.consecutive_terrorist_loses(),
+            0
+        );
         assert_eq!(e.loser_bonus(), REWARD_LOSER_BONUS_DEFAULT);
         // A streak in progress keeps growing the bonus through a draw, as the original's check
         // does not look at the result of the round.

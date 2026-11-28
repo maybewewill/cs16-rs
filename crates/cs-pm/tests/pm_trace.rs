@@ -2,7 +2,7 @@
 //! behind them: what a client needs to predict. The world is solid below `z = 0` in every hull;
 //! one box entity stands in the way.
 
-use cs_assets::bsp::{BspMap, BspModel, ClipNode, LightmapAtlas, Leaf, Node, Plane};
+use cs_assets::bsp::{BspMap, BspModel, ClipNode, Leaf, LightmapAtlas, Node, Plane};
 use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, Hull, WorldCollision};
 use cs_pm::physent::{
     PM_NORMAL, PM_TRACELINE_ANYVISIBLE, PM_TRACELINE_PHYSENTSONLY, PM_WORLD_ONLY, PhysEnt,
@@ -175,8 +175,14 @@ fn pm_trace_on_a_bsp_without_the_engine() {
     assert_eq!(world_only.plane_normal, Vec3::ZERO);
 
     // Contents and position tests.
-    assert_eq!(point_contents(&coll, &ents, Vec3::new(0.0, 0.0, 50.0)).0, CONTENTS_EMPTY);
-    assert_eq!(point_contents(&coll, &ents, Vec3::new(0.0, 0.0, -50.0)).0, CONTENTS_SOLID);
+    assert_eq!(
+        point_contents(&coll, &ents, Vec3::new(0.0, 0.0, 50.0)).0,
+        CONTENTS_EMPTY
+    );
+    assert_eq!(
+        point_contents(&coll, &ents, Vec3::new(0.0, 0.0, -50.0)).0,
+        CONTENTS_SOLID
+    );
     let origin = Vec3::new(0.0, 0.0, 50.0);
     assert_eq!(test_player_position(&coll, &ents, origin, origin, 0).0, -1);
     let buried = Vec3::new(0.0, 0.0, 10.0);
@@ -223,7 +229,11 @@ fn trace_line_queries_physents_or_visents_by_flag() {
         -1,
     );
     assert_eq!(any_vis.ent, 1);
-    assert!((any_vis.endpos.x - 184.0).abs() < 0.1, "{}", any_vis.endpos.x);
+    assert!(
+        (any_vis.endpos.x - 184.0).abs() < 0.1,
+        "{}",
+        any_vis.endpos.x
+    );
 }
 
 #[test]

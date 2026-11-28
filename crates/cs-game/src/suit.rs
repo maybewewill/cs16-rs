@@ -49,7 +49,11 @@ pub(crate) fn flashlight_turn_on(g: &mut GameState, eng: &mut EngineApi<'_>, slo
     }
     let id = eng.client_edict(slot);
     let now = eng.time() as f32;
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if p.weapons & (1 << WEAPON_SUIT) == 0 {
@@ -73,7 +77,11 @@ pub(crate) fn flashlight_turn_off(g: &mut GameState, eng: &mut EngineApi<'_>, sl
     if let Some(v) = eng.ent_mut(id) {
         v.effects &= !EF_DIMLIGHT;
     }
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     let battery = p.flash_battery;
@@ -96,7 +104,11 @@ pub(crate) fn flashlight_toggle(g: &mut GameState, eng: &mut EngineApi<'_>, slot
 /// stopping at 100); `FlashBat <battery>` follows either way.
 pub(crate) fn update_flashlight(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let now = eng.time() as f32;
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     if p.flash_light_time == 0.0 || p.flash_light_time > now {
@@ -142,7 +154,11 @@ pub(crate) fn check_suit_update(g: &mut GameState, eng: &mut EngineApi<'_>, slot
 /// four the range counter is reset to 1000 ("reset counter and semaphore").
 fn update_geiger_counter(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let now = eng.time() as f32;
-    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+    let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    else {
         return;
     };
     // "delay per update ie: don't flood net with these msgs"
@@ -163,7 +179,10 @@ fn update_geiger_counter(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     }
     // `if (!RANDOM_LONG(0, 3)) m_flgeigerRange = 1000.0`.
     if g.random_range(0, 3) == 0
-        && let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut)
+        && let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
     {
         p.geiger_range = 1000.0;
     }

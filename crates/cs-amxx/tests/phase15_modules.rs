@@ -166,11 +166,8 @@ impl CodeBuilder {
     }
 
     fn build(&self, data: &DataBuilder) -> Vec<u8> {
-        let pub_refs: Vec<(&str, u32)> = self
-            .publics
-            .iter()
-            .map(|(n, o)| (n.as_str(), *o))
-            .collect();
+        let pub_refs: Vec<(&str, u32)> =
+            self.publics.iter().map(|(n, o)| (n.as_str(), *o)).collect();
         let nat_refs: Vec<&str> = self.natives.iter().map(String::as_str).collect();
         build_test_amxx_plugin(&pub_refs, &nat_refs, &[], &self.cells, &data.bytes, 4096, 0)
     }
@@ -217,7 +214,13 @@ impl AmxxCsHooks for MockHooksGame {
     fn get_user_deaths(&self, slot: u8) -> i32 {
         self.deaths[usize::from(slot)]
     }
-    fn set_user_deaths(&mut self, slot: u8, _eng: &mut EngineApi<'_>, deaths: i32, _scoreboard: bool) {
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        _eng: &mut EngineApi<'_>,
+        deaths: i32,
+        _scoreboard: bool,
+    ) {
         self.deaths[usize::from(slot)] = deaths;
     }
     fn give_item(&mut self, slot: u8, _eng: &mut EngineApi<'_>, item: &str) -> bool {
@@ -244,7 +247,13 @@ impl AmxxCsHooks for MockHooksGame {
     fn get_member(&self, ent_index: u16, _eng: &EngineApi<'_>, member: i32) -> i32 {
         self.members.get(&(ent_index, member)).copied().unwrap_or(0)
     }
-    fn set_member(&mut self, ent_index: u16, _eng: &mut EngineApi<'_>, member: i32, val: i32) -> bool {
+    fn set_member(
+        &mut self,
+        ent_index: u16,
+        _eng: &mut EngineApi<'_>,
+        member: i32,
+        val: i32,
+    ) -> bool {
         self.members.insert((ent_index, member), val);
         true
     }
@@ -278,8 +287,16 @@ impl AmxxCsHooks for SharedMock {
     fn get_user_deaths(&self, slot: u8) -> i32 {
         self.0.borrow().get_user_deaths(slot)
     }
-    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
-        self.0.borrow_mut().set_user_deaths(slot, eng, deaths, scoreboard);
+    fn set_user_deaths(
+        &mut self,
+        slot: u8,
+        eng: &mut EngineApi<'_>,
+        deaths: i32,
+        scoreboard: bool,
+    ) {
+        self.0
+            .borrow_mut()
+            .set_user_deaths(slot, eng, deaths, scoreboard);
     }
     fn give_item(&mut self, slot: u8, eng: &mut EngineApi<'_>, item: &str) -> bool {
         self.0.borrow_mut().give_item(slot, eng, item)
@@ -291,7 +308,9 @@ impl AmxxCsHooks for SharedMock {
         self.0.borrow().get_user_armor(slot, eng)
     }
     fn set_user_armor(&mut self, slot: u8, eng: &mut EngineApi<'_>, armor: i32, armor_type: i32) {
-        self.0.borrow_mut().set_user_armor(slot, eng, armor, armor_type);
+        self.0
+            .borrow_mut()
+            .set_user_armor(slot, eng, armor, armor_type);
     }
     fn round_respawn(&mut self, slot: u8, eng: &mut EngineApi<'_>) -> bool {
         self.0.borrow_mut().round_respawn(slot, eng)
@@ -302,7 +321,13 @@ impl AmxxCsHooks for SharedMock {
     fn get_member(&self, ent_index: u16, eng: &EngineApi<'_>, member: i32) -> i32 {
         self.0.borrow().get_member(ent_index, eng, member)
     }
-    fn set_member(&mut self, ent_index: u16, eng: &mut EngineApi<'_>, member: i32, val: i32) -> bool {
+    fn set_member(
+        &mut self,
+        ent_index: u16,
+        eng: &mut EngineApi<'_>,
+        member: i32,
+        val: i32,
+    ) -> bool {
         self.0.borrow_mut().set_member(ent_index, eng, member, val)
     }
     fn execute_ham(
@@ -531,7 +556,10 @@ fn newmenus_pagination_menuselect_item_getinfo_and_player_menu_info() {
     );
     code.call_native(
         "register_clcmd",
-        &[Arg::Const(s_destroy as i32), Arg::Const(s_destroy_cb as i32)],
+        &[
+            Arg::Const(s_destroy as i32),
+            Arg::Const(s_destroy_cb as i32),
+        ],
     );
     code.call_native(
         "menu_create",
@@ -546,12 +574,20 @@ fn newmenus_pagination_menuselect_item_getinfo_and_player_menu_info() {
     for (lbl, inf) in items {
         code.call_native(
             "menu_additem",
-            &[Arg::Mem(g_menu), Arg::Const(lbl as i32), Arg::Const(inf as i32)],
+            &[
+                Arg::Mem(g_menu),
+                Arg::Const(lbl as i32),
+                Arg::Const(inf as i32),
+            ],
         );
     }
     code.call_native(
         "menu_setprop",
-        &[Arg::Mem(g_menu), Arg::Const(mprop::NEXTNAME), Arg::Const(s_next as i32)],
+        &[
+            Arg::Mem(g_menu),
+            Arg::Const(mprop::NEXTNAME),
+            Arg::Const(s_next as i32),
+        ],
     );
     code.ret_const(0);
 
@@ -627,12 +663,18 @@ fn newmenus_pagination_menuselect_item_getinfo_and_player_menu_info() {
         // Re-open and press 0 -> MENU_EXIT
         game.client_command(eng, 0, &["openmenu".into()]);
         game.client_command(eng, 0, &["menuselect".into(), "0".into()]);
-        assert_eq!(game.runtime().services().lock().menus.player_menu_info(0), None);
+        assert_eq!(
+            game.runtime().services().lock().menus.player_menu_info(0),
+            None
+        );
         game.client_command(eng, 0, &["destroymenu".into()]);
     });
 
     let prints = h.prints();
-    assert!(prints.iter().any(|p| p == "PMINFO:1:1:0"), "prints={prints:?}");
+    assert!(
+        prints.iter().any(|p| p == "PMINFO:1:1:0"),
+        "prints={prints:?}"
+    );
     assert!(
         prints.iter().any(|p| p == "MENU_CB:-1:info_8:Gun 8"),
         "page 1 option 2 should select item 8 (info_8 / Gun 8), prints={prints:?}"
@@ -742,7 +784,8 @@ fn lang_register_dictionary_lookup_and_percent_l_en_ru() {
 
     let mut rt = AmxxRuntime::new();
     rt.add_lang_search_dir(&tmp);
-    rt.load_plugin("lang_demo.amxx", &code.build(&data)).unwrap();
+    rt.load_plugin("lang_demo.amxx", &code.build(&data))
+        .unwrap();
     {
         let svc = rt.services();
         let mut s = svc.lock();
@@ -758,11 +801,15 @@ fn lang_register_dictionary_lookup_and_percent_l_en_ru() {
 
     let prints = h.prints();
     assert!(
-        prints.iter().any(|p| p == "FMT:Privet Sasha (42)|LKP:Privet %s (%d)"),
+        prints
+            .iter()
+            .any(|p| p == "FMT:Privet Sasha (42)|LKP:Privet %s (%d)"),
         "slot 0 (ru) should render Russian %L + LookupLangKey, prints={prints:?}"
     );
     assert!(
-        prints.iter().any(|p| p == "FMT:Hello Sasha (42)|LKP:Hello %s (%d)"),
+        prints
+            .iter()
+            .any(|p| p == "FMT:Hello Sasha (42)|LKP:Hello %s (%d)"),
         "slot 1 (en) & LANG_SERVER should render English %L + LookupLangKey, prints={prints:?}"
     );
 }
@@ -816,16 +863,21 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.store_pri(g_vh);
     code.call_native(
         "nvault_set",
-        &[Arg::Mem(g_vh), Arg::Const(s_k1 as i32), Arg::Const(s_v1 as i32)],
+        &[
+            Arg::Mem(g_vh),
+            Arg::Const(s_k1 as i32),
+            Arg::Const(s_v1 as i32),
+        ],
     );
     code.call_native(
         "nvault_pset",
-        &[Arg::Mem(g_vh), Arg::Const(s_k2 as i32), Arg::Const(s_v2 as i32)],
+        &[
+            Arg::Mem(g_vh),
+            Arg::Const(s_k2 as i32),
+            Arg::Const(s_v2 as i32),
+        ],
     );
-    code.call_native(
-        "nvault_get",
-        &[Arg::Mem(g_vh), Arg::Const(s_k1 as i32)],
-    );
+    code.call_native("nvault_get", &[Arg::Mem(g_vh), Arg::Const(s_k1 as i32)]);
     code.store_pri(g_int);
     code.call_native(
         "nvault_lookup",
@@ -854,10 +906,7 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
             Arg::Const(g_perm_ok as i32),
         ],
     );
-    code.call_native(
-        "nvault_remove",
-        &[Arg::Mem(g_vh), Arg::Const(s_k2 as i32)],
-    );
+    code.call_native("nvault_remove", &[Arg::Mem(g_vh), Arg::Const(s_k2 as i32)]);
     code.call_native("nvault_close", &[Arg::Mem(g_vh)]);
     code.ret_const(0);
 
@@ -867,7 +916,11 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.store_pri(g_ev_arg);
     code.call_native(
         "server_print",
-        &[Arg::Const(s_fmt_ev as i32), Arg::Const(s_bp as i32), Arg::Const(g_ev_arg as i32)],
+        &[
+            Arg::Const(s_fmt_ev as i32),
+            Arg::Const(s_bp as i32),
+            Arg::Const(g_ev_arg as i32),
+        ],
     );
     code.ret_const(0);
 
@@ -877,7 +930,11 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.store_pri(g_ev_arg);
     code.call_native(
         "server_print",
-        &[Arg::Const(s_fmt_ev as i32), Arg::Const(s_bd as i32), Arg::Const(g_ev_arg as i32)],
+        &[
+            Arg::Const(s_fmt_ev as i32),
+            Arg::Const(s_bd as i32),
+            Arg::Const(g_ev_arg as i32),
+        ],
     );
     code.ret_const(0);
 
@@ -887,7 +944,11 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.store_pri(g_ev_arg);
     code.call_native(
         "server_print",
-        &[Arg::Const(s_fmt_ev as i32), Arg::Const(s_gt as i32), Arg::Const(g_ev_arg as i32)],
+        &[
+            Arg::Const(s_fmt_ev as i32),
+            Arg::Const(s_gt as i32),
+            Arg::Const(g_ev_arg as i32),
+        ],
     );
     code.ret_const(0);
 
@@ -896,7 +957,11 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.store_pri(g_num);
     code.call_native(
         "get_user_stats",
-        &[Arg::Const(1), Arg::Const(stats_arr as i32), Arg::Const(body_arr as i32)],
+        &[
+            Arg::Const(1),
+            Arg::Const(stats_arr as i32),
+            Arg::Const(body_arr as i32),
+        ],
     );
     code.store_pri(g_rank);
     code.call_native(
@@ -917,9 +982,9 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
             Arg::Const(s_fmt_csx as i32),
             Arg::Const(g_num as i32),
             Arg::Const(g_rank as i32),
-            Arg::Const(stats_arr as i32),       // [0] kills
-            Arg::Const((stats_arr + 4) as i32), // [1] deaths
-            Arg::Const((stats_arr + 8) as i32), // [2] headshots
+            Arg::Const(stats_arr as i32),        // [0] kills
+            Arg::Const((stats_arr + 4) as i32),  // [1] deaths
+            Arg::Const((stats_arr + 8) as i32),  // [2] headshots
             Arg::Const((stats_arr + 24) as i32), // [6] damage
             Arg::Const(buf_name as i32),
         ],
@@ -927,7 +992,8 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     code.ret_const(0);
 
     let mut rt = AmxxRuntime::new();
-    rt.load_plugin("csx_nvault.amxx", &code.build(&data)).unwrap();
+    rt.load_plugin("csx_nvault.amxx", &code.build(&data))
+        .unwrap();
     let mut h = TestHarness::new(rt);
     h.run(|game, eng| {
         let (rt, inner) = game.parts_mut();
@@ -944,12 +1010,26 @@ fn csx_forwards_and_leaderboard_backed_stats_and_nvault_full_lifecycle() {
     });
 
     let prints = h.prints();
-    assert!(prints.iter().any(|p| p == "NV:123:perm_ok:1:1"), "prints={prints:?}");
-    assert!(prints.iter().any(|p| p == "EV:BOMB_PLANTED:1"), "prints={prints:?}");
-    assert!(prints.iter().any(|p| p == "EV:BOMB_DEFUSED:2"), "prints={prints:?}");
-    assert!(prints.iter().any(|p| p == "EV:GRENADE:4"), "prints={prints:?}");
     assert!(
-        prints.iter().any(|p| p == "CSX:N=2:RANK=1:K=1:D=0:HS=1:DMG=108:NAME=Alpha"),
+        prints.iter().any(|p| p == "NV:123:perm_ok:1:1"),
+        "prints={prints:?}"
+    );
+    assert!(
+        prints.iter().any(|p| p == "EV:BOMB_PLANTED:1"),
+        "prints={prints:?}"
+    );
+    assert!(
+        prints.iter().any(|p| p == "EV:BOMB_DEFUSED:2"),
+        "prints={prints:?}"
+    );
+    assert!(
+        prints.iter().any(|p| p == "EV:GRENADE:4"),
+        "prints={prints:?}"
+    );
+    assert!(
+        prints
+            .iter()
+            .any(|p| p == "CSX:N=2:RANK=1:K=1:D=0:HS=1:DMG=108:NAME=Alpha"),
         "prints={prints:?}"
     );
 }
@@ -987,28 +1067,56 @@ fn expanded_hamsandwich_overrides_execute_ham_and_reapi_natives() {
     code.begin_public("plugin_init");
     code.call_native(
         "RegisterHam",
-        &[Arg::Const(HamFunction::TakeDamage as i32), Arg::Const(s_player as i32), Arg::Const(s_cb_dmg as i32), Arg::Const(0)],
+        &[
+            Arg::Const(HamFunction::TakeDamage as i32),
+            Arg::Const(s_player as i32),
+            Arg::Const(s_cb_dmg as i32),
+            Arg::Const(0),
+        ],
     );
     code.call_native(
         "RegisterHam",
-        &[Arg::Const(HamFunction::PlayerJump as i32), Arg::Const(s_player as i32), Arg::Const(s_cb_jump as i32), Arg::Const(0)],
+        &[
+            Arg::Const(HamFunction::PlayerJump as i32),
+            Arg::Const(s_player as i32),
+            Arg::Const(s_cb_jump as i32),
+            Arg::Const(0),
+        ],
     );
     code.call_native(
         "RegisterHam",
-        &[Arg::Const(HamFunction::ItemDeploy as i32), Arg::Const(s_ak as i32), Arg::Const(s_cb_deploy as i32), Arg::Const(0)],
+        &[
+            Arg::Const(HamFunction::ItemDeploy as i32),
+            Arg::Const(s_ak as i32),
+            Arg::Const(s_cb_deploy as i32),
+            Arg::Const(0),
+        ],
     );
     code.call_native(
         "RegisterHam",
-        &[Arg::Const(HamFunction::WeaponPrimaryAttack as i32), Arg::Const(s_ak as i32), Arg::Const(s_cb_atk as i32), Arg::Const(0)],
+        &[
+            Arg::Const(HamFunction::WeaponPrimaryAttack as i32),
+            Arg::Const(s_ak as i32),
+            Arg::Const(s_cb_atk as i32),
+            Arg::Const(0),
+        ],
     );
     code.call_native(
         "RegisterHam",
-        &[Arg::Const(HamFunction::Spawn as i32), Arg::Const(s_player as i32), Arg::Const(s_cb_spawn as i32), Arg::Const(1)],
+        &[
+            Arg::Const(HamFunction::Spawn as i32),
+            Arg::Const(s_player as i32),
+            Arg::Const(s_cb_spawn as i32),
+            Arg::Const(1),
+        ],
     );
     code.ret_const(0);
 
     code.begin_public("on_dmg");
-    code.call_native("SetHamParamFloat", &[Arg::Const(4), Arg::Const(25.0f32.to_bits() as i32)]);
+    code.call_native(
+        "SetHamParamFloat",
+        &[Arg::Const(4), Arg::Const(25.0f32.to_bits() as i32)],
+    );
     code.call_native("SetHamParamInteger", &[Arg::Const(5), Arg::Const(64)]);
     code.ret_const(HAM_HANDLED);
 
@@ -1029,37 +1137,99 @@ fn expanded_hamsandwich_overrides_execute_ham_and_reapi_natives() {
 
     code.begin_public("run_reapi_and_exec");
     code.call_native("rg_remove_all_items", &[Arg::Const(1), Arg::Const(1)]);
-    code.call_native("rg_give_item", &[Arg::Const(1), Arg::Const(s_ak as i32), Arg::Const(GT_REPLACE)]);
-    code.call_native("rg_set_user_armor", &[Arg::Const(1), Arg::Const(100), Arg::Const(CS_ARMOR_VESTHELM)]);
-    code.call_native("rg_add_account", &[Arg::Const(1), Arg::Const(4000), Arg::Const(AS_SET), Arg::Const(1)]);
-    code.call_native("rg_add_account", &[Arg::Const(1), Arg::Const(500), Arg::Const(AS_ADD), Arg::Const(1)]);
+    code.call_native(
+        "rg_give_item",
+        &[
+            Arg::Const(1),
+            Arg::Const(s_ak as i32),
+            Arg::Const(GT_REPLACE),
+        ],
+    );
+    code.call_native(
+        "rg_set_user_armor",
+        &[
+            Arg::Const(1),
+            Arg::Const(100),
+            Arg::Const(CS_ARMOR_VESTHELM),
+        ],
+    );
+    code.call_native(
+        "rg_add_account",
+        &[
+            Arg::Const(1),
+            Arg::Const(4000),
+            Arg::Const(AS_SET),
+            Arg::Const(1),
+        ],
+    );
+    code.call_native(
+        "rg_add_account",
+        &[
+            Arg::Const(1),
+            Arg::Const(500),
+            Arg::Const(AS_ADD),
+            Arg::Const(1),
+        ],
+    );
     code.call_native("rg_round_respawn", &[Arg::Const(1)]);
-    code.call_native("set_member", &[Arg::Const(1), Arg::Const(reapi_member::M_I_CLIP), Arg::Const(45)]);
-    code.call_native("get_member", &[Arg::Const(1), Arg::Const(reapi_member::M_I_CLIP)]);
+    code.call_native(
+        "set_member",
+        &[
+            Arg::Const(1),
+            Arg::Const(reapi_member::M_I_CLIP),
+            Arg::Const(45),
+        ],
+    );
+    code.call_native(
+        "get_member",
+        &[Arg::Const(1), Arg::Const(reapi_member::M_I_CLIP)],
+    );
     code.store_pri(g_mem);
     // ExecuteHam (no hooks) then ExecuteHamB (triggers on_spawn_post!)
-    code.call_native("ExecuteHam", &[Arg::Const(HamFunction::Spawn as i32), Arg::Const(1)]);
-    code.call_native("ExecuteHamB", &[Arg::Const(HamFunction::Spawn as i32), Arg::Const(1)]);
+    code.call_native(
+        "ExecuteHam",
+        &[Arg::Const(HamFunction::Spawn as i32), Arg::Const(1)],
+    );
+    code.call_native(
+        "ExecuteHamB",
+        &[Arg::Const(HamFunction::Spawn as i32), Arg::Const(1)],
+    );
     code.call_native(
         "server_print",
-        &[Arg::Const(s_fmt as i32), Arg::Const(g_mem as i32), Arg::Const(g_spawn_hits as i32)],
+        &[
+            Arg::Const(s_fmt as i32),
+            Arg::Const(g_mem as i32),
+            Arg::Const(g_spawn_hits as i32),
+        ],
     );
     code.ret_const(0);
 
     let mut rt = AmxxRuntime::new();
-    rt.load_plugin("ham_reapi.amxx", &code.build(&data)).unwrap();
+    rt.load_plugin("ham_reapi.amxx", &code.build(&data))
+        .unwrap();
     let mut h = TestHarness::new(rt);
 
     h.run(|game, eng| {
         let (rt, inner) = game.parts_mut();
-        let (ret, dmg, bits) = rt.dispatch_ham_take_damage_mut(eng, inner, 1, "player", 2, 2, 99.0, 2, false);
+        let (ret, dmg, bits) =
+            rt.dispatch_ham_take_damage_mut(eng, inner, 1, "player", 2, 2, 99.0, 2, false);
         assert_eq!(ret, HAM_HANDLED);
         assert_eq!(dmg, Some(25.0));
         assert_eq!(bits, Some(64));
-        assert_eq!(rt.dispatch_ham_player_jump(eng, inner, 1, false), HAM_SUPERCEDE);
-        assert_eq!(rt.dispatch_ham_item_deploy(eng, inner, 1, "weapon_ak47", false), HAM_HANDLED);
-        assert_eq!(rt.dispatch_ham_weapon_primary_attack(eng, inner, 1, "weapon_ak47", false), HAM_SUPERCEDE);
-        rt.call_public(0, eng, inner, "run_reapi_and_exec", &[]).unwrap();
+        assert_eq!(
+            rt.dispatch_ham_player_jump(eng, inner, 1, false),
+            HAM_SUPERCEDE
+        );
+        assert_eq!(
+            rt.dispatch_ham_item_deploy(eng, inner, 1, "weapon_ak47", false),
+            HAM_HANDLED
+        );
+        assert_eq!(
+            rt.dispatch_ham_weapon_primary_attack(eng, inner, 1, "weapon_ak47", false),
+            HAM_SUPERCEDE
+        );
+        rt.call_public(0, eng, inner, "run_reapi_and_exec", &[])
+            .unwrap();
     });
 
     let m = h.mock.borrow();
@@ -1100,19 +1270,33 @@ fn dynamic_inter_plugin_natives_and_multi_forwards() {
         "server_print",
     ]);
     c0.begin_public("plugin_init");
-    c0.call_native("register_native", &[Arg::Const(s_nat as i32), Arg::Const(s_cb as i32)]);
+    c0.call_native(
+        "register_native",
+        &[Arg::Const(s_nat as i32), Arg::Const(s_cb as i32)],
+    );
     c0.ret_const(0);
 
     c0.begin_public("native_handler");
     c0.call_native("get_param", &[Arg::Const(1)]);
     c0.add_const(100);
     c0.store_pri(g_val);
-    c0.call_native("get_string", &[Arg::Const(2), Arg::Const(buf_in as i32), Arg::Const(31)]);
+    c0.call_native(
+        "get_string",
+        &[Arg::Const(2), Arg::Const(buf_in as i32), Arg::Const(31)],
+    );
     c0.call_native(
         "format",
-        &[Arg::Const(buf_out as i32), Arg::Const(31), Arg::Const(s_fmt_out as i32), Arg::Const(buf_in as i32)],
+        &[
+            Arg::Const(buf_out as i32),
+            Arg::Const(31),
+            Arg::Const(s_fmt_out as i32),
+            Arg::Const(buf_in as i32),
+        ],
     );
-    c0.call_native("set_string", &[Arg::Const(3), Arg::Const(buf_out as i32), Arg::Const(31)]);
+    c0.call_native(
+        "set_string",
+        &[Arg::Const(3), Arg::Const(buf_out as i32), Arg::Const(31)],
+    );
     c0.load_pri(g_val);
     c0.ret_pri();
 
@@ -1120,7 +1304,14 @@ fn dynamic_inter_plugin_natives_and_multi_forwards() {
     c0.cells.push(OP_LOAD_S_PRI);
     c0.cells.push(12);
     c0.store_pri(g_fwd_val);
-    c0.call_native("server_print", &[Arg::Const(s_fmt_fwd as i32), Arg::Const(g_fwd_val as i32), Arg::Param(1)]);
+    c0.call_native(
+        "server_print",
+        &[
+            Arg::Const(s_fmt_fwd as i32),
+            Arg::Const(g_fwd_val as i32),
+            Arg::Param(1),
+        ],
+    );
     c0.ret_const(7);
 
     // Plugin 1: calls `add_and_prefix(4, "world", out_buf, 31)` (note `4` is a multiple of 4 to
@@ -1148,17 +1339,32 @@ fn dynamic_inter_plugin_natives_and_multi_forwards() {
     c1.begin_public("run_test");
     c1.call_native(
         "add_and_prefix",
-        &[Arg::Const(4), Arg::Const(s_in as i32), Arg::Const(buf_res as i32), Arg::Const(31)],
+        &[
+            Arg::Const(4),
+            Arg::Const(s_in as i32),
+            Arg::Const(buf_res as i32),
+            Arg::Const(31),
+        ],
     );
     c1.store_pri(g_ret);
     c1.call_native(
         "CreateMultiForward",
-        &[Arg::Const(s_fwd_name as i32), Arg::Const(ET_CONTINUE), Arg::Const(FP_CELL), Arg::Const(FP_STRING)],
+        &[
+            Arg::Const(s_fwd_name as i32),
+            Arg::Const(ET_CONTINUE),
+            Arg::Const(FP_CELL),
+            Arg::Const(FP_STRING),
+        ],
     );
     c1.store_pri(g_fwd);
     c1.call_native(
         "ExecuteForward",
-        &[Arg::Mem(g_fwd), Arg::Const(g_fwd_ret as i32), Arg::Const(g_fwd_arg as i32), Arg::Const(s_fwd_msg as i32)],
+        &[
+            Arg::Mem(g_fwd),
+            Arg::Const(g_fwd_ret as i32),
+            Arg::Const(g_fwd_arg as i32),
+            Arg::Const(s_fwd_msg as i32),
+        ],
     );
     c1.call_native("DestroyForward", &[Arg::Mem(g_fwd)]);
     c1.store_pri(g_destroyed);
@@ -1185,7 +1391,10 @@ fn dynamic_inter_plugin_natives_and_multi_forwards() {
     });
 
     let prints = h.prints();
-    assert!(prints.iter().any(|p| p == "P0_FWD:55:hello_fwd"), "prints={prints:?}");
+    assert!(
+        prints.iter().any(|p| p == "P0_FWD:55:hello_fwd"),
+        "prints={prints:?}"
+    );
     assert!(
         prints.iter().any(|p| p == "NAT:104:PRE:world|FWD:7:1"),
         "prints={prints:?}"

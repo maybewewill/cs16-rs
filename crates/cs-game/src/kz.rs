@@ -1,9 +1,7 @@
 //! Built-in KZ/bhop mode (`sv_kz_mode`, checkpoints, `func_button` map timers,
 //! top-10 in-memory runs, non-lethal fall damage) and server-side Kreedz JumpStats (`sv_ljstats`).
 
-use cs_engine::consts::{
-    EF_NOINTERP, FL_DUCKING, FL_ONGROUND, MOVETYPE_NOCLIP, MOVETYPE_WALK,
-};
+use cs_engine::consts::{EF_NOINTERP, FL_DUCKING, FL_ONGROUND, MOVETYPE_NOCLIP, MOVETYPE_WALK};
 use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::usermsg::CsUserMsg;
@@ -118,7 +116,11 @@ fn capture_pose(eng: &EngineApi<'_>, id: EdictId) -> Option<KzCheckpoint> {
 
 fn teleport_to_pose(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cp: KzCheckpoint) {
     let id = eng.client_edict(slot);
-    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+    if let Some(p) = g
+        .players
+        .get_mut(usize::from(slot))
+        .and_then(Option::as_mut)
+    {
         p.fall_velocity = 0.0;
     }
     if let Some(kzp) = g.kz.players.get_mut(usize::from(slot)) {
@@ -344,10 +346,7 @@ pub(crate) fn on_func_button_press(
         let elapsed = (eng.time() - started).max(0.0);
         let cp = g.kz.players[slot_idx].cp_count;
         let tp = g.kz.players[slot_idx].tp_count;
-        let player_name = eng
-            .client_key(slot, "name")
-            .unwrap_or("Player")
-            .to_string();
+        let player_name = eng.client_key(slot, "name").unwrap_or("Player").to_string();
         let record = KzRunRecord {
             player_name: player_name.clone(),
             time: elapsed,
@@ -355,24 +354,23 @@ pub(crate) fn on_func_button_press(
             teleports: tp,
         };
         g.kz.top_runs.push(record.clone());
-        g.kz.top_runs
-            .sort_by(|a, b| a.time.total_cmp(&b.time));
+        g.kz.top_runs.sort_by(|a, b| a.time.total_cmp(&b.time));
         g.kz.top_runs.truncate(MAX_KZ_TOP_RUNS);
-        let rank = g
-            .kz
-            .top_runs
-            .iter()
-            .position(|r| r.player_name == record.player_name && (r.time - record.time).abs() < 1e-9)
-            .map_or(MAX_KZ_TOP_RUNS + 1, |i| i + 1);
+        let rank =
+            g.kz.top_runs
+                .iter()
+                .position(|r| {
+                    r.player_name == record.player_name && (r.time - record.time).abs() < 1e-9
+                })
+                .map_or(MAX_KZ_TOP_RUNS + 1, |i| i + 1);
         let formatted = format_kz_time(elapsed);
         let rank_tag = if rank <= MAX_KZ_TOP_RUNS {
             format!(" [#{rank}]")
         } else {
             String::new()
         };
-        let msg = format!(
-            "[KZ] {player_name} finished in {formatted} (CP: {cp}, TP: {tp}){rank_tag}\n"
-        );
+        let msg =
+            format!("[KZ] {player_name} finished in {formatted} (CP: {cp}, TP: {tp}){rank_tag}\n");
         menus::print_all(eng, HUD_PRINTTALK, &msg, &[]);
         eng.client_print(slot, &msg);
     }
@@ -411,7 +409,7 @@ pub(crate) fn on_pmove_step(
     }
     let min_cvar = eng.cvar_f32("cl_ljstats_min");
     let min_distance = if min_cvar > 0.0 { min_cvar } else { 215.0 };
-        let input = JumpFrameInput {
+    let input = JumpFrameInput {
         dt: pm.frametime,
         origin: pm.origin,
         velocity: pm.velocity,

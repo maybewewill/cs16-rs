@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{run_cmd, spawns};
-use cs_engine::consts::EF_MUZZLEFLASH;
 use cs_cvar::CVarRegistry;
+use cs_engine::consts::EF_MUZZLEFLASH;
 use cs_engine::{EngineApi, GameDll, Server, ServerConfig, ServerMap};
 use cs_game::CsGame;
 use cs_game::player::Team;
@@ -92,10 +92,20 @@ impl GameDll for PistolRig {
     fn think(&mut self, eng: &mut EngineApi<'_>, id: cs_engine::EdictId) {
         self.game.think(eng, id);
     }
-    fn touch(&mut self, eng: &mut EngineApi<'_>, toucher: cs_engine::EdictId, other: cs_engine::EdictId) {
+    fn touch(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        toucher: cs_engine::EdictId,
+        other: cs_engine::EdictId,
+    ) {
         self.game.touch(eng, toucher, other);
     }
-    fn blocked(&mut self, eng: &mut EngineApi<'_>, pusher: cs_engine::EdictId, other: cs_engine::EdictId) {
+    fn blocked(
+        &mut self,
+        eng: &mut EngineApi<'_>,
+        pusher: cs_engine::EdictId,
+        other: cs_engine::EdictId,
+    ) {
         self.game.blocked(eng, pusher, other);
     }
     fn update_client_data(&mut self, eng: &mut EngineApi<'_>, slot: u8) -> GoldSrcClientData {
@@ -119,8 +129,15 @@ impl Arena {
     /// gravity off, the freeze period over.
     fn new() -> Self {
         let map = ServerMap::stub_with_entities("test", spawns(4, 4));
-        let cfg = ServerConfig { max_clients: 3, max_edicts: 256, ..ServerConfig::default() };
-        let rig = PistolRig { game: CsGame::new(), actions: Vec::new() };
+        let cfg = ServerConfig {
+            max_clients: 3,
+            max_edicts: 256,
+            ..ServerConfig::default()
+        };
+        let rig = PistolRig {
+            game: CsGame::new(),
+            actions: Vec::new(),
+        };
         let mut server = Server::new(
             cfg,
             map,
@@ -151,7 +168,12 @@ impl Arena {
             }
         }
         assert_eq!(probe.state(), &ProbeState::InGame);
-        let mut a = Self { server, hub, probe, now };
+        let mut a = Self {
+            server,
+            hub,
+            probe,
+            now,
+        };
         a.run(|game, eng| {
             eng.set_cvar("sv_gravity", "0");
             game.client_put_in_server(eng, 1);
@@ -173,12 +195,18 @@ impl Arena {
     }
 
     /// Runs `f` as the game at the start of the next frame.
-    fn run<T: 'static>(&mut self, f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) -> T + 'static) -> T {
+    fn run<T: 'static>(
+        &mut self,
+        f: impl FnOnce(&mut CsGame, &mut EngineApi<'_>) -> T + 'static,
+    ) -> T {
         let out = Rc::new(RefCell::new(None));
         let sink = Rc::clone(&out);
-        self.server.game_mut().actions.push(Box::new(move |game, eng| {
-            *sink.borrow_mut() = Some(f(game, eng));
-        }));
+        self.server
+            .game_mut()
+            .actions
+            .push(Box::new(move |game, eng| {
+                *sink.borrow_mut() = Some(f(game, eng));
+            }));
         self.step(1);
         let result = out.borrow_mut().take();
         result.expect("the game ran the action")
@@ -203,11 +231,22 @@ impl Arena {
 fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: u16) {
     let id = eng.client_edict(0);
     eng.ent_mut(id).unwrap().button = i32::from(buttons);
-    run_cmd(game, eng, 0, &GoldSrcUserCmd { buttons, msec: 10, ..Default::default() }, 0);
+    run_cmd(
+        game,
+        eng,
+        0,
+        &GoldSrcUserCmd {
+            buttons,
+            msec: 10,
+            ..Default::default()
+        },
+        0,
+    );
 }
 
 fn weapon(game: &mut CsGame, id: WeaponId) -> &mut cs_game::weapons::Weapon {
-    game.weapon_mut(0, id).expect("the player carries the weapon")
+    game.weapon_mut(0, id)
+        .expect("the player carries the weapon")
 }
 
 fn approx(a: f32, b: f32) -> bool {
@@ -384,20 +423,40 @@ fn pistol_rows_match_source() {
             (ft, flash)
         });
         assert_eq!(flash, EF_MUZZLEFLASH, "{:?}", row.id);
-        let (damage, cycle, idle, recoil, accuracy) =
-            (row.damage, row.cycle, row.idle, row.recoil, row.deploy_accuracy);
+        let (damage, cycle, idle, recoil, accuracy) = (
+            row.damage,
+            row.cycle,
+            row.idle,
+            row.recoil,
+            row.deploy_accuracy,
+        );
         a.run(move |game, eng| {
             assert_eq!(before - health(game, 1), damage as f32, "{row_id:?} damage");
             let w = weapon(game, row_id);
             assert_eq!(w.clip, max_clip - 1, "{row_id:?}");
-            assert_eq!(w.accuracy, accuracy, "{row_id:?} first shot keeps the accuracy");
+            assert_eq!(
+                w.accuracy, accuracy,
+                "{row_id:?} first shot keeps the accuracy"
+            );
             assert!(w.last_fire > 0.0);
-            assert!(approx(w.next_primary_attack, cycle - ft), "{row_id:?} cycle {}", w.next_primary_attack);
+            assert!(
+                approx(w.next_primary_attack, cycle - ft),
+                "{row_id:?} cycle {}",
+                w.next_primary_attack
+            );
             assert!(approx(w.next_secondary_attack, cycle - ft), "{row_id:?}");
-            assert!(approx(w.time_weapon_idle, idle - ft), "{row_id:?} idle {}", w.time_weapon_idle);
+            assert!(
+                approx(w.time_weapon_idle, idle - ft),
+                "{row_id:?} idle {}",
+                w.time_weapon_idle
+            );
             assert_eq!(w.shots_fired, 1);
             let v = eng.ent(eng.client_edict(0)).unwrap();
-            assert!(approx(v.punchangle.x, -recoil), "{row_id:?} recoil {}", v.punchangle.x);
+            assert!(
+                approx(v.punchangle.x, -recoil),
+                "{row_id:?} recoil {}",
+                v.punchangle.x
+            );
         });
 
         // The next shot, after the button is released and a little time has passed: the accuracy
@@ -422,7 +481,11 @@ fn pistol_rows_match_source() {
             }
             let w = weapon(game, row_id);
             assert_eq!(w.clip, max_clip - 2, "{row_id:?}");
-            assert!(approx(w.accuracy, expected), "{row_id:?} accuracy {} vs {expected}", w.accuracy);
+            assert!(
+                approx(w.accuracy, expected),
+                "{row_id:?} accuracy {} vs {expected}",
+                w.accuracy
+            );
             assert!(w.accuracy < acc, "{row_id:?} a quick tap loses accuracy");
         });
     }
@@ -464,19 +527,42 @@ fn usp_silencer_toggle_timing() {
         let ft = eng.frametime();
         let id = eng.client_edict(0);
         // Unsilenced: the draw is the unsilenced one, the shot makes a muzzle flash and does 34.
-        assert_eq!(weapon(game, WeaponId::Usp).weapon_state & WPNSTATE_USP_SILENCED, 0);
+        assert_eq!(
+            weapon(game, WeaponId::Usp).weapon_state & WPNSTATE_USP_SILENCED,
+            0
+        );
         weapon(game, WeaponId::Usp).next_secondary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
         let w = weapon(game, WeaponId::Usp);
-        assert_ne!(w.weapon_state & WPNSTATE_USP_SILENCED, 0, "the silencer is on");
+        assert_ne!(
+            w.weapon_state & WPNSTATE_USP_SILENCED,
+            0,
+            "the silencer is on"
+        );
         // `m_flNextSecondaryAttack = m_flTimeWeaponIdle = 3.0`, the primary through
         // `GetNextAttackDelay(3.0)`; the command's `PostThink` takes one frame off all three.
-        assert!(approx(w.next_secondary_attack, 3.0 - ft), "{}", w.next_secondary_attack);
-        assert!(approx(w.time_weapon_idle, 3.0 - ft), "{}", w.time_weapon_idle);
-        assert!(approx(w.next_primary_attack, 3.0 - ft), "{}", w.next_primary_attack);
+        assert!(
+            approx(w.next_secondary_attack, 3.0 - ft),
+            "{}",
+            w.next_secondary_attack
+        );
+        assert!(
+            approx(w.time_weapon_idle, 3.0 - ft),
+            "{}",
+            w.time_weapon_idle
+        );
+        assert!(
+            approx(w.next_primary_attack, 3.0 - ft),
+            "{}",
+            w.next_primary_attack
+        );
         let v = eng.ent(id).unwrap();
         assert_eq!(v.weaponanim, 7, "USP_ATTACH_SILENCER");
-        assert_eq!(v.button & i32::from(IN_ATTACK2), 0, "the button is consumed");
+        assert_eq!(
+            v.button & i32::from(IN_ATTACK2),
+            0,
+            "the button is consumed"
+        );
 
         // Nothing fires until the timer runs out (a shot needs `m_flNextPrimaryAttack <= 0`).
         for _ in 0..10 {
@@ -490,7 +576,11 @@ fn usp_silencer_toggle_timing() {
         w.next_primary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
         let w = weapon(game, WeaponId::Usp);
-        assert_eq!(w.weapon_state & WPNSTATE_USP_SILENCED, 0, "the silencer is off");
+        assert_eq!(
+            w.weapon_state & WPNSTATE_USP_SILENCED,
+            0,
+            "the silencer is off"
+        );
         assert!(approx(w.next_primary_attack, 3.0 - ft));
         assert_eq!(eng.ent(id).unwrap().weaponanim, 15, "USP_DETACH_SILENCER");
     });
@@ -512,7 +602,11 @@ fn usp_silencer_toggle_timing() {
             before - health(game, 1)
         });
         // `int(damage * 0.79 ^ (100 / 500))`: 30 -> 28.6, 34 -> 32.4.
-        assert_eq!(lost, if silenced { 28.0 } else { 32.0 }, "silenced {silenced}");
+        assert_eq!(
+            lost,
+            if silenced { 28.0 } else { 32.0 },
+            "silenced {silenced}"
+        );
     }
 }
 
@@ -525,18 +619,31 @@ fn glock_burst_three_shots() {
         let ft = eng.frametime();
         let glock = WeaponId::Glock18;
         // The secondary attack switches to the burst mode (and back).
-        assert_eq!(weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE, 0);
+        assert_eq!(
+            weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE,
+            0
+        );
         weapon(game, glock).next_secondary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
         let w = weapon(game, glock);
         assert_ne!(w.weapon_state & WPNSTATE_GLOCK18_BURST_MODE, 0);
-        assert!(approx(w.next_secondary_attack, 0.3 - ft), "{}", w.next_secondary_attack);
+        assert!(
+            approx(w.next_secondary_attack, 0.3 - ft),
+            "{}",
+            w.next_secondary_attack
+        );
         w.next_secondary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
-        assert_eq!(weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE, 0);
+        assert_eq!(
+            weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE,
+            0
+        );
         weapon(game, glock).next_secondary_attack = 0.0;
         press(game, eng, IN_ATTACK2);
-        assert_ne!(weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE, 0);
+        assert_ne!(
+            weapon(game, glock).weapon_state & WPNSTATE_GLOCK18_BURST_MODE,
+            0
+        );
 
         // One press: the first shot at once, the burst armed (`m_flGlock18Shoot`), and the cycle
         // is the burst's 0.5 s (no deduction in the burst mode).
@@ -547,9 +654,20 @@ fn glock_burst_three_shots() {
         assert_eq!(w.clip, 19);
         assert_eq!(w.glock18_shots_fired, 1);
         assert!(w.glock18_shoot > 0.0, "the burst is armed");
-        assert!(approx(w.next_primary_attack, 0.5 - ft), "{}", w.next_primary_attack);
-        assert_eq!(w.shots_fired, 0, "the burst does not count as semi-automatic shots");
-        assert!(approx(w.time_weapon_idle, 2.5 - ft), "idle {}", w.time_weapon_idle);
+        assert!(
+            approx(w.next_primary_attack, 0.5 - ft),
+            "{}",
+            w.next_primary_attack
+        );
+        assert_eq!(
+            w.shots_fired, 0,
+            "the burst does not count as semi-automatic shots"
+        );
+        assert!(
+            approx(w.time_weapon_idle, 2.5 - ft),
+            "idle {}",
+            w.time_weapon_idle
+        );
         // The two shots that follow are `FireRemaining`'s, one per command (vanilla has no time
         // test for the Glock), and then the burst is over.
         press(game, eng, 0);
@@ -584,7 +702,11 @@ fn glock_burst_three_shots() {
     for g in g {
         // The wire keeps two decimals of a float argument, so both sides carry up to 0.005 of
         // rounding.
-        assert!((g - f * (0.05 / 0.12)).abs() < 0.0125, "FireRemaining spread {g} vs {}", f * (0.05 / 0.12));
+        assert!(
+            (g - f * (0.05 / 0.12)).abs() < 0.0125,
+            "FireRemaining spread {g} vs {}",
+            f * (0.05 / 0.12)
+        );
     }
     assert!(args.iter().all(|a| a.bparam1 == 0 && a.bparam2 == 0));
 
@@ -624,7 +746,10 @@ fn elite_alternates_hands() {
         let elite = WeaponId::Elite;
         // An even clip starts with the left gun.
         assert_ne!(weapon(game, elite).weapon_state & WPNSTATE_ELITE_LEFT, 0);
-        (eng.precache_event("events/elite_left.sc"), eng.precache_event("events/elite_right.sc"))
+        (
+            eng.precache_event("events/elite_left.sc"),
+            eng.precache_event("events/elite_right.sc"),
+        )
     });
     assert!(left != 0 && right != 0 && left != right);
     a.probe.clear_messages();
@@ -644,7 +769,11 @@ fn elite_alternates_hands() {
     }
     let events = a.events();
     let indexes: Vec<u16> = events.iter().map(|e| e.index).collect();
-    assert_eq!(indexes, vec![left, right, left, right], "left, right, left, right");
+    assert_eq!(
+        indexes,
+        vec![left, right, left, right],
+        "left, right, left, right"
+    );
     // Both hands carry the clip left in the second integer.
     for (n, e) in events.iter().enumerate() {
         let args = e.args.expect("the arguments are not all zero");
@@ -655,7 +784,10 @@ fn elite_alternates_hands() {
     let mut a = Arena::new();
     arm(&mut a, WeaponId::Elite, 29, 200.0);
     a.run(|game, _| {
-        assert_eq!(weapon(game, WeaponId::Elite).weapon_state & WPNSTATE_ELITE_LEFT, 0);
+        assert_eq!(
+            weapon(game, WeaponId::Elite).weapon_state & WPNSTATE_ELITE_LEFT,
+            0
+        );
     });
 }
 
@@ -697,7 +829,11 @@ fn pistol_events_carry_source_args() {
                 WeaponId::Elite => {
                     // flTimeDiff (the server time: `m_flLastFire` was 0), vecDir.x, int(vecDir.y
                     // * 100), the clip left; both bools false.
-                    assert!((args.fparam1 - time).abs() < 1e-2, "elite fparam1 {} vs {time}", args.fparam1);
+                    assert!(
+                        (args.fparam1 - time).abs() < 1e-2,
+                        "elite fparam1 {} vs {time}",
+                        args.fparam1
+                    );
                     assert!(args.fparam2.abs() <= 1.0);
                     assert!(args.iparam1.abs() <= 100);
                     assert_eq!(args.iparam2, clip - 1);
@@ -706,20 +842,35 @@ fn pistol_events_carry_source_args() {
                 WeaponId::Usp => {
                     // int(punch.x * 100), 0 in place of the lateral punch, the clip-empty flag
                     // and the silencer.
-                    assert!(near(args.iparam1, before_x), "usp {} vs {before_x}", args.iparam1);
+                    assert!(
+                        near(args.iparam1, before_x),
+                        "usp {} vs {before_x}",
+                        args.iparam1
+                    );
                     assert_eq!(args.iparam2, 0, "usp: the second integer is always 0");
                     assert_eq!(args.bparam1, i32::from(empty));
                     assert_eq!(args.bparam2, 0, "not silenced");
                 }
                 _ => {
-                    assert!(near(args.iparam1, before_x), "{id:?} {} vs {before_x}", args.iparam1);
-                    assert!(near(args.iparam2, before_y), "{id:?} {} vs {before_y}", args.iparam2);
+                    assert!(
+                        near(args.iparam1, before_x),
+                        "{id:?} {} vs {before_x}",
+                        args.iparam1
+                    );
+                    assert!(
+                        near(args.iparam2, before_y),
+                        "{id:?} {} vs {before_y}",
+                        args.iparam2
+                    );
                     assert_eq!(args.bparam1, i32::from(empty), "{id:?}");
                     assert_eq!(args.bparam2, 0);
                 }
             }
             if id != WeaponId::Elite {
-                assert!(args.fparam1.abs() <= 1.0 && args.fparam2.abs() <= 1.0, "{id:?} spread vector");
+                assert!(
+                    args.fparam1.abs() <= 1.0 && args.fparam2.abs() <= 1.0,
+                    "{id:?} spread vector"
+                );
             }
         }
     }
@@ -768,7 +919,10 @@ fn reload_quirks_and_idle() {
             assert!(w.in_reload, "{id:?}");
             assert!(w.accuracy > 0.5, "{id:?} accuracy reset");
             let (next_attack, ..) = game.player_weapon_state(0).unwrap();
-            assert!(approx(next_attack, reload_time - ft), "{id:?}: {next_attack}");
+            assert!(
+                approx(next_attack, reload_time - ft),
+                "{id:?}: {next_attack}"
+            );
         });
     }
 
@@ -790,7 +944,11 @@ fn reload_quirks_and_idle() {
             let w = weapon(game, id);
             assert!(w.play_empty_sound, "{id:?}: ResetEmptySound");
             let ft = eng.frametime();
-            assert!(approx(w.time_weapon_idle, idle - ft), "{id:?}: idle {}", w.time_weapon_idle);
+            assert!(
+                approx(w.time_weapon_idle, idle - ft),
+                "{id:?}: idle {}",
+                w.time_weapon_idle
+            );
             let sent = eng.ent(me).unwrap().weaponanim;
             match anim {
                 Some(anim) => assert_eq!(sent, anim, "{id:?}"),
@@ -822,7 +980,11 @@ fn elite_shoots_from_five_units_to_the_side() {
             // victim at y = -20 (box -36..-4).
             let gun_y = if left_gun { 5.0 } else { -5.0 };
             let hit = (victim_y > 0.0) == (gun_y > 0.0);
-            assert_eq!(lost > 0.0, hit, "left gun {left_gun}, victim at y {victim_y}: lost {lost}");
+            assert_eq!(
+                lost > 0.0,
+                hit,
+                "left gun {left_gun}, victim at y {victim_y}: lost {lost}"
+            );
         }
     }
 }

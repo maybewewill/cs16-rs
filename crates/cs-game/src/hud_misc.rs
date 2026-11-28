@@ -275,12 +275,24 @@ fn ignore_radio_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 fn open_radio_menu(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, group: u8) {
     let (keys, text, menu) = match group {
         1 => (
-            MENU_KEY_1 | MENU_KEY_2 | MENU_KEY_3 | MENU_KEY_4 | MENU_KEY_5 | MENU_KEY_6 | MENU_KEY_0,
+            MENU_KEY_1
+                | MENU_KEY_2
+                | MENU_KEY_3
+                | MENU_KEY_4
+                | MENU_KEY_5
+                | MENU_KEY_6
+                | MENU_KEY_0,
             "#RadioA",
             Menu::Radio1,
         ),
         2 => (
-            MENU_KEY_1 | MENU_KEY_2 | MENU_KEY_3 | MENU_KEY_4 | MENU_KEY_5 | MENU_KEY_6 | MENU_KEY_0,
+            MENU_KEY_1
+                | MENU_KEY_2
+                | MENU_KEY_3
+                | MENU_KEY_4
+                | MENU_KEY_5
+                | MENU_KEY_6
+                | MENU_KEY_0,
             "#RadioB",
             Menu::Radio2,
         ),
@@ -310,7 +322,13 @@ fn open_radio_menu(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, group: 
 }
 
 /// The key of a radio menu (`menuselect N` while the player is in `Menu_Radio1..3`).
-pub(crate) fn menu_choice(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, menu: Menu, key: i32) {
+pub(crate) fn menu_choice(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    menu: Menu,
+    key: i32,
+) {
     let group = match menu {
         Menu::Radio1 => 1,
         Menu::Radio2 => 2,
@@ -433,7 +451,16 @@ pub(crate) fn radio(
     msg_id: &str,
     msg_verbose: &str,
 ) {
-    radio_with_place(g, eng, slot, msg_id, msg_verbose, None, i16::from(PITCH_NORM), true);
+    radio_with_place(
+        g,
+        eng,
+        slot,
+        msg_id,
+        msg_verbose,
+        None,
+        i16::from(PITCH_NORM),
+        true,
+    );
 }
 
 /// Location-aware `CBasePlayer::Radio` used by Condition Zero / ZBot (`#Game_radio_location`).
@@ -874,7 +901,9 @@ mod tests {
         // Every alias names an entry of the menus, and every entry has an alias.
         for &(group, key, alias) in &RADIO_ALIASES {
             assert!(
-                RADIO_MESSAGES.iter().any(|&(g, k, _, _)| (g, k) == (group, key)),
+                RADIO_MESSAGES
+                    .iter()
+                    .any(|&(g, k, _, _)| (g, k) == (group, key)),
                 "{alias}"
             );
         }
@@ -882,7 +911,11 @@ mod tests {
         // Group 3 has nine keys, the others six.
         let count = |group| RADIO_MESSAGES.iter().filter(|m| m.0 == group).count();
         assert_eq!((count(1), count(2), count(3)), (6, 6, 9));
-        assert!(RADIO_MESSAGES.iter().all(|m| m.2.starts_with("%!MRAD_") && m.3.starts_with('#')));
+        assert!(
+            RADIO_MESSAGES
+                .iter()
+                .all(|m| m.2.starts_with("%!MRAD_") && m.3.starts_with('#'))
+        );
     }
 
     #[test]

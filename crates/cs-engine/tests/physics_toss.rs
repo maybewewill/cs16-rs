@@ -60,7 +60,11 @@ fn near(a: f32, b: f32, tolerance: f32) -> bool {
 fn floor(eng: &mut EngineApi<'_>) -> EdictId {
     let id = eng.create_entity("test_floor").expect("free edict");
     eng.ent_mut(id).unwrap().solid = SOLID_SLIDEBOX;
-    eng.set_size(id, Vec3::new(-200.0, -200.0, -5.0), Vec3::new(200.0, 200.0, 5.0));
+    eng.set_size(
+        id,
+        Vec3::new(-200.0, -200.0, -5.0),
+        Vec3::new(200.0, 200.0, 5.0),
+    );
     eng.set_origin(id, Vec3::new(0.0, 0.0, -5.0));
     id
 }
@@ -135,7 +139,11 @@ fn toss_falls_and_lands() {
     // 20 frames of free fall: 0.2 s at 800 units/s^2 is 16 units, not on the ground.
     h.step(&mut [], 19);
     let falling = vars(&h, id);
-    assert!(near(falling.origin.z, start.z - 16.0, 1.5), "{:?}", falling.origin);
+    assert!(
+        near(falling.origin.z, start.z - 16.0, 1.5),
+        "{:?}",
+        falling.origin
+    );
     assert_eq!(falling.flags & FL_ONGROUND, 0);
 
     // sqrt(2 * 200 / 800) = 0.71 s of fall; the rest is at rest.
@@ -144,7 +152,10 @@ fn toss_falls_and_lands() {
     assert_ne!(landed.flags & FL_ONGROUND, 0);
     assert_eq!(landed.groundentity, Some(WORLD));
     assert_eq!(landed.velocity, Vec3::ZERO);
-    assert!(near(landed.origin.z, floor_z, 0.1), "{landed:?} vs {floor_z}");
+    assert!(
+        near(landed.origin.z, floor_z, 0.1),
+        "{landed:?} vs {floor_z}"
+    );
     assert!(near(landed.origin.x, start.x, 0.01) && near(landed.origin.y, start.y, 0.01));
 
     // The landing was an impact with the world: both sides were touched, once.
@@ -333,7 +344,9 @@ fn precache_is_refused_during_the_settle_passes() {
         [Err(PrecacheError::TooLate)]
     );
     // Nothing was added, now or later.
-    run(&mut h, |eng| assert_eq!(eng.model_index("models/settle.mdl"), None));
+    run(&mut h, |eng| {
+        assert_eq!(eng.model_index("models/settle.mdl"), None)
+    });
 }
 
 /// A water pool of `cs_militia` that has air above it and at least 30 units of water under the
@@ -366,7 +379,9 @@ fn water_level_and_transition() {
     let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) else {
         return;
     };
-    let raw = vfs.read_bytes("maps/cs_militia.bsp").expect("cs_militia reads");
+    let raw = vfs
+        .read_bytes("maps/cs_militia.bsp")
+        .expect("cs_militia reads");
     let bsp = Arc::new(BspMap::load(&vfs, "cs_militia").expect("cs_militia parses"));
     let map = ServerMap::from_bsp("cs_militia", &raw, bsp.clone()).expect("valid BSP header");
     let cfg = ServerConfig {
@@ -403,7 +418,11 @@ fn water_level_and_transition() {
         .collect();
     assert_eq!(
         seen,
-        [(1, CONTENTS_WATER), (2, CONTENTS_WATER), (3, CONTENTS_WATER)]
+        [
+            (1, CONTENTS_WATER),
+            (2, CONTENTS_WATER),
+            (3, CONTENTS_WATER)
+        ]
     );
 
     // A toss from 20 units above: the frame that enters the water halves the velocity.
@@ -488,7 +507,11 @@ fn step_entity_falls_and_gets_friction() {
         v.solid = SOLID_SLIDEBOX;
         v.health = 100.0;
         v.friction = 1.0;
-        eng.set_size(id, Vec3::new(-16.0, -16.0, -36.0), Vec3::new(16.0, 16.0, 36.0));
+        eng.set_size(
+            id,
+            Vec3::new(-16.0, -16.0, -36.0),
+            Vec3::new(16.0, 16.0, 36.0),
+        );
         eng.set_origin(id, start);
         id
     });
@@ -506,7 +529,11 @@ fn step_entity_falls_and_gets_friction() {
     assert_ne!(landed.flags & FL_ONGROUND, 0);
     assert_eq!(landed.groundentity, Some(WORLD));
     assert_eq!(landed.velocity, Vec3::ZERO);
-    assert!(near(landed.origin.z, rest_z, 0.1), "{:?} vs {rest_z}", landed.origin);
+    assert!(
+        near(landed.origin.z, rest_z, 0.1),
+        "{:?} vs {rest_z}",
+        landed.origin
+    );
 
     // Pushed along the floor at 120 units/s: the first frame loses `speed * 0.01 * 4` (the
     // friction is `sv_friction` 4 times its own 1), and it comes to a halt.
@@ -676,7 +703,11 @@ fn a_move_into_a_crease_slides_along_it() {
     });
     // The planes of both walls clip it away; what is left is along the crease, straight down.
     let v = vars(&h, id);
-    assert!(v.velocity.x == 0.0 && v.velocity.y == 0.0, "{:?}", v.velocity);
+    assert!(
+        v.velocity.x == 0.0 && v.velocity.y == 0.0,
+        "{:?}",
+        v.velocity
+    );
     assert!(near(v.velocity.z, -50.0, 0.01), "{:?}", v.velocity);
     assert!(v.origin.z < 100.0 && v.origin.z > 99.0, "{:?}", v.origin);
     assert!(near(v.origin.x, flush, 0.05) && near(v.origin.y, flush, 0.05));
@@ -691,7 +722,9 @@ fn wade_sounds_play_on_entering_and_leaving_water() {
     let Ok(vfs) = Vfs::discover(None, VfsConfig::default()) else {
         return;
     };
-    let raw = vfs.read_bytes("maps/cs_militia.bsp").expect("cs_militia reads");
+    let raw = vfs
+        .read_bytes("maps/cs_militia.bsp")
+        .expect("cs_militia reads");
     let bsp = Arc::new(BspMap::load(&vfs, "cs_militia").expect("cs_militia parses"));
     let make = || ServerMap::from_bsp("cs_militia", &raw, bsp.clone()).expect("valid BSP header");
     let cfg = ServerConfig {
@@ -818,32 +851,92 @@ fn gap_010_mark_ground_by_corners_grounds_step_entity_on_solid_bsp_brushes() {
 
     let emit_box_nodes = |nodes: &mut Vec<Node>| -> i32 {
         let z1 = nodes.len() as i16;
-        nodes.push(Node { plane: p_z1 as u32, children: [-2, -1], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_z1 as u32,
+            children: [-2, -1],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         let z0 = nodes.len() as i16;
-        nodes.push(Node { plane: p_z0 as u32, children: [z1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_z0 as u32,
+            children: [z1, -2],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         let y1 = nodes.len() as i16;
-        nodes.push(Node { plane: p_y1 as u32, children: [-2, z0], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_y1 as u32,
+            children: [-2, z0],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         let y0 = nodes.len() as i16;
-        nodes.push(Node { plane: p_y0 as u32, children: [y1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_y0 as u32,
+            children: [y1, -2],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         let x1 = nodes.len() as i16;
-        nodes.push(Node { plane: p_x1 as u32, children: [-2, y0], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_x1 as u32,
+            children: [-2, y0],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         let x0 = nodes.len() as i16;
-        nodes.push(Node { plane: p_x0 as u32, children: [x1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        nodes.push(Node {
+            plane: p_x0 as u32,
+            children: [x1, -2],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        });
         i32::from(x0)
     };
     let emit_box_clip = |clipnodes: &mut Vec<ClipNode>| -> i32 {
         let z1 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_z1 as i32, children: [EMPTY as i16, SOLID as i16] });
+        clipnodes.push(ClipNode {
+            plane: p_z1 as i32,
+            children: [EMPTY as i16, SOLID as i16],
+        });
         let z0 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_z0 as i32, children: [z1, EMPTY as i16] });
+        clipnodes.push(ClipNode {
+            plane: p_z0 as i32,
+            children: [z1, EMPTY as i16],
+        });
         let y1 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_y1 as i32, children: [EMPTY as i16, z0] });
+        clipnodes.push(ClipNode {
+            plane: p_y1 as i32,
+            children: [EMPTY as i16, z0],
+        });
         let y0 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_y0 as i32, children: [y1, EMPTY as i16] });
+        clipnodes.push(ClipNode {
+            plane: p_y0 as i32,
+            children: [y1, EMPTY as i16],
+        });
         let x1 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_x1 as i32, children: [EMPTY as i16, y0] });
+        clipnodes.push(ClipNode {
+            plane: p_x1 as i32,
+            children: [EMPTY as i16, y0],
+        });
         let x0 = clipnodes.len() as i16;
-        clipnodes.push(ClipNode { plane: p_x0 as i32, children: [x1, EMPTY as i16] });
+        clipnodes.push(ClipNode {
+            plane: p_x0 as i32,
+            children: [x1, EMPTY as i16],
+        });
         i32::from(x0)
     };
     let b_node = emit_box_nodes(&mut nodes);
@@ -911,7 +1004,11 @@ fn gap_010_mark_ground_by_corners_grounds_step_entity_on_solid_bsp_brushes() {
     for (classname, brush_origin, brush_angles) in [
         ("func_wall", Vec3::new(0.0, 0.0, 0.0), Vec3::ZERO),
         ("func_plat", Vec3::new(150.0, 0.0, 0.0), Vec3::ZERO),
-        ("func_door", Vec3::new(300.0, 0.0, 0.0), Vec3::new(0.0, 45.0, 0.0)),
+        (
+            "func_door",
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::new(0.0, 45.0, 0.0),
+        ),
     ] {
         let (on_brush, over_air) = run(&mut h, move |eng| {
             let b = eng.create_entity(classname).expect("brush edict");

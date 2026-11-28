@@ -95,7 +95,11 @@ fn prediction_matches_the_server_on_loopback() {
         checks.len()
     );
     // The walk really covered the map: jumped, climbed the step, hit the wall.
-    assert!(highest > start.z + 20.0, "jumped ({highest} from {})", start.z);
+    assert!(
+        highest > start.z + 20.0,
+        "jumped ({highest} from {})",
+        start.z
+    );
     assert!(farthest > STEP_X.1, "went over the step ({farthest})");
     assert!(
         farthest > WALL_X - 20.0 && farthest < WALL_X - 15.9,
@@ -128,7 +132,10 @@ fn long_commands_are_split() {
             impulse: 3,
             ..GoldSrcUserCmd::default()
         };
-        let ours: Vec<_> = split_usercmd(&c).iter().map(|c| (c.msec, c.impulse)).collect();
+        let ours: Vec<_> = split_usercmd(&c)
+            .iter()
+            .map(|c| (c.msec, c.impulse))
+            .collect();
         let server: Vec<_> = cs_engine::usercmd::split_usercmd(&c)
             .iter()
             .map(|c| (c.msec, c.impulse))
@@ -219,12 +226,12 @@ fn without_the_block_the_walk_goes_on() {
 
 mod bare {
     use super::*;
-    use cs_clientcore::{Frame, PlayerPose, PrecacheTables};
     use cs_clientcore::frames::FrameEntity;
-    use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
-    use cs_proto48::messages::ResourceEntry;
+    use cs_clientcore::{Frame, PlayerPose, PrecacheTables};
     use cs_pm::collision::WorldCollision;
     use cs_pm::pm::MoveVars;
+    use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
+    use cs_proto48::messages::ResourceEntry;
     use std::sync::Arc;
 
     pub fn precache() -> PrecacheTables {
@@ -242,7 +249,9 @@ mod bare {
     }
 
     pub fn world() -> Arc<WorldCollision> {
-        Arc::new(WorldCollision::from_bsp(&synthetic_bsp(Vec::<Entity>::new())))
+        Arc::new(WorldCollision::from_bsp(&synthetic_bsp(
+            Vec::<Entity>::new(),
+        )))
     }
 
     pub fn local_state(number: u16) -> GoldSrcEntityState {
@@ -337,7 +346,15 @@ mod bare {
             p.packet_sent(seq, 1, None);
         }
         let now = f64::from(n) * 0.01;
-        p.update(&inputs(now, 0, n + 1, Some(frame), precache, &[], remote_is_local));
+        p.update(&inputs(
+            now,
+            0,
+            n + 1,
+            Some(frame),
+            precache,
+            &[],
+            remote_is_local,
+        ));
     }
 }
 
@@ -358,7 +375,15 @@ fn a_teleport_snaps() {
     let off = predicted_end + Vec3::new(3.0, 0.0, 0.0);
     let frame2 = bare::frame(2, off, vec![bare::local_state(1)]);
     p.set_now(0.11);
-    p.update(&bare::inputs(0.11, 10, 11, Some(&frame2), &precache, &[], false));
+    p.update(&bare::inputs(
+        0.11,
+        10,
+        11,
+        Some(&frame2),
+        &precache,
+        &[],
+        false,
+    ));
     let check = *p.checks().back().expect("checked");
     assert_eq!(check.ack, 10);
     assert!((check.error - 3.0).abs() < 1e-3 && !check.teleport);
@@ -378,7 +403,15 @@ fn a_teleport_snaps() {
     p.set_now(0.11);
     p.push_cmd(walk(10, IN_FORWARD, 250.0, 0.0, 0.0));
     p.packet_sent(11, 1, None);
-    p.update(&bare::inputs(0.11, 10, 12, Some(&frame2), &precache, &[], false));
+    p.update(&bare::inputs(
+        0.11,
+        10,
+        12,
+        Some(&frame2),
+        &precache,
+        &[],
+        false,
+    ));
     let check = *p.checks().back().expect("checked");
     assert!(check.teleport, "{check:?}");
     assert_eq!(p.prediction().prediction_error, Vec3::ZERO);
@@ -402,11 +435,23 @@ fn a_small_error_is_smoothed_on_a_remote_server_and_not_on_a_local_one() {
         let seen = p.prediction().simorg;
         let end = p.predicted_origin(10).unwrap();
         // The server disagrees by 2 units sideways; one more command is in flight.
-        let frame2 = bare::frame(2, end + Vec3::new(0.0, 2.0, 0.0), vec![bare::local_state(1)]);
+        let frame2 = bare::frame(
+            2,
+            end + Vec3::new(0.0, 2.0, 0.0),
+            vec![bare::local_state(1)],
+        );
         p.set_now(0.11);
         p.push_cmd(walk(10, IN_FORWARD, 250.0, 0.0, 0.0));
         p.packet_sent(11, 1, None);
-        p.update(&bare::inputs(0.11, 10, 12, Some(&frame2), &precache, &[], local));
+        p.update(&bare::inputs(
+            0.11,
+            10,
+            12,
+            Some(&frame2),
+            &precache,
+            &[],
+            local,
+        ));
         let view = p.prediction().simorg;
         // Unsmoothed, the view is on the server's line (y = 2); smoothed it has moved only a
         // part of the way from where it was (y = 0) towards it.
@@ -457,7 +502,15 @@ fn a_solid_entity_of_the_frame_is_in_the_way() {
         p.push_cmd(walk(10, IN_FORWARD, 250.0, 0.0, 0.0));
         p.packet_sent(seq, 1, None);
     }
-    p.update(&bare::inputs(0.6, 0, 61, Some(&frame), &precache, &poses, true));
+    p.update(&bare::inputs(
+        0.6,
+        0,
+        61,
+        Some(&frame),
+        &precache,
+        &poses,
+        true,
+    ));
     let x = p.prediction().simorg.x;
     assert!(x < 68.5 && x > 60.0, "stopped by the other player: {x}");
 }
@@ -498,7 +551,11 @@ fn prediction_matches_the_server_on_dust2() {
     assert!(checks.len() >= 250, "{} checks", checks.len());
     let worst = checks.iter().map(|c| c.error).fold(0.0f32, f32::max);
     assert!(checks.iter().all(|c| !c.teleport));
-    assert!(worst < TOLERANCE, "worst of {} commands: {worst}", checks.len());
+    assert!(
+        worst < TOLERANCE,
+        "worst of {} commands: {worst}",
+        checks.len()
+    );
 }
 
 #[test]
@@ -557,7 +614,11 @@ fn several_commands_per_packet_match_the_server() {
         .collect();
     assert!(checks.len() >= 60, "{} checks", checks.len());
     let worst = checks.iter().map(|c| c.error).fold(0.0f32, f32::max);
-    assert!(worst < TOLERANCE, "worst of {} checks: {worst}", checks.len());
+    assert!(
+        worst < TOLERANCE,
+        "worst of {} checks: {worst}",
+        checks.len()
+    );
 }
 
 /// One client packet and one server frame are lost, with 3 or more commands to a packet. The
@@ -612,15 +673,20 @@ fn prediction_recovers_from_loss() {
     assert!(after.len() <= 12, "{} bad checks", after.len());
     let server = l.server_origin();
     let predicted = l.conn.predictor().prediction().simorg;
-    assert!((server - predicted).length() < TOLERANCE, "{server:?} vs {predicted:?}");
+    assert!(
+        (server - predicted).length() < TOLERANCE,
+        "{server:?} vs {predicted:?}"
+    );
 }
 
 #[test]
 fn predicted_movement_emits_material_footsteps_and_handles_rotated_submodels() {
-    use cs_assets::bsp::{BspMap, BspModel, ClipNode, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo};
+    use cs_assets::bsp::{
+        BspMap, BspModel, ClipNode, Face, Leaf, LightmapAtlas, Node, Plane, TexInfo,
+    };
     use cs_assets::wad::DecodedTexture;
-    use cs_clientcore::{Frame, PlayerPose, PrecacheTables};
     use cs_clientcore::frames::FrameEntity;
+    use cs_clientcore::{Frame, PlayerPose, PrecacheTables};
     use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, Hull, WorldCollision};
     use cs_pm::pm::MoveVars;
     use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
@@ -874,94 +940,98 @@ G grate_zone
         reserved: None,
     }]);
 
-    let run_walk_at = |start_origin: Vec3, yaw: f32, submodel_origin: Option<Vec3>| -> Vec<String> {
-        let mut p = Predictor::new();
-        p.set_world(Some(Arc::clone(&world)));
-        p.set_materials(materials_txt);
+    let run_walk_at =
+        |start_origin: Vec3, yaw: f32, submodel_origin: Option<Vec3>| -> Vec<String> {
+            let mut p = Predictor::new();
+            p.set_world(Some(Arc::clone(&world)));
+            p.set_materials(materials_txt);
 
-        let mut entities = vec![GoldSrcEntityState {
-            number: 1,
-            modelindex: 3,
-            movetype: 3,
-            solid: 3,
-            friction: 1.0,
-            gravity: 1.0,
-            mins: Vec3::new(-16.0, -16.0, -36.0),
-            maxs: Vec3::new(16.0, 16.0, 36.0),
-            ..GoldSrcEntityState::default()
-        }];
-        if let Some(org) = submodel_origin {
-            entities.push(GoldSrcEntityState {
-                number: 7,
-                modelindex: 2,
-                movetype: 7,
-                solid: 4,
-                origin: org,
-                angles: Vec3::new(0.0, 90.0, 0.0),
-                mins: Vec3::new(-64.0, -32.0, -16.0),
-                maxs: Vec3::new(64.0, 32.0, 0.0),
+            let mut entities = vec![GoldSrcEntityState {
+                number: 1,
+                modelindex: 3,
+                movetype: 3,
+                solid: 3,
+                friction: 1.0,
+                gravity: 1.0,
+                mins: Vec3::new(-16.0, -16.0, -36.0),
+                maxs: Vec3::new(16.0, 16.0, 36.0),
                 ..GoldSrcEntityState::default()
-            });
-        }
-        let frame = Frame {
-            sequence: 1,
-            valid: true,
-            time: 10.0,
-            received_time: 10.0,
-            entities: entities
-                .into_iter()
-                .map(|state| FrameEntity {
-                    state,
-                    is_new: false,
-                })
-                .collect(),
-            clientdata: Some(GoldSrcClientData {
-                origin: start_origin,
-                view_ofs: Vec3::new(0.0, 0.0, 17.0),
-                maxspeed: 250.0,
-                health: 100.0,
-                flags: 1 << 9,
-                ..GoldSrcClientData::default()
-            }),
-            weapon_data: Default::default(),
-        };
-        let mut all_sounds = Vec::new();
-        let poses: [PlayerPose; 0] = [];
-        let mv = MoveVars {
-            footsteps: true,
-            ..MoveVars::default()
-        };
-        for seq in 1..=45u32 {
-            let now = 10.0 + f64::from(seq) * 0.01;
-            p.set_now(now);
-            p.push_cmd(walk(10, IN_FORWARD, 250.0, 0.0, yaw));
-            p.packet_sent(seq, 1, None);
-            p.update(&PredictInputs {
-                now,
-                incoming_acknowledged: 0,
-                outgoing_sequence: seq + 1,
-                frame: Some(&frame),
-                playernum: 0,
-                max_clients: 4,
-                precache: &precache,
-                movevars: mv,
-                max_velocity: 2000.0,
-                poses: &poses,
-                entities: None,
-                remote_is_local: true,
-                intermission: false,
-            });
-            for s in p.take_sounds() {
-                all_sounds.push(s.sample);
+            }];
+            if let Some(org) = submodel_origin {
+                entities.push(GoldSrcEntityState {
+                    number: 7,
+                    modelindex: 2,
+                    movetype: 7,
+                    solid: 4,
+                    origin: org,
+                    angles: Vec3::new(0.0, 90.0, 0.0),
+                    mins: Vec3::new(-64.0, -32.0, -16.0),
+                    maxs: Vec3::new(64.0, 32.0, 0.0),
+                    ..GoldSrcEntityState::default()
+                });
             }
-        }
-        all_sounds
-    };
+            let frame = Frame {
+                sequence: 1,
+                valid: true,
+                time: 10.0,
+                received_time: 10.0,
+                entities: entities
+                    .into_iter()
+                    .map(|state| FrameEntity {
+                        state,
+                        is_new: false,
+                    })
+                    .collect(),
+                clientdata: Some(GoldSrcClientData {
+                    origin: start_origin,
+                    view_ofs: Vec3::new(0.0, 0.0, 17.0),
+                    maxspeed: 250.0,
+                    health: 100.0,
+                    flags: 1 << 9,
+                    ..GoldSrcClientData::default()
+                }),
+                weapon_data: Default::default(),
+            };
+            let mut all_sounds = Vec::new();
+            let poses: [PlayerPose; 0] = [];
+            let mv = MoveVars {
+                footsteps: true,
+                ..MoveVars::default()
+            };
+            for seq in 1..=45u32 {
+                let now = 10.0 + f64::from(seq) * 0.01;
+                p.set_now(now);
+                p.push_cmd(walk(10, IN_FORWARD, 250.0, 0.0, yaw));
+                p.packet_sent(seq, 1, None);
+                p.update(&PredictInputs {
+                    now,
+                    incoming_acknowledged: 0,
+                    outgoing_sequence: seq + 1,
+                    frame: Some(&frame),
+                    playernum: 0,
+                    max_clients: 4,
+                    precache: &precache,
+                    movevars: mv,
+                    max_velocity: 2000.0,
+                    poses: &poses,
+                    entities: None,
+                    remote_is_local: true,
+                    intermission: false,
+                });
+                for s in p.take_sounds() {
+                    all_sounds.push(s.sample);
+                }
+            }
+            all_sounds
+        };
 
     // World zones: metal, duct, snow, wood.
     let metal_sounds = run_walk_at(Vec3::new(32.0, 0.0, 36.03125), 0.0, None);
     assert!(
-        !metal_sounds.is_empty() && metal_sounds.iter().all(|s| s.starts_with("player/pl_metal")),
+        !metal_sounds.is_empty()
+            && metal_sounds
+                .iter()
+                .all(|s| s.starts_with("player/pl_metal")),
         "expected pl_metal*, got {metal_sounds:?}"
     );
     let duct_sounds = run_walk_at(Vec3::new(232.0, 0.0, 36.03125), 0.0, None);
@@ -988,7 +1058,10 @@ G grate_zone
         Some(Vec3::new(1000.0, 1000.0, 100.0)),
     );
     assert!(
-        !grate_sounds.is_empty() && grate_sounds.iter().all(|s| s.starts_with("player/pl_grate")),
+        !grate_sounds.is_empty()
+            && grate_sounds
+                .iter()
+                .all(|s| s.starts_with("player/pl_grate")),
         "expected pl_grate* on rotated brush submodel, got {grate_sounds:?}"
     );
 }
@@ -1031,7 +1104,10 @@ fn predicted_movement_on_stock_maps_emits_non_concrete_footsteps() {
             let Some(ti) = bsp.texinfos.get(usize::from(face.texinfo)) else {
                 continue;
             };
-            let Some(tex) = usize::try_from(ti.miptex).ok().and_then(|i| bsp.textures.get(i)) else {
+            let Some(tex) = usize::try_from(ti.miptex)
+                .ok()
+                .and_then(|i| bsp.textures.get(i))
+            else {
                 continue;
             };
             let stripped = tex
@@ -1084,7 +1160,10 @@ fn predicted_movement_on_stock_maps_emits_non_concrete_footsteps() {
         }
 
         let (origin, tex_name) = spot.unwrap_or_else(|| {
-            panic!("expected a walkable face of type {} in {map_name}", char::from(expected_type))
+            panic!(
+                "expected a walkable face of type {} in {map_name}",
+                char::from(expected_type)
+            )
         });
 
         let mut p = Predictor::new();
@@ -1180,7 +1259,15 @@ fn txfer_prediction_data_preserves_fuser2_and_duck_state_without_stamina_snap() 
         p.push_cmd(walk(10, IN_DUCK | IN_FORWARD, 250.0, 0.0, 0.0));
         p.packet_sent(seq, 1, None);
     }
-    p.update(&bare::inputs(0.04, 0, 5, Some(&frame1), &precache, &[], false));
+    p.update(&bare::inputs(
+        0.04,
+        0,
+        5,
+        Some(&frame1),
+        &precache,
+        &[],
+        false,
+    ));
     let pred_at_1_vel = p.predicted_velocity(1).expect("predicted vel at 1");
     let pred_at_1_org = p.predicted_origin(1).expect("predicted org at 1");
 
@@ -1198,7 +1285,15 @@ fn txfer_prediction_data_preserves_fuser2_and_duck_state_without_stamina_snap() 
     p.set_now(0.05);
     p.push_cmd(walk(10, IN_DUCK | IN_FORWARD, 250.0, 0.0, 0.0));
     p.packet_sent(5, 1, None);
-    p.update(&bare::inputs(0.05, 1, 6, Some(&frame2), &precache, &[], false));
+    p.update(&bare::inputs(
+        0.05,
+        1,
+        6,
+        Some(&frame2),
+        &precache,
+        &[],
+        false,
+    ));
 
     let check = *p.checks().back().unwrap();
     assert!(!check.teleport);
@@ -1378,8 +1473,8 @@ fn two_player_head_stack_boost_and_runboost_over_50ms_rtt() {
 
     // 1. Static vertical head-stack boost + crouch on top of teammate's SOLID_SLIDEBOX/SOLID_BBOX.
     let first_check = conn_top.predictor().checks().len();
-    let mut prev_eye_z = conn_top.predictor().prediction().simorg.z
-        + conn_top.predictor().prediction().viewheight.z;
+    let mut prev_eye_z =
+        conn_top.predictor().prediction().simorg.z + conn_top.predictor().prediction().viewheight.z;
     for i in 0..80 {
         let top_cmd = if i >= 30 {
             walk(10, IN_DUCK, 0.0, 0.0, 0.0)
@@ -1398,7 +1493,10 @@ fn two_player_head_stack_boost_and_runboost_over_50ms_rtt() {
 
         let pred = conn_top.predictor().prediction();
         assert!(pred.predicted);
-        assert!(pred.onground > 0, "top must remain grounded on teammate at step {i}");
+        assert!(
+            pred.onground > 0,
+            "top must remain grounded on teammate at step {i}"
+        );
         let eye_z = pred.simorg.z + pred.viewheight.z;
         if i < 30 {
             assert!(
@@ -1458,7 +1556,10 @@ fn two_player_head_stack_boost_and_runboost_over_50ms_rtt() {
         .skip(first_check)
         .copied()
         .collect();
-    assert!(!checks.is_empty(), "expected prediction checks over 50 ms RTT");
+    assert!(
+        !checks.is_empty(),
+        "expected prediction checks over 50 ms RTT"
+    );
     let worst = checks.iter().map(|c| c.error).fold(0.0f32, f32::max);
     let teleports = checks.iter().filter(|c| c.teleport).count();
     assert_eq!(teleports, 0, "expected 0 teleports during boost/runboost");
@@ -1499,6 +1600,14 @@ fn gap_271_a_paused_client_predicts_nothing_until_the_pause_ends() {
 
     // Unpaused again, the waiting commands are replayed on the next update.
     p.set_paused(false);
-    p.update(&bare::inputs(0.11, 0, 11, Some(&frame1), &precache, &[], false));
+    p.update(&bare::inputs(
+        0.11,
+        0,
+        11,
+        Some(&frame1),
+        &precache,
+        &[],
+        false,
+    ));
     assert!(p.predicted_origin(10).expect("predicted after the pause").x > 5.0);
 }

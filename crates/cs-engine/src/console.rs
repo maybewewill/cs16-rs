@@ -473,13 +473,19 @@ impl<G: GameDll> Server<G> {
                     "Kick: \"{name}<{userid}><{auth_id}><>\" was kicked by \"Console\" (message \"{msg}\")"
                 ),
             );
-            (format!("Kicked by Console: {msg}\n"), format!("Kicked :{msg}"))
+            (
+                format!("Kicked by Console: {msg}\n"),
+                format!("Kicked :{msg}"),
+            )
         } else {
             self.logger.log(
                 self.real_time,
                 &format!("Kick: \"{name}<{userid}><{auth_id}><>\" was kicked by \"Console\""),
             );
-            ("Kicked by Console\n".to_string(), DEFAULT_KICK_REASON.to_string())
+            (
+                "Kicked by Console\n".to_string(),
+                DEFAULT_KICK_REASON.to_string(),
+            )
         };
         if !self.clients[index].fake {
             let mut w = cs_proto48::bitbuf::MsgWriter::new();
@@ -487,7 +493,9 @@ impl<G: GameDll> Server<G> {
             self.clients[index].chan.write_reliable(w.as_slice());
         }
         self.kick(slot, &wire_reason);
-        output(format!("Kicked \"{name}\" (userid {userid}): {wire_reason}\n"))
+        output(format!(
+            "Kicked \"{name}\" (userid {userid}): {wire_reason}\n"
+        ))
     }
 
     fn console_say(&mut self, args: &[String]) -> ConsoleOutcome {
@@ -603,7 +611,10 @@ impl<G: GameDll> Server<G> {
         if kick && let Some(slot) = kick_slot {
             self.kick(slot, "Kicked and banned");
         }
-        output(format!("banid: \"{}\" banned ({mins} min)\n", clean(&auth_id)))
+        output(format!(
+            "banid: \"{}\" banned ({mins} min)\n",
+            clean(&auth_id)
+        ))
     }
 
     fn console_removeid(&mut self, args: &[String]) -> ConsoleOutcome {
@@ -645,13 +656,11 @@ impl<G: GameDll> Server<G> {
     }
 
     fn console_writeid(&mut self) -> ConsoleOutcome {
-        let filename = match resolve_ban_cfg_filename(
-            self.cvars.get_str("bannedcfgfile"),
-            "banned.cfg",
-        ) {
-            Ok(name) => name,
-            Err(err) => return output(err),
-        };
+        let filename =
+            match resolve_ban_cfg_filename(self.cvars.get_str("bannedcfgfile"), "banned.cfg") {
+                Ok(name) => name,
+                Err(err) => return output(err),
+            };
         let body = self.bans.write_id_cfg(self.real_time);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = self.customizations.hpk_dir() {
@@ -665,13 +674,11 @@ impl<G: GameDll> Server<G> {
     }
 
     fn console_writeip(&mut self) -> ConsoleOutcome {
-        let filename = match resolve_ban_cfg_filename(
-            self.cvars.get_str("listipcfgfile"),
-            "listip.cfg",
-        ) {
-            Ok(name) => name,
-            Err(err) => return output(err),
-        };
+        let filename =
+            match resolve_ban_cfg_filename(self.cvars.get_str("listipcfgfile"), "listip.cfg") {
+                Ok(name) => name,
+                Err(err) => return output(err),
+            };
         let body = self.bans.write_ip_cfg(self.real_time);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = self.customizations.hpk_dir() {
@@ -724,7 +731,11 @@ impl<G: GameDll> Server<G> {
             }
             _ => output(format!(
                 "Server logging is currently {}\n",
-                if self.logger.enabled { "enabled" } else { "disabled" }
+                if self.logger.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
             )),
         }
     }
@@ -837,7 +848,11 @@ impl<G: GameDll> Server<G> {
             }
             count += 1;
             let name = clean(self.views[index].userinfo.get("name").unwrap_or(""));
-            let ping = if client.fake { 0 } else { client.pings.ping_ms() };
+            let ping = if client.fake {
+                0
+            } else {
+                client.pings.ping_ms()
+            };
             out.push_str(&format!("{ping:>4} {name}\n"));
         }
         if count == 0 {
@@ -1236,7 +1251,9 @@ impl<G: GameDll> Server<G> {
                 if self.masters.add(peer, self.real_time) {
                     output(format!("Adding master server {peer}\n"))
                 } else {
-                    output(format!("Master server {peer} already registered or list full\n"))
+                    output(format!(
+                        "Master server {peer} already registered or list full\n"
+                    ))
                 }
             }
             Some("remove") => {

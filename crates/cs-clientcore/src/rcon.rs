@@ -139,7 +139,10 @@ mod tests {
             } if password == "hunter2" && command == "status"
         ));
 
-        assert!(c.on_datagram(&encode_a2a_print("hostname: Test\n")).is_none());
+        assert!(
+            c.on_datagram(&encode_a2a_print("hostname: Test\n"))
+                .is_none()
+        );
         assert_eq!(c.take_replies(), vec!["hostname: Test\n".to_string()]);
         assert!(c.take_replies().is_empty());
     }

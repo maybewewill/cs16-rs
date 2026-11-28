@@ -84,11 +84,7 @@ impl CommandMenuUi {
         Some(default_on)
     }
 
-    fn resolved_command(
-        item: &CommandMenuItem,
-        cmd: &str,
-        cvars: Option<&CVarRegistry>,
-    ) -> String {
+    fn resolved_command(item: &CommandMenuItem, cmd: &str, cvars: Option<&CVarRegistry>) -> String {
         if let Some(is_on) = Self::resolve_toggle_state(item, cvars) {
             let trimmed = cmd.trim();
             if !trimmed.is_empty() && trimmed.split_whitespace().count() == 1 {

@@ -501,7 +501,9 @@ impl World {
         let zmax = if max_range > 0.0 { max_range } else { 4096.0 };
         eng.set_cvar("sv_zmax", &zmax.to_string());
         // `startdark`: `v_dark` 1 fades the clients in from black.
-        let dark = eng.ent(id).is_some_and(|v| v.spawnflags & SF_WORLD_DARK != 0);
+        let dark = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_WORLD_DARK != 0);
         eng.set_cvar("v_dark", if dark { "1" } else { "0" });
     }
 }

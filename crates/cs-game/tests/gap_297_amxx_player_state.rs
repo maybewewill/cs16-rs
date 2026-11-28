@@ -50,7 +50,10 @@ fn gap_297_set_user_maxspeed_goes_through_the_override() {
         assert_eq!(eng.ent(me).unwrap().max_speed, 400.0);
         // A value <= 0 restores the game's speed.
         assert!(AmxxCsHooks::set_user_maxspeed(game, 0, eng, -1.0));
-        assert_eq!(game.state().players[0].as_ref().unwrap().maxspeed_override, None);
+        assert_eq!(
+            game.state().players[0].as_ref().unwrap().maxspeed_override,
+            None
+        );
     });
 }
 
@@ -69,7 +72,10 @@ fn gap_297_team_change_strips_bomb_defuser_and_vip() {
             None
         ));
         assert!(!game.state().players[0].as_ref().unwrap().has_c4);
-        assert!(eng.find_by_classname(None, "weaponbox").is_some(), "the bomb lies on the ground");
+        assert!(
+            eng.find_by_classname(None, "weaponbox").is_some(),
+            "the bomb lies on the ground"
+        );
     });
     // A counter-terrorist with a defuse kit and the VIP role moves to the T team.
     let mut b = team_bench(2);

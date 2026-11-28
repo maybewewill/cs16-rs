@@ -8,9 +8,7 @@ use common::{Bench, command, discover, enter, entity, join, map_named};
 use cs_assets::bsp::{BspMap, BspModel, ClipNode, Entity, Leaf, LightmapAtlas, Node, Plane};
 use cs_engine::ServerMap;
 use cs_engine::collision::Hull;
-use cs_engine::consts::{
-    EF_NODRAW, FL_ONGROUND, MOVETYPE_TOSS, SOLID_NOT, SOLID_SLIDEBOX,
-};
+use cs_engine::consts::{EF_NODRAW, FL_ONGROUND, MOVETYPE_TOSS, SOLID_NOT, SOLID_SLIDEBOX};
 use cs_game::bullets;
 use cs_game::player::{DEAD_DEAD, DEAD_NO, DEAD_RESPAWNABLE};
 use cs_proto48::delta::GoldSrcUserCmd;
@@ -258,8 +256,14 @@ fn use_toggles_follow_with_the_one_second_gate() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "100 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
-        entity(&[("classname", "info_hostage_rescue"), ("origin", "2000 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 0 36"),
+        ]),
+        entity(&[
+            ("classname", "info_hostage_rescue"),
+            ("origin", "2000 0 36"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "130 0 10")]),
     ];
     let mut b = Bench::on(floor_bsp(entities, &[]));
@@ -367,8 +371,14 @@ fn a_hostage_follows_its_leader_around_a_corner() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "120 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
-        entity(&[("classname", "info_hostage_rescue"), ("origin", "2000 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 0 36"),
+        ]),
+        entity(&[
+            ("classname", "info_hostage_rescue"),
+            ("origin", "2000 0 36"),
+        ]),
         entity(&[
             ("classname", "func_wall"),
             ("model", "*1"),
@@ -416,7 +426,10 @@ fn hostage_touch_pushes() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 -200 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 -200 36"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "150 0 10")]),
     ];
     let mut b = Bench::on(floor_bsp(entities, &[]));
@@ -458,7 +471,10 @@ fn killing_a_hostage_costs_money_and_sends_hostage_k() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "120 0 10")]),
     ];
     let mut b = Bench::on(floor_bsp(entities, &[]));
@@ -568,7 +584,10 @@ fn rescue_in_the_zone_pays_the_rescuer() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "100 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 0 36"),
+        ]),
         entity(&[
             ("classname", "func_hostage_rescue"),
             ("model", "*1"),
@@ -628,7 +647,10 @@ fn hostages_restart_to_their_spawn() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "100 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 0 36"),
+        ]),
         entity(&[
             ("classname", "func_hostage_rescue"),
             ("model", "*1"),
@@ -681,7 +703,10 @@ fn hostages_restart_to_their_spawn() {
                 game.state().rules.hostages_touched,
             )
         });
-    assert!((origin - spawn_origin).length() < 1.0, "{origin:?} != {spawn_origin:?}");
+    assert!(
+        (origin - spawn_origin).length() < 1.0,
+        "{origin:?} != {spawn_origin:?}"
+    );
     assert!((angles.y - 45.0).abs() < 1e-3);
     assert_eq!(health, 100.0);
     assert_eq!(deadflag, DEAD_NO);
@@ -716,7 +741,10 @@ fn cs_office_hostages_spawn_as_hlds() {
     assert_eq!(hostages.len(), 4);
     assert_eq!(mins, Vec3::new(-10.0, -10.0, 0.0));
     assert_eq!(maxs, Vec3::new(10.0, 10.0, 62.0));
-    assert!(has_model && has_smoke, "model={model_name:?} has_model={has_model} has_smoke={has_smoke}");
+    assert!(
+        has_model && has_smoke,
+        "model={model_name:?} has_model={has_model} has_smoke={has_smoke}"
+    );
 
     // When a CT spawns, InitHUD / UpdateClientData sends HostagePos(flag=1) for each hostage 1..=4.
     b.probe.clear_messages();
@@ -779,7 +807,10 @@ fn the_nth_hostage_kill_removes_the_terrorist() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "120 0 10")]),
         entity(&[("classname", "hostage_entity"), ("origin", "120 60 10")]),
     ];
@@ -810,7 +841,10 @@ fn a_defuser_kit_over_a_void_is_removed_on_a_loaded_map() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
         entity(&[("classname", "item_thighpack"), ("origin", "50 0 10")]),
         entity(&[("classname", "item_thighpack"), ("origin", "90 0 2000")]),
     ];
@@ -824,7 +858,10 @@ fn a_defuser_kit_over_a_void_is_removed_on_a_loaded_map() {
         }
         n
     });
-    assert_eq!(kits, 1, "the kit that cannot land is removed, the other stays");
+    assert_eq!(
+        kits, 1,
+        "the kit that cannot land is removed, the other stays"
+    );
 }
 
 /// `CLocalNav::GetFurthestTraversableNode` passes each node to `PathTraversable` by reference,
@@ -834,7 +871,10 @@ fn the_furthest_traversable_node_is_written_back() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "0 0 10")]),
     ];
     let mut b = Bench::on(floor_bsp(entities, &[]));
@@ -845,11 +885,15 @@ fn the_furthest_traversable_node_is_written_back() {
         let mut nodes = [Vec3::ZERO; cs_game::hostage_localnav::MAX_NODES];
         // Hanging in the air above the floor: the walk ends on the floor below it.
         nodes[0] = start + Vec3::new(100.0, 0.0, 150.0);
-        let found = nav.get_furthest_traversable_node(eng, hostage, 18.0, start, &mut nodes, 1, true);
+        let found =
+            nav.get_furthest_traversable_node(eng, hostage, 18.0, start, &mut nodes, 1, true);
         (found, (nodes[0], start + Vec3::new(100.0, 0.0, 150.0)))
     });
     assert_eq!(found, Some(0));
-    assert_ne!(node.0, node.1, "the settled node must be written back: {node:?}");
+    assert_ne!(
+        node.0, node.1,
+        "the settled node must be written back: {node:?}"
+    );
 }
 
 #[test]
@@ -863,8 +907,15 @@ fn gap_051_hostage_damage_and_spawn_match_retail_mp_dll() {
     let entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "0 200 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "0 0 36")]),
-        entity(&[("classname", "hostage_entity"), ("origin", "120 0 10"), ("gravity", "0.2")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "0 0 36"),
+        ]),
+        entity(&[
+            ("classname", "hostage_entity"),
+            ("origin", "120 0 10"),
+            ("gravity", "0.2"),
+        ]),
         entity(&[("classname", "hostage_entity"), ("origin", "120 100 10")]),
     ];
     let mut b = Bench::on(floor_bsp(entities, &[]));
@@ -873,7 +924,10 @@ fn gap_051_hostage_damage_and_spawn_match_retail_mp_dll() {
     assert_eq!(hostages.len(), 2);
     let h0 = hostages[0];
     let gravity = b.run(move |_, eng| eng.ent(h0).unwrap().gravity);
-    assert_eq!(gravity, 1.0, "retail Spawn sets gravity 1.0 regardless of the map key");
+    assert_eq!(
+        gravity, 1.0,
+        "retail Spawn sets gravity 1.0 regardless of the map key"
+    );
 
     let t_id = b.run(|_, eng| eng.client_edict(0));
     let hit = |b: &mut Bench, hostage: cs_engine::EdictId, group: i32| {
@@ -918,11 +972,17 @@ fn gap_046_restart_round_stops_restarting_hostages_after_the_2000_cap_like_retai
     let mut entities = vec![
         entity(&[("classname", "worldspawn")]),
         entity(&[("classname", "info_player_start"), ("origin", "100 0 36")]),
-        entity(&[("classname", "info_player_deathmatch"), ("origin", "-200 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-200 0 36"),
+        ]),
     ];
     for n in 0..16 {
         let origin = format!("{} 300 10", n * 40);
-        entities.push(entity(&[("classname", "hostage_entity"), ("origin", origin.as_str())]));
+        entities.push(entity(&[
+            ("classname", "hostage_entity"),
+            ("origin", origin.as_str()),
+        ]));
     }
     let mut b = Bench::on(floor_bsp(entities, &[]));
     spawn_and_ready(&mut b, 0, 2, 1);
@@ -930,7 +990,8 @@ fn gap_046_restart_round_stops_restarting_hostages_after_the_2000_cap_like_retai
     assert_eq!(hostages.len(), 16);
     let away = Vec3::new(5000.0, 5000.0, 100.0);
     let ids = hostages.clone();
-    let spawn: Vec<Vec3> = b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
+    let spawn: Vec<Vec3> =
+        b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
     let ids = hostages.clone();
     b.run(move |_, eng| {
         for &h in &ids {
@@ -939,12 +1000,19 @@ fn gap_046_restart_round_stops_restarting_hostages_after_the_2000_cap_like_retai
     });
     b.run(|game, eng| game.restart_round_now(eng));
     let ids = hostages.clone();
-    let after: Vec<Vec3> = b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
+    let after: Vec<Vec3> =
+        b.run(move |_, eng| ids.iter().map(|&h| eng.ent(h).unwrap().origin).collect());
     for (n, (o, s)) in after.iter().zip(&spawn).enumerate() {
         if n < 14 {
-            assert!((*o - *s).length() < 1.0, "hostage {n} must be repositioned: {o:?}");
+            assert!(
+                (*o - *s).length() < 1.0,
+                "hostage {n} must be repositioned: {o:?}"
+            );
         } else {
-            assert!((*o - away).length() < 1.0, "hostage {n} is past the cap and stays: {o:?}");
+            assert!(
+                (*o - away).length() < 1.0,
+                "hostage {n} is past the cap and stays: {o:?}"
+            );
         }
     }
 }

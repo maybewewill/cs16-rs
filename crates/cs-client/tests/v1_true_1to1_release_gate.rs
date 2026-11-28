@@ -203,15 +203,32 @@ fn step_view(
 
 fn join_player(game: &mut LocalGame, view: &mut ViewBuilder, team: &str, class: &str) {
     for _ in 0..8 {
-        let _ = step_view(game, view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+        let _ = step_view(
+            game,
+            view,
+            Vec3::ZERO,
+            make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+        );
     }
-    game.connection_mut().send_stringcmd(&format!("jointeam {team}"));
+    game.connection_mut()
+        .send_stringcmd(&format!("jointeam {team}"));
     for _ in 0..6 {
-        let _ = step_view(game, view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+        let _ = step_view(
+            game,
+            view,
+            Vec3::ZERO,
+            make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+        );
     }
-    game.connection_mut().send_stringcmd(&format!("joinclass {class}"));
+    game.connection_mut()
+        .send_stringcmd(&format!("joinclass {class}"));
     for _ in 0..14 {
-        let _ = step_view(game, view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+        let _ = step_view(
+            game,
+            view,
+            Vec3::ZERO,
+            make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+        );
     }
 }
 
@@ -614,7 +631,14 @@ fn gate_1_zero_shooting_hitch_on_dust2_and_office() {
                 Vec3::ZERO,
                 make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
             );
-            render_fv_into_renderer(&mut renderer, &vfs, &fv, reg, Vec3::ZERO, game.time() as f32);
+            render_fv_into_renderer(
+                &mut renderer,
+                &vfs,
+                &fv,
+                reg,
+                Vec3::ZERO,
+                game.time() as f32,
+            );
         }
 
         // Aim at a close BSP wall (~110u) so muzzleflash dlights and wall decals hit real BSP faces!
@@ -645,15 +669,15 @@ fn gate_1_zero_shooting_hitch_on_dust2_and_office() {
         // Ensure weapon is selected and deployed before firing.
         game.connection_mut().send_stringcmd("weapon_ak47");
         for _ in 0..50 {
-            let (fv, reg) = step_view(
-                &mut game,
-                &mut view,
-                aim,
-                make_cmd(aim, 0.0, 0.0, 0, 10),
-            );
+            let (fv, reg) = step_view(&mut game, &mut view, aim, make_cmd(aim, 0.0, 0.0, 0, 10));
             render_fv_into_renderer(&mut renderer, &vfs, &fv, reg, aim, game.time() as f32);
         }
-        last_clip = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+        last_clip = game
+            .connection()
+            .fx()
+            .hud
+            .current_weapon
+            .map_or(-1, |w| i32::from(w.clip));
         for _ in 0..440 {
             let t0 = Instant::now();
             let (fv, reg) = step_view(
@@ -665,9 +689,15 @@ fn gate_1_zero_shooting_hitch_on_dust2_and_office() {
             render_fv_into_renderer(&mut renderer, &vfs, &fv, reg, aim, game.time() as f32);
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-            let cur_clip = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
-            let fired_this_frame =
-                cur_clip >= 0 && cur_clip < last_clip || !fv.decals.is_empty() || fv.lights.counts[0] > 0;
+            let cur_clip = game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip));
+            let fired_this_frame = cur_clip >= 0 && cur_clip < last_clip
+                || !fv.decals.is_empty()
+                || fv.lights.counts[0] > 0;
             if cur_clip >= 0 && cur_clip < last_clip {
                 ak_shots_observed += (last_clip - cur_clip) as usize;
             }
@@ -826,9 +856,33 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
     // (b) walking forward at 250 u/s (AK-47 -> w_ak47.mdl),
     // (c) looking down at +60 deg near a wall (USP -> w_usp.mdl).
     let cases = [
-        ("standing_ak47", "1", "ak47", "w_ak47.mdl", 0.0f32, 0.0f32, false),
-        ("walking_250_ak47", "1", "ak47", "w_ak47.mdl", 250.0f32, 0.0f32, false),
-        ("look_down_60_near_wall_usp", "2", "", "w_usp.mdl", 0.0f32, 60.0f32, true),
+        (
+            "standing_ak47",
+            "1",
+            "ak47",
+            "w_ak47.mdl",
+            0.0f32,
+            0.0f32,
+            false,
+        ),
+        (
+            "walking_250_ak47",
+            "1",
+            "ak47",
+            "w_ak47.mdl",
+            250.0f32,
+            0.0f32,
+            false,
+        ),
+        (
+            "look_down_60_near_wall_usp",
+            "2",
+            "",
+            "w_usp.mdl",
+            0.0f32,
+            60.0f32,
+            true,
+        ),
     ];
 
     for (label, team, buy_cmd, expected_w_mdl, fwd_speed, pitch_deg, near_wall) in cases {
@@ -846,7 +900,12 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
         if !buy_cmd.is_empty() {
             game.connection_mut().send_stringcmd(buy_cmd);
             for _ in 0..16 {
-                let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+                let _ = step_view(
+                    &mut game,
+                    &mut view,
+                    Vec3::ZERO,
+                    make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+                );
             }
         }
 
@@ -939,7 +998,10 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
         );
 
         // Walk away from the weaponbox (`+80` ticks = 0.8s) and then walk back onto it for clean re-pickup!
-        let (back_yaw, back_angles) = ((yaw + 180.0).rem_euclid(360.0), Vec3::new(0.0, (yaw + 180.0).rem_euclid(360.0), 0.0));
+        let (back_yaw, back_angles) = (
+            (yaw + 180.0).rem_euclid(360.0),
+            Vec3::new(0.0, (yaw + 180.0).rem_euclid(360.0), 0.0),
+        );
         let _ = back_yaw;
         for _ in 0..80 {
             let _ = step_view(
@@ -953,7 +1015,12 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
         game.set_client_origin(0, wb_pos + Vec3::new(0.0, 0.0, 20.0));
         let mut repicked = false;
         for _ in 0..35 {
-            let _ = step_view(&mut game, &mut view, angles, make_cmd(angles, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                angles,
+                make_cmd(angles, 0.0, 0.0, 0, 10),
+            );
             let owned_now = game.connection().client_data().map_or(0, |d| d.weapons);
             if (owned_now & weapon_bit) != 0 {
                 repicked = true;
@@ -981,7 +1048,12 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
     join_player(&mut game, &mut view, "1", "1");
     game.connection_mut().send_stringcmd("ak47");
     for _ in 0..20 {
-        let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+        let _ = step_view(
+            &mut game,
+            &mut view,
+            Vec3::ZERO,
+            make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+        );
     }
 
     // Pick flat ground direction on de_dust2 T spawn (check floor z stays constant over 180u).
@@ -1001,7 +1073,11 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
         if ahead.fraction < 0.95 {
             continue;
         }
-        let g0 = coll.trace_world(start_pos, start_pos - Vec3::new(0.0, 0.0, 64.0), Hull::Standing);
+        let g0 = coll.trace_world(
+            start_pos,
+            start_pos - Vec3::new(0.0, 0.0, 64.0),
+            Hull::Standing,
+        );
         let g1 = coll.trace_world(
             start_pos + d * 140.0,
             start_pos + d * 140.0 - Vec3::new(0.0, 0.0, 64.0),
@@ -1029,9 +1105,14 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
             let render_cam_z = fv.eye.z;
             cam_z_samples.push(render_cam_z);
             let b = fv.bob;
-            let fov_z = if (fv.fov - 90.0).abs() < 0.5 { 1.0 } else { 0.0 };
+            let fov_z = if (fv.fov - 90.0).abs() < 0.5 {
+                1.0
+            } else {
+                0.0
+            };
             let (view_fwd, _, _) = angle_vectors(run_angles);
-            let vm_eye_z = render_cam_z + (b - 1.0 + fov_z) + view_fwd.z * (b * 0.4) + fv.viewmodel_lag.z;
+            let vm_eye_z =
+                render_cam_z + (b - 1.0 + fov_z) + view_fwd.z * (b * 0.4) + fv.viewmodel_lag.z;
             max_vm_delta_z = max_vm_delta_z.max((vm_eye_z - render_cam_z).abs());
         }
     }
@@ -1113,9 +1194,11 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         let spine1_idx = mdl
             .bones
             .iter()
-            .position(|b| b.name.eq_ignore_ascii_case("Bip01 Spine1")
-                       || b.name.eq_ignore_ascii_case("Bip01 Spine2")
-                       || b.name.eq_ignore_ascii_case("Bip01 Spine"))
+            .position(|b| {
+                b.name.eq_ignore_ascii_case("Bip01 Spine1")
+                    || b.name.eq_ignore_ascii_case("Bip01 Spine2")
+                    || b.name.eq_ignore_ascii_case("Bip01 Spine")
+            })
             .expect("upper spine bone");
         let q_aim = glam::Quat::from_mat4(&running[spine1_idx]);
         let q_gait = glam::Quat::from_mat4(&pure_gait[spine1_idx]);
@@ -1238,19 +1321,32 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         .filter_map(WeaponId::from_i32)
         .filter(|id| new_weapon(*id).is_some())
         .collect();
-    assert!(all_28.len() >= 28, "CS 1.6 must expose at least 28 playable weapons, got {}", all_28.len());
+    assert!(
+        all_28.len() >= 28,
+        "CS 1.6 must expose at least 28 playable weapons, got {}",
+        all_28.len()
+    );
 
     let weapon_specs: HashMap<WeaponId, (&str, &str, bool)> = HashMap::from([
         (WeaponId::P228, ("models/v_p228.mdl", "p228", true)),
         (WeaponId::Scout, ("models/v_scout.mdl", "scout", true)),
-        (WeaponId::HeGrenade, ("models/v_hegrenade.mdl", "hegren", false)),
+        (
+            WeaponId::HeGrenade,
+            ("models/v_hegrenade.mdl", "hegren", false),
+        ),
         (WeaponId::Xm1014, ("models/v_xm1014.mdl", "xm1014", true)),
         (WeaponId::C4, ("models/v_c4.mdl", "", false)),
         (WeaponId::Mac10, ("models/v_mac10.mdl", "mac10", true)),
         (WeaponId::Aug, ("models/v_aug.mdl", "aug", true)),
-        (WeaponId::SmokeGrenade, ("models/v_smokegrenade.mdl", "sgren", false)),
+        (
+            WeaponId::SmokeGrenade,
+            ("models/v_smokegrenade.mdl", "sgren", false),
+        ),
         (WeaponId::Elite, ("models/v_elite.mdl", "elites", true)),
-        (WeaponId::FiveSeven, ("models/v_fiveseven.mdl", "fn57", true)),
+        (
+            WeaponId::FiveSeven,
+            ("models/v_fiveseven.mdl", "fn57", true),
+        ),
         (WeaponId::Ump45, ("models/v_ump45.mdl", "ump45", true)),
         (WeaponId::Sg550, ("models/v_sg550.mdl", "sg550", true)),
         (WeaponId::Galil, ("models/v_galil.mdl", "galil", true)),
@@ -1264,7 +1360,10 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         (WeaponId::M4a1, ("models/v_m4a1.mdl", "m4a1", true)),
         (WeaponId::Tmp, ("models/v_tmp.mdl", "tmp", true)),
         (WeaponId::G3sg1, ("models/v_g3sg1.mdl", "g3sg1", true)),
-        (WeaponId::Flashbang, ("models/v_flashbang.mdl", "flash", false)),
+        (
+            WeaponId::Flashbang,
+            ("models/v_flashbang.mdl", "flash", false),
+        ),
         (WeaponId::Deagle, ("models/v_deagle.mdl", "deagle", true)),
         (WeaponId::Sg552, ("models/v_sg552.mdl", "sg552", true)),
         (WeaponId::Ak47, ("models/v_ak47.mdl", "ak47", true)),
@@ -1280,8 +1379,7 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         let bytes = vfs
             .read_bytes(v_path)
             .unwrap_or_else(|e| panic!("read {v_path}: {e}"));
-        let mdl = StudioModel::parse(&bytes)
-            .unwrap_or_else(|e| panic!("parse {v_path}: {e}"));
+        let mdl = StudioModel::parse(&bytes).unwrap_or_else(|e| panic!("parse {v_path}: {e}"));
         assert!(
             mdl.sequences.len() >= 3,
             "{v_path}: expected >= 3 viewmodel sequences, got {}",
@@ -1302,14 +1400,20 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                 .sequences
                 .iter()
                 .any(|s| s.label.to_ascii_lowercase().contains("idle"));
-            assert!(has_draw && has_idle, "{v_path}: must contain draw and idle sequences");
+            assert!(
+                has_draw && has_idle,
+                "{v_path}: must contain draw and idle sequences"
+            );
         }
         if has_reload {
             let has_rel = mdl.sequences.iter().any(|s| {
                 let l = s.label.to_ascii_lowercase();
                 l.contains("reload") || l.contains("insert")
             });
-            assert!(has_rel, "{v_path}: reloadable weapon must have reload/insert sequence");
+            assert!(
+                has_rel,
+                "{v_path}: reloadable weapon must have reload/insert sequence"
+            );
         }
     }
 
@@ -1387,7 +1491,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
             // Rapid-fire two shots and assert `animtime` restarts cleanly from frame 0 on shot 2!
             let mut shot_animtimes: Vec<f32> = Vec::new();
             let mut last_at = -1.0f32;
-            let mut last_clip = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+            let mut last_clip = game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip));
             for tick in 0..220 {
                 let fire_pulse = (tick % 30) < 4;
                 let btns = if fire_pulse { button::ATTACK } else { 0 };
@@ -1397,7 +1506,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                     Vec3::ZERO,
                     make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10),
                 );
-                let clip_now = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+                let clip_now = game
+                    .connection()
+                    .fx()
+                    .hud
+                    .current_weapon
+                    .map_or(-1, |w| i32::from(w.clip));
                 if clip_now >= 0 && clip_now < last_clip {
                     if let Some(vm) = &fv.viewmodel
                         && vm.animtime > last_at + 0.02
@@ -1417,7 +1531,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
             );
 
             // Reload and assert reload animation triggers & clip refills!
-            let clip_before_reload = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+            let clip_before_reload = game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip));
             let mut reload_anim_changed = false;
             let base_seq = {
                 let (fv, _) = step_view(
@@ -1440,15 +1559,31 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                 {
                     reload_anim_changed = true;
                 }
-                if game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip)) > clip_before_reload {
+                if game
+                    .connection()
+                    .fx()
+                    .hud
+                    .current_weapon
+                    .map_or(-1, |w| i32::from(w.clip))
+                    > clip_before_reload
+                {
                     break;
                 }
             }
             assert!(
-                game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip)) > clip_before_reload
+                game.connection()
+                    .fx()
+                    .hud
+                    .current_weapon
+                    .map_or(-1, |w| i32::from(w.clip))
+                    > clip_before_reload
                     || reload_anim_changed,
                 "{alias}: reload must either refill clip or play reload animation (before={clip_before_reload}, after={}, anim_changed={reload_anim_changed})",
-                game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip))
+                game.connection()
+                    .fx()
+                    .hud
+                    .current_weapon
+                    .map_or(-1, |w| i32::from(w.clip))
             );
             game.connection_mut().send_stringcmd("drop");
             for _ in 0..8 {
@@ -1478,15 +1613,35 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         game.connection_mut().send_stringcmd(shotgun);
         game.connection_mut().send_stringcmd("primammo");
         for _ in 0..105 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         // Fire 3 shells so reload must insert multiple shells consecutively!
         let mut fired = 0;
-        let mut last_clip = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+        let mut last_clip = game
+            .connection()
+            .fx()
+            .hud
+            .current_weapon
+            .map_or(-1, |w| i32::from(w.clip));
         for tick in 0..320 {
             let btns = if (tick % 95) < 6 { button::ATTACK } else { 0 };
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10));
-            let c = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10),
+            );
+            let c = game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip));
             if c >= 0 && c < last_clip {
                 fired += last_clip - c;
                 last_clip = c;
@@ -1495,17 +1650,30 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                 break;
             }
         }
-        assert!(fired >= 3, "{shotgun}: expected >= 3 shells fired, got {fired}");
+        assert!(
+            fired >= 3,
+            "{shotgun}: expected >= 3 shells fired, got {fired}"
+        );
 
         // Wait for the pump/fire animation to finish so the weapon can accept reload.
         // The M3/XM1014 pump-action animation takes ~0.5-0.8s after last shot.
         for _ in 0..100 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
 
         // Start special reload (`IN_RELOAD`): observe >= 2 consecutive shell inserts!
         // Track clip increases and sequence transitions during the reload.
-        let clip_before_reload = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+        let clip_before_reload = game
+            .connection()
+            .fx()
+            .hud
+            .current_weapon
+            .map_or(-1, |w| i32::from(w.clip));
         let mut clip_increases = 0i32;
         let mut last_clip_r = clip_before_reload;
         let mut seq_transitions: Vec<i32> = Vec::new();
@@ -1519,7 +1687,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                 Vec3::ZERO,
                 make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10),
             );
-            let c = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+            let c = game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip));
             if c > last_clip_r {
                 clip_increases += c - last_clip_r;
                 last_clip_r = c;
@@ -1537,7 +1710,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
             }
         }
         // If clip didn't increase during reload but changed overall, check final clip.
-        let clip_after_reload = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+        let clip_after_reload = game
+            .connection()
+            .fx()
+            .hud
+            .current_weapon
+            .map_or(-1, |w| i32::from(w.clip));
         let total_increase = clip_after_reload - clip_before_reload;
         assert!(
             clip_increases >= 2 || total_increase >= 2,
@@ -1548,7 +1726,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         );
 
         // Interrupt reload mid-stream with `+attack` and confirm it fires immediately!
-        let clip_before_interrupt = game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip));
+        let clip_before_interrupt = game
+            .connection()
+            .fx()
+            .hud
+            .current_weapon
+            .map_or(-1, |w| i32::from(w.clip));
         let mut interrupted_shot = false;
         for _ in 0..85 {
             let _ = step_view(
@@ -1557,7 +1740,14 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
                 Vec3::ZERO,
                 make_cmd(Vec3::ZERO, 0.0, 0.0, button::ATTACK, 10),
             );
-            if game.connection().fx().hud.current_weapon.map_or(-1, |w| i32::from(w.clip)) < clip_before_interrupt {
+            if game
+                .connection()
+                .fx()
+                .hud
+                .current_weapon
+                .map_or(-1, |w| i32::from(w.clip))
+                < clip_before_interrupt
+            {
                 interrupted_shot = true;
                 break;
             }
@@ -1569,10 +1759,9 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
     }
 
     // 3E. M4A1 & USP state-correct silenced vs unsilenced `idle` sequence!
-    for (buy_cmd, expected_mdl, unsil_idle, sil_idle) in [
-        ("m4a1", "v_m4a1.mdl", 7, 0),
-        ("usp", "v_usp.mdl", 8, 0),
-    ] {
+    for (buy_cmd, expected_mdl, unsil_idle, sil_idle) in
+        [("m4a1", "v_m4a1.mdl", 7, 0), ("usp", "v_usp.mdl", 8, 0)]
+    {
         let (mut game, mut view, _bsp, _coll) = start_local(
             &vfs,
             "de_dust2",
@@ -1590,7 +1779,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         // Let unsilenced weapon settle into unsilenced idle!
         let mut unsil_seq = None;
         for _ in 0..160 {
-            let (fv, _) = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let (fv, _) = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
             if let Some(vm) = &fv.viewmodel
                 && vm.path.to_ascii_lowercase().contains(expected_mdl)
             {
@@ -1607,7 +1801,12 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         let mut sil_seq = None;
         for tick in 0..340 {
             let btns = if tick < 4 { button::ATTACK2 } else { 0 };
-            let (fv, _) = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10));
+            let (fv, _) = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, btns, 10),
+            );
             if let Some(vm) = &fv.viewmodel
                 && vm.path.to_ascii_lowercase().contains(expected_mdl)
             {
@@ -1642,15 +1841,30 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
         let _ = game.console("bot_add_ct");
         let _ = game.console("bot_add_ct");
         for _ in 0..30 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         let _ = game.console("sv_restart 1");
         for _ in 0..160 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         game.connection_mut().send_stringcmd("ak47");
         for _ in 0..35 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
 
         let bot = bot_slots(&game)[0];
@@ -1722,7 +1936,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
             entity(&[("classname", "info_bomb_target"), ("origin", "310 0 160")]),
         ];
         let boxes = [
-            (Vec3::new(160.0, -140.0, 0.0), Vec3::new(420.0, 140.0, 160.0)),
+            (
+                Vec3::new(160.0, -140.0, 0.0),
+                Vec3::new(420.0, 140.0, 160.0),
+            ),
             (Vec3::new(148.0, -28.0, 0.0), Vec3::new(160.0, 28.0, 160.0)),
         ];
         let opts = LocalOptions {
@@ -1773,7 +1990,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 break;
             }
         }
-        assert!(saw_ladder && reached_top, "ZBot must climb func_ladder to top ledge");
+        assert!(
+            saw_ladder && reached_top,
+            "ZBot must climb func_ladder to top ledge"
+        );
         assert_eq!(jumps_on_ladder, 0, "ZBot must press 0 jumps on ladder");
 
         for map_name in ["de_nuke", "cs_assault"] {
@@ -1808,7 +2028,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         let boxes = [
             (Vec3::new(150.0, -56.0, 0.0), Vec3::new(170.0, 56.0, 128.0)),
             (Vec3::new(144.0, 56.0, 0.0), Vec3::new(176.0, 336.0, 128.0)),
-            (Vec3::new(144.0, -336.0, 0.0), Vec3::new(176.0, -56.0, 128.0)),
+            (
+                Vec3::new(144.0, -336.0, 0.0),
+                Vec3::new(176.0, -56.0, 128.0),
+            ),
         ];
         let opts = LocalOptions {
             max_clients: 4,
@@ -1853,9 +2076,18 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 break;
             }
         }
-        assert!(!use_dists.is_empty(), "ZBot must pulse IN_USE on SF_DOOR_USE_ONLY door");
-        assert!(use_dists.iter().all(|&d| d < 52.0), "IN_USE must fire at < 52u: {use_dists:?}");
-        assert!(max_door_y > 50.0 && max_bot_x > 230.0, "ZBot must open door & walk through");
+        assert!(
+            !use_dists.is_empty(),
+            "ZBot must pulse IN_USE on SF_DOOR_USE_ONLY door"
+        );
+        assert!(
+            use_dists.iter().all(|&d| d < 52.0),
+            "IN_USE must fire at < 52u: {use_dists:?}"
+        );
+        assert!(
+            max_door_y > 50.0 && max_bot_x > 230.0,
+            "ZBot must open door & walk through"
+        );
     }
 
     // 4C. ZBot shoots/knifes through `func_breakable` vent/window and advances!
@@ -1876,7 +2108,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         let boxes = [
             (Vec3::new(152.0, -56.0, 0.0), Vec3::new(168.0, 56.0, 96.0)),
             (Vec3::new(144.0, 56.0, 0.0), Vec3::new(176.0, 336.0, 128.0)),
-            (Vec3::new(144.0, -336.0, 0.0), Vec3::new(176.0, -56.0, 128.0)),
+            (
+                Vec3::new(144.0, -336.0, 0.0),
+                Vec3::new(176.0, -56.0, 128.0),
+            ),
         ];
         let opts = LocalOptions {
             max_clients: 4,
@@ -1919,7 +2154,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 break;
             }
         }
-        assert!(shattered && max_bot_x > 230.0, "ZBot must shatter func_breakable and advance");
+        assert!(
+            shattered && max_bot_x > 230.0,
+            "ZBot must shatter func_breakable and advance"
+        );
     }
 
     // 4D. Standing-height smoke (`+55z`) blocks ZBot LoS AND flashbang (`ScreenFade >= 200`) blinds ZBot!
@@ -1944,11 +2182,23 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         let bots = bot_slots(&game);
         let ct = *bots
             .iter()
-            .find(|&&s| game.cs_game().state().players[usize::from(s)].as_ref().unwrap().team == Team::Ct)
+            .find(|&&s| {
+                game.cs_game().state().players[usize::from(s)]
+                    .as_ref()
+                    .unwrap()
+                    .team
+                    == Team::Ct
+            })
             .unwrap();
         let t = *bots
             .iter()
-            .find(|&&s| game.cs_game().state().players[usize::from(s)].as_ref().unwrap().team == Team::Terrorist)
+            .find(|&&s| {
+                game.cs_game().state().players[usize::from(s)]
+                    .as_ref()
+                    .unwrap()
+                    .team
+                    == Team::Terrorist
+            })
             .unwrap();
 
         // Find an open flat area on de_dust2 for the LoS / smoke test.
@@ -2009,11 +2259,21 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         for _ in 0..85 {
             game.set_client_origin(ct, ct_pos);
             game.set_client_origin(t, t_pos);
-            let _ = step_view(&mut game, &mut view, down_aim, make_cmd(down_aim, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                down_aim,
+                make_cmd(down_aim, 0.0, 0.0, 0, 10),
+            );
         }
         for tick in 0..20 {
             let btns = if tick < 10 { button::ATTACK } else { 0 };
-            let _ = step_view(&mut game, &mut view, down_aim, make_cmd(down_aim, 0.0, 0.0, btns, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                down_aim,
+                make_cmd(down_aim, 0.0, 0.0, btns, 10),
+            );
         }
         // Move player far away so they don't interfere.
         game.set_client_origin(0, p0_pos + Vec3::new(0.0, -2000.0, 0.0));
@@ -2074,22 +2334,42 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         // Force a clean round restart AFTER bots and human are all in.
         // This resets everyone's inventory and respawns them in buyzones.
         for _ in 0..30 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         let _ = game.console("sv_restart 1");
         // Wait for the restart to fully complete — player respawns in CT buyzone.
         for _ in 0..160 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         // NOW buy flash — after sv_restart, player is freshly spawned in buyzone with $16000.
         game.connection_mut().send_stringcmd("flash");
         for _ in 0..20 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         // Select flashbang.
         game.connection_mut().send_stringcmd("weapon_flashbang");
         for _ in 0..30 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         // Verify we actually have it.
         let cur_wep = game.connection().fx().hud.current_weapon;
@@ -2102,11 +2382,23 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         let bots = bot_slots(&game);
         let ct = *bots
             .iter()
-            .find(|&&s| game.cs_game().state().players[usize::from(s)].as_ref().unwrap().team == Team::Ct)
+            .find(|&&s| {
+                game.cs_game().state().players[usize::from(s)]
+                    .as_ref()
+                    .unwrap()
+                    .team
+                    == Team::Ct
+            })
             .unwrap();
         let t = *bots
             .iter()
-            .find(|&&s| game.cs_game().state().players[usize::from(s)].as_ref().unwrap().team == Team::Terrorist)
+            .find(|&&s| {
+                game.cs_game().state().players[usize::from(s)]
+                    .as_ref()
+                    .unwrap()
+                    .team
+                    == Team::Terrorist
+            })
             .unwrap();
 
         let p0_pos = game
@@ -2149,7 +2441,12 @@ fn gate_4_zbot_and_stock_map_setpieces() {
             game.set_client_origin(ct, flash_ct_pos);
             game.set_client_origin(t, flash_t_pos);
             game.set_client_origin(0, flash_throw_pos);
-            let _ = step_view(&mut game, &mut view, straight_down, make_cmd(straight_down, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                straight_down,
+                make_cmd(straight_down, 0.0, 0.0, 0, 10),
+            );
         }
         // Hold ATTACK for 50 frames (500ms) to complete pin-pull, then release for 30 frames to throw.
         for tick in 0..80 {
@@ -2157,7 +2454,12 @@ fn gate_4_zbot_and_stock_map_setpieces() {
             game.set_client_origin(ct, flash_ct_pos);
             game.set_client_origin(t, flash_t_pos);
             game.set_client_origin(0, flash_throw_pos);
-            let _ = step_view(&mut game, &mut view, straight_down, make_cmd(straight_down, 0.0, 0.0, btns, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                straight_down,
+                make_cmd(straight_down, 0.0, 0.0, btns, 10),
+            );
         }
         game.set_client_origin(0, p0_pos + Vec3::new(0.0, -2000.0, 0.0));
         let _ = game.console("bot_stop 0");
@@ -2175,7 +2477,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                     let cn = &e.vars.classname;
                     if cn.contains("grenade") {
                         grenade_seen = true;
-                        eprintln!("[GATE 4 flash] grenade entity at tick {tick}: classname={cn} origin={:?}", e.vars.origin);
+                        eprintln!(
+                            "[GATE 4 flash] grenade entity at tick {tick}: classname={cn} origin={:?}",
+                            e.vars.origin
+                        );
                     }
                 }
             }
@@ -2355,13 +2660,23 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         // Wait past retail `CHalfLifeMultiplay`'s `+2s` initial freeze period so the player can
         // fire M4A1 at `chicken1`.
         for _ in 0..250 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
             if !game.cs_game().state().rules.is_freeze_period() {
                 break;
             }
         }
         for _ in 0..20 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
 
         // Locate chicken1 (`targetname == "chicken1"`) and its hit breakable (`*66`) and shoot it!
@@ -2379,14 +2694,26 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 .expect("cs_italy chicken1 breakable *66");
             (cid, hb)
         };
-        assert_eq!(game.server().edicts().get(chicken_id).unwrap().vars.renderamt, 255);
+        assert_eq!(
+            game.server()
+                .edicts()
+                .get(chicken_id)
+                .unwrap()
+                .vars
+                .renderamt,
+            255
+        );
         // Position CT right beside the market chicken and shoot it with M4A1!
         let shooter_pos = hit_center + Vec3::new(0.0, -48.0, 16.0);
         game.set_client_origin(0, shooter_pos);
         let eye = shooter_pos + Vec3::new(0.0, 0.0, 17.0);
         let d = hit_center - eye;
         let horiz = (d.x * d.x + d.y * d.y).sqrt().max(1.0);
-        let aim = Vec3::new((-d.z).atan2(horiz).to_degrees(), d.y.atan2(d.x).to_degrees(), 0.0);
+        let aim = Vec3::new(
+            (-d.z).atan2(horiz).to_degrees(),
+            d.y.atan2(d.x).to_degrees(),
+            0.0,
+        );
         for _ in 0..25 {
             let _ = step_view(
                 &mut game,
@@ -2394,12 +2721,25 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 aim,
                 make_cmd(aim, 0.0, 0.0, button::ATTACK, 10),
             );
-            if game.server().edicts().get(chicken_id).unwrap().vars.renderamt == 0 {
+            if game
+                .server()
+                .edicts()
+                .get(chicken_id)
+                .unwrap()
+                .vars
+                .renderamt
+                == 0
+            {
                 break;
             }
         }
         assert_eq!(
-            game.server().edicts().get(chicken_id).unwrap().vars.renderamt,
+            game.server()
+                .edicts()
+                .get(chicken_id)
+                .unwrap()
+                .vars
+                .renderamt,
             0,
             "shooting cs_italy chicken1 must hide it (renderamt == 0)"
         );
@@ -2419,13 +2759,23 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         // USP's deploy `m_flNextAttack` delay (`ImpulseCommands` / `PlayerUse` is gated by
         // `m_flNextAttack <= 0` in retail `ItemPostFrame`).
         for _ in 0..250 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
             if !game.cs_game().state().rules.is_freeze_period() {
                 break;
             }
         }
         for _ in 0..110 {
-            let _ = step_view(&mut game, &mut view, Vec3::ZERO, make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10));
+            let _ = step_view(
+                &mut game,
+                &mut view,
+                Vec3::ZERO,
+                make_cmd(Vec3::ZERO, 0.0, 0.0, 0, 10),
+            );
         }
         let t_bot = bot_slots(&game)[0];
         let t_edict_idx = game.server().edicts().client(t_bot).index;
@@ -2452,7 +2802,11 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         game.set_client_origin(0, stand);
         let d = btn_center - (stand + Vec3::new(0.0, 0.0, 17.0));
         let horiz = (d.x * d.x + d.y * d.y).sqrt().max(1.0);
-        let aim = Vec3::new((-d.z).atan2(horiz).to_degrees(), d.y.atan2(d.x).to_degrees(), 0.0);
+        let aim = Vec3::new(
+            (-d.z).atan2(horiz).to_degrees(),
+            d.y.atan2(d.x).to_degrees(),
+            0.0,
+        );
         let mut saw_cam_view = false;
         let mut saw_warehouse_t_in_pvs = false;
         for tick in 0..35 {
@@ -2496,7 +2850,8 @@ fn gate_4_zbot_and_stock_map_setpieces() {
                 continue;
             }
             let has_sky = up.hit_sky
-                || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point) == CONTENTS_SKY
+                || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point)
+                    == CONTENTS_SKY
                 || coll
                     .trace_texture(0, probe, up.end_pos + Vec3::new(0.0, 0.0, 4.0))
                     .is_some_and(|t| t.eq_ignore_ascii_case("sky"));
@@ -2519,9 +2874,14 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         }
         for p in ps.particles() {
             if p.weather_kind != 0 {
-                let up = coll.trace_world(p.origin, p.origin + Vec3::new(0.0, 0.0, 4096.0), Hull::Point);
+                let up = coll.trace_world(
+                    p.origin,
+                    p.origin + Vec3::new(0.0, 0.0, 4096.0),
+                    Hull::Point,
+                );
                 let under_sky = up.hit_sky
-                    || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point) == CONTENTS_SKY
+                    || coll.point_contents(up.end_pos + Vec3::new(0.0, 0.0, 2.0), Hull::Point)
+                        == CONTENTS_SKY
                     || coll
                         .trace_texture(0, p.origin, up.end_pos + Vec3::new(0.0, 0.0, 4.0))
                         .is_some_and(|t| t.eq_ignore_ascii_case("sky"));
@@ -2534,7 +2894,10 @@ fn gate_4_zbot_and_stock_map_setpieces() {
             ps.step_weather_world(now, 0.05, 1, 2, outdoor[0], Some(&coll));
             ps.step(now + 0.05, 0.05);
         }
-        assert!(ps.weather_particle_count() > 0, "de_aztec must spawn outdoor rain");
+        assert!(
+            ps.weather_particle_count() > 0,
+            "de_aztec must spawn outdoor rain"
+        );
     }
 }
 
@@ -2612,7 +2975,10 @@ fn gate_5_ui_console_dropdown_options_video_and_fsr_rtx_pipeline() {
         );
     });
     out_opt.textures_delta.clear();
-    assert!(!out_opt.shapes.is_empty(), "Options -> Video must render cleanly");
+    assert!(
+        !out_opt.shapes.is_empty(),
+        "Options -> Video must render cleanly"
+    );
 
     // 5C. Headless Vulkan `FSR 1.0` + `r_rtx 1` BVH build & render on `de_dust2` & `de_aztec`!
     let _gpu_guard = cs_client::render::headless_gpu_test_lock();
@@ -2624,7 +2990,9 @@ fn gate_5_ui_console_dropdown_options_video_and_fsr_rtx_pipeline() {
         let sky = SkyboxTextures::load(&vfs, &map.skyname);
         renderer.load_map(&map, &sky);
         let cam = if map_name == "de_aztec" {
-            renderer.first_water_camera_view().unwrap_or(Camera::default())
+            renderer
+                .first_water_camera_view()
+                .unwrap_or(Camera::default())
         } else {
             let sp = map.spawns.first().unwrap();
             Camera {
@@ -2645,19 +3013,41 @@ fn gate_5_ui_console_dropdown_options_video_and_fsr_rtx_pipeline() {
 
         renderer.set_fsr_config(FsrConfig::default());
         renderer.set_rtx_config(RtxConfig::default());
-        assert!(renderer
-            .render_frame(&cam, &settings, &scene, egui::TexturesDelta::default(), &[], 1.0, None)
-            .is_some());
-        let (_, _, vanilla) = renderer.readback_offscreen_rgba().expect("readback vanilla");
+        assert!(
+            renderer
+                .render_frame(
+                    &cam,
+                    &settings,
+                    &scene,
+                    egui::TexturesDelta::default(),
+                    &[],
+                    1.0,
+                    None
+                )
+                .is_some()
+        );
+        let (_, _, vanilla) = renderer
+            .readback_offscreen_rgba()
+            .expect("readback vanilla");
 
         renderer.set_fsr_config(FsrConfig {
             enabled: true,
             quality: FsrQuality::Quality,
             sharpness: 0.2,
         });
-        assert!(renderer
-            .render_frame(&cam, &settings, &scene, egui::TexturesDelta::default(), &[], 1.0, None)
-            .is_some());
+        assert!(
+            renderer
+                .render_frame(
+                    &cam,
+                    &settings,
+                    &scene,
+                    egui::TexturesDelta::default(),
+                    &[],
+                    1.0,
+                    None
+                )
+                .is_some()
+        );
         assert_eq!(renderer.last_render_dimensions(), (858, 482));
 
         renderer.set_fsr_config(FsrConfig::default());
@@ -2668,9 +3058,19 @@ fn gate_5_ui_console_dropdown_options_video_and_fsr_rtx_pipeline() {
                 reflections: true,
                 gi: true,
             });
-            assert!(renderer
-                .render_frame(&cam, &settings, &scene, egui::TexturesDelta::default(), &[], 1.0, None)
-                .is_some());
+            assert!(
+                renderer
+                    .render_frame(
+                        &cam,
+                        &settings,
+                        &scene,
+                        egui::TexturesDelta::default(),
+                        &[],
+                        1.0,
+                        None
+                    )
+                    .is_some()
+            );
             let (_, _, rtx) = renderer.readback_offscreen_rgba().expect("readback rtx");
             let build_ms = renderer.last_rtx_bvh_build_ms();
             let stats = renderer.rtx_bvh_stats().expect("rtx stats");
@@ -2691,8 +3091,14 @@ fn gate_5_ui_console_dropdown_options_video_and_fsr_rtx_pipeline() {
                 "[GATE 5 {map_name}] BVH build={build_ms:.2}ms nodes={} tris={} depth={} water_tris={} rtx_mae={diff:.2}",
                 stats.0, stats.1, stats.2, stats.3
             );
-            assert!(build_ms < 80.0, "{map_name}: BVH build {build_ms:.2} ms >= 80 ms");
-            assert!(diff > 2.0, "{map_name}: RTX must visibly differ from vanilla (MAE={diff:.2})");
+            assert!(
+                build_ms < 80.0,
+                "{map_name}: BVH build {build_ms:.2} ms >= 80 ms"
+            );
+            assert!(
+                diff > 2.0,
+                "{map_name}: RTX must visibly differ from vanilla (MAE={diff:.2})"
+            );
         }
     }
 }

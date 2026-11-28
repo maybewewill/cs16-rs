@@ -587,7 +587,12 @@ impl WorldLinks {
 
     /// Whether the entity's own leaves (not a box) are in `pvs_row`; `None` when the entity is not
     /// linked.
-    pub(crate) fn leaves_visible(&self, bsp: &BspMap, pvs_row: &[u64], id: EdictId) -> Option<bool> {
+    pub(crate) fn leaves_visible(
+        &self,
+        bsp: &BspMap,
+        pvs_row: &[u64],
+        id: EdictId,
+    ) -> Option<bool> {
         let link = self.link_of(id.index).filter(|l| l.id == id)?;
         Some(link.leaves.visible(bsp, pvs_row))
     }

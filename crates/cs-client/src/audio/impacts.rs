@@ -1,8 +1,8 @@
 //! Material bullet impact, ricochet, and weapon reload sounds (`pm_materials.h` + `cs16-client`).
 
 use cs_clientcore::SoundStart;
-use cs_clientcore::tempents::FxRandom;
 use cs_clientcore::sound::chan;
+use cs_clientcore::tempents::FxRandom;
 use cs_pm::pm::consts::{
     CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_FLESH, CHAR_TEX_GLASS,
     CHAR_TEX_GRATE, CHAR_TEX_METAL, CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT,
@@ -118,11 +118,19 @@ pub fn retail_texture_sound(tex_type: u8, origin: Vec3, rng: &mut FxRandom) -> S
     // `(samples, volume)`; the attenuation is `0.8` for every list but flesh.
     let (samples, volume, attenuation): (&[&str], f32, f32) = match tex_type {
         b'D' => (
-            &["player/pl_dirt1.wav", "player/pl_dirt2.wav", "player/pl_dirt3.wav"],
+            &[
+                "player/pl_dirt1.wav",
+                "player/pl_dirt2.wav",
+                "player/pl_dirt3.wav",
+            ],
             0.9,
             0.8,
         ),
-        b'F' => (&["weapons/bullet_hit1.wav", "weapons/bullet_hit2.wav"], 1.0, 1.0),
+        b'F' => (
+            &["weapons/bullet_hit1.wav", "weapons/bullet_hit2.wav"],
+            1.0,
+            1.0,
+        ),
         b'G' => (&["player/pl_grate1.wav", "player/pl_grate4.wav"], 0.9, 0.8),
         b'M' => (&["player/pl_metal1.wav", "player/pl_metal2.wav"], 0.9, 0.8),
         b'N' => (
@@ -136,7 +144,11 @@ pub fn retail_texture_sound(tex_type: u8, origin: Vec3, rng: &mut FxRandom) -> S
             0.8,
         ),
         b'P' | b'Y' => (
-            &["debris/glass1.wav", "debris/glass2.wav", "debris/glass3.wav"],
+            &[
+                "debris/glass1.wav",
+                "debris/glass2.wav",
+                "debris/glass3.wav",
+            ],
             0.8,
             0.8,
         ),
@@ -206,7 +218,15 @@ pub fn retail_ricochet_sound(tex_type: u8, origin: Vec3, rng: &mut FxRandom) -> 
             _ => "weapons/ric_conc-1.wav",
         }
     };
-    Some(SoundStart::by_name(sample, 0, chan::AUTO, origin, 1.0, 0.8, 100))
+    Some(SoundStart::by_name(
+        sample,
+        0,
+        chan::AUTO,
+        origin,
+        1.0,
+        0.8,
+        100,
+    ))
 }
 
 /// Build `SoundStart` commands for a bullet impact point on `tex_type`.

@@ -39,7 +39,11 @@ fn setup_bench(extra_entities: Vec<cs_assets::bsp::Entity>, slots: u8) -> Bench 
         }
         game.restart_round_now(eng);
         for s in 0..slots {
-            let team = if s % 2 == 0 { Team::Ct } else { Team::Terrorist };
+            let team = if s % 2 == 0 {
+                Team::Ct
+            } else {
+                Team::Terrorist
+            };
             assert!(game.spawn_player(eng, s, team, 0));
         }
     });
@@ -77,13 +81,20 @@ fn spawn_box(
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    assert!(game.spawn_entity(eng, id, classname, &kv), "spawn {classname}");
+    assert!(
+        game.spawn_entity(eng, id, classname, &kv),
+        "spawn {classname}"
+    );
     id
 }
 
 #[test]
 fn func_door_and_func_water_open_return_and_restart() {
-    let extra = vec![entity(&[("classname", "test_target"), ("targetname", "door_done"), ("caps", "8")])];
+    let extra = vec![entity(&[
+        ("classname", "test_target"),
+        ("targetname", "door_done"),
+        ("caps", "8"),
+    ])];
     let mut b = setup_bench(extra, 1);
 
     let (door_id, water_id) = b.run(|game, eng| {
@@ -95,7 +106,12 @@ fn func_door_and_func_water_open_return_and_restart() {
             Vec3::new(0.0, 90.0, 0.0),
             Vec3::new(64.0, 64.0, 64.0),
             0,
-            &[("targetname", "slide_door"), ("target", "door_done"), ("speed", "200"), ("wait", "0.2")],
+            &[
+                ("targetname", "slide_door"),
+                ("target", "door_done"),
+                ("speed", "200"),
+                ("wait", "0.2"),
+            ],
         );
         let water = spawn_box(
             game,
@@ -116,7 +132,10 @@ fn func_door_and_func_water_open_return_and_restart() {
 
     b.step(8);
     let door_y = b.run(move |_, eng| eng.ent(door_id).unwrap().origin.y);
-    assert!(door_y > 300.0, "func_door should slide open along +Y, got {door_y}");
+    assert!(
+        door_y > 300.0,
+        "func_door should slide open along +Y, got {door_y}"
+    );
 
     b.step(40);
     b.run(move |game, eng| {
@@ -138,7 +157,12 @@ fn func_door_rotating_and_momentary_door_rotate_and_slide() {
             Vec3::ZERO,
             Vec3::new(32.0, 32.0, 64.0),
             0,
-            &[("targetname", "rot_door"), ("distance", "90"), ("speed", "300"), ("wait", "-1")],
+            &[
+                ("targetname", "rot_door"),
+                ("distance", "90"),
+                ("speed", "300"),
+                ("wait", "-1"),
+            ],
         );
         let mom_door = spawn_box(
             game,
@@ -158,7 +182,12 @@ fn func_door_rotating_and_momentary_door_rotate_and_slide() {
             Vec3::ZERO,
             Vec3::new(16.0, 16.0, 16.0),
             0,
-            &[("targetname", "wheel_btn"), ("target", "mom_door"), ("distance", "100"), ("speed", "500")],
+            &[
+                ("targetname", "wheel_btn"),
+                ("target", "mom_door"),
+                ("distance", "100"),
+                ("speed", "500"),
+            ],
         );
         game.test_use_entity(eng, rot_door);
         game.test_use_entity(eng, mom_btn);
@@ -167,24 +196,40 @@ fn func_door_rotating_and_momentary_door_rotate_and_slide() {
 
     b.step(8);
     let (rot_yaw, mom_x) = b.run(move |_, eng| {
-        (eng.ent(rot_door_id).unwrap().angles.y, eng.ent(mom_door_id).unwrap().origin.x)
+        (
+            eng.ent(rot_door_id).unwrap().angles.y,
+            eng.ent(mom_door_id).unwrap().origin.x,
+        )
     });
-    assert!(rot_yaw > 15.0, "func_door_rotating should rotate, got {rot_yaw}");
-    assert!(mom_x > 400.0, "momentary_rot_button should drive momentary_door past 400, got {mom_x}");
+    assert!(
+        rot_yaw > 15.0,
+        "func_door_rotating should rotate, got {rot_yaw}"
+    );
+    assert!(
+        mom_x > 400.0,
+        "momentary_rot_button should drive momentary_door past 400, got {mom_x}"
+    );
 
     b.run(move |game, eng| {
         game.restart_round_now(eng);
         // `CleanUpMap` (mp.dll 0x10086D50) restarts `func_door_rotating`, but not
         // `momentary_door` or `momentary_rot_button` (GAP-088 fix round): they keep where they are.
         assert_eq!(eng.ent(rot_door_id).unwrap().angles, Vec3::ZERO);
-        assert_eq!(eng.ent(mom_door_id).unwrap().origin, Vec3::new(416.0, 0.0, 0.0));
+        assert_eq!(
+            eng.ent(mom_door_id).unwrap().origin,
+            Vec3::new(416.0, 0.0, 0.0)
+        );
         assert_ne!(eng.ent(mom_btn_id).unwrap().angles, Vec3::ZERO);
     });
 }
 
 #[test]
 fn func_button_rot_button_momentary_rot_button_and_button_target() {
-    let extra = vec![entity(&[("classname", "test_target"), ("targetname", "door_done"), ("caps", "8")])];
+    let extra = vec![entity(&[
+        ("classname", "test_target"),
+        ("targetname", "door_done"),
+        ("caps", "8"),
+    ])];
     let mut b = setup_bench(extra, 1);
 
     let (door_id, rot_door_id, btn_id, rot_btn_id, btarg_id) = b.run(|game, eng| {
@@ -196,7 +241,12 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
             Vec3::new(0.0, 90.0, 0.0),
             Vec3::new(64.0, 64.0, 64.0),
             0,
-            &[("targetname", "slide_door"), ("target", "door_done"), ("speed", "200"), ("wait", "0.2")],
+            &[
+                ("targetname", "slide_door"),
+                ("target", "door_done"),
+                ("speed", "200"),
+                ("wait", "0.2"),
+            ],
         );
         let rot_door = spawn_box(
             game,
@@ -206,7 +256,12 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
             Vec3::ZERO,
             Vec3::new(32.0, 32.0, 64.0),
             0,
-            &[("targetname", "rot_door"), ("distance", "90"), ("speed", "300"), ("wait", "-1")],
+            &[
+                ("targetname", "rot_door"),
+                ("distance", "90"),
+                ("speed", "300"),
+                ("wait", "-1"),
+            ],
         );
         let btn = spawn_box(
             game,
@@ -216,7 +271,11 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
             Vec3::ZERO,
             Vec3::new(16.0, 16.0, 16.0),
             0,
-            &[("targetname", "press_btn"), ("target", "slide_door"), ("wait", "0.2")],
+            &[
+                ("targetname", "press_btn"),
+                ("target", "slide_door"),
+                ("wait", "0.2"),
+            ],
         );
         let rot_btn = spawn_box(
             game,
@@ -226,7 +285,12 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
             Vec3::ZERO,
             Vec3::new(16.0, 16.0, 16.0),
             32, // SF_BUTTON_TOGGLE
-            &[("targetname", "rot_btn"), ("target", "rot_door"), ("distance", "45"), ("speed", "450")],
+            &[
+                ("targetname", "rot_btn"),
+                ("target", "rot_door"),
+                ("distance", "45"),
+                ("speed", "450"),
+            ],
         );
         let btarg = spawn_box(
             game,
@@ -268,8 +332,14 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
             eng.ent(btarg_id).unwrap().frame,
         )
     });
-    assert!(door_y > 300.0, "func_button should open func_door along +Y, got {door_y}");
-    assert!(rot_yaw > 15.0, "func_rot_button should rotate func_door_rotating, got {rot_yaw}");
+    assert!(
+        door_y > 300.0,
+        "func_button should open func_door along +Y, got {door_y}"
+    );
+    assert!(
+        rot_yaw > 15.0,
+        "func_rot_button should rotate func_door_rotating, got {rot_yaw}"
+    );
     assert_eq!(btarg_frame, 1.0, "button_target toggles frame on damage");
 
     b.step(40);
@@ -278,14 +348,21 @@ fn func_button_rot_button_momentary_rot_button_and_button_target() {
         assert_eq!(eng.ent(btn_id).unwrap().origin, Vec3::new(50.0, 0.0, 36.0));
         // Neither `func_rot_button` nor `button_target` is among the twelve classes
         // `CleanUpMap` (mp.dll 0x10086D50) restarts: they keep their state (GAP-088 fix round).
-        assert_eq!(eng.ent(rot_btn_id).unwrap().angles, Vec3::new(0.0, 45.0, 0.0));
+        assert_eq!(
+            eng.ent(rot_btn_id).unwrap().angles,
+            Vec3::new(0.0, 45.0, 0.0)
+        );
         assert_eq!(eng.ent(btarg_id).unwrap().frame, 1.0);
     });
 }
 
 #[test]
 fn func_breakable_and_func_wall_toggle_break_toggle_and_restart() {
-    let extra = vec![entity(&[("classname", "test_target"), ("targetname", "brk_fired"), ("caps", "8")])];
+    let extra = vec![entity(&[
+        ("classname", "test_target"),
+        ("targetname", "brk_fired"),
+        ("caps", "8"),
+    ])];
     let mut b = setup_bench(extra, 1);
 
     let (brk_id, wall_id) = b.run(|game, eng| {
@@ -297,7 +374,12 @@ fn func_breakable_and_func_wall_toggle_break_toggle_and_restart() {
             Vec3::ZERO,
             Vec3::new(32.0, 32.0, 32.0),
             0,
-            &[("targetname", "glass1"), ("target", "brk_fired"), ("health", "25"), ("material", "0")],
+            &[
+                ("targetname", "glass1"),
+                ("target", "brk_fired"),
+                ("health", "25"),
+                ("material", "0"),
+            ],
         );
         let wall = spawn_box(
             game,
@@ -323,13 +405,17 @@ fn func_breakable_and_func_wall_toggle_break_toggle_and_restart() {
     });
 
     b.step(8);
-    let got_breakmodel = b.probe.messages().iter().any(|m| {
-        matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == te::BREAKMODEL)
-    });
+    let got_breakmodel =
+        b.probe.messages().iter().any(
+            |m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == te::BREAKMODEL),
+        );
     assert!(got_breakmodel, "func_breakable should emit TE_BREAKMODEL");
 
     b.run(move |game, eng| {
-        assert!(!game.state().dispatch_log.is_empty(), "brk_fired target should have fired");
+        assert!(
+            !game.state().dispatch_log.is_empty(),
+            "brk_fired target should have fired"
+        );
         game.restart_round_now(eng);
         assert_ne!(eng.ent(brk_id).unwrap().solid, SOLID_NOT);
         assert_eq!(eng.ent(brk_id).unwrap().effects & EF_NODRAW, 0);
@@ -383,7 +469,10 @@ fn func_friction_rotating_and_pendulum_motion() {
 
     b.step(15);
     b.run(move |_, eng| {
-        assert!(eng.ent(rot_id).unwrap().avelocity.y.abs() > 100.0, "func_rotating should spin");
+        assert!(
+            eng.ent(rot_id).unwrap().avelocity.y.abs() > 100.0,
+            "func_rotating should spin"
+        );
     });
 
     // `CPendulum`: START_ON is a `SUB_CallUseToggle` think at `time + 0.1`, then it swings about
@@ -399,12 +488,38 @@ fn func_friction_rotating_and_pendulum_motion() {
 #[test]
 fn func_grencatch_weaponcheck_and_guntarget_triggers() {
     let extra = vec![
-        entity(&[("classname", "test_target"), ("targetname", "gren_caught"), ("caps", "8")]),
-        entity(&[("classname", "test_target"), ("targetname", "wcheck_pass"), ("caps", "8")]),
-        entity(&[("classname", "test_target"), ("targetname", "wcheck_fail"), ("caps", "8")]),
-        entity(&[("classname", "test_target"), ("targetname", "gun_done"), ("caps", "8")]),
-        entity(&[("classname", "path_corner"), ("targetname", "gt_c1"), ("origin", "300 0 0"), ("target", "gt_c2")]),
-        entity(&[("classname", "path_corner"), ("targetname", "gt_c2"), ("origin", "300 200 0"), ("target", "gt_c1")]),
+        entity(&[
+            ("classname", "test_target"),
+            ("targetname", "gren_caught"),
+            ("caps", "8"),
+        ]),
+        entity(&[
+            ("classname", "test_target"),
+            ("targetname", "wcheck_pass"),
+            ("caps", "8"),
+        ]),
+        entity(&[
+            ("classname", "test_target"),
+            ("targetname", "wcheck_fail"),
+            ("caps", "8"),
+        ]),
+        entity(&[
+            ("classname", "test_target"),
+            ("targetname", "gun_done"),
+            ("caps", "8"),
+        ]),
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "gt_c1"),
+            ("origin", "300 0 0"),
+            ("target", "gt_c2"),
+        ]),
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "gt_c2"),
+            ("origin", "300 200 0"),
+            ("target", "gt_c1"),
+        ]),
     ];
     let mut b = setup_bench(extra, 1);
 
@@ -417,7 +532,10 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
             Vec3::ZERO,
             Vec3::new(64.0, 64.0, 64.0),
             0,
-            &[("grenadetype", "smoke"), ("triggerongrenade", "gren_caught")],
+            &[
+                ("grenadetype", "smoke"),
+                ("triggerongrenade", "gren_caught"),
+            ],
         );
         let wcheck = spawn_box(
             game,
@@ -427,7 +545,11 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
             Vec3::ZERO,
             Vec3::new(64.0, 64.0, 64.0),
             0,
-            &[("item1", "weapon_ak47"), ("target", "wcheck_pass"), ("netname", "wcheck_fail")],
+            &[
+                ("item1", "weapon_ak47"),
+                ("target", "wcheck_pass"),
+                ("netname", "wcheck_fail"),
+            ],
         );
         let guntarg = spawn_box(
             game,
@@ -437,7 +559,12 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
             Vec3::ZERO,
             Vec3::new(32.0, 32.0, 32.0),
             1, // START_ON
-            &[("target", "gt_c1"), ("message", "gun_done"), ("health", "30"), ("speed", "120")],
+            &[
+                ("target", "gt_c1"),
+                ("message", "gun_done"),
+                ("health", "30"),
+                ("speed", "120"),
+            ],
         );
 
         let p0 = eng.client_edict(0);
@@ -460,7 +587,9 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
             .dispatch_log
             .iter()
             .filter_map(|ev| match ev {
-                cs_game::entity::DispatchEvent::Use { id, .. } => Some(eng.ent(*id).unwrap().targetname.clone()),
+                cs_game::entity::DispatchEvent::Use { id, .. } => {
+                    Some(eng.ent(*id).unwrap().targetname.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -480,8 +609,18 @@ fn func_grencatch_weaponcheck_and_guntarget_triggers() {
 #[test]
 fn func_plat_platrot_and_func_train_move_along_paths() {
     let extra = vec![
-        entity(&[("classname", "path_corner"), ("targetname", "pc1"), ("origin", "100 0 0"), ("target", "pc2")]),
-        entity(&[("classname", "path_corner"), ("targetname", "pc2"), ("origin", "300 0 0"), ("target", "pc1")]),
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "pc1"),
+            ("origin", "100 0 0"),
+            ("target", "pc2"),
+        ]),
+        entity(&[
+            ("classname", "path_corner"),
+            ("targetname", "pc2"),
+            ("origin", "300 0 0"),
+            ("target", "pc1"),
+        ]),
     ];
     let mut b = setup_bench(extra, 1);
 
@@ -544,8 +683,14 @@ fn func_plat_platrot_and_func_train_move_along_paths() {
 
     b.step(12);
     b.run(move |_, eng| {
-        assert!(eng.ent(platrot_id).unwrap().angles.y.abs() > 0.0 || eng.ent(platrot_id).unwrap().origin.z > 40.0);
-        assert!(eng.ent(train_id).unwrap().velocity.x.abs() > 1.0 || eng.ent(train_id).unwrap().origin.x > 100.0);
+        assert!(
+            eng.ent(platrot_id).unwrap().angles.y.abs() > 0.0
+                || eng.ent(platrot_id).unwrap().origin.z > 40.0
+        );
+        assert!(
+            eng.ent(train_id).unwrap().velocity.x.abs() > 1.0
+                || eng.ent(train_id).unwrap().origin.x > 100.0
+        );
         let _ = (plat_id, conv_id, push_id);
     });
 }
@@ -553,8 +698,18 @@ fn func_plat_platrot_and_func_train_move_along_paths() {
 #[test]
 fn func_tracktrain_and_vehicle_controls_drive_and_send_train_hud() {
     let extra = vec![
-        entity(&[("classname", "path_track"), ("targetname", "pt1"), ("origin", "0 200 0"), ("target", "pt2")]),
-        entity(&[("classname", "path_track"), ("targetname", "pt2"), ("origin", "200 200 0"), ("target", "pt1")]),
+        entity(&[
+            ("classname", "path_track"),
+            ("targetname", "pt1"),
+            ("origin", "0 200 0"),
+            ("target", "pt2"),
+        ]),
+        entity(&[
+            ("classname", "path_track"),
+            ("targetname", "pt2"),
+            ("origin", "200 200 0"),
+            ("target", "pt1"),
+        ]),
     ];
     let mut b = setup_bench(extra, 1);
 
@@ -567,7 +722,11 @@ fn func_tracktrain_and_vehicle_controls_drive_and_send_train_hud() {
             Vec3::ZERO,
             Vec3::new(32.0, 32.0, 32.0),
             0,
-            &[("targetname", "my_ttrain"), ("target", "pt1"), ("speed", "200")],
+            &[
+                ("targetname", "my_ttrain"),
+                ("target", "pt1"),
+                ("speed", "200"),
+            ],
         );
         let tctrl = spawn_box(
             game,
@@ -707,8 +866,16 @@ fn gap_088_clean_up_map_restarts_only_the_retail_classes_and_removes_twenty_gren
     b.run(move |game, eng| {
         assert_eq!(eng.ent(brk).unwrap().solid, SOLID_NOT);
         game.restart_round_now(eng);
-        assert_ne!(eng.ent(brk).unwrap().solid, SOLID_NOT, "func_breakable is restarted");
-        assert_ne!(eng.ent(wall).unwrap().solid, SOLID_NOT, "func_wall_toggle is not");
+        assert_ne!(
+            eng.ent(brk).unwrap().solid,
+            SOLID_NOT,
+            "func_breakable is restarted"
+        );
+        assert_ne!(
+            eng.ent(wall).unwrap().solid,
+            SOLID_NOT,
+            "func_wall_toggle is not"
+        );
         let mut grenades = 0;
         let mut cursor = None;
         while let Some(id) = eng.find_by_classname(cursor, "grenade") {
@@ -738,8 +905,14 @@ fn gap_088_remove_guns_kills_boxes_and_removes_shields_a_tenth_of_a_second_later
             &[],
         );
         game.restart_round_now(eng);
-        assert!(eng.find_by_classname(None, "weaponbox").is_none(), "boxes are killed at once");
-        assert!(eng.ent(shield).is_some(), "the shield is still there at the restart");
+        assert!(
+            eng.find_by_classname(None, "weaponbox").is_none(),
+            "boxes are killed at once"
+        );
+        assert!(
+            eng.ent(shield).is_some(),
+            "the shield is still there at the restart"
+        );
         // Its removal is scheduled for a tenth of a second from now.
         let due = eng.ent(shield).unwrap().nextthink;
         assert!((due - (eng.time() + 0.1)).abs() < 1e-3, "nextthink {due}");

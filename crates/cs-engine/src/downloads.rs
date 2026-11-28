@@ -69,7 +69,10 @@ pub fn is_safe_server_download(path: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = path.split('/').collect();
-    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
         return false;
     }
     let Some((_, ext)) = path.rsplit_once('.') else {
@@ -78,7 +81,19 @@ pub fn is_safe_server_download(path: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
     if matches!(
         ext.as_str(),
-        "cfg" | "rc" | "exe" | "dll" | "so" | "dylib" | "bat" | "cmd" | "vbs" | "ini" | "log" | "lst" | "sys"
+        "cfg"
+            | "rc"
+            | "exe"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "bat"
+            | "cmd"
+            | "vbs"
+            | "ini"
+            | "log"
+            | "lst"
+            | "sys"
     ) {
         return false;
     }
@@ -427,7 +442,8 @@ impl CustomizationStore {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_hpk_file(&mut self, path: &Path, max_spray_bytes: usize) -> Result<usize, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("failed reading {}: {e}", path.display()))?;
         self.load_hpk_bytes(&bytes, max_spray_bytes)
     }
 
@@ -500,7 +516,11 @@ impl CustomizationStore {
         Ok(msg)
     }
 
-    pub fn record_existing_for_slot(&mut self, player_slot: u8, md5: [u8; 16]) -> Option<CustomizationMsg> {
+    pub fn record_existing_for_slot(
+        &mut self,
+        player_slot: u8,
+        md5: [u8; 16],
+    ) -> Option<CustomizationMsg> {
         let data = self.sprays.get(&md5)?;
         let msg = CustomizationMsg {
             player: player_slot,
@@ -845,10 +865,13 @@ impl<G: GameDll> Server<G> {
         if let Some(path) = self.resolve_hpk_disk_path(hpk_name)
             && path.exists()
         {
-            return std::fs::read(&path)
-                .map_err(|_| format!("ERROR: couldn't open {hpk_name}.\n"));
+            return std::fs::read(&path).map_err(|_| format!("ERROR: couldn't open {hpk_name}.\n"));
         }
-        if let Some(bytes) = self.file_provider.as_ref().and_then(|p| p.read_file(hpk_name)) {
+        if let Some(bytes) = self
+            .file_provider
+            .as_ref()
+            .and_then(|p| p.read_file(hpk_name))
+        {
             return Ok(bytes);
         }
         if hpk_name.eq_ignore_ascii_case("custom.hpk")
@@ -1012,7 +1035,9 @@ impl<G: GameDll> Server<G> {
                         return ConsoleOutcome::Output(format!("ERROR: couldn't create {name}.\n"));
                     }
                 }
-                Err(_) => return ConsoleOutcome::Output(format!("ERROR: couldn't create {name}.\n")),
+                Err(_) => {
+                    return ConsoleOutcome::Output(format!("ERROR: couldn't create {name}.\n"));
+                }
             }
         }
         ConsoleOutcome::Output(format!(
@@ -1067,10 +1092,7 @@ impl<G: GameDll> Server<G> {
         out.push_str(&format!("# of Entries:  {}\n", archive.lumps.len()));
         out.push_str("# Type Size FileName : MD5 Hash\n");
         #[cfg(not(target_arch = "wasm32"))]
-        let out_dir = self
-            .customizations
-            .hpk_dir()
-            .map(|d| d.join("hpklmps"));
+        let out_dir = self.customizations.hpk_dir().map(|d| d.join("hpklmps"));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = &out_dir {
             let _ = std::fs::create_dir_all(dir);
@@ -1091,9 +1113,7 @@ impl<G: GameDll> Server<G> {
             if let Some(dir) = &out_dir {
                 let lump_path = dir.join(format!("lmp{i:04}.wad"));
                 if std::fs::write(&lump_path, &lump.data).is_err() {
-                    out.push_str(&format!(
-                        "Error creating lump file hpklmps/lmp{i:04}.wad\n"
-                    ));
+                    out.push_str(&format!("Error creating lump file hpklmps/lmp{i:04}.wad\n"));
                 }
             }
         }
@@ -1143,7 +1163,8 @@ fn parse_uploaded_customization(stream: &[u8], max_bytes: usize) -> Option<(Stri
     let name = cstr()?;
     let compressor = cstr()?;
     let size_bytes = stream.get(pos..pos + 4)?;
-    let declared = u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]) as usize;
+    let declared =
+        u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]) as usize;
     pos += 4;
     if declared == 0 || declared > max_bytes {
         return None;
@@ -1184,7 +1205,10 @@ mod tests {
     fn consistency_rule_accepts_exact_and_bounds_and_rejects_mismatch() {
         let hash = [0xAAu8; 16];
         let mut rules = BTreeMap::new();
-        rules.insert("sprites/smoke.spr".into(), ConsistencyRule::ExactFile { md5: hash });
+        rules.insert(
+            "sprites/smoke.spr".into(),
+            ConsistencyRule::ExactFile { md5: hash },
+        );
         rules.insert(
             "models/p_ak47.mdl".into(),
             ConsistencyRule::ModelSpecifyBounds {
@@ -1270,12 +1294,17 @@ mod tests {
         ) -> bool {
             false
         }
-        fn client_connect(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8) -> Result<(), String> {
+        fn client_connect(
+            &mut self,
+            _eng: &mut crate::EngineApi<'_>,
+            _slot: u8,
+        ) -> Result<(), String> {
             Ok(())
         }
         fn client_put_in_server(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8) {}
         fn client_disconnect(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8) {}
-        fn client_command(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8, _argv: &[String]) {}
+        fn client_command(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8, _argv: &[String]) {
+        }
         fn client_userinfo_changed(&mut self, _eng: &mut crate::EngineApi<'_>, _slot: u8) {}
         fn run_usercmd(
             &mut self,
@@ -1338,7 +1367,10 @@ mod tests {
 
     fn dummy_server() -> Server<EmptyGame> {
         let mut files = BTreeMap::new();
-        files.insert("models/test.mdl".into(), vec![b'I', b'D', b'S', b'T', 1, 2, 3, 4]);
+        files.insert(
+            "models/test.mdl".into(),
+            vec![b'I', b'D', b'S', b'T', 1, 2, 3, 4],
+        );
         let mut srv = Server::new(
             crate::ServerConfig::default(),
             crate::ServerMap::stub("de_dust2"),
@@ -1351,7 +1383,8 @@ mod tests {
     }
 
     fn connect_slot0(srv: &mut Server<EmptyGame>) {
-        srv.clients[0] = crate::client::Client::connected(cs_transport::PeerAddr::Loopback(1), 1, 0.0);
+        srv.clients[0] =
+            crate::client::Client::connected(cs_transport::PeerAddr::Loopback(1), 1, 0.0);
         srv.views[0].in_use = true;
         srv.views[0].userinfo.set("name", "Player");
     }
@@ -1361,7 +1394,11 @@ mod tests {
         let mut srv = dummy_server();
         connect_slot0(&mut srv);
         srv.handle_dlfile(0, &["dlfile".into(), "models/test.mdl".into()]);
-        assert!(srv.clients[0].chan.is_file_transfer_active("models/test.mdl"));
+        assert!(
+            srv.clients[0]
+                .chan
+                .is_file_transfer_active("models/test.mdl")
+        );
 
         srv.handle_dlfile(0, &["dlfile".into(), "models/missing.mdl".into()]);
         assert!(srv.clients[0].chan.pending_reliable_bytes() > 0);

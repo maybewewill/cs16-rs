@@ -1071,11 +1071,7 @@ enum BeamShape {
     },
     /// `TE_TRACER`: the retail tracer particle (`R_TracerEffect` / `CL_DrawTracers`). `org` is the
     /// tail, which advances with `vel`; the streak is drawn ahead of it.
-    Tracer {
-        org: Vec3,
-        vel: Vec3,
-        last: f64,
-    },
+    Tracer { org: Vec3, vel: Vec3, last: f64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1209,7 +1205,8 @@ impl BeamSystem {
             BeamShape::Segment {
                 start_ent, end_ent, ..
             } => {
-                start_ent.is_none_or(|(e, _)| e != entity) && end_ent.is_none_or(|(e, _)| e != entity)
+                start_ent.is_none_or(|(e, _)| e != entity)
+                    && end_ent.is_none_or(|(e, _)| e != entity)
             }
             BeamShape::FollowTrail { entity: e, .. } => e.0 != entity,
             BeamShape::Ring { .. } | BeamShape::Tracer { .. } => true,

@@ -7,7 +7,8 @@ use cs_client::audio::{
     MusicCommand, MusicController, NUM_ROOM_TYPES, ROOM_PRESETS, RoomDsp, SentenceTable,
     VOICE_SAMPLE_RATE, VoiceCodecKind, VoiceManager, build_impact_sounds, decode_ima_adpcm,
     decode_steam_opus_plc, decode_wav, encode_ima_adpcm, encode_steam_opus_plc,
-    encode_test_wav_pcm16, material_impact_sound, parse_wav_loop_points, reload_sound_path, ricochet_sound,
+    encode_test_wav_pcm16, material_impact_sound, parse_wav_loop_points, reload_sound_path,
+    ricochet_sound,
 };
 use cs_clientcore::sound::SoundStart;
 use cs_clientcore::{SoundCommand, VoiceEvent};

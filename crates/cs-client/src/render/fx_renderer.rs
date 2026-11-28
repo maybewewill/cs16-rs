@@ -235,7 +235,9 @@ pub fn beam_quad(b: &FxBeam, cam_pos: Vec3) -> [Vec3; 4] {
 ///
 /// `items` is `(additive, texture, vertex_count)` in submission order; the result lists, for each
 /// draw, the indices (into `items`) it covers in the order they must be emitted.
-pub fn plan_fx_draws(items: &[(bool, (usize, usize), u32)]) -> Vec<(bool, (usize, usize), Vec<usize>)> {
+pub fn plan_fx_draws(
+    items: &[(bool, (usize, usize), u32)],
+) -> Vec<(bool, (usize, usize), Vec<usize>)> {
     let mut out: Vec<(bool, (usize, usize), Vec<usize>)> = Vec::new();
     for additive in [false, true] {
         let mut cur: Option<usize> = None;
@@ -509,7 +511,12 @@ impl FxRenderer {
             let right = params.cam_right * p.size;
             let up = params.cam_up * p.size;
             let c = p.origin;
-            let corners = [c - right - up, c + right - up, c + right + up, c - right + up];
+            let corners = [
+                c - right - up,
+                c + right - up,
+                c + right + up,
+                c - right + up,
+            ];
             let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
             let v = |i: usize| FxVertex {
                 position: corners[i].to_array(),
@@ -553,7 +560,11 @@ impl FxRenderer {
             });
         }
         if !self.scratch_verts.is_empty() {
-            queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&self.scratch_verts));
+            queue.write_buffer(
+                &self.vertex_buf,
+                0,
+                bytemuck::cast_slice(&self.scratch_verts),
+            );
             self.frame_upload_bytes +=
                 (self.scratch_verts.len() * std::mem::size_of::<FxVertex>()) as u64;
         }

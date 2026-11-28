@@ -59,7 +59,9 @@ fn server_voice_init_relay_vban_and_enable_flag() {
     a.core_mut().send_voice_data(&[9, 8, 7, 6]);
     h.step(&mut [&mut a, &mut b], 20);
     assert!(
-        !b.messages().iter().any(|m| matches!(m, SvcMessage::VoiceData { .. })),
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::VoiceData { .. })),
         "vban 1 must mute slot 0 for Bob"
     );
 
@@ -71,7 +73,9 @@ fn server_voice_init_relay_vban_and_enable_flag() {
     a.core_mut().send_voice_data(&[5, 6, 7, 8]);
     h.step(&mut [&mut a, &mut b], 20);
     assert!(
-        !b.messages().iter().any(|m| matches!(m, SvcMessage::VoiceData { .. })),
+        !b.messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::VoiceData { .. })),
         "sv_voiceenable 0 must block relay"
     );
 }
@@ -131,7 +135,10 @@ fn gap_002_a_game_that_keeps_the_masks_decides_who_hears_a_speaker() {
     b.clear_messages();
     h.server.game_mut().act(|eng| {
         assert!(eng.voice_set_client_listening(1, 0, false));
-        assert!(!eng.voice_set_client_listening(1, 3, true), "a free slot has no voice");
+        assert!(
+            !eng.voice_set_client_listening(1, 3, true),
+            "a free slot has no voice"
+        );
         assert!(!eng.voice_set_client_listening(1, 200, true));
         assert!(!eng.voice_set_client_listening(200, 0, true));
     });
@@ -157,7 +164,8 @@ fn gap_002_vban_goes_to_the_game_when_it_keeps_the_masks() {
             .game()
             .commands
             .iter()
-            .any(|c| c.first().map(String::as_str) == Some("vban") && c.get(1).map(String::as_str) == Some("2")),
+            .any(|c| c.first().map(String::as_str) == Some("vban")
+                && c.get(1).map(String::as_str) == Some("2")),
         "{:?}",
         h.server.game().commands
     );

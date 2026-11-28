@@ -3,9 +3,9 @@
 //! `func_breakable`, `func_wall_toggle`, `func_friction`, `func_rotating`,
 //! `func_pendulum`, `func_grencatch`, `func_weaponcheck`, and `func_guntarget`.
 
-
 use cs_engine::consts::{
-    FL_CLIENT, FL_ONGROUND, FL_WORLDBRUSH, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BBOX, SOLID_BSP, SOLID_NOT, SOLID_TRIGGER,
+    FL_CLIENT, FL_ONGROUND, FL_WORLDBRUSH, MOVETYPE_NONE, MOVETYPE_PUSH, SOLID_BBOX, SOLID_BSP,
+    SOLID_NOT, SOLID_TRIGGER,
 };
 use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::tempent;
@@ -304,7 +304,11 @@ impl FuncBreakable {
     /// `CBreakable::Die`.
     fn die(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         let r = g.random_range(0, 29);
-        let pitch = if (3..=7).contains(&r) { 100 } else { (r + 95) as u8 };
+        let pitch = if (3..=7).contains(&r) {
+            100
+        } else {
+            (r + 95) as u8
+        };
         let health = eng.ent(id).map_or(0.0, |v| v.health);
         let vol = (crate::bullets::random_float(g, 0.85, 1.0) + health.abs() / 100.0).min(1.0);
         let busts = material_bust_sounds(self.material);
@@ -314,7 +318,14 @@ impl FuncBreakable {
             } else {
                 0
             };
-            eng.emit_sound(id, player::CHAN_VOICE, busts[pick], vol, player::ATTN_NORM, pitch);
+            eng.emit_sound(
+                id,
+                player::CHAN_VOICE,
+                busts[pick],
+                vol,
+                player::ATTN_NORM,
+                pitch,
+            );
         }
         let break_flags = material_break_flags(self.material);
         let velocity = if self.explosion_directed {

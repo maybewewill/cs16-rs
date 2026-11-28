@@ -208,7 +208,11 @@ pub fn decode_decal_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     let palette = &slice[pal_off..pal_off + pal_bytes];
     let last = palette_colors.saturating_sub(1);
     let key_rgb = if last * 3 + 2 < palette.len() {
-        [palette[last * 3], palette[last * 3 + 1], palette[last * 3 + 2]]
+        [
+            palette[last * 3],
+            palette[last * 3 + 1],
+            palette[last * 3 + 2],
+        ]
     } else {
         [0, 0, 0]
     };
@@ -319,7 +323,8 @@ pub fn decode_miptex(slice: &[u8]) -> Result<DecodedTexture, WadError> {
     if pal_header_off.saturating_add(2) > slice.len() {
         return Err(WadError::Truncated("palette size"));
     }
-    let palette_colors = u16::from_le_bytes([slice[pal_header_off], slice[pal_header_off + 1]]) as usize;
+    let palette_colors =
+        u16::from_le_bytes([slice[pal_header_off], slice[pal_header_off + 1]]) as usize;
     if palette_colors == 0 || palette_colors > 256 {
         return Err(WadError::InvalidPalette(palette_colors));
     }

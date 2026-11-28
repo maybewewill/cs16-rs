@@ -45,8 +45,15 @@ pub const SMOKE_LIFETIME: f32 = 0.1 + 21.0 + 4.0;
 
 #[derive(Debug, Clone)]
 pub enum GrenadeEvent {
-    Bounce { pos: Vec3, kind: GrenadeKind },
-    Detonate { owner_id: u32, kind: GrenadeKind, pos: Vec3 },
+    Bounce {
+        pos: Vec3,
+        kind: GrenadeKind,
+    },
+    Detonate {
+        owner_id: u32,
+        kind: GrenadeKind,
+        pos: Vec3,
+    },
 }
 
 pub fn step_grenades(
@@ -135,7 +142,11 @@ pub fn step_grenades(
 pub fn segment_blocked_by_smoke(a: Vec3, b: Vec3, smokes: &[SmokeCloud]) -> bool {
     let delta = b - a;
     let length = delta.length();
-    let dir = if length > 0.0 { delta / length } else { Vec3::Z };
+    let dir = if length > 0.0 {
+        delta / length
+    } else {
+        Vec3::Z
+    };
     let mut total = 0.0_f32;
     for s in smokes {
         let r_sq = s.radius * s.radius;

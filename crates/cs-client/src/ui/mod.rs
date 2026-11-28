@@ -1025,13 +1025,7 @@ pub fn draw_top_left_console_overlays(
                 font,
                 Color32::BLACK,
             );
-            painter.hinted_text(
-                pos,
-                egui::Align2::LEFT_TOP,
-                clean,
-                font,
-                con_col,
-            );
+            painter.hinted_text(pos, egui::Align2::LEFT_TOP, clean, font, con_col);
             y += 15.0;
         }
     }
@@ -1250,6 +1244,9 @@ mod tests {
             out.shapes.len()
         };
         assert_eq!(run(false), 0, "net_graph 0 without +graph draws nothing");
-        assert!(run(true) > 0, "+graph held with net_graph 0 renders net_graph mode 2");
+        assert!(
+            run(true) > 0,
+            "+graph held with net_graph 0 renders net_graph mode 2"
+        );
     }
 }

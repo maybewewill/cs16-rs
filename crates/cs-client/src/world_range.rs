@@ -139,7 +139,10 @@ mod tests {
         sync.apply(&mut c, Some((9000.0, 0.0)));
         assert_eq!(c.get_f32("gl_zmax"), 9000.0);
         // The frustum follows the server's zmax even after a console edit of the mirror cvar.
-        assert_eq!(effective_z_far(Some((9000.0, 0.0)), c.get_f32("gl_zmax")), 9000.0);
+        assert_eq!(
+            effective_z_far(Some((9000.0, 0.0)), c.get_f32("gl_zmax")),
+            9000.0
+        );
         assert_eq!(effective_z_far(None, 2048.0), 2048.0);
         assert_eq!(effective_z_far(Some((f32::NAN, 0.0)), 2048.0), 2048.0);
         assert_eq!(z_far_from_cvar(f32::NAN), 4096.0);

@@ -69,7 +69,12 @@ fn press(game: &mut CsGame, eng: &mut EngineApi<'_>, buttons: u16) {
         game,
         eng,
         0,
-        &GoldSrcUserCmd { msec: 10, buttons, viewangles, ..Default::default() },
+        &GoldSrcUserCmd {
+            msec: 10,
+            buttons,
+            viewangles,
+            ..Default::default()
+        },
         0,
     );
 }
@@ -102,9 +107,13 @@ fn uses(b: &Bench) -> Vec<UseCall> {
         .dispatch_log
         .iter()
         .filter_map(|e| match *e {
-            DispatchEvent::Use { id, activator, caller, use_type, value_bits } => {
-                Some((id, activator, caller, use_type, f32::from_bits(value_bits)))
-            }
+            DispatchEvent::Use {
+                id,
+                activator,
+                caller,
+                use_type,
+                value_bits,
+            } => Some((id, activator, caller, use_type, f32::from_bits(value_bits))),
             _ => None,
         })
         .collect()
@@ -161,14 +170,21 @@ fn use_key_uses_the_entity_in_front() {
     ]);
     let (front, behind, side) = (nth(&mut b, 0), nth(&mut b, 2), nth(&mut b, 3));
     let me = b.run(|_, eng| eng.client_edict(0));
-    let select = b.run(|_, eng| eng.sound_index("common/wpn_select.wav")).unwrap();
-    let deny = b.run(|_, eng| eng.sound_index("common/wpn_denyselect.wav")).unwrap();
+    let select = b
+        .run(|_, eng| eng.sound_index("common/wpn_select.wav"))
+        .unwrap();
+    let deny = b
+        .run(|_, eng| eng.sound_index("common/wpn_denyselect.wav"))
+        .unwrap();
 
     // The key goes down: the entity in front is used once, as `Use(this, this, USE_SET, 1)`, and
     // the select sound plays on `CHAN_ITEM`.
     b.run(|game, eng| press(game, eng, IN_USE));
     b.step(2);
-    assert_eq!(uses(&b), vec![(front, Some(me), Some(me), UseType::Set, 1.0)]);
+    assert_eq!(
+        uses(&b),
+        vec![(front, Some(me), Some(me), UseType::Set, 1.0)]
+    );
     assert_eq!(sounds(&b), vec![(select, 3)]);
 
     // An impulse entity is not used again while the key is held, nor when it is released.
@@ -217,7 +233,11 @@ fn continuous_use_repeats_while_held() {
         b.run(|game, eng| press(game, eng, IN_USE));
         assert_eq!(uses(&b).len(), n);
     }
-    assert!(uses(&b).iter().all(|u| *u == (t, Some(me), Some(me), UseType::Set, 1.0)));
+    assert!(
+        uses(&b)
+            .iter()
+            .all(|u| *u == (t, Some(me), Some(me), UseType::Set, 1.0))
+    );
     // Released, it stops.
     b.run(|game, eng| press(game, eng, 0));
     b.run(|game, eng| press(game, eng, 0));
@@ -236,7 +256,10 @@ fn on_off_use_fires_on_the_press_and_on_the_release() {
     b.run(|game, eng| press(game, eng, 0));
     assert_eq!(
         uses(&b),
-        vec![(t, Some(me), Some(me), UseType::Set, 1.0), (t, Some(me), Some(me), UseType::Set, 0.0)]
+        vec![
+            (t, Some(me), Some(me), UseType::Set, 1.0),
+            (t, Some(me), Some(me), UseType::Set, 0.0)
+        ]
     );
     // Nothing more once it is up.
     b.run(|game, eng| press(game, eng, 0));
@@ -283,7 +306,10 @@ fn a_bullet_damages_a_damageable_entity() {
 
 #[test]
 fn an_entity_shot_to_death_is_killed_and_removed() {
-    let mut b = arena(vec![target("216 0 17", &[("damageable", "1"), ("health", "10")])]);
+    let mut b = arena(vec![target(
+        "216 0 17",
+        &[("damageable", "1"), ("health", "10")],
+    )]);
     let t = nth(&mut b, 0);
     let bullet = Bullet {
         src: Vec3::new(0.0, 0.0, 17.0),
@@ -310,7 +336,16 @@ fn an_entity_shot_to_death_is_killed_and_removed() {
     // Dead, it takes no more damage (a second blast finds nothing to hurt).
     let before = b.server.game().game.state().dispatch_log.len();
     b.run(|game, eng| {
-        game.test_radius_damage(eng, Vec3::new(216.0, 0.0, 17.0), None, None, None, 500.0, 350.0, dmg::EXPLOSION);
+        game.test_radius_damage(
+            eng,
+            Vec3::new(216.0, 0.0, 17.0),
+            None,
+            None,
+            None,
+            500.0,
+            350.0,
+            dmg::EXPLOSION,
+        );
     });
     assert_eq!(b.server.game().game.state().dispatch_log.len(), before);
 }
@@ -321,13 +356,23 @@ fn radius_damage_reaches_entities() {
     // entity loses `damage - distance * falloff` as a float; one that takes no damage and one
     // beyond the radius lose nothing.
     let src = Vec3::new(0.0, 0.0, 100.0);
-    let spots = [(0.0_f32, "0 0 100"), (100.0, "100 0 100"), (300.0, "300 0 100")];
+    let spots = [
+        (0.0_f32, "0 0 100"),
+        (100.0, "100 0 100"),
+        (300.0, "300 0 100"),
+    ];
     let mut extra: Vec<Entity> = spots
         .iter()
         .map(|(_, o)| target(o, &[("damageable", "1"), ("health", "1000")]))
         .collect();
-    extra.push(target("100 100 100", &[("damageable", "0"), ("health", "1000")]));
-    extra.push(target("360 0 100", &[("damageable", "1"), ("health", "1000")]));
+    extra.push(target(
+        "100 100 100",
+        &[("damageable", "0"), ("health", "1000")],
+    ));
+    extra.push(target(
+        "360 0 100",
+        &[("damageable", "1"), ("health", "1000")],
+    ));
     let mut b = arena(extra);
     let ids: [EdictId; 5] = std::array::from_fn(|n| nth(&mut b, n));
     b.run(move |game, eng| {
@@ -379,12 +424,23 @@ fn use_targets_fires_by_targetname() {
         target("1100 0 0", &[("targetname", "door")]),
         target("1200 0 0", &[("targetname", "door")]),
         target("1300 0 0", &[("targetname", "other")]),
-        entity(&[("classname", "info_target"), ("origin", "1400 0 0"), ("targetname", "door")]),
+        entity(&[
+            ("classname", "info_target"),
+            ("origin", "1400 0 0"),
+            ("targetname", "door"),
+        ]),
     ]);
     let ids: [EdictId; 4] = std::array::from_fn(|n| nth(&mut b, n));
     let me = b.run(|_, eng| eng.client_edict(0));
     b.run(move |game, eng| {
-        cs_game::targets::use_targets(game.state_mut(), eng, ids[0], Some(me), UseType::Toggle, 0.5);
+        cs_game::targets::use_targets(
+            game.state_mut(),
+            eng,
+            ids[0],
+            Some(me),
+            UseType::Toggle,
+            0.5,
+        );
     });
     // In index order, with the activator and the entity that fired as the caller.
     assert_eq!(
@@ -416,20 +472,35 @@ fn use_targets_fires_by_targetname() {
 
 #[test]
 fn an_entity_with_no_targetname_is_never_found() {
-    let mut b = arena(vec![target("1000 0 0", &[]), target("1100 0 0", &[("targetname", "x")])]);
+    let mut b = arena(vec![
+        target("1000 0 0", &[]),
+        target("1100 0 0", &[("targetname", "x")]),
+    ]);
     let (plain, named) = (nth(&mut b, 0), nth(&mut b, 1));
     b.run(move |_, eng| {
-        assert_eq!(cs_game::targets::find_by_targetname(eng, None, "x"), Some(named));
-        assert_eq!(cs_game::targets::find_by_targetname(eng, Some(named), "x"), None);
+        assert_eq!(
+            cs_game::targets::find_by_targetname(eng, None, "x"),
+            Some(named)
+        );
+        assert_eq!(
+            cs_game::targets::find_by_targetname(eng, Some(named), "x"),
+            None
+        );
         assert_eq!(cs_game::targets::find_by_targetname(eng, None, ""), None);
-        assert_ne!(cs_game::targets::find_by_targetname(eng, None, "x"), Some(plain));
+        assert_ne!(
+            cs_game::targets::find_by_targetname(eng, None, "x"),
+            Some(plain)
+        );
     });
 }
 
 #[test]
 fn killtarget_removes_the_entities_it_names_before_the_targets_are_used() {
     let mut b = arena(vec![
-        target("1000 0 0", &[("fires", "1"), ("target", "door"), ("killtarget", "victim")]),
+        target(
+            "1000 0 0",
+            &[("fires", "1"), ("target", "door"), ("killtarget", "victim")],
+        ),
         target("1100 0 0", &[("targetname", "door")]),
         target("1200 0 0", &[("targetname", "victim")]),
     ]);
@@ -439,7 +510,10 @@ fn killtarget_removes_the_entities_it_names_before_the_targets_are_used() {
         eng.ent(victim).cloned().expect("not freed within the call")
     });
     // The victim is removed (`UTIL_Remove`: `FL_KILLME`, no name) and not used; the door is used.
-    assert_eq!(uses(&b), vec![(door, None, Some(source), UseType::Off, 0.0)]);
+    assert_eq!(
+        uses(&b),
+        vec![(door, None, Some(source), UseType::Off, 0.0)]
+    );
     assert_ne!(v.flags & FL_KILLME, 0);
     assert!(v.targetname.is_empty());
 }
@@ -447,26 +521,43 @@ fn killtarget_removes_the_entities_it_names_before_the_targets_are_used() {
 #[test]
 fn delay_uses_the_targets_later_through_a_delayed_use_entity() {
     let mut b = arena(vec![
-        target("1000 0 0", &[("fires", "1"), ("target", "door"), ("delay", "1.5")]),
+        target(
+            "1000 0 0",
+            &[("fires", "1"), ("target", "door"), ("delay", "1.5")],
+        ),
         target("1100 0 0", &[("targetname", "door")]),
     ]);
     let (source, door) = (nth(&mut b, 0), nth(&mut b, 1));
     let me = b.run(|_, eng| eng.client_edict(0));
     let start = b.run(move |game, eng| {
-        cs_game::targets::use_targets(game.state_mut(), eng, source, Some(me), UseType::Toggle, 0.0);
+        cs_game::targets::use_targets(
+            game.state_mut(),
+            eng,
+            source,
+            Some(me),
+            UseType::Toggle,
+            0.0,
+        );
         eng.time()
     });
     // Nothing yet; a `DelayedUse` entity waits with the use type in `button`, the target, the
     // player activator as its owner, and its think due `delay` seconds from now.
     assert!(uses(&b).is_empty());
     let (temp, v) = b.run(|_, eng| {
-        let t = eng.find_by_classname(None, "DelayedUse").expect("a DelayedUse entity");
+        let t = eng
+            .find_by_classname(None, "DelayedUse")
+            .expect("a DelayedUse entity");
         (t, eng.ent(t).unwrap().clone())
     });
     assert_eq!(v.target, "door");
     assert_eq!(v.button, UseType::Toggle as i32);
     assert_eq!(v.owner, Some(me));
-    assert!((v.nextthink - (start + 1.5)).abs() < 0.01, "{} vs {}", v.nextthink, start);
+    assert!(
+        (v.nextthink - (start + 1.5)).abs() < 0.01,
+        "{} vs {}",
+        v.nextthink,
+        start
+    );
 
     // Not before the time...
     b.step(100);
@@ -474,9 +565,15 @@ fn delay_uses_the_targets_later_through_a_delayed_use_entity() {
     // ...and then once, with the DelayedUse entity as the caller and a value of 0, after which
     // the entity is gone.
     b.step(70);
-    assert_eq!(uses(&b), vec![(door, Some(me), Some(temp), UseType::Toggle, 0.0)]);
+    assert_eq!(
+        uses(&b),
+        vec![(door, Some(me), Some(temp), UseType::Toggle, 0.0)]
+    );
     b.step(5);
-    assert!(b.run(|_, eng| eng.find_by_classname(None, "DelayedUse")).is_none());
+    assert!(
+        b.run(|_, eng| eng.find_by_classname(None, "DelayedUse"))
+            .is_none()
+    );
     // The delay does not repeat: the temp's own delay is 0.
     b.step(200);
     assert_eq!(uses(&b).len(), 1);
@@ -485,7 +582,10 @@ fn delay_uses_the_targets_later_through_a_delayed_use_entity() {
 #[test]
 fn a_delayed_use_does_not_keep_a_non_player_activator() {
     let mut b = arena(vec![
-        target("1000 0 0", &[("fires", "1"), ("target", "door"), ("delay", "0.5")]),
+        target(
+            "1000 0 0",
+            &[("fires", "1"), ("target", "door"), ("delay", "0.5")],
+        ),
         target("1100 0 0", &[("targetname", "door")]),
     ]);
     let (source, door) = (nth(&mut b, 0), nth(&mut b, 1));
@@ -525,7 +625,16 @@ fn players_are_unchanged() {
         game.place_player(eng, 1, Vec3::new(100.0, 0.0, 101.0));
         game.state_mut().players[1].as_mut().unwrap().health = 1000.0;
         let me = eng.client_edict(0);
-        game.test_radius_damage(eng, Vec3::new(0.0, 0.0, 100.0), None, None, Some(me), 100.0, 350.0, dmg::EXPLOSION);
+        game.test_radius_damage(
+            eng,
+            Vec3::new(0.0, 0.0, 100.0),
+            None,
+            None,
+            Some(me),
+            100.0,
+            350.0,
+            dmg::EXPLOSION,
+        );
         let blasted = 1000.0 - game.state().players[1].as_ref().unwrap().health;
         (shot, blasted)
     });
@@ -538,7 +647,9 @@ fn a_player_is_not_usable() {
     // The other player's origin 30 units in front of the probe: not a use target (a player's
     // `ObjectCaps` have no use bits), so the use key is "empty".
     let mut b = arena(vec![]);
-    let deny = b.run(|_, eng| eng.sound_index("common/wpn_denyselect.wav")).unwrap();
+    let deny = b
+        .run(|_, eng| eng.sound_index("common/wpn_denyselect.wav"))
+        .unwrap();
     b.run(|game, eng| {
         game.place_player(eng, 1, Vec3::new(30.0, 0.0, 0.0));
         press(game, eng, IN_USE);
@@ -583,7 +694,11 @@ fn take_damage_pushes_walking_and_stepping_entities_away_from_the_inflictor() {
             game.test_take_damage(eng, victim, Some(source), Some(source), 10.0, dmg::BULLET)
         });
         assert!(hurt);
-        let expected = if pushed { Vec3::new(112.5, 0.0, 0.0) } else { Vec3::ZERO };
+        let expected = if pushed {
+            Vec3::new(112.5, 0.0, 0.0)
+        } else {
+            Vec3::ZERO
+        };
         assert_near(velocity_of(&mut b, victim), expected);
     }
     // 110 points of damage and more are 1237.5 and are cut at 1000.
@@ -681,13 +796,25 @@ fn radius_damage2_calls_take_damage_directly_when_nothing_is_in_the_way() {
 fn a_removed_entity_still_takes_damage_until_it_is_freed() {
     // `UTIL_Remove` marks `FL_KILLME` and clears the name but keeps `takedamage` (only `Killed`
     // sets `DAMAGE_NO`): a blast in the same frame still hurts it.
-    let mut b = arena(vec![target("100 0 100", &[("damageable", "1"), ("health", "1000")])]);
+    let mut b = arena(vec![target(
+        "100 0 100",
+        &[("damageable", "1"), ("health", "1000")],
+    )]);
     let t = nth(&mut b, 0);
     let health = b.run(move |game, eng| {
         let v = eng.ent_mut(t).unwrap();
         v.flags |= FL_KILLME;
         v.targetname.clear();
-        game.test_radius_damage(eng, Vec3::new(0.0, 0.0, 100.0), None, None, None, 100.0, 350.0, dmg::EXPLOSION);
+        game.test_radius_damage(
+            eng,
+            Vec3::new(0.0, 0.0, 100.0),
+            None,
+            None,
+            None,
+            100.0,
+            350.0,
+            dmg::EXPLOSION,
+        );
         eng.ent(t).unwrap().health
     });
     assert!(health < 1000.0);
@@ -709,18 +836,27 @@ fn gap_076_radius_damage_measures_to_pev_origin_like_retail_mp_dll() {
     // x=250, origin 0 0 0) loses `damage - |src - origin| * falloff`, not the (near-zero) damage
     // of its far-away box centre.
     let src = Vec3::new(0.0, 0.0, 100.0);
-    let mut b = arena(vec![target("250 0 100", &[("damageable", "1"), ("health", "1000")])]);
+    let mut b = arena(vec![target(
+        "250 0 100",
+        &[("damageable", "1"), ("health", "1000")],
+    )]);
     let t = brush_like(&mut b, 0);
     b.run(move |game, eng| {
         let me = eng.client_edict(0);
         game.test_radius_damage(eng, src, None, None, Some(me), 100.0, 350.0, dmg::EXPLOSION);
     });
     let expected = 1000.0 - blast(100.0, 350.0, src, Vec3::ZERO);
-    assert!(expected < 1000.0 - 70.0, "fixture must make origin distance the short one");
+    assert!(
+        expected < 1000.0 - 70.0,
+        "fixture must make origin distance the short one"
+    );
     assert_eq!(health_of(&mut b, t), expected);
 
     // `RadiusDamage2` (planted C4): same distance rule, then capped at 75.
-    let mut b = arena(vec![target("250 0 100", &[("damageable", "1"), ("health", "1000")])]);
+    let mut b = arena(vec![target(
+        "250 0 100",
+        &[("damageable", "1"), ("health", "1000")],
+    )]);
     let t = brush_like(&mut b, 0);
     b.run(move |game, eng| {
         let me = eng.client_edict(0);
@@ -737,5 +873,8 @@ fn gap_076_radius_damage_measures_to_pev_origin_like_retail_mp_dll() {
     });
     let expected = 1000.0 - blast(100.0, 350.0, src, Vec3::ZERO);
     let got = health_of(&mut b, t);
-    assert!((got - expected).abs() < 1e-3, "got {got}, expected {expected}");
+    assert!(
+        (got - expected).abs() < 1e-3,
+        "got {got}, expected {expected}"
+    );
 }

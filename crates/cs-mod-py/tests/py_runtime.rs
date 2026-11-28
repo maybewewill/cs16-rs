@@ -231,11 +231,15 @@ def cmd_selftest(player, args):
     let snap = make_sample_snapshot();
     let storage = BTreeMap::new();
     let init_ev = ActiveEvent::default();
-    let init_out = inst.call_init(&exec_ctx(&snap, &init_ev, &storage)).unwrap();
-    assert!(init_out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::RegisterCommand { name } if name == "py_selftest")));
+    let init_out = inst
+        .call_init(&exec_ctx(&snap, &init_ev, &storage))
+        .unwrap();
+    assert!(
+        init_out
+            .ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::RegisterCommand { name } if name == "py_selftest"))
+    );
 
     let ev = ActiveEvent {
         str_args: [
@@ -368,10 +372,22 @@ def on_round(ev):
         .expect_err("infinite loop must trigger OutOfFuel");
     let msg = err.to_string();
     assert!(msg.contains("OutOfFuel"), "expected OutOfFuel in: {msg}");
-    assert!(msg.contains("bad_loop.py"), "expected file name in traceback: {msg}");
-    assert!(msg.contains("in on_round"), "expected caller frame in traceback: {msg}");
-    assert!(msg.contains("in spin_forever"), "expected inner frame in traceback: {msg}");
-    assert!(msg.contains("line 7") || msg.contains("line 8"), "expected loop line number: {msg}");
+    assert!(
+        msg.contains("bad_loop.py"),
+        "expected file name in traceback: {msg}"
+    );
+    assert!(
+        msg.contains("in on_round"),
+        "expected caller frame in traceback: {msg}"
+    );
+    assert!(
+        msg.contains("in spin_forever"),
+        "expected inner frame in traceback: {msg}"
+    );
+    assert!(
+        msg.contains("line 7") || msg.contains("line 8"),
+        "expected loop line number: {msg}"
+    );
     assert!(inst.last_error().is_some_and(|e| e.is_out_of_fuel()));
 }
 
@@ -450,13 +466,17 @@ def cmd_shop(player, args):
     let init_out = inst
         .call_init(&exec_ctx(&snap, &ActiveEvent::default(), &storage))
         .unwrap();
-    assert!(init_out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::RegisterCustomWeapon(spec) if spec.id_name == "golden_ak")));
+    assert!(init_out.ops.iter().any(
+        |op| matches!(op, EngineOp::RegisterCustomWeapon(spec) if spec.id_name == "golden_ak")
+    ));
 
     // Exported RPC callable synchronously
-    let rpc_entry = services.lock().rpc.resolve_fn("showcase.double").cloned().unwrap();
+    let rpc_entry = services
+        .lock()
+        .rpc
+        .resolve_fn("showcase.double")
+        .cloned()
+        .unwrap();
     let rpc_ev = ActiveEvent {
         i32_args: [21, 0, 0, 0, 0, 0],
         ..Default::default()
@@ -473,7 +493,11 @@ def cmd_shop(player, args):
         ..Default::default()
     };
     let out = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &say_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &say_ev, &storage),
+        )
         .unwrap();
     assert_eq!(out.action, HookAction::Supercede);
     let menu_id = out
@@ -485,7 +509,9 @@ def cmd_shop(player, args):
         })
         .expect("MenuDisplay emitted");
     assert!(out.ops.iter().any(|op| matches!(op, EngineOp::RpcEmitEvent(e) if e.event_name == "shop.opened" && e.payload_json.contains("22"))));
-    assert!(out.ops.iter().any(|op| matches!(op, EngineOp::HttpPostJson(h) if h.url == "http://hooks.example.com/notify")));
+    assert!(out.ops.iter().any(
+        |op| matches!(op, EngineOp::HttpPostJson(h) if h.url == "http://hooks.example.com/notify")
+    ));
 
     // Simulate selecting item 0 on the menu -> gives custom weapon + emits VFX
     let cb_id = services.lock().menus.menu(menu_id).unwrap().callback_id;
@@ -497,15 +523,21 @@ def cmd_shop(player, args):
     let pick_out = inst
         .call_menu(cb_id, 0, menu_id, 0, &exec_ctx(&snap, &pick_ev, &storage))
         .unwrap();
-    assert!(pick_out.ops.iter().any(|op| matches!(op, EngineOp::GiveCustomWeapon { slot: 0, id_name } if id_name == "golden_ak")));
-    assert!(pick_out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::ShockwaveRing { .. }))));
-    assert!(pick_out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::LaserBeam { .. }))));
+    assert!(pick_out.ops.iter().any(
+        |op| matches!(op, EngineOp::GiveCustomWeapon { slot: 0, id_name } if id_name == "golden_ak")
+    ));
+    assert!(
+        pick_out
+            .ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::ShockwaveRing { .. })))
+    );
+    assert!(
+        pick_out
+            .ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::LaserBeam { .. })))
+    );
 }
 
 #[test]
@@ -547,7 +579,11 @@ def cmd_count(player, args):
     // Call v1 twice
     for expected in ["v1 hits=1", "v1 hits=2"] {
         let out = inst
-            .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &say_ev, &storage))
+            .call_hook(
+                HookId::PlayerSay,
+                HookPhase::Pre,
+                &exec_ctx(&snap, &say_ev, &storage),
+            )
             .unwrap();
         for (k, v) in out.storage_writes {
             match v {
@@ -559,21 +595,28 @@ def cmd_count(player, args):
                 }
             }
         }
-        assert!(out
-            .ops
-            .iter()
-            .any(|op| matches!(op, EngineOp::SayText { text, .. } if text == expected)));
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, EngineOp::SayText { text, .. } if text == expected))
+        );
     }
 
     // Hot-reload to v2 — persistent `storage` ("hits" == "2") is preserved!
     inst.reload_source(v2).unwrap();
     let out_v2 = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &say_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &say_ev, &storage),
+        )
         .unwrap();
-    assert!(out_v2
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::SayText { text, .. } if text == "v2 hits=12")));
+    assert!(
+        out_v2
+            .ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::SayText { text, .. } if text == "v2 hits=12"))
+    );
 
     // Discovery + mtime hot-reloader smoke test on temp directory
     let tmp = std::env::temp_dir().join(format!("cs16_py_test_{}", std::process::id()));
@@ -635,7 +678,11 @@ def cmd_resetscore(player, args):
         ..Default::default()
     };
     let out_ru = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &ev_ru, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &ev_ru, &storage),
+        )
         .unwrap();
     assert_eq!(out_ru.action, HookAction::Supercede);
     assert!(out_ru.ops.contains(&EngineOp::SetPlayerScore {
@@ -656,7 +703,11 @@ def cmd_resetscore(player, args):
         ..Default::default()
     };
     let out_en = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &ev_en, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &ev_en, &storage),
+        )
         .unwrap();
     assert!(out_en.ops.iter().any(|op| matches!(
         op,
@@ -747,8 +798,12 @@ def on_vip_chat(ev):
         i32_args: [2, 0, 0, 0, 0, 0],
         ..Default::default()
     };
-    inst.call_hook(HookId::RoundStart, HookPhase::Post, &exec_ctx(&snap, &rs_ev, &storage))
-        .unwrap();
+    inst.call_hook(
+        HookId::RoundStart,
+        HookPhase::Post,
+        &exec_ctx(&snap, &rs_ev, &storage),
+    )
+    .unwrap();
 
     // VIP (slot 0) spawns -> vesthelm + hegrenade
     let sp_ev = ActiveEvent {
@@ -756,7 +811,11 @@ def on_vip_chat(ev):
         ..Default::default()
     };
     let sp_out = inst
-        .call_hook(HookId::PlayerSpawn, HookPhase::Post, &exec_ctx(&snap, &sp_ev, &storage))
+        .call_hook(
+            HookId::PlayerSpawn,
+            HookPhase::Post,
+            &exec_ctx(&snap, &sp_ev, &storage),
+        )
         .unwrap();
     assert!(sp_out.ops.contains(&EngineOp::SetPlayerArmor {
         slot: 0,
@@ -775,17 +834,23 @@ def on_vip_chat(ev):
         ..Default::default()
     };
     let kill_out = inst
-        .call_hook(HookId::PlayerKilled, HookPhase::Post, &exec_ctx(&snap, &kill_ev, &storage))
+        .call_hook(
+            HookId::PlayerKilled,
+            HookPhase::Post,
+            &exec_ctx(&snap, &kill_ev, &storage),
+        )
         .unwrap();
     assert!(kill_out.ops.contains(&EngineOp::AddPlayerMoney {
         slot: 0,
         delta: 500,
         flash: true
     }));
-    assert!(kill_out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::AuraLight { .. }))));
+    assert!(
+        kill_out
+            .ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::EmitVfx(VfxOp::AuraLight { .. })))
+    );
 
     // VIP chat tag rewrite
     let chat_ev = ActiveEvent {
@@ -794,7 +859,11 @@ def on_vip_chat(ev):
         ..Default::default()
     };
     let chat_out = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &chat_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &chat_ev, &storage),
+        )
         .unwrap();
     assert_eq!(chat_out.action, HookAction::Override);
     assert_eq!(
@@ -809,7 +878,11 @@ def on_vip_chat(ev):
         ..Default::default()
     };
     let menu_out = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &menu_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &menu_ev, &storage),
+        )
         .unwrap();
     let mid = menu_out
         .ops
@@ -895,7 +968,11 @@ def check_afk():
     for tick in 0..16 {
         snap.entities.get_mut(&2).unwrap().origin[0] = 150.0 + (tick as f32) * 20.0;
         let out = inst
-            .call_timer(cb_id, 0, &exec_ctx(&snap, &ActiveEvent::default(), &storage))
+            .call_timer(
+                cb_id,
+                0,
+                &exec_ctx(&snap, &ActiveEvent::default(), &storage),
+            )
             .unwrap();
         if out.ops.contains(&EngineOp::GiveItem {
             slot: 1,
@@ -908,14 +985,21 @@ def check_afk():
             transferred = true;
         }
     }
-    assert!(transferred, "C4 must transfer from AFK T to nearest moving teammate at 15s");
+    assert!(
+        transferred,
+        "C4 must transfer from AFK T to nearest moving teammate at 15s"
+    );
 
     // Continue ticking to 45s -> slot 0 is moved to Spectator
     let mut moved_to_spec = false;
     for tick in 16..47 {
         snap.entities.get_mut(&2).unwrap().origin[0] = 150.0 + (tick as f32) * 20.0;
         let out = inst
-            .call_timer(cb_id, 0, &exec_ctx(&snap, &ActiveEvent::default(), &storage))
+            .call_timer(
+                cb_id,
+                0,
+                &exec_ctx(&snap, &ActiveEvent::default(), &storage),
+            )
             .unwrap();
         if out.ops.contains(&EngineOp::SetPlayerTeam {
             slot: 0,
@@ -1089,13 +1173,21 @@ def cmd_report(player, args):
         ..Default::default()
     };
     let out1 = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &say_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &say_ev, &storage),
+        )
         .unwrap();
     assert_eq!(out1.action, HookAction::Continue);
 
     snap.time_secs += 0.2;
     let out2 = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &say_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &say_ev, &storage),
+        )
         .unwrap();
     assert_eq!(out2.action, HookAction::Supercede);
     assert!(out2.ops.iter().any(|op| matches!(
@@ -1105,7 +1197,11 @@ def cmd_report(player, args):
 
     // 2. Rotating ad timer sends Russian to slot 0 and English to slot 1 simultaneously!
     let ad_out = inst
-        .call_timer(ad_cb, 0, &exec_ctx(&snap, &ActiveEvent::default(), &storage))
+        .call_timer(
+            ad_cb,
+            0,
+            &exec_ctx(&snap, &ActiveEvent::default(), &storage),
+        )
         .unwrap();
     assert!(ad_out.ops.iter().any(|op| matches!(
         op,
@@ -1119,11 +1215,19 @@ def cmd_report(player, args):
     // 3. `/report Bob aimbot` enqueues non-blocking JSON webhook
     let rep_ev = ActiveEvent {
         i32_args: [1, 0, 0, 0, 0, 0],
-        str_args: ["/report Bob aimbot".to_string(), String::new(), String::new()],
+        str_args: [
+            "/report Bob aimbot".to_string(),
+            String::new(),
+            String::new(),
+        ],
         ..Default::default()
     };
     let rep_out = inst
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &rep_ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &rep_ev, &storage),
+        )
         .unwrap();
     assert_eq!(rep_out.action, HookAction::Supercede);
     assert!(rep_out.ops.iter().any(|op| matches!(
@@ -1162,12 +1266,17 @@ fn syntax_check_and_mod_runtime_trait() {
         ..Default::default()
     };
     let out = boxed
-        .call_hook(HookId::PlayerSay, HookPhase::Pre, &exec_ctx(&snap, &ev, &storage))
+        .call_hook(
+            HookId::PlayerSay,
+            HookPhase::Pre,
+            &exec_ctx(&snap, &ev, &storage),
+        )
         .unwrap();
-    assert!(out
-        .ops
-        .iter()
-        .any(|op| matches!(op, EngineOp::SayText { slot: Some(0), text } if text == "hi")));
+    assert!(
+        out.ops
+            .iter()
+            .any(|op| matches!(op, EngineOp::SayText { slot: Some(0), text } if text == "hi"))
+    );
     let _unused: Permissions = default_python_permissions();
     let _arc: Arc<PyModRuntime> = Arc::new(rt);
 }
@@ -1490,9 +1599,9 @@ def on_init():
         .expect("parse/load ok");
         let mut ctx = exec_ctx(&snap, &ev, &storage);
         ctx.fuel_budget = 200;
-        let err = inst
-            .call_init(&ctx)
-            .expect_err(&format!("case {idx} must return clean PyError instead of OOM"));
+        let err = inst.call_init(&ctx).expect_err(&format!(
+            "case {idx} must return clean PyError instead of OOM"
+        ));
         let msg = err.to_string();
         assert!(
             msg.contains("MemoryError") || msg.contains("fuel") || msg.contains("Fuel"),

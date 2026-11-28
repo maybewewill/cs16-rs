@@ -118,11 +118,7 @@ impl PluginLanguage {
                 return Self::Wasm;
             }
         }
-        if has_wasm {
-            Self::Wasm
-        } else {
-            Self::Unknown
-        }
+        if has_wasm { Self::Wasm } else { Self::Unknown }
     }
 }
 
@@ -212,7 +208,9 @@ impl InvocationTrigger {
             Self::Init => "init".to_string(),
             Self::Hook { hook, phase } => format!("hook:{}:{}", hook.as_name(), phase_str(*phase)),
             Self::Timer { cb_id, arg } => format!("timer(cb={cb_id}, arg={arg})"),
-            Self::ChatCmd { slot, team_only, .. } => {
+            Self::ChatCmd {
+                slot, team_only, ..
+            } => {
                 format!("chat_cmd(slot={slot}, team_only={team_only})")
             }
             Self::ConsoleCmd { slot, command, .. } => match slot {
@@ -226,9 +224,7 @@ impl InvocationTrigger {
                 item_index,
                 ..
             } => {
-                format!(
-                    "menu_select(cb={cb_id}, slot={slot}, menu={menu_id}, item={item_index})"
-                )
+                format!("menu_select(cb={cb_id}, slot={slot}, menu={menu_id}, item={item_index})")
             }
             Self::Rpc { cb_id, fn_name } => format!("rpc(cb={cb_id}, fn={fn_name})"),
             Self::RpcEvent { cb_id, event_name } => {
@@ -399,12 +395,7 @@ impl ModFaultDump {
 
         while !trimmed.storage_cache.is_empty() {
             let target = trimmed.storage_cache.len() / 2;
-            let keys: Vec<String> = trimmed
-                .storage_cache
-                .keys()
-                .skip(target)
-                .cloned()
-                .collect();
+            let keys: Vec<String> = trimmed.storage_cache.keys().skip(target).cloned().collect();
             for k in keys {
                 trimmed.storage_cache.remove(&k);
             }
@@ -453,12 +444,21 @@ impl ModFaultDump {
 
     fn to_json_value(&self) -> JsonValue {
         let mut root = BTreeMap::new();
-        root.insert("schema_version".into(), JsonValue::uint(u64::from(self.schema_version)));
+        root.insert(
+            "schema_version".into(),
+            JsonValue::uint(u64::from(self.schema_version)),
+        );
         root.insert("dump_id".into(), JsonValue::Str(self.dump_id.clone()));
-        root.insert("timestamp_unix_ms".into(), JsonValue::uint(self.timestamp_unix_ms));
+        root.insert(
+            "timestamp_unix_ms".into(),
+            JsonValue::uint(self.timestamp_unix_ms),
+        );
         root.insert("mod_id".into(), JsonValue::Str(self.mod_id.clone()));
         root.insert("version".into(), JsonValue::Str(self.version.clone()));
-        root.insert("language".into(), JsonValue::Str(self.language.as_str().into()));
+        root.insert(
+            "language".into(),
+            JsonValue::Str(self.language.as_str().into()),
+        );
         root.insert(
             "source_path".into(),
             match &self.source_path {
@@ -466,8 +466,14 @@ impl ModFaultDump {
                 None => JsonValue::Null,
             },
         );
-        root.insert("binary_sha256".into(), JsonValue::Str(self.binary_sha256.clone()));
-        root.insert("permissions_mask".into(), JsonValue::uint(u64::from(self.permissions_mask)));
+        root.insert(
+            "binary_sha256".into(),
+            JsonValue::Str(self.binary_sha256.clone()),
+        );
+        root.insert(
+            "permissions_mask".into(),
+            JsonValue::uint(u64::from(self.permissions_mask)),
+        );
         root.insert(
             "http_hosts".into(),
             JsonValue::Array(
@@ -478,7 +484,10 @@ impl ModFaultDump {
             ),
         );
         root.insert("fuel_budget".into(), JsonValue::uint(self.fuel_budget));
-        root.insert("max_memory_bytes".into(), JsonValue::uint(self.max_memory_bytes as u64));
+        root.insert(
+            "max_memory_bytes".into(),
+            JsonValue::uint(self.max_memory_bytes as u64),
+        );
         root.insert("trigger".into(), trigger_to_json(&self.trigger));
         root.insert("event".into(), event_to_json(&self.event));
         root.insert("snapshot".into(), snapshot_to_json(&self.snapshot));
@@ -487,7 +496,10 @@ impl ModFaultDump {
             storage_obj.insert(k.clone(), JsonValue::Str(v.clone()));
         }
         root.insert("storage_cache".into(), JsonValue::Object(storage_obj));
-        root.insert("rng_seed".into(), JsonValue::Str(format!("0x{:016x}", self.rng_seed)));
+        root.insert(
+            "rng_seed".into(),
+            JsonValue::Str(format!("0x{:016x}", self.rng_seed)),
+        );
         root.insert(
             "fuel_consumed_before_trap".into(),
             JsonValue::uint(self.fuel_consumed_before_trap),
@@ -507,7 +519,9 @@ impl ModFaultDump {
     }
 
     fn from_json_value(val: &JsonValue) -> Result<Self, String> {
-        let obj = val.as_object().ok_or("fault dump root must be a JSON object")?;
+        let obj = val
+            .as_object()
+            .ok_or("fault dump root must be a JSON object")?;
         let schema_version = get_u32(obj, "schema_version").unwrap_or(FAULT_DUMP_SCHEMA_VERSION);
         let mod_id = get_req_str(obj, "mod_id")?;
         let version = get_str(obj, "version").unwrap_or_default();
@@ -598,10 +612,16 @@ impl FaultSummary {
         let mut obj = BTreeMap::new();
         obj.insert("id".into(), JsonValue::Str(self.id.clone()));
         obj.insert("file_name".into(), JsonValue::Str(self.file_name.clone()));
-        obj.insert("timestamp_unix_ms".into(), JsonValue::uint(self.timestamp_unix_ms));
+        obj.insert(
+            "timestamp_unix_ms".into(),
+            JsonValue::uint(self.timestamp_unix_ms),
+        );
         obj.insert("mod_id".into(), JsonValue::Str(self.mod_id.clone()));
         obj.insert("version".into(), JsonValue::Str(self.version.clone()));
-        obj.insert("language".into(), JsonValue::Str(self.language.as_str().into()));
+        obj.insert(
+            "language".into(),
+            JsonValue::Str(self.language.as_str().into()),
+        );
         obj.insert("trigger".into(), JsonValue::Str(self.trigger.clone()));
         obj.insert("error".into(), JsonValue::Str(self.error.clone()));
         obj.insert(
@@ -986,7 +1006,10 @@ impl ReplayReport {
         let mut obj = BTreeMap::new();
         obj.insert("dump_id".into(), JsonValue::Str(self.dump_id.clone()));
         obj.insert("mod_id".into(), JsonValue::Str(self.mod_id.clone()));
-        obj.insert("language".into(), JsonValue::Str(self.language.as_str().into()));
+        obj.insert(
+            "language".into(),
+            JsonValue::Str(self.language.as_str().into()),
+        );
         obj.insert("trigger".into(), trigger_to_json(&self.trigger));
         match &self.outcome {
             ReplayOutcome::Pass(action) => {
@@ -1309,15 +1332,11 @@ pub fn replay_fault_dump_python_with_runtime(
 ) -> ReplayReport {
     let timer = ReplayTimer::start();
     let max_mem = dump.max_memory_bytes.max(65_536);
-    let mut inst = match runtime.instantiate(
-        &dump.mod_id,
-        source.as_bytes(),
-        dump.permissions(),
-        max_mem,
-    ) {
-        Ok(i) => i,
-        Err(err) => return fault_report(dump, err.to_string(), 0, timer.elapsed_us()),
-    };
+    let mut inst =
+        match runtime.instantiate(&dump.mod_id, source.as_bytes(), dump.permissions(), max_mem) {
+            Ok(i) => i,
+            Err(err) => return fault_report(dump, err.to_string(), 0, timer.elapsed_us()),
+        };
 
     let services = hydrate_services_from_snapshot(&dump.snapshot);
     inst.configure_v2(services, dump.http_hosts.clone(), None);
@@ -1434,7 +1453,10 @@ pub fn replay_fault_dump_amxx(dump: &ModFaultDump, amxx_bytes: &[u8]) -> ReplayR
         Ok(Err(err)) => {
             let reason = err.to_string();
             let mut trace = vec![format!("amxx::{func_name}() -> {reason}")];
-            trace.push(format!("steps_executed={steps} budget={}", dump.fuel_budget));
+            trace.push(format!(
+                "steps_executed={steps} budget={}",
+                dump.fuel_budget
+            ));
             ReplayReport {
                 dump_id: dump.dump_id.clone(),
                 mod_id: dump.mod_id.clone(),
@@ -1537,7 +1559,10 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
             let Ok(src) = std::str::from_utf8(&wasm) else {
                 return fault_report(
                     dump,
-                    format!("Python entrypoint in `{}` is not valid UTF-8", path.display()),
+                    format!(
+                        "Python entrypoint in `{}` is not valid UTF-8",
+                        path.display()
+                    ),
                     0,
                     timer.elapsed_us(),
                 );
@@ -1570,7 +1595,10 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
             Ok(src) => replay_fault_dump_python(dump, src),
             Err(err) => fault_report(
                 dump,
-                format!("Python plugin `{}` is not valid UTF-8: {err}", path.display()),
+                format!(
+                    "Python plugin `{}` is not valid UTF-8: {err}",
+                    path.display()
+                ),
                 0,
                 timer.elapsed_us(),
             ),
@@ -1624,7 +1652,10 @@ fn replay_fault_dump_path(dump: &ModFaultDump, path: &Path) -> ReplayReport {
                 Ok(src) => replay_fault_dump_python(dump, src),
                 Err(err) => fault_report(
                     dump,
-                    format!("Python plugin `{}` is not valid UTF-8: {err}", path.display()),
+                    format!(
+                        "Python plugin `{}` is not valid UTF-8: {err}",
+                        path.display()
+                    ),
                     0,
                     timer.elapsed_us(),
                 ),
@@ -1746,9 +1777,15 @@ pub fn format_stack_trace(
     let entry = match trigger {
         InvocationTrigger::Init => "cs_mod_init()".to_string(),
         InvocationTrigger::Hook { hook, phase } => {
-            format!("cs_mod_hook(hook={}, phase={})", hook.as_name(), phase_str(*phase))
+            format!(
+                "cs_mod_hook(hook={}, phase={})",
+                hook.as_name(),
+                phase_str(*phase)
+            )
         }
-        InvocationTrigger::Timer { cb_id, arg } => format!("cs_mod_timer(cb_id={cb_id}, arg={arg})"),
+        InvocationTrigger::Timer { cb_id, arg } => {
+            format!("cs_mod_timer(cb_id={cb_id}, arg={arg})")
+        }
         InvocationTrigger::ChatCmd { slot, .. } => format!("chat_cmd(slot={slot})"),
         InvocationTrigger::ConsoleCmd { command, .. } => format!("console_cmd({command})"),
         InvocationTrigger::MenuSelect {
@@ -1950,14 +1987,7 @@ fn enrich_event_from_trigger(trigger: &InvocationTrigger, event: &mut ActiveEven
             item_index,
             info,
         } if event.i32_args == [0; 6] && event.str_args[0].is_empty() => {
-            event.i32_args = [
-                i32::from(*slot),
-                *menu_id as i32,
-                *item_index,
-                *cb_id,
-                0,
-                0,
-            ];
+            event.i32_args = [i32::from(*slot), *menu_id as i32, *item_index, *cb_id, 0, 0];
             event.str_args[0] = info.clone();
         }
         _ => {}
@@ -2064,9 +2094,7 @@ fn normalize_lookup_id(raw: &str) -> Option<&str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_safe_file_name(file_name: &str) -> bool {
-    file_name
-        .strip_suffix(".json")
-        .is_some_and(is_safe_dump_id)
+    file_name.strip_suffix(".json").is_some_and(is_safe_dump_id)
 }
 
 fn storage_key_for_id(id: &str) -> String {
@@ -2203,7 +2231,10 @@ fn trigger_to_json(trigger: &InvocationTrigger) -> JsonValue {
         InvocationTrigger::Webhook { cb_id, status_code } => {
             obj.insert("kind".into(), JsonValue::Str("webhook".into()));
             obj.insert("cb_id".into(), JsonValue::int(i64::from(*cb_id)));
-            obj.insert("status_code".into(), JsonValue::int(i64::from(*status_code)));
+            obj.insert(
+                "status_code".into(),
+                JsonValue::int(i64::from(*status_code)),
+            );
         }
         InvocationTrigger::AmxxPublic { function, args } => {
             obj.insert("kind".into(), JsonValue::Str("amxx_public".into()));
@@ -2299,9 +2330,17 @@ fn event_to_json(ev: &ActiveEvent) -> JsonValue {
     );
     obj.insert(
         "str_args".into(),
-        JsonValue::Array(ev.str_args.iter().map(|s| JsonValue::Str(s.clone())).collect()),
+        JsonValue::Array(
+            ev.str_args
+                .iter()
+                .map(|s| JsonValue::Str(s.clone()))
+                .collect(),
+        ),
     );
-    obj.insert("payload_hex".into(), JsonValue::Str(encode_hex(&ev.payload)));
+    obj.insert(
+        "payload_hex".into(),
+        JsonValue::Str(encode_hex(&ev.payload)),
+    );
     JsonValue::Object(obj)
 }
 
@@ -2335,7 +2374,10 @@ fn snapshot_to_json(snap: &EngineSnapshot) -> JsonValue {
     let mut obj = BTreeMap::new();
     obj.insert("time_secs".into(), JsonValue::f64_val(snap.time_secs));
     obj.insert("frametime".into(), JsonValue::f32_val(snap.frametime));
-    obj.insert("max_clients".into(), JsonValue::uint(u64::from(snap.max_clients)));
+    obj.insert(
+        "max_clients".into(),
+        JsonValue::uint(u64::from(snap.max_clients)),
+    );
     obj.insert("map_name".into(), JsonValue::Str(snap.map_name.clone()));
     obj.insert(
         "entities".into(),
@@ -2350,9 +2392,18 @@ fn snapshot_to_json(snap: &EngineSnapshot) -> JsonValue {
         cvars_obj.insert(k.clone(), JsonValue::Str(v.clone()));
     }
     obj.insert("cvars".into(), JsonValue::Object(cvars_obj));
-    obj.insert("client_health".into(), JsonValue::int(i64::from(snap.client_health)));
-    obj.insert("client_armor".into(), JsonValue::int(i64::from(snap.client_armor)));
-    obj.insert("client_money".into(), JsonValue::int(i64::from(snap.client_money)));
+    obj.insert(
+        "client_health".into(),
+        JsonValue::int(i64::from(snap.client_health)),
+    );
+    obj.insert(
+        "client_armor".into(),
+        JsonValue::int(i64::from(snap.client_armor)),
+    );
+    obj.insert(
+        "client_money".into(),
+        JsonValue::int(i64::from(snap.client_money)),
+    );
     JsonValue::Object(obj)
 }
 
@@ -2418,13 +2469,19 @@ fn client_to_json(c: &ClientSnap) -> JsonValue {
     obj.insert("health".into(), JsonValue::f32_val(c.health));
     obj.insert("max_health".into(), JsonValue::f32_val(c.max_health));
     obj.insert("armor".into(), JsonValue::int(i64::from(c.armor)));
-    obj.insert("armor_kind".into(), JsonValue::uint(u64::from(c.armor_kind)));
+    obj.insert(
+        "armor_kind".into(),
+        JsonValue::uint(u64::from(c.armor_kind)),
+    );
     obj.insert("money".into(), JsonValue::int(i64::from(c.money)));
     obj.insert("frags".into(), JsonValue::int(i64::from(c.frags)));
     obj.insert("deaths".into(), JsonValue::int(i64::from(c.deaths)));
     obj.insert("team".into(), JsonValue::uint(u64::from(c.team)));
     obj.insert("alive".into(), JsonValue::Bool(c.alive));
-    obj.insert("active_weapon".into(), JsonValue::uint(u64::from(c.active_weapon)));
+    obj.insert(
+        "active_weapon".into(),
+        JsonValue::uint(u64::from(c.active_weapon)),
+    );
     obj.insert("clip".into(), JsonValue::int(i64::from(c.clip)));
     obj.insert("bpammo".into(), JsonValue::int(i64::from(c.bpammo)));
     obj.insert("weapon_clips".into(), u8_i32_map_to_json(&c.weapon_clips));
@@ -2436,7 +2493,10 @@ fn client_to_json(c: &ClientSnap) -> JsonValue {
     obj.insert("ping".into(), JsonValue::int(i64::from(c.ping)));
     obj.insert("loss".into(), JsonValue::int(i64::from(c.loss)));
     obj.insert("aim_origin".into(), vec3_to_json(c.aim_origin));
-    obj.insert("admin_flags".into(), JsonValue::uint(u64::from(c.admin_flags)));
+    obj.insert(
+        "admin_flags".into(),
+        JsonValue::uint(u64::from(c.admin_flags)),
+    );
     obj.insert("lang".into(), JsonValue::Str(c.lang.clone()));
     JsonValue::Object(obj)
 }
@@ -2597,7 +2657,11 @@ fn get_str_vec(obj: &BTreeMap<String, JsonValue>, key: &str) -> Vec<String> {
 fn get_i32_vec(obj: &BTreeMap<String, JsonValue>, key: &str) -> Vec<i32> {
     obj.get(key)
         .and_then(JsonValue::as_array)
-        .map(|arr| arr.iter().filter_map(|v| v.as_i64().map(|n| n as i32)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_i64().map(|n| n as i32))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -2960,8 +3024,8 @@ impl<'a> JsonParser<'a> {
                                 return Err("unpaired high UTF-16 surrogate".to_string());
                             }
                         } else {
-                            let ch = char::from_u32(u32::from(code))
-                                .ok_or("invalid unicode escape")?;
+                            let ch =
+                                char::from_u32(u32::from(code)).ok_or("invalid unicode escape")?;
                             out.push(ch);
                         }
                     }
@@ -3091,7 +3155,11 @@ mod tests {
         };
         ModFaultDump {
             schema_version: FAULT_DUMP_SCHEMA_VERSION,
-            dump_id: ModFaultDump::make_dump_id(1_700_000_000_000, &format!("mod_{id_suffix}"), &trigger),
+            dump_id: ModFaultDump::make_dump_id(
+                1_700_000_000_000,
+                &format!("mod_{id_suffix}"),
+                &trigger,
+            ),
             timestamp_unix_ms: 1_700_000_000_000,
             mod_id: format!("mod_{id_suffix}"),
             version: "1.2.3".into(),
@@ -3106,7 +3174,11 @@ mod tests {
             event: ActiveEvent {
                 i32_args: [0, 1, 2, 28, 4096, 0],
                 f32_args: [75.5, 0.0, 0.0, 0.0],
-                str_args: ["quote\"and\\slash\nПривет".into(), String::new(), String::new()],
+                str_args: [
+                    "quote\"and\\slash\nПривет".into(),
+                    String::new(),
+                    String::new(),
+                ],
                 payload: vec![0xDE, 0xAD, 0xBE, 0xEF],
             },
             snapshot: EngineSnapshot {
@@ -3178,7 +3250,10 @@ mod tests {
         assert_eq!(parsed.snapshot.clients[0].lang, "ru");
         assert_eq!(parsed.rng_seed, 0x9E37_79B9_7F4A_7C15);
         assert_eq!(parsed.fuel_consumed_before_trap, 12_345);
-        assert_eq!(parsed.storage_cache.get("vip_points").map(String::as_str), Some("420"));
+        assert_eq!(
+            parsed.storage_cache.get("vip_points").map(String::as_str),
+            Some("420")
+        );
     }
 
     #[test]

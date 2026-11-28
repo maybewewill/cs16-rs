@@ -45,11 +45,23 @@ const BOT_DIFFICULTIES: [(i32, &str); 4] = [(0, "Easy"), (1, "Normal"), (2, "Har
 const BOT_WEAPON_CLASSES: [(&str, &str, &str); 8] = [
     ("bot_allow_pistols", "#CStrike_Bot_UsePistols", "Pistols"),
     ("bot_allow_shotguns", "#CStrike_Bot_UseShotguns", "Shotguns"),
-    ("bot_allow_sub_machine_guns", "#CStrike_Bot_UseSub", "Submachine guns"),
+    (
+        "bot_allow_sub_machine_guns",
+        "#CStrike_Bot_UseSub",
+        "Submachine guns",
+    ),
     ("bot_allow_rifles", "#CStrike_Bot_UseRifles", "Rifles"),
-    ("bot_allow_machine_guns", "#CStrike_Bot_UseMachineGuns", "Machine guns"),
+    (
+        "bot_allow_machine_guns",
+        "#CStrike_Bot_UseMachineGuns",
+        "Machine guns",
+    ),
     ("bot_allow_grenades", "#CStrike_Bot_UseGrenades", "Grenades"),
-    ("bot_allow_snipers", "#CStrike_Bot_UseSniper", "Sniper Rifles"),
+    (
+        "bot_allow_snipers",
+        "#CStrike_Bot_UseSniper",
+        "Sniper Rifles",
+    ),
     ("bot_allow_shield", "#CStrike_Bot_UseShield", "Shields"),
 ];
 
@@ -921,8 +933,11 @@ impl MainMenuUi {
                                 tc.palette.dim_text
                             };
 
-                            let qty_lbl =
-                                loc_or(loc_ref, "#Cstrike_Bot_NumberOfBots", "Number of CPU players");
+                            let qty_lbl = loc_or(
+                                loc_ref,
+                                "#Cstrike_Bot_NumberOfBots",
+                                "Number of CPU players",
+                            );
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
@@ -949,8 +964,7 @@ impl MainMenuUi {
                                 bot_cvars_dirty = true;
                             }
 
-                            let diff_lbl =
-                                loc_or(loc_ref, "#Cstrike_Bot_Difficulty", "Difficulty");
+                            let diff_lbl = loc_or(loc_ref, "#Cstrike_Bot_Difficulty", "Difficulty");
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
@@ -1133,7 +1147,8 @@ impl MainMenuUi {
                                 bot_cvars_dirty = true;
                             }
 
-                            let allow_lbl = loc_or(loc_ref, "#CStrike_Bot_AllowWeapon", "Bots can use");
+                            let allow_lbl =
+                                loc_or(loc_ref, "#CStrike_Bot_AllowWeapon", "Bots can use");
                             paint_tracker_label_rect(
                                 ui.painter(),
                                 runtime,
@@ -1146,7 +1161,9 @@ impl MainMenuUi {
                                 false,
                                 true,
                             );
-                            for (idx, (cvar, token, fallback)) in BOT_WEAPON_CLASSES.iter().enumerate() {
+                            for (idx, (cvar, token, fallback)) in
+                                BOT_WEAPON_CLASSES.iter().enumerate()
+                            {
                                 let lbl = loc_or(loc_ref, token, fallback);
                                 let col_x = if idx % 2 == 0 { 21.0 } else { 230.0 };
                                 let row_y = 166.0 + (idx / 2) as f32 * 20.0;

@@ -330,10 +330,7 @@ mod tests {
         };
         let low = measure(200.0);
         let high = measure(4000.0);
-        assert!(
-            low > high * 3.0,
-            "low={low} must vastly exceed high={high}"
-        );
+        assert!(low > high * 3.0, "low={low} must vastly exceed high={high}");
     }
 
     #[test]

@@ -3058,9 +3058,15 @@ mod tests {
         ctx.inventory.active_weapon = Some(BotWeapon::Knife);
 
         ctx.round_elapsed = 21.0;
-        assert!(!BotTacticalBrain::default().step(&ctx).walk, "still inside 1.25x");
+        assert!(
+            !BotTacticalBrain::default().step(&ctx).walk,
+            "still inside 1.25x"
+        );
         ctx.round_elapsed = 22.0;
-        assert!(BotTacticalBrain::default().step(&ctx).walk, "well past safe");
+        assert!(
+            BotTacticalBrain::default().step(&ctx).walk,
+            "well past safe"
+        );
 
         // Hurrying (bomb planted) keeps the bot running.
         let bomb = Vec3::new(500.0, 0.0, 0.0);
@@ -3088,18 +3094,27 @@ mod tests {
 
         let mut brain = BotTacticalBrain::default();
         assert!(!brain.is_hurrying(&ctx));
-        assert!(brain.step(&ctx).walk, "well past safe with knife walks when not hurrying");
+        assert!(
+            brain.step(&ctx).walk,
+            "well past safe with knife walks when not hurrying"
+        );
 
         // Explicit Hurry(10.0): runs through now + 10.0, then walks again.
         brain.hurry(100.0, 10.0);
         assert!(brain.is_hurrying(&ctx));
         assert!(!brain.step(&ctx).walk, "hurrying timer keeps bot running");
         ctx.now = 110.0;
-        assert!(brain.is_hurrying(&ctx), "m_hurryTimer inclusive at timestamp (jbe)");
+        assert!(
+            brain.is_hurrying(&ctx),
+            "m_hurryTimer inclusive at timestamp (jbe)"
+        );
         assert!(!brain.step(&ctx).walk);
         ctx.now = 110.05;
         assert!(!brain.is_hurrying(&ctx));
-        assert!(brain.step(&ctx).walk, "expired hurry timer resumes knife walk");
+        assert!(
+            brain.step(&ctx).walk,
+            "expired hurry timer resumes knife walk"
+        );
 
         // Attacking a visible enemy with the knife starts a 10 s hurry timer (`0x100113d0`).
         let enemy = [PerceivedEnemyCandidate {
@@ -3249,7 +3264,10 @@ mod tests {
         // Rifle + Smoke only -> equips Smoke (`noSmoke = false`), while `no_smoke = true` skips it.
         ctx.inventory.he_count = 0;
         ctx.inventory.smoke_count = 1;
-        assert_eq!(equip_grenade(&ctx.inventory, false), Some(BotWeapon::SmokeGrenade));
+        assert_eq!(
+            equip_grenade(&ctx.inventory, false),
+            Some(BotWeapon::SmokeGrenade)
+        );
         assert_eq!(equip_grenade(&ctx.inventory, true), None);
         let d = BotTacticalBrain::default().step(&ctx);
         assert_eq!(d.combat.desired_weapon, Some(BotWeapon::SmokeGrenade));

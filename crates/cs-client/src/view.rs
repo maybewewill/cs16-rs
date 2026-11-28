@@ -15,7 +15,6 @@ use cs_assets::materials::{MaterialTable, SurfaceMaterial};
 use cs_assets::mdl::{MdlSeqEvent, StudioModel, studio_sequence_linear_movements};
 use cs_assets::spr::GoldSrcSprite;
 use cs_clientcore::cvars::ClientCvars;
-use cs_proto48::tempent::TempEffect;
 use cs_clientcore::entities::ef;
 use cs_clientcore::events::{BulletType, EventFx, FiredEvent, ViewAnim};
 use cs_clientcore::hud::{CorpseRecord, CustomDecalInfo, evaluate_lightstyles};
@@ -32,6 +31,7 @@ use cs_pm::pm::consts::{
     CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_FLESH, CHAR_TEX_GRATE,
     CHAR_TEX_METAL, CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
 };
+use cs_proto48::tempent::TempEffect;
 use cs_transport::PacketTransport;
 use cs_vfs::Vfs;
 use glam::Vec3;
@@ -47,9 +47,8 @@ use crate::render::particles::{BeamSystem, ParticleSystem};
 use crate::render::scene::{
     BrushCollider, EF_NODRAW, EntRenderMode, ModelHandle, ModelKind, ModelRegistry,
     RENDERFX_DEAD_PLAYER, RenderEntity, SOLID_BSP, SceneFrame, ViewBasis,
-    collect_opaque_brush_colliders, trace_brush_collider,
-    collect_glow_studio_boxes, trace_glow_occlusion_with_studio, trace_retail_shadow,
-    world_to_brush_local,
+    collect_glow_studio_boxes, collect_opaque_brush_colliders, trace_brush_collider,
+    trace_glow_occlusion_with_studio, trace_retail_shadow, world_to_brush_local,
 };
 use crate::view_effects::{
     BobParams, BobState, StairSmoothState, ViewModelLagState, calc_roll, calc_screen_shake,
@@ -1161,7 +1160,11 @@ impl SpecXrayPolicy {
 /// `min(speed, 2000) * 1.5`, the surface-tangent part of the old direction reversed.
 fn wall_puff_hit_velocity(vel: Vec3, normal: Vec3) -> Vec3 {
     let speed = vel.length();
-    let dir = if speed == 0.0 { Vec3::ZERO } else { vel / speed };
+    let dir = if speed == 0.0 {
+        Vec3::ZERO
+    } else {
+        vel / speed
+    };
     dir.cross(normal).cross(normal) * (speed.min(2000.0) * 1.5)
 }
 
@@ -2518,7 +2521,11 @@ impl ViewBuilder {
         }
 
         let mut entity_beams = Vec::new();
-        for e in emitted.entities.iter().filter(|e| e.kind == EntityKind::Beam) {
+        for e in emitted
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Beam)
+        {
             let ctx = BeamPointCtx {
                 positions: &out.entity_positions,
                 scene_entities: &out.scene.entities,
@@ -2853,7 +2860,16 @@ impl ViewBuilder {
                     _ => 1.0,
                 };
                 power = (f64::from(power) * factor) as i32;
-                self.decal_gunshot(&tr, tex, style, sparks, now, show_client_impacts, &mut rng, sounds);
+                self.decal_gunshot(
+                    &tr,
+                    tex,
+                    style,
+                    sparks,
+                    now,
+                    show_client_impacts,
+                    &mut rng,
+                    sounds,
+                );
                 if penetration <= 0 {
                     break;
                 }
@@ -3030,7 +3046,11 @@ impl ViewBuilder {
                     for axis in 0..2 {
                         wind.acc[axis] = (wind.acc[axis] + 0.075).min(5.0);
                         let push = wind.acc[axis];
-                        let v = if axis == 0 { &mut p.vel.x } else { &mut p.vel.y };
+                        let v = if axis == 0 {
+                            &mut p.vel.x
+                        } else {
+                            &mut p.vel.y
+                        };
                         match wind.dir[axis] {
                             1 => *v += push,
                             0 => *v -= push,
@@ -4294,8 +4314,10 @@ mod tests {
         rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
         rec.mark_signon_complete(1.05);
         let mut pw = MsgWriter::new();
-        write_svc_print(&mut pw, "x
-");
+        write_svc_print(
+            &mut pw, "x
+",
+        );
         rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
         rec.finish().unwrap()
     }
@@ -4878,7 +4900,10 @@ mod tests {
         let xs: Vec<f32> = builder.pending_decals.iter().map(|d| d.origin.x).collect();
         assert_eq!(xs.len(), 2, "{xs:?}");
         assert!((xs[0] - 128.0).abs() < 0.1, "{xs:?}");
-        assert!((xs[1] - 600.0).abs() < 0.1, "second wall front face: {xs:?}");
+        assert!(
+            (xs[1] - 600.0).abs() < 0.1,
+            "second wall front face: {xs:?}"
+        );
     }
 
     #[test]
@@ -4919,13 +4944,26 @@ mod tests {
         assert_eq!(a.len(), 8);
         // `EV_HLDM_FireBullets` never looks up a texture for buckshot: no texture sound.
         let mut b = slab_builder(256.0, 4096.0);
-        let fired = [bullet_event(BulletType::Buckshot, 8, [0.2, 0.2], 2048.0, 1, 42)];
+        let fired = [bullet_event(
+            BulletType::Buckshot,
+            8,
+            [0.2, 0.2],
+            2048.0,
+            1,
+            42,
+        )];
         let sounds = b.collect_bullet_impacts(&fired, &[], 1.0, false);
         assert!(
-            !sounds.iter().any(|s| format!("{s:?}").contains("player/pl_step")),
+            !sounds
+                .iter()
+                .any(|s| format!("{s:?}").contains("player/pl_step")),
             "{sounds:?}"
         );
-        assert_eq!(a, hits(42, 123.456), "the wall clock must not move the pellets");
+        assert_eq!(
+            a,
+            hits(42, 123.456),
+            "the wall clock must not move the pellets"
+        );
         assert_ne!(a, hits(43, 1.0), "another event seed gives another pattern");
         // The sum of two draws per axis is within +-1 and the pair inside the unit disc.
         let bound = 256.0 * 0.2 * 1.0001;
@@ -4987,7 +5025,11 @@ mod tests {
         builder.puff_clock = 5.0;
         builder.step_wall_puffs(5.0 + WALL_PUFF_STEP * 1.01);
         let p = builder.wall_puffs[0];
-        assert!(p.origin.x < 100.0 + 1e-3, "stopped at the wall: {:?}", p.origin);
+        assert!(
+            p.origin.x < 100.0 + 1e-3,
+            "stopped at the wall: {:?}",
+            p.origin
+        );
         // Tangent (+y) reversed and scaled: (d x n) x n with n = -x.
         assert!(p.vel.y < -80.0 && p.vel.x.abs() < 1e-2, "{:?}", p.vel);
     }
@@ -5009,12 +5051,22 @@ mod tests {
             classnumber,
             brush: None,
         };
-        let style = ImpactStyle { rgb: [40; 3], scale: 0.4 };
+        let style = ImpactStyle {
+            rgb: [40; 3],
+            scale: 0.4,
+        };
         for h in [hit(false, 1), hit(true, 0), hit(false, 0)] {
             builder.decal_gunshot(&h, 0, style, false, 1.0, false, &mut rng, &mut sounds);
         }
-        let names: Vec<_> = builder.pending_decals.iter().map(|d| d.decal_name.clone()).collect();
-        assert!(["{break1", "{break2", "{break3"].contains(&names[0].as_str()), "{names:?}");
+        let names: Vec<_> = builder
+            .pending_decals
+            .iter()
+            .map(|d| d.decal_name.clone())
+            .collect();
+        assert!(
+            ["{break1", "{break2", "{break3"].contains(&names[0].as_str()),
+            "{names:?}"
+        );
         assert!(names[1].starts_with("{shot"), "{names:?}");
         assert_eq!(names[2], "{bproof1");
     }
@@ -5347,7 +5399,11 @@ mod tests {
             ((true, true, true), false),
         ];
         for ((rh, knife, shield), want) in truth {
-            assert_eq!(viewmodel_is_mirrored(rh, knife, shield), want, "{rh} {knife} {shield}");
+            assert_eq!(
+                viewmodel_is_mirrored(rh, knife, shield),
+                want,
+                "{rh} {knife} {shield}"
+            );
         }
 
         let mut precache = PrecacheTables::default();
@@ -5400,11 +5456,23 @@ mod tests {
             fv.viewmodel.expect("viewmodel visible").right_hand
         };
         let ak = weapon_id::AK47;
-        assert!(frame(true, 10, ak, false), "ak47 + cl_righthand 1 is mirrored");
-        assert!(!frame(false, 10, ak, false), "cl_righthand 0 leaves the model as authored");
-        assert!(!frame(true, 11, weapon_id::KNIFE, false), "knife inverts cl_righthand");
+        assert!(
+            frame(true, 10, ak, false),
+            "ak47 + cl_righthand 1 is mirrored"
+        );
+        assert!(
+            !frame(false, 10, ak, false),
+            "cl_righthand 0 leaves the model as authored"
+        );
+        assert!(
+            !frame(true, 11, weapon_id::KNIFE, false),
+            "knife inverts cl_righthand"
+        );
         assert!(frame(false, 11, weapon_id::KNIFE, false));
-        assert!(!frame(true, 10, ak, true), "a held shield is never mirrored");
+        assert!(
+            !frame(true, 10, ak, true),
+            "a held shield is never mirrored"
+        );
     }
 
     #[test]
@@ -6381,7 +6449,12 @@ mod tests {
                 Vec3::ZERO,
                 &inp,
             );
-            let ent = fv.scene.entities.iter().find(|e| e.index == 4).expect("remote player");
+            let ent = fv
+                .scene
+                .entities
+                .iter()
+                .find(|e| e.index == 4)
+                .expect("remote player");
             let weight = ent.prev_sequence.map_or(0.0, |(_, _, w)| w);
             let frame = studio_frame(
                 ent.frame,
@@ -6398,16 +6471,32 @@ mod tests {
         // Paused game: cl_time frozen while the wall clock runs on -> nothing moves.
         let a = sample(2.0, 500.04);
         let b = sample(40_000.0, 500.04);
-        assert!((a.0 - 500.04).abs() < 1e-4 && a.0 == b.0, "scene clock is cl_time: {a:?} {b:?}");
-        assert_eq!((a.1, a.2), (b.1, b.2), "wall clock must not move the animation");
+        assert!(
+            (a.0 - 500.04).abs() < 1e-4 && a.0 == b.0,
+            "scene clock is cl_time: {a:?} {b:?}"
+        );
+        assert_eq!(
+            (a.1, a.2),
+            (b.1, b.2),
+            "wall clock must not move the animation"
+        );
 
         // Half-speed game: 0.04 s of cl_time passes while 0.08 s of wall time does.
         let t0 = sample(2.0, 500.0);
         let slow = sample(2.08, 500.04);
         let fast = sample(2.08, 500.08);
-        assert!((slow.2 - t0.2 - 1.2).abs() < 1e-3, "0.04 s cl_time = 1.2 frames: {t0:?} {slow:?}");
-        assert!((fast.2 - slow.2 - 1.2).abs() < 1e-3, "frames follow cl_time deltas: {slow:?} {fast:?}");
-        assert!(slow.1 < t0.1 && fast.1 < slow.1, "crossfade weight falls with cl_time: {t0:?} {slow:?} {fast:?}");
+        assert!(
+            (slow.2 - t0.2 - 1.2).abs() < 1e-3,
+            "0.04 s cl_time = 1.2 frames: {t0:?} {slow:?}"
+        );
+        assert!(
+            (fast.2 - slow.2 - 1.2).abs() < 1e-3,
+            "frames follow cl_time deltas: {slow:?} {fast:?}"
+        );
+        assert!(
+            slow.1 < t0.1 && fast.1 < slow.1,
+            "crossfade weight falls with cl_time: {t0:?} {slow:?} {fast:?}"
+        );
     }
 
     #[test]
@@ -6543,12 +6632,21 @@ mod tests {
         mouths[5] = 77;
         builder.set_entity_mouths(mouths);
         let mut prev = Vec::new();
-        let speaking = builder.render_entity(&mk(5), 0.016, 1.0, &mut prev).expect("p5");
-        let silent = builder.render_entity(&mk(6), 0.016, 1.0, &mut prev).expect("p6");
-        let beyond = builder.render_entity(&mk(500), 0.016, 1.0, &mut prev).expect("p500");
+        let speaking = builder
+            .render_entity(&mk(5), 0.016, 1.0, &mut prev)
+            .expect("p5");
+        let silent = builder
+            .render_entity(&mk(6), 0.016, 1.0, &mut prev)
+            .expect("p6");
+        let beyond = builder
+            .render_entity(&mk(500), 0.016, 1.0, &mut prev)
+            .expect("p500");
         assert_eq!(speaking.mouth, 77);
         assert_eq!(silent.mouth, 0);
-        assert_eq!(beyond.mouth, 0, "entities past the table are closed, not a panic");
+        assert_eq!(
+            beyond.mouth, 0,
+            "entities past the table are closed, not a panic"
+        );
     }
 
     /// GAP-154 (`INVALID`): retail has no client `V_CalcDamage`. `v_dmg_pitch/roll/time` and
@@ -6608,7 +6706,10 @@ mod tests {
         assert_eq!(healthy.scene.view.forward, hurt_no_punch.scene.view.forward);
         // ...while the server `punchangle` is applied as sent.
         assert_eq!(hurt_punched.punch, kick);
-        assert_ne!(hurt_punched.scene.view.forward, hurt_no_punch.scene.view.forward);
+        assert_ne!(
+            hurt_punched.scene.view.forward,
+            hurt_no_punch.scene.view.forward
+        );
     }
 
     /// Retail ground truth for GAP-154: the strings are absent from the retail binaries (with a
@@ -6619,7 +6720,10 @@ mod tests {
     fn gap_154_retail_binaries_have_no_v_dmg_or_v_kick_strings() {
         let require = std::env::var_os("CS16_REQUIRE_RETAIL").is_some_and(|v| v == "1");
         let Ok(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
-            assert!(!require, "CS16_REQUIRE_RETAIL=1 but no retail install was found");
+            assert!(
+                !require,
+                "CS16_REQUIRE_RETAIL=1 but no retail install was found"
+            );
             eprintln!("SKIPPED gap_154 retail binary check: no Half-Life install found");
             return;
         };
@@ -6638,7 +6742,10 @@ mod tests {
             };
             checked += 1;
             let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
-            assert!(has(control), "positive control {control:?} missing in {path:?}");
+            assert!(
+                has(control),
+                "positive control {control:?} missing in {path:?}"
+            );
             for needle in [&b"v_dmg_pitch"[..], b"v_dmg_roll", b"v_dmg_time", b"v_kick"] {
                 assert!(!has(needle), "{path:?} unexpectedly contains {needle:?}");
             }
@@ -7273,14 +7380,21 @@ mod tests {
         assert_eq!(eye.angles.y, 90.0);
         // Overview main + chase inset: 100 units behind the player's eye along the spectator view.
         let chase = frame(6, 3, 1).expect("chase inset camera");
-        assert!((chase.eye - Vec3::new(400.0, 100.0, 33.0)).length() < 1e-3, "{:?}", chase.eye);
+        assert!(
+            (chase.eye - Vec3::new(400.0, 100.0, 33.0)).length() < 1e-3,
+            "{:?}",
+            chase.eye
+        );
         // No inset requested, the local player as target, a 3D main view or roaming: no scene.
         assert!(frame(5, 3, 0).is_none());
         // A map inset value over an overview main view is clamped to the chase inset (CheckSettings).
         assert_eq!(frame(5, 3, 3), Some(chase));
         assert_eq!(frame(5, 3, 4), Some(chase));
         assert!(frame(5, 1, 2).is_none(), "observing yourself has no inset");
-        assert!(frame(2, 3, 2).is_none(), "a 3D main view only carries a map inset");
+        assert!(
+            frame(2, 3, 2).is_none(),
+            "a 3D main view only carries a map inset"
+        );
         assert!(frame(5, 0, 2).is_none(), "roaming has no target");
     }
 
@@ -7765,7 +7879,11 @@ mod gap_141_conveyor_tests {
             gait.gait_movement
         };
         assert!(step(true) > 7.0, "origin delta: {}", step(true));
-        assert!((step(false) - 5.0).abs() < 1e-3, "velocity * dt: {}", step(false));
+        assert!(
+            (step(false) - 5.0).abs() < 1e-3,
+            "velocity * dt: {}",
+            step(false)
+        );
     }
 
     #[test]

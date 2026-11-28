@@ -3,18 +3,18 @@
 
 use std::collections::VecDeque;
 
-use cs_assets::bsp::{BspMap, BrushVolumeKind, SpawnPoint, SpawnTeam};
+use cs_assets::bsp::{BrushVolumeKind, BspMap, SpawnPoint, SpawnTeam};
 use cs_assets::materials::{MaterialTable, SurfaceMaterial};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::bots::{BotBrain, BotObservation, CLASSIC_BOT_NAMES, NavGraph, think_bot};
 use crate::grenades::{ActiveGrenade, GrenadeEvent, GrenadeKind, SmokeCloud, step_grenades};
-use crate::weapons::BulletState;
 use crate::pmove::{
     MoveInputCmd, MoveParams, PlayerMoveState, snap_spawn_to_floor, step_player_move,
 };
 use crate::trace::{BspCollision, HitGroup, Hull, raycast_player_hitboxes};
+use crate::weapons::BulletState;
 use crate::weapons::{
     TeamRestriction, WeaponId, WeaponInstance, WeaponSlot, apply_regamedll_kickback,
     compute_cs16_damage, compute_shot_spread, pm_drop_punch_angle,
@@ -87,8 +87,12 @@ impl PlayerModelSkin {
 
     pub fn for_team_index(team: SpawnTeam, idx: usize) -> Self {
         match team {
-            SpawnTeam::CounterTerrorist => [Self::Urban, Self::Sas, Self::Gsg9, Self::Gign][idx % 4],
-            SpawnTeam::Terrorist => [Self::Terror, Self::Leet, Self::Arctic, Self::Guerilla][idx % 4],
+            SpawnTeam::CounterTerrorist => {
+                [Self::Urban, Self::Sas, Self::Gsg9, Self::Gign][idx % 4]
+            }
+            SpawnTeam::Terrorist => {
+                [Self::Terror, Self::Leet, Self::Arctic, Self::Guerilla][idx % 4]
+            }
         }
     }
 }
@@ -176,7 +180,9 @@ impl PlayerState {
     }
 
     pub fn active_weapon_id(&self) -> WeaponId {
-        self.active_weapon().map(|w| w.id).unwrap_or(WeaponId::Knife)
+        self.active_weapon()
+            .map(|w| w.id)
+            .unwrap_or(WeaponId::Knife)
     }
 
     pub fn has_weapon(&self, id: WeaponId) -> bool {
@@ -189,7 +195,9 @@ impl PlayerState {
 
     pub fn forward_dir(&self) -> Vec3 {
         let yaw = (self.yaw_deg + self.punch_yaw).to_radians();
-        let pitch = (self.pitch_deg + self.punch_pitch).clamp(-89.0, 89.0).to_radians();
+        let pitch = (self.pitch_deg + self.punch_pitch)
+            .clamp(-89.0, 89.0)
+            .to_radians();
         Vec3::new(
             yaw.cos() * pitch.cos(),
             yaw.sin() * pitch.cos(),
@@ -1034,7 +1042,10 @@ impl MatchWorld {
             TeamRestriction::CounterTerrorist => team == SpawnTeam::CounterTerrorist,
         };
         if !team_ok {
-            return Err(format!("{} is not available for your team", spec.display_name));
+            return Err(format!(
+                "{} is not available for your team",
+                spec.display_name
+            ));
         }
         if money < spec.price {
             return Err(format!("Insufficient funds (${} needed)", spec.price));
@@ -1117,7 +1128,12 @@ impl MatchWorld {
         }
     }
 
-    pub fn push_chat(&mut self, sender: impl Into<String>, team: Option<SpawnTeam>, text: impl Into<String>) {
+    pub fn push_chat(
+        &mut self,
+        sender: impl Into<String>,
+        team: Option<SpawnTeam>,
+        text: impl Into<String>,
+    ) {
         self.chat.push(ChatMessage {
             sender: sender.into(),
             team,
@@ -1302,8 +1318,11 @@ impl MatchWorld {
                 if self.phase_timer <= 0.0 {
                     self.phase = RoundPhase::Live;
                     self.phase_timer = self.config.round_time_sec;
-                    let start_snd = ["radio/locknload.wav", "radio/letsgo.wav", "radio/moveout.wav"]
-                        [(self.round_number as usize) % 3];
+                    let start_snd = [
+                        "radio/locknload.wav",
+                        "radio/letsgo.wav",
+                        "radio/moveout.wav",
+                    ][(self.round_number as usize) % 3];
                     self.emit_sound(start_snd, None, 0.9);
                 }
             }
@@ -1534,11 +1553,12 @@ impl MatchWorld {
             self.players[idx].burst_timer -= dt;
             if self.players[idx].burst_timer <= 0.0 {
                 self.players[idx].burst_remaining -= 1;
-                self.players[idx].burst_timer = if self.players[idx].active_weapon_id() == WeaponId::Famas {
-                    crate::weapons::FAMAS_BURST_INTERVAL
-                } else {
-                    crate::weapons::GLOCK_BURST_INTERVAL
-                };
+                self.players[idx].burst_timer =
+                    if self.players[idx].active_weapon_id() == WeaponId::Famas {
+                        crate::weapons::FAMAS_BURST_INTERVAL
+                    } else {
+                        crate::weapons::GLOCK_BURST_INTERVAL
+                    };
                 self.fire_gun(pid, true);
             }
         }
@@ -1559,7 +1579,9 @@ impl MatchWorld {
                 // Shotguns (M3 / XM1014) can interrupt shell-by-shell reload by pressing fire!
                 if spec.shell_reload
                     && self.players[idx].reload_timer > 0.0
-                    && self.players[idx].active_weapon().is_some_and(|w| w.clip > 0)
+                    && self.players[idx]
+                        .active_weapon()
+                        .is_some_and(|w| w.clip > 0)
                 {
                     self.players[idx].reload_timer = 0.0;
                 }
@@ -1582,9 +1604,15 @@ impl MatchWorld {
                             // The first shot waits as long as the burst mode's cycle time says;
                             // the next two come at the weapon's burst interval.
                             let (interval, cooldown) = if wid == WeaponId::Famas {
-                                (crate::weapons::FAMAS_BURST_INTERVAL, crate::weapons::FAMAS_BURST_COOLDOWN)
+                                (
+                                    crate::weapons::FAMAS_BURST_INTERVAL,
+                                    crate::weapons::FAMAS_BURST_COOLDOWN,
+                                )
                             } else {
-                                (crate::weapons::GLOCK_BURST_INTERVAL, crate::weapons::GLOCK_BURST_COOLDOWN)
+                                (
+                                    crate::weapons::GLOCK_BURST_INTERVAL,
+                                    crate::weapons::GLOCK_BURST_COOLDOWN,
+                                )
                             };
                             p.burst_remaining = 2;
                             p.burst_timer = interval;
@@ -1707,11 +1735,7 @@ impl MatchWorld {
             let vel = p.mv.velocity;
             p.weapons.retain(|w| w.id != wid);
             p.active_slot = 0;
-            let fallback = p
-                .weapons
-                .first()
-                .map(|w| w.id)
-                .unwrap_or(WeaponId::Knife);
+            let fallback = p.weapons.first().map(|w| w.id).unwrap_or(WeaponId::Knife);
             p.select_weapon(fallback);
             (eye, dir, vel)
         };
@@ -1735,7 +1759,19 @@ impl MatchWorld {
 
     fn fire_gun(&mut self, shooter_id: u32, is_burst_followup: bool) {
         let rand_dir_u32 = self.next_rand_u64() as u32;
-        let (spec, silenced, burst_mode, eye, base_dir, horiz_speed, on_ground, ducking, zoom, shots_fired, team) = {
+        let (
+            spec,
+            silenced,
+            burst_mode,
+            eye,
+            base_dir,
+            horiz_speed,
+            on_ground,
+            ducking,
+            zoom,
+            shots_fired,
+            team,
+        ) = {
             let Some(p) = self.player_mut(shooter_id) else {
                 return;
             };
@@ -1819,10 +1855,18 @@ impl MatchWorld {
         }
 
         // The silencer and the Famas burst change the damage (and the M4A1's falloff).
-        let (damage, range_modifier) =
-            crate::weapons::shot_damage_and_range(spec.id, silenced, burst_mode, !is_burst_followup);
+        let (damage, range_modifier) = crate::weapons::shot_damage_and_range(
+            spec.id,
+            silenced,
+            burst_mode,
+            !is_burst_followup,
+        );
         let spread = compute_shot_spread(&spec, horiz_speed, on_ground, ducking, zoom, shots_fired);
-        let up_ref = if base_dir.z.abs() > 0.95 { Vec3::X } else { Vec3::Z };
+        let up_ref = if base_dir.z.abs() > 0.95 {
+            Vec3::X
+        } else {
+            Vec3::Z
+        };
         let right = base_dir.cross(up_ref).normalize();
         let up = right.cross(base_dir).normalize();
 
@@ -1830,7 +1874,15 @@ impl MatchWorld {
             let sx = (self.next_rand_f32() + self.next_rand_f32() - 1.0) * spread;
             let sy = (self.next_rand_f32() + self.next_rand_f32() - 1.0) * spread;
             let shot_dir = (base_dir + right * sx + up * sy).normalize();
-            self.trace_bullet_with_wallbang(shooter_id, team, eye, shot_dir, &spec, damage, range_modifier);
+            self.trace_bullet_with_wallbang(
+                shooter_id,
+                team,
+                eye,
+                shot_dir,
+                &spec,
+                damage,
+                range_modifier,
+            );
         }
     }
 
@@ -1894,7 +1946,11 @@ impl MatchWorld {
             }
 
             if let Some((vid, frac, hit_pos, hitgroup)) = best_player {
-                self.tracers.push(BulletTracer { start: src, end: hit_pos, remaining: 0.06 });
+                self.tracers.push(BulletTracer {
+                    start: src,
+                    end: hit_pos,
+                    remaining: 0.06,
+                });
                 let pass = bullet.hit(frac, false);
                 self.apply_damage(
                     shooter_id,
@@ -1911,7 +1967,11 @@ impl MatchWorld {
             }
 
             // The world, sky or the end of the range.
-            self.tracers.push(BulletTracer { start: src, end: wall_tr.end_pos, remaining: 0.06 });
+            self.tracers.push(BulletTracer {
+                start: src,
+                end: wall_tr.end_pos,
+                remaining: 0.06,
+            });
             if wall_tr.fraction >= 1.0 || wall_tr.hit_sky {
                 return;
             }
@@ -1957,7 +2017,8 @@ impl MatchWorld {
         );
 
         let headshot = hitgroup == HitGroup::Head;
-        let hit_helmet = headshot && self.players[v_idx].has_helmet && self.players[v_idx].armor > 0;
+        let hit_helmet =
+            headshot && self.players[v_idx].has_helmet && self.players[v_idx].armor > 0;
         self.players[v_idx].health -= hp_dmg.round() as i32;
         self.players[v_idx].armor = (self.players[v_idx].armor - armor_dmg.round() as i32).max(0);
         self.players[v_idx].damage_flash = 0.85;
@@ -2067,7 +2128,9 @@ impl MatchWorld {
         let can_plant = self.phase == RoundPhase::Live
             && self.planted_c4.is_none()
             && self.players[idx].mv.on_ground
-            && self.collision.is_in_bomb_target(self.players[idx].mv.origin);
+            && self
+                .collision
+                .is_in_bomb_target(self.players[idx].mv.origin);
 
         if holding && can_plant {
             self.players[idx].plant_progress += dt / C4_PLANT_TIME;
@@ -2216,7 +2279,11 @@ impl MatchWorld {
                     position: pos,
                     is_c4: false,
                 });
-                let owner_team = self.players.iter().find(|p| p.id == owner_id).map(|p| p.team);
+                let owner_team = self
+                    .players
+                    .iter()
+                    .find(|p| p.id == owner_id)
+                    .map(|p| p.team);
                 let targets: Vec<(u32, Vec3, SpawnTeam)> = self
                     .players
                     .iter()
@@ -2231,7 +2298,15 @@ impl MatchWorld {
                     }
                     let dmg = he_damage_at(pos, vpos);
                     if dmg > 0.0 {
-                        self.apply_damage(owner_id, vid, dmg, 1.0, HitGroup::Chest, "hegrenade", vpos);
+                        self.apply_damage(
+                            owner_id,
+                            vid,
+                            dmg,
+                            1.0,
+                            HitGroup::Chest,
+                            "hegrenade",
+                            vpos,
+                        );
                     }
                 }
             }
@@ -2266,7 +2341,10 @@ impl MatchWorld {
             return;
         };
         let wid = p.active_weapon_id();
-        if !matches!(wid.spec().slot, WeaponSlot::Primary | WeaponSlot::Secondary | WeaponSlot::C4) {
+        if !matches!(
+            wid.spec().slot,
+            WeaponSlot::Primary | WeaponSlot::Secondary | WeaponSlot::C4
+        ) {
             return;
         }
         let dropped = p.weapons.remove(p.active_slot);
@@ -2297,10 +2375,14 @@ impl MatchWorld {
             if w.position.distance(pos) < 48.0 {
                 let slot = w.id.spec().slot;
                 let can_take = match slot {
-                    WeaponSlot::C4 => team == SpawnTeam::Terrorist && !self.players[p_idx].has_weapon(WeaponId::C4),
-                    WeaponSlot::Primary | WeaponSlot::Secondary => {
-                        !self.players[p_idx].weapons.iter().any(|ew| ew.id.spec().slot == slot)
+                    WeaponSlot::C4 => {
+                        team == SpawnTeam::Terrorist
+                            && !self.players[p_idx].has_weapon(WeaponId::C4)
                     }
+                    WeaponSlot::Primary | WeaponSlot::Secondary => !self.players[p_idx]
+                        .weapons
+                        .iter()
+                        .any(|ew| ew.id.spec().slot == slot),
                     _ => false,
                 };
                 if can_take {
@@ -2447,8 +2529,7 @@ impl MatchWorld {
     }
 
     fn pick_spawn(&self, team: SpawnTeam, index: usize) -> (Vec3, f32) {
-        let team_spawns: Vec<&SpawnPoint> =
-            self.spawns.iter().filter(|s| s.team == team).collect();
+        let team_spawns: Vec<&SpawnPoint> = self.spawns.iter().filter(|s| s.team == team).collect();
         let chosen = if !team_spawns.is_empty() {
             team_spawns[index % team_spawns.len()]
         } else if let Some(any) = self.spawns.first() {
@@ -2564,7 +2645,8 @@ impl MatchWorld {
             }
 
             if d.open_frac > 0.001 {
-                self.door_offsets.push((d.model_index, d.travel * d.open_frac));
+                self.door_offsets
+                    .push((d.model_index, d.travel * d.open_frac));
             }
         }
     }
@@ -2587,7 +2669,9 @@ impl MatchWorld {
                     if dist > 64.0 && dist < 520.0 {
                         let dir = delta / dist;
                         let target = h.position + dir * 185.0 * dt;
-                        let tr = self.collision.trace_hull(h.position, target, Hull::Standing);
+                        let tr = self
+                            .collision
+                            .trace_hull(h.position, target, Hull::Standing);
                         if tr.fraction > 0.2 {
                             h.position = snap_spawn_to_floor(tr.end_pos, &self.collision);
                         }
@@ -2620,7 +2704,10 @@ impl MatchWorld {
             && self.hostages.iter().all(|h| !h.alive || h.rescued)
             && self.hostages.iter().any(|h| h.rescued)
         {
-            self.end_round(SpawnTeam::CounterTerrorist, "All Hostages have been rescued!");
+            self.end_round(
+                SpawnTeam::CounterTerrorist,
+                "All Hostages have been rescued!",
+            );
         }
     }
 
@@ -2677,26 +2764,47 @@ fn give_starting_loadout(p: &mut PlayerState) {
 fn footstep_sound_for_material(mat: SurfaceMaterial, rng: u64) -> &'static str {
     let idx = (rng as usize) % 4;
     match mat {
-        SurfaceMaterial::Dirt | SurfaceMaterial::Grass | SurfaceMaterial::Snow => {
-            ["player/pl_dirt1.wav", "player/pl_dirt2.wav", "player/pl_dirt3.wav", "player/pl_dirt4.wav"][idx]
-        }
-        SurfaceMaterial::Metal | SurfaceMaterial::Computer => {
-            ["player/pl_metal1.wav", "player/pl_metal2.wav", "player/pl_metal3.wav", "player/pl_metal4.wav"][idx]
-        }
-        SurfaceMaterial::Grate => {
-            ["player/pl_grate1.wav", "player/pl_grate2.wav", "player/pl_grate3.wav", "player/pl_grate4.wav"][idx]
-        }
-        SurfaceMaterial::Vent => {
-            ["player/pl_duct1.wav", "player/pl_duct2.wav", "player/pl_duct3.wav", "player/pl_duct4.wav"][idx]
-        }
-        SurfaceMaterial::Tile => {
-            ["player/pl_tile1.wav", "player/pl_tile2.wav", "player/pl_tile3.wav", "player/pl_tile4.wav"][idx]
-        }
-        SurfaceMaterial::Slosh => {
-            ["player/pl_slosh1.wav", "player/pl_slosh2.wav", "player/pl_slosh3.wav", "player/pl_slosh4.wav"][idx]
-        }
-        _ => {
-            ["player/pl_step1.wav", "player/pl_step2.wav", "player/pl_step3.wav", "player/pl_step4.wav"][idx]
-        }
+        SurfaceMaterial::Dirt | SurfaceMaterial::Grass | SurfaceMaterial::Snow => [
+            "player/pl_dirt1.wav",
+            "player/pl_dirt2.wav",
+            "player/pl_dirt3.wav",
+            "player/pl_dirt4.wav",
+        ][idx],
+        SurfaceMaterial::Metal | SurfaceMaterial::Computer => [
+            "player/pl_metal1.wav",
+            "player/pl_metal2.wav",
+            "player/pl_metal3.wav",
+            "player/pl_metal4.wav",
+        ][idx],
+        SurfaceMaterial::Grate => [
+            "player/pl_grate1.wav",
+            "player/pl_grate2.wav",
+            "player/pl_grate3.wav",
+            "player/pl_grate4.wav",
+        ][idx],
+        SurfaceMaterial::Vent => [
+            "player/pl_duct1.wav",
+            "player/pl_duct2.wav",
+            "player/pl_duct3.wav",
+            "player/pl_duct4.wav",
+        ][idx],
+        SurfaceMaterial::Tile => [
+            "player/pl_tile1.wav",
+            "player/pl_tile2.wav",
+            "player/pl_tile3.wav",
+            "player/pl_tile4.wav",
+        ][idx],
+        SurfaceMaterial::Slosh => [
+            "player/pl_slosh1.wav",
+            "player/pl_slosh2.wav",
+            "player/pl_slosh3.wav",
+            "player/pl_slosh4.wav",
+        ][idx],
+        _ => [
+            "player/pl_step1.wav",
+            "player/pl_step2.wav",
+            "player/pl_step3.wav",
+            "player/pl_step4.wav",
+        ][idx],
     }
 }

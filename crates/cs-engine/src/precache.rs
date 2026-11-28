@@ -541,7 +541,12 @@ fn attach_sequence_groups(
         let lower = path.to_ascii_lowercase();
         let bytes = loader(&path).or_else(|| (lower != path).then(|| loader(&lower)).flatten());
         let Some(bytes) = bytes else {
-            tracing::warn!(model = model_name, group, path, "sequence group file not found");
+            tracing::warn!(
+                model = model_name,
+                group,
+                path,
+                "sequence group file not found"
+            );
             continue;
         };
         if let Err(error) = model.attach_group(group, &bytes) {

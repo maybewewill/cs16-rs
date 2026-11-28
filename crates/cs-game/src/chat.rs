@@ -164,18 +164,8 @@ fn text_msg(dest: u8, msg: &str, params: &[&str]) -> CsUserMsg {
 fn is_mean_space(c: char) -> bool {
     matches!(
         c as u32,
-        0x0082
-            | 0x0083
-            | 0x00A0
-            | 0x034F
-            | 0x2000..=0x200D
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x2060
-            | 0x3000
-            | 0xFEFF
-            | 0xFFFC
+        0x0082 | 0x0083 | 0x00A0 | 0x034F | 0x2000
+            ..=0x200D | 0x2028 | 0x2029 | 0x202F | 0x2060 | 0x3000 | 0xFEFF | 0xFFFC
     )
 }
 
@@ -388,9 +378,7 @@ pub(crate) fn say_command(
     argv: &[String],
     team_only: bool,
 ) {
-    if eng.cvar_f32("sv_kz_mode") != 0.0
-        && argv.len() >= 2
-    {
+    if eng.cvar_f32("sv_kz_mode") != 0.0 && argv.len() >= 2 {
         let joined = argv[1..].join(" ");
         let trimmed = joined.trim().trim_matches('"');
         if trimmed.starts_with('/') && crate::kz::handle_command(g, eng, slot, trimmed, true) {
@@ -591,7 +579,10 @@ fn send_say_message(
     eng.send_usermsg(MsgDest::One(slot), &say_text(&line));
 
     if let Some(place) = place.filter(|_| format.ends_with("_Loc")) {
-        tracing::info!("{console}{sender_name} @ {place} : {line}", line = line.trim_end());
+        tracing::info!(
+            "{console}{sender_name} @ {place} : {line}",
+            line = line.trim_end()
+        );
     } else {
         tracing::info!("{console}{sender_name} : {line}", line = line.trim_end());
     }
@@ -720,7 +711,10 @@ mod tests {
         assert_eq!(chat_format(Ct, false, false), "#Cstrike_Chat_All");
         assert_eq!(chat_format(Ct, true, false), "#Cstrike_Chat_AllDead");
         assert_eq!(chat_format(Spectator, true, false), "#Cstrike_Chat_AllSpec");
-        assert_eq!(chat_format(Unassigned, true, false), "#Cstrike_Chat_AllDead");
+        assert_eq!(
+            chat_format(Unassigned, true, false),
+            "#Cstrike_Chat_AllDead"
+        );
         assert_eq!(chat_format(Ct, false, true), "#Cstrike_Chat_CT");
         assert_eq!(chat_format(Ct, true, true), "#Cstrike_Chat_CT_Dead");
         assert_eq!(chat_format(Terrorist, false, true), "#Cstrike_Chat_T");

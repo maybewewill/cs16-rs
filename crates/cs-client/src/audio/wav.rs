@@ -166,7 +166,10 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedWav, WavError> {
     let pcm = &pcm[..usable_bytes];
 
     let samples: Vec<f32> = match (tag, bits_per_sample) {
-        (1, 8) => pcm.iter().map(|&b| (f32::from(b) - 128.0) / 128.0).collect(),
+        (1, 8) => pcm
+            .iter()
+            .map(|&b| (f32::from(b) - 128.0) / 128.0)
+            .collect(),
         (1, 16) => pcm
             .as_chunks::<2>()
             .0
@@ -179,7 +182,11 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedWav, WavError> {
             .iter()
             .map(|c| {
                 let s = f32::from_le_bytes(*c);
-                if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+                if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
             })
             .collect(),
         _ => return Err(WavError::UnsupportedBitsPerSample(bits_per_sample)),

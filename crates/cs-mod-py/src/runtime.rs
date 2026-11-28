@@ -186,17 +186,13 @@ impl ModRuntime for PyModRuntime {
         permissions: Permissions,
         max_memory_bytes: usize,
     ) -> Result<Box<dyn ModInstance>, RuntimeError> {
-        let source = std::str::from_utf8(source_bytes)
-            .map_err(|e| RuntimeError::Compile(mod_id.to_string(), format!("invalid UTF-8: {e}")))?;
+        let source = std::str::from_utf8(source_bytes).map_err(|e| {
+            RuntimeError::Compile(mod_id.to_string(), format!("invalid UTF-8: {e}"))
+        })?;
         let file_name = format!("{mod_id}.py");
-        let inst = PyModInstance::from_source(
-            mod_id,
-            &file_name,
-            source,
-            permissions,
-            max_memory_bytes,
-        )
-        .map_err(|e| e.into_host_error(mod_id))?;
+        let inst =
+            PyModInstance::from_source(mod_id, &file_name, source, permissions, max_memory_bytes)
+                .map_err(|e| e.into_host_error(mod_id))?;
         Ok(Box::new(inst))
     }
 }
@@ -437,7 +433,9 @@ impl ModInstance for PyModInstance {
             }
             for cc in &self.vm.console_commands {
                 for name in &cc.commands {
-                    bridge.ops.push(EngineOp::RegisterCommand { name: name.clone() });
+                    bridge
+                        .ops
+                        .push(EngineOp::RegisterCommand { name: name.clone() });
                 }
             }
         }
@@ -697,8 +695,7 @@ impl ModInstance for PyModInstance {
 
                 // Sync mutable event field overrides back into HostBridge
                 let mut mutated = false;
-                if let Some(HeapObj::Native(NativeObjKind::Event(ev_obj))) =
-                    self.vm.heap.get(ev_id)
+                if let Some(HeapObj::Native(NativeObjKind::Event(ev_obj))) = self.vm.heap.get(ev_id)
                 {
                     if let Some(dmg) = ev_obj.mutated_damage {
                         bridge.override_f32 = Some(dmg);
@@ -779,10 +776,11 @@ impl ModInstance for PyModInstance {
             self.runtime_kind,
             ctx,
         );
-        let ret = match self
-            .vm
-            .call_callback_flexible(func, vec![PyVal::Int(i64::from(arg))], Some(&mut bridge))
-        {
+        let ret = match self.vm.call_callback_flexible(
+            func,
+            vec![PyVal::Int(i64::from(arg))],
+            Some(&mut bridge),
+        ) {
             Ok(v) => v,
             Err(err) => {
                 drop(bridge);
@@ -883,7 +881,10 @@ impl ModInstance for PyModInstance {
         if !ctx.event.str_args[0].is_empty() {
             args.push(PyVal::Str(ctx.event.str_args[0].clone()));
         }
-        let ret = match self.vm.call_callback_flexible(func, args, Some(&mut bridge)) {
+        let ret = match self
+            .vm
+            .call_callback_flexible(func, args, Some(&mut bridge))
+        {
             Ok(v) => v,
             Err(err) => {
                 drop(bridge);
@@ -1173,8 +1174,8 @@ def on_gwd(ev):
             .join("gamemodes")
             .join("multi_1v1.py");
         let src = std::fs::read_to_string(&mod_path).expect("read multi_1v1.py");
-        let manifest = synthesize_manifest_from_py("multi_1v1", "multi_1v1.py", &src)
-            .expect("manifest");
+        let manifest =
+            synthesize_manifest_from_py("multi_1v1", "multi_1v1.py", &src).expect("manifest");
         assert!(manifest.permissions.contains(Permission::Traces));
 
         let mut inst = PyModInstance::from_source(

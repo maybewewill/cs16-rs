@@ -678,7 +678,12 @@ fn check_properties(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
             } else {
                 0
             };
-            (p.fov, p.active_item.map_or(0, |w| w as i32), c4, p.has_defuser)
+            (
+                p.fov,
+                p.active_item.map_or(0, |w| w as i32),
+                c4,
+                p.has_defuser,
+            )
         })
     });
     let Some(p) = g

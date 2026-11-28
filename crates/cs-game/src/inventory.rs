@@ -798,7 +798,10 @@ pub(crate) fn remove_player_item(
     id: WeaponId,
 ) -> Option<WeaponSlotItem> {
     let ent = eng.client_edict(slot);
-    let bound_custom = g.custom_weapons.active_name_for(slot, id).map(str::to_string);
+    let bound_custom = g
+        .custom_weapons
+        .active_name_for(slot, id)
+        .map(str::to_string);
     let p = player_mut(g, slot)?;
     let (s, i) = p.find_item(id)?;
     if p.active_item == Some(id) {
@@ -994,7 +997,11 @@ pub(crate) fn on_spawn_equip(
         });
         cursor = eng.find_by_classname(Some(id), "game_player_equip");
     }
-    let defaults = if equip_found { is_vip } else { lost_items || is_vip };
+    let defaults = if equip_found {
+        is_vip
+    } else {
+        lost_items || is_vip
+    };
     if defaults {
         give_default_items(g, eng, slot);
     }
@@ -2480,9 +2487,7 @@ impl GameEntity for WorldWeapon {
         if g.players.first().is_none_or(Option::is_none) {
             return;
         }
-        let old_bomb_target = g.players[0]
-            .as_mut()
-            .and_then(|p| p.cur_bomb_target.take());
+        let old_bomb_target = g.players[0].as_mut().and_then(|p| p.cur_bomb_target.take());
         let (origin, speed, target) = eng.ent(id).map_or(
             (Vec3::ZERO, self.detonate_delay, self.defuse_target.clone()),
             |v| {
@@ -2746,8 +2751,7 @@ impl GameEntity for GamePlayerEquip {
                 | "avelocity" | "mins" | "maxs" | "size" | "view_ofs" | "movedir" => {}
                 _ => {
                     if self.items.len() < MAX_EQUIP {
-                        self.items
-                            .push((k.clone(), crate::menus::atoi(v).max(1)));
+                        self.items.push((k.clone(), crate::menus::atoi(v).max(1)));
                     }
                 }
             }

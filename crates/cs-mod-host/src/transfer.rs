@@ -8,7 +8,9 @@ use cs_mod_api::{
     ABI_VERSION, CMD_MOD_REQUEST, ClientModEntry, DEFAULT_FUEL_PER_FRAME, DEFAULT_MEMORY_BYTES,
     MOD_CHUNK_MAX_DATA, ManifestError, ModChunkPacket, ModManifest, ModManifestPacket, ModSide,
     Permission, Permissions, USERMSG_MOD_CHUNK, USERMSG_MOD_MANIFEST, is_valid_manifest_version,
-    is_valid_sha256_hex, manifest::{is_valid_http_host, is_valid_id}, sha256_hex,
+    is_valid_sha256_hex,
+    manifest::{is_valid_http_host, is_valid_id},
+    sha256_hex,
 };
 use cs_vfs::Vfs;
 use thiserror::Error;
@@ -146,11 +148,7 @@ impl ClientModTransfer {
 
     /// Registers a manifest packet along with a pre-validated `http_hosts` summary surfaced to the
     /// user before download approval.
-    pub fn on_manifest_with_http_hosts(
-        &mut self,
-        pkt: ModManifestPacket,
-        http_hosts: Vec<String>,
-    ) {
+    pub fn on_manifest_with_http_hosts(&mut self, pkt: ModManifestPacket, http_hosts: Vec<String>) {
         let mut normalized = Vec::with_capacity(http_hosts.len());
         for raw in http_hosts {
             let host = raw.trim().to_ascii_lowercase();
@@ -579,12 +577,7 @@ mod tests {
             },
         };
         let encoded = manifest_pkt.encode().expect("encode manifest packet");
-        assert!(transfer.ingest_usermsg(
-            USERMSG_MOD_MANIFEST,
-            &encoded,
-            client_host,
-            Some(vfs)
-        ));
+        assert!(transfer.ingest_usermsg(USERMSG_MOD_MANIFEST, &encoded, client_host, Some(vfs)));
         let mut offset = 0usize;
         while offset < bundle.len() {
             let end = (offset + MOD_CHUNK_MAX_DATA).min(bundle.len());
@@ -633,7 +626,9 @@ mod tests {
         );
         let errs = transfer.take_errors();
         assert_eq!(errs.len(), 1);
-        assert!(matches!(&errs[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("does not match")));
+        assert!(
+            matches!(&errs[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("does not match"))
+        );
         assert!(client_host.status("safe_hud").is_none());
         assert!(client_host.status("evil_hud").is_none());
         assert!(vfs.read_bytes("sprites/spoof.txt").is_err());
@@ -664,7 +659,9 @@ mod tests {
         );
         let errs2 = transfer2.take_errors();
         assert_eq!(errs2.len(), 1);
-        assert!(matches!(&errs2[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("exceed approved permissions")));
+        assert!(
+            matches!(&errs2[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("exceed approved permissions"))
+        );
         assert!(client_host2.status("safe_hud").is_none());
         assert!(vfs2.read_bytes("sprites/escalated.txt").is_err());
 
@@ -792,7 +789,9 @@ mod tests {
         ));
         let errs = transfer.take_errors();
         assert_eq!(errs.len(), 1);
-        assert!(matches!(&errs[0], TransferError::Unpack(id, msg) if id == "dup_hud" && msg.contains("duplicate")));
+        assert!(
+            matches!(&errs[0], TransferError::Unpack(id, msg) if id == "dup_hud" && msg.contains("duplicate"))
+        );
 
         // Approve pending entry 0 -> second approve or deny MUST return false (only pending targeted).
         assert!(transfer.approve("dup_hud"));
@@ -854,12 +853,7 @@ mod tests {
             offset: 0,
             data: wasm.clone(),
         };
-        transfer.ingest_usermsg(
-            USERMSG_MOD_CHUNK,
-            &chunk.encode().unwrap(),
-            &mut host,
-            None,
-        );
+        transfer.ingest_usermsg(USERMSG_MOD_CHUNK, &chunk.encode().unwrap(), &mut host, None);
         assert!(transfer.take_errors().is_empty());
         assert_eq!(transfer.entries[&0].buffer.len(), 0);
         assert_eq!(transfer.entries[&0].buffer.capacity(), 0);
@@ -999,7 +993,10 @@ mod tests {
         let pending_http = transfer.pending_http_host_approvals();
         assert_eq!(pending_http.len(), 1);
         assert_eq!(pending_http[0].mod_id, "web_hud");
-        assert_eq!(pending_http[0].http_hosts, vec!["api.example.com".to_string()]);
+        assert_eq!(
+            pending_http[0].http_hosts,
+            vec!["api.example.com".to_string()]
+        );
         assert_eq!(
             transfer.http_hosts_for("web_hud"),
             Some(["api.example.com".to_string()].as_slice())

@@ -26,7 +26,9 @@ use cs_engine::{EdictId, EngineApi, EntTrace, MoveFilter};
 use cs_sim::pm::math::angle_vectors;
 use glam::{Vec2, Vec3};
 
-use super::core::{CHAN_WEAPON, PlayerAnim, WeaponCtx, gun_position, precache_model, precache_sound};
+use super::core::{
+    CHAN_WEAPON, PlayerAnim, WeaponCtx, gun_position, precache_model, precache_sound,
+};
 use super::info::{WPNSTATE_SHIELD_DRAWN, WeaponId};
 use super::weapon::{Weapon, WeaponBehavior};
 use crate::bullets::{DMG_NEVERGIB, MultiDamage, apply_multi_damage, is_bsp_model, trace_attack};
@@ -185,13 +187,22 @@ impl Knife {
         let end = src + forward * distance;
         let mut tr = w.eng.trace_line(src, end, MoveFilter::Normal, Some(id));
         if tr.trace.fraction >= 1.0 {
-            tr = w.eng.trace_hull_ents(src, end, Hull::Crouched, MoveFilter::Normal, Some(id));
+            tr = w
+                .eng
+                .trace_hull_ents(src, end, Hull::Crouched, MoveFilter::Normal, Some(id));
             if tr.trace.fraction < 1.0 {
                 // Calculate the point of intersection of the line (or hull) and the object we
                 // hit: an approximation of the "best" intersection.
                 let hit = tr.ent.unwrap_or_else(|| w.eng.world());
                 if hit == w.eng.world() || is_bsp_model(w.eng, hit) {
-                    find_hull_intersection(w.eng, src, &mut tr, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX, id);
+                    find_hull_intersection(
+                        w.eng,
+                        src,
+                        &mut tr,
+                        VEC_DUCK_HULL_MIN,
+                        VEC_DUCK_HULL_MAX,
+                        id,
+                    );
                 }
             }
         }
@@ -205,7 +216,15 @@ impl Knife {
         let mut mm = MultiDamage::new(Some(WeaponId::Knife));
         mm.clear();
         trace_attack(
-            w.g, w.eng, hit, Some(shooter), &mut mm, damage, forward, tr, dmg::BULLET | DMG_NEVERGIB,
+            w.g,
+            w.eng,
+            hit,
+            Some(shooter),
+            &mut mm,
+            damage,
+            forward,
+            tr,
+            dmg::BULLET | DMG_NEVERGIB,
         );
         apply_multi_damage(w.g, w.eng, &mm, Some(shooter), Some(shooter));
     }
@@ -226,7 +245,13 @@ impl Knife {
             let pitch = w.random_long(0, 3) + 98;
             let id = w.edict();
             w.eng.emit_sound_flags(
-                id, i32::from(CHAN_ITEM), "weapons/knife_hitwall1.wav", 1.0, ATTN_NORM, 0, pitch,
+                id,
+                i32::from(CHAN_ITEM),
+                "weapons/knife_hitwall1.wav",
+                1.0,
+                ATTN_NORM,
+                0,
+                pitch,
             );
         }
     }
@@ -240,7 +265,8 @@ impl Knife {
             "weapons/knife_slash2.wav"
         };
         let id = w.edict();
-        w.eng.emit_sound_flags(id, i32::from(CHAN_WEAPON), sample, 1.0, ATTN_NORM, 0, 94);
+        w.eng
+            .emit_sound_flags(id, i32::from(CHAN_WEAPON), sample, 1.0, ATTN_NORM, 0, 94);
     }
 
     /// Whether `hit` is alive (`CBaseEntity::IsAlive`: `deadflag == DEAD_NO && health > 0`).
@@ -311,7 +337,11 @@ impl Knife {
             w.set_animation(PlayerAnim::Attack1);
 
             let fast = w.weapon.next_primary_attack + 0.4 < 0.0;
-            let damage = if fast { KNIFE_SWING_DAMAGE_FAST } else { KNIFE_SWING_DAMAGE };
+            let damage = if fast {
+                KNIFE_SWING_DAMAGE_FAST
+            } else {
+                KNIFE_SWING_DAMAGE
+            };
             Self::hurt(w, hit, &tr, damage, forward);
 
             // `pEntity->Classify() != CLASS_NONE && != CLASS_MACHINE` (`mp.dll` `0x10009127`):
@@ -320,7 +350,8 @@ impl Knife {
                 // Play thwack or smack sound.
                 let sample = knife_hit_sample(w.random_long(0, 3));
                 let id = w.edict();
-                w.eng.emit_sound(id, CHAN_WEAPON, sample, 1.0, ATTN_NORM, PITCH_NORM);
+                w.eng
+                    .emit_sound(id, CHAN_WEAPON, sample, 1.0, ATTN_NORM, PITCH_NORM);
                 if !Self::is_alive(w, hit) {
                     return true;
                 }
@@ -335,7 +366,11 @@ impl Knife {
     fn next_swing_anim(w: &mut WeaponCtx<'_, '_>) -> i32 {
         let n = w.weapon.swing;
         w.weapon.swing += 1;
-        if n % 2 == 0 { KNIFE_MIDATTACK1HIT } else { KNIFE_MIDATTACK2HIT }
+        if n % 2 == 0 {
+            KNIFE_MIDATTACK1HIT
+        } else {
+            KNIFE_MIDATTACK2HIT
+        }
     }
 
     /// `CKnife::Stab(fFirst)`: returns whether it hit. 65 damage, tripled when the victim is
@@ -394,7 +429,14 @@ impl Knife {
 
             if Self::is_flesh_target(w, hit) {
                 let id = w.edict();
-                w.eng.emit_sound(id, CHAN_WEAPON, "weapons/knife_stab.wav", 1.0, ATTN_NORM, PITCH_NORM);
+                w.eng.emit_sound(
+                    id,
+                    CHAN_WEAPON,
+                    "weapons/knife_stab.wav",
+                    1.0,
+                    ATTN_NORM,
+                    PITCH_NORM,
+                );
                 if !Self::is_alive(w, hit) {
                     return true;
                 }
@@ -436,7 +478,14 @@ impl WeaponBehavior for Knife {
     /// speed reset, the shield down; with a shield the shield knife.
     fn deploy(&mut self, w: &mut WeaponCtx<'_, '_>) -> bool {
         let id = w.edict();
-        w.eng.emit_sound(id, CHAN_ITEM, "weapons/knife_deploy1.wav", 0.3, 2.4, PITCH_NORM);
+        w.eng.emit_sound(
+            id,
+            CHAN_ITEM,
+            "weapons/knife_deploy1.wav",
+            0.3,
+            2.4,
+            PITCH_NORM,
+        );
         w.weapon.swing = 0;
         w.weapon.max_speed = KNIFE_MAX_SPEED;
         w.weapon.weapon_state &= !WPNSTATE_SHIELD_DRAWN;
@@ -451,7 +500,14 @@ impl WeaponBehavior for Knife {
                 true,
             )
         } else {
-            w.default_deploy(&*self, "models/v_knife.mdl", "models/p_knife.mdl", KNIFE_DRAW, "knife", true)
+            w.default_deploy(
+                &*self,
+                "models/v_knife.mdl",
+                "models/p_knife.mdl",
+                KNIFE_DRAW,
+                "knife",
+                true,
+            )
         }
     }
 

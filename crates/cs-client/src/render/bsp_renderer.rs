@@ -852,7 +852,12 @@ impl BspRenderer {
                 );
                 let scale = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("bsp_detail_scale"),
-                    contents: bytemuck::bytes_of(&[d.mapping.hscale, d.mapping.vscale, 0.0f32, 0.0]),
+                    contents: bytemuck::bytes_of(&[
+                        d.mapping.hscale,
+                        d.mapping.vscale,
+                        0.0f32,
+                        0.0,
+                    ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2297,7 +2302,10 @@ mod tests {
         assert_eq!(opaque, pvs[..2].to_vec());
         assert_eq!(translucent, pvs[2..].to_vec());
         assert_eq!(world_pass_of(RenderMode::AlphaTest), WorldPassKind::Opaque);
-        assert_eq!(world_pass_of(RenderMode::Additive), WorldPassKind::Translucent);
+        assert_eq!(
+            world_pass_of(RenderMode::Additive),
+            WorldPassKind::Translucent
+        );
     }
 
     #[test]
