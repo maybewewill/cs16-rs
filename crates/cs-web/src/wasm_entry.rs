@@ -1054,7 +1054,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let gamma = g.state.cvars.get_f32("gamma").clamp(1.8, 3.0);
     let texgamma = g.state.cvars.get_f32("texgamma").clamp(1.8, 3.0);
     let lightgamma = g.state.cvars.get_f32("lightgamma").clamp(1.8, 3.0);
-    let brightness = g.state.cvars.get_f32("brightness").clamp(0.0, 3.0);
+    let brightness = cs_client::world_range::effective_brightness(
+        g.state.cvars.get_f32("brightness"),
+        g.state.current_max_clients(),
+    );
     let debug_mode =
         if g.state.cvars.get_bool("r_lightmap") || g.state.cvars.get_bool("r_lightmap_only") {
             1.0

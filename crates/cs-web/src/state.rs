@@ -1012,6 +1012,17 @@ impl WebClientState {
         self.was_modal_open = self.any_modal_open();
     }
 
+    /// The slot count of the running game (`0` while idle or before `svc_serverinfo`).
+    pub fn current_max_clients(&self) -> u8 {
+        match &self.session {
+            SessionMode::Idle => 0,
+            SessionMode::Local { game, .. } => {
+                game.connection().server_info().map_or(0, |i| i.max_clients)
+            }
+            SessionMode::Remote { conn, .. } => conn.server_info().map_or(0, |i| i.max_clients),
+        }
+    }
+
     /// Returns `(movevars.zmax, movevars.wave_height)` once `svc_newmovevars` arrived.
     pub fn movevars_world_range(&self) -> Option<(f32, f32)> {
         match &self.session {

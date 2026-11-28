@@ -146,3 +146,35 @@ mod tests {
         assert_eq!(z_far_from_cvar(1.0), 4096.0);
     }
 }
+
+/// The `brightness` cvar as the renderer sees it: hw.dll `V_CheckGamma` (`0x10231470`) rewrites
+/// the cvar to `2.0` when it is above that with more than one client in the game
+/// (`sub_101D2BF0() > 1`), and otherwise keeps it inside `0.0..=100.0`. A non finite value is 0.
+pub fn effective_brightness(brightness: f32, max_clients: u8) -> f32 {
+    if !brightness.is_finite() {
+        return 0.0;
+    }
+    let mut value = brightness.clamp(0.0, 100.0);
+    if max_clients > 1 {
+        value = value.min(2.0);
+    }
+    value
+}
+
+#[cfg(test)]
+mod brightness_tests {
+    use super::effective_brightness;
+
+    #[test]
+    fn gap_160_brightness_is_capped_at_2_with_more_than_one_client_and_100_otherwise() {
+        // Singleplayer, demo playback and a server with no slots known yet (`max_clients() == 0`).
+        for solo in [0u8, 1] {
+            assert_eq!(effective_brightness(2.5, solo), 2.5);
+            assert_eq!(effective_brightness(250.0, solo), 100.0);
+        }
+        assert_eq!(effective_brightness(2.5, 2), 2.0);
+        assert_eq!(effective_brightness(1.5, 32), 1.5);
+        assert_eq!(effective_brightness(-1.0, 1), 0.0);
+        assert_eq!(effective_brightness(f32::NAN, 1), 0.0);
+    }
+}
