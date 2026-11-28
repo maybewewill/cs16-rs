@@ -290,19 +290,35 @@ impl CommandMenuUi {
 
                         match &item.action {
                             CommandMenuAction::Submenu(_) => {
-                                let ax = row_r.right() - (8.0 * sy).round();
-                                let ay = row_r.center().y;
-                                let aw = (3.5 * sy).round().max(3.0);
-                                let ah = (3.5 * sy).round().max(3.0);
-                                ui.painter().add(egui::Shape::convex_polygon(
-                                    vec![
-                                        Pos2::new(ax - aw, ay - ah),
-                                        Pos2::new(ax + aw * 0.4, ay),
-                                        Pos2::new(ax - aw, ay + ah),
-                                    ],
+                                let arrow_r = Rect::from_min_max(
+                                    Pos2::new(row_r.right() - (16.0 * sy).round(), row_r.top()),
+                                    row_r.max,
+                                );
+                                if !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                                    ui.painter(),
+                                    ctx,
+                                    runtime,
+                                    vfs,
+                                    screen_h,
+                                    sy,
+                                    arrow_r,
+                                    cs_assets::vgui_font::MarlettGlyph::ARROW_RIGHT,
                                     amber,
-                                    Stroke::NONE,
-                                ));
+                                ) {
+                                    let ax = row_r.right() - (8.0 * sy).round();
+                                    let ay = row_r.center().y;
+                                    let aw = (3.5 * sy).round().max(3.0);
+                                    let ah = (3.5 * sy).round().max(3.0);
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            Pos2::new(ax - aw, ay - ah),
+                                            Pos2::new(ax + aw * 0.4, ay),
+                                            Pos2::new(ax - aw, ay + ah),
+                                        ],
+                                        amber,
+                                        Stroke::NONE,
+                                    ));
+                                }
                                 if resp.hovered() || resp.clicked() {
                                     update_depth = Some((depth, *orig_idx));
                                     base_y = Some(row_r.top());

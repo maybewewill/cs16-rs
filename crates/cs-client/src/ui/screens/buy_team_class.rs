@@ -560,6 +560,9 @@ impl BuyClassTeamMenuUi {
                         );
                         draw_scrollbar_arrow(
                             ui,
+                            runtime,
+                            b.vfs,
+                            screen_h,
                             top_arrow,
                             border_col,
                             true,
@@ -567,6 +570,9 @@ impl BuyClassTeamMenuUi {
                         );
                         draw_scrollbar_arrow(
                             ui,
+                            runtime,
+                            b.vfs,
+                            screen_h,
                             bot_arrow,
                             border_col,
                             false,
@@ -915,8 +921,12 @@ fn draw_crisp_border(painter: &egui::Painter, rect: Rect, color: Color32) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_scrollbar_arrow(
     ui: &mut egui::Ui,
+    runtime: &mut VguiRuntime,
+    vfs: Option<&Vfs>,
+    screen_h: u32,
     rect: Rect,
     border_col: Color32,
     up: bool,
@@ -931,28 +941,43 @@ fn draw_scrollbar_arrow(
         *scroll_y = (*scroll_y + if up { -28.0 } else { 28.0 }).max(0.0);
     }
     draw_crisp_border(ui.painter(), rect, border_col);
-    let half_w = (rect.width() * 0.19).round().max(3.0);
-    let half_h = (rect.height() * 0.10).round().max(2.0);
-    let cx = rect.center().x.round();
-    let cy = rect.center().y.round();
-    let pts = if up {
-        vec![
-            Pos2::new(cx, cy - half_h),
-            Pos2::new(cx - half_w, cy + half_h),
-            Pos2::new(cx + half_w, cy + half_h),
-        ]
+    let col = Color32::from_rgb(176, 174, 174);
+    let glyph = if up {
+        cs_assets::vgui_font::MarlettGlyph::ARROW_UP
     } else {
-        vec![
-            Pos2::new(cx - half_w, cy - half_h),
-            Pos2::new(cx + half_w, cy - half_h),
-            Pos2::new(cx, cy + half_h),
-        ]
+        cs_assets::vgui_font::MarlettGlyph::ARROW_DOWN
     };
-    ui.painter().add(egui::Shape::convex_polygon(
-        pts,
-        Color32::from_rgb(176, 174, 174),
-        Stroke::NONE,
-    ));
+    if !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+        ui.painter(),
+        ui.ctx(),
+        runtime,
+        vfs,
+        screen_h,
+        1.0,
+        rect,
+        glyph,
+        col,
+    ) {
+        let half_w = (rect.width() * 0.19).round().max(3.0);
+        let half_h = (rect.height() * 0.10).round().max(2.0);
+        let cx = rect.center().x.round();
+        let cy = rect.center().y.round();
+        let pts = if up {
+            vec![
+                Pos2::new(cx, cy - half_h),
+                Pos2::new(cx - half_w, cy + half_h),
+                Pos2::new(cx + half_w, cy + half_h),
+            ]
+        } else {
+            vec![
+                Pos2::new(cx - half_w, cy - half_h),
+                Pos2::new(cx + half_w, cy - half_h),
+                Pos2::new(cx, cy + half_h),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

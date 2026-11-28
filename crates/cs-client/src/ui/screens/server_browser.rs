@@ -3058,26 +3058,44 @@ fn draw_server_browser_list(
     let tri_col = tc.palette.base_text;
     let tw = (3.5 * s).round().max(2.5);
     let th = (2.5 * s).round().max(2.0);
-    let uc = up_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(uc.x, uc.y - th * 0.6),
-            Pos2::new(uc.x + tw, uc.y + th * 0.6),
-            Pos2::new(uc.x - tw, uc.y + th * 0.6),
-        ],
+    if !crate::ui::vgui2::controls::paint_tracker_marlett_glyph(
+        p,
+        rt,
+        tc,
+        up_r,
+        cs_assets::vgui_font::MarlettGlyph::ARROW_UP,
         tri_col,
-        Stroke::NONE,
-    ));
-    let dc = dn_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(dc.x - tw, dc.y - th * 0.6),
-            Pos2::new(dc.x + tw, dc.y - th * 0.6),
-            Pos2::new(dc.x, dc.y + th * 0.6),
-        ],
+    ) {
+        let uc = up_r.center();
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(uc.x, uc.y - th * 0.6),
+                Pos2::new(uc.x + tw, uc.y + th * 0.6),
+                Pos2::new(uc.x - tw, uc.y + th * 0.6),
+            ],
+            tri_col,
+            Stroke::NONE,
+        ));
+    }
+    if !crate::ui::vgui2::controls::paint_tracker_marlett_glyph(
+        p,
+        rt,
+        tc,
+        dn_r,
+        cs_assets::vgui_font::MarlettGlyph::ARROW_DOWN,
         tri_col,
-        Stroke::NONE,
-    ));
+    ) {
+        let dc = dn_r.center();
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(dc.x - tw, dc.y - th * 0.6),
+                Pos2::new(dc.x + tw, dc.y - th * 0.6),
+                Pos2::new(dc.x, dc.y + th * 0.6),
+            ],
+            tri_col,
+            Stroke::NONE,
+        ));
+    }
     if ui
         .interact(up_r, list_id.with("up"), Sense::click())
         .clicked()

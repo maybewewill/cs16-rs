@@ -538,6 +538,45 @@ pub fn draw_tracker_button_rect(
 
 /// Paint a crisp 1-bit `Marlett` symbol glyph (`CLOSE`, `CHECK`, arrows) via `font_atlas`,
 /// returning `true` when the font glyph was rendered.
+pub fn paint_marlett_symbol_in_rect(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    rt: &mut VguiRuntime,
+    vfs: Option<&Vfs>,
+    screen_h: u32,
+    scale: f32,
+    rect: Rect,
+    ch: char,
+    color: Color32,
+) -> bool {
+    let fonts = rt.tracker_scheme.fonts.clone();
+    let has_marlett = fonts.resolve("Marlett", screen_h).is_some()
+        && vfs.is_some_and(|v| v.exists("resource/marlett.ttf"));
+    if !has_marlett {
+        return false;
+    }
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    let sz = rt.font_atlas.paint_text_with_scale(
+        painter,
+        ctx,
+        vfs,
+        &fonts,
+        "tracker",
+        "Marlett",
+        screen_h,
+        rect,
+        s,
+        color,
+        TextAlignment::Center,
+        false,
+        scale,
+    );
+    sz.x > 0.0 && sz.y > 0.0
+}
+
+/// Paint a crisp 1-bit `Marlett` symbol glyph (`CLOSE`, `CHECK`, arrows) via `font_atlas`,
+/// returning `true` when the font glyph was rendered.
 pub fn paint_tracker_marlett_glyph(
     painter: &egui::Painter,
     rt: &mut VguiRuntime,
@@ -546,30 +585,17 @@ pub fn paint_tracker_marlett_glyph(
     ch: char,
     color: Color32,
 ) -> bool {
-    let fonts = rt.tracker_scheme.fonts.clone();
-    let has_marlett = fonts.resolve("Marlett", tc.screen_h).is_some()
-        && tc.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"));
-    if !has_marlett {
-        return false;
-    }
-    let mut buf = [0u8; 4];
-    let s = ch.encode_utf8(&mut buf);
-    let sz = rt.font_atlas.paint_text_with_scale(
+    paint_marlett_symbol_in_rect(
         painter,
         tc.ctx,
+        rt,
         tc.vfs,
-        &fonts,
-        "tracker",
-        "Marlett",
         tc.screen_h,
-        rect,
-        s,
-        color,
-        TextAlignment::Center,
-        false,
         tc.scale,
-    );
-    sz.x > 0.0 && sz.y > 0.0
+        rect,
+        ch,
+        color,
+    )
 }
 
 pub fn draw_tracker_close_button(
@@ -809,20 +835,26 @@ pub fn draw_tracker_combo_box_rect(
         tc.scale,
     );
 
-    // Small downward triangle near right edge (as measured in original GameUI ComboBox).
-    let ax = (r.right() - 10.0 * tc.scale).round();
-    let ay = r.center().y.round();
-    let ah = (2.5 * tc.scale).round().max(2.0);
-    let aw = (3.5 * tc.scale).round().max(3.0);
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(ax - aw, ay - ah * 0.5),
-            Pos2::new(ax + aw, ay - ah * 0.5),
-            Pos2::new(ax, ay + ah),
-        ],
-        fg,
-        Stroke::NONE,
-    ));
+    // Retail GameUI ComboBox downward arrow (`Marlett` `'u'` / `'6'`), polygon fallback when `marlett.ttf` absent.
+    let arrow_r = Rect::from_min_max(
+        Pos2::new(r.right() - (18.0 * tc.scale).round(), r.top()),
+        r.max,
+    );
+    if !paint_tracker_marlett_glyph(p, rt, tc, arrow_r, MarlettGlyph::SMALL_ARROW_DOWN, fg) {
+        let ax = (r.right() - 10.0 * tc.scale).round();
+        let ay = r.center().y.round();
+        let ah = (2.5 * tc.scale).round().max(2.0);
+        let aw = (3.5 * tc.scale).round().max(3.0);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(ax - aw, ay - ah * 0.5),
+                Pos2::new(ax + aw, ay - ah * 0.5),
+                Pos2::new(ax, ay + ah),
+            ],
+            fg,
+            Stroke::NONE,
+        ));
+    }
 
     let mut changed = false;
     if is_open && enabled && !items.is_empty() {
@@ -1272,26 +1304,41 @@ pub fn draw_tracker_list_panel_rect(
             && sc == col_idx
         {
             let ac = Pos2::new(crect.right() - (8.0 * s).round(), crect.center().y);
-            let h = (2.5 * s).round().max(2.0);
-            let w = (3.5 * s).round().max(2.5);
-            let pts = if dir == ListSortDir::Ascending {
-                vec![
-                    Pos2::new(ac.x, ac.y - h),
-                    Pos2::new(ac.x + w, ac.y + h),
-                    Pos2::new(ac.x - w, ac.y + h),
-                ]
+            let arrow_glyph = if dir == ListSortDir::Ascending {
+                MarlettGlyph::SMALL_ARROW_UP
             } else {
-                vec![
-                    Pos2::new(ac.x - w, ac.y - h),
-                    Pos2::new(ac.x + w, ac.y - h),
-                    Pos2::new(ac.x, ac.y + h),
-                ]
+                MarlettGlyph::SMALL_ARROW_DOWN
             };
-            p.add(egui::Shape::convex_polygon(
-                pts,
+            let arrow_r = Rect::from_center_size(ac, Vec2::splat((12.0 * s).round().max(10.0)));
+            if !paint_tracker_marlett_glyph(
+                p,
+                rt,
+                tc,
+                arrow_r,
+                arrow_glyph,
                 tc.palette.bright_control_text,
-                Stroke::NONE,
-            ));
+            ) {
+                let h = (2.5 * s).round().max(2.0);
+                let w = (3.5 * s).round().max(2.5);
+                let pts = if dir == ListSortDir::Ascending {
+                    vec![
+                        Pos2::new(ac.x, ac.y - h),
+                        Pos2::new(ac.x + w, ac.y + h),
+                        Pos2::new(ac.x - w, ac.y + h),
+                    ]
+                } else {
+                    vec![
+                        Pos2::new(ac.x - w, ac.y - h),
+                        Pos2::new(ac.x + w, ac.y - h),
+                        Pos2::new(ac.x, ac.y + h),
+                    ]
+                };
+                p.add(egui::Shape::convex_polygon(
+                    pts,
+                    tc.palette.bright_control_text,
+                    Stroke::NONE,
+                ));
+            }
         }
         rt.font_atlas.paint_text_with_scale(
             p,
@@ -1422,26 +1469,30 @@ pub fn draw_tracker_list_panel_rect(
     let tri_col = tc.palette.base_text;
     let tw = (3.5 * s).round().max(2.5);
     let th = (2.5 * s).round().max(2.0);
-    let uc = up_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(uc.x, uc.y - th * 0.6),
-            Pos2::new(uc.x + tw, uc.y + th * 0.6),
-            Pos2::new(uc.x - tw, uc.y + th * 0.6),
-        ],
-        tri_col,
-        Stroke::NONE,
-    ));
-    let dc = dn_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(dc.x - tw, dc.y - th * 0.6),
-            Pos2::new(dc.x + tw, dc.y - th * 0.6),
-            Pos2::new(dc.x, dc.y + th * 0.6),
-        ],
-        tri_col,
-        Stroke::NONE,
-    ));
+    if !paint_tracker_marlett_glyph(p, rt, tc, up_r, MarlettGlyph::ARROW_UP, tri_col) {
+        let uc = up_r.center();
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(uc.x, uc.y - th * 0.6),
+                Pos2::new(uc.x + tw, uc.y + th * 0.6),
+                Pos2::new(uc.x - tw, uc.y + th * 0.6),
+            ],
+            tri_col,
+            Stroke::NONE,
+        ));
+    }
+    if !paint_tracker_marlett_glyph(p, rt, tc, dn_r, MarlettGlyph::ARROW_DOWN, tri_col) {
+        let dc = dn_r.center();
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(dc.x - tw, dc.y - th * 0.6),
+                Pos2::new(dc.x + tw, dc.y - th * 0.6),
+                Pos2::new(dc.x, dc.y + th * 0.6),
+            ],
+            tri_col,
+            Stroke::NONE,
+        ));
+    }
     let up_hit = ui.interact(up_r, list_id.with("up"), Sense::click());
     let dn_hit = ui.interact(dn_r, list_id.with("dn"), Sense::click());
     if up_hit.clicked() {
@@ -1651,5 +1702,64 @@ mod tests {
             frame(ev, &mut selected);
         }
         assert_eq!(selected, Some(2));
+    }
+
+    #[test]
+    fn gap_163_marlett_symbol_glyphs_render_from_retail_marlett_ttf() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::new();
+        rt.tracker_scheme =
+            cs_assets::scheme::VguiScheme::load(&vfs, "resource/TrackerScheme.res")
+                .expect("retail TrackerScheme.res");
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("gap_163_marlett"),
+        ));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(18.0));
+        for ch in [
+            MarlettGlyph::CLOSE,
+            MarlettGlyph::CHECK,
+            MarlettGlyph::ARROW_UP,
+            MarlettGlyph::ARROW_DOWN,
+            MarlettGlyph::ARROW_RIGHT,
+            MarlettGlyph::SMALL_ARROW_UP,
+            MarlettGlyph::SMALL_ARROW_DOWN,
+        ] {
+            assert!(
+                paint_marlett_symbol_in_rect(
+                    &p,
+                    &ctx,
+                    &mut rt,
+                    Some(&vfs),
+                    768,
+                    1.0,
+                    rect,
+                    ch,
+                    Color32::WHITE,
+                ),
+                "Marlett glyph {ch:?} must render from retail resource/marlett.ttf"
+            );
+        }
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert!(
+            out.shapes
+                .iter()
+                .all(|s| !matches!(s.shape, egui::epaint::Shape::Path(_))),
+            "Marlett glyphs must render as textured font quads, not geometric polygons"
+        );
     }
 }
