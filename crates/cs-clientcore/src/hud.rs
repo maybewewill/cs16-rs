@@ -1549,10 +1549,8 @@ impl ClientEffects {
                     );
                 }
                 EventFx::CreateSmoke { first: false, args } => {
-                    self.tempents.spawn_smoke_puff_tick(
-                        args.origin,
-                        args.angles,
-                        [args.fparam1, args.fparam2],
+                    self.tempents.spawn_smoke_follow_up(
+                        args,
                         SmokeCloudConfig {
                             light_smoke: args.bparam1 != 0,
                             max_smokepuffs: self.max_smokepuffs,

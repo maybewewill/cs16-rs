@@ -950,10 +950,11 @@ fn resolve(name: &str, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Eve
         // client.dll registers `events/createexplo.sc` with the very same handler as
         // `events/createsmoke.sc` (`0x100032a0`, table at `0x10012610`).
         "createexplo" | "createsmoke" => {
-            // `SG_Detonate` sets `iparam2 = 1, bparam2 = 0` for the burst; `SG_Smoke` sets
-            // `iparam2 = 4` (with `bparam2 = 6` truncated to `0` by the 1-bit wire delta).
+            // `0x100032A0`: only `iparam2 == 1` (`SG_Detonate`) is the ParticleMan burst;
+            // every other event, the `iparam2 = 4` ticks of `SG_Smoke` included, goes to the
+            // two `sub_100017D0` smoke sprites.
             return EventFx::CreateSmoke {
-                first: ev.args.bparam2 == 0 && ev.args.iparam2 != 4,
+                first: ev.args.iparam2 == 1,
                 args: ev.args,
             };
         }

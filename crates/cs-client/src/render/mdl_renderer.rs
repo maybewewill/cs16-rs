@@ -4044,7 +4044,7 @@ mod gap_149_bonemerge_tests {
         let bodypart = rd(&mdl, 208) as usize;
         let model_index = rd(&mdl, bodypart + 72) as usize;
         let rec: Vec<u8> = mdl[model_index..model_index + 112].to_vec();
-        while mdl.len() % 4 != 0 {
+        while !mdl.len().is_multiple_of(4) {
             mdl.push(0);
         }
         let new_index = mdl.len() as i32;
