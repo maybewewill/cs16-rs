@@ -435,6 +435,8 @@ pub struct AudioEngine {
     sentences_loaded: bool,
     dropped_commands: u64,
     mouths: Arc<MouthTable>,
+    /// `-nosound`: keeps the detached mixer consumer alive so queued commands are accepted.
+    _muted_keepalive: Option<OfflineAudioMixer>,
 }
 
 impl Default for AudioEngine {
@@ -480,7 +482,16 @@ impl AudioEngine {
             sentences_loaded: false,
             dropped_commands: 0,
             mouths,
+            _muted_keepalive: None,
         }
+    }
+
+    /// `-nosound`: an engine that never opens an OS audio device (commands are accepted and
+    /// mixed by a detached offline consumer that is kept alive but never pulled).
+    pub fn new_muted() -> Self {
+        let (mut engine, offline) = Self::new_offline();
+        engine._muted_keepalive = Some(offline);
+        engine
     }
 
     /// Creates a deterministic `(AudioEngine, OfflineAudioMixer)` pair with no OS audio device
@@ -508,6 +519,7 @@ impl AudioEngine {
             sentences_loaded: false,
             dropped_commands: 0,
             mouths,
+            _muted_keepalive: None,
         };
         (engine, offline)
     }

@@ -121,6 +121,24 @@ pub struct LaunchConfig {
     pub record_dir: Option<PathBuf>,
     pub record_frames: u32,
     pub record_fps: f32,
+    /// `-fullscreen` / `-windowed`: overrides the saved `fullscreen` cvar.
+    pub fullscreen: Option<bool>,
+    /// `-game <name|dir>`.
+    pub game: Option<String>,
+    /// `-nosound`: no audio device is opened.
+    pub no_sound: bool,
+    /// `-freq <hz>`: fullscreen refresh rate request.
+    pub freq: Option<u32>,
+    /// `-dev`: `developer 1`.
+    pub developer: bool,
+    /// `-nomousegrab`: never grab/hide the OS cursor (raw mouse look still works).
+    pub no_mouse_grab: bool,
+    /// `-noforcemaccel` / `-noforcemspd` / `-noforcemparms`: retail flags that stop the engine
+    /// from rewriting the OS pointer acceleration/speed/parameters. This client never touches
+    /// the OS pointer settings, so they are accepted and recorded only.
+    pub no_force_maccel: bool,
+    pub no_force_mspd: bool,
+    pub no_force_mparms: bool,
 }
 
 impl Default for LaunchConfig {
@@ -141,6 +159,15 @@ impl Default for LaunchConfig {
             record_dir: None,
             record_frames: 0,
             record_fps: 24.0,
+            fullscreen: None,
+            game: None,
+            no_sound: false,
+            freq: None,
+            developer: false,
+            no_mouse_grab: false,
+            no_force_maccel: false,
+            no_force_mspd: false,
+            no_force_mparms: false,
         }
     }
 }
@@ -169,9 +196,37 @@ struct HudFeeds {
     menu_since: Option<(f64, String)>,
     motd_shown: bool,
     motd_open: bool,
+    /// `CHud::m_flShotTime`: when the end-of-map `hud_takesshots` snapshot is due.
+    shot_time: Option<f64>,
+    shot_taken: bool,
 }
 
 impl HudFeeds {
+    /// `hud_takesshots`: once the map's intermission starts, wait one second and take exactly one
+    /// `snapshot` (`CHud::Think`: `m_flShotTime = time + 1.0`). Returns `true` when it is due.
+    fn intermission_shot_due(&mut self, intermission: bool, enabled: bool, now: f64) -> bool {
+        if !intermission {
+            self.shot_time = None;
+            self.shot_taken = false;
+            return false;
+        }
+        if !enabled || self.shot_taken {
+            return false;
+        }
+        match self.shot_time {
+            None => {
+                self.shot_time = Some(now + 1.0);
+                false
+            }
+            Some(t) if now >= t => {
+                self.shot_time = None;
+                self.shot_taken = true;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
     /// Moves the HUD's pickup queues into the timed history cards (`CHudHistory::AddToHistory`);
     /// each card lives `life` seconds (`hud_drawhistory_time`, retail default `5`).
     fn absorb_pickups(&mut self, hud: &mut HudState, now: f64, life: f64) {
@@ -458,6 +513,16 @@ impl Cs16App {
         // `autoexec.cfg` -> `userconfig.cfg`) from VFS + user config path, recursively
         // processing `EngineAction::ExecFile`.
         exec_startup_config_chain(&mut cvars, vfs.as_ref(), &config_path);
+        // Retail command-line flags override what `config.cfg` restored.
+        if let Some(fullscreen) = launch.fullscreen {
+            cvars.set("fullscreen", if fullscreen { "1" } else { "0" });
+        }
+        if launch.developer {
+            cvars.set("developer", "1");
+        }
+        if let Some(game) = &launch.game {
+            cvars.info(format!("Game directory: {game}"));
+        }
         cvars.clear_dirty();
 
         let mut menu_ui = MainMenuUi::default();
@@ -476,7 +541,11 @@ impl Cs16App {
             titles = TitlesTable::load(v);
         }
 
-        let mut audio = AudioEngine::new();
+        let mut audio = if launch.no_sound {
+            AudioEngine::new_muted()
+        } else {
+            AudioEngine::new()
+        };
         if let Some(v) = &vfs {
             audio.load_sentences(v);
         }
@@ -887,6 +956,28 @@ impl Cs16App {
         self.is_in_game() && !self.any_modal_open()
     }
 
+    /// `snapshot` / `screenshot` (F5): the next free `<map>NNNN.bmp` in the game directory
+    /// (retail `hw.dll` `"%s%04d.bmp"`), or the explicit path the command was given.
+    fn queue_snapshot(&mut self, custom_path: Option<String>) {
+        let path = custom_path.map(PathBuf::from).unwrap_or_else(|| {
+            let map = self
+                .session
+                .loaded_map()
+                .map(str::to_string)
+                .unwrap_or_else(|| "Snapshot".to_string());
+            let dir = self
+                .vfs
+                .as_ref()
+                .map(|v| v.root().join("cstrike"))
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(|| PathBuf::from("."));
+            next_snapshot_path(&dir, &map)
+        });
+        self.cvars
+            .info(format!("Wrote {}", path.display()));
+        self.pending_screenshot = Some(path);
+    }
+
     fn sync_cursor_capture(&mut self) {
         let want = self.wants_mouse_capture();
         if let Some(rt) = &mut self.runtime
@@ -894,11 +985,19 @@ impl Cs16App {
         {
             if let Some(win) = &rt.window {
                 if want {
-                    let grabbed = win
-                        .set_cursor_grab(CursorGrabMode::Locked)
-                        .or_else(|_| win.set_cursor_grab(CursorGrabMode::Confined));
+                    // `-nomousegrab`: raw mouse look keeps working but the OS cursor is neither
+                    // locked nor hidden.
+                    let no_grab = self.launch.no_mouse_grab;
+                    let grabbed = if no_grab {
+                        Ok(())
+                    } else {
+                        win.set_cursor_grab(CursorGrabMode::Locked)
+                            .or_else(|_| win.set_cursor_grab(CursorGrabMode::Confined))
+                    };
                     if grabbed.is_ok() {
-                        win.set_cursor_visible(false);
+                        if !no_grab {
+                            win.set_cursor_visible(false);
+                        }
                         rt.cursor_captured = true;
                     }
                 } else {
@@ -1398,7 +1497,9 @@ impl Cs16App {
         let pickup_life =
             f64::from(finite_or(self.cvars.get_f32("hud_drawhistory_time"), 5.0).clamp(0.0, 600.0));
         let feeds = &mut self.feeds;
+        let mut intermission = false;
         let _ = self.session.with_hud_mut(|hud| {
+            intermission = hud.intermission;
             let local_team = local_slot1
                 .and_then(|s| hud.players.get(&s))
                 .map(|p| p.team.as_str())
@@ -1497,6 +1598,13 @@ impl Cs16App {
                 hud.menu = None;
             }
         });
+        let takes_shots = self.cvars.get_bool("hud_takesshots");
+        if self
+            .feeds
+            .intermission_shot_due(intermission, takes_shots, now)
+        {
+            self.queue_snapshot(None);
+        }
         trim_feed(&mut self.feeds.deaths);
         trim_feed(&mut self.feeds.chat);
         trim_feed(&mut self.feeds.notify);
@@ -1610,15 +1718,7 @@ impl Cs16App {
                         self.sync_cursor_capture();
                     }
                     EngineAction::Connect(addr) => self.connect_remote(&addr),
-                    EngineAction::Screenshot(custom_path) => {
-                        let path = custom_path.map(PathBuf::from).unwrap_or_else(|| {
-                            let map = self.session.loaded_map().unwrap_or("menu");
-                            PathBuf::from(format!("screenshot_{map}_{}.png", self.frame_count))
-                        });
-                        self.cvars
-                            .info(format!("Capturing screenshot to {}...", path.display()));
-                        self.pending_screenshot = Some(path);
-                    }
+                    EngineAction::Screenshot(custom_path) => self.queue_snapshot(custom_path),
                     EngineAction::ActionInput { name, pressed } => {
                         if name == "commandmenu" {
                             self.command_menu_ui.set_open(pressed);
@@ -5344,7 +5444,28 @@ impl ApplicationHandler for Cs16App {
             .with_title("Counter-Strike")
             .with_inner_size(PhysicalSize::new(self.launch.width, self.launch.height));
         if self.cvars.get_bool("fullscreen") {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            // `-freq <hz>`: exclusive fullscreen at the requested refresh rate when the monitor
+            // offers that mode at the window size; otherwise borderless.
+            let exclusive = self.launch.freq.and_then(|hz| {
+                let monitor = event_loop
+                    .primary_monitor()
+                    .or_else(|| event_loop.available_monitors().next())?;
+                let handles: Vec<_> = monitor.video_modes().collect();
+                let modes: Vec<(u32, u32, u32)> = handles
+                    .iter()
+                    .map(|m| {
+                        let s = m.size();
+                        (s.width, s.height, m.refresh_rate_millihertz())
+                    })
+                    .collect();
+                let idx =
+                    pick_video_mode_index(&modes, self.launch.width, self.launch.height, hz)?;
+                handles.into_iter().nth(idx)
+            });
+            attrs = attrs.with_fullscreen(Some(match exclusive {
+                Some(mode) => Fullscreen::Exclusive(mode),
+                None => Fullscreen::Borderless(None),
+            }));
         }
         if let Some(icon) = load_window_icon(self.vfs.as_ref()) {
             attrs = attrs.with_window_icon(Some(icon));
@@ -5540,6 +5661,29 @@ fn mouse_button_to_goldsrc(button: MouseButton) -> Option<&'static str> {
 
 /// Map `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) to `wgpu::Backends` and construct a
 /// surface-backed [`Renderer`] without touching `render/mod.rs`.
+/// First `<dir>/<prefix>NNNN.bmp` (`NNNN` = `0000..=9999`) that does not exist yet; after
+/// `9999` the last name is reused (retail refuses to take more).
+fn next_snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
+    (0..10_000u32)
+        .map(|n| dir.join(format!("{prefix}{n:04}.bmp")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(format!("{prefix}9999.bmp")))
+}
+
+/// `-freq <hz>`: index of the video mode `(width, height, millihertz)` that matches the window
+/// size and is closest to `hz` (within 1.5 Hz), if any.
+fn pick_video_mode_index(modes: &[(u32, u32, u32)], w: u32, h: u32, hz: u32) -> Option<usize> {
+    let want = u64::from(hz) * 1000;
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, (mw, mh, _))| *mw == w && *mh == h)
+        .map(|(i, (_, _, mhz))| (i, u64::from(*mhz).abs_diff(want)))
+        .filter(|(_, d)| *d <= 1500)
+        .min_by_key(|(_, d)| *d)
+        .map(|(i, _)| i)
+}
+
 /// Open an already validated `http(s)` URL in the system browser (no shell involved).
 fn open_external_url(url: &str) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
