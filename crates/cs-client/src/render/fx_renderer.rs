@@ -421,9 +421,12 @@ impl FxRenderer {
             return self.textures[slot].as_ref().map(|_| slot);
         }
         let loaded = match GoldSrcSprite::load(vfs, &lower) {
-            Ok(spr) if !spr.frames.is_empty() => Some(
-                spr.frames
+            // One texture per top-level frame (`ent.frame` indexes entries, not images); a group
+            // shows its first image here (beam/tracer sprites are never animated groups).
+            Ok(spr) if !spr.entries.is_empty() => Some(
+                spr.entries
                     .iter()
+                    .filter_map(|e| spr.frames.get(e.first))
                     .map(|f| {
                         let view = upload_rgba_texture_mipmapped(
                             device,

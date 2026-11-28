@@ -228,10 +228,12 @@ pub enum EngineAction {
     OpenRadio(u8),
     /// `impulse <n>`: sent with the next usercmd (100 flashlight, 201 spray).
     Impulse(u8),
-    /// `mp3 <play|loop|stop> [file]`.
+    /// `mp3 <play|loop|playfile|loopfile|stop|pause|resume> [file]`.
     Mp3Command(Vec<String>),
-    /// `cd <play|loop|stop|off> [track]`.
+    /// `cd <play|loop|stop|off|pause|resume> [track]`.
     CdCommand(Vec<String>),
+    /// `httpstop`: abandons running HTTP FastDL transfers.
+    HttpStop,
     /// `play <file>` / `playvol <file> <vol>`.
     PlaySound {
         sample: String,
@@ -487,12 +489,13 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "mp3",
-        "Control MP3 background music playback (play/loop/stop)",
+        "Control MP3 background music playback (play/loop/playfile/loopfile/stop/pause/resume)",
     ),
     (
         "cd",
-        "Control CD/soundtrack track playback (play/loop/stop/off)",
+        "Control CD/soundtrack track playback (play/loop/stop/off/pause/resume)",
     ),
+    ("httpstop", "Stop HTTP FastDL downloads"),
     ("play", "Play a sound effect locally"),
     ("playvol", "Play a sound effect locally at specified volume"),
     ("spk", "Speak a sentences.txt / VOX phrase locally"),
@@ -1820,6 +1823,7 @@ impl CVarRegistry {
             "slot10" => actions.push(EngineAction::SelectSlot(10)),
             "mp3" => actions.push(EngineAction::Mp3Command(args.to_vec())),
             "cd" => actions.push(EngineAction::CdCommand(args.to_vec())),
+            "httpstop" => actions.push(EngineAction::HttpStop),
             "play" => {
                 if let Some(sample) = args.first() {
                     actions.push(EngineAction::PlaySound {

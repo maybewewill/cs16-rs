@@ -163,6 +163,9 @@ pub trait HttpFetcher: Send {
     fn start_fetch(&mut self, base_url: &str, rel_path: &str, is_bz2: bool) -> bool;
     fn poll_completed(&mut self) -> Vec<HttpFetchResult>;
     fn has_pending(&self) -> bool;
+    /// `httpstop`: abandons queued and running transfers (they complete with an `Err`, which makes
+    /// the resource manager fall back to the next mirror or the server's own download).
+    fn stop_all(&mut self) {}
 }
 
 /// Resource state of the current sign-on.
@@ -1125,5 +1128,45 @@ mod tests {
             m.batch_request_with_http(true, true, None).fatal.as_deref(),
             Some("models/req.mdl")
         );
+    }
+
+    #[test]
+    fn gap_159_https_download_location_reaches_the_fetcher_and_a_stopped_transfer_falls_back() {
+        let list = [entry(
+            res_type::MODEL,
+            "models/my model.mdl",
+            2,
+            10,
+            RES_FATALIFMISSING,
+        )];
+        let mut m = ResourceManager::default();
+        m.add_download_locations("https://cdn.example/cstrike").unwrap();
+        m.begin(&list, &[], 1).unwrap();
+        let mut files = WritableFiles::default();
+        m.estimate_missing(&files);
+
+        let mut http = MockHttp::default();
+        let out = m.batch_request_with_http(true, true, Some(&mut http));
+        assert!(out.dlfiles.is_empty(), "https is not skipped in favour of dlfile");
+        assert_eq!(http.started.len(), 1);
+        assert_eq!(http.started[0].0, "https://cdn.example/cstrike");
+        assert_eq!(http.started[0].1, "models/my model.mdl");
+
+        // `httpstop` makes every transfer fail: bz2, then raw, then the server's own download.
+        http.responses = vec![HttpFetchResult {
+            path: "models/my model.mdl".into(),
+            is_bz2: true,
+            data: Err("HTTP download stopped (httpstop)".into()),
+        }];
+        let _ = m.poll_http(&mut http, &mut files);
+        http.responses = vec![HttpFetchResult {
+            path: "models/my model.mdl".into(),
+            is_bz2: false,
+            data: Err("HTTP download stopped (httpstop)".into()),
+        }];
+        let _ = m.poll_http(&mut http, &mut files);
+        assert!(m.take_http_needs_fallback());
+        let fallback = m.batch_request_with_http(true, true, Some(&mut http));
+        assert_eq!(fallback.dlfiles, vec!["models/my model.mdl"]);
     }
 }

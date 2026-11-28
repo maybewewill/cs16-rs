@@ -117,6 +117,12 @@ export class WebAudioMixer {
             this.musicEntry.gain.gain.value = Math.min(Math.max(ev.volume ?? 0, 0), 1);
           }
           break;
+        case 'pause_music':
+          this._pauseMusic();
+          break;
+        case 'resume_music':
+          this._resumeMusic();
+          break;
         case 'stop_music':
           this._stopMusic();
           break;
@@ -280,7 +286,31 @@ export class WebAudioMixer {
     src.connect(gain);
     gain.connect(this.ctx.destination);
     src.start();
-    this.musicEntry = { src, gain };
+    this.musicEntry = { src, gain, buffer, loop: src.loop, startedAt: this.ctx.currentTime, offset: 0, paused: false };
+  }
+
+  // `mp3 pause` / `cd pause`: a BufferSource cannot pause, so remember the position and restart there.
+  _pauseMusic() {
+    const m = this.musicEntry;
+    if (!m || m.paused || !this.ctx) return;
+    const dur = m.buffer.duration || 1;
+    const played = m.offset + (this.ctx.currentTime - m.startedAt);
+    m.offset = m.loop ? played % dur : Math.min(played, dur);
+    m.paused = true;
+    try { m.src.stop(); } catch {}
+  }
+
+  _resumeMusic() {
+    const m = this.musicEntry;
+    if (!m || !m.paused || !this.ctx) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = m.buffer;
+    src.loop = m.loop;
+    src.connect(m.gain);
+    src.start(0, m.offset);
+    m.src = src;
+    m.startedAt = this.ctx.currentTime;
+    m.paused = false;
   }
 
   _stopMusic() {

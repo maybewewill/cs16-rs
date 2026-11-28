@@ -20,7 +20,7 @@ const FEAT_REFLECTIONS: u32 = 2u;
 const FEAT_GI: u32 = 4u;
 
 const Z_NEAR: f32 = 4.0;
-const Z_FAR: f32 = 16384.0;
+// The far plane comes from `u.depth_range.y` (`movevars.zmax`).
 
 // GoldSrc / Xash3D FWGS `TURBSCALE` and 256-entry `r_turbsin` for animated water ripples.
 const TURBSCALE: f32 = 40.74366543;
@@ -90,6 +90,7 @@ struct RtxUniforms {
     screen_frame: vec4<f32>,
     flags_counts: vec4<u32>,
     hidden_models: vec4<u32>,
+    depth_range: vec4<f32>,
     point_pos_rad: array<vec4<f32>, 8>,
     point_col_str: array<vec4<f32>, 8>,
 };
@@ -149,7 +150,7 @@ fn hash21(p: vec2<f32>) -> vec2<f32> {
 }
 
 fn linearize_depth(d: f32) -> f32 {
-    return (Z_NEAR * Z_FAR) / max(Z_FAR - d * (Z_FAR - Z_NEAR), 1e-4);
+    return (Z_NEAR * u.depth_range.y) / max(u.depth_range.y - d * (u.depth_range.y - Z_NEAR), 1e-4);
 }
 
 fn unproject_world(pixel_center: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -474,7 +475,7 @@ fn fs_rtx_trace(@builtin(position) frag_pos: vec4<f32>) -> TraceOut {
     let world_from_depth = unproject_world(frag_pos.xy, depth);
     let to_surf = world_from_depth - cam_pos;
     let t_depth = length(to_surf);
-    if t_depth < 0.5 || t_depth > Z_FAR {
+    if t_depth < 0.5 || t_depth > u.depth_range.y {
         return TraceOut(vec4<f32>(1.0, 1.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0));
     }
     let view_dir = to_surf / t_depth;

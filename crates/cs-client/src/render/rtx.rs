@@ -155,6 +155,8 @@ struct RtxUniforms {
     screen_frame: [f32; 4],
     flags_counts: [u32; 4],
     hidden_models: [u32; 4],
+    /// `x` = near plane, `y` = far plane (`movevars.zmax`) of the scene projection.
+    depth_range: [f32; 4],
     point_pos_rad: [[f32; 4]; 8],
     point_col_str: [[f32; 4]; 8],
 }
@@ -191,6 +193,8 @@ pub struct RtxFrameParams<'a> {
     pub lights: &'a GpuLightsUniform,
     pub hidden_models: [u32; 4],
     pub config: RtxConfig,
+    /// Far clip distance of the scene projection (`movevars.zmax` / `gl_zmax`).
+    pub z_far: f32,
 }
 
 fn pack_rgba8(r: f32, g: f32, b: f32, a: f32) -> u32 {
@@ -1524,6 +1528,7 @@ impl RtxRenderer {
                 scene.tri_count,
             ],
             hidden_models: params.hidden_models,
+            depth_range: [4.0, params.z_far.max(5.0), 0.0, 0.0],
             point_pos_rad,
             point_col_str,
         };
@@ -1834,7 +1839,7 @@ mod tests {
     fn gpu_struct_sizes_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<BvhNode>(), 32);
         assert_eq!(std::mem::size_of::<RtxTri>(), 96);
-        assert_eq!(std::mem::size_of::<RtxUniforms>(), 432);
+        assert_eq!(std::mem::size_of::<RtxUniforms>(), 448);
     }
 
     #[test]
