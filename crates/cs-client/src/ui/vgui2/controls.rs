@@ -36,6 +36,49 @@ pub struct VguiListPanelState {
     pub selected_row: Option<usize>,
 }
 
+/// Orders `a` and `b` the way a VGUI2 `ListPanel` column sort does: numerically when both cells
+/// parse as numbers, otherwise case-insensitively as text.
+fn list_cell_cmp(a: &[String], b: &[String], col: usize) -> std::cmp::Ordering {
+    let va = a.get(col).map(String::as_str).unwrap_or("");
+    let vb = b.get(col).map(String::as_str).unwrap_or("");
+    match (va.parse::<f64>(), vb.parse::<f64>()) {
+        (Ok(na), Ok(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+        _ => va.to_ascii_lowercase().cmp(&vb.to_ascii_lowercase()),
+    }
+}
+
+/// The display order (indices into `rows`) of a `ListPanel` sorted on `col` (`None` keeps the
+/// insertion order). The sort is stable, as retail's `qsort`-with-index-tiebreak is.
+pub fn list_sort_order(
+    rows: &[Vec<String>],
+    sort: Option<(usize, ListSortDir)>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    if let Some((col, dir)) = sort {
+        order.sort_by(|&a, &b| {
+            let ord = list_cell_cmp(&rows[a], &rows[b], col);
+            match dir {
+                ListSortDir::Ascending => ord,
+                ListSortDir::Descending => ord.reverse(),
+            }
+        });
+    }
+    order
+}
+
+/// Header click: a new column sorts ascending, the same column toggles ascending/descending.
+pub fn next_list_sort(
+    current: Option<(usize, ListSortDir)>,
+    clicked_col: usize,
+) -> (usize, ListSortDir) {
+    match current {
+        Some((c, ListSortDir::Ascending)) if c == clicked_col => {
+            (clicked_col, ListSortDir::Descending)
+        }
+        _ => (clicked_col, ListSortDir::Ascending),
+    }
+}
+
 impl VguiListPanelState {
     pub fn sort_by(&mut self, col: usize) {
         if col >= self.columns.len() {
@@ -1189,13 +1232,67 @@ pub fn draw_tracker_list_panel_rect(
         Vec2::new((inner.width() - sb_w).max(20.0), hdr_h),
     );
     let fonts = rt.tracker_scheme.fonts.clone();
+    let list_id = ui.make_persistent_id(id_salt);
+    let sort_id = list_id.with("sort");
+    let mut sort: Option<(usize, ListSortDir)> = tc
+        .ctx
+        .data(|d| d.get_temp::<(usize, bool)>(sort_id))
+        .map(|(c, asc)| {
+            (
+                c,
+                if asc {
+                    ListSortDir::Ascending
+                } else {
+                    ListSortDir::Descending
+                },
+            )
+        });
     let mut col_x = hdr_rect.left() + (6.0 * s).round();
-    for (title, w_unscaled) in columns {
+    for (col_idx, (title, w_unscaled)) in columns.iter().enumerate() {
         let cw = (*w_unscaled * s).round();
         let crect = Rect::from_min_size(
             Pos2::new(col_x, hdr_rect.top() - 1.0),
             Vec2::new(cw, hdr_h + 2.0),
         );
+        // Retail `ListPanel` sorts on header click (ascending, then descending on a repeat).
+        let hdr_hit = ui.interact(crect, list_id.with(("hdr", col_idx)), Sense::click());
+        if hdr_hit.clicked() {
+            sort = Some(next_list_sort(sort, col_idx));
+            tc.ctx.data_mut(|d| {
+                d.insert_temp(
+                    sort_id,
+                    (
+                        sort.map_or(0, |(c, _)| c),
+                        sort.is_none_or(|(_, dir)| dir == ListSortDir::Ascending),
+                    ),
+                )
+            });
+        }
+        if let Some((sc, dir)) = sort
+            && sc == col_idx
+        {
+            let ac = Pos2::new(crect.right() - (8.0 * s).round(), crect.center().y);
+            let h = (2.5 * s).round().max(2.0);
+            let w = (3.5 * s).round().max(2.5);
+            let pts = if dir == ListSortDir::Ascending {
+                vec![
+                    Pos2::new(ac.x, ac.y - h),
+                    Pos2::new(ac.x + w, ac.y + h),
+                    Pos2::new(ac.x - w, ac.y + h),
+                ]
+            } else {
+                vec![
+                    Pos2::new(ac.x - w, ac.y - h),
+                    Pos2::new(ac.x + w, ac.y - h),
+                    Pos2::new(ac.x, ac.y + h),
+                ]
+            };
+            p.add(egui::Shape::convex_polygon(
+                pts,
+                tc.palette.bright_control_text,
+                Stroke::NONE,
+            ));
+        }
         rt.font_atlas.paint_text_with_scale(
             p,
             tc.ctx,
@@ -1216,7 +1313,7 @@ pub fn draw_tracker_list_panel_rect(
 
     let body_rect = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + hdr_h), inner.max);
     let mut double_clicked = None;
-    let list_id = ui.make_persistent_id(id_salt);
+    let order = list_sort_order(rows, sort);
     let scroll_id = list_id.with("scroll_off");
     let visible_rows = ((body_rect.height() / row_h).floor() as usize).max(1);
     let max_off = rows.len().saturating_sub(visible_rows);
@@ -1250,10 +1347,12 @@ pub fn draw_tracker_list_panel_rect(
         Pos2::new(body_rect.right() - sb_w, body_rect.bottom()),
     ));
     for vis_idx in 0..=visible_rows {
-        let r_idx = scroll_off + vis_idx;
-        if r_idx >= rows.len() {
+        let disp_idx = scroll_off + vis_idx;
+        if disp_idx >= rows.len() {
             break;
         }
+        // `selected_row` and the returned double-click are indices into `rows`, not display rows.
+        let r_idx = order[disp_idx];
         let ry = body_rect.top() + vis_idx as f32 * row_h;
         let row_r = Rect::from_min_size(
             Pos2::new(body_rect.left(), ry),
@@ -1451,4 +1550,106 @@ pub fn draw_tracker_radio_button_rect(
         s,
     );
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Vec<Vec<String>> {
+        [("b", "10"), ("a", "9"), ("c", "100")]
+            .iter()
+            .map(|(n, v)| vec![(*n).to_string(), (*v).to_string()])
+            .collect()
+    }
+
+    #[test]
+    fn gap_162_list_header_click_sorts_ascending_then_toggles_descending() {
+        let r = rows();
+        assert_eq!(list_sort_order(&r, None), [0, 1, 2]);
+        let first = next_list_sort(None, 0);
+        assert_eq!(first, (0, ListSortDir::Ascending));
+        assert_eq!(list_sort_order(&r, Some(first)), [1, 0, 2]); // a b c
+        let second = next_list_sort(Some(first), 0);
+        assert_eq!(second, (0, ListSortDir::Descending));
+        assert_eq!(list_sort_order(&r, Some(second)), [2, 0, 1]); // c b a
+        // Another column starts ascending again, numerically (9 < 10 < 100).
+        let other = next_list_sort(Some(second), 1);
+        assert_eq!(other, (1, ListSortDir::Ascending));
+        assert_eq!(list_sort_order(&r, Some(other)), [1, 0, 2]);
+    }
+
+    #[test]
+    fn gap_162_list_panel_header_click_reorders_rows_and_keeps_original_indices() {
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::new();
+        let palette = VguiPalette::from(cs_assets::scheme::VguiColors::default());
+        let data = rows();
+        let list = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0));
+        let mut selected: Option<usize> = None;
+        let mut frame = |events: Vec<egui::Event>, selected: &mut Option<usize>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let c = ui.ctx().clone();
+                let tc = TrackerCtx {
+                    ctx: &c,
+                    vfs: None,
+                    palette,
+                    screen_h: 480,
+                    scale: 1.0,
+                };
+                draw_tracker_list_panel_rect(
+                    ui,
+                    &mut rt,
+                    &tc,
+                    "t_list",
+                    list,
+                    &[("Name", 120.0), ("Value", 60.0)],
+                    &data,
+                    selected,
+                );
+            });
+            out.textures_delta.clear();
+        };
+        let click = |pos: Pos2| {
+            [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ]
+        };
+        frame(vec![], &mut selected);
+        // Click the "Name" header, then the first body row: it must be row "a" (index 1).
+        for ev in click(Pos2::new(40.0, 20.0)) {
+            frame(ev, &mut selected);
+        }
+        frame(vec![], &mut selected);
+        for ev in click(Pos2::new(40.0, 10.0 + 1.0 + 22.0 + 9.0)) {
+            frame(ev, &mut selected);
+        }
+        assert_eq!(selected, Some(1), "first sorted row is 'a' = original index 1");
+        // Second header click -> descending: the first row is now "c" (index 2).
+        for ev in click(Pos2::new(40.0, 20.0)) {
+            frame(ev, &mut selected);
+        }
+        frame(vec![], &mut selected);
+        for ev in click(Pos2::new(40.0, 10.0 + 1.0 + 22.0 + 9.0)) {
+            frame(ev, &mut selected);
+        }
+        assert_eq!(selected, Some(2));
+    }
 }

@@ -363,6 +363,17 @@ impl VguiTrueTypeFont {
         (target * (target / cell)).clamp(target * 0.72, target * 1.35)
     }
 
+    /// The GDI cell height (`tmHeight`, what `Surface::GetFontTall` reports) of this face rendered
+    /// at an em of `ppem` pixels: hinted `round(ascent) + round(|descent|)` — i.e. how many
+    /// scheme-`tall` pixels a given em size occupies for this particular family.
+    pub fn cell_height_at_ppem(&self, ppem: f32) -> f32 {
+        // `PxScale` in ab_glyph is the *cell* height, so scale the unscaled hhea metrics by the
+        // em size explicitly: `px = font_units * ppem / unitsPerEm`.
+        let upem = self.font.units_per_em().unwrap_or(2048.0).max(1.0);
+        let k = ppem.max(1.0) / upem;
+        (self.font.ascent_unscaled() * k).round() - (self.font.descent_unscaled() * k).round()
+    }
+
     /// Effective synthetic bold embolden width (`0` when the loaded face is already natively bold).
     fn effective_embolden(&self, opts: &RasterizeOptions) -> i32 {
         i32::from(opts.synthetic_bold && !self.native_bold)

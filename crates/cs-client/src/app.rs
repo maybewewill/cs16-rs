@@ -1154,9 +1154,24 @@ impl Cs16App {
         self.config_path.with_file_name("voice_ban.dt")
     }
 
-    /// `ServerBrowser.vdf` (favourites) lives next to the config file.
-    fn favorites_path(&self) -> PathBuf {
-        self.config_path.with_file_name("ServerBrowser.vdf")
+    /// Retail `platform/config/ServerBrowser.vdf` (active tab + filters only), emulated next to
+    /// the config file.
+    fn server_browser_config_path(&self) -> PathBuf {
+        self.config_path
+            .with_file_name("platform")
+            .join("config")
+            .join("ServerBrowser.vdf")
+    }
+
+    /// Steam's `userdata/<accountid>/7/remote/serverbrowser_hist.vdf` (favourites + history),
+    /// emulated for account 0 next to the config file.
+    fn server_lists_path(&self) -> PathBuf {
+        self.config_path
+            .with_file_name("userdata")
+            .join("0")
+            .join("7")
+            .join("remote")
+            .join("serverbrowser_hist.vdf")
     }
 
     /// Loads the favourites once, persists them after every change, and opens
@@ -1164,16 +1179,20 @@ impl Cs16App {
     fn service_server_browser(&mut self) {
         if !self.favorites_loaded {
             self.favorites_loaded = true;
-            if let Ok(text) = std::fs::read_to_string(self.favorites_path()) {
-                self.menu_ui.server_browser.load_favorites_vdf(&text);
+            if let Ok(text) = std::fs::read_to_string(self.server_browser_config_path()) {
+                self.menu_ui.server_browser.load_config_vdf(&text);
+            }
+            if let Ok(text) = std::fs::read_to_string(self.server_lists_path()) {
+                self.menu_ui.server_browser.load_server_lists_vdf(&text);
             }
         }
+        if self.menu_ui.server_browser.take_config_dirty() {
+            let text = self.menu_ui.server_browser.config_vdf();
+            self.write_browser_file(self.server_browser_config_path(), &text);
+        }
         if self.menu_ui.server_browser.take_favorites_dirty() {
-            let text = self.menu_ui.server_browser.favorites_vdf();
-            if let Err(err) = std::fs::write(self.favorites_path(), text) {
-                self.cvars
-                    .error(format!("Failed to write ServerBrowser.vdf: {err}"));
-            }
+            let text = self.menu_ui.server_browser.server_lists_vdf();
+            self.write_browser_file(self.server_lists_path(), &text);
         }
         if let Some(addr) = self.menu_ui.server_browser.take_password_request() {
             self.password_ui.target_addr = addr;
@@ -1181,6 +1200,16 @@ impl Cs16App {
             self.password_ui.open = true;
         }
         self.menu_ui.server_browser.modal_open = self.password_ui.open;
+    }
+
+    fn write_browser_file(&mut self, path: PathBuf, text: &str) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(err) = std::fs::write(&path, text) {
+            self.cvars
+                .error(format!("Failed to write {}: {err}", path.display()));
+        }
     }
 
     fn save_config(&mut self) {

@@ -26,6 +26,10 @@ use cs_proto48::query::{
 use cs_vfs::Vfs;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
+use crate::ui::screens::server_browser_store::{
+    FILTER_KEYS, FILTER_PAGES, Kv, StoredServer, default_server_browser_config, parse_server_lists,
+    serialize_server_lists,
+};
 use crate::ui::vgui_theme::VguiPalette;
 use crate::ui::vgui2::controls::{ListColumn, VguiListPanelState};
 use crate::ui::vgui2::{
@@ -374,6 +378,13 @@ pub struct ServerBrowserUi {
     favorites_dirty: bool,
     /// A modal (the password dialog) is open above the browser: Escape belongs to it.
     pub modal_open: bool,
+    /// Unix seconds each address was last joined (`LastPlayed` of `serverbrowser_hist.vdf`).
+    last_played: HashMap<String, u64>,
+    /// The retail `ServerBrowser.vdf` tree (`gamelist` + per-page `Filters`).
+    config: Kv,
+    config_tab: ServerBrowserTab,
+    config_snapshot: (u32, bool, bool, bool, bool, SecureFilter, bool),
+    config_dirty: bool,
 }
 
 impl Default for ServerBrowserUi {
@@ -431,7 +442,26 @@ impl Default for ServerBrowserUi {
             password_request: None,
             favorites_dirty: false,
             modal_open: false,
+            last_played: HashMap::new(),
+            config: default_server_browser_config(),
+            config_tab: ServerBrowserTab::Internet,
+            config_snapshot: (0, false, false, false, false, SecureFilter::All, false),
+            config_dirty: false,
         }
+    }
+}
+
+/// Seconds since the Unix epoch (0 where the platform has no clock, i.e. wasm).
+fn unix_now() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
     }
 }
 
@@ -523,76 +553,200 @@ impl ServerBrowserUi {
         removed
     }
 
-    /// True once after the favourites changed; the host then persists [`favorites_vdf`](Self::favorites_vdf).
+    /// True once after the favourites or history changed; the host then persists
+    /// [`server_lists_vdf`](Self::server_lists_vdf).
     pub fn take_favorites_dirty(&mut self) -> bool {
         std::mem::take(&mut self.favorites_dirty)
     }
 
-    /// The favourites as a KeyValues `"Favorites"` block (`ServerBrowser.vdf` style).
-    pub fn favorites_vdf(&self) -> String {
-        let q = |v: &str| v.replace('"', "'");
-        let mut out = String::from("\"Favorites\"\n{\n");
-        for (i, f) in self.favorites.iter().enumerate() {
-            out.push_str(&format!(
-                "\t\"{i}\"\n\t{{\n\t\t\"address\"\t\"{}\"\n\t\t\"name\"\t\"{}\"\n\t\t\"game\"\t\"{}\"\n\t\t\"map\"\t\"{}\"\n\t\t\"password\"\t\"{}\"\n\t}}\n",
-                q(&f.addr),
-                q(&f.name),
-                q(&f.game),
-                q(&f.map),
-                u8::from(f.password)
-            ));
+    fn stored(&self, e: &ServerBrowserEntry) -> StoredServer {
+        StoredServer {
+            name: if e.name.is_empty() {
+                e.addr.clone()
+            } else {
+                e.name.clone()
+            },
+            address: e.addr.clone(),
+            last_played: self.last_played.get(&e.addr).copied().unwrap_or(0),
         }
-        out.push_str("}\n");
-        out
     }
 
-    /// Replaces the favourites with those of a [`favorites_vdf`](Self::favorites_vdf) text.
-    pub fn load_favorites_vdf(&mut self, text: &str) {
-        let mut list = Vec::new();
-        let mut cur: Option<ServerBrowserEntry> = None;
-        for line in text.lines() {
-            let toks: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-            match toks.as_slice() {
-                [idx] if idx.chars().all(|c| c.is_ascii_digit()) && !idx.is_empty() => {
-                    cur = Some(ServerBrowserEntry {
-                        addr: String::new(),
-                        name: String::new(),
-                        game: "Counter-Strike".into(),
-                        map: String::new(),
-                        players: 0,
-                        max_players: 0,
-                        ping_ms: 0,
-                        password: false,
-                        vac: false,
-                        spectate_port: false,
-                    });
-                }
-                [k, v] => {
-                    if let Some(e) = cur.as_mut() {
-                        match *k {
-                            "address" => e.addr = (*v).to_string(),
-                            "name" => e.name = (*v).to_string(),
-                            "game" => e.game = (*v).to_string(),
-                            "map" => e.map = (*v).to_string(),
-                            "password" => e.password = *v == "1",
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {
-                    if line.trim() == "}"
-                        && let Some(e) = cur.take()
-                        && !e.addr.is_empty()
-                        && !list.iter().any(|x: &ServerBrowserEntry| x.addr == e.addr)
-                    {
-                        list.push(e);
-                    }
-                }
-            }
+    /// Favourites + history as the Steam client writes them (`serverbrowser_hist.vdf`).
+    pub fn server_lists_vdf(&self) -> String {
+        let fav: Vec<StoredServer> = self.favorites.iter().map(|e| self.stored(e)).collect();
+        let hist: Vec<StoredServer> = self.history.iter().map(|e| self.stored(e)).collect();
+        serialize_server_lists(&fav, &hist)
+    }
+
+    /// Replaces favourites and history with those of a `serverbrowser_hist.vdf` text.
+    pub fn load_server_lists_vdf(&mut self, text: &str) {
+        let (fav, hist) = parse_server_lists(text);
+        let to_entry = |s: &StoredServer| ServerBrowserEntry {
+            addr: s.address.clone(),
+            name: s.name.clone(),
+            game: "Counter-Strike".into(),
+            map: String::new(),
+            players: 0,
+            max_players: 0,
+            ping_ms: 0,
+            password: false,
+            vac: false,
+            spectate_port: false,
+        };
+        for s in fav.iter().chain(hist.iter()) {
+            self.last_played.insert(s.address.clone(), s.last_played);
         }
-        self.favorites = list;
+        self.favorites = fav.iter().map(to_entry).collect();
+        self.history = hist.iter().map(to_entry).collect();
         self.favorites_dirty = false;
         self.sync_rows();
+    }
+
+    fn tab_key(tab: ServerBrowserTab) -> (&'static str, &'static str) {
+        let idx = match tab {
+            ServerBrowserTab::Internet => 0,
+            ServerBrowserTab::Favorites => 1,
+            ServerBrowserTab::History => 2,
+            ServerBrowserTab::Spectate => 3,
+            ServerBrowserTab::Lan => 4,
+            ServerBrowserTab::Friends => 5,
+        };
+        FILTER_PAGES[idx]
+    }
+
+    fn write_filter_block(&mut self, tab: ServerBrowserTab) {
+        let (_, block_name) = Self::tab_key(tab);
+        let f = self.filter.clone();
+        let secure = match (f.secure_filter, f.secure_only) {
+            (SecureFilter::SecureOnly, _) | (SecureFilter::All, true) => 1,
+            (SecureFilter::InsecureOnly, _) => 2,
+            _ => 0,
+        };
+        let vals = [
+            f.max_ping.to_string(),
+            u8::from(f.not_full).to_string(),
+            u8::from(f.has_users).to_string(),
+            u8::from(f.no_password).to_string(),
+            u8::from(f.valid_steam_account).to_string(),
+            secure.to_string(),
+        ];
+        let Some(filters) = self
+            .config
+            .children_mut()
+            .and_then(|c| c.iter_mut().find(|k| k.key == "Filters"))
+        else {
+            return;
+        };
+        let Some(blocks) = filters.children_mut() else {
+            return;
+        };
+        if !blocks.iter().any(|b| b.key == block_name) {
+            blocks.push(Kv::block(block_name, Vec::new()));
+        }
+        if let Some(page) = blocks.iter_mut().find(|b| b.key == block_name) {
+            for (k, v) in FILTER_KEYS.iter().zip(vals.iter()) {
+                page.set_str(k, v);
+            }
+        }
+    }
+
+    fn read_filter_block(&mut self, tab: ServerBrowserTab) {
+        let (_, block_name) = Self::tab_key(tab);
+        let Some(page) = self
+            .config
+            .get_block("Filters")
+            .and_then(|f| f.get_block(block_name))
+        else {
+            return;
+        };
+        let num = |k: &str| {
+            page.get_str(k)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let (ping, nofull, noempty, nopw, steam, secure) = (
+            num("ping"),
+            num("NoFull") != 0,
+            num("NoEmpty") != 0,
+            num("NoPassword") != 0,
+            num("ValidSteamAccount") != 0,
+            num("secure"),
+        );
+        self.filter.max_ping = ping;
+        self.filter.not_full = nofull;
+        self.filter.has_users = noempty;
+        self.filter.no_password = nopw;
+        self.filter.valid_steam_account = steam;
+        self.filter.secure_only = false;
+        self.filter.secure_filter = match secure {
+            1 => SecureFilter::SecureOnly,
+            2 => SecureFilter::InsecureOnly,
+            _ => SecureFilter::All,
+        };
+    }
+
+    /// `ServerBrowser.vdf` exactly as retail writes it: `gamelist` (active tab) + per-page
+    /// `Filters` only. Never holds server lists.
+    pub fn config_vdf(&mut self) -> String {
+        let tab = self.tab;
+        self.write_filter_block(tab);
+        self.config.set_str("gamelist", Self::tab_key(tab).0);
+        self.config.to_text()
+    }
+
+    /// Restores the active tab and its filters from a `ServerBrowser.vdf` text; malformed text
+    /// keeps the retail defaults.
+    pub fn load_config_vdf(&mut self, text: &str) {
+        let Some(tree) = Kv::parse(text) else {
+            return;
+        };
+        self.config = tree;
+        let key = self.config.get_str("gamelist").unwrap_or("internet").to_ascii_lowercase();
+        if let Some(i) = FILTER_PAGES.iter().position(|(k, _)| *k == key) {
+            self.tab = ServerBrowserTab::ALL[i].0;
+        }
+        self.config_tab = self.tab;
+        let tab = self.tab;
+        self.read_filter_block(tab);
+        self.config_snapshot = self.filter_snapshot();
+        self.config_dirty = false;
+        self.sync_rows();
+    }
+
+    fn filter_snapshot(&self) -> (u32, bool, bool, bool, bool, SecureFilter, bool) {
+        let f = &self.filter;
+        (
+            f.max_ping,
+            f.not_full,
+            f.has_users,
+            f.no_password,
+            f.valid_steam_account,
+            f.secure_filter,
+            f.secure_only,
+        )
+    }
+
+    /// Per-frame bookkeeping: switching tabs swaps in that page's filter block (retail keeps one
+    /// per page) and any change marks `ServerBrowser.vdf` dirty.
+    fn sync_config(&mut self) {
+        if self.tab != self.config_tab {
+            let old = self.config_tab;
+            self.write_filter_block(old);
+            self.config_tab = self.tab;
+            let tab = self.tab;
+            self.read_filter_block(tab);
+            self.config_snapshot = self.filter_snapshot();
+            self.config_dirty = true;
+        } else if self.filter_snapshot() != self.config_snapshot {
+            self.config_snapshot = self.filter_snapshot();
+            self.config_dirty = true;
+        }
+    }
+
+    /// True once after the tab/filters changed; the host then writes [`config_vdf`](Self::config_vdf).
+    pub fn take_config_dirty(&mut self) -> bool {
+        self.sync_config();
+        std::mem::take(&mut self.config_dirty)
     }
 
     /// The address the host should join for `srv`, or `None` when the server needs a password:
@@ -614,9 +768,16 @@ impl ServerBrowserUi {
     }
 
     pub fn record_history(&mut self, entry: ServerBrowserEntry) {
+        self.record_history_at(entry, unix_now());
+    }
+
+    /// [`record_history`](Self::record_history) with an explicit `LastPlayed` timestamp.
+    pub fn record_history_at(&mut self, entry: ServerBrowserEntry, unix_secs: u64) {
+        self.last_played.insert(entry.addr.clone(), unix_secs);
         self.history.retain(|s| s.addr != entry.addr);
         self.history.insert(0, entry);
         self.history.truncate(32);
+        self.favorites_dirty = true;
     }
 
     fn raw_tab_entries(&self) -> &[ServerBrowserEntry] {
@@ -3251,36 +3412,86 @@ mod tests {
     }
 
     #[test]
-    fn gap_170_favorites_can_be_removed_and_survive_a_vdf_roundtrip() {
+    fn gap_170_favorites_and_history_roundtrip_through_the_steam_hist_vdf() {
         let mut sb = ServerBrowserUi {
             tab: ServerBrowserTab::Favorites,
             ..Default::default()
         };
-        let a = sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false);
-        let mut b = sample_entry("2.2.2.2:27016", "Counter-Strike", "cs_italy", 3, false);
-        b.password = true;
-        sb.add_favorite(a);
-        sb.add_favorite(b);
+        sb.add_favorite(sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false));
+        sb.add_favorite(sample_entry("2.2.2.2:27016", "Counter-Strike", "cs_italy", 3, false));
+        sb.record_history_at(
+            sample_entry("3.3.3.3:27015", "Counter-Strike", "de_nuke", 3, false),
+            1_760_801_483,
+        );
         assert!(sb.take_favorites_dirty());
         assert_eq!(sb.list_state.rows.len(), 2);
 
-        let vdf = sb.favorites_vdf();
+        let vdf = sb.server_lists_vdf();
+        assert!(vdf.starts_with("\"Filters\"\n{\n\t\"favorites\"\n\t{\n\t\t\"1\"\n"));
+        assert!(vdf.contains("\t\"history\"\n"));
+        assert!(vdf.contains("\t\t\t\"address\"\t\t\"3.3.3.3:27015\"\n"));
+        assert!(vdf.contains("\t\t\t\"LastPlayed\"\t\t\"1760801483\"\n"));
         let mut loaded = ServerBrowserUi::default();
-        loaded.load_favorites_vdf(&vdf);
+        loaded.load_server_lists_vdf(&vdf);
         assert_eq!(loaded.favorites.len(), 2);
         assert_eq!(loaded.favorites[1].addr, "2.2.2.2:27016");
-        assert!(loaded.favorites[1].password);
-        assert_eq!(loaded.favorites[1].map, "cs_italy");
+        assert_eq!(loaded.history[0].addr, "3.3.3.3:27015");
+        assert_eq!(loaded.server_lists_vdf(), vdf, "load -> save is byte-stable");
 
         assert!(sb.remove_favorite("1.1.1.1:27015"));
         assert!(!sb.remove_favorite("1.1.1.1:27015"));
         assert!(sb.take_favorites_dirty());
-        assert_eq!(sb.favorites.len(), 1);
         assert_eq!(sb.list_state.rows.len(), 1, "the list drops the row immediately");
         let mut reloaded = ServerBrowserUi::default();
-        reloaded.load_favorites_vdf(&sb.favorites_vdf());
+        reloaded.load_server_lists_vdf(&sb.server_lists_vdf());
         assert_eq!(reloaded.favorites.len(), 1);
         assert_eq!(reloaded.favorites[0].addr, "2.2.2.2:27016");
+    }
+
+    #[test]
+    fn gap_170_server_browser_vdf_stays_retail_gamelist_plus_filters_only() {
+        let mut sb = ServerBrowserUi::default();
+        sb.add_favorite(sample_entry("1.1.1.1:27015", "Counter-Strike", "de_dust2", 3, false));
+        // Fresh file == the retail first-run file.
+        assert_eq!(
+            sb.config_vdf(),
+            crate::ui::screens::server_browser_store::default_server_browser_config().to_text()
+        );
+        assert!(!sb.config_vdf().contains("1.1.1.1"), "no server lists in ServerBrowser.vdf");
+
+        // Changing the tab + filters is reflected under the right page and survives a reload.
+        sb.tab = ServerBrowserTab::Lan;
+        assert!(sb.take_config_dirty());
+        sb.filter.max_ping = 100;
+        sb.filter.no_password = true;
+        sb.filter.secure_filter = SecureFilter::InsecureOnly;
+        assert!(sb.take_config_dirty());
+        let text = sb.config_vdf();
+        let tree = Kv::parse(&text).unwrap();
+        assert_eq!(tree.children().len(), 2, "only gamelist + Filters");
+        assert_eq!(tree.get_str("gamelist"), Some("lan"));
+        let lan = tree.get_block("Filters").unwrap().get_block("LanGames").unwrap();
+        assert_eq!(lan.get_str("ping"), Some("100"));
+        assert_eq!(lan.get_str("NoPassword"), Some("1"));
+        assert_eq!(lan.get_str("secure"), Some("2"));
+        let net = tree.get_block("Filters").unwrap().get_block("InternetGames").unwrap();
+        assert_eq!(net.get_str("ping"), Some("0"));
+
+        let mut loaded = ServerBrowserUi::default();
+        loaded.load_config_vdf(&text);
+        assert_eq!(loaded.tab, ServerBrowserTab::Lan);
+        assert_eq!(loaded.filter.max_ping, 100);
+        assert!(loaded.filter.no_password);
+        assert_eq!(loaded.filter.secure_filter, SecureFilter::InsecureOnly);
+        assert_eq!(loaded.config_vdf(), text, "round-trip is exact");
+
+        // Switching to another page swaps that page's own filter block in.
+        loaded.tab = ServerBrowserTab::Internet;
+        assert!(loaded.take_config_dirty());
+        assert_eq!(loaded.filter.max_ping, 0);
+        loaded.tab = ServerBrowserTab::Lan;
+        loaded.take_config_dirty();
+        assert_eq!(loaded.filter.max_ping, 100);
     }
 
     #[test]

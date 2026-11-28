@@ -79,12 +79,21 @@ thread_local! {
     static VFS: RefCell<Option<Vfs>> = const { RefCell::new(None) };
 }
 
-/// Egui font sizes are em sizes; a GDI cell (`tall`) of the same face is about 1.15x taller.
-/// Keeping the old sizes' look means scaling them into cell heights.
-const EM_TO_CELL: f32 = 1.15;
-
-fn tall_scale(size_px: f32) -> f32 {
-    (size_px * EM_TO_CELL / BASE_TALL).max(0.25)
+/// The `tall_scale` for a face drawn at an em of `font.size` pixels. VGUI2 sizes fonts by their
+/// GDI cell height (`tall` = ascent + descent, `Surface::GetFontTall`), whereas the old egui
+/// sizes were em sizes; the cell height for a given em comes from the loaded face's own metrics
+/// (Tahoma is 1.207 em, Courier New 1.133 em, ...), not a guessed constant.
+fn tall_scale(
+    atlas: &mut VguiFontAtlas,
+    fonts: &SchemeFontSet,
+    vfs: Option<&Vfs>,
+    font: FontSpec,
+) -> f32 {
+    let cell = atlas
+        .cell_height_for_ppem(vfs, fonts, "fallback", font.name(), 720, font.size)
+        // No resolvable face: the Tahoma ratio keeps the last-resort layout plausible.
+        .unwrap_or(font.size * 1.207);
+    (cell / BASE_TALL).max(0.25)
 }
 
 /// Gives the fallback atlas the mounted game files and the scheme's custom font files, so the
@@ -155,15 +164,17 @@ fn measure_line(ctx: &egui::Context, line: &str, font: FontSpec) -> Vec2 {
     let m = ATLAS.with(|a| {
         VFS.with(|v| {
             let (atlas, fonts) = &mut *a.borrow_mut();
+            let vfs = v.borrow();
+            let scale = tall_scale(atlas, fonts, vfs.as_ref(), font);
             atlas.measure_text_with_scale(
                 ctx,
-                v.borrow().as_ref(),
+                vfs.as_ref(),
                 fonts,
                 "fallback",
                 font.name(),
                 720,
                 line,
-                tall_scale(font.size),
+                scale,
             )
         })
     });
@@ -258,10 +269,12 @@ pub fn paint_spec(
         ATLAS.with(|a| {
             VFS.with(|v| {
                 let (atlas, fonts) = &mut *a.borrow_mut();
+                let vfs = v.borrow();
+                let scale = tall_scale(atlas, fonts, vfs.as_ref(), font);
                 atlas.paint_text_with_scale(
                     painter,
                     ctx,
-                    v.borrow().as_ref(),
+                    vfs.as_ref(),
                     fonts,
                     "fallback",
                     font.name(),
@@ -271,7 +284,7 @@ pub fn paint_spec(
                     color,
                     TextAlignment::NorthWest,
                     false,
-                    tall_scale(font.size),
+                    scale,
                 );
             });
         });
@@ -399,6 +412,50 @@ pub fn button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Retail `hhea` metrics (unitsPerEm 2048) of the faces `TrackerScheme.res` names:
+    /// `(family, ascent, descent)`.
+    const RETAIL_FACES: [(&str, f32, f32); 2] = [("Tahoma", 2049.0, 423.0), ("Verdana", 2059.0, 430.0)];
+
+    #[test]
+    fn gap_162_em_to_cell_height_follows_the_face_metrics_not_a_constant() {
+        let ctx = egui::Context::default();
+        let mut atlas = VguiFontAtlas::new();
+        let mut checked = 0;
+        for (family, asc, desc) in RETAIL_FACES {
+            let mut set = SchemeFontSet::default();
+            set.fonts.insert(
+                "face".into(),
+                vec![SchemeFontVariant {
+                    name: family.to_string(),
+                    tall: BASE_TALL,
+                    ..SchemeFontVariant::default()
+                }],
+            );
+            // Retail scheme sizes (cell heights) of the Default/DefaultSmall/Title style fonts.
+            for em in [9.0f32, 11.0, 12.0, 13.0, 14.0, 16.0, 20.0, 24.0] {
+                let Some(cell) =
+                    atlas.cell_height_for_ppem(None, &set, "fallback", "Face", 720, em)
+                else {
+                    continue;
+                };
+                // GDI cell = hinted round(ascent) + round(descent) at that ppem.
+                let expect = (em * asc / 2048.0).round() + (em * desc / 2048.0).round();
+                assert_eq!(cell, expect, "{family} em {em}");
+                // And it is the metric ratio (about 1.2 em), never the old 1.15 guess.
+                assert!(cell >= em * 1.15, "{family} em {em} cell {cell}");
+                checked += 1;
+            }
+        }
+        let _ = ctx;
+        if checked == 0 {
+            assert!(
+                !cfg!(windows),
+                "Tahoma/Verdana ship with Windows; the metric test must have run"
+            );
+            eprintln!("no Tahoma/Verdana on this machine; skipped");
+        }
+    }
 
     #[test]
     fn gap_162_fallback_text_is_atlas_hinted_not_egui_galley() {

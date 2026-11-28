@@ -5,6 +5,7 @@ pub mod command_menu;
 pub mod dialogs;
 pub mod motd;
 pub mod server_browser;
+pub mod server_browser_store;
 pub mod spectator;
 
 pub use buy_team_class::{BuyClassTeamMenuUi, BuyMenuRenderCtx, VguiMenuKind};
