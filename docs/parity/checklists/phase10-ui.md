@@ -14,9 +14,7 @@ Headless implementation and unit/integration coverage for all **50/50** items in
 
 ## Part B — Manual Live Screenshot & Visual Parity (Owner)
 
-> Known open visual issues observed during GPU self-capture on `de_dust2`:
-> 1. Raw `#Game_connected` / `#Game_join_ct` / `#Game_join_terrorist` / `#Team_Select_Spect` tokens appear on HUD notifications/text-menus when `cstrike/titles.txt` or fallback token lookups omit them.
-> 2. Long category captions (`6 PRIMARY AMMO`, `7 SECONDARY AMMO`) wrap tightly inside fixed-height `MainBuyMenu.res` buttons.
+> Resolved in Phase 14 / Visual Parity Stage 1 (`visual-parity.md`): `#Token` fallback lookup via `LocalizationTable::resolve_with_titles` (`#Game_connected`, `#Game_join_ct`, `#Game_join_terrorist`, `#Team_Select_Spect`) and `MainBuyMenu.res` category button layout.
 
 - [ ] Compare side-by-side screenshots (`hl.exe` vs `cs-client`) at `1280×800` / `1024×768` across: Main Menu, New Game, Server Browser (`Internet`, `Favorites`, `History`, `Spectate`, `LAN`, `Friends`, `Filters`), Options (all 7 tabs + `Advanced...`), Developer Console (`con_color`).
 - [ ] Join a live match with `_vgui_menus 1` and compare `Teammenu.res`, `Classmenu_CT.res` / `Classmenu_TER.res` (hover previews), `MainBuyMenu.res` + category submenus (`BuyPistols_*`..`BuyEquipment_*`), and `MOTD.res` HTML rendering.
