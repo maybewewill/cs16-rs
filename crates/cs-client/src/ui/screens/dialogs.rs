@@ -18,7 +18,7 @@ use crate::ui::vgui2::controls::{
     ListColumn, VguiListPanelState, draw_tracker_text_entry_rect, draw_vgui_progress_bar,
 };
 use crate::ui::vgui2::{
-    TrackerButtonCfg, TrackerCtx, VguiRuntime, draw_tracker_button_rect, draw_tracker_close_button,
+    TrackerCtx, VguiRuntime, draw_tracker_button_rect, draw_tracker_close_button,
     draw_tracker_list_panel_rect, paint_tracker_bevel_rect, paint_tracker_label_rect,
 };
 
@@ -61,18 +61,33 @@ impl LoadingDialogUi {
         if !self.visible {
             return false;
         }
-        let res_path = if self.secondary_progress.is_some() {
+        let primary_res = match (self.secondary_progress.is_some(), self.vac_secure) {
+            (true, true) => "resource/LoadingDialogDualProgressVAC.res",
+            (true, false) => "resource/LoadingDialogDualProgress.res",
+            (false, true) => "resource/LoadingDialogVAC.res",
+            (false, false) => "resource/LoadingDialog.res",
+        };
+        let fallback_res = if self.secondary_progress.is_some() {
             "resource/LoadingDialogDualProgress.res"
         } else {
             "resource/LoadingDialog.res"
         };
         if let Some(v) = d.vfs {
-            runtime.load_res(v, res_path);
+            runtime.load_res(v, primary_res);
+            if primary_res != fallback_res {
+                runtime.load_res(v, fallback_res);
+            }
         }
-        let default_sz = if self.secondary_progress.is_some() {
-            [380.0, 176.0]
+        let res_path = if runtime.doc(primary_res).is_some() {
+            primary_res
         } else {
-            [380.0, 112.0]
+            fallback_res
+        };
+        let default_sz = match (self.secondary_progress.is_some(), self.vac_secure) {
+            (true, true) => [380.0, 256.0],
+            (true, false) => [380.0, 176.0],
+            (false, true) => [380.0, 215.0],
+            (false, false) => [380.0, 112.0],
         };
         let frame = runtime.doc_window_size(res_path, default_sz);
         let cancel_lbl = runtime
@@ -358,7 +373,7 @@ impl PlayerListDialogUi {
             return None;
         }
         if let Some(v) = d.vfs {
-            runtime.load_res(v, "resource/PlayerListDialog.res");
+            runtime.load_res(v, PLAYER_LIST_RES);
         }
         self.sync_players(names, local_slot);
 
@@ -383,8 +398,9 @@ impl PlayerListDialogUi {
             scale: s,
         };
 
-        let dlg_w = (467.0 * s).round();
-        let dlg_h = (388.0 * s).round();
+        let frame_base = runtime.doc_window_size(PLAYER_LIST_RES, [467.0, 388.0]);
+        let dlg_w = (frame_base[0] * s).round();
+        let dlg_h = (frame_base[1] * s).round();
         let default_x = screen.left() + ((screen.width() - dlg_w) * 0.5).floor();
         let default_y = screen.top() + ((screen.height() - dlg_h) * 0.5).floor();
         let max_x = (screen.right() - dlg_w).max(screen.left());
@@ -408,8 +424,16 @@ impl PlayerListDialogUi {
             "#GameUI_NoOtherPlayersInGame",
             "There are no other players in the game.",
         );
-        let mute_lbl = loc_or("#GameUI_MuteIngameVoice", "Mute in-game voice");
-        let close_lbl = loc_or("#GameUI_Close", "Close");
+        let mute_lbl = runtime
+            .doc_label(PLAYER_LIST_RES, "MuteButton", d.loc)
+            .unwrap_or_else(|| loc_or("#GameUI_MuteIngameVoice", "Mute in-game voice"));
+        let close_lbl = runtime
+            .doc_label(PLAYER_LIST_RES, "Button1", d.loc)
+            .unwrap_or_else(|| loc_or("#GameUI_Close", "Close"));
+
+        let list_base = res_abs_rect(runtime, PLAYER_LIST_RES, "PlayerList", [28.0, 38.0, 410.0, 279.0]);
+        let mute_base = res_abs_rect(runtime, PLAYER_LIST_RES, "MuteButton", [173.0, 326.0, 144.0, 24.0]);
+        let close_base = res_abs_rect(runtime, PLAYER_LIST_RES, "Button1", [352.0, 352.0, 86.0, 24.0]);
 
         egui::Area::new(egui::Id::unique("cs16_vgui_playerlist"))
             .order(egui::Order::Foreground)
@@ -461,7 +485,7 @@ impl PlayerListDialogUi {
                     true,
                 );
                 let close_r = Rect::from_min_size(
-                    dlg_min + Vec2::new(((467.0 - 25.0) * s).round(), (8.0 * s).round()),
+                    dlg_min + Vec2::new(((frame_base[0] - 25.0) * s).round(), (8.0 * s).round()),
                     Vec2::splat((18.0 * s).round()),
                 );
                 if draw_tracker_close_button(ui, runtime, &tc, "plist_close", close_r) {
@@ -469,8 +493,8 @@ impl PlayerListDialogUi {
                 }
 
                 let list_r = Rect::from_min_size(
-                    dlg_min + Vec2::new((28.0 * s).round(), (38.0 * s).round()),
-                    Vec2::new((410.0 * s).round(), (279.0 * s).round()),
+                    dlg_min + Vec2::new((list_base[0] * s).round(), (list_base[1] * s).round()),
+                    Vec2::new((list_base[2] * s).round(), (list_base[3] * s).round()),
                 );
                 let cols = [(col_name.as_str(), 240.0), (col_props.as_str(), 150.0)];
                 let _ = draw_tracker_list_panel_rect(
@@ -503,8 +527,8 @@ impl PlayerListDialogUi {
                 }
 
                 let mute_r = Rect::from_min_size(
-                    dlg_min + Vec2::new((173.0 * s).round(), (326.0 * s).round()),
-                    Vec2::new((144.0 * s).round(), (24.0 * s).round()),
+                    dlg_min + Vec2::new((mute_base[0] * s).round(), (mute_base[1] * s).round()),
+                    Vec2::new((mute_base[2] * s).round(), (mute_base[3] * s).round()),
                 );
                 if draw_tracker_button_rect(
                     ui,
@@ -523,8 +547,8 @@ impl PlayerListDialogUi {
                 }
 
                 let close_btn_r = Rect::from_min_size(
-                    dlg_min + Vec2::new((352.0 * s).round(), (352.0 * s).round()),
-                    Vec2::new((86.0 * s).round(), (24.0 * s).round()),
+                    dlg_min + Vec2::new((close_base[0] * s).round(), (close_base[1] * s).round()),
+                    Vec2::new((close_base[2] * s).round(), (close_base[3] * s).round()),
                 );
                 if draw_tracker_button_rect(
                     ui,
@@ -583,6 +607,9 @@ pub struct DemoPlayerUi {
     pub available_demos: Vec<String>,
     pub current_secs: f64,
     pub duration_secs: f64,
+    /// Modal `DemoPlayerFileDialog.res` child window (`GameUI.dll` `0x100270da`).
+    pub file_dialog_open: bool,
+    pub file_dialog_selected: Option<usize>,
 }
 
 impl Default for DemoPlayerUi {
@@ -597,6 +624,8 @@ impl Default for DemoPlayerUi {
             available_demos: Vec::new(),
             current_secs: 0.0,
             duration_secs: 0.0,
+            file_dialog_open: false,
+            file_dialog_selected: None,
         }
     }
 }
@@ -812,7 +841,8 @@ impl DemoPlayerUi {
                     false,
                     true,
                 );
-                // `LoadButton` (12,64,24x24) loads the path typed in the entry below.
+                // `LoadButton` (12,64,24x24): uses `resource/icon_load.tga` when available; loads
+                // typed path or opens `DemoPlayerFileDialog.res` (`GameUI.dll` `0x100270da`).
                 let load_r = place(rt, "LoadButton", [12.0, 64.0, 24.0, 24.0]);
                 let entry_r = Rect::from_min_size(
                     Pos2::new(origin.x + 12.0, origin.y + 96.0),
@@ -829,34 +859,202 @@ impl DemoPlayerUi {
                     false,
                     true,
                 );
+                let load_tex = rt.ensure_texture(ctx, d.vfs, "resource/icon_load.tga");
+                let load_clicked = if let Some(t) = load_tex {
+                    let resp = ui.interact(
+                        load_r,
+                        ui.make_persistent_id("dlg_demo_load"),
+                        Sense::click(),
+                    );
+                    rt.track_interactive("demo_load", &resp);
+                    let down = resp.is_pointer_button_down_on();
+                    let bg = if down {
+                        d.palette.window_bg
+                    } else if resp.hovered() {
+                        d.palette.control_dark_bg
+                    } else {
+                        d.palette.control_bg
+                    };
+                    ui.painter().rect_filled(load_r, CornerRadius::ZERO, bg);
+                    paint_vgui_bevel(ui.painter(), load_r, !down, d.palette);
+                    ui.painter().image(
+                        t.id(),
+                        load_r.shrink(3.0),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    resp.clicked()
+                } else {
+                    draw_tracker_button_rect(
+                        ui,
+                        rt,
+                        &tc,
+                        "dlg_demo_load",
+                        load_r,
+                        "...",
+                        TextAlignment::Center,
+                        true,
+                        true,
+                    )
+                    .clicked()
+                };
+                if load_clicked {
+                    let trimmed = self.selected_demo.trim().to_string();
+                    if trimmed.is_empty() {
+                        self.file_dialog_open = true;
+                        if self.available_demos.is_empty()
+                            && let Some(v) = d.vfs
+                        {
+                            self.available_demos = v.list_dir("", Some("dem"));
+                        }
+                    } else {
+                        self.load_demo(&trimmed);
+                        actions.push(DemoUiAction::Load(trimmed));
+                    }
+                }
+            },
+        );
+        if self.file_dialog_open {
+            self.show_file_dialog(ctx, runtime, d, &mut actions);
+        }
+        if !still_open {
+            self.open = false;
+            self.file_dialog_open = false;
+        }
+        actions
+    }
+
+    fn show_file_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: &mut VguiRuntime,
+        d: &DialogRenderCtx<'_>,
+        actions: &mut Vec<DemoUiAction>,
+    ) {
+        if self.available_demos.is_empty()
+            && let Some(v) = d.vfs
+        {
+            self.available_demos = v.list_dir("", Some("dem"));
+        }
+        let loc_or = |tok: &str, fb: &str| -> String {
+            d.loc
+                .map(|l| l.resolve(tok))
+                .filter(|r| !r.is_empty() && !r.starts_with('#'))
+                .map_or_else(|| fb.to_string(), str::to_string)
+        };
+        let title = loc_or("#GameUI_LoadDemo", "Choose Demo File");
+        let load_lbl = runtime
+            .doc_label(DEMO_PLAYER_FILE_RES, "LoadButton", d.loc)
+            .unwrap_or_else(|| loc_or("#GameUI_Load", "Load"));
+        let cancel_lbl = runtime
+            .doc_label(DEMO_PLAYER_FILE_RES, "CancelButton", d.loc)
+            .unwrap_or_else(|| loc_or("#GameUI_Cancel", "Cancel"));
+        let col_demo = loc_or("#GameUI_DemoFile", "Demo File");
+        // `CDemoPlayerFileDialog` ctor (`GameUI.dll` `0x10027001`): 278 (`0x116`) wide, 380 tall.
+        let frame = [278.0_f32, 380.0];
+        let mut still_open = self.file_dialog_open;
+        let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let rows: Vec<Vec<String>> = self
+            .available_demos
+            .iter()
+            .map(|name| vec![name.clone()])
+            .collect();
+        show_tracker_window(
+            ctx,
+            runtime,
+            &mut still_open,
+            &TrackerWindowCfg {
+                id: "cs16_vgui_demo_file_dialog",
+                title: &title,
+                default_pos: Pos2::new(260.0, 140.0),
+                default_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                min_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                resizable: false,
+                palette: d.palette,
+                steam_icon: d.steam_icon,
+                vfs: d.vfs,
+            },
+            |ui, rt| {
+                let tc = dialog_tracker_ctx(ctx, d);
+                let origin = ui.min_rect().min - Vec2::splat(8.0);
+                let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
+                    let r = res_abs_rect(rt, DEMO_PLAYER_FILE_RES, field, fb);
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + r[0], origin.y + r[1]),
+                        Vec2::new(r[2], r[3]),
+                    )
+                };
+                ui.allocate_rect(
+                    Rect::from_min_size(origin, Vec2::new(frame[0], frame[1])),
+                    Sense::hover(),
+                );
+                let list_r = place(rt, "DemoList", [10.0, 32.0, 258.0, 306.0]);
+                let load_r = place(rt, "LoadButton", [136.0, 346.0, 64.0, 24.0]);
+                let cancel_r = place(rt, "CancelButton", [204.0, 346.0, 64.0, 24.0]);
+                let cols = [(col_demo.as_str(), (list_r.width() - 20.0).max(80.0))];
+                let dbl = draw_tracker_list_panel_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "cs16_demo_file_list",
+                    list_r,
+                    &cols,
+                    &rows,
+                    &mut self.file_dialog_selected,
+                );
+                let picked_idx = dbl.or_else(|| {
+                    if draw_tracker_button_rect(
+                        ui,
+                        rt,
+                        &tc,
+                        "dlg_demo_file_load",
+                        load_r,
+                        &load_lbl,
+                        TextAlignment::West,
+                        true,
+                        self.file_dialog_selected.is_some(),
+                    )
+                    .clicked()
+                    {
+                        self.file_dialog_selected
+                    } else {
+                        None
+                    }
+                });
+                if let Some(idx) = picked_idx
+                    && let Some(name) = self.available_demos.get(idx).cloned()
+                {
+                    self.load_demo(&name);
+                    actions.push(DemoUiAction::Load(name));
+                    close_now = true;
+                }
                 if draw_tracker_button_rect(
                     ui,
                     rt,
                     &tc,
-                    "dlg_demo_load",
-                    load_r,
-                    "...",
-                    TextAlignment::Center,
-                    true,
+                    "dlg_demo_file_cancel",
+                    cancel_r,
+                    &cancel_lbl,
+                    TextAlignment::West,
+                    false,
                     true,
                 )
                 .clicked()
-                    && !self.selected_demo.trim().is_empty()
                 {
-                    let name = self.selected_demo.trim().to_string();
-                    self.load_demo(&name);
-                    actions.push(DemoUiAction::Load(name));
+                    close_now = true;
                 }
             },
         );
-        if !still_open {
-            self.open = false;
+        if !still_open || close_now {
+            self.file_dialog_open = false;
         }
-        actions
     }
 }
 
+const PLAYER_LIST_RES: &str = "resource/PlayerListDialog.res";
 const DEMO_PLAYER_RES: &str = "resource/DemoPlayerDialog.res";
+const DEMO_PLAYER_FILE_RES: &str = "resource/DemoPlayerFileDialog.res";
+const LOADING_ERROR_RES: &str = "resource/LoadingDialogError.res";
 
 /// `"%02u:%02u:%02u"` clock of `GameUI.dll` `0x10026e75`: `(int)t / 60`, `(int)t % 60`, and
 /// `(int)(t * 100) % 100` (hundredths), i.e. `MM:SS:CC`.
@@ -1100,8 +1298,12 @@ impl DisconnectErrorDialog {
             return;
         }
         if let Some(v) = d.vfs {
-            runtime.load_res(v, "resource/LoadingDialogError.res");
+            runtime.load_res(v, LOADING_ERROR_RES);
         }
+        let frame = runtime.doc_window_size(LOADING_ERROR_RES, [380.0, 136.0]);
+        let cancel_lbl = runtime
+            .doc_label(LOADING_ERROR_RES, "CancelButton", d.loc)
+            .unwrap_or_else(|| "Cancel".to_string());
         let mut still_open = self.open;
         let mut close = ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape));
         show_tracker_window(
@@ -1116,8 +1318,8 @@ impl DisconnectErrorDialog {
                     &self.title
                 },
                 default_pos: Pos2::new(250.0, 210.0),
-                default_size: Vec2::new(370.0, 145.0),
-                min_size: Vec2::new(300.0, 120.0),
+                default_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
+                min_size: Vec2::new(frame[0] - 16.0, frame[1] - 16.0),
                 resizable: false,
                 palette: d.palette,
                 steam_icon: d.steam_icon,
@@ -1125,7 +1327,20 @@ impl DisconnectErrorDialog {
             },
             |ui, rt| {
                 let tc = dialog_tracker_ctx(ctx, d);
-                let (msg_r, _) = ui.allocate_exact_size(Vec2::new(340.0, 48.0), Sense::hover());
+                let origin = ui.min_rect().min - Vec2::splat(8.0);
+                let place = |rt: &VguiRuntime, field: &str, fb: [f32; 4]| -> Rect {
+                    let r = res_abs_rect(rt, LOADING_ERROR_RES, field, fb);
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + r[0], origin.y + r[1]),
+                        Vec2::new(r[2], r[3]),
+                    )
+                };
+                ui.allocate_rect(
+                    Rect::from_min_size(origin, Vec2::new(frame[0], frame[1])),
+                    Sense::hover(),
+                );
+                let msg_r = place(rt, "InfoLabel", [20.0, 32.0, 340.0, 62.0]);
+                let btn_r = place(rt, "CancelButton", [288.0, 98.0, 72.0, 24.0]);
                 paint_tracker_label_rect(
                     ui.painter(),
                     rt,
@@ -1134,25 +1349,22 @@ impl DisconnectErrorDialog {
                     &self.message,
                     "Default",
                     TextAlignment::NorthWest,
-                    d.palette.bright_control_text,
+                    d.palette.dim_text,
                     true,
                     true,
                 );
-                ui.add_space(10.0);
-                if rt
-                    .draw_tracker_button(
-                        ui,
-                        d.vfs,
-                        d.palette,
-                        &TrackerButtonCfg {
-                            id: "dlg_err_ok",
-                            label: "OK",
-                            min_size: Vec2::new(72.0, 24.0),
-                            default_btn: true,
-                            enabled: true,
-                        },
-                    )
-                    .clicked()
+                if draw_tracker_button_rect(
+                    ui,
+                    rt,
+                    &tc,
+                    "dlg_err_ok",
+                    btn_r,
+                    &cancel_lbl,
+                    TextAlignment::West,
+                    false,
+                    true,
+                )
+                .clicked()
                 {
                     close = true;
                 }
@@ -1381,5 +1593,184 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ticks.formatted_time_label(None), "01:05:00  x1  Stopped");
+
+        // Localization table drives #Valve_ViewDemoStatus / speed / state tokens.
+        let mut loc = LocalizationTable::default();
+        loc.insert_text(
+            "\"lang\"\n{\n\"Tokens\"\n{\n\"Valve_ViewDemoStatus\" \"%s1 | %s2 | %s3\"\n\"Valve_Playing\" \"RUN\"\n\"Valve_x_2\" \"2X\"\n}\n}\n",
+        );
+        demo.speed = 2.0;
+        demo.state = DemoTransportState::Playing;
+        assert_eq!(demo.formatted_time_label(Some(&loc)), "01:15:40 | 2X | RUN");
+    }
+
+    #[test]
+    fn gap_171_player_list_error_and_demo_file_dialogs_follow_res_geometry() {
+        let d = DialogRenderCtx {
+            vfs: None,
+            loc: None,
+            palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+            steam_icon: None,
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
+
+        // 1. PlayerListDialog.res moves MuteButton and Button1 by exact .res deltas.
+        let plist_res = r#""Resource/PlayerListDialog.res"
+{
+    "PlayerListDialog" { "ControlName" "CPlayerListDialog" "wide" "480" "tall" "400" }
+    "PlayerList" { "ControlName" "ListPanel" "fieldName" "PlayerList" "xpos" "28" "ypos" "38" "wide" "410" "tall" "279" }
+    "MuteButton" { "ControlName" "Button" "fieldName" "MuteButton" "xpos" "160" "ypos" "330" "wide" "150" "tall" "24" "labelText" "Mute" }
+    "Button1" { "ControlName" "Button" "fieldName" "Button1" "xpos" "350" "ypos" "360" "wide" "90" "tall" "24" "labelText" "Close" }
+}"#;
+        let run_plist = |res: &str| -> Vec<Rect> {
+            let ctx = egui::Context::default();
+            let mut rt = VguiRuntime::default();
+            rt.insert_res(PLAYER_LIST_RES, res);
+            let mut dlg = PlayerListDialogUi {
+                open: true,
+                ..Default::default()
+            };
+            let n = names(&[(0, "Me"), (1, "Alice")]);
+            let mut out = egui::FullOutput::default();
+            for _pass in 0..2 {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                });
+                let _ = dlg.show(&ctx, &mut rt, &n, Some(0), &d);
+                out = ctx.end_pass();
+                out.textures_delta.clear();
+            }
+            let mut rects = Vec::new();
+            for cs in &out.shapes {
+                collect_rects(&cs.shape, &mut rects);
+            }
+            rects
+        };
+        let r1 = run_plist(plist_res);
+        let mute1 = r1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (150.0, 24.0))
+            .expect("PlayerList MuteButton painted at .res size");
+        let close1 = r1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (90.0, 24.0))
+            .expect("PlayerList Button1 painted at .res size");
+        assert_eq!(close1.min.x - mute1.min.x, 350.0 - 160.0);
+        assert_eq!(close1.min.y - mute1.min.y, 360.0 - 330.0);
+
+        let moved_plist = plist_res.replace("\"ypos\" \"360\"", "\"ypos\" \"372\"");
+        let r2 = run_plist(&moved_plist);
+        let mute2 = r2.iter().find(|r| (r.width(), r.height()) == (150.0, 24.0)).unwrap();
+        let close2 = r2.iter().find(|r| (r.width(), r.height()) == (90.0, 24.0)).unwrap();
+        assert_eq!(close2.min.y - mute2.min.y, 372.0 - 330.0);
+
+        // 2. LoadingDialogError.res drives DisconnectErrorDialog CancelButton size and position.
+        let err_res = r#""Resource/LoadingDialogError.res"
+{
+    "LoadingDialog" { "ControlName" "Frame" "wide" "380" "tall" "136" }
+    "InfoLabel" { "ControlName" "Label" "fieldName" "InfoLabel" "xpos" "20" "ypos" "32" "wide" "340" "tall" "62" }
+    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "280" "ypos" "96" "wide" "76" "tall" "26" "labelText" "Close" }
+}"#;
+        let run_err = |res: &str, escape: bool| -> (bool, Vec<Rect>) {
+            let ctx = egui::Context::default();
+            let mut rt = VguiRuntime::default();
+            rt.insert_res(LOADING_ERROR_RES, res);
+            let mut dlg = DisconnectErrorDialog::default();
+            dlg.trigger("Error", "Server disconnected");
+            let ev = if escape {
+                vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                Vec::new()
+            };
+            let mut out = egui::FullOutput::default();
+            for pass in 0..2 {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: if pass == 1 { ev.clone() } else { Vec::new() },
+                    ..Default::default()
+                });
+                dlg.show(&ctx, &mut rt, &d);
+                out = ctx.end_pass();
+                out.textures_delta.clear();
+            }
+            let mut rects = Vec::new();
+            for cs in &out.shapes {
+                collect_rects(&cs.shape, &mut rects);
+            }
+            (dlg.open, rects)
+        };
+        let (still_open, er) = run_err(err_res, false);
+        assert!(still_open);
+        assert!(
+            er.iter().any(|r| (r.width(), r.height()) == (76.0, 26.0)),
+            "DisconnectErrorDialog CancelButton must follow LoadingDialogError.res dimensions"
+        );
+        let (after_esc, _) = run_err(err_res, true);
+        assert!(!after_esc, "Escape must dismiss DisconnectErrorDialog");
+
+        // 3. DemoPlayerFileDialog.res drives DemoList/LoadButton/CancelButton geometry + Escape closes.
+        let file_res = r#""Resource/DemoPlayerFileDialog"
+{
+    "DemoList" { "ControlName" "ListPanel" "fieldName" "DemoList" "xpos" "10" "ypos" "32" "wide" "258" "tall" "306" }
+    "LoadButton" { "ControlName" "Button" "fieldName" "LoadButton" "xpos" "130" "ypos" "344" "wide" "66" "tall" "24" "labelText" "Load" }
+    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "204" "ypos" "344" "wide" "62" "tall" "24" "labelText" "Cancel" }
+}"#;
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::default();
+        rt.insert_res(DEMO_PLAYER_FILE_RES, file_res);
+        let mut demo = DemoPlayerUi {
+            open: true,
+            file_dialog_open: true,
+            available_demos: vec!["match.dem".into()],
+            ..Default::default()
+        };
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            });
+            let _ = demo.show(&ctx, &mut rt, &d);
+            out = ctx.end_pass();
+            out.textures_delta.clear();
+        }
+        let mut frects = Vec::new();
+        for cs in &out.shapes {
+            collect_rects(&cs.shape, &mut frects);
+        }
+        let load_b = frects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (66.0, 24.0))
+            .expect("DemoPlayerFileDialog LoadButton painted at .res size");
+        let cancel_b = frects
+            .iter()
+            .find(|r| (r.width(), r.height()) == (62.0, 24.0))
+            .expect("DemoPlayerFileDialog CancelButton painted at .res size");
+        assert_eq!(cancel_b.min.x - load_b.min.x, 204.0 - 130.0);
+
+        // Escape closes DemoPlayerFileDialog without closing the main DemoPlayer window.
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        let _ = demo.show(&ctx, &mut rt, &d);
+        let mut out2 = ctx.end_pass();
+        out2.textures_delta.clear();
+        assert!(!demo.file_dialog_open, "Escape must close DemoPlayerFileDialog");
+        assert!(demo.open);
     }
 }
