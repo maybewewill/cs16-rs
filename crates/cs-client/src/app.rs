@@ -4935,7 +4935,10 @@ impl Cs16App {
             rt.renderer.map_wave_height(),
             movevars_world.is_some(),
         );
-        rt.renderer.set_z_far(self.cvars.get_f32("gl_zmax"));
+        rt.renderer.set_z_far(cs_client::world_range::effective_z_far(
+            movevars_world,
+            self.cvars.get_f32("gl_zmax"),
+        ));
         rt.renderer.set_detail_textures_enabled(
             self.cvars.get_bool("r_detailtextures")
                 && self.cvars.get_bool("r_detailtexturessupported"),

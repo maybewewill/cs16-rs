@@ -494,4 +494,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn gap_251_spr_alphtest_makes_index_255_transparent_and_everything_else_opaque() {
+        // Palette index 255 is the transparent colour of SPR_ALPHTEST sprites (`Puff*.spr`,
+        // `wall_puff*.spr`, `shadow_circle.spr`). The decoder bakes it into alpha 0, and the sprite
+        // shader discards alpha < 0.004 in every render mode (including `kRenderNormal`), so a
+        // Normal-mode ALPHTEST sprite already alpha-tests without a per-sprite format switch.
+        let mut d = Vec::new();
+        d.extend_from_slice(SPR_MAGIC);
+        for v in [SPR_VERSION, 2, 3, 0, 2, 1, 1, 0, 0] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&256u16.to_le_bytes());
+        for i in 0..256u32 {
+            d.extend_from_slice(&[(i % 250) as u8 + 1, 7, 9]);
+        }
+        d.extend_from_slice(&0i32.to_le_bytes());
+        for v in [0i32, 0, 2, 1] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&[255u8, 3u8]);
+        let spr = GoldSrcSprite::parse(&d).expect("parse alphtest");
+        assert_eq!(spr.tex_format, SpriteTexFormat::AlphaTest);
+        assert_eq!(spr.frames[0].rgba[3], 0, "index 255 is transparent");
+        assert_eq!(spr.frames[0].rgba[7], 255, "other indices are opaque");
+    }
 }

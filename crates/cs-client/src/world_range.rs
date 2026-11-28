@@ -49,6 +49,16 @@ pub fn z_far_from_cvar(gl_zmax: f32) -> f32 {
     }
 }
 
+/// Far plane for the frame. Retail's `R_SetupGL` frustum reads `movevars.zmax` directly (the
+/// `gl_zmax` cvar is only a mirror written on `svc_newmovevars`), so the server value wins over a
+/// console edit; without a server the cvar default applies.
+pub fn effective_z_far(movevars: Option<(f32, f32)>, gl_zmax: f32) -> f32 {
+    match movevars {
+        Some((zmax, _)) if zmax.is_finite() && zmax > Z_NEAR => zmax,
+        _ => z_far_from_cvar(gl_zmax),
+    }
+}
+
 /// Water wave amplitude for the frame: `gl_wateramp` (kept in sync with `movevars.wateramp`).
 /// Without a server (menu background map) the map's own `WaveHeight` can still raise it.
 pub fn effective_wave_height(gl_wateramp: f32, map_wave: f32, have_movevars: bool) -> f32 {
@@ -128,6 +138,10 @@ mod tests {
         assert_eq!(c.get_f32("gl_zmax"), 2048.0);
         sync.apply(&mut c, Some((9000.0, 0.0)));
         assert_eq!(c.get_f32("gl_zmax"), 9000.0);
+        // The frustum follows the server's zmax even after a console edit of the mirror cvar.
+        assert_eq!(effective_z_far(Some((9000.0, 0.0)), c.get_f32("gl_zmax")), 9000.0);
+        assert_eq!(effective_z_far(None, 2048.0), 2048.0);
+        assert_eq!(effective_z_far(Some((f32::NAN, 0.0)), 2048.0), 2048.0);
         assert_eq!(z_far_from_cvar(f32::NAN), 4096.0);
         assert_eq!(z_far_from_cvar(1.0), 4096.0);
     }

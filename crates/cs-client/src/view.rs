@@ -148,7 +148,7 @@ impl FxWorld for MapFxWorld {
             .vfs
             .as_ref()
             .and_then(|vfs| GoldSrcSprite::load(vfs, &path).ok())
-            .map_or(1, |s| s.frames.len().max(1) as u32);
+            .map_or(1, |s| s.entries.len().max(1) as u32);
         self.frames.borrow_mut().insert(path, count);
         count
     }

@@ -2029,11 +2029,9 @@ impl Renderer {
                     software_mode: settings.software_mode,
                     time_sec: settings.time_sec,
                     debug_mode: settings.debug_mode,
-                    wave_height: if settings.wave_height > 0.0 {
-                        settings.wave_height
-                    } else {
-                        self.map_wave_height
-                    },
+                    // `settings.wave_height` is final: the caller already folded in `gl_wateramp`
+                    // (kept in step with `movevars.wateramp`) and, offline, the map's `WaveHeight`.
+                    wave_height: settings.wave_height,
                     fog: settings.fog,
                     r_vis: settings.r_vis,
                     lights: scene.lights,

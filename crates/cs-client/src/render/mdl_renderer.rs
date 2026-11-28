@@ -2312,10 +2312,9 @@ impl MdlRenderer {
                 );
                 // `EF_BONEMERGE` attached `p_*.mdl` weapons always use `body = 0` so the parent
                 // player's backpack/defuse-kit bodygroup never selects an invalid weapon submodel.
-                let att_body = bonemerge_attached_body(inst.body);
-                push_posed_model(att_id, att_cached, att_bone_offset, att_body, false);
+                push_posed_model(att_id, att_cached, att_bone_offset, 0, false);
                 if inst.renderfx == RENDERFX_GLOW_SHELL {
-                    push_posed_model(att_id, att_cached, att_bone_offset, att_body, true);
+                    push_posed_model(att_id, att_cached, att_bone_offset, 0, true);
                 }
             }
         }
@@ -2762,32 +2761,10 @@ pub fn viewmodel_transform(
     viewmodel_transform_with_angles(eye, yaw_deg, pitch_deg, 0.0, bob_offset, right_handed)
 }
 
-/// Body selection of an `EF_BONEMERGE` attachment (`p_*.mdl` weapon on a player model).
-///
-/// The attachment is a separate model with its own body groups; it is always drawn with `body 0`
-/// and never inherits the parent's body value (the player's backpack / defuse-kit bodygroup would
-/// otherwise select a submodel the weapon does not have).
-pub(crate) fn bonemerge_attached_body(_parent_body: i32) -> i32 {
-    0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use cs_assets::mdl::{MdlBodyPart, MdlMesh, MdlSubModel, MdlTexture, MdlVertexRef};
-
-    #[test]
-    fn gap_149_bonemerge_attachment_never_inherits_the_parent_body() {
-        for parent_body in [0i32, 1, 2, 3, 7, 255, i32::MAX] {
-            assert_eq!(bonemerge_attached_body(parent_body), 0);
-        }
-        // Body 0 resolves to the first submodel of every body part of the attachment.
-        let bp = [part(3), part(2)];
-        let picked: Vec<_> = (0..2)
-            .map(|i| bodypart_submodel(&bp, i, bonemerge_attached_body(7)).map(|s| s.name.clone()))
-            .collect();
-        assert_eq!(picked, vec![Some("s0".to_string()), Some("s0".to_string())]);
-    }
 
     fn part(n: usize) -> MdlBodyPart {
         MdlBodyPart {

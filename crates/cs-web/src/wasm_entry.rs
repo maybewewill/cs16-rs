@@ -1070,7 +1070,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         map_wave,
         movevars_world.is_some(),
     );
-    let z_far = g.state.cvars.get_f32("gl_zmax");
+    let z_far = cs_client::world_range::effective_z_far(
+        movevars_world,
+        g.state.cvars.get_f32("gl_zmax"),
+    );
     if let Some(r) = g.renderer.as_mut() {
         r.set_z_far(z_far);
     }

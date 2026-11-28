@@ -1474,6 +1474,30 @@ mod tests {
             "pre-decoded VOX sentence must render on audio thread"
         );
     }
+
+    #[test]
+    fn gap_269_engine_wav_loader_does_not_cache_a_miss_before_fastdl_delivers_the_file() {
+        let (mut engine, _offline) = AudioEngine::new_offline();
+        let vfs = Vfs::from_memory(Vec::<(String, Vec<u8>)>::new());
+        assert!(
+            engine
+                .load_or_decode_wav(Some(&vfs), "ambience/fastdl.wav")
+                .is_none()
+        );
+        assert!(!engine.is_wav_cached("ambience/fastdl.wav"));
+        // FastDL stores the file afterwards; the very next request finds and decodes it.
+        assert!(vfs.store_download("sound/ambience/fastdl.wav", &sine_wav(300.0, 2_000)));
+        assert!(
+            engine
+                .load_or_decode_wav(Some(&vfs), "ambience/fastdl.wav")
+                .is_some()
+        );
+        assert!(engine.is_wav_cached("ambience/fastdl.wav"));
+        // An existing but undecodable file is a remembered failure, not retried every call.
+        assert!(vfs.store_download("sound/ambience/junk.wav", b"definitely not a wav"));
+        assert!(engine.load_or_decode_wav(Some(&vfs), "ambience/junk.wav").is_none());
+        assert!(!engine.is_wav_cached("ambience/junk.wav"));
+    }
 }
 
 #[cfg(test)]
