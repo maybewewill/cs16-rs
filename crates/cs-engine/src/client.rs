@@ -63,6 +63,12 @@ pub(crate) struct Client {
     pub(crate) unreliable: Vec<u8>,
     /// Real time the client may still spend on user commands.
     pub(crate) budget: MsecBudget,
+    /// `client_t::timebase` (`swds.dll` `+0x3528`): server `real_time` at start of `clockwindow` tracking.
+    pub(crate) timebase: f64,
+    /// `client_t::cmdtime` (`swds.dll` `+0x3530`): cumulative usercmd seconds since `timebase`.
+    pub(crate) cmdtime: f64,
+    /// `client_t::ignorecmdtime` (`swds.dll` `+0x3538`): deadline until which usercmds are ignored.
+    pub(crate) ignorecmdtime: f64,
     /// Last user command selected to run; repeated for losses the backups do not cover.
     pub(crate) last_cmd: GoldSrcUserCmd,
     /// Unparsable payloads received in a row while `Active`.
@@ -156,6 +162,9 @@ impl Client {
             put_in_server: false,
             unreliable: Vec::new(),
             budget: MsecBudget::new(),
+            timebase: 0.0,
+            cmdtime: 0.0,
+            ignorecmdtime: 0.0,
             last_cmd: GoldSrcUserCmd::default(),
             bad_moves: 0,
             refused_streams: 0,
@@ -236,6 +245,9 @@ impl Client {
         self.put_in_server = false;
         self.unreliable.clear();
         self.budget = MsecBudget::new();
+        self.timebase = 0.0;
+        self.cmdtime = 0.0;
+        self.ignorecmdtime = 0.0;
         self.last_cmd = GoldSrcUserCmd::default();
         self.bad_moves = 0;
         self.choke_count = 0;

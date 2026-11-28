@@ -2814,6 +2814,68 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         srv_arch,
         "Automatically hot-reload modified script mods on disk (0 or 1)",
     );
+
+    // Retail Build 10210 `swds.dll` / `hw.dll` engine CVars (GAP-016, verified from retail DLLs).
+    reg.register(
+        "sv_stats",
+        "1",
+        CVarFlags::NONE,
+        "Collect CPU usage statistics (swds.dll:0x1031159c, hw.dll:0x1031b5f4)",
+    );
+    reg.register(
+        "sv_logblocks",
+        "0",
+        srv,
+        "Log blocked connectionless packets (swds.dll:0x10312f64, hw.dll:0x1031ce54)",
+    );
+    reg.register(
+        "fakelag",
+        "0.0",
+        CVarFlags::NONE,
+        "Simulated network latency in milliseconds (swds.dll:0x10311cb0)",
+    );
+    reg.register(
+        "fakeloss",
+        "0.0",
+        CVarFlags::NONE,
+        "Simulated packet loss percentage (swds.dll:0x10311cc4)",
+    );
+    reg.register(
+        "coop",
+        "0",
+        srv,
+        "Cooperative play mode (swds.dll:0x10311538, hw.dll:0x1031b590)",
+    );
+    reg.register(
+        "deathmatch",
+        "0",
+        srv,
+        "Deathmatch play mode (swds.dll:0x10311524, hw.dll:0x1031b57c)",
+    );
+    reg.register(
+        "skill",
+        "1",
+        CVarFlags::NONE,
+        "Game skill level (swds.dll:0x10311510, hw.dll:0x1031b568)",
+    );
+    reg.register(
+        "clockwindow",
+        "0.5",
+        CVarFlags::NONE,
+        "Anti-speedhack client command clock drift window in seconds (swds.dll:0x10311bfc)",
+    );
+    reg.register(
+        "cl_solid_players",
+        "1",
+        CVarFlags::NONE,
+        "Treat other players as solid during client prediction (swds.dll:0x1030ffe0)",
+    );
+    reg.register(
+        "cl_resend",
+        "6.0",
+        CVarFlags::NONE,
+        "Seconds between connection request retries (swds.dll:0x10310030)",
+    );
 }
 
 pub fn register_default_binds(reg: &mut CVarRegistry) {
