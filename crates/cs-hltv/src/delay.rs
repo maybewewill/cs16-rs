@@ -15,15 +15,20 @@ use cs_proto48::delta::{
     DeltaRecord, DeltaRegistry, GoldSrcClientData, GoldSrcEntityState, write_delta,
 };
 use cs_proto48::messages::{
-    MoveVarsMsg, ResourceEntry, ServerInfoMsg, SvcMessage, SvcParseContext, drc,
-    entity_schema_name, parse_svc_stream_partial, svc, wire_entity_type, write_svc_cdtrack,
-    write_svc_clientdata, write_svc_deltadescriptions, write_svc_hltv, write_svc_lightstyle,
-    write_svc_newmovevars, write_svc_packetentities_full, write_svc_print,
+    MoveVarsMsg, ResourceEntry, ServerInfoMsg, SpawnStaticMsg, SpawnStaticSoundMsg, SvcMessage,
+    SvcParseContext, drc, entity_schema_name, parse_svc_stream_partial, svc, wire_entity_type,
+    write_svc_cdtrack, write_svc_clientdata, write_svc_deltadescriptions, write_svc_hltv,
+    write_svc_lightstyle, write_svc_newmovevars, write_svc_packetentities_full, write_svc_print,
     write_svc_resourcelist_with_consistency, write_svc_resourcelocation, write_svc_resourcerequest,
-    write_svc_sendextrainfo, write_svc_serverinfo, write_svc_setview, write_svc_signonnum,
+    write_svc_sendextrainfo, write_svc_serverinfo, write_svc_setpause, write_svc_setview,
+    write_svc_signonnum, write_svc_spawnstatic, write_svc_spawnstaticsound, write_svc_temp_entity,
     write_svc_time, write_svc_updateuserinfo, write_svc_userregs, write_svc_voiceinit,
 };
+use cs_proto48::tempent::te;
 use cs_proto48::usermsg::UserMsgRegistry;
+
+/// Upper bound on captured static sign-on items (`SpawnStatic`, `SpawnStaticSound`, `TE_BSPDECAL`).
+const MAX_SNAPSHOT_STATIC_ITEMS: usize = 2048;
 
 /// Default HLTV broadcast delay (`tv_delay 30`).
 pub const DEFAULT_TV_DELAY_SECS: f64 = 30.0;
@@ -70,6 +75,11 @@ pub struct SignonSnapshot {
     pub voice_init: Option<(String, u8)>,
     pub server_time: f32,
     pub latest_entities: Vec<GoldSrcEntityState>,
+    pub static_entities: Vec<SpawnStaticMsg>,
+    pub static_sounds: Vec<SpawnStaticSoundMsg>,
+    /// Static `TE_BSPDECAL` (`infodecal`) payloads captured from upstream sign-on (`(te_type, raw)`).
+    pub static_decals: Vec<(u8, Vec<u8>)>,
+    pub paused: bool,
 }
 
 impl Default for SignonSnapshot {
@@ -92,6 +102,10 @@ impl Default for SignonSnapshot {
             voice_init: None,
             server_time: 1.0,
             latest_entities: Vec::new(),
+            static_entities: Vec::new(),
+            static_sounds: Vec::new(),
+            static_decals: Vec::new(),
+            paused: false,
         }
     }
 }
@@ -107,6 +121,10 @@ impl SignonSnapshot {
                     self.instance_baselines.clear();
                     self.light_styles.clear();
                     self.latest_entities.clear();
+                    self.static_entities.clear();
+                    self.static_sounds.clear();
+                    self.static_decals.clear();
+                    self.paused = false;
                     self.resource_request = None;
                     self.resource_list = None;
                     self.resource_location = None;
@@ -198,6 +216,26 @@ impl SignonSnapshot {
                         })
                         .collect();
                 }
+                SvcMessage::SpawnStatic(s) => {
+                    if self.static_entities.len() < MAX_SNAPSHOT_STATIC_ITEMS {
+                        self.static_entities.push(**s);
+                    }
+                }
+                SvcMessage::SpawnStaticSound(s) => {
+                    if self.static_sounds.len() < MAX_SNAPSHOT_STATIC_ITEMS {
+                        self.static_sounds.push(*s);
+                    }
+                }
+                SvcMessage::TempEntity { te_type, raw } => {
+                    if *te_type == te::BSPDECAL
+                        && self.static_decals.len() < MAX_SNAPSHOT_STATIC_ITEMS
+                    {
+                        self.static_decals.push((*te_type, raw.clone()));
+                    }
+                }
+                SvcMessage::SetPause(paused) => {
+                    self.paused = *paused;
+                }
                 _ => {}
             }
         }
@@ -278,6 +316,17 @@ impl SignonSnapshot {
     pub fn encode_spawn_stage(&self, include_hltv_active: bool) -> Option<Vec<u8>> {
         let info = self.server_info.as_ref()?;
         let mut w = MsgWriter::with_capacity(4096);
+        // Replay upstream `MSG_INIT` static entities, ambient static sounds, and `TE_BSPDECAL`
+        // decals before `svc_spawnbaseline`, matching HLDS `SV_Spawn_f` sign-on order.
+        for s in &self.static_entities {
+            write_svc_spawnstatic(&mut w, s);
+        }
+        for s in &self.static_sounds {
+            write_svc_spawnstaticsound(&mut w, s);
+        }
+        for (te_type, raw) in &self.static_decals {
+            write_svc_temp_entity(&mut w, *te_type, raw);
+        }
         self.write_baselines(&mut w, info.max_clients);
         write_svc_time(&mut w, self.server_time);
         for (&slot, (userid, userinfo, hash)) in &self.userinfos {
@@ -299,6 +348,9 @@ impl SignonSnapshot {
             write_svc_hltv(&mut w, drc::HLTV_ACTIVE);
         }
         write_svc_signonnum(&mut w, 1);
+        if self.paused {
+            write_svc_setpause(&mut w, true);
+        }
         let (codec, quality) = self
             .voice_init
             .as_ref()
