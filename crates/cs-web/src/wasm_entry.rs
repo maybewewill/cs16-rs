@@ -6,16 +6,12 @@ use std::rc::Rc;
 
 use cs_assets::bsp::BspMap;
 use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background_hd};
-use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
-use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
-use cs_client::render::{InsetRequest, RenderSettings, Renderer, SceneDynamicData};
+use cs_client::render::{InsetRequest, Renderer};
 use cs_client::ui::hud::HudSprites;
 use cs_client::ui::vgui_assets::{ClientPalette, VguiAssetBank};
 use cs_client::ui::vgui_theme::{VguiPalette, apply_vgui2_theme};
 use cs_client::ui::vgui2::install_scheme_fonts_into_egui;
-use cs_client::view_effects::{calc_view_idle, calc_viewmodel_angles};
 use cs_platform::{Clock, WebClock, WebLocalStorage};
-use glam::Vec3;
 use js_sys::{Array, Float32Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
@@ -23,6 +19,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::future_to_promise;
 use web_sys::HtmlCanvasElement;
 
+use crate::render_frame::build_web_render_frame;
 use crate::state::{MapSyncAction, WebAudioEvent, WebClientState, WebUiRenderCtx};
 
 type OnKeyClosure =
@@ -633,8 +630,7 @@ pub fn install() {
         let closure: Closure<dyn FnMut(f64, f64)> = Closure::new(move |x: f64, y: f64| {
             rt_c.borrow_mut()
                 .state
-                .egui_bridge
-                .push_pointer_move(x as f32, y as f32);
+                .on_ui_pointer_move(x as f32, y as f32);
         });
         let _ = Reflect::set(
             &api,
@@ -655,7 +651,7 @@ pub fn install() {
                   shift: bool,
                   alt: bool,
                   meta: bool| {
-                rt_c.borrow_mut().state.egui_bridge.push_pointer_button(
+                rt_c.borrow_mut().state.on_ui_pointer_button(
                     x as f32, y as f32, button, pressed, ctrl, shift, alt, meta,
                 );
             },
@@ -671,7 +667,7 @@ pub fn install() {
     {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut()> = Closure::new(move || {
-            rt_c.borrow_mut().state.egui_bridge.push_pointer_gone();
+            rt_c.borrow_mut().state.on_ui_pointer_gone();
         });
         let _ = Reflect::set(
             &api,
@@ -693,8 +689,7 @@ pub fn install() {
                   meta: bool| {
                 rt_c.borrow_mut()
                     .state
-                    .egui_bridge
-                    .push_wheel(dx as f32, dy as f32, delta_mode, ctrl, shift, alt, meta);
+                    .on_ui_wheel(dx as f32, dy as f32, delta_mode, ctrl, shift, alt, meta);
             },
         );
         let _ = Reflect::set(
@@ -708,7 +703,7 @@ pub fn install() {
     {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(String)> = Closure::new(move |text: String| {
-            rt_c.borrow_mut().state.egui_bridge.push_text(&text);
+            rt_c.borrow_mut().state.on_ui_text(&text);
         });
         let _ = Reflect::set(
             &api,
@@ -721,7 +716,7 @@ pub fn install() {
     {
         let rt_c = Rc::clone(&rt);
         let closure: Closure<dyn FnMut(String)> = Closure::new(move |text: String| {
-            rt_c.borrow_mut().state.egui_bridge.push_paste(&text);
+            rt_c.borrow_mut().state.on_ui_paste(&text);
         });
         let _ = Reflect::set(
             &api,
@@ -957,10 +952,9 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     // Build `egui::RawInput` from DOM pointer/wheel/key/text bridge locked to `pixels_per_point = 1.0`.
     g.egui_ctx.set_zoom_factor(1.0);
     g.egui_ctx.set_pixels_per_point(1.0);
-    let raw_input =
-        g.state
-            .egui_bridge
-            .take_raw_input(width, height, sample_ms / 1000.0, dt as f32);
+    let raw_input = g
+        .state
+        .take_egui_raw_input(width, height, sample_ms / 1000.0, dt as f32);
     let view_ref = out.view.as_ref();
     let mut inset_request: Option<InsetRequest> = None;
     let mut inset_tex: Option<egui::TextureId> = None;
@@ -998,203 +992,37 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         .egui_ctx
         .tessellate(full_output.shapes, full_output.pixels_per_point);
 
-    let mut cam = g.state.camera.clone();
-    let default_fov = g.state.cvars.get_f32("default_fov").clamp(60.0, 120.0);
-    let mut fov = default_fov;
     let time_sec = (sample_ms / 1000.0) as f32;
-    let sess_now = g.state.session_time() as f32;
-    let mut viewmodel_inst: Option<(String, glam::Mat4, i32, i32, f32, bool)> = None;
-    let mut beams = Vec::new();
-    let mut points = Vec::new();
-    let mut decals = Vec::new();
-    let mut custom_decals = std::collections::HashMap::new();
-    let mut lightstyles = [1.0f32; 64];
-    let mut lights = GpuLightsUniform::default();
-    let mut elights = Vec::new();
-    let mut fog = None;
-    let mut scene = None;
-
-    if let Some(v) = out.view {
-        let v_idlescale = g.state.cvars.get_f32("v_idlescale");
-        let idle = calc_view_idle(
-            time_sec,
-            if v_idlescale.is_finite() {
-                v_idlescale
-            } else {
-                0.0
-            },
-        );
-        // Retail CS 1.6 keeps world camera Z steady (`cl_bob` applies strictly to viewmodel).
-        if let Some(ang) = v.view_angles_override {
-            cam.pitch_deg = ang.x.clamp(-89.0, 89.0);
-            cam.yaw_deg = ang.y.rem_euclid(360.0);
-            cam.roll_deg = ang.z.clamp(-90.0, 90.0);
-        } else {
-            cam.position += v.shake_origin;
-            if g.state.third_cam.third_person {
-                // `CL_CameraOffset`: behind the eye along the camera angles, looking along them.
-                let (origin, angles) = g.state.third_cam.view_from_eye([
-                    cam.position.x,
-                    cam.position.y,
-                    cam.position.z,
-                ]);
-                cam.position = glam::Vec3::new(origin[0], origin[1], origin[2]);
-                cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
-                cam.yaw_deg = angles[1].rem_euclid(360.0);
-            }
-            cam.pitch_deg = (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
-            cam.yaw_deg = (cam.yaw_deg + v.punch.y + idle.yaw).rem_euclid(360.0);
-            let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
-                80.0
-            } else {
-                0.0
-            };
-            cam.roll_deg =
-                (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll).clamp(-90.0, 90.0);
-        }
-        fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
-        if let Some(vm) = v.viewmodel {
-            let b = if v.bob.is_finite() { v.bob } else { 0.0 };
-            let fov_z = if (fov - 90.0).abs() < 0.5 || (fov - 110.0).abs() < 0.5 {
-                1.0
-            } else if (fov - 100.0).abs() < 0.5 {
-                2.0
-            } else if (fov - 80.0).abs() < 0.5 {
-                0.5
-            } else {
-                0.0
-            };
-            let (view_fwd, _, _) = cs_client::render::scene::angle_vectors(Vec3::new(
-                cam.pitch_deg,
-                cam.yaw_deg,
-                cam.roll_deg,
-            ));
-            let vm_eye = cam.position
-                + Vec3::new(0.0, 0.0, b - 1.0 + fov_z)
-                + view_fwd * (b * 0.4)
-                + v.viewmodel_lag;
-            let (vm_yaw, vm_pitch, vm_roll) =
-                calc_viewmodel_angles(cam.yaw_deg, cam.pitch_deg, cam.roll_deg, b, idle);
-            let xf = viewmodel_transform_with_angles(
-                vm_eye,
-                vm_yaw,
-                vm_pitch,
-                vm_roll,
-                Vec3::ZERO,
-                vm.right_hand,
-            );
-            viewmodel_inst = Some((
-                vm.path,
-                xf,
-                vm.sequence,
-                vm.body,
-                vm.animtime,
-                vm.right_hand,
-            ));
-        }
-        beams = v.beams;
-        points = v.points;
-        decals = v.decals;
-        custom_decals = v.custom_decals;
-        lightstyles = v.lightstyles;
-        lights = v.lights;
-        elights = v.elights;
-        let WebRuntime {
-            state, fog_sync, ..
-        } = &mut *g;
-        fog = fog_sync.sync(&mut state.cvars, v.fog);
-        scene = Some(v.scene);
-    }
-
-    let gamma = g.state.cvars.get_f32("gamma").clamp(1.8, 3.0);
-    let texgamma = g.state.cvars.get_f32("texgamma").clamp(1.8, 3.0);
-    let lightgamma = g.state.cvars.get_f32("lightgamma").clamp(1.8, 3.0);
-    let brightness = cs_client::world_range::effective_brightness(
-        g.state.cvars.get_f32("brightness"),
-        g.state.current_max_clients(),
-    );
-    let debug_mode =
-        if g.state.cvars.get_bool("r_lightmap") || g.state.cvars.get_bool("r_lightmap_only") {
-            1.0
-        } else if g.state.cvars.get_bool("r_fullbright") {
-            2.0
-        } else {
-            0.0
-        };
-    let base_vm_fov = g.state.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0);
-    let viewmodel_fov = (base_vm_fov * (fov / default_fov.max(1.0))).clamp(10.0, 120.0);
-    let movevars_world = g.state.movevars_world_range();
-    {
+    let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
+    let mut plan = {
         let WebRuntime {
             state,
+            fog_sync,
             movevars_cvar_sync,
             ..
         } = &mut *g;
-        movevars_cvar_sync.apply(&mut state.cvars, movevars_world);
-    }
-    let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
-    let wave_height = cs_client::world_range::effective_wave_height(
-        g.state.cvars.get_f32("gl_wateramp"),
-        map_wave,
-        movevars_world.is_some(),
-    );
-    let z_far =
-        cs_client::world_range::effective_z_far(movevars_world, g.state.cvars.get_f32("gl_zmax"));
-    if let Some(r) = g.renderer.as_mut() {
-        r.set_z_far(z_far);
-    }
-    let movevars_sky = g.state.movevars_sky_lighting();
-    let decal_limit = g
-        .state
-        .cvars
-        .get_i32("mp_decals")
-        .min(g.state.cvars.get_i32("r_decals"))
-        .max(0) as usize;
-    let aspect_mode = g.state.cvars.get_str("vid_aspect_mode").to_string();
-    let settings = RenderSettings {
-        gamma,
-        texgamma,
-        lightgamma,
-        brightness,
-        gl_overbright: g.state.cvars.get_bool("gl_overbright"),
-        direct: g.state.cvars.get_f32("direct").clamp(0.75, 1.0),
-        gl_picmip: g.state.cvars.get_i32("gl_picmip").clamp(0, 4),
-        gl_max_size: g.state.cvars.get_i32("gl_max_size").clamp(64, 4096) as u32,
-        gl_round_down: g.state.cvars.get_i32("gl_round_down").clamp(0, 3),
-        fov_deg: fov,
-        viewmodel_fov,
-        gl_widescreen_yfov: g.state.cvars.get_bool("gl_widescreen_yfov"),
-        aspect_mode: &aspect_mode,
-        texture_mode: TextureFilterMode::parse(g.state.cvars.get_str("gl_texturemode")),
-        anisotropy: g.state.cvars.get_i32("gl_ansio").clamp(1, 16) as u16,
-        msaa_samples: if g.state.cvars.get_i32("gl_msaa") >= 4 {
-            4
-        } else {
-            1
-        },
-        software_mode: g.state.cvars.get_bool("r_software_mode"),
-        r_vis: g.state.cvars.get_bool("r_vis"),
-        r_decals: decal_limit,
-        wave_height,
-        debug_mode,
-        time_sec: cs_client::render::scene::effective_render_time(
-            scene.as_ref().map(|s| s.time),
+        build_web_render_frame(
+            state,
+            out.view,
+            fog_sync,
+            movevars_cvar_sync,
             time_sec,
-        ),
-        fog,
+            map_wave,
+        )
     };
+    let scene = plan.scene.take();
+    let settings = plan.render_settings();
 
-    let local_spray_player = g.state.local_slot().map(|s| s.saturating_add(1));
-    let vm_light_rgb = g.state.sample_light_point(cam.position, &lightstyles);
     let WebRuntime {
         state, renderer, ..
     } = &mut *g;
     if let Some(r) = renderer {
+        r.set_z_far(plan.z_far);
         r.set_detail_textures_enabled(
             state.cvars.get_bool("r_detailtextures")
                 && state.cvars.get_bool("r_detailtexturessupported"),
         );
-        if let Some((sky_vec, sky_color)) = movevars_sky {
+        if let Some((sky_vec, sky_color)) = plan.movevars_sky {
             r.set_sky_lighting(sky_vec, sky_color);
         }
         r.set_glow_shell_freq(state.cvars.get_f32("r_glowshellfreq"));
@@ -1216,39 +1044,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
                 modulate: e.modulate,
             }),
         );
-        let vm_ref = viewmodel_inst
-            .as_ref()
-            .map(
-                |(path, xf, seq, body, animtime, right_hand)| StudioInstance {
-                    model_path: path.as_str(),
-                    transform: *xf,
-                    sequence: *seq,
-                    frame: 0.0,
-                    animtime: *animtime,
-                    framerate: 1.0,
-                    now: sess_now,
-                    body: *body,
-                    light_rgb: vm_light_rgb,
-                    flip_winding: *right_hand,
-                    attached_model: None,
-                    ..StudioInstance::default()
-                },
-            );
-        let dynamic = SceneDynamicData {
-            vfs: state.vfs.as_ref(),
-            viewmodel: vm_ref,
-            beams: &beams,
-            points: &points,
-            decals: &decals,
-            custom_decals: Some(&custom_decals),
-            lightstyles: &lightstyles,
-            lights,
-            elights: &elights,
-            inset: inset_request,
-        };
-        r.decals.set_local_spray_player(local_spray_player);
+        let dynamic = plan.scene_dynamic_data(state.vfs.as_ref(), inset_request);
+        r.decals.set_local_spray_player(plan.local_spray_player);
         if let Some(stats) = r.render_frame(
-            &cam,
+            &plan.camera,
             &settings,
             &dynamic,
             full_output.textures_delta,
