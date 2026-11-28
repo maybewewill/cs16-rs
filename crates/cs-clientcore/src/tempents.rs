@@ -813,8 +813,8 @@ impl TempEnts {
                 t.hit_sound = bounce::SHELL;
                 t.angular_velocity = Vec3::new(
                     rng.float(-512.0, 511.0),
-                    rng.float(-255.0, 255.0),
-                    rng.float(-255.0, 255.0),
+                    rng.float(-256.0, 255.0),
+                    rng.float(-256.0, 255.0),
                 );
                 t.flags |= ftent::ROTATE;
             }
@@ -822,8 +822,8 @@ impl TempEnts {
                 t.hit_sound = bounce::SHOTSHELL;
                 t.angular_velocity = Vec3::new(
                     rng.float(-512.0, 511.0),
-                    rng.float(-255.0, 255.0),
-                    rng.float(-255.0, 255.0),
+                    rng.float(-256.0, 255.0),
+                    rng.float(-256.0, 255.0),
                 );
                 t.flags |= ftent::ROTATE | ftent::SLOWGRAVITY;
             }
@@ -1461,6 +1461,8 @@ impl TempEnts {
                     s.rng.float(-96.0, 95.0),
                     s.rng.float(-32.0, 95.0),
                 );
+                // hw.dll `R_BloodSprite` (`0x101b13b0`) really calls `RandomFloat(-256, -255)`
+                // for the three avelocity components (GAP-120: not a typo of ours).
                 let avelocity = Vec3::new(
                     s.rng.float(-256.0, -255.0),
                     s.rng.float(-256.0, -255.0),
@@ -1743,7 +1745,9 @@ impl TempEnts {
                     color: *color,
                     count: *count,
                 }));
-                // The light of the original sets no colour (assumption: it stays black).
+                // hw.dll `0x101afaa0` (TE_EXPLOSION2): `R_AllocDlight(0)` zeroes the 0x28 byte
+                // struct (`0x101a0fc0`) and the case writes only origin, radius 350, die
+                // `time + 0.5` and decay 300: the light is black in retail too (GAP-120).
                 self.push_effect(RenderEffect::Light(DynamicLight {
                     key: 0,
                     entity_light: false,
@@ -3891,6 +3895,115 @@ mod tests {
         // Between frames 6 and 7 only the wobble acts: +0.075 on both axes (direction 1).
         assert!((t.velocity.x - (v.x + 0.075)).abs() < 1e-4);
         assert!((t.velocity.y - (v.y + 0.075)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_120_blood_sprite_drops_spin_by_the_retail_minus_256_to_minus_255() {
+        // hw.dll `R_BloodSprite` (`0x101b13b0`): `RandomFloat( -256, -255 )` for x, y and z.
+        let precache = precache_with_models(&[10, 11]);
+        let world = Floor { frames: 8 };
+        let mut sounds = SoundQueue::default();
+        let mut rng = FxRandom::new(7);
+        let mut ents = TempEnts::default();
+        for _ in 0..20 {
+            ents.spawn_effect(
+                &TempEffect::BloodSprite {
+                    position: Vec3::new(0.0, 0.0, 32.0),
+                    spray: 10,
+                    drop: 11,
+                    color: 247,
+                    scale: 12,
+                },
+                1.0,
+                &precache,
+                &world,
+                &mut rng,
+                &mut sounds,
+            );
+        }
+        let spinning: Vec<_> = ents
+            .active()
+            .iter()
+            .filter(|t| t.angular_velocity != Vec3::ZERO)
+            .collect();
+        assert!(spinning.len() > 20, "the drops carry an avelocity");
+        for t in spinning {
+            for c in [
+                t.angular_velocity.x,
+                t.angular_velocity.y,
+                t.angular_velocity.z,
+            ] {
+                assert!((-256.0..=-255.0).contains(&c), "{c}");
+            }
+        }
+    }
+
+    #[test]
+    fn gap_120_shells_spin_by_minus_256_to_255_on_y_and_z() {
+        // hw.dll `R_TempModel` (`0x101b4660`): x `RandomFloat( -512, 511 )`, y and z
+        // `RandomFloat( -256, 255 )`.
+        let world = Floor { frames: 1 };
+        let mut rng = FxRandom::new(9);
+        let mut ents = TempEnts::default();
+        for _ in 0..200 {
+            assert!(ents.spawn_temp_model(
+                Vec3::new(0.0, 0.0, 100.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                2.5,
+                ModelRef::Client("models/rshell.mdl"),
+                te_bounce::SHELL,
+                &world,
+                &mut rng,
+                0.0,
+            ));
+        }
+        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+        for t in ents.active() {
+            let a = t.angular_velocity;
+            assert!((-512.0..=511.0).contains(&a.x), "{a:?}");
+            assert!((-256.0..=255.0).contains(&a.y) && (-256.0..=255.0).contains(&a.z));
+            min_y = min_y.min(a.y);
+            max_y = max_y.max(a.y);
+        }
+        assert!(min_y < -240.0 && max_y > 240.0, "the whole range is used");
+    }
+
+    #[test]
+    fn gap_120_explosion2_light_is_the_retail_black_350_unit_light() {
+        // hw.dll case 12 of the temp entity switch (`0x101afaa0`): `R_AllocDlight( 0 )` has
+        // zeroed the colour and the case leaves it alone.
+        let precache = PrecacheTables::default();
+        let mut sounds = SoundQueue::default();
+        let mut rng = FxRandom::new(1);
+        let mut ents = TempEnts::default();
+        ents.spawn_effect(
+            &TempEffect::Explosion2 {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                color: 3,
+                count: 4,
+            },
+            10.0,
+            &precache,
+            &NoWorld,
+            &mut rng,
+            &mut sounds,
+        );
+        let lights: Vec<_> = ents
+            .take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                RenderEffect::Light(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lights.len(), 1);
+        let l = &lights[0];
+        assert_eq!(l.color, [0, 0, 0]);
+        assert_eq!(l.radius, 350.0);
+        assert_eq!(l.decay, 300.0);
+        assert!((l.die - 10.5).abs() < 1e-9);
+        assert_eq!(l.origin, Vec3::new(1.0, 2.0, 3.0));
     }
 
     #[test]
