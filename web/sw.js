@@ -1,8 +1,10 @@
-const CACHE_NAME = 'cs16-rs-shell-v6';
+const CACHE_NAME = 'cs16-rs-shell-v7';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './app.js',
+  './admin.html',
+  './admin.js',
   './vfs_loader.js',
   './transport.js',
   './input.js',

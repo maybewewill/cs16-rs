@@ -1409,7 +1409,7 @@ pub(crate) fn spawn(
     crate::buy::sync_buy_signal_on_spawn(g, eng, slot);
     // `Spawn`: the gait starts over and the sequence is an idle one.
     player_anim::on_spawn(g, eng, slot);
-    reset_max_speed(g, eng, slot);
+    reset_max_speed_hooked(g, eng, slot);
     // The order of the messages is that of `Spawn` (player.cpp, read 2026-11-22): the
     // `SVC_ROOMTYPE` (`room_type`, 5937), `SendItemStatus` of a player that lost its items
     // (6046-6052), `NVGToggle 0` to the player and its first-person watchers (6064-6081,
@@ -1443,7 +1443,7 @@ pub(crate) fn spawn(
     // `m_bNotKilled = true; m_bIsDefusing = false;` and "get rid of the progress bar":
     // `SetProgressBarTime(0)` (player.cpp:6085-6092, read 2026-11-22), before `ResetMaxSpeed`.
     set_progress_bar_time(g, eng, slot, 0);
-    reset_max_speed(g, eng, slot);
+    reset_max_speed_hooked(g, eng, slot);
     if is_vip {
         if let Some(p) = g.players[index].as_mut() {
             p.kevlar = ArmorType::VestHelm;
@@ -1549,6 +1549,35 @@ pub(crate) fn apply_max_speed(g: &GameState, eng: &mut EngineApi<'_>, slot: u8, 
             item.unwrap_or(NO_ITEM_MAX_SPEED)
         };
     }
+}
+
+/// [`reset_max_speed`] firing `CsHookSink::on_player_reset_max_speed` Pre/Post (`Ham_CS_Player_ResetMaxSpeed`).
+pub(crate) fn reset_max_speed_hooked(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    let item = g
+        .players
+        .get(usize::from(slot))
+        .and_then(Option::as_ref)
+        .and_then(Player::active_max_speed);
+    apply_max_speed_hooked(g, eng, slot, item);
+}
+
+/// [`apply_max_speed`] firing `CsHookSink::on_player_reset_max_speed` Pre/Post (`Ham_CS_Player_ResetMaxSpeed`).
+pub(crate) fn apply_max_speed_hooked(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    slot: u8,
+    item: Option<f32>,
+) {
+    if crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_reset_max_speed(g, eng, cs_mod_api::HookPhase::Pre, slot)
+    }) == cs_mod_api::HookAction::Supercede
+    {
+        return;
+    }
+    apply_max_speed(g, eng, slot, item);
+    let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_reset_max_speed(g, eng, cs_mod_api::HookPhase::Post, slot)
+    });
 }
 
 /// `SET_CLIENT_MAXSPEED(edict, 1.0)`: freezes the player while planting or defusing.
@@ -2724,6 +2753,23 @@ pub(crate) fn trace_attack(
     let victim = eng.client_edict(slot as u8);
     let hit_group = tr.trace.hitgroup;
     let attacker_slot = attacker.and_then(|a| player_slot(g, eng, a));
+    let mut damage = damage;
+    let mut bits = bits;
+    if crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_trace_attack(
+            g,
+            eng,
+            cs_mod_api::HookPhase::Pre,
+            slot as u8,
+            attacker_slot.map(|a| a as u8),
+            &mut damage,
+            dir,
+            &mut bits,
+        )
+    }) == cs_mod_api::HookAction::Supercede
+    {
+        return;
+    }
     let friendly_fire = eng.cvar_f32("mp_friendlyfire") != 0.0;
     let attacker_team = attacker_slot
         .and_then(|a| g.players[a].as_ref())
@@ -2742,7 +2788,6 @@ pub(crate) fn trace_attack(
     }
     p.last_hit_group = hit_group;
     let kevlar = p.kevlar;
-    let mut damage = damage;
     let mut punch_x = None;
     let mut punch_z = None;
     let mut punch_roll = false;
@@ -2815,6 +2860,18 @@ pub(crate) fn trace_attack(
         eng.send_temp_entity(MsgDest::Pvs(end_pos), &te);
     }
     bullets::add_multi_damage(g, eng, mm, attacker, victim, damage, bits);
+    let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_trace_attack(
+            g,
+            eng,
+            cs_mod_api::HookPhase::Post,
+            slot as u8,
+            attacker_slot.map(|a| a as u8),
+            &mut damage,
+            dir,
+            &mut bits,
+        )
+    });
 }
 
 /// The part of `CBaseMonster::TakeDamage` a player runs (the health comes off, a player at zero

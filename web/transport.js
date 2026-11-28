@@ -102,9 +102,24 @@ export function normalizeServerCertificateHashes(input) {
   return out;
 }
 
-function deriveServerInfoUrl(rawUrl) {
+export function isRelayUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
+    const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+    return path === '/relay' || path.endsWith('/relay');
+  } catch {
+    return false;
+  }
+}
+
+export function deriveServerInfoUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    // Standalone `cs-relay` `/relay?target=ip:port` endpoints require WebSocket upgrade and
+    // return HTTP 426 for non-WS requests; they never serve `/api/server-info` or WebTransport.
+    if (isRelayUrl(rawUrl)) {
+      return null;
+    }
     if (parsed.protocol === 'ws:') {
       return `http://${parsed.host}/api/server-info`;
     }
@@ -146,10 +161,13 @@ export class WebGameTransport {
     this.ws = null;
     this.wt = null;
     this.wtWriter = null;
+    this._abortController = null;
+    this._rejectPendingWs = null;
     this.closed = false;
   }
 
   async _discoverWebTransport() {
+    if (this.closed) return null;
     const explicitHashes = normalizeServerCertificateHashes(this.serverCertificateHashes);
     if (this.webTransportUrl && /^https:\/\//i.test(this.webTransportUrl)) {
       return { url: this.webTransportUrl, hashes: explicitHashes };
@@ -157,11 +175,20 @@ export class WebGameTransport {
     if (/^https:\/\//i.test(this.url)) {
       return { url: this.url, hashes: explicitHashes };
     }
+    if (isRelayUrl(this.url)) {
+      return null;
+    }
     const infoUrl = this.serverInfoUrl || deriveServerInfoUrl(this.url);
     if (!infoUrl || typeof fetch === 'undefined') {
       return null;
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const parentSignal = this._abortController?.signal || null;
+    const onParentAbort = () => controller?.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) return null;
+      parentSignal.addEventListener?.('abort', onParentAbort, { once: true });
+    }
     const timer = controller
       ? setTimeout(() => controller.abort(), this.discoveryTimeoutMs)
       : null;
@@ -170,8 +197,9 @@ export class WebGameTransport {
         cache: 'no-store',
         signal: controller ? controller.signal : undefined
       });
-      if (!resp.ok) return null;
+      if (this.closed || !resp.ok) return null;
       const info = await resp.json();
+      if (this.closed) return null;
       const wt = info && info.webtransport;
       if (!wt || typeof wt.url !== 'string' || !/^https:\/\//i.test(wt.url)) {
         return null;
@@ -186,20 +214,36 @@ export class WebGameTransport {
       return null;
     } finally {
       if (timer) clearTimeout(timer);
+      if (parentSignal) {
+        parentSignal.removeEventListener?.('abort', onParentAbort);
+      }
     }
   }
 
   async connect() {
+    if (this.closed) {
+      throw new Error('Transport closed');
+    }
+    this._abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (this.preferWebTransport && typeof WebTransport !== 'undefined') {
       const candidate = await this._discoverWebTransport();
+      if (this.closed) {
+        throw new Error('Transport closed');
+      }
       if (candidate && candidate.url) {
         try {
           await this._connectWebTransport(candidate.url, candidate.hashes);
           return;
         } catch (err) {
+          if (this.closed) {
+            throw err;
+          }
           console.warn('WebTransport failed, falling back to WebSocket:', err);
         }
       }
+    }
+    if (this.closed) {
+      throw new Error('Transport closed');
     }
     const wsUrl = this.url
       .replace(/^https:\/\//i, 'wss://')
@@ -208,18 +252,29 @@ export class WebGameTransport {
   }
 
   async _connectWebTransport(url, certHashes = []) {
+    if (this.closed) {
+      throw new Error('Transport closed');
+    }
     const hashes = normalizeServerCertificateHashes(certHashes);
     const options = hashes.length > 0 ? { serverCertificateHashes: hashes } : undefined;
     const wt = options ? new WebTransport(url, options) : new WebTransport(url);
+    this.wt = wt;
     try {
       await wt.ready;
     } catch (err) {
+      if (this.wt === wt) this.wt = null;
       try {
         wt.close();
       } catch {}
       throw err;
     }
-    this.wt = wt;
+    if (this.closed) {
+      if (this.wt === wt) this.wt = null;
+      try {
+        wt.close();
+      } catch {}
+      throw new Error('Transport closed');
+    }
     this.kind = 'webtransport';
     this.wtWriter = wt.datagrams.writable.getWriter();
     this.onStateChange('connected:webtransport');
@@ -252,27 +307,54 @@ export class WebGameTransport {
   }
 
   _connectWebSocket(url) {
+    if (this.closed) {
+      return Promise.reject(new Error('Transport closed'));
+    }
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const resolveOnce = () => {
+        if (settled) return;
+        settled = true;
+        this._rejectPendingWs = null;
+        resolve();
+      };
+      const rejectOnce = (err) => {
+        if (settled) return;
+        settled = true;
+        this._rejectPendingWs = null;
+        reject(err);
+      };
+      this._rejectPendingWs = rejectOnce;
+
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       this.kind = 'websocket';
 
       ws.onopen = () => {
+        if (this.closed) {
+          try {
+            ws.close();
+          } catch {}
+          rejectOnce(new Error('Transport closed'));
+          return;
+        }
         this.onStateChange('connected:websocket');
-        resolve();
+        resolveOnce();
       };
       ws.onmessage = (ev) => {
+        if (this.closed) return;
         if (ev.data instanceof ArrayBuffer) {
           this.onPacket(new Uint8Array(ev.data));
         }
       };
       ws.onerror = () => {
         if (this.kind === 'websocket' && ws.readyState !== WebSocket.OPEN) {
-          reject(new Error(`WebSocket connection failed: ${url}`));
+          rejectOnce(new Error(`WebSocket connection failed: ${url}`));
         }
       };
       ws.onclose = () => {
+        rejectOnce(new Error(`WebSocket closed before open: ${url}`));
         if (!this.closed) {
           this.closed = true;
           this.onStateChange('disconnected');
@@ -300,6 +382,15 @@ export class WebGameTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    try {
+      this._abortController?.abort();
+    } catch {}
+    this._abortController = null;
+    const rejectPending = this._rejectPendingWs;
+    this._rejectPendingWs = null;
+    if (rejectPending) {
+      rejectPending(new Error('Transport closed'));
+    }
     try {
       this.wtWriter?.releaseLock?.();
     } catch {}
@@ -384,10 +475,12 @@ export class WebRtcHostHub {
   }
 
   async start() {
+    if (this.closed) return;
     if (!this.signalBaseUrl || !this.room) {
       throw new Error('signalBaseUrl and room are required for WebRTC P2P host');
     }
     await this._registerLobby();
+    if (this.closed) return;
     this.onStateChange(`hosting:webrtc (${this.room})`);
     this.pollTimer = setInterval(() => {
       this._pollSignals().catch(() => {});
@@ -428,14 +521,19 @@ export class WebRtcHostHub {
     try {
       const url = `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal?since=${this.lastSignalId}&to=host`;
       const resp = await fetch(url);
-      if (!resp.ok) return;
+      if (this.closed || !resp.ok) return;
       const list = await resp.json();
-      if (!Array.isArray(list)) return;
+      if (this.closed || !Array.isArray(list)) return;
       for (const sig of list) {
-        if (typeof sig.id === 'number' && sig.id > this.lastSignalId) {
+        if (this.closed) break;
+        if (typeof sig?.id === 'number' && sig.id > this.lastSignalId) {
           this.lastSignalId = sig.id;
         }
-        await this._handleSignal(sig);
+        try {
+          await this._handleSignal(sig);
+        } catch (err) {
+          console.warn('Skipping malformed/failed host WebRTC signal:', err);
+        }
       }
     } finally {
       this.polling = false;
@@ -451,7 +549,13 @@ export class WebRtcHostHub {
     const entry = this.peersByLabel.get(sig.from);
     if (!entry) return;
     if (sig.kind === 'answer') {
-      const desc = JSON.parse(sig.payload);
+      let desc;
+      try {
+        desc = JSON.parse(sig.payload);
+      } catch {
+        return;
+      }
+      if (!desc || typeof desc !== 'object') return;
       await entry.pc.setRemoteDescription(desc);
       entry.remoteDescSet = true;
       for (const cand of entry.pendingIce) {
@@ -459,7 +563,13 @@ export class WebRtcHostHub {
       }
       entry.pendingIce.length = 0;
     } else if (sig.kind === 'ice' && sig.payload) {
-      const cand = JSON.parse(sig.payload);
+      let cand;
+      try {
+        cand = JSON.parse(sig.payload);
+      } catch {
+        return;
+      }
+      if (!cand || typeof cand !== 'object') return;
       if (entry.remoteDescSet) {
         await entry.pc.addIceCandidate(cand).catch(() => {});
       } else {
@@ -517,14 +627,27 @@ export class WebRtcHostHub {
       }).catch(() => {});
     };
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-      from: 'host',
-      to: guestLabel,
-      kind: 'offer',
-      payload: JSON.stringify(pc.localDescription)
-    });
+    try {
+      const offer = await pc.createOffer();
+      if (this.closed) {
+        this._dropPeer(guestLabel);
+        return;
+      }
+      await pc.setLocalDescription(offer);
+      if (this.closed) {
+        this._dropPeer(guestLabel);
+        return;
+      }
+      await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
+        from: 'host',
+        to: guestLabel,
+        kind: 'offer',
+        payload: JSON.stringify(pc.localDescription)
+      });
+    } catch (err) {
+      this._dropPeer(guestLabel);
+      throw err;
+    }
   }
 
   _dropPeer(guestLabel) {
@@ -583,6 +706,8 @@ export class WebRtcGuestTransport {
     this.dc = null;
     this.lastSignalId = 0;
     this.pollTimer = null;
+    this.connectTimer = null;
+    this._rejectConnect = null;
     this.polling = false;
     this.remoteDescSet = false;
     this.pendingIce = [];
@@ -590,66 +715,114 @@ export class WebRtcGuestTransport {
   }
 
   async connect() {
+    if (this.closed) {
+      throw new Error('Transport closed');
+    }
     if (!this.signalBaseUrl || !this.room) {
       throw new Error('signalBaseUrl and room are required');
     }
     this.onStateChange('connecting:webrtc');
 
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    this.pc = pc;
+    try {
+      const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+      this.pc = pc;
 
-    pc.onicecandidate = (ev) => {
-      if (!ev.candidate || this.closed) return;
-      postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-        from: this.peerLabel,
-        to: 'host',
-        kind: 'ice',
-        payload: JSON.stringify(ev.candidate)
-      }).catch(() => {});
-    };
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate || this.closed) return;
+        postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
+          from: this.peerLabel,
+          to: 'host',
+          kind: 'ice',
+          payload: JSON.stringify(ev.candidate)
+        }).catch(() => {});
+      };
 
-    const channelReady = new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error(`WebRTC DataChannel timeout for room ${this.room}`));
-      }, 20000);
-
-      pc.ondatachannel = (ev) => {
-        const dc = ev.channel;
-        dc.binaryType = 'arraybuffer';
-        this.dc = dc;
-        dc.onopen = () => {
-          clearTimeout(timeout);
-          clearInterval(this.pollTimer);
-          this.onStateChange('connected:webrtc');
+      const channelReady = new Promise((resolve, reject) => {
+        let settled = false;
+        const resolveOnce = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(this.connectTimer);
+          this.connectTimer = null;
+          this._rejectConnect = null;
           resolve();
         };
-        dc.onmessage = (msgEv) => {
-          const pkt = toBoundedPacket(msgEv.data);
-          if (pkt) this.onPacket(pkt);
+        const rejectOnce = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(this.connectTimer);
+          this.connectTimer = null;
+          this._rejectConnect = null;
+          reject(err);
         };
-        dc.onclose = () => this.close();
-      };
+        this._rejectConnect = rejectOnce;
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          clearTimeout(timeout);
-          reject(new Error(`WebRTC peer connection ${pc.connectionState}`));
-        }
-      };
-    });
+        this.connectTimer = setTimeout(() => {
+          rejectOnce(new Error(`WebRTC DataChannel timeout for room ${this.room}`));
+        }, 20000);
 
-    await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-      from: this.peerLabel,
-      to: 'host',
-      kind: 'join',
-      payload: ''
-    });
+        pc.ondatachannel = (ev) => {
+          const dc = ev.channel;
+          dc.binaryType = 'arraybuffer';
+          this.dc = dc;
+          dc.onopen = () => {
+            if (this.closed) {
+              try { dc.close(); } catch {}
+              rejectOnce(new Error('Transport closed'));
+              return;
+            }
+            clearInterval(this.pollTimer);
+            this.pollTimer = null;
+            this.onStateChange('connected:webrtc');
+            resolveOnce();
+          };
+          dc.onmessage = (msgEv) => {
+            if (this.closed) return;
+            const pkt = toBoundedPacket(msgEv.data);
+            if (pkt) this.onPacket(pkt);
+          };
+          dc.onclose = () => this.close();
+        };
 
-    this.pollTimer = setInterval(() => {
-      this._pollSignals().catch(() => {});
-    }, 350);
-    await this._pollSignals().catch(() => {});
-    await channelReady;
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+            rejectOnce(new Error(`WebRTC peer connection ${pc.connectionState}`));
+          }
+        };
+      });
+      // Prevent unhandled rejection if `postJson(join)` throws before `await channelReady`.
+      channelReady.catch(() => {});
+
+      await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
+        from: this.peerLabel,
+        to: 'host',
+        kind: 'join',
+        payload: ''
+      });
+      if (this.closed) {
+        throw new Error('Transport closed');
+      }
+
+      this.pollTimer = setInterval(() => {
+        this._pollSignals().catch(() => {});
+      }, 350);
+      await this._pollSignals().catch(() => {});
+      if (this.closed) {
+        throw new Error('Transport closed');
+      }
+      await channelReady;
+    } catch (err) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+      this.close();
+      throw err;
+    } finally {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+      this._rejectConnect = null;
+    }
   }
 
   async _pollSignals() {
@@ -658,37 +831,58 @@ export class WebRtcGuestTransport {
     try {
       const url = `${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal?since=${this.lastSignalId}&to=${encodeURIComponent(this.peerLabel)}`;
       const resp = await fetch(url);
-      if (!resp.ok) return;
+      if (this.closed || !resp.ok) return;
       const list = await resp.json();
-      if (!Array.isArray(list)) return;
+      if (this.closed || !Array.isArray(list)) return;
       for (const sig of list) {
-        if (typeof sig.id === 'number' && sig.id > this.lastSignalId) {
+        if (this.closed) break;
+        if (typeof sig?.id === 'number' && sig.id > this.lastSignalId) {
           this.lastSignalId = sig.id;
         }
-        if (sig.from !== 'host') continue;
-        if (sig.kind === 'offer') {
-          const desc = JSON.parse(sig.payload);
-          await this.pc.setRemoteDescription(desc);
-          this.remoteDescSet = true;
-          const answer = await this.pc.createAnswer();
-          await this.pc.setLocalDescription(answer);
-          await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
-            from: this.peerLabel,
-            to: 'host',
-            kind: 'answer',
-            payload: JSON.stringify(this.pc.localDescription)
-          });
-          for (const cand of this.pendingIce) {
-            await this.pc.addIceCandidate(cand).catch(() => {});
+        if (!sig || sig.from !== 'host') continue;
+        try {
+          if (sig.kind === 'offer') {
+            let desc;
+            try {
+              desc = JSON.parse(sig.payload);
+            } catch {
+              continue;
+            }
+            if (!desc || typeof desc !== 'object') continue;
+            await this.pc.setRemoteDescription(desc);
+            if (this.closed) break;
+            this.remoteDescSet = true;
+            const answer = await this.pc.createAnswer();
+            if (this.closed) break;
+            await this.pc.setLocalDescription(answer);
+            if (this.closed) break;
+            await postJson(`${this.signalBaseUrl}/lobbies/${encodeURIComponent(this.room)}/signal`, {
+              from: this.peerLabel,
+              to: 'host',
+              kind: 'answer',
+              payload: JSON.stringify(this.pc.localDescription)
+            });
+            for (const cand of this.pendingIce) {
+              if (this.closed) break;
+              await this.pc.addIceCandidate(cand).catch(() => {});
+            }
+            this.pendingIce.length = 0;
+          } else if (sig.kind === 'ice' && sig.payload) {
+            let cand;
+            try {
+              cand = JSON.parse(sig.payload);
+            } catch {
+              continue;
+            }
+            if (!cand || typeof cand !== 'object') continue;
+            if (this.remoteDescSet) {
+              await this.pc.addIceCandidate(cand).catch(() => {});
+            } else {
+              this.pendingIce.push(cand);
+            }
           }
-          this.pendingIce.length = 0;
-        } else if (sig.kind === 'ice' && sig.payload) {
-          const cand = JSON.parse(sig.payload);
-          if (this.remoteDescSet) {
-            await this.pc.addIceCandidate(cand).catch(() => {});
-          } else {
-            this.pendingIce.push(cand);
-          }
+        } catch (err) {
+          console.warn('Skipping malformed/failed guest WebRTC signal:', err);
         }
       }
     } finally {
@@ -707,7 +901,15 @@ export class WebRtcGuestTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     clearInterval(this.pollTimer);
+    this.pollTimer = null;
+    const rejectPending = this._rejectConnect;
+    this._rejectConnect = null;
+    if (rejectPending) {
+      rejectPending(new Error('Transport closed'));
+    }
     try { this.dc?.close(); } catch {}
     try { this.pc?.close(); } catch {}
     this.onStateChange('disconnected');

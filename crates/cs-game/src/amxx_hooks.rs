@@ -4,13 +4,18 @@
 //! `hamsandwich`, `reapi`, read 2026-11-26) and ReGameDLL_CS (`player.cpp`, `weapons.cpp`).
 
 use cs_amxx::natives::{
-    AmxxCsHooks, CS_ARMOR_KEVLAR, CS_ARMOR_NONE, CS_ARMOR_VESTHELM, HamFunction, reapi_member,
+    AmxxCsHooks, CS_ARMOR_KEVLAR, CS_ARMOR_NONE, CS_ARMOR_VESTHELM, HamFunction, HudMessageStyle,
+    reapi_member,
 };
 use cs_engine::EngineApi;
-use cs_mod_api::{ArmorKind, TeamKind};
+use cs_mod_api::{ArmorKind, DhudMessageSpec, HudMessageSpec, TeamKind};
 
 use crate::mod_hooks;
 use crate::player::ArmorType;
+use crate::weapons::{
+    WPNSTATE_FAMAS_BURST_MODE, WPNSTATE_GLOCK18_BURST_MODE, WPNSTATE_M4A1_SILENCED,
+    WPNSTATE_USP_SILENCED, WeaponId,
+};
 use crate::{CsGame, GameState};
 
 /// Lightweight [`AmxxCsHooks`] adapter over `&mut GameState` so unified `ModdedGame<CsGame>`
@@ -266,12 +271,54 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
         eng: &mut EngineApi<'_>,
         args: &[i32],
     ) -> i32 {
+        if func == HamFunction::Use {
+            let activator = args.first().copied().unwrap_or(0).max(0) as u16;
+            return i32::from(self.use_entity(ent_index, activator, eng));
+        }
         if ent_index == 0 || ent_index > u16::from(eng.max_clients()) {
-            return 0;
+            return match func {
+                HamFunction::IsPlayer => 0,
+                HamFunction::IsAlive => eng
+                    .entity_ids()
+                    .into_iter()
+                    .find(|id| id.index == ent_index)
+                    .and_then(|id| eng.ent(id))
+                    .map_or(0, |v| i32::from(v.deadflag == 0 && v.health > 0.0)),
+                _ => 0,
+            };
         }
         let slot = (ent_index - 1) as u8;
         match func {
             HamFunction::Spawn => i32::from(mod_hooks::respawn_player(self.0, eng, slot)),
+            HamFunction::CsRoundRespawn => {
+                crate::rules::round_respawn(self.0, eng, slot);
+                1
+            }
+            HamFunction::CsPlayerResetMaxSpeed => i32::from(self.reset_max_speed(slot, eng)),
+            HamFunction::TakeHealth => {
+                let amount = args
+                    .first()
+                    .copied()
+                    .map(|b| f32::from_bits(b as u32))
+                    .unwrap_or(0.0);
+                if amount <= 0.0 || !amount.is_finite() {
+                    return 0;
+                }
+                let Some((cur, max_hp)) = self
+                    .0
+                    .players
+                    .get(usize::from(slot))
+                    .and_then(Option::as_ref)
+                    .map(|p| (p.health, p.max_health))
+                else {
+                    return 0;
+                };
+                if cur >= max_hp {
+                    return 0;
+                }
+                let next = (cur + amount).min(max_hp);
+                i32::from(mod_hooks::set_player_health(self.0, eng, slot, next))
+            }
             HamFunction::TakeDamage => {
                 let attacker_idx = args.get(1).copied().unwrap_or(0);
                 let attacker = if attacker_idx >= 1 && attacker_idx <= i32::from(eng.max_clients()) {
@@ -288,7 +335,337 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
                 i32::from(mod_hooks::apply_damage(self.0, eng, slot, attacker, dmg, bits))
             }
             HamFunction::Killed => i32::from(mod_hooks::slay_player(self.0, eng, slot, false)),
+            HamFunction::IsAlive => i32::from(mod_hooks::is_player_alive(self.0, eng, slot)),
+            HamFunction::IsPlayer => 1,
+            HamFunction::TeamId => self.get_user_team(slot),
             _ => 0,
+        }
+    }
+
+    fn get_user_defuse(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_defuser)
+    }
+
+    fn set_user_defuse(&mut self, slot: u8, eng: &mut EngineApi<'_>, has: bool) {
+        let _ = mod_hooks::set_user_defuser(self.0, eng, slot, has);
+    }
+
+    fn get_user_nvg(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_night_vision())
+    }
+
+    fn set_user_nvg(&mut self, slot: u8, eng: &mut EngineApi<'_>, has: bool) {
+        let _ = mod_hooks::set_user_nvg(self.0, eng, slot, has);
+    }
+
+    fn get_user_model(&self, slot: u8, eng: &EngineApi<'_>) -> String {
+        if let Some(custom) = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|p| p.custom_model.as_deref())
+        {
+            return custom.to_string();
+        }
+        eng.client_key(slot, "model").unwrap_or("").to_string()
+    }
+
+    fn set_user_model(&mut self, slot: u8, eng: &mut EngineApi<'_>, model: &str) {
+        let _ = mod_hooks::set_player_model(self.0, eng, slot, model);
+    }
+
+    fn reset_user_model(&mut self, slot: u8, eng: &mut EngineApi<'_>) {
+        let _ = mod_hooks::reset_player_model(self.0, eng, slot);
+    }
+
+    fn get_user_buyzone(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.signals.state() & crate::buy::SIGNAL_BUY != 0)
+    }
+
+    fn get_user_hasprim(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| !p.items[crate::inventory::PRIMARY_WEAPON_SLOT].is_empty())
+    }
+
+    fn get_user_vip(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.is_vip)
+    }
+
+    fn get_user_shield(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.owns_shield)
+    }
+
+    fn get_user_plant(&self, slot: u8) -> bool {
+        self.0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_c4 && (p.signals.state() & crate::buy::SIGNAL_BOMB != 0))
+    }
+
+    fn get_weapon_silen(&self, slot: u8, weapon_id: u8) -> bool {
+        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+            return false;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return false;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return false;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return false;
+        };
+        let state = p.items[s][i].weapon.weapon_state;
+        match wid {
+            WeaponId::Usp => state & WPNSTATE_USP_SILENCED != 0,
+            WeaponId::M4a1 => state & WPNSTATE_M4A1_SILENCED != 0,
+            _ => false,
+        }
+    }
+
+    fn set_weapon_silen(&mut self, slot: u8, weapon_id: u8, silen: bool) {
+        let Some(p) = self
+            .0
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
+            return;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return;
+        };
+        let bit = match wid {
+            WeaponId::Usp => WPNSTATE_USP_SILENCED,
+            WeaponId::M4a1 => WPNSTATE_M4A1_SILENCED,
+            _ => return,
+        };
+        let wpn = &mut p.items[s][i].weapon;
+        if silen {
+            wpn.weapon_state |= bit;
+        } else {
+            wpn.weapon_state &= !bit;
+        }
+        wpn.secondary_silencer_on = silen;
+    }
+
+    fn get_weapon_burst(&self, slot: u8, weapon_id: u8) -> bool {
+        let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+            return false;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return false;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return false;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return false;
+        };
+        let state = p.items[s][i].weapon.weapon_state;
+        match wid {
+            WeaponId::Glock18 => state & WPNSTATE_GLOCK18_BURST_MODE != 0,
+            WeaponId::Famas => state & WPNSTATE_FAMAS_BURST_MODE != 0,
+            _ => false,
+        }
+    }
+
+    fn set_weapon_burst(&mut self, slot: u8, weapon_id: u8, burst: bool) {
+        let Some(p) = self
+            .0
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
+            return;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return;
+        };
+        let bit = match wid {
+            WeaponId::Glock18 => WPNSTATE_GLOCK18_BURST_MODE,
+            WeaponId::Famas => WPNSTATE_FAMAS_BURST_MODE,
+            _ => return,
+        };
+        let wpn = &mut p.items[s][i].weapon;
+        if burst {
+            wpn.weapon_state |= bit;
+        } else {
+            wpn.weapon_state &= !bit;
+        }
+    }
+
+    fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
+        if let Some(p) = self.0.players.get(usize::from(slot)).and_then(Option::as_ref) {
+            return p.frags;
+        }
+        eng.ent(eng.client_edict(slot))
+            .map_or(0, |v| v.frags as i32)
+    }
+
+    fn set_user_frags(&mut self, slot: u8, eng: &mut EngineApi<'_>, frags: i32) {
+        let deaths = self
+            .0
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .map_or(0, |p| p.deaths);
+        if !mod_hooks::set_player_score(self.0, eng, slot, frags, deaths)
+            && let Some(v) = eng.ent_mut(eng.client_edict(slot))
+        {
+            v.frags = frags as f32;
+        } else if let Some(v) = eng.ent_mut(eng.client_edict(slot)) {
+            v.frags = frags as f32;
+        }
+    }
+
+    fn set_user_footsteps(&mut self, slot: u8, _eng: &mut EngineApi<'_>, silent: bool) {
+        let _ = mod_hooks::set_player_footsteps(self.0, slot, silent);
+    }
+
+    fn slap_user(&mut self, slot: u8, eng: &mut EngineApi<'_>, power: i32, rnd: bool) -> bool {
+        mod_hooks::slap_player(self.0, eng, slot, power, rnd)
+    }
+
+    fn reset_max_speed(&mut self, slot: u8, eng: &mut EngineApi<'_>) -> bool {
+        if self
+            .0
+            .players
+            .get(usize::from(slot))
+            .is_none_or(Option::is_none)
+        {
+            return false;
+        }
+        crate::player::reset_max_speed_hooked(self.0, eng, slot);
+        true
+    }
+
+    fn use_entity(&mut self, used: u16, activator: u16, eng: &mut EngineApi<'_>) -> bool {
+        let Some(used_id) = eng.entity_ids().into_iter().find(|id| id.index == used) else {
+            return false;
+        };
+        let act_id = (activator > 0)
+            .then(|| eng.entity_ids().into_iter().find(|id| id.index == activator))
+            .flatten();
+        crate::entity::use_entity(
+            self.0,
+            eng,
+            used_id,
+            act_id,
+            act_id,
+            crate::entity::UseType::Toggle,
+            0.0,
+        );
+        true
+    }
+
+    fn get_timeleft(&self, eng: &EngineApi<'_>) -> i32 {
+        self.0.rules.time_left(eng)
+    }
+
+    fn send_hud_message(
+        &mut self,
+        slot: Option<u8>,
+        eng: &mut EngineApi<'_>,
+        style: &HudMessageStyle,
+        text: &str,
+    ) {
+        if style.dhud {
+            mod_hooks::send_dhud_message(
+                eng,
+                &DhudMessageSpec {
+                    slot,
+                    x: style.x,
+                    y: style.y,
+                    rgb: [style.r, style.g, style.b],
+                    effect: style.effects,
+                    fadein: style.fadein,
+                    hold: style.holdtime,
+                    fadeout: style.fadeout,
+                    fxtime: style.fxtime,
+                    text: text.to_string(),
+                },
+            );
+        } else {
+            let channel = if style.channel < 0 {
+                1
+            } else {
+                (style.channel as u8).clamp(1, 4)
+            };
+            mod_hooks::send_hud_message(
+                eng,
+                &HudMessageSpec {
+                    slot,
+                    channel,
+                    x: style.x,
+                    y: style.y,
+                    rgba1: [style.r, style.g, style.b, 255],
+                    rgba2: [style.r, style.g, style.b, 255],
+                    effect: style.effects,
+                    fadein: style.fadein,
+                    hold: style.holdtime,
+                    fadeout: style.fadeout,
+                    fxtime: style.fxtime,
+                    text: text.to_string(),
+                },
+            );
         }
     }
 }
@@ -454,5 +831,207 @@ impl AmxxCsHooks for CsGame {
         args: &[i32],
     ) -> i32 {
         GameStateAmxxHooks(&mut self.state).execute_ham(func, ent_index, eng, args)
+    }
+
+    fn get_user_defuse(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_defuser)
+    }
+
+    fn set_user_defuse(&mut self, slot: u8, eng: &mut EngineApi<'_>, has: bool) {
+        GameStateAmxxHooks(&mut self.state).set_user_defuse(slot, eng, has);
+    }
+
+    fn get_user_nvg(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_night_vision())
+    }
+
+    fn set_user_nvg(&mut self, slot: u8, eng: &mut EngineApi<'_>, has: bool) {
+        GameStateAmxxHooks(&mut self.state).set_user_nvg(slot, eng, has);
+    }
+
+    fn get_user_model(&self, slot: u8, eng: &EngineApi<'_>) -> String {
+        if let Some(custom) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|p| p.custom_model.as_deref())
+        {
+            return custom.to_string();
+        }
+        eng.client_key(slot, "model").unwrap_or("").to_string()
+    }
+
+    fn set_user_model(&mut self, slot: u8, eng: &mut EngineApi<'_>, model: &str) {
+        GameStateAmxxHooks(&mut self.state).set_user_model(slot, eng, model);
+    }
+
+    fn reset_user_model(&mut self, slot: u8, eng: &mut EngineApi<'_>) {
+        GameStateAmxxHooks(&mut self.state).reset_user_model(slot, eng);
+    }
+
+    fn get_user_buyzone(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.signals.state() & crate::buy::SIGNAL_BUY != 0)
+    }
+
+    fn get_user_hasprim(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| !p.items[crate::inventory::PRIMARY_WEAPON_SLOT].is_empty())
+    }
+
+    fn get_user_vip(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.is_vip)
+    }
+
+    fn get_user_shield(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.owns_shield)
+    }
+
+    fn get_user_plant(&self, slot: u8) -> bool {
+        self.state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.has_c4 && (p.signals.state() & crate::buy::SIGNAL_BOMB != 0))
+    }
+
+    fn get_weapon_silen(&self, slot: u8, weapon_id: u8) -> bool {
+        let Some(p) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return false;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return false;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return false;
+        };
+        let state = p.items[s][i].weapon.weapon_state;
+        match wid {
+            WeaponId::Usp => state & WPNSTATE_USP_SILENCED != 0,
+            WeaponId::M4a1 => state & WPNSTATE_M4A1_SILENCED != 0,
+            _ => false,
+        }
+    }
+
+    fn set_weapon_silen(&mut self, slot: u8, weapon_id: u8, silen: bool) {
+        GameStateAmxxHooks(&mut self.state).set_weapon_silen(slot, weapon_id, silen);
+    }
+
+    fn get_weapon_burst(&self, slot: u8, weapon_id: u8) -> bool {
+        let Some(p) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        let wid = if weapon_id == 0 {
+            let Some(active) = p.active_item else {
+                return false;
+            };
+            active
+        } else {
+            let Some(w) = WeaponId::from_i32(i32::from(weapon_id)) else {
+                return false;
+            };
+            w
+        };
+        let Some((s, i)) = p.find_item(wid) else {
+            return false;
+        };
+        let state = p.items[s][i].weapon.weapon_state;
+        match wid {
+            WeaponId::Glock18 => state & WPNSTATE_GLOCK18_BURST_MODE != 0,
+            WeaponId::Famas => state & WPNSTATE_FAMAS_BURST_MODE != 0,
+            _ => false,
+        }
+    }
+
+    fn set_weapon_burst(&mut self, slot: u8, weapon_id: u8, burst: bool) {
+        GameStateAmxxHooks(&mut self.state).set_weapon_burst(slot, weapon_id, burst);
+    }
+
+    fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
+        if let Some(p) = self
+            .state
+            .players
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+        {
+            return p.frags;
+        }
+        eng.ent(eng.client_edict(slot))
+            .map_or(0, |v| v.frags as i32)
+    }
+
+    fn set_user_frags(&mut self, slot: u8, eng: &mut EngineApi<'_>, frags: i32) {
+        GameStateAmxxHooks(&mut self.state).set_user_frags(slot, eng, frags);
+    }
+
+    fn set_user_footsteps(&mut self, slot: u8, eng: &mut EngineApi<'_>, silent: bool) {
+        GameStateAmxxHooks(&mut self.state).set_user_footsteps(slot, eng, silent);
+    }
+
+    fn slap_user(&mut self, slot: u8, eng: &mut EngineApi<'_>, power: i32, rnd: bool) -> bool {
+        GameStateAmxxHooks(&mut self.state).slap_user(slot, eng, power, rnd)
+    }
+
+    fn reset_max_speed(&mut self, slot: u8, eng: &mut EngineApi<'_>) -> bool {
+        GameStateAmxxHooks(&mut self.state).reset_max_speed(slot, eng)
+    }
+
+    fn use_entity(&mut self, used: u16, activator: u16, eng: &mut EngineApi<'_>) -> bool {
+        GameStateAmxxHooks(&mut self.state).use_entity(used, activator, eng)
+    }
+
+    fn get_timeleft(&self, eng: &EngineApi<'_>) -> i32 {
+        self.state.rules.time_left(eng)
+    }
+
+    fn send_hud_message(
+        &mut self,
+        slot: Option<u8>,
+        eng: &mut EngineApi<'_>,
+        style: &HudMessageStyle,
+        text: &str,
+    ) {
+        GameStateAmxxHooks(&mut self.state).send_hud_message(slot, eng, style, text);
     }
 }

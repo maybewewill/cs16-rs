@@ -850,10 +850,19 @@ pub(crate) fn jump(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 /// `CBasePlayer::Duck` (`player.cpp` 4573-4580, read 2026-11-22): a player holding `IN_DUCK` is
 /// walking, as far as the animation goes.
 pub(crate) fn duck(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    if crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_duck(g, eng, cs_mod_api::HookPhase::Pre, slot)
+    }) == cs_mod_api::HookAction::Supercede
+    {
+        return;
+    }
     let id = eng.client_edict(slot);
     if eng.ent(id).is_some_and(|v| v.button & IN_DUCK != 0) {
         set_animation(g, eng, slot, PlayerAnim::Walk);
     }
+    let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_duck(g, eng, cs_mod_api::HookPhase::Post, slot)
+    });
 }
 
 /// The sample `DeathSound` plays for the draw `RANDOM_LONG(1, 4)` gave.

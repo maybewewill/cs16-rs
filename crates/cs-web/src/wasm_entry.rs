@@ -8,7 +8,7 @@ use cs_assets::bsp::BspMap;
 use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background_hd};
 use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
 use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
-use cs_client::render::{RenderSettings, Renderer, SceneDynamicData};
+use cs_client::render::{InsetRequest, RenderSettings, Renderer, SceneDynamicData};
 use cs_client::ui::hud::HudSprites;
 use cs_client::ui::vgui_assets::{ClientPalette, VguiAssetBank};
 use cs_client::ui::vgui_theme::{VguiPalette, apply_vgui2_theme};
@@ -76,17 +76,20 @@ fn refresh_ui_assets(g: &mut WebRuntime) {
         g.vgui_palette = VguiPalette::from(colors);
         apply_vgui2_theme(&g.egui_ctx, g.vgui_palette);
         install_scheme_fonts_into_egui(&g.egui_ctx, v, &g.state.vgui_rt.scheme_fonts);
-        g.bg_texture = load_menu_background_hd(v, g.state.cvars.get_str("hd_background").trim() == "1").ok().map(|img| {
-            let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                [img.width as usize, img.height as usize],
-                &img.rgba,
-            );
-            g.egui_ctx.load_texture(
-                "cs16_menu_background",
-                color_image,
-                egui::TextureOptions::LINEAR,
-            )
-        });
+        g.bg_texture =
+            load_menu_background_hd(v, g.state.cvars.get_str("hd_background").trim() == "1")
+                .ok()
+                .map(|img| {
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [img.width as usize, img.height as usize],
+                        &img.rgba,
+                    );
+                    g.egui_ctx.load_texture(
+                        "cs16_menu_background",
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
         g.hud_sprites = Some(HudSprites::load(&g.egui_ctx, v));
         g.vgui_bank = Some(VguiAssetBank::load(&g.egui_ctx, Some(v)));
         g.state.menu_ui.clear_texture_caches();
@@ -493,6 +496,18 @@ pub fn install() {
         );
     }
 
+    // isVoiceRecording() -> bool
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut() -> bool> =
+            Closure::new(move || rt_c.borrow().state.wants_voice_capture());
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("isVoiceRecording"),
+            &closure.into_js_value(),
+        );
+    }
+
     // wantsMouseCapture() -> bool
     {
         let rt_c = Rc::clone(&rt);
@@ -536,11 +551,7 @@ pub fn install() {
         let closure: Closure<dyn FnMut()> = Closure::new(move || {
             rt_c.borrow_mut().state.on_blur();
         });
-        let _ = Reflect::set(
-            &api,
-            &JsValue::from_str("onBlur"),
-            &closure.into_js_value(),
-        );
+        let _ = Reflect::set(&api, &JsValue::from_str("onBlur"), &closure.into_js_value());
     }
 
     // onKey(code, pressed, repeat?, key?, ctrl?, shift?, alt?, meta?) -> bool
@@ -951,6 +962,17 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             .egui_bridge
             .take_raw_input(width, height, sample_ms / 1000.0, dt as f32);
     let view_ref = out.view.as_ref();
+    let mut inset_request: Option<InsetRequest> = None;
+    let mut inset_tex: Option<egui::TextureId> = None;
+    if let Some(plan) = view_ref.and_then(|v| g.state.plan_spectator_inset(v, width, height))
+        && let Some(req) = plan.request
+        && let Some(r) = g.renderer.as_mut()
+        && let Some(tex) = r.ensure_inset_target(req.width, req.height)
+    {
+        inset_tex = Some(tex);
+        inset_request = Some(req);
+    }
+    g.state.inset_texture_id = inset_tex;
     let client_pal = g.vgui_bank.as_ref().map_or_else(
         || ClientPalette::from(cs_assets::scheme::ClientVguiColors::default()),
         |b| b.client_palette,
@@ -971,6 +993,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
     let full_output = gi.egui_ctx.run_ui(raw_input, |ui| {
         gi.state.draw_ui(ui.ctx(), &ui_ctx);
     });
+    gi.state.inset_texture_id = None;
     let paint_jobs = g
         .egui_ctx
         .tessellate(full_output.shapes, full_output.pixels_per_point);
@@ -1010,24 +1033,24 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             cam.position += v.shake_origin;
             if g.state.third_cam.third_person {
                 // `CL_CameraOffset`: behind the eye along the camera angles, looking along them.
-                let (origin, angles) = g
-                    .state
-                    .third_cam
-                    .view_from_eye([cam.position.x, cam.position.y, cam.position.z]);
+                let (origin, angles) = g.state.third_cam.view_from_eye([
+                    cam.position.x,
+                    cam.position.y,
+                    cam.position.z,
+                ]);
                 cam.position = glam::Vec3::new(origin[0], origin[1], origin[2]);
                 cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
                 cam.yaw_deg = angles[1].rem_euclid(360.0);
             }
-            cam.pitch_deg =
-                (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
+            cam.pitch_deg = (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
             cam.yaw_deg = (cam.yaw_deg + v.punch.y + idle.yaw).rem_euclid(360.0);
             let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
                 80.0
             } else {
                 0.0
             };
-            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll)
-                .clamp(-90.0, 90.0);
+            cam.roll_deg =
+                (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll).clamp(-90.0, 90.0);
         }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
         if let Some(vm) = v.viewmodel {
@@ -1115,10 +1138,8 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         map_wave,
         movevars_world.is_some(),
     );
-    let z_far = cs_client::world_range::effective_z_far(
-        movevars_world,
-        g.state.cvars.get_f32("gl_zmax"),
-    );
+    let z_far =
+        cs_client::world_range::effective_z_far(movevars_world, g.state.cvars.get_f32("gl_zmax"));
     if let Some(r) = g.renderer.as_mut() {
         r.set_z_far(z_far);
     }
@@ -1223,7 +1244,7 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             lightstyles: &lightstyles,
             lights,
             elights: &elights,
-            inset: None,
+            inset: inset_request,
         };
         r.decals.set_local_spray_player(local_spray_player);
         if let Some(stats) = r.render_frame(
@@ -1414,6 +1435,10 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
             set_prop(&obj, "volume", JsValue::from_f64(f64::from(volume)));
             let f32arr = Float32Array::from(samples.as_slice());
             set_prop(&obj, "samples", f32arr.into());
+        }
+        WebAudioEvent::SetVoiceCapture(active) => {
+            set_prop(&obj, "kind", JsValue::from_str("set_voice_capture"));
+            set_prop(&obj, "active", JsValue::from_bool(active));
         }
     }
     obj.into()
