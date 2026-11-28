@@ -53,6 +53,8 @@ pub const FCAP_IMPULSE_USE: i32 = 0x0000_0008;
 pub const FCAP_CONTINUOUS_USE: i32 = 0x0000_0010;
 /// The player's use key calls `Use` when it goes down (on) and when it is released (off).
 pub const FCAP_ONOFF_USE: i32 = 0x0000_0020;
+/// `FCAP_DIRECTIONAL_USE`: a train a player drives by standing on it (no use key).
+pub const FCAP_DIRECTIONAL_USE: i32 = 0x0000_0040;
 
 /// `DONT_BLEED` (`util.h`): the `BloodColor` of an entity that has no blood.
 pub const DONT_BLEED: i32 = -1;
@@ -358,6 +360,11 @@ pub trait GameEntity: Send + 'static {
         false
     }
 
+    /// The `path_corner` data of this entity (`CPathCorner`), for the trains that follow it.
+    fn path_corner(&mut self) -> Option<&mut crate::movers::PathCorner> {
+        None
+    }
+
     /// `CBaseEntity::Activate`: runs once for every entity after all of the map's entities
     /// have spawned (`ServerActivate`).
     fn activate(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {}
@@ -432,7 +439,7 @@ pub(crate) fn use_entity(
 /// `ObjectCaps()` of the entity `id`: a player's has no use bits (`CBasePlayer::ObjectCaps`
 /// drops `FCAP_ACROSS_TRANSITION`: 0), an edict with no game class has 0, a game entity says
 /// its own.
-pub(crate) fn object_caps_of(eng: &EngineApi<'_>, id: EdictId) -> i32 {
+pub fn object_caps_of(eng: &EngineApi<'_>, id: EdictId) -> i32 {
     eng.private::<Box<dyn GameEntity>>(id)
         .map_or(0, |e| e.object_caps())
 }

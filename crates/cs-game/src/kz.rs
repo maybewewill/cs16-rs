@@ -180,13 +180,10 @@ pub(crate) fn handle_command(
     if !is_kz_cmd {
         return false;
     }
+    // With `sv_kz_mode 0` the words are no business of the KZ module: a chat line goes out as
+    // chat and a console word reaches the normal commands.
     if eng.cvar_f32("sv_kz_mode") == 0.0 {
-        send_kz_line(
-            eng,
-            slot,
-            "[KZ] Enable sv_kz_mode 1 to use KZ checkpoints and timers.\n",
-        );
-        return true;
+        return false;
     }
     let idx = usize::from(slot);
     if idx >= MAX_PLAYERS {

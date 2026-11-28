@@ -1496,6 +1496,11 @@ impl<G: GameDll> Server<G> {
                         self.clients[usize::from(slot)].voice_ban_mask = mask;
                     }
                 }
+                // The game's voice manager keeps the mask too (`CVoiceGameMgr::ClientCommand`)
+                // to tell the client with `VoiceMask`.
+                if !self.is_proxy(slot) {
+                    self.with_game(|game, eng| game.client_command(eng, slot, &argv));
+                }
             }
             // An HLTV proxy cannot reach the game's commands (`jointeam`, `joinclass`, `buy`,
             // `say`, ...): it is an observer that only takes part in the protocol.

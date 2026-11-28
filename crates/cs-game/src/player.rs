@@ -47,7 +47,7 @@
 
 use cs_assets::bsp::SpawnTeam;
 use cs_engine::consts::{
-    FL_CLIENT, FL_DORMANT, FL_DUCKING, FL_INWATER, FL_NOTARGET, FL_ONGROUND, FL_PROXY,
+    FL_CLIENT, FL_DORMANT, FL_DUCKING, FL_FAKECLIENT, FL_INWATER, FL_NOTARGET, FL_ONGROUND, FL_PROXY,
     FL_SPECTATOR, MOVETYPE_FLY, MOVETYPE_NOCLIP, MOVETYPE_NONE, MOVETYPE_TOSS, MOVETYPE_WALK,
     SOLID_NOT, SOLID_SLIDEBOX,
 };
@@ -308,6 +308,19 @@ pub struct Player {
     pub team_kills: i32,
     /// `m_bJustKilledTeammate`: the player killed a teammate since it last spawned.
     pub just_killed_teammate: bool,
+    /// `m_fLastMovement`: server time of the player's last button change (0 until its first
+    /// command).
+    pub(crate) last_movement: f64,
+    /// `m_flIdleCheckTime`: server time of the next `mp_autokick` idle check.
+    pub(crate) idle_check_time: f64,
+    /// `m_flLastAttackedTeammate`: server time this player last hurt a teammate (the chat
+    /// warning is throttled to one per 0.6 s).
+    pub(crate) last_attacked_teammate: f64,
+    /// `m_flNextSBarUpdate`-style timer of the scoreboard `HealthInfo` / `Account` (every 5 s).
+    pub(crate) info_next_time: f64,
+    /// The health and account the other scoreboards were last told.
+    pub(crate) info_last_health: i32,
+    pub(crate) info_last_account: i32,
     /// `m_bPunishedForTK`: `mp_tkpunish` made the player kill itself for a team kill, until it
     /// dies.
     pub punished_for_tk: bool,
@@ -566,6 +579,12 @@ impl Player {
             money,
             team_kills: 0,
             just_killed_teammate: false,
+            last_movement: 0.0,
+            idle_check_time: 0.0,
+            last_attacked_teammate: 0.0,
+            info_next_time: 0.0,
+            info_last_health: 0,
+            info_last_account: 0,
             punished_for_tk: false,
             receives_no_money_next_round: false,
             alive: false,
@@ -1400,7 +1419,6 @@ pub(crate) fn spawn(
             p.money = 16_000;
         }
         messages::money(eng, slot, 16_000);
-        messages::broadcast_account(g, eng, slot, 16_000);
     }
     if g.rules.knife_round == crate::rules::KnifeRoundState::Active {
         apply_knife_round_loadout(g, eng, slot);
@@ -1430,10 +1448,6 @@ pub(crate) fn spawn(
             },
         );
         messages::score_info(eng, id.index, p);
-        let money_now = p.money;
-        let hp_now = eng.ent(id).map_or(100, |v| (v.health as i32).max(0));
-        messages::broadcast_health_info(g, eng, slot, hp_now);
-        messages::broadcast_account(g, eng, slot, money_now);
     }
     // A name asked for while dead is taken at the spawn.
     crate::chat::apply_pending_name(g, eng, slot);
@@ -1458,7 +1472,6 @@ pub(crate) fn apply_knife_round_loadout(g: &mut GameState, eng: &mut EngineApi<'
         p.money = 0;
     }
     messages::money(eng, slot, 0);
-    messages::broadcast_account(g, eng, slot, 0);
     crate::buy::give_armor_item(g, eng, slot, crate::buy::ArmorItem::Kevlar);
 }
 
@@ -1756,6 +1769,62 @@ pub(crate) fn run_usercmd(
     run_cmd_body(g, eng, slot, &cmd);
 }
 
+/// "Warn about team attacks" (`CBasePlayer::TakeDamage`, mp.dll 0x100A21B0, read 2026-11-28):
+/// at most every 0.6 s, `#Game_teammate_attack` with the attacker's name goes to the chat of
+/// every player of the victim's team (the attacker and the victim included).
+fn warn_team_attack(g: &mut GameState, eng: &mut EngineApi<'_>, attacker: usize, team: Team) {
+    let now = eng.time();
+    let Some(a) = g.players.get_mut(attacker).and_then(Option::as_mut) else {
+        return;
+    };
+    if now <= a.last_attacked_teammate + 0.6 {
+        return;
+    }
+    a.last_attacked_teammate = now;
+    let name = a.chat.netname.clone();
+    for (slot, p) in g.players.iter().enumerate() {
+        if p.as_ref().is_some_and(|p| p.team == team) {
+            crate::chat::client_print(
+                eng,
+                slot as u8,
+                crate::chat::HUD_PRINTTALK,
+                "#Game_teammate_attack",
+                &[&name],
+            );
+        }
+    }
+}
+
+/// The idle check of `CBasePlayer::PreThink` (mp.dll 0x1009C5C0, read 2026-11-28): every 5
+/// seconds a human player that has not touched a button for longer than the rules' maximum idle
+/// period (two rounds) is kicked when `mp_autokick` is on (`#Game_idle_kick` to every console).
+fn drop_idle_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    let now = eng.time();
+    let max_idle = g.rules.max_idle_period();
+    let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        return;
+    };
+    if !(now >= p.idle_check_time || p.idle_check_time == 0.0) {
+        return;
+    }
+    p.idle_check_time = now + 5.0;
+    if now - p.last_movement <= max_idle {
+        return;
+    }
+    let is_bot = eng
+        .ent(eng.client_edict(slot))
+        .is_some_and(|v| v.flags & FL_FAKECLIENT != 0);
+    if is_bot || eng.cvar_f32("mp_autokick") == 0.0 {
+        return;
+    }
+    let name = teams::player_name(eng, slot);
+    menus::print_all(eng, menus::HUD_PRINTCONSOLE, "#Game_idle_kick", &[&name]);
+    eng.kick(slot, "Kicked by server");
+    if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+        p.last_movement = now;
+    }
+}
+
 /// The rest of `SV_RunCmd` after the engine's `SV_ProcessImpacts`: `PlayerPostThink` (the fall
 /// damage; not for the dead, observers and players not in play, nor once the match is over), then
 /// `CmdEnd`.
@@ -1801,6 +1870,15 @@ fn run_cmd_body(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cmd: &Gold
     // match is over: `PreThink` returns after `PlayerThink` while `IsGameOver()`, so there is no
     // `JoiningThink`, and `PostThink` skips the fall damage).
     let game_over = g.rules.game_over();
+    // `PreThink` start: a button change is the player's movement (`m_fLastMovement`).
+    {
+        let now = eng.time();
+        if let Some(p) = g.players.get_mut(usize::from(slot)).and_then(Option::as_mut) {
+            if (cmd.buttons ^ oldbuttons) != 0 || p.last_movement == 0.0 {
+                p.last_movement = now;
+            }
+        }
+    }
     // `m_hintMessageQueue.Update(this)`: "Hint messages should be updated even if the game is
     // over".
     crate::hint::update_queue(g, eng, slot);
@@ -1835,9 +1913,16 @@ fn run_cmd_body(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, cmd: &Gold
                 p.velocity_modifier = 1.0;
             }
         }
+        drop_idle_player(g, eng, slot);
+        let Some(p) = g
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        else {
+            return;
+        };
         // `PreThink` (player.cpp:4825, read 2026-11-22): the flashlight is hidden from the HUD
-        // unless `mp_flashlight` allows it (`FAllowFlashlight`), before `UpdateClientData`. (The
-        // idle check before it, `DropIdlePlayer`, is not ported.)
+        // unless `mp_flashlight` allows it (`FAllowFlashlight`), before `UpdateClientData`.
         let allow = eng.cvar_f32("mp_flashlight") != 0.0;
         if allow {
             p.hide_hud &= !HIDEHUD_FLASHLIGHT;
@@ -2865,8 +2950,8 @@ pub(crate) fn take_damage_from_grenade(
 /// [`monster_take_damage`], and the time-based damage counters of the hit's kinds reset.
 ///
 /// The VIP's halved armor ratio and `m_bKilledByBomb`/`m_bKilledByGrenade` (the bomb and grenade
-/// death flags) are ported. Left out: the shield's added 0.2 (no shield), the teammate-attack
-/// message (`#Game_teammate_attack`) and `m_flLastAttackedTeammate`, `m_lastDamageAmount`,
+/// death flags), the shield's added 0.2 and the teammate-attack chat warning are ported. Left out:
+/// `m_lastDamageAmount`,
 /// `LogAttack`, bots, the career tasks and the director/`HLTV` messages.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_damage_with(
@@ -3068,6 +3153,9 @@ pub(crate) fn take_damage_with(
             // hint goes to the attacker.
             if a != index && crate::hint::first_time(g, slot, crate::hint::dhf::FRIEND_INJURED) {
                 crate::hint::hint(g, eng, a as u8, "#Hint_try_not_to_injure_teammates");
+            }
+            if a != index {
+                warn_team_attack(g, eng, a, victim_team);
             }
             // Vanilla: `flDamage *= 0.35` (a `double` product).
             damage = (f64::from(damage) * 0.35) as f32;
@@ -3309,7 +3397,6 @@ pub(crate) fn disappear(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         v.flags &= !FL_ONGROUND;
     }
     messages::health(eng, slot, 0);
-    messages::broadcast_health_info(g, eng, slot, 0);
     messages::cur_weapon_dead(eng, slot);
     // `SendFOV(0)`.
     messages::set_fov(eng, slot, 0);
@@ -3450,7 +3537,6 @@ fn killed(
     // The corpse's throw (`m_iThrowDirection`, which `SetAnimation(PLAYER_DIE)` chose).
     throw_corpse(g, eng, slot, attacker);
     messages::health(eng, slot, 0);
-    messages::broadcast_health_info(g, eng, slot, 0);
     messages::cur_weapon_dead(eng, slot);
     // `SendFOV(0)`.
     messages::set_fov(eng, slot, 0);

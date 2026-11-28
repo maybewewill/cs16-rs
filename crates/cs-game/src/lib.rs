@@ -54,6 +54,7 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
+pub mod voice;
 pub mod weapons;
 pub mod world;
 pub mod zones;
@@ -169,6 +170,8 @@ pub struct GameState {
     pub damage_printed: [bool; MAX_PLAYERS],
     /// Built-in KZ checkpoints, map timer leaderboard, and server-side JumpStats.
     pub kz: kz::KzState,
+    /// `CVoiceGameMgr`: bans and voice masks.
+    pub voice: voice::VoiceMgr,
     /// Optional ABI v2 ReAPI hook receiver installed by a mod host (`None` in vanilla).
     pub(crate) hook_sink: Option<Box<dyn mod_hooks::CsHookSink>>,
     /// Declarative custom weapons registered by mods and per-player active weapon bindings.
@@ -218,6 +221,7 @@ impl GameState {
             round_damage: [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS],
             damage_printed: [false; MAX_PLAYERS],
             kz: kz::KzState::default(),
+            voice: voice::VoiceMgr::default(),
             hook_sink: None,
             custom_weapons: mod_hooks::CustomWeaponRegistry::default(),
             #[cfg(feature = "test-hooks")]
@@ -884,6 +888,29 @@ impl CsGame {
         }
     }
 
+    /// Starts a progress bar of `seconds` on the player of `slot` (`SetProgressBarTime`) and
+    /// puts the night vision goggles of the player on or off. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_progress_bar(&mut self, eng: &mut EngineApi<'_>, slot: u8, seconds: i32) {
+        player::set_progress_bar_time(&mut self.state, eng, slot, seconds);
+    }
+
+    /// See [`Self::test_set_progress_bar`].
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_night_vision_on(&mut self, slot: u8, on: bool) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            p.night_vision_on = on;
+        }
+    }
+
     /// The live world sounds (`CSoundEnt`): origin, type, expiry time and volume. For tests only
     /// (cargo feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
@@ -1287,6 +1314,7 @@ impl GameDll for CsGame {
     }
 
     fn client_put_in_server(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
+        voice::client_connected(&mut self.state, slot);
         player::put_in_server(&mut self.state, eng, slot);
     }
 
@@ -1296,6 +1324,10 @@ impl GameDll for CsGame {
     }
 
     fn client_command(&mut self, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
+        // `CVoiceGameMgr::ClientCommand` comes first (`ClientCommand`'s `g_VoiceGameMgr`).
+        if voice::client_command(&mut self.state, slot, argv) {
+            return;
+        }
         player::client_command(&mut self.state, eng, slot, argv);
     }
 
@@ -1324,6 +1356,7 @@ impl GameDll for CsGame {
         hostage_localnav::think(&mut self.state, eng);
         bots::start_frame(&mut self.state, eng);
         rules::think(&mut self.state, eng);
+        voice::update(&mut self.state, eng);
     }
 
     fn server_command(&mut self, eng: &mut EngineApi<'_>, argv: &[String]) -> Option<String> {

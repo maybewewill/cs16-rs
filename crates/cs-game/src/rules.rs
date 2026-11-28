@@ -125,6 +125,9 @@ pub struct Rules {
     /// `m_iRoundTimeSecs`: seconds the round clock counts down from (the freeze time during the
     /// freeze period, then the round time).
     round_time_secs: i32,
+    /// `m_fMaxIdlePeriod`: seconds without a button press before `mp_autokick` drops a player
+    /// (two rounds).
+    max_idle_period: f64,
     /// `m_iRoundTime`: seconds of a round (`mp_roundtime`).
     round_time: i32,
     /// `m_iIntroRoundTime`: seconds of the freeze period (`mp_freezetime`).
@@ -243,6 +246,7 @@ impl Default for Rules {
             freeze_period: true,
             round_start_time: 0.0,
             round_time_secs: 0,
+            max_idle_period: 0.0,
             round_time: 0,
             intro_round_time: 0,
             restart_round_time: 0.0,
@@ -378,6 +382,7 @@ impl Rules {
             round_time = 60;
         }
         self.round_time = round_time;
+        self.max_idle_period = f64::from(round_time) * 2.0;
         let mut intro = eng.cvar_f32("mp_freezetime") as i32;
         if intro > 60 {
             eng.set_cvar("mp_freezetime", "60");
@@ -439,6 +444,11 @@ impl Rules {
     /// `m_bMapHasRescueZone`.
     pub fn map_has_rescue_zone(&self) -> bool {
         self.map_has_rescue_zone
+    }
+
+    /// `m_fMaxIdlePeriod`.
+    pub(crate) fn max_idle_period(&self) -> f64 {
+        self.max_idle_period
     }
 
     /// `m_bMapHasEscapeZone`.
