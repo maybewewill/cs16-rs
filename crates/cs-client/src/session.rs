@@ -356,6 +356,11 @@ impl Session {
     }
 
     pub fn send_stringcmd(&mut self, cmd: &str) {
+        // No server is there in a demo; an HLTV-mode demo answers the spectator commands itself.
+        if let Kind::Demo { player, .. } = &mut self.kind {
+            player.hltv_command(cmd);
+            return;
+        }
         with_conn_mut!(self, c => c.send_stringcmd(cmd), else ());
     }
 
@@ -370,6 +375,11 @@ impl Session {
     }
 
     pub fn queue_cmd(&mut self, cmd: GoldSrcUserCmd) {
+        // An HLTV-mode demo has no server to send commands to: its free camera flies on them.
+        if let Kind::Demo { player, .. } = &mut self.kind {
+            player.hltv_fly(&cmd);
+            return;
+        }
         with_conn_mut!(self, c => c.queue_cmd(cmd), else ());
     }
 
@@ -506,6 +516,8 @@ impl Session {
 
     pub fn local_slot(&self) -> Option<u8> {
         match &self.kind {
+            // An HLTV demo has no local player.
+            Kind::Demo { player, .. } if player.force_hltv() => None,
             Kind::Demo { player, .. } => player.server_info().map(|i| i.player_slot),
             _ => with_conn!(self, c => c.player_slot(), else None),
         }
@@ -607,11 +619,7 @@ impl Session {
     /// Drains server-forced view angle updates (`svc_setangle`, `svc_addangle`) since the last call.
     pub fn take_view_angle_updates(&mut self) -> Vec<ViewAngleUpdate> {
         match &mut self.kind {
-            Kind::Demo { player, .. } => player
-                .take_view_angles()
-                .into_iter()
-                .map(ViewAngleUpdate::Set)
-                .collect(),
+            Kind::Demo { player, .. } => player.take_view_angle_updates(),
             _ => with_conn_mut!(self, c => c.take_view_angle_updates(), else Vec::new()),
         }
     }
@@ -1011,5 +1019,81 @@ mod tests {
             .run_timedemo_all(1.0 / 100.0);
         assert!(report.frames > 0);
         demo.close();
+    }
+
+    #[test]
+    fn gap_121_loopback_record_typed_in_game_plays_back_from_a_full_update() {
+        let Ok(vfs) = Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            if std::env::var("CS16_REQUIRE_RETAIL").is_ok_and(|v| v == "1") {
+                panic!("CS16_REQUIRE_RETAIL=1 but no retail install was found");
+            }
+            eprintln!("skipped: no retail install");
+            return;
+        };
+        if !vfs.exists("maps/de_dust2.bsp") {
+            if std::env::var("CS16_REQUIRE_RETAIL").is_ok_and(|v| v == "1") {
+                panic!("CS16_REQUIRE_RETAIL=1 but maps/de_dust2.bsp is missing");
+            }
+            eprintln!("skipped: maps/de_dust2.bsp missing");
+            return;
+        }
+        let mut s = Session::start_local(&vfs, "de_dust2", &LocalOptions::default())
+            .expect("local de_dust2");
+        let angles = Vec3::new(0.0, 45.0, 0.0);
+        let step = |s: &mut Session| {
+            s.queue_cmd(build_usercmd(
+                &Default::default(),
+                angles,
+                Default::default(),
+                &MoveSpeeds::default(),
+            ));
+            s.advance(0.01);
+        };
+        // Play on until the client is active and the sign-on is long over, then `record`.
+        for _ in 0..200 {
+            step(&mut s);
+        }
+        assert!(s.in_game(), "the loopback client is active");
+        s.start_recording("cstrike");
+        assert!(s.is_recording());
+        for _ in 0..200 {
+            step(&mut s);
+        }
+        let bytes = s.stop_recording().expect("finish").expect("demo bytes");
+        s.close();
+
+        let parsed = cs_proto48::demo::parse_demo(&bytes).expect("valid HLDEMO v5");
+        let loading = parsed
+            .directory
+            .iter()
+            .find(|e| e.description == "LOADING")
+            .expect("a record typed in game still writes the LOADING signon section");
+        assert!(
+            loading.frames.len() > 1,
+            "the spooled signon is in LOADING"
+        );
+        let playback = parsed
+            .directory
+            .iter()
+            .find(|e| e.description == "Playback")
+            .expect("Playback section");
+        assert!(matches!(
+            playback.frames[0].data,
+            cs_proto48::demo::DemoFrameData::DemoStart
+        ));
+        assert!(
+            playback.frames.len() > 3,
+            "frames follow the first uncompressed update"
+        );
+
+        // The demo is playable and decodes entities without any frame from before `record`.
+        let mut player = cs_clientcore::DemoPlayer::from_bytes(&bytes).expect("playable");
+        assert!(!player.map_name().is_empty());
+        player.advance(0.5);
+        let frame = player.frames().current_frame().expect("a decoded frame");
+        assert!(
+            !frame.entities.is_empty(),
+            "the first recorded update is uncompressed, so entities decode"
+        );
     }
 }

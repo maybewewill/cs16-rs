@@ -273,6 +273,8 @@ pub struct Cs16App {
     headless_camera_override: Option<Camera>,
     config_path: PathBuf,
     recording_demo: Option<String>,
+    /// `dem_forcehltv`: the next demo loads in HLTV (spectator) mode.
+    demo_force_hltv: bool,
     pending_rcon: Option<PendingRcon>,
     last_connect_addr: Option<String>,
     demo_playlist: Vec<String>,
@@ -501,6 +503,7 @@ impl Cs16App {
             headless_camera_override: None,
             config_path,
             recording_demo: None,
+            demo_force_hltv: false,
             pending_rcon: None,
             last_connect_addr: None,
             demo_playlist: Vec::new(),
@@ -1825,6 +1828,51 @@ impl Cs16App {
                     EngineAction::TimeDemo(name) => {
                         self.start_demo_file(&name, true);
                     }
+                    EngineAction::DemoJump(secs) => {
+                        if let Some(d) = self.session.demo_player_mut() {
+                            // `dem_jump`: seek, then pause (the module's `SetPaused(true)`).
+                            let target = secs.clamp(0.0, d.total_duration());
+                            d.seek(target);
+                            d.set_paused(true);
+                            self.demo_player_ui.current_secs = d.current_time();
+                            self.demo_player_ui.state =
+                                cs_client::ui::screens::DemoTransportState::Paused;
+                        } else {
+                            self.cvars.info("Not viewing a demo.");
+                        }
+                    }
+                    EngineAction::DemoStart => {
+                        if let Some(d) = self.session.demo_player_mut() {
+                            d.seek(0.0);
+                        } else {
+                            self.cvars.info("Not viewing a demo.");
+                        }
+                    }
+                    // Like the module, the flag is read when a demo loads (`playdemo`).
+                    EngineAction::DemoForceHltv(force) => {
+                        self.demo_force_hltv = force;
+                    }
+                    EngineAction::DemoSave(name) => {
+                        let saved = self
+                            .session
+                            .demo_player_mut()
+                            .and_then(|d| d.to_bytes().ok());
+                        let file = format!("{}.dem", name.trim().trim_end_matches(".dem"));
+                        let out_path = self
+                            .config_path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| std::path::Path::new("."))
+                            .join(&file);
+                        match saved {
+                            Some(bytes) if std::fs::write(&out_path, &bytes).is_ok() => {
+                                self.cvars.info(format!("Saved demo {file}"));
+                            }
+                            _ => self
+                                .cvars
+                                .warn("Warning! Could not save game as demo file."),
+                        }
+                    }
                     EngineAction::SetMaster(_) => {}
                     EngineAction::ForceCenterView => {
                         self.camera.pitch_deg = 0.0;
@@ -2061,6 +2109,9 @@ impl Cs16App {
         match bytes {
             Ok(data) => match Session::start_demo(self.vfs.as_ref(), &data) {
                 Ok(mut sess) => {
+                    if let Some(p) = sess.demo_player_mut() {
+                        p.set_force_hltv(self.demo_force_hltv);
+                    }
                     if timedemo {
                         if let Some(report) = sess
                             .demo_player_mut()

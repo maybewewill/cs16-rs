@@ -1420,9 +1420,8 @@ impl ClientEffects {
                         self.sounds.push(SoundCommand::Start(sound.clone()));
                     }
                 }
-                EventFx::Knife { sound, .. } => {
-                    self.sounds.push(SoundCommand::Start(sound.clone()));
-                }
+                // `EV_Knife` plays no sound (the server emits the slash).
+                EventFx::Knife { .. } => {}
                 EventFx::Vehicle(command) => self.sounds.push(command.clone()),
                 EventFx::DecalReset => {
                     self.tempents.clear_round();

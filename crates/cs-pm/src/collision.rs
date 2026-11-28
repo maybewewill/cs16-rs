@@ -557,6 +557,31 @@ impl WorldCollision {
         }
     }
 
+    /// `trace_t::inopen && trace_t::inwater` of a point-hull trace through the world model
+    /// (`SV_RecursiveHullCheck` sets `inopen` for every empty leaf the line crosses and
+    /// `inwater` for every water, slime or lava one): the line passes through both air and
+    /// liquid.
+    pub fn line_crosses_open_and_water(&self, start: Vec3, end: Vec3) -> bool {
+        let geo = Geometry::Bsp {
+            model: 0,
+            hull: Hull::Point,
+        };
+        let mut ctx = TraceCtx {
+            fraction: 1.0,
+            end_pos: end,
+            plane_normal: Vec3::Z,
+            all_solid: true,
+            start_solid: false,
+            in_open: false,
+            in_water: false,
+            hit_sky: false,
+            depth: 0,
+            visits_left: (self.nodes.len() + 1) * 2 + 16,
+        };
+        self.recursive_hull_check(geo, geo.root(self), 0.0, 1.0, start, end, &mut ctx);
+        ctx.in_open && ctx.in_water
+    }
+
     fn hull_point_contents(&self, hull: Hull, node_idx: i32, p: Vec3) -> i32 {
         self.geo_point_contents(Geometry::Bsp { model: 0, hull }, node_idx, p)
     }

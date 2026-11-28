@@ -453,8 +453,10 @@ pub(crate) fn radio_with_place(
     let Some(v) = eng.ent(id) else {
         return;
     };
-    // Spectators don't say radio messages, neither do dead guys.
-    if v.flags & FL_SPECTATOR != 0 || v.deadflag != DEAD_NO {
+    // `if (!IsPlayer()) return` (`CBasePlayer::IsPlayer` is `!(flags & FL_SPECTATOR)`), then
+    // `if (!pev->deadflag || IsBot())`: a dead human says nothing, a dead bot still can (mp.dll
+    // 0x1009d140).
+    if v.flags & FL_SPECTATOR != 0 || (v.deadflag != DEAD_NO && !eng.is_fake_client(slot)) {
         return;
     }
     let sender = id.index.min(u16::from(u8::MAX)) as u8;
@@ -472,30 +474,32 @@ pub(crate) fn radio_with_place(
         let Some(ov) = eng.ent(eng.client_edict(i as u8)) else {
             continue;
         };
-        if ov.flags & FL_DORMANT != 0 || other.hud.ignore_radio {
+        if other.hud.ignore_radio {
             continue;
         }
         if ov.flags & FL_SPECTATOR == 0 {
-            // `PlayerRelationship`: the speaker and its team (even the dead hear).
-            if !is_teammate(g, eng, slot, i as u8) {
+            // `pEntity->IsPlayer()`: not skipped for `pev->flags != FL_DORMANT` (the source
+            // compares the whole word, so only a flag word of exactly `FL_DORMANT` is), the
+            // speaker and its team hear (even the dead).
+            if ov.flags == FL_DORMANT || !is_teammate(g, eng, slot, i as u8) {
                 continue;
             }
         } else {
-            // A spectator hears what the player it follows would (player.cpp:446-464): it must
-            // be chasing or watching in first person, have a target that is not dormant, and
-            // that target must be the speaker or a teammate.
+            // An observer hears what the player it follows would: it must be chasing or
+            // watching in first person, have a valid target, and that target must be of the
+            // speaker's team (`target->m_iTeam == m_iTeam`).
             if !matches!(ov.iuser1, OBS_CHASE_LOCKED | OBS_CHASE_FREE | OBS_IN_EYE) {
                 continue;
             }
             let Some(target) = other.obs.target else {
                 continue;
             };
-            if g.players.get(usize::from(target)).is_none_or(Option::is_none)
-                || eng
-                    .ent(eng.client_edict(target))
-                    .is_none_or(|tv| tv.flags & FL_DORMANT != 0)
-                || !is_teammate(g, eng, slot, target)
-            {
+            let same_team = g
+                .players
+                .get(usize::from(target))
+                .and_then(Option::as_ref)
+                .is_some_and(|t| t.team == me.team);
+            if !same_team {
                 continue;
             }
         }

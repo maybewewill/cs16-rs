@@ -362,11 +362,11 @@ pub struct FiredEvent {
 pub enum EventFx {
     /// A weapon fired.
     Weapon(WeaponFireFx),
-    /// `events/knife.sc`: a swing.
+    /// `events/knife.sc`: a swing. Retail's `EV_Knife` only plays the view animation for the
+    /// local player; the slash sound comes from the server (`CKnife::Swing`).
     Knife {
         local: bool,
         view_anim: Option<ViewAnim>,
-        sound: SoundStart,
     },
     /// `events/vehicle.sc`: the sound of a moving vehicle starts or stops.
     Vehicle(SoundCommand),
@@ -787,7 +787,7 @@ static WEAPONS: &[Weapon] = &[
         aim_div: 0.0,
         ..weapon!(
             "knife",
-            &["weapons/knife_miss1.wav"],
+            &[],
             Anim::Knife,
             None,
             BulletType::Nine,
@@ -963,13 +963,15 @@ fn resolve(name: &str, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Eve
         return EventFx::Unhandled;
     };
     if w.name == "knife" {
-        return knife(w, ev, env, rng);
+        return knife(ev, env);
     }
     EventFx::Weapon(fire(w, ev, env, rng))
 }
 
-/// `EV_Knife`: the swing animation (from `iparam1`) for the local player and the miss sound.
-fn knife(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> EventFx {
+/// `EV_Knife` (client.dll `sub_10011F40`): `if (EV_IsLocal(idx)) EV_WeaponAnimation(iparam1, 2)`.
+/// It plays no sound: the slash sample is emitted by the server's `CKnife::Swing`, so playing
+/// one here as well would double it.
+fn knife(ev: &QueuedEvent, env: &FxEnv) -> EventFx {
     let local = env.is_local(ev.args.entindex);
     EventFx::Knife {
         local,
@@ -977,11 +979,6 @@ fn knife(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Event
             sequence: ev.args.iparam1,
             body: 2,
         }),
-        sound: event_sound(
-            w.sounds[rng.long(0, w.sounds.len() as i32 - 1) as usize],
-            ev,
-            ATTN_NORM,
-        ),
     }
 }
 
@@ -1725,17 +1722,13 @@ mod tests {
         );
         assert_eq!(b.spread, [0.0675, 0.0675]);
         assert!(m3.shell.is_none());
-        let EventFx::Knife {
-            local,
-            view_anim,
-            sound,
-        } = resolve("events/knife.sc", &ev(args), &env, &mut rng)
+        let EventFx::Knife { local, view_anim } =
+            resolve("events/knife.sc", &ev(args), &env, &mut rng)
         else {
             panic!();
         };
         assert!(local);
         assert_eq!(view_anim.unwrap().sequence, 5);
-        assert_eq!(sound.name.as_deref(), Some("weapons/knife_miss1.wav"));
     }
 
     #[test]
@@ -2004,5 +1997,42 @@ mod tests {
             resolve("events/createsmoke.sc", &follow_up, &env, &mut rng),
             EventFx::CreateSmoke { first: false, .. }
         ));
+    }
+
+    #[test]
+    fn gap_115_knife_event_animates_only_the_local_viewmodel_and_plays_no_sound() {
+        let precache = events_table(&["events/knife.sc"]);
+        let mut entities = BTreeMap::new();
+        entities.insert(1, state(1, Vec3::ZERO, Vec3::ZERO));
+        entities.insert(2, state(2, Vec3::ZERO, Vec3::ZERO));
+        let mut env = FxEnv::new(0.0, &precache, &entities, &NoWorld);
+        env.local_player = 1;
+        let mut rng = FxRandom::new(3);
+        let fire = |entindex, env: &FxEnv, rng: &mut FxRandom| {
+            let queued = QueuedEvent {
+                index: 1,
+                flags: fev::SERVER,
+                fire_time: 0.0,
+                args: EventArgs {
+                    entindex,
+                    iparam1: 7,
+                    ..Default::default()
+                },
+                velocity: Vec3::ZERO,
+            };
+            resolve("events/knife.sc", &queued, env, rng)
+        };
+        // Local swing: `EV_WeaponAnimation(iparam1, 2)`.
+        let EventFx::Knife { local, view_anim } = fire(1, &env, &mut rng) else {
+            panic!("knife.sc is a knife swing");
+        };
+        assert!(local);
+        assert_eq!(view_anim, Some(ViewAnim { sequence: 7, body: 2 }));
+        // Someone else's swing: nothing at all (no view animation, no sound).
+        let EventFx::Knife { local, view_anim } = fire(2, &env, &mut rng) else {
+            panic!("knife.sc is a knife swing");
+        };
+        assert!(!local);
+        assert_eq!(view_anim, None);
     }
 }

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use cs_proto48::delta::GoldSrcUserCmd;
+use cs_proto48::delta::{GoldSrcUserCmd, GoldSrcWeaponData};
 use cs_proto48::event::EventArgs;
 
 use crate::predict::{LocalState, PredictedSound};
@@ -114,6 +114,8 @@ pub struct PredictWeaponExtras {
     pub c4_arm_elapsed: f32,
     /// Whether `C4_DROP` (`seq 2`) was already emitted at `0.75s` remaining.
     pub c4_drop_anim_sent: bool,
+    /// Knife `m_iSwing` (`weapon_data_t.iuser1`): alternates the predicted slash sequence.
+    pub swing: i32,
 }
 
 impl Default for PredictWeaponExtras {
@@ -138,6 +140,7 @@ impl Default for PredictWeaponExtras {
             c4_arming: false,
             c4_arm_elapsed: 0.0,
             c4_drop_anim_sent: false,
+            swing: 0,
         }
     }
 }
@@ -149,6 +152,36 @@ impl PredictWeaponExtras {
         Self {
             accuracy,
             ..Self::default()
+        }
+    }
+
+    /// Seeds the fields the server packs into `weapon_data_t` for the client's weapon code
+    /// (ReGameDLL `GetWeaponData`): `m_fInZoom` carries `m_iShotsFired`, `m_fAimedDamage`
+    /// `m_flLastFire`, `fuser2`/`fuser3` the grenade's `m_flStartThrow`/`m_flReleaseThrow` and
+    /// `iuser1` the knife's `m_iSwing`. The zoom state itself is `clientdata.fov`, never these.
+    pub fn reconcile_from_server(&mut self, server: &GoldSrcWeaponData) {
+        self.shots_fired = server.m_f_in_zoom.max(0);
+        self.last_fire = server.m_f_aimed_damage;
+        // `m_flStartThrow` is the time the pin was pulled (0 when not pulled); the release
+        // time is -1 until the pin is pulled, 0 while pending, and the release time after.
+        // After the throw (`WeaponIdle`) the start is 0 again while the release stays set until
+        // the redraw, which is the predicted "finished the throw, restart" branch.
+        self.grenade_start_throw = server.fuser2 != 0.0;
+        self.grenade_released = server.fuser3 > 0.0;
+        self.swing = server.iuser1;
+    }
+}
+
+/// Mirrors the extras back into the predicted `weapon_data_t` slot the way the server packs
+/// them, so a re-read of the slot (and the next reconcile) sees consistent values. The zoom
+/// state is never stored here.
+fn sync_weapon_data_from_extras(state: &mut LocalState, extras: &BTreeMap<i32, PredictWeaponExtras>) {
+    for (wid, ex) in extras {
+        let Ok(id) = u8::try_from(*wid) else { continue };
+        if let Some(w) = state.weapon.weapons.get_mut(&id) {
+            w.m_f_in_zoom = ex.shots_fired;
+            w.m_f_aimed_damage = ex.last_fire;
+            w.iuser1 = ex.swing;
         }
     }
 }
@@ -1581,7 +1614,6 @@ pub fn apply_weapon_deploy_ex(
     }
     extras.insert(new_wid, PredictWeaponExtras::for_weapon(new_wid));
     for w in state.weapon.weapons.values_mut() {
-        w.m_f_in_zoom = 0;
         w.m_f_in_reload = 0;
         w.m_f_in_special_reload = 0;
         w.m_i_weapon_state &= !WPNSTATE_SHIELD_DRAWN;
@@ -1671,6 +1703,38 @@ pub fn predict_weapon_step_ex(
     out_sounds: &mut Vec<PredictedSound>,
     out_view_anims: &mut Vec<PredictedViewAnim>,
 ) {
+    predict_weapon_step_inner(
+        state,
+        extras,
+        cmd,
+        old_buttons,
+        random_seed,
+        on_ground,
+        ducking,
+        runfuncs,
+        cl_lw,
+        out_events,
+        out_sounds,
+        out_view_anims,
+    );
+    sync_weapon_data_from_extras(state, extras);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_weapon_step_inner(
+    state: &mut LocalState,
+    extras: &mut BTreeMap<i32, PredictWeaponExtras>,
+    cmd: &GoldSrcUserCmd,
+    old_buttons: u16,
+    random_seed: u32,
+    on_ground: bool,
+    ducking: bool,
+    runfuncs: bool,
+    cl_lw: bool,
+    out_events: &mut Vec<PredictedWeaponEvent>,
+    out_sounds: &mut Vec<PredictedSound>,
+    out_view_anims: &mut Vec<PredictedViewAnim>,
+) {
     let emit_fx = runfuncs && cl_lw;
     if cmd.weaponselect > 0 {
         let sel = i32::from(cmd.weaponselect);
@@ -1732,7 +1796,6 @@ pub fn predict_weapon_step_ex(
     // Resume sniper zoom after bolt/fire cooldown finishes.
     if extra.resume_zoom && state.weapon.next_attack <= 0.0 && w.m_fl_next_primary_attack <= 0.0 {
         state.weapon.fov = extra.last_zoom;
-        w.m_f_in_zoom = i32::from(extra.last_zoom < DEFAULT_FOV);
         if !freeze_locked && let WeaponKind::Sniper { zoom_max_speed, .. } = spec.kind {
             state.maxspeed = if extra.last_zoom < DEFAULT_FOV {
                 zoom_max_speed
@@ -1863,7 +1926,6 @@ pub fn predict_weapon_step_ex(
                         DEFAULT_FOV
                     };
                     state.weapon.fov = next_fov;
-                    w.m_f_in_zoom = i32::from(next_fov < DEFAULT_FOV);
                     if !freeze_locked {
                         state.maxspeed = if next_fov < DEFAULT_FOV {
                             zoom_max_speed
@@ -1896,7 +1958,6 @@ pub fn predict_weapon_step_ex(
                         DEFAULT_FOV
                     };
                 state.weapon.fov = next_fov;
-                w.m_f_in_zoom = i32::from(next_fov < DEFAULT_FOV);
                 // `CSG552::GetMaxSpeed`: 200 while scoped, 235 unscoped (`AUG` keeps 240).
                 if !freeze_locked && wid == weapon_id::SG552 {
                     state.maxspeed = if next_fov < DEFAULT_FOV {
@@ -2062,10 +2123,10 @@ pub fn predict_weapon_step_ex(
                 let (slash_seq, next_primary, next_secondary) = if holding_shield {
                     (2, 1.0, 1.2)
                 } else {
-                    let seq = if extra.shots_fired % 2 == 0 { 6 } else { 7 };
+                    let seq = if extra.swing % 2 == 0 { 6 } else { 7 };
                     (seq, 0.35, 0.5)
                 };
-                extra.shots_fired = extra.shots_fired.wrapping_add(1);
+                extra.swing = extra.swing.wrapping_add(1);
                 w.m_fl_next_primary_attack = next_primary;
                 w.m_fl_next_secondary_attack = next_secondary;
                 w.m_fl_time_weapon_idle = 2.0;
@@ -2421,7 +2482,6 @@ pub fn predict_weapon_step_ex(
                     extra.resume_zoom = true;
                     extra.last_zoom = state.weapon.fov;
                     state.weapon.fov = DEFAULT_FOV;
-                    w.m_f_in_zoom = 0;
                     // ReGameDLL `CAWP::AWPFire`/`CSCOUT::SCOUTFire` do NOT call `ResetMaxSpeed`
                     // while bolt-cycling with `resume_zoom` armed (maxspeed resets on reload/unzoom).
                 }
@@ -2607,7 +2667,6 @@ pub fn predict_weapon_step_ex(
                 w.m_f_in_reload = 1;
                 w.m_i_weapon_state &= !WPNSTATE_SHIELD_DRAWN;
                 state.weapon.fov = DEFAULT_FOV;
-                w.m_f_in_zoom = 0;
                 extra.resume_zoom = false;
                 if !freeze_locked {
                     state.maxspeed = spec.max_speed;
@@ -3268,5 +3327,113 @@ mod tests {
         assert_eq!(s.weapon.weaponanim, 8);
         let _ = step_cmd(&mut s, &mut ex, IN_RELOAD, 0, 100, 31);
         assert_eq!(s.weapon.weaponanim, 4);
+    }
+
+    fn gap112_server_slot(wid: i32) -> GoldSrcWeaponData {
+        GoldSrcWeaponData {
+            m_i_id: wid,
+            m_f_in_zoom: 7,
+            m_f_aimed_damage: 12.5,
+            fuser2: 3.0,
+            fuser3: 4.0,
+            iuser1: 5,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gap_112_reconcile_seeds_extras_from_the_packed_weapon_data() {
+        let mut ex = PredictWeaponExtras::for_weapon(weapon_id::AWP);
+        ex.reconcile_from_server(&gap112_server_slot(weapon_id::AWP));
+        assert_eq!(ex.shots_fired, 7);
+        assert_eq!(ex.last_fire, 12.5);
+        assert!(ex.grenade_start_throw && ex.grenade_released);
+        assert_eq!(ex.swing, 5);
+        // Pin pulled but not released (`m_flReleaseThrow == 0`), then not pulled at all.
+        let mut pending = gap112_server_slot(weapon_id::HEGRENADE);
+        pending.fuser3 = 0.0;
+        ex.reconcile_from_server(&pending);
+        assert!(ex.grenade_start_throw && !ex.grenade_released);
+        let mut idle = gap112_server_slot(weapon_id::HEGRENADE);
+        idle.fuser2 = 0.0;
+        idle.fuser3 = -1.0;
+        ex.reconcile_from_server(&idle);
+        assert!(!ex.grenade_start_throw && !ex.grenade_released);
+        // Thrown: start cleared, release time kept until the redraw.
+        let mut thrown = gap112_server_slot(weapon_id::HEGRENADE);
+        thrown.fuser2 = 0.0;
+        thrown.fuser3 = 9.0;
+        ex.reconcile_from_server(&thrown);
+        assert!(!ex.grenade_start_throw && ex.grenade_released);
+    }
+
+    #[test]
+    fn gap_112_zoom_toggle_never_overwrites_the_packed_shots_fired() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AWP, 10, false);
+        let server = gap112_server_slot(weapon_id::AWP);
+        extras
+            .get_mut(&weapon_id::AWP)
+            .unwrap()
+            .reconcile_from_server(&server);
+        state.weapon.weapons.insert(weapon_id::AWP as u8, server);
+        let w = state.weapon.weapons.get_mut(&(weapon_id::AWP as u8)).unwrap();
+        w.m_fl_next_primary_attack = 0.0;
+        w.m_fl_next_secondary_attack = 0.0;
+        w.m_fl_time_weapon_idle = 0.0;
+        let before = state.weapon.fov;
+        let _ = step_cmd(&mut state, &mut extras, IN_ATTACK2, 0, 10, 3);
+        assert!(state.weapon.fov < before, "the scope zoomed in");
+        let w = &state.weapon.weapons[&(weapon_id::AWP as u8)];
+        assert_eq!(w.m_f_in_zoom, 7, "m_iShotsFired survives the zoom toggle");
+        assert_eq!(extras[&weapon_id::AWP].shots_fired, 7);
+        assert_eq!(w.m_f_aimed_damage, 12.5);
+        // Zooming further and back out still leaves the shot count alone.
+        for i in 0..40 {
+            let _ = step_cmd(&mut state, &mut extras, 0, 0, 10, 10 + i);
+        }
+        let _ = step_cmd(&mut state, &mut extras, IN_ATTACK2, 0, 10, 60);
+        let _ = step_cmd(&mut state, &mut extras, 0, IN_ATTACK2, 10, 61);
+        let w = &state.weapon.weapons[&(weapon_id::AWP as u8)];
+        // The count may decay with time (`m_iShotsFired`), but it is the count that is
+        // packed, never the zoom flag (which is `clientdata.fov`).
+        assert_eq!(w.m_f_in_zoom, extras[&weapon_id::AWP].shots_fired);
+        assert_ne!(
+            state.weapon.fov, 40.0,
+            "the second toggle left the first zoom step"
+        );
+    }
+
+    #[test]
+    fn gap_112_deploy_does_not_write_the_zoom_flag_into_other_weapons() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AK47, 30, false);
+        let mut ak = gap112_server_slot(weapon_id::AK47);
+        ak.m_f_in_zoom = 9;
+        state.weapon.weapons.insert(weapon_id::AK47 as u8, ak);
+        apply_weapon_deploy(&mut state, &mut extras, weapon_id::M4A1, true);
+        assert_eq!(
+            state.weapon.weapons[&(weapon_id::AK47 as u8)].m_f_in_zoom,
+            9,
+            "switching weapons must not zero another weapon's packed shots-fired"
+        );
+    }
+
+    #[test]
+    fn gap_112_knife_swing_comes_from_the_server_and_is_written_back() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::KNIFE, -1, false);
+        let mut knife = gap112_server_slot(weapon_id::KNIFE);
+        knife.iuser1 = 1;
+        knife.m_f_in_zoom = 3;
+        extras
+            .get_mut(&weapon_id::KNIFE)
+            .unwrap()
+            .reconcile_from_server(&knife);
+        state.weapon.weapons.insert(weapon_id::KNIFE as u8, knife);
+        let (events, _) = step_cmd(&mut state, &mut extras, IN_ATTACK, 0, 10, 1);
+        assert_eq!(events.len(), 1);
+        // Swing 1 plays `midslash2` (7); the counter moves on and is packed into iuser1.
+        assert_eq!(state.weapon.weaponanim, 7);
+        let w = &state.weapon.weapons[&(weapon_id::KNIFE as u8)];
+        assert_eq!(w.iuser1, 2);
+        assert_eq!(w.m_f_in_zoom, 3, "shots fired are untouched by a knife swing");
     }
 }

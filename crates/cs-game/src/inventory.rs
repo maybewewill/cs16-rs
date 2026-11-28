@@ -400,6 +400,66 @@ fn apply_spawn_fields(w: &mut crate::weapons::Weapon) {
 
 // ---- the rules: what a player may pick up and switch to ----
 
+/// `WeaponClassType` of `WeaponIDToWeaponClass` (`mp.dll` 0x10001520), the classes
+/// `IsWeaponUseable` tells apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BotWeaponClass {
+    None,
+    Knife,
+    Pistol,
+    Grenade,
+    SubMachineGun,
+    Shotgun,
+    MachineGun,
+    Rifle,
+    SniperRifle,
+}
+
+fn bot_weapon_class(id: WeaponId) -> BotWeaponClass {
+    use WeaponId::*;
+    match id {
+        Knife => BotWeaponClass::Knife,
+        P228 | Glock | Usp | Glock18 | Deagle | Elite | FiveSeven => BotWeaponClass::Pistol,
+        HeGrenade | Flashbang | SmokeGrenade => BotWeaponClass::Grenade,
+        Mac10 | Ump45 | Mp5n | Tmp | P90 => BotWeaponClass::SubMachineGun,
+        Xm1014 | M3 => BotWeaponClass::Shotgun,
+        M249 => BotWeaponClass::MachineGun,
+        Aug | Galil | Famas | M4a1 | Sg552 | Ak47 => BotWeaponClass::Rifle,
+        Scout | Sg550 | Awp | G3sg1 => BotWeaponClass::SniperRifle,
+        _ => BotWeaponClass::None,
+    }
+}
+
+/// `IsWeaponUseable(item)` (`mp.dll` 0x10022980): the bot's `bot_allow_*` switches (set by
+/// `bot_knives_only`, `bot_pistols_only`, `bot_snipers_only`) for the weapon's class. The C4
+/// and the classes it does not list (knife, none) are always useable.
+fn is_weapon_useable(g: &GameState, id: WeaponId) -> bool {
+    if id == WeaponId::C4 {
+        return true;
+    }
+    let r = &g.bots.settings.weapon_restrictions;
+    if id == WeaponId::ShieldGun {
+        return r.allow_shield;
+    }
+    match bot_weapon_class(id) {
+        BotWeaponClass::Pistol => r.allow_pistols,
+        BotWeaponClass::Grenade => r.allow_grenades,
+        BotWeaponClass::SubMachineGun => r.allow_sub_machine_guns,
+        BotWeaponClass::Shotgun => r.allow_shotguns,
+        BotWeaponClass::MachineGun => r.allow_machine_guns,
+        BotWeaponClass::Rifle => r.allow_rifles,
+        BotWeaponClass::SniperRifle => r.allow_snipers,
+        BotWeaponClass::Knife | BotWeaponClass::None => true,
+    }
+}
+
+/// `pPlayer->IsBot() && !IsWeaponUseable(pItem)`: the bot may not have this weapon, whatever
+/// the rules (`CHalfLifeMultiplay::CanHavePlayerItem` 0x1007b030, `CWeaponBox::Touch`
+/// 0x100c1270).
+fn bot_refuses_weapon(g: &GameState, slot: u8, id: WeaponId) -> bool {
+    g.bots.is_zbot(slot) && !is_weapon_useable(g, id)
+}
+
 /// `CGameRules::CanHaveAmmo` (`gamerules.cpp` 31): the ammo is known and the player carries
 /// less than `max_carry` of it.
 fn can_have_ammo(p: &Player, name: &str, max_carry: i32) -> bool {
@@ -766,7 +826,7 @@ fn default_touch(
     let Some(p) = player_ref(g, slot) else {
         return false;
     };
-    if !can_have_player_item(eng, p, slot, id) {
+    if bot_refuses_weapon(g, slot, id) || !can_have_player_item(eng, p, slot, id) {
         return false;
     }
     if add_player_item(g, eng, slot, item) {
@@ -876,10 +936,11 @@ pub(crate) fn give_default_items(g: &mut GameState, eng: &mut EngineApi<'_>, slo
     }
 }
 
-/// `CBasePlayer::OnSpawnEquip(true, true)` (`player.cpp` 10660) as `PlayerSpawn` calls it: a
-/// player that was not killed since it last spawned (unless the VIP) keeps what it carries; the
-/// others get the default items. (The `game_player_equip` entities that would replace the defaults
-/// are not ported.) `lost_items` is `!m_bNotKilled`.
+/// `CHalfLifeMultiplay::PlayerSpawn` as `mp.dll` 0x10089c80 has it: every `game_player_equip`
+/// in the map is touched by the player (its `spawnflags` and `master` decide there whether it
+/// equips); the default items come when no equip entity exists and the player was killed since
+/// it last spawned, or for the VIP (who always gets them). An equip entity, even one with
+/// `SF_PLAYEREQUIP_USEONLY`, takes the defaults away. `lost_items` is `!m_bNotKilled`.
 pub(crate) fn on_spawn_equip(
     g: &mut GameState,
     eng: &mut EngineApi<'_>,
@@ -887,43 +948,20 @@ pub(crate) fn on_spawn_equip(
     lost_items: bool,
 ) {
     let is_vip = player_ref(g, slot).is_some_and(|p| p.is_vip);
-    if !lost_items && !is_vip {
-        return;
-    }
-    if !is_vip && equip_from_map_entities(g, eng, slot) {
-        return;
-    }
-    give_default_items(g, eng, slot);
-}
-
-fn equip_from_map_entities(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool {
-    let mut equip_ents = Vec::new();
+    let player = eng.client_edict(slot);
+    let mut equip_found = false;
     let mut cursor = eng.find_by_classname(None, "game_player_equip");
     while let Some(id) = cursor {
-        if eng
-            .ent(id)
-            .is_some_and(|v| v.spawnflags & SF_PLAYEREQUIP_USEONLY == 0)
-        {
-            equip_ents.push(id);
-        }
+        equip_found = true;
+        crate::entity::with_entity(g, eng, id, |entity, g, eng| {
+            entity.touch(g, eng, id, player);
+        });
         cursor = eng.find_by_classname(Some(id), "game_player_equip");
     }
-    if equip_ents.is_empty() {
-        return false;
+    let defaults = if equip_found { is_vip } else { lost_items || is_vip };
+    if defaults {
+        give_default_items(g, eng, slot);
     }
-    remove_all_items(g, eng, slot, false);
-    for id in equip_ents {
-        crate::entity::use_entity(
-            g,
-            eng,
-            id,
-            Some(eng.client_edict(slot)),
-            Some(id),
-            crate::entity::UseType::Set,
-            1.0,
-        );
-    }
-    true
 }
 
 // ---- selecting ----
@@ -1740,6 +1778,11 @@ impl GameEntity for WeaponBox {
                 {
                     return;
                 }
+                // A bot that may not use one weapon of the box leaves the whole box (the loop
+                // `return`s, mp.dll 0x100c1270).
+                if bot_refuses_weapon(g, slot, item_id) {
+                    return;
+                }
                 if item_id == WeaponId::C4 {
                     // Vanilla (`!REGAMEDLL_FIXES`): only living terrorists pick up the bomb.
                     let is_living_t = player_ref(g, slot)
@@ -1980,15 +2023,29 @@ impl GameEntity for Armoury {
         let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) else {
             return;
         };
-        if self.count > 0 && (0..=ARMOURY_M249).contains(&self.item) {
-            // Primary weapons.
+        // `if (pOther->IsPlayer() && !pPlayer->m_bIsVIP)` (mp.dll 0x100be110): not an observer
+        // (`CBasePlayer::IsPlayer` is `!(flags & FL_SPECTATOR)`), not the VIP.
+        if eng
+            .ent(other)
+            .is_none_or(|v| v.flags & cs_engine::consts::FL_SPECTATOR != 0)
+            || player_ref(g, slot).is_none_or(|p| p.is_vip)
+        {
+            return;
+        }
+        if self.count > 0 && self.item <= ARMOURY_M249 {
+            // Primary weapons (and, as in the source, an item below 0 that gives nothing but
+            // still counts down).
             if player_ref(g, slot).is_none_or(|p| p.has_primary) {
                 return;
             }
             self.count -= 1;
-            let (class, ammo, amount, max) = ARMOURY_GUNS[self.item as usize];
-            give_named_item(g, eng, slot, class);
-            give_ammo(g, eng, slot, amount, Some(ammo), max);
+            if let Some(&(class, ammo, amount, max)) = usize::try_from(self.item)
+                .ok()
+                .and_then(|i| ARMOURY_GUNS.get(i))
+            {
+                give_named_item(g, eng, slot, class);
+                give_ammo(g, eng, slot, amount, Some(ammo), max);
+            }
         } else if self.count > 0 && self.item >= ARMOURY_FLASHBANG {
             // Items and grenades.
             let Some(p) = player_ref(g, slot) else {
@@ -2282,8 +2339,8 @@ impl GameEntity for WorldWeapon {
             self.item = Some(item);
             return;
         }
-        let allowed =
-            player_ref(g, slot).is_some_and(|p| can_have_player_item(eng, p, slot, weapon));
+        let allowed = !bot_refuses_weapon(g, slot, weapon)
+            && player_ref(g, slot).is_some_and(|p| can_have_player_item(eng, p, slot, weapon));
         if !allowed {
             self.item = Some(item);
             return;
@@ -2372,57 +2429,23 @@ impl GameEntity for WorldShield {
 
 const SF_PLAYEREQUIP_USEONLY: u32 = 1;
 
-/// `game_player_equip` (`CGamePlayerEquip`): grants configured weapons/armor/items on spawn or use.
+/// `MAX_EQUIP` of `CGamePlayerEquip`.
+const MAX_EQUIP: usize = 32;
+
+/// `game_player_equip` (`CGamePlayerEquip`, `mp.dll` KeyValue 0x10082d80, Touch 0x100837b0,
+/// EquipPlayer 0x10082cb0): every key the entity does not know is a weapon, item or ammo name
+/// and its value how many to give (`max(1, atoi)`, 32 names at most). `Touch` (what
+/// `PlayerSpawn` calls) gives them unless the `master` is off or `SF_PLAYEREQUIP_USEONLY` is
+/// set; `Use` gives them to its activator.
 #[derive(Default)]
 pub(crate) struct GamePlayerEquip {
+    master: String,
     items: Vec<(String, i32)>,
 }
 
-impl GameEntity for GamePlayerEquip {
-    fn classname(&self) -> &'static str {
-        "game_player_equip"
-    }
-
-    fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, keys: &[(String, String)]) -> bool {
-        self.items.clear();
-        for (k, v) in keys {
-            if matches!(
-                k.as_str(),
-                "classname"
-                    | "origin"
-                    | "angles"
-                    | "targetname"
-                    | "target"
-                    | "spawnflags"
-                    | "model"
-            ) {
-                continue;
-            }
-            let count = crate::menus::atoi(v).clamp(1, 16);
-            self.items.push((k.clone(), count));
-        }
-        true
-    }
-
-    fn use_(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        _id: EdictId,
-        activator: Option<EdictId>,
-        _caller: Option<EdictId>,
-        _use_type: crate::entity::UseType,
-        _value: f32,
-    ) {
-        let Some(act) = activator else {
-            return;
-        };
-        let Some(slot) = player_slot(g, eng, act).map(|s| s as u8) else {
-            return;
-        };
-        if !is_alive(eng, slot) {
-            return;
-        }
+impl GamePlayerEquip {
+    /// `CGamePlayerEquip::EquipPlayer`.
+    fn equip_player(&self, g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
         for (class, count) in &self.items {
             for _ in 0..*count {
                 match class.as_str() {
@@ -2443,6 +2466,77 @@ impl GameEntity for GamePlayerEquip {
                 }
             }
         }
+    }
+}
+
+impl GameEntity for GamePlayerEquip {
+    fn classname(&self) -> &'static str {
+        "game_player_equip"
+    }
+
+    /// `CGamePlayerEquip::KeyValue` and `Spawn` (not solid, no movement, `EF_NODRAW`).
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
+        self.items.clear();
+        self.master.clear();
+        for (k, v) in keys {
+            match k.as_str() {
+                "master" => self.master = v.clone(),
+                // What the engine's `EntvarsKeyvalue` takes before the class sees the key.
+                "classname" | "origin" | "angles" | "angle" | "targetname" | "target"
+                | "spawnflags" | "model" | "rendermode" | "renderamt" | "renderfx"
+                | "rendercolor" | "skin" | "body" | "health" | "speed" | "dmg" | "scale"
+                | "gravity" | "friction" | "framerate" | "frame" | "sequence" | "animtime"
+                | "ltime" | "nextthink" | "effects" | "solid" | "movetype" | "velocity"
+                | "avelocity" | "mins" | "maxs" | "size" | "view_ofs" | "movedir" => {}
+                _ => {
+                    if self.items.len() < MAX_EQUIP {
+                        self.items
+                            .push((k.clone(), crate::menus::atoi(v).max(1)));
+                    }
+                }
+            }
+        }
+        if let Some(v) = eng.ent_mut(id) {
+            v.solid = cs_engine::consts::SOLID_NOT;
+            v.movetype = cs_engine::consts::MOVETYPE_NONE;
+            v.effects = EF_NODRAW;
+            v.frame = 0.0;
+            v.model.clear();
+        }
+        true
+    }
+
+    /// `CGamePlayerEquip::Touch(pOther)`: `if (CanFireForActivator(pOther) && !UseOnly())`.
+    fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
+        let master_ok = crate::targets::is_master_triggered(g, eng, &self.master, Some(other));
+        let use_only = eng
+            .ent(id)
+            .is_some_and(|v| v.spawnflags & SF_PLAYEREQUIP_USEONLY != 0);
+        if !master_ok || use_only {
+            return;
+        }
+        if let Some(slot) = player_slot(g, eng, other).map(|s| s as u8) {
+            self.equip_player(g, eng, slot);
+        }
+    }
+
+    fn use_(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: crate::entity::UseType,
+        _value: f32,
+    ) {
+        let Some(act) = activator else {
+            return;
+        };
+        let Some(slot) = player_slot(g, eng, act).map(|s| s as u8) else {
+            return;
+        };
+        self.equip_player(g, eng, slot);
     }
 }
 

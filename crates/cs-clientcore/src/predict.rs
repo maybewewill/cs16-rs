@@ -428,6 +428,17 @@ impl LocalState {
             ),
         };
         let carried = carried.cloned().unwrap_or_default();
+        // Reconcile the extras the server packs into `weapon_data_t` (shots fired, last fire,
+        // grenade pin/release, knife swing) so the replay starts from the acknowledged state.
+        let mut weapon_extras = carried.weapon_extras;
+        for server in frame.weapon_data.values() {
+            if server.m_i_id != 0 {
+                weapon_extras
+                    .entry(server.m_i_id)
+                    .or_insert_with(|| PredictWeaponExtras::for_weapon(server.m_i_id))
+                    .reconcile_from_server(server);
+            }
+        }
         Some(Self {
             origin: cd.origin,
             velocity: cd.velocity,
@@ -470,7 +481,7 @@ impl LocalState {
                 fov: cd.fov,
                 weapons: frame.weapon_data.clone(),
             },
-            weapon_extras: carried.weapon_extras,
+            weapon_extras,
         })
     }
 
