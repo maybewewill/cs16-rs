@@ -4176,6 +4176,18 @@ impl Cs16App {
                 {
                     motd_close = true;
                 }
+                // GAP-282: a clicked `<a href>` opens in the system browser.
+                if let Some(url) = self.motd_ui.last_clicked_url.take() {
+                    match crate::ui::screens::motd::external_http_url(&url) {
+                        Some(safe) => match open_external_url(&safe) {
+                            Ok(()) => self.cvars.info(format!("Opening {safe}")),
+                            Err(e) => self.cvars.warn(format!("Could not open {safe}: {e}")),
+                        },
+                        None => self
+                            .cvars
+                            .warn(format!("Refusing to open non-http MOTD link: {url}")),
+                    }
+                }
             }
             if !self.motd_ui.open && !motd_close && self.buy_team_class_ui.is_open() {
                 let can_cancel = if let Some(ref vm) = active_vgui_menu {
@@ -5492,6 +5504,34 @@ fn mouse_button_to_goldsrc(button: MouseButton) -> Option<&'static str> {
 
 /// Map `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) to `wgpu::Backends` and construct a
 /// surface-backed [`Renderer`] without touching `render/mod.rs`.
+/// Open an already validated `http(s)` URL in the system browser (no shell involved).
+fn open_external_url(url: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 fn create_window_renderer(window: Arc<Window>, backend_cvar: &str) -> Result<Renderer, String> {
     let backends = match backend_cvar.trim().to_ascii_lowercase().as_str() {
         "vulkan" | "vk" => wgpu::Backends::VULKAN,
