@@ -709,13 +709,26 @@ inline int32_t http_post_json(StrView url, StrView body_json, int32_t cb_id = 0)
 } // namespace server
 
 // ---------------------------------------------------------------------------
-// Declarative Registration Macros (`CS16_PLUGIN_INFO`, `CS16_ON_HOOK`, `CS16_ON_CHAT`)
+// Declarative Registration Macros (`CS16_PLUGIN_INFO`, `CS16_ON_HOOK`,
+// `CS16_ON_CHAT`, `CS16_ON_CMD`, `CS16_ON_TIMER`, `CS16_ON_MENU`,
+// `CS16_ON_RPC`, `CS16_ON_EVENT`, `CS16_ON_WEBHOOK`, `CS16_ON_CLIENT_HUD`,
+// `CS16_ON_CLIENT_USERMSG`, `CS16_ON_CLIENT_INPUT`, `CS16_ON_CLEANUP`)
 // ---------------------------------------------------------------------------
 
 namespace detail {
 
 using HookFn = HookAction (*)();
 using ChatFn = HookAction (*)(Player, StrView);
+using CmdFn = HookAction (*)(Player, StrView);
+using TimerFn = HookAction (*)(int32_t);
+using MenuFn = HookAction (*)(Player, int32_t, int32_t, StrView);
+using RpcFn = int32_t (*)(int32_t, StrView);
+using EventFn = HookAction (*)(StrView);
+using WebhookFn = HookAction (*)(int32_t, StrView, StrView);
+using ClientHudFn = void (*)(int32_t, int32_t, int32_t, int32_t);
+using ClientUsermsgFn = HookAction (*)(StrView, const uint8_t *, size_t);
+using ClientInputFn = HookAction (*)(int32_t, bool);
+using CleanupFn = void (*)();
 
 struct HookEntry {
     int32_t hook_id;
@@ -729,14 +742,74 @@ struct ChatEntry {
     ChatFn fn;
 };
 
+struct CmdEntry {
+    const char *cmd;
+    CmdFn fn;
+};
+
+struct TimerEntry {
+    int32_t cb_id;
+    TimerFn fn;
+};
+
+struct MenuEntry {
+    int32_t cb_id;
+    MenuFn fn;
+};
+
+struct RpcEntry {
+    const char *name;
+    int32_t cb_id;
+    RpcFn fn;
+};
+
+struct EventEntry {
+    const char *event_name;
+    int32_t cb_id;
+    EventFn fn;
+};
+
+struct WebhookEntry {
+    int32_t cb_id;
+    WebhookFn fn;
+};
+
 inline constexpr size_t MAX_HOOKS = 32;
 inline constexpr size_t MAX_CHATS = 32;
+inline constexpr size_t MAX_CMDS = 32;
+inline constexpr size_t MAX_TIMERS = 32;
+inline constexpr size_t MAX_MENUS = 32;
+inline constexpr size_t MAX_RPCS = 32;
+inline constexpr size_t MAX_EVENTS = 32;
+inline constexpr size_t MAX_WEBHOOKS = 16;
+inline constexpr size_t MAX_CLIENT_HANDLERS = 16;
+inline constexpr size_t MAX_CLEANUPS = 16;
 
 struct Registry {
     HookEntry hooks[MAX_HOOKS]{};
     size_t hook_count = 0;
     ChatEntry chats[MAX_CHATS]{};
     size_t chat_count = 0;
+    CmdEntry cmds[MAX_CMDS]{};
+    size_t cmd_count = 0;
+    TimerEntry timers[MAX_TIMERS]{};
+    size_t timer_count = 0;
+    MenuEntry menus[MAX_MENUS]{};
+    size_t menu_count = 0;
+    RpcEntry rpcs[MAX_RPCS]{};
+    size_t rpc_count = 0;
+    EventEntry events[MAX_EVENTS]{};
+    size_t event_count = 0;
+    WebhookEntry webhooks[MAX_WEBHOOKS]{};
+    size_t webhook_count = 0;
+    ClientHudFn client_huds[MAX_CLIENT_HANDLERS]{};
+    size_t client_hud_count = 0;
+    ClientUsermsgFn client_usermsgs[MAX_CLIENT_HANDLERS]{};
+    size_t client_usermsg_count = 0;
+    ClientInputFn client_inputs[MAX_CLIENT_HANDLERS]{};
+    size_t client_input_count = 0;
+    CleanupFn cleanups[MAX_CLEANUPS]{};
+    size_t cleanup_count = 0;
     bool initialized = false;
 
     void add_hook(HookId id, HookPhase phase, int32_t priority, HookFn fn) {
@@ -756,16 +829,106 @@ struct Registry {
         }
     }
 
+    void add_cmd(const char *cmd, CmdFn fn) {
+        if (cmd_count < MAX_CMDS) {
+            cmds[cmd_count++] = CmdEntry{cmd, fn};
+        }
+    }
+
+    void add_timer(int32_t cb_id, TimerFn fn) {
+        if (timer_count < MAX_TIMERS) {
+            timers[timer_count++] = TimerEntry{cb_id, fn};
+        }
+    }
+
+    void add_menu(int32_t cb_id, MenuFn fn) {
+        if (menu_count < MAX_MENUS) {
+            menus[menu_count++] = MenuEntry{cb_id, fn};
+        }
+    }
+
+    void add_rpc(const char *name, RpcFn fn) {
+        if (rpc_count < MAX_RPCS) {
+            int32_t cb_id = static_cast<int32_t>(rpc_count + 1);
+            rpcs[rpc_count++] = RpcEntry{name, cb_id, fn};
+        }
+    }
+
+    void add_event(const char *event_name, EventFn fn) {
+        if (event_count < MAX_EVENTS) {
+            int32_t cb_id = static_cast<int32_t>(event_count + 1);
+            events[event_count++] = EventEntry{event_name, cb_id, fn};
+        }
+    }
+
+    void add_webhook(int32_t cb_id, WebhookFn fn) {
+        if (webhook_count < MAX_WEBHOOKS) {
+            webhooks[webhook_count++] = WebhookEntry{cb_id, fn};
+        }
+    }
+
+    void add_client_hud(ClientHudFn fn) {
+        if (client_hud_count < MAX_CLIENT_HANDLERS) {
+            client_huds[client_hud_count++] = fn;
+        }
+    }
+
+    void add_client_usermsg(ClientUsermsgFn fn) {
+        if (client_usermsg_count < MAX_CLIENT_HANDLERS) {
+            client_usermsgs[client_usermsg_count++] = fn;
+        }
+    }
+
+    void add_client_input(ClientInputFn fn) {
+        if (client_input_count < MAX_CLIENT_HANDLERS) {
+            client_inputs[client_input_count++] = fn;
+        }
+    }
+
+    void add_cleanup(CleanupFn fn) {
+        if (cleanup_count < MAX_CLEANUPS) {
+            cleanups[cleanup_count++] = fn;
+        }
+    }
+
     int32_t init_all() {
         bool say_registered = false;
+        bool cmd_registered = false;
+        bool deact_registered = false;
         for (size_t i = 0; i < hook_count; ++i) {
             cs16_hook_register(hooks[i].hook_id, hooks[i].phase, hooks[i].priority);
             if (hooks[i].hook_id == CS16_HOOK_PLAYER_SAY && hooks[i].phase == CS16_PHASE_PRE) {
                 say_registered = true;
             }
+            if (hooks[i].hook_id == CS16_HOOK_CLIENT_COMMAND && hooks[i].phase == CS16_PHASE_PRE) {
+                cmd_registered = true;
+            }
+            if (hooks[i].hook_id == CS16_HOOK_SERVER_DEACTIVATE && hooks[i].phase == CS16_PHASE_PRE) {
+                deact_registered = true;
+            }
         }
         if (chat_count > 0 && !say_registered) {
             cs16_hook_register(CS16_HOOK_PLAYER_SAY, CS16_PHASE_PRE, 0);
+        }
+        if (cmd_count > 0) {
+            if (!cmd_registered) {
+                cs16_hook_register(CS16_HOOK_CLIENT_COMMAND, CS16_PHASE_PRE, 0);
+            }
+            for (size_t i = 0; i < cmd_count; ++i) {
+                StrView c(cmds[i].cmd);
+                cs16_register_command(c.data(), c.i32_len());
+            }
+        }
+        if (cleanup_count > 0 && !deact_registered) {
+            cs16_hook_register(CS16_HOOK_SERVER_DEACTIVATE, CS16_PHASE_PRE, 0);
+        }
+        for (size_t i = 0; i < rpc_count; ++i) {
+            StrView n(rpcs[i].name);
+            cs16_rpc_export(n.data(), n.i32_len(), rpcs[i].cb_id);
+        }
+        for (size_t i = 0; i < event_count; ++i) {
+            StrView e(events[i].event_name);
+            cs16_rpc_subscribe(e.data(), e.i32_len(), events[i].cb_id);
         }
         initialized = true;
         return 0;
@@ -787,6 +950,38 @@ struct Registry {
                 }
             }
         }
+        if (hook_id == CS16_HOOK_CLIENT_COMMAND && phase == CS16_PHASE_PRE && cmd_count > 0) {
+            int32_t slot = cs16_hook_arg_i32(0);
+            Buf<128> cmd_buf;
+            cmd_buf.set_len(cs16_hook_arg_str(0, cmd_buf.data(), static_cast<int32_t>(cmd_buf.capacity())));
+            StrView tok = cmd_buf.view().first_token();
+            Buf<512> full_buf;
+            full_buf.set_len(cs16_hook_arg_str(2, full_buf.data(), static_cast<int32_t>(full_buf.capacity())));
+            StrView rest = full_buf.view().after_first_token();
+            if (rest.empty()) {
+                Buf<256> arg1_buf;
+                arg1_buf.set_len(cs16_hook_arg_str(1, arg1_buf.data(), static_cast<int32_t>(arg1_buf.capacity())));
+                rest = arg1_buf.view().trim();
+                for (size_t i = 0; i < cmd_count; ++i) {
+                    if (tok.equals_ignore_case(StrView(cmds[i].cmd))) {
+                        int32_t act = static_cast<int32_t>(cmds[i].fn(Player(slot), rest));
+                        if (act > best) best = act;
+                        if (act == CS16_SUPERCEDE) return act;
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < cmd_count; ++i) {
+                    if (tok.equals_ignore_case(StrView(cmds[i].cmd))) {
+                        int32_t act = static_cast<int32_t>(cmds[i].fn(Player(slot), rest));
+                        if (act > best) best = act;
+                        if (act == CS16_SUPERCEDE) return act;
+                    }
+                }
+            }
+        }
+        if (hook_id == CS16_HOOK_SERVER_DEACTIVATE && phase == CS16_PHASE_PRE && cleanup_count > 0) {
+            dispatch_cleanup();
+        }
         for (size_t i = 0; i < hook_count; ++i) {
             if (hooks[i].hook_id == hook_id && hooks[i].phase == phase) {
                 int32_t act = static_cast<int32_t>(hooks[i].fn());
@@ -795,6 +990,113 @@ struct Registry {
             }
         }
         return best;
+    }
+
+    int32_t dispatch_timer(int32_t cb_id, int32_t arg) {
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < timer_count; ++i) {
+            if (timers[i].cb_id == cb_id) {
+                int32_t act = static_cast<int32_t>(timers[i].fn(arg));
+                if (act > best) best = act;
+                if (act == CS16_SUPERCEDE) return act;
+            }
+        }
+        return best;
+    }
+
+    int32_t dispatch_menu(int32_t cb_id, int32_t slot, int32_t menu_id, int32_t item_index) {
+        Buf<256> info;
+        info.set_len(cs16_hook_arg_str(0, info.data(), static_cast<int32_t>(info.capacity())));
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < menu_count; ++i) {
+            if (menus[i].cb_id == cb_id) {
+                int32_t act = static_cast<int32_t>(menus[i].fn(Player(slot), menu_id, item_index, info.view()));
+                if (act > best) best = act;
+                if (act == CS16_SUPERCEDE) return act;
+            }
+        }
+        return best;
+    }
+
+    int32_t dispatch_rpc(int32_t cb_id) {
+        int32_t arg_i32 = cs16_hook_arg_i32(0);
+        Buf<1024> arg_str;
+        arg_str.set_len(cs16_hook_arg_str(0, arg_str.data(), static_cast<int32_t>(arg_str.capacity())));
+        for (size_t i = 0; i < rpc_count; ++i) {
+            if (rpcs[i].cb_id == cb_id) {
+                return rpcs[i].fn(arg_i32, arg_str.view());
+            }
+        }
+        return 0;
+    }
+
+    int32_t dispatch_event(int32_t cb_id) {
+        Buf<1024> payload;
+        payload.set_len(cs16_hook_arg_str(1, payload.data(), static_cast<int32_t>(payload.capacity())));
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < event_count; ++i) {
+            if (events[i].cb_id == cb_id) {
+                int32_t act = static_cast<int32_t>(events[i].fn(payload.view()));
+                if (act > best) best = act;
+                if (act == CS16_SUPERCEDE) return act;
+            }
+        }
+        return best;
+    }
+
+    int32_t dispatch_webhook(int32_t cb_id, int32_t status) {
+        Buf<2048> body;
+        body.set_len(cs16_hook_arg_str(0, body.data(), static_cast<int32_t>(body.capacity())));
+        Buf<512> err;
+        err.set_len(cs16_hook_arg_str(1, err.data(), static_cast<int32_t>(err.capacity())));
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < webhook_count; ++i) {
+            if (webhooks[i].cb_id == cb_id) {
+                int32_t act = static_cast<int32_t>(webhooks[i].fn(status, body.view(), err.view()));
+                if (act > best) best = act;
+                if (act == CS16_SUPERCEDE) return act;
+            }
+        }
+        return best;
+    }
+
+    void dispatch_client_hud(int32_t dt_ms, int32_t health, int32_t armor, int32_t money) {
+        for (size_t i = 0; i < client_hud_count; ++i) {
+            client_huds[i](dt_ms, health, armor, money);
+        }
+    }
+
+    int32_t dispatch_client_usermsg() {
+        Buf<128> name;
+        name.set_len(cs16_hook_arg_str(0, name.data(), static_cast<int32_t>(name.capacity())));
+        uint8_t payload[512]{};
+        int32_t raw_len = cs16_hook_arg_bytes(payload, static_cast<int32_t>(sizeof(payload)));
+        size_t len = raw_len > 0
+            ? (static_cast<size_t>(raw_len) < sizeof(payload) ? static_cast<size_t>(raw_len) : sizeof(payload))
+            : 0;
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < client_usermsg_count; ++i) {
+            int32_t act = static_cast<int32_t>(client_usermsgs[i](name.view(), payload, len));
+            if (act > best) best = act;
+            if (act == CS16_SUPERCEDE) return act;
+        }
+        return best;
+    }
+
+    int32_t dispatch_client_input(int32_t key, int32_t pressed) {
+        int32_t best = CS16_CONTINUE;
+        for (size_t i = 0; i < client_input_count; ++i) {
+            int32_t act = static_cast<int32_t>(client_inputs[i](key, pressed != 0));
+            if (act > best) best = act;
+            if (act == CS16_SUPERCEDE) return act;
+        }
+        return best;
+    }
+
+    void dispatch_cleanup() {
+        for (size_t i = 0; i < cleanup_count; ++i) {
+            cleanups[i]();
+        }
     }
 };
 
@@ -813,6 +1115,66 @@ struct HookRegistrar {
 struct ChatRegistrar {
     ChatRegistrar(const char *trigger, ChatFn fn) {
         registry().add_chat(trigger, fn);
+    }
+};
+
+struct CmdRegistrar {
+    CmdRegistrar(const char *cmd, CmdFn fn) {
+        registry().add_cmd(cmd, fn);
+    }
+};
+
+struct TimerRegistrar {
+    TimerRegistrar(int32_t cb_id, TimerFn fn) {
+        registry().add_timer(cb_id, fn);
+    }
+};
+
+struct MenuRegistrar {
+    MenuRegistrar(int32_t cb_id, MenuFn fn) {
+        registry().add_menu(cb_id, fn);
+    }
+};
+
+struct RpcRegistrar {
+    RpcRegistrar(const char *name, RpcFn fn) {
+        registry().add_rpc(name, fn);
+    }
+};
+
+struct EventRegistrar {
+    EventRegistrar(const char *event_name, EventFn fn) {
+        registry().add_event(event_name, fn);
+    }
+};
+
+struct WebhookRegistrar {
+    WebhookRegistrar(int32_t cb_id, WebhookFn fn) {
+        registry().add_webhook(cb_id, fn);
+    }
+};
+
+struct ClientHudRegistrar {
+    explicit ClientHudRegistrar(ClientHudFn fn) {
+        registry().add_client_hud(fn);
+    }
+};
+
+struct ClientUsermsgRegistrar {
+    explicit ClientUsermsgRegistrar(ClientUsermsgFn fn) {
+        registry().add_client_usermsg(fn);
+    }
+};
+
+struct ClientInputRegistrar {
+    explicit ClientInputRegistrar(ClientInputFn fn) {
+        registry().add_client_input(fn);
+    }
+};
+
+struct CleanupRegistrar {
+    explicit CleanupRegistrar(CleanupFn fn) {
+        registry().add_cleanup(fn);
     }
 };
 
@@ -836,12 +1198,101 @@ struct ChatRegistrar {
     );                                                                                         \
     static ::cs16::HookAction fn_name()
 
+#define CS16_ON_HOOK_PRIO(hook_enum, phase_enum, prio_i32, fn_name)                            \
+    static ::cs16::HookAction fn_name();                                                       \
+    static ::cs16::detail::HookRegistrar CS16_CONCAT(_cs16_hook_reg_, fn_name)(                \
+        (hook_enum), (phase_enum), (prio_i32), &(fn_name)                                      \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name()
+
 #define CS16_ON_CHAT(trigger_lit, fn_name)                                                     \
     static ::cs16::HookAction fn_name(::cs16::Player player, ::cs16::StrView args);            \
     static ::cs16::detail::ChatRegistrar CS16_CONCAT(_cs16_chat_reg_, fn_name)(                \
         (trigger_lit), &(fn_name)                                                              \
     );                                                                                         \
     static ::cs16::HookAction fn_name(::cs16::Player player, ::cs16::StrView args)
+
+#define CS16_ON_CMD(cmd_lit, fn_name)                                                          \
+    static ::cs16::HookAction fn_name(::cs16::Player player, ::cs16::StrView args);            \
+    static ::cs16::detail::CmdRegistrar CS16_CONCAT(_cs16_cmd_reg_, fn_name)(                  \
+        (cmd_lit), &(fn_name)                                                                  \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(::cs16::Player player, ::cs16::StrView args)
+
+#define CS16_ON_TIMER(cb_id_i32, fn_name)                                                      \
+    static ::cs16::HookAction fn_name(int32_t arg);                                            \
+    static ::cs16::detail::TimerRegistrar CS16_CONCAT(_cs16_timer_reg_, fn_name)(              \
+        (cb_id_i32), &(fn_name)                                                                \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(int32_t arg)
+
+#define CS16_ON_MENU(cb_id_i32, fn_name)                                                       \
+    static ::cs16::HookAction fn_name(                                                         \
+        ::cs16::Player player, int32_t menu_id, int32_t item_index, ::cs16::StrView info       \
+    );                                                                                         \
+    static ::cs16::detail::MenuRegistrar CS16_CONCAT(_cs16_menu_reg_, fn_name)(                \
+        (cb_id_i32), &(fn_name)                                                                \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(                                                         \
+        ::cs16::Player player, int32_t menu_id, int32_t item_index, ::cs16::StrView info       \
+    )
+
+#define CS16_ON_RPC(rpc_name_lit, fn_name)                                                     \
+    static int32_t fn_name(int32_t arg_i32, ::cs16::StrView arg_str);                          \
+    static ::cs16::detail::RpcRegistrar CS16_CONCAT(_cs16_rpc_reg_, fn_name)(                  \
+        (rpc_name_lit), &(fn_name)                                                             \
+    );                                                                                         \
+    static int32_t fn_name(int32_t arg_i32, ::cs16::StrView arg_str)
+
+#define CS16_ON_EVENT(event_name_lit, fn_name)                                                 \
+    static ::cs16::HookAction fn_name(::cs16::StrView payload_json);                           \
+    static ::cs16::detail::EventRegistrar CS16_CONCAT(_cs16_event_reg_, fn_name)(              \
+        (event_name_lit), &(fn_name)                                                           \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(::cs16::StrView payload_json)
+
+#define CS16_ON_WEBHOOK(cb_id_i32, fn_name)                                                    \
+    static ::cs16::HookAction fn_name(                                                         \
+        int32_t status, ::cs16::StrView body, ::cs16::StrView err                              \
+    );                                                                                         \
+    static ::cs16::detail::WebhookRegistrar CS16_CONCAT(_cs16_webhook_reg_, fn_name)(          \
+        (cb_id_i32), &(fn_name)                                                                \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(                                                         \
+        int32_t status, ::cs16::StrView body, ::cs16::StrView err                              \
+    )
+
+#define CS16_ON_CLIENT_HUD(fn_name)                                                            \
+    static void fn_name(int32_t dt_ms, int32_t health, int32_t armor, int32_t money);          \
+    static ::cs16::detail::ClientHudRegistrar CS16_CONCAT(_cs16_hud_reg_, fn_name)(            \
+        &(fn_name)                                                                             \
+    );                                                                                         \
+    static void fn_name(int32_t dt_ms, int32_t health, int32_t armor, int32_t money)
+
+#define CS16_ON_CLIENT_USERMSG(fn_name)                                                        \
+    static ::cs16::HookAction fn_name(                                                         \
+        ::cs16::StrView name, const uint8_t *payload, size_t payload_len                       \
+    );                                                                                         \
+    static ::cs16::detail::ClientUsermsgRegistrar CS16_CONCAT(_cs16_umsg_reg_, fn_name)(       \
+        &(fn_name)                                                                             \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(                                                         \
+        ::cs16::StrView name, const uint8_t *payload, size_t payload_len                       \
+    )
+
+#define CS16_ON_CLIENT_INPUT(fn_name)                                                          \
+    static ::cs16::HookAction fn_name(int32_t key, bool pressed);                              \
+    static ::cs16::detail::ClientInputRegistrar CS16_CONCAT(_cs16_input_reg_, fn_name)(        \
+        &(fn_name)                                                                             \
+    );                                                                                         \
+    static ::cs16::HookAction fn_name(int32_t key, bool pressed)
+
+#define CS16_ON_CLEANUP(fn_name)                                                               \
+    static void fn_name(void);                                                                 \
+    static ::cs16::detail::CleanupRegistrar CS16_CONCAT(_cs16_cleanup_reg_, fn_name)(          \
+        &(fn_name)                                                                             \
+    );                                                                                         \
+    static void fn_name(void)
 
 #if defined(__wasm__) && !defined(__wasi__)
 extern "C" void __wasm_call_ctors(void);
@@ -850,16 +1301,46 @@ extern "C" void __wasm_call_ctors(void);
 #define CS16_CALL_CTORS() ((void)0)
 #endif
 
-// Emits `cs_mod_init` and `cs_mod_hook` wired to all `CS16_ON_HOOK` / `CS16_ON_CHAT` declarations.
-#define CS16_EXPORT_PLUGIN()                                   \
-    extern "C" CS16_EXPORT int32_t cs_mod_init(void) {         \
-        CS16_CALL_CTORS();                                     \
-        return ::cs16::detail::registry().init_all();          \
-    }                                                          \
-    extern "C" CS16_EXPORT int32_t cs_mod_hook(                \
-        int32_t hook_id, int32_t phase                         \
-    ) {                                                        \
-        return ::cs16::detail::registry().dispatch(            \
-            hook_id, phase                                     \
-        );                                                     \
+// Emits all ABI v2 guest WASM entrypoints wired to `CS16_ON_*` declarations:
+// `cs_mod_init`, `cs_mod_hook` (hooks + chat + cmd + deactivate cleanup), `cs_mod_timer`,
+// `cs_mod_menu`, `cs_mod_rpc`, `cs_mod_event`, `cs_mod_webhook`, `cs_mod_client_hud`,
+// `cs_mod_client_usermsg`, `cs_mod_client_input`, and `cs_mod_cleanup`.
+#define CS16_EXPORT_PLUGIN()                                                                   \
+    extern "C" CS16_EXPORT int32_t cs_mod_init(void) {                                         \
+        CS16_CALL_CTORS();                                                                     \
+        return ::cs16::detail::registry().init_all();                                          \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_hook(int32_t hook_id, int32_t phase) {               \
+        return ::cs16::detail::registry().dispatch(hook_id, phase);                            \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_timer(int32_t cb_id, int32_t arg) {                  \
+        return ::cs16::detail::registry().dispatch_timer(cb_id, arg);                          \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_menu(                                                \
+        int32_t cb_id, int32_t slot, int32_t menu_id, int32_t item_index                       \
+    ) {                                                                                        \
+        return ::cs16::detail::registry().dispatch_menu(cb_id, slot, menu_id, item_index);     \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_rpc(int32_t cb_id) {                                 \
+        return ::cs16::detail::registry().dispatch_rpc(cb_id);                                 \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_event(int32_t cb_id) {                               \
+        return ::cs16::detail::registry().dispatch_event(cb_id);                               \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_webhook(int32_t cb_id, int32_t status) {             \
+        return ::cs16::detail::registry().dispatch_webhook(cb_id, status);                     \
+    }                                                                                          \
+    extern "C" CS16_EXPORT void cs_mod_client_hud(                                             \
+        int32_t dt_ms, int32_t health, int32_t armor, int32_t money                            \
+    ) {                                                                                        \
+        ::cs16::detail::registry().dispatch_client_hud(dt_ms, health, armor, money);           \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_client_usermsg(void) {                               \
+        return ::cs16::detail::registry().dispatch_client_usermsg();                           \
+    }                                                                                          \
+    extern "C" CS16_EXPORT int32_t cs_mod_client_input(int32_t key, int32_t pressed) {         \
+        return ::cs16::detail::registry().dispatch_client_input(key, pressed);                 \
+    }                                                                                          \
+    extern "C" CS16_EXPORT void cs_mod_cleanup(void) {                                         \
+        ::cs16::detail::registry().dispatch_cleanup();                                         \
     }

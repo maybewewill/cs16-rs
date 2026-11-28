@@ -36,6 +36,11 @@ def on_say(ev):
     return HookAction.CONTINUE
 
 
+@mod.hook("client_disconnect", phase="post")
+def on_disconnect(ev):
+    last_chat_time.pop(ev.slot, None)
+
+
 @mod.timer(60.0, repeat=True)
 def broadcast_ad():
     global ad_cursor

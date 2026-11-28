@@ -720,6 +720,27 @@ impl ModInstance for PyModInstance {
                         bridge.override_i32 = Some(i32::from(sc));
                         mutated = true;
                     }
+                    if let Some(fov) = ev_obj.fields.get("__mutated_fov").and_then(PyVal::as_float)
+                    {
+                        bridge.override_f32 = Some(fov as f32);
+                        mutated = true;
+                    }
+                    if let Some(vm) = ev_obj
+                        .fields
+                        .get("__mutated_viewmodel")
+                        .and_then(PyVal::as_int)
+                    {
+                        bridge.override_i32 = Some(vm as i32);
+                        mutated = true;
+                    }
+                    if let Some(PyVal::Bool(inc)) = ev_obj.fields.get("__mutated_included") {
+                        bridge.override_i32 = Some(i32::from(*inc));
+                        mutated = true;
+                    }
+                    if let Some(PyVal::Bool(has_data)) = ev_obj.fields.get("__mutated_has_data") {
+                        bridge.override_i32 = Some(i32::from(*has_data));
+                        mutated = true;
+                    }
                 }
                 if mutated && act == HookAction::Continue {
                     act = HookAction::Override;
@@ -1021,5 +1042,233 @@ fn merge_hook_action(cur: HookAction, next: HookAction) -> HookAction {
         HookAction::Handled
     } else {
         HookAction::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_mod_host::natives::{ActiveEvent, ClientSnap, EngineSnapshot, EntitySnap};
+    use std::path::PathBuf;
+
+    fn ent_snap(index: u16, classname: &str, origin: [f32; 3]) -> EntitySnap {
+        EntitySnap {
+            index,
+            classname: classname.to_string(),
+            origin,
+            velocity: [0.0; 3],
+            health: 100.0,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn gap_205_python_event_overrides_fov_viewmodel_included_has_data() {
+        let src = r#"
+from cs16 import mod, HookAction
+
+@mod.info(id="py_ev_ov", name="Py Event Override", version="1.0.0", permissions=["entities"])
+def _meta():
+    pass
+
+@mod.hook("update_client_data", phase="post")
+def on_ucd(ev):
+    ev.fov = 72.5
+    ev.viewmodel = 19
+
+@mod.hook("add_to_full_pack", phase="pre")
+def on_afp(ev):
+    ev.included = False
+
+@mod.hook("get_weapon_data", phase="pre")
+def on_gwd(ev):
+    ev.has_data = False
+"#;
+        let mut inst = PyModInstance::from_source(
+            "py_ev_ov",
+            "py_ev_ov.py",
+            src,
+            Permissions::from_bits_truncate(u32::MAX),
+            DEFAULT_MEMORY_BYTES,
+        )
+        .expect("parse py_ev_ov");
+        let snap = EngineSnapshot::default();
+        let storage = BTreeMap::new();
+        let empty_ev = ActiveEvent::default();
+        let _ = inst
+            .call_init(&ModExecContext {
+                snapshot: &snap,
+                event: &empty_ev,
+                storage: &storage,
+                fuel_budget: DEFAULT_FUEL_PER_FRAME,
+            })
+            .unwrap();
+
+        let ucd_ev = ActiveEvent {
+            i32_args: [0, 1, 5, 0, 0, 0],
+            f32_args: [90.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let ucd_out = inst
+            .call_hook(
+                HookId::UpdateClientData,
+                HookPhase::Post,
+                &ModExecContext {
+                    snapshot: &snap,
+                    event: &ucd_ev,
+                    storage: &storage,
+                    fuel_budget: DEFAULT_FUEL_PER_FRAME,
+                },
+            )
+            .unwrap();
+        assert_eq!(ucd_out.action, HookAction::Override);
+        assert_eq!(ucd_out.override_f32, Some(72.5));
+        assert_eq!(ucd_out.override_i32, Some(19));
+
+        let afp_ev = ActiveEvent {
+            i32_args: [0, 2, 0, 1, 0, 1],
+            ..Default::default()
+        };
+        let afp_out = inst
+            .call_hook(
+                HookId::AddToFullPack,
+                HookPhase::Pre,
+                &ModExecContext {
+                    snapshot: &snap,
+                    event: &afp_ev,
+                    storage: &storage,
+                    fuel_budget: DEFAULT_FUEL_PER_FRAME,
+                },
+            )
+            .unwrap();
+        assert_eq!(afp_out.action, HookAction::Override);
+        assert_eq!(afp_out.override_i32, Some(0));
+
+        let gwd_ev = ActiveEvent {
+            i32_args: [0, 1, 1, 0, 0, 0],
+            ..Default::default()
+        };
+        let gwd_out = inst
+            .call_hook(
+                HookId::GetWeaponData,
+                HookPhase::Pre,
+                &ModExecContext {
+                    snapshot: &snap,
+                    event: &gwd_ev,
+                    storage: &storage,
+                    fuel_budget: DEFAULT_FUEL_PER_FRAME,
+                },
+            )
+            .unwrap();
+        assert_eq!(gwd_out.action, HookAction::Override);
+        assert_eq!(gwd_out.override_i32, Some(0));
+    }
+
+    #[test]
+    fn gap_210_multi_1v1_spawns_within_map_and_safe_world_bounds() {
+        let mod_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("mods")
+            .join("gamemodes")
+            .join("multi_1v1.py");
+        let src = std::fs::read_to_string(&mod_path).expect("read multi_1v1.py");
+        let manifest = synthesize_manifest_from_py("multi_1v1", "multi_1v1.py", &src)
+            .expect("manifest");
+        assert!(manifest.permissions.contains(Permission::Traces));
+
+        let mut inst = PyModInstance::from_source(
+            "multi_1v1",
+            "multi_1v1.py",
+            &src,
+            manifest.permissions,
+            DEFAULT_MEMORY_BYTES,
+        )
+        .expect("load multi_1v1");
+
+        // Build snapshot with real map spawn entities (6 players -> 3 arenas).
+        let mut snap = EngineSnapshot {
+            map_name: "am_arena".to_string(),
+            max_clients: 8,
+            ..Default::default()
+        };
+        for slot in 0..6u8 {
+            snap.clients.push(ClientSnap {
+                slot,
+                name: format!("P{slot}"),
+                active: true,
+                alive: true,
+                health: 100.0,
+                max_health: 100.0,
+                team: if slot % 2 == 0 { 1 } else { 2 },
+                steamid: format!("STEAM_0:1:{}", 100 + slot),
+                ..Default::default()
+            });
+            snap.entities.insert(
+                u16::from(slot) + 1,
+                ent_snap(u16::from(slot) + 1, "player", [0.0, 0.0, 64.0]),
+            );
+        }
+        let map_t_spawns = [
+            [-500.0, -400.0, 64.0],
+            [-500.0, 400.0, 64.0],
+            [-500.0, 1200.0, 64.0],
+        ];
+        let map_ct_spawns = [
+            [500.0, -400.0, 64.0],
+            [500.0, 400.0, 64.0],
+            [500.0, 1200.0, 64.0],
+        ];
+        for (i, pos) in map_t_spawns.iter().enumerate() {
+            let idx = 40 + i as u16;
+            snap.entities
+                .insert(idx, ent_snap(idx, "info_player_deathmatch", *pos));
+        }
+        for (i, pos) in map_ct_spawns.iter().enumerate() {
+            let idx = 50 + i as u16;
+            snap.entities
+                .insert(idx, ent_snap(idx, "info_player_start", *pos));
+        }
+
+        let storage = BTreeMap::new();
+        let ev = ActiveEvent::default();
+        let _ = inst
+            .call_init(&ModExecContext {
+                snapshot: &snap,
+                event: &ev,
+                storage: &storage,
+                fuel_budget: DEFAULT_FUEL_PER_FRAME,
+            })
+            .unwrap();
+        let out = inst
+            .call_hook(
+                HookId::RoundStart,
+                HookPhase::Post,
+                &ModExecContext {
+                    snapshot: &snap,
+                    event: &ev,
+                    storage: &storage,
+                    fuel_budget: DEFAULT_FUEL_PER_FRAME,
+                },
+            )
+            .unwrap();
+
+        let origins: Vec<[f32; 3]> = out
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                EngineOp::SetOrigin { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins.len(), 6);
+        // Every teleported duelist MUST land on one of the valid map spawn entities (never k*1600!).
+        for pos in &origins {
+            assert!(
+                map_t_spawns.contains(pos) || map_ct_spawns.contains(pos),
+                "unexpected out-of-map spawn {pos:?}"
+            );
+            assert!(pos[0].abs() <= 3600.0 && pos[1].abs() <= 3600.0);
+        }
     }
 }

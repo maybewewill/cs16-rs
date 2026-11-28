@@ -142,11 +142,20 @@ impl CsModArchive {
         max_uncompressed_bytes: usize,
     ) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
         let eocd_pos = find_eocd(zip_bytes).ok_or(ArchiveError::InvalidZip)?;
-        let entry_count = usize::from(read_u16(zip_bytes, eocd_pos + 10)?);
-        let cd_size = usize::try_from(read_u32(zip_bytes, eocd_pos + 12)?)
-            .map_err(|_| ArchiveError::InvalidZip)?;
-        let cd_offset = usize::try_from(read_u32(zip_bytes, eocd_pos + 16)?)
-            .map_err(|_| ArchiveError::InvalidZip)?;
+        let entry_count = usize::from(read_u16(
+            zip_bytes,
+            eocd_pos.checked_add(10).ok_or(ArchiveError::InvalidZip)?,
+        )?);
+        let cd_size = usize::try_from(read_u32(
+            zip_bytes,
+            eocd_pos.checked_add(12).ok_or(ArchiveError::InvalidZip)?,
+        )?)
+        .map_err(|_| ArchiveError::InvalidZip)?;
+        let cd_offset = usize::try_from(read_u32(
+            zip_bytes,
+            eocd_pos.checked_add(16).ok_or(ArchiveError::InvalidZip)?,
+        )?)
+        .map_err(|_| ArchiveError::InvalidZip)?;
         if entry_count > max_entries {
             return Err(ArchiveError::LimitExceeded("too many entries"));
         }
@@ -160,27 +169,57 @@ impl CsModArchive {
         let mut cursor = cd_offset;
 
         for _ in 0..entry_count {
-            if cursor + 46 > cd_end || read_u32(zip_bytes, cursor)? != 0x0201_4b50 {
+            let name_start = cursor
+                .checked_add(46)
+                .filter(|&end| end <= cd_end)
+                .ok_or(ArchiveError::InvalidZip)?;
+            if read_u32(zip_bytes, cursor)? != 0x0201_4b50 {
                 return Err(ArchiveError::InvalidZip);
             }
-            let method = read_u16(zip_bytes, cursor + 10)?;
-            let crc = read_u32(zip_bytes, cursor + 16)?;
-            let comp_size = usize::try_from(read_u32(zip_bytes, cursor + 20)?)
-                .map_err(|_| ArchiveError::InvalidZip)?;
-            let uncomp_size = usize::try_from(read_u32(zip_bytes, cursor + 24)?)
-                .map_err(|_| ArchiveError::InvalidZip)?;
-            let name_len = usize::from(read_u16(zip_bytes, cursor + 28)?);
-            let extra_len = usize::from(read_u16(zip_bytes, cursor + 30)?);
-            let comment_len = usize::from(read_u16(zip_bytes, cursor + 32)?);
-            let local_off = usize::try_from(read_u32(zip_bytes, cursor + 42)?)
-                .map_err(|_| ArchiveError::InvalidZip)?;
+            let method = read_u16(
+                zip_bytes,
+                cursor.checked_add(10).ok_or(ArchiveError::InvalidZip)?,
+            )?;
+            let crc = read_u32(
+                zip_bytes,
+                cursor.checked_add(16).ok_or(ArchiveError::InvalidZip)?,
+            )?;
+            let comp_size = usize::try_from(read_u32(
+                zip_bytes,
+                cursor.checked_add(20).ok_or(ArchiveError::InvalidZip)?,
+            )?)
+            .map_err(|_| ArchiveError::InvalidZip)?;
+            let uncomp_size = usize::try_from(read_u32(
+                zip_bytes,
+                cursor.checked_add(24).ok_or(ArchiveError::InvalidZip)?,
+            )?)
+            .map_err(|_| ArchiveError::InvalidZip)?;
+            let name_len = usize::from(read_u16(
+                zip_bytes,
+                cursor.checked_add(28).ok_or(ArchiveError::InvalidZip)?,
+            )?);
+            let extra_len = usize::from(read_u16(
+                zip_bytes,
+                cursor.checked_add(30).ok_or(ArchiveError::InvalidZip)?,
+            )?);
+            let comment_len = usize::from(read_u16(
+                zip_bytes,
+                cursor.checked_add(32).ok_or(ArchiveError::InvalidZip)?,
+            )?);
+            let local_off = usize::try_from(read_u32(
+                zip_bytes,
+                cursor.checked_add(42).ok_or(ArchiveError::InvalidZip)?,
+            )?)
+            .map_err(|_| ArchiveError::InvalidZip)?;
 
-            let name_start = cursor + 46;
-            let name_end = name_start + name_len;
-            let next_cursor = name_end + extra_len + comment_len;
-            if next_cursor > cd_end {
-                return Err(ArchiveError::InvalidZip);
-            }
+            let name_end = name_start
+                .checked_add(name_len)
+                .ok_or(ArchiveError::InvalidZip)?;
+            let next_cursor = name_end
+                .checked_add(extra_len)
+                .and_then(|v| v.checked_add(comment_len))
+                .filter(|&end| end <= cd_end)
+                .ok_or(ArchiveError::InvalidZip)?;
             let raw_name = std::str::from_utf8(&zip_bytes[name_start..name_end])
                 .map_err(|_| ArchiveError::InvalidZip)?;
             let name = raw_name.replace('\\', "/");
@@ -201,12 +240,25 @@ impl CsModArchive {
                 .filter(|&tot| tot <= max_uncompressed_bytes)
                 .ok_or(ArchiveError::LimitExceeded("uncompressed size"))?;
 
-            if local_off + 30 > cd_offset || read_u32(zip_bytes, local_off)? != 0x0403_4b50 {
+            let local_hdr_end = local_off
+                .checked_add(30)
+                .filter(|&end| end <= cd_offset)
+                .ok_or(ArchiveError::InvalidZip)?;
+            if read_u32(zip_bytes, local_off)? != 0x0403_4b50 {
                 return Err(ArchiveError::InvalidZip);
             }
-            let lh_name_len = usize::from(read_u16(zip_bytes, local_off + 26)?);
-            let lh_extra_len = usize::from(read_u16(zip_bytes, local_off + 28)?);
-            let data_start = local_off + 30 + lh_name_len + lh_extra_len;
+            let lh_name_len = usize::from(read_u16(
+                zip_bytes,
+                local_off.checked_add(26).ok_or(ArchiveError::InvalidZip)?,
+            )?);
+            let lh_extra_len = usize::from(read_u16(
+                zip_bytes,
+                local_off.checked_add(28).ok_or(ArchiveError::InvalidZip)?,
+            )?);
+            let data_start = local_hdr_end
+                .checked_add(lh_name_len)
+                .and_then(|v| v.checked_add(lh_extra_len))
+                .ok_or(ArchiveError::InvalidZip)?;
             let data_end = data_start
                 .checked_add(comp_size)
                 .filter(|&end| end <= cd_offset)
@@ -254,16 +306,18 @@ fn find_eocd(bytes: &[u8]) -> Option<usize> {
 }
 
 fn read_u16(bytes: &[u8], off: usize) -> Result<u16, ArchiveError> {
+    let end = off.checked_add(2).ok_or(ArchiveError::InvalidZip)?;
     let slice: [u8; 2] = bytes
-        .get(off..off + 2)
+        .get(off..end)
         .and_then(|s| s.try_into().ok())
         .ok_or(ArchiveError::InvalidZip)?;
     Ok(u16::from_le_bytes(slice))
 }
 
 fn read_u32(bytes: &[u8], off: usize) -> Result<u32, ArchiveError> {
+    let end = off.checked_add(4).ok_or(ArchiveError::InvalidZip)?;
     let slice: [u8; 4] = bytes
-        .get(off..off + 4)
+        .get(off..end)
         .and_then(|s| s.try_into().ok())
         .ok_or(ArchiveError::InvalidZip)?;
     Ok(u32::from_le_bytes(slice))
@@ -301,5 +355,33 @@ mod tests {
             CsModArchive::read_zip(&corrupted),
             Err(ArchiveError::CrcMismatch(_) | ArchiveError::Decompress(_) | ArchiveError::InvalidZip)
         ));
+    }
+
+    #[test]
+    fn sec_archive_checked_offset_arithmetic_rejects_overflow_and_oob() {
+        // Direct read_u16 / read_u32 near usize::MAX must return InvalidZip, never wrap/panic.
+        assert_eq!(read_u16(b"abcd", usize::MAX), Err(ArchiveError::InvalidZip));
+        assert_eq!(read_u16(b"abcd", usize::MAX - 1), Err(ArchiveError::InvalidZip));
+        assert_eq!(read_u32(b"abcd", usize::MAX), Err(ArchiveError::InvalidZip));
+        assert_eq!(read_u32(b"abcd", usize::MAX - 3), Err(ArchiveError::InvalidZip));
+
+        // Craft a ZIP whose central-directory `local_off` is u32::MAX (which would overflow
+        // `local_off + 30` on 32-bit wasm32 usize without checked_add).
+        let mut zip = CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
+            .expect("write zip");
+        let eocd = find_eocd(&zip).expect("eocd");
+        let cd_off = usize::try_from(read_u32(&zip, eocd + 16).unwrap()).unwrap();
+        // Overwrite local header offset at cd_off + 42 with 0xFFFF_FFFF.
+        zip[cd_off + 42..cd_off + 46].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(CsModArchive::read_zip(&zip), Err(ArchiveError::InvalidZip));
+
+        // Overwrite central-directory extra_len / comment_len to overflow cd_end.
+        let mut zip2 = CsModArchive::write_zip([("mod.toml", b"id = \"ok\"\nversion = \"1.0\"\n".as_slice())])
+            .expect("write zip");
+        let eocd2 = find_eocd(&zip2).expect("eocd");
+        let cd_off2 = usize::try_from(read_u32(&zip2, eocd2 + 16).unwrap()).unwrap();
+        zip2[cd_off2 + 30..cd_off2 + 32].copy_from_slice(&u16::MAX.to_le_bytes());
+        zip2[cd_off2 + 32..cd_off2 + 34].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(CsModArchive::read_zip(&zip2), Err(ArchiveError::InvalidZip));
     }
 }

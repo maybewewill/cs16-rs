@@ -1,7 +1,7 @@
 [en]
 MAP_NEXTMAP = "\x04[MAPS]\x01 Next map: \x04{map}\x01"
 MAP_TIMELEFT = "\x04[MAPS]\x01 Time remaining: \x04{time}\x01"
-MAP_THETIME = "\x04[MAPS]\x01 Server uptime: \x04{time}\x01"
+MAP_THETIME = "\x04[MAPS]\x01 Current time: \x04{time}\x01"
 MAP_RTV_VOTED = "\x04[RTV]\x01 {player} wants to Rock The Vote ({votes}/{needed})."
 MAP_RTV_ALREADY = "\x04[RTV]\x01 You have already voted to change the map."
 MAP_RTV_TRIGGERED = "\x04[RTV]\x01 Rock The Vote passed! Starting map vote..."

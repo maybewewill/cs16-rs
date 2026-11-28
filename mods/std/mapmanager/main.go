@@ -9,9 +9,42 @@ import (
 	_ "embed"
 	"fmt"
 	"strings"
+	"time"
+	"unsafe"
 
 	"github.com/cs16-rs/cs16-rs/sdk/go/cs16mod"
 )
+
+//go:wasmimport cs16_mod hook_arg_str
+func rawHookArgStr(idx int32, ptr unsafe.Pointer, cap int32) int32
+
+func hookArgStr(idx int32) string {
+	var buf [128]byte
+	n := rawHookArgStr(idx, unsafe.Pointer(&buf[0]), int32(len(buf)))
+	if n <= 0 {
+		return ""
+	}
+	if int(n) > len(buf) {
+		n = int32(len(buf))
+	}
+	return string(buf[:n])
+}
+
+func setCurrentMap(mapName string) {
+	clean := strings.TrimSpace(strings.ToLower(mapName))
+	if clean == "" {
+		return
+	}
+	currentMapCached = clean
+	if nextMap == "" || nextMap == currentMapCached {
+		for _, m := range mapPool {
+			if m != currentMapCached {
+				nextMap = m
+				break
+			}
+		}
+	}
+}
 
 //go:embed lang.toml
 var langTOML string
@@ -233,11 +266,26 @@ func handleRtv(p cs16mod.Player, _ string) cs16mod.HookAction {
 func init() {
 	cs16mod.OnInit(func() int32 {
 		cs16mod.LangLoadTOML(langTOML)
-		if saved, ok := cs16mod.StorageGet("nextmap"); ok && saved != "" {
+		if cur := hookArgStr(0); cur != "" {
+			setCurrentMap(cur)
+		}
+		if saved, ok := cs16mod.StorageGet("nextmap"); ok && saved != "" && saved != currentMapCached {
 			nextMap = saved
 		}
 		cs16mod.TimerRepeat(30000, timerEndOfMap, 0)
 		return 0
+	})
+
+	cs16mod.OnHook(cs16mod.HookServerActivate, cs16mod.PhasePost, 0, func() cs16mod.HookAction {
+		if cur := hookArgStr(0); cur != "" {
+			setCurrentMap(cur)
+		}
+		nominations = nil
+		rtvVoters = map[int32]bool{}
+		voteActive = false
+		pendingChange = false
+		extendedCount = 0
+		return cs16mod.Continue
 	})
 
 	cs16mod.OnTimer(timerVoteFinish, finishMapVote)
@@ -280,7 +328,11 @@ func init() {
 		return cs16mod.Handled
 	})
 	cs16mod.OnChat("thetime", func(p cs16mod.Player, _ string) cs16mod.HookAction {
-		p.SayTr("MAP_THETIME", cs16mod.Arg("time", formatSeconds(cs16mod.TimeMs()/1000)))
+		p.SayTr("MAP_THETIME", cs16mod.Arg("time", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
+		return cs16mod.Handled
+	})
+	cs16mod.OnChat("/thetime", func(p cs16mod.Player, _ string) cs16mod.HookAction {
+		p.SayTr("MAP_THETIME", cs16mod.Arg("time", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
 		return cs16mod.Handled
 	})
 	cs16mod.OnChat("rtv", handleRtv)

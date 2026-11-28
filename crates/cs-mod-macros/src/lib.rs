@@ -345,7 +345,8 @@ pub fn cs_mod_cmd(attr: TokenStream, item: TokenStream) -> TokenStream {
         "pub const CS_MOD_CMD_{upper}: &[&str] = &[{elems}];\n\
          pub fn {fn_name}_matches_cmd(cmd: &str) -> bool {{\n\
              let trimmed = cmd.trim();\n\
-             CS_MOD_CMD_{upper}.iter().any(|c| trimmed.eq_ignore_ascii_case(c))\n\
+             let first = trimmed.split_whitespace().next().unwrap_or(\"\");\n\
+             CS_MOD_CMD_{upper}.iter().any(|c| first.eq_ignore_ascii_case(c))\n\
          }}\n"
     )
     .parse()

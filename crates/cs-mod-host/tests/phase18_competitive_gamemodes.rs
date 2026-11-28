@@ -233,6 +233,9 @@ fn retakes_wasm_cycles_pistol_force_fullbuy_with_bombsite_callouts_and_defusers(
     )));
     assert!(out1.ops.iter().any(|op| matches!(
         op,
+        EngineOp::ServerExec { line } if line.starts_with("csmod_plant_c4 ")
+    ) || matches!(
+        op,
         EngineOp::GiveItem { slot: 0, item } if item == "weapon_c4"
     )));
     let pistol_defusers: Vec<u8> = out1

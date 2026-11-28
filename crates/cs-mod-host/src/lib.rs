@@ -35,7 +35,9 @@ pub use runtime::{
 };
 pub use server_host::{ModInfo, ModStatus, ModdedGame, PluginResmon, ServerModHost};
 pub use storage::{LeaderboardEntry, LeaderboardStore, NVaultStore};
-pub use transfer::{ApprovalPolicy, ClientModTransfer, PendingModApproval, TransferError};
+pub use transfer::{
+    ApprovalPolicy, ClientModTransfer, PendingHttpHostApproval, PendingModApproval, TransferError,
+};
 pub use webhook::WebhookClient;
 
 /// Compiles a WebAssembly Text (`.wat`) module into a binary `.wasm` payload.

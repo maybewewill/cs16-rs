@@ -256,6 +256,10 @@ fn handle_client_command(host: &mut impl HostBridge) -> HookAction {
                 && let Some(tslot) = find_target_slot(host, q)
             {
                 let target = Player::new(tslot);
+                if target.has_flag(host, 'a') && tslot != slot {
+                    admin.say_tr(host, "ADMIN_NO_ACCESS", &[]);
+                    return HookAction::Handled;
+                }
                 let reason = parts.collect::<Vec<_>>().join(" ");
                 let reason_ref = if reason.is_empty() { "Banned by admin" } else { reason.as_str() };
                 let tname = target.name(host);
@@ -445,18 +449,39 @@ pub fn dispatch_menu(
             _ => {}
         },
         CB_KICK_MENU => {
+            if !admin.has_flag(host, 'c') {
+                admin.say_tr(host, "ADMIN_NO_ACCESS", &[]);
+                return HookAction::Handled;
+            }
             if let Ok(tslot) = info.parse::<u8>() {
                 let target = Player::new(tslot);
+                if target.has_flag(host, 'a') && tslot != slot {
+                    admin.say_tr(host, "ADMIN_NO_ACCESS", &[]);
+                    return HookAction::Handled;
+                }
                 let tname = target.name(host);
                 target.kick(host, "Kicked via amxmodmenu");
                 broadcast_tr(host, "ADMIN_KICKED", &[("admin", &aname), ("target", &tname), ("reason", "amxmodmenu")]);
             }
         }
         CB_BAN_MENU => {
+            if !admin.has_flag(host, 'd') {
+                admin.say_tr(host, "ADMIN_NO_ACCESS", &[]);
+                return HookAction::Handled;
+            }
             if let Ok(tslot) = info.parse::<u8>() {
                 let target = Player::new(tslot);
+                if target.has_flag(host, 'a') && tslot != slot {
+                    admin.say_tr(host, "ADMIN_NO_ACCESS", &[]);
+                    return HookAction::Handled;
+                }
                 let tname = target.name(host);
-                target.kick(host, "Banned via amxmodmenu");
+                let sid = target.steamid(host);
+                if is_safe_auth_id(&sid) {
+                    host.server_exec(&format!("banid 0 {sid} kick"));
+                } else {
+                    target.kick(host, "Banned via amxmodmenu");
+                }
                 broadcast_tr(host, "ADMIN_BANNED", &[("admin", &aname), ("target", &tname), ("reason", "amxmodmenu")]);
             }
         }

@@ -205,7 +205,7 @@ impl ModManifest {
             if let Some(ref key) = pending_key {
                 pending_buf.push(' ');
                 pending_buf.push_str(line);
-                if line.contains(']') {
+                if has_unquoted_close_bracket(line) {
                     let k = key.clone();
                     let val = std::mem::take(&mut pending_buf);
                     pending_key = None;
@@ -238,7 +238,7 @@ impl ModManifest {
             };
             let k = k_raw.trim().to_string();
             let v = v_raw.trim();
-            if v.starts_with('[') && !v.contains(']') {
+            if v.starts_with('[') && !has_unquoted_close_bracket(v) {
                 pending_key = Some(k);
                 pending_buf = v.to_string();
                 continue;
@@ -261,6 +261,12 @@ impl ModManifest {
                 &mut fuel_per_frame,
                 &mut max_memory_bytes,
             )?;
+        }
+
+        if let Some(key) = pending_key {
+            return Err(ManifestError::ParseLine(format!(
+                "unclosed array for `{key}`"
+            )));
         }
 
         let id = id.ok_or(ManifestError::MissingField("id"))?;
@@ -308,17 +314,17 @@ impl ModManifest {
     pub fn to_toml(&self) -> String {
         let mut s = format!(
             "[mod]\nid = \"{}\"\nname = \"{}\"\nversion = \"{}\"\napi_version = {}\nside = \"{}\"\n",
-            self.id,
-            self.name.replace('"', "'"),
-            self.version.replace('"', "'"),
+            escape_toml(&self.id),
+            escape_toml(&self.name),
+            escape_toml(&self.version),
             self.api_version,
-            self.side.as_str(),
+            escape_toml(self.side.as_str()),
         );
         if let Some(ref e) = self.entry_server {
-            s.push_str(&format!("entry_server = \"{e}\"\n"));
+            s.push_str(&format!("entry_server = \"{}\"\n", escape_toml(e)));
         }
         if let Some(ref e) = self.entry_client {
-            s.push_str(&format!("entry_client = \"{e}\"\n"));
+            s.push_str(&format!("entry_client = \"{}\"\n", escape_toml(e)));
         }
         if !self.dependencies.is_empty() {
             s.push_str(&format!("dependencies = {}\n", fmt_str_array(&self.dependencies)));
@@ -445,16 +451,66 @@ pub fn is_valid_http_host(host: &str) -> bool {
         return false;
     }
     if let Some(port) = port_opt
-        && port.parse::<u16>().is_err()
+        && !matches!(port.parse::<u16>(), Ok(p) if p > 0)
     {
         return false;
     }
     true
 }
 
+fn escape_toml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0C' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || c == '\x7F' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn has_unquoted_close_bracket(s: &str) -> bool {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ']' if !in_quotes => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn strip_comment(line: &str) -> &str {
     let mut in_quotes = false;
+    let mut escaped = false;
     for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes && ch == '\\' {
+            escaped = true;
+            continue;
+        }
         match ch {
             '"' => in_quotes = !in_quotes,
             '#' if !in_quotes => return &line[..idx],
@@ -466,11 +522,65 @@ fn strip_comment(line: &str) -> &str {
 
 fn parse_str(v: &str) -> Result<String, ManifestError> {
     let t = v.trim();
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        Ok(t[1..t.len() - 1].to_string())
-    } else {
-        Err(ManifestError::ParseLine(v.to_string()))
+    if !(t.len() >= 2 && t.starts_with('"') && t.ends_with('"')) {
+        return Err(ManifestError::ParseLine(v.to_string()));
     }
+    let inner = &t[1..t.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Err(ManifestError::ParseLine(v.to_string()));
+        }
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let esc = chars
+            .next()
+            .ok_or_else(|| ManifestError::ParseLine(v.to_string()))?;
+        match esc {
+            '\\' => out.push('\\'),
+            '"' => out.push('"'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'b' => out.push('\x08'),
+            'f' => out.push('\x0C'),
+            'u' => {
+                let mut hex = String::with_capacity(4);
+                for _ in 0..4 {
+                    hex.push(
+                        chars
+                            .next()
+                            .ok_or_else(|| ManifestError::ParseLine(v.to_string()))?,
+                    );
+                }
+                let code = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| ManifestError::ParseLine(v.to_string()))?;
+                let c =
+                    char::from_u32(code).ok_or_else(|| ManifestError::ParseLine(v.to_string()))?;
+                out.push(c);
+            }
+            'U' => {
+                let mut hex = String::with_capacity(8);
+                for _ in 0..8 {
+                    hex.push(
+                        chars
+                            .next()
+                            .ok_or_else(|| ManifestError::ParseLine(v.to_string()))?,
+                    );
+                }
+                let code = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| ManifestError::ParseLine(v.to_string()))?;
+                let c =
+                    char::from_u32(code).ok_or_else(|| ManifestError::ParseLine(v.to_string()))?;
+                out.push(c);
+            }
+            _ => return Err(ManifestError::ParseLine(v.to_string())),
+        }
+    }
+    Ok(out)
 }
 
 fn parse_str_array(v: &str) -> Result<Vec<String>, ManifestError> {
@@ -484,12 +594,36 @@ fn parse_str_array(v: &str) -> Result<Vec<String>, ManifestError> {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for item in inner.split(',') {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        if escaped {
+            escaped = false;
             continue;
         }
-        out.push(parse_str(trimmed)?);
+        if in_quotes && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                let trimmed = inner[start..idx].trim();
+                if !trimmed.is_empty() {
+                    out.push(parse_str(trimmed)?);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_quotes {
+        return Err(ManifestError::ParseLine(v.to_string()));
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        out.push(parse_str(tail)?);
     }
     Ok(out)
 }
@@ -497,7 +631,7 @@ fn parse_str_array(v: &str) -> Result<Vec<String>, ManifestError> {
 fn fmt_str_array(items: &[String]) -> String {
     let quoted: Vec<String> = items
         .iter()
-        .map(|s| format!("\"{}\"", s.replace('"', "'")))
+        .map(|s| format!("\"{}\"", escape_toml(s)))
         .collect();
     format!("[{}]", quoted.join(", "))
 }
@@ -576,6 +710,57 @@ mod tests {
         assert!(matches!(
             ModManifest::parse_toml(bad_http),
             Err(ManifestError::UnknownPermission(_))
+        ));
+    }
+
+    #[test]
+    fn sec_manifest_escape_toml_blocks_injection_and_roundtrips() {
+        let m = ModManifest {
+            id: "safe_mod".to_string(),
+            name: "My \"Evil\" \\ Mod\npermissions = [\"commands\", \"http:evil.com\"]\r\t\x07"
+                .to_string(),
+            version: "1.0.0\" # comment\n".to_string(),
+            api_version: ABI_VERSION,
+            side: ModSide::Server,
+            entry_server: Some("server.wasm".to_string()),
+            entry_client: Some("client.wasm".to_string()),
+            dependencies: Vec::new(),
+            permissions: Permissions::NONE,
+            http_hosts: Vec::new(),
+            assets: Vec::new(),
+            custom_usermsgs: vec!["Msg\"A,B\\C\nD".to_string()],
+            fuel_per_frame: DEFAULT_FUEL_PER_FRAME,
+            max_memory_bytes: DEFAULT_MEMORY_BYTES,
+        };
+
+        let toml = m.to_toml();
+        // Serialized TOML must never inject an extra top-level `permissions = ["commands"...]` line.
+        assert!(!toml.contains("\npermissions = [\"commands\""), "{toml}");
+        assert!(toml.contains("\\\"Evil\\\" \\\\ Mod\\n"));
+        assert!(toml.contains("\\r\\t\\u0007"));
+
+        let parsed = ModManifest::parse_toml(&toml).expect("roundtrip escaped manifest");
+        assert_eq!(parsed.name, m.name);
+        assert_eq!(parsed.version, m.version);
+        assert_eq!(parsed.permissions, Permissions::NONE);
+        assert!(parsed.http_hosts.is_empty());
+        assert_eq!(parsed.custom_usermsgs, m.custom_usermsgs);
+        assert!(!is_valid_http_host("example.com:0"));
+    }
+
+    #[test]
+    fn sec_manifest_rejects_unclosed_multiline_array() {
+        let unclosed = r#"
+            [mod]
+            id = "broken"
+            version = "1.0.0"
+            permissions = [
+                "entities",
+                "messages"
+        "#;
+        assert!(matches!(
+            ModManifest::parse_toml(unclosed),
+            Err(ManifestError::ParseLine(msg)) if msg.contains("unclosed array")
         ));
     }
 }

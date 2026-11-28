@@ -135,19 +135,18 @@ pub fn is_host_allowed(allowed_hosts: &[String], host: &str, port: u16) -> bool 
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    let host_port = if normalized.contains(':') {
+    let is_ipv6 = normalized.contains(':');
+    let host_port = if is_ipv6 {
         format!("[{normalized}]:{port}")
     } else {
         format!("{normalized}:{port}")
     };
-    let plain_host_port = format!("{normalized}:{port}");
     allowed_hosts.iter().any(|allowed| {
         let a = allowed.trim();
         let unbracketed = a.trim_start_matches('[').trim_end_matches(']');
         a.eq_ignore_ascii_case(&normalized)
             || unbracketed.eq_ignore_ascii_case(&normalized)
             || a.eq_ignore_ascii_case(&host_port)
-            || a.eq_ignore_ascii_case(&plain_host_port)
     })
 }
 
@@ -215,6 +214,14 @@ fn is_forbidden_ssrf_ipv6(v6: Ipv6Addr) -> bool {
             (segs[7] & 0xFF) as u8,
         );
         return is_forbidden_ssrf_ipv4(compat);
+    }
+    // IPv4-translated IPv6 ::ffff:0:0:0/96 (RFC 2765 SIIT, non-globally reachable)
+    if segs[0..4] == [0; 4] && segs[4] == 0xffff && segs[5] == 0 {
+        return true;
+    }
+    // Deprecated 6to4 2002::/16 (RFC 3056 / RFC 7526)
+    if segs[0] == 0x2002 {
+        return true;
     }
     // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
     if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4] {
@@ -1117,5 +1124,39 @@ mod tests {
         assert_eq!(res.callback_id, 99);
         assert_eq!(res.status_code, 204);
         assert_eq!(res.body, "{\"tls\":true}");
+    }
+
+    #[test]
+    fn sec_webhook_blocks_6to4_and_ipv4_translated_and_avoids_ipv6_port_collision() {
+        // Deprecated 6to4 (2002::/16) wrapping loopback / metadata / private IPs
+        assert!(is_forbidden_ssrf_ip("2002:7f00:0001::1".parse().unwrap()));
+        assert!(is_forbidden_ssrf_ip("2002:a9fe:a9fe::1".parse().unwrap()));
+        assert!(is_forbidden_ssrf_ip("2002:0a00:0001::1".parse().unwrap()));
+
+        // IPv4-translated SIIT (::ffff:0:0:0/96)
+        assert!(is_forbidden_ssrf_ip("::ffff:0:127.0.0.1".parse().unwrap()));
+        assert!(is_forbidden_ssrf_ip("::ffff:0:169.254.169.254".parse().unwrap()));
+        assert!(is_forbidden_ssrf_ip("::ffff:0:8.8.8.8".parse().unwrap()));
+
+        // Normal global IPv6 still allowed
+        assert!(!is_forbidden_ssrf_ip("2606:4700:4700::1111".parse().unwrap()));
+
+        // IPv6 host allowlist must NOT match an unbracketed IPv6 address that happens to end in `:<port>`.
+        assert!(!is_host_allowed(&["2001:db8::443".to_string()], "2001:db8:", 443));
+        assert!(is_host_allowed(
+            &["[2001:db8::1]:443".to_string()],
+            "2001:db8::1",
+            443
+        ));
+        assert!(!is_host_allowed(
+            &["[2001:db8::1]:8443".to_string()],
+            "2001:db8::1",
+            443
+        ));
+        assert!(is_host_allowed(
+            &["example.com:8443".to_string()],
+            "example.com",
+            8443
+        ));
     }
 }

@@ -955,6 +955,11 @@ fn setup_retake_round(host: &mut impl HostBridge, explicit_round: Option<u32>) {
 
     let preset = resolve_preset(host, &map_name, site);
     vfx::aura_light(host, preset.bomb_origin, 22, site.banner_rgb(), 20, 4, None);
+    // Actually plant a live armed C4 entity at the selected bombsite for true post-plant retakes.
+    host.server_exec(&format!(
+        "csmod_plant_c4 {:.1} {:.1} {:.1}",
+        preset.bomb_origin[0], preset.bomb_origin[1], preset.bomb_origin[2]
+    ));
 
     let mut defuser_cache: Vec<(String, String)> = Vec::new();
     for (idx, &slot) in t_slots.iter().enumerate() {
@@ -969,7 +974,7 @@ fn setup_retake_round(host: &mut impl HostBridge, explicit_round: Option<u32>) {
             round_type,
             t_awp == Some(slot),
             false,
-            idx == 0,
+            false,
             &mut defuser_cache,
         );
     }

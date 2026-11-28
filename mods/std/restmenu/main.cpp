@@ -167,22 +167,17 @@ CS16_ON_CHAT("/restmenu", on_restmenu_chat) {
     return cs16::HookAction::Supercede;
 }
 
-extern "C" CS16_EXPORT int32_t cs_mod_menu(
-    int32_t cb_id, int32_t slot, int32_t menu_id, int32_t item_index
-) {
+CS16_ON_MENU(CB_REST_MENU, on_rest_menu) {
     (void)menu_id;
-    if (cb_id != CB_REST_MENU || item_index == CS16_MENU_EXIT) {
-        return CS16_HANDLED;
+    if (item_index == CS16_MENU_EXIT) {
+        return cs16::HookAction::Handled;
     }
-    cs16::Buf<64> info;
-    info.set_len(cs16_hook_arg_str(0, info.data(), static_cast<int32_t>(info.capacity())));
-    int idx = find_weapon_idx_by_alias(info.view());
+    int idx = find_weapon_idx_by_alias(info);
     if (idx >= 0) {
-        cs16::Player admin(slot);
-        toggle_weapon(admin, static_cast<size_t>(idx));
-        open_rest_menu(admin);
+        toggle_weapon(player, static_cast<size_t>(idx));
+        open_rest_menu(player);
     }
-    return CS16_HANDLED;
+    return cs16::HookAction::Handled;
 }
 
 CS16_EXPORT_PLUGIN()
