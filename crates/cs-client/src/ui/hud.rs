@@ -338,9 +338,13 @@ const WEAPON_CARD_FILES: &[&str] = &[
 
 impl HudSprites {
     pub fn load(ctx: &egui::Context, vfs: &Vfs) -> Self {
+        let mut sheet_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut entries: HashMap<String, HudSpriteEntry> = HashMap::new();
         if let Ok(list) = load_hud_txt(vfs) {
             for e in list {
+                if !e.sprite_name.is_empty() {
+                    sheet_names.insert(e.sprite_name.clone());
+                }
                 let replace = match entries.get(&e.name) {
                     None => true,
                     Some(prev) => e.resolution >= prev.resolution,
@@ -351,14 +355,30 @@ impl HudSprites {
             }
         }
 
+        let mut weapon_txt_stems: std::collections::BTreeSet<String> = WEAPON_CARD_FILES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for fname in vfs.list_dir("sprites", Some("txt")) {
+            let lower = fname.to_ascii_lowercase();
+            if lower.starts_with("weapon_")
+                && let Some(stem) = fname.strip_suffix(".txt").or_else(|| fname.strip_suffix(".TXT"))
+            {
+                weapon_txt_stems.insert(stem.to_string());
+            }
+        }
+
         let mut weapon_cards: HashMap<String, HudSpriteEntry> = HashMap::new();
         let mut weapon_cards_selected: HashMap<String, HudSpriteEntry> = HashMap::new();
-        for wname in WEAPON_CARD_FILES {
+        for wname in &weapon_txt_stems {
             let txt_path = format!("sprites/{wname}.txt");
             if let Ok(text) = vfs.read_string_lossy(&txt_path) {
                 let mut picked: Option<HudSpriteEntry> = None;
                 let mut picked_sel: Option<HudSpriteEntry> = None;
                 for e in parse_hud_txt(&text) {
+                    if !e.sprite_name.is_empty() {
+                        sheet_names.insert(e.sprite_name.clone());
+                    }
                     let slot = match e.name.as_str() {
                         "weapon" => &mut picked,
                         "weapon_s" => &mut picked_sel,
@@ -386,11 +406,7 @@ impl HudSprites {
         }
 
         let mut sheets = HashMap::new();
-        for name in [
-            "640hud1", "640hud2", "640hud3", "640hud4", "640hud5", "640hud6", "640hud7", "640hud8",
-            "640hud9", "640hud10", "640hud11", "640hud12", "640hud13", "640hud14", "640hud15",
-            "640hud16", "640hud17", "640hud18", "320hud1", "320hud2",
-        ] {
+        for name in &sheet_names {
             let path = format!("sprites/{name}.spr");
             if let Ok(spr) = GoldSrcSprite::load(vfs, &path)
                 && let Some(frame) = spr.frames.first()
@@ -416,7 +432,7 @@ impl HudSprites {
                     egui::TextureOptions::NEAREST,
                 );
                 sheets.insert(
-                    name.to_string(),
+                    name.clone(),
                     (handle, [frame.width as f32, frame.height as f32]),
                 );
             }
@@ -545,6 +561,10 @@ impl HudSprites {
 
     pub fn has_sniper_scope_sprite(&self) -> bool {
         self.sniper_scope_spr.is_some()
+    }
+
+    pub fn has_sheet(&self, name: &str) -> bool {
+        self.sheets.contains_key(name)
     }
 
     pub fn has_selected_weapon_card(&self, name: &str) -> bool {
@@ -4295,6 +4315,86 @@ mod tests {
                 assert_ne!(
                     c.fill, red,
                     "sniper scope must not draw an invented red center dot"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gap_252_hud_sprites_loads_all_hud_txt_and_custom_weapon_sheets_dynamically() {
+        fn minimal_spr_v2() -> Vec<u8> {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"IDSP");
+            b.extend_from_slice(&2i32.to_le_bytes()); // version 2
+            b.extend_from_slice(&0i32.to_le_bytes()); // type
+            b.extend_from_slice(&0i32.to_le_bytes()); // tex_format (Normal)
+            b.extend_from_slice(&1.0f32.to_le_bytes()); // bounding radius
+            b.extend_from_slice(&4i32.to_le_bytes()); // max width
+            b.extend_from_slice(&4i32.to_le_bytes()); // max height
+            b.extend_from_slice(&1i32.to_le_bytes()); // num frames
+            b.extend_from_slice(&0.0f32.to_le_bytes()); // beam length
+            b.extend_from_slice(&0i32.to_le_bytes()); // sync type
+            b.extend_from_slice(&256u16.to_le_bytes()); // palette size
+            for i in 0..256u16 {
+                b.extend_from_slice(&[i as u8, i as u8, i as u8]);
+            }
+            b.extend_from_slice(&0i32.to_le_bytes()); // single frame
+            b.extend_from_slice(&0i32.to_le_bytes()); // origin_x
+            b.extend_from_slice(&0i32.to_le_bytes()); // origin_y
+            b.extend_from_slice(&4i32.to_le_bytes()); // width
+            b.extend_from_slice(&4i32.to_le_bytes()); // height
+            b.extend_from_slice(&[200u8; 16]); // 4x4 pixels
+            b
+        }
+
+        let spr = minimal_spr_v2();
+        let vfs = Vfs::from_memory([
+            (
+                "sprites/hud.txt".to_string(),
+                b"3\nautoaim_c 640 crosshairs 0 0 4 4\ntrain_back 320 320hud3 0 0 4 4\ndmg_bio 320 320hud4 0 0 4 4\n"
+                    .to_vec(),
+            ),
+            (
+                "sprites/weapon_custommod.txt".to_string(),
+                b"2\nweapon 640 640hud99 0 0 4 4\nweapon_s 640 640hud99 0 0 4 4\n".to_vec(),
+            ),
+            ("sprites/crosshairs.spr".to_string(), spr.clone()),
+            ("sprites/320hud3.spr".to_string(), spr.clone()),
+            ("sprites/320hud4.spr".to_string(), spr.clone()),
+            ("sprites/640hud99.spr".to_string(), spr),
+        ]);
+
+        let ctx = egui::Context::default();
+        let loaded = HudSprites::load(&ctx, &vfs);
+        assert!(loaded.has_sheet("crosshairs"));
+        assert!(loaded.has_sheet("320hud3"));
+        assert!(loaded.has_sheet("320hud4"));
+        assert!(loaded.has_sheet("640hud99"));
+        assert!(loaded.has_selected_weapon_card("weapon_custommod"));
+    }
+
+    #[test]
+    fn gap_252_retail_hud_sprites_loads_crosshairs_and_320hud3_4() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let loaded = HudSprites::load(&ctx, &vfs);
+        assert!(loaded.has_sheet("crosshairs"), "crosshairs.spr from hud.txt");
+        assert!(loaded.has_sheet("320hud3"), "320hud3.spr from hud.txt");
+        assert!(loaded.has_sheet("320hud4"), "320hud4.spr from hud.txt");
+        for entry in load_hud_txt(&vfs).expect("retail hud.txt parses") {
+            let spr_path = format!("sprites/{}.spr", entry.sprite_name);
+            if vfs.exists(&spr_path) {
+                assert!(
+                    loaded.has_sheet(&entry.sprite_name),
+                    "sheet {} referenced by hud.txt must be loaded",
+                    entry.sprite_name
                 );
             }
         }
