@@ -313,6 +313,29 @@ fn name_change_is_broadcast_sanitized_and_rate_limited() {
 }
 
 #[test]
+fn gap_232_duplicate_names_strip_existing_numeric_prefix_instead_of_stacking() {
+    let mut h = Harness::new(4);
+    let mut a = joined(&mut h, "Player", &mut []);
+    let mut b = joined(&mut h, "Player", &mut [&mut a]);
+    let mut c = joined(&mut h, "(1)Player", &mut [&mut a, &mut b]);
+    let mut d = joined(&mut h, "(2)Player", &mut [&mut a, &mut b, &mut c]);
+    h.step(&mut [&mut a, &mut b, &mut c, &mut d], 20);
+
+    assert_eq!(name_of(&a, slot_of(&a)).as_deref(), Some("Player"));
+    assert_eq!(name_of(&a, slot_of(&b)).as_deref(), Some("(1)Player"));
+    assert_eq!(
+        name_of(&a, slot_of(&c)).as_deref(),
+        Some("(2)Player"),
+        "duplicate `(1)Player` must strip `(1)` instead of stacking `(1)(1)Player`"
+    );
+    assert_eq!(
+        name_of(&a, slot_of(&d)).as_deref(),
+        Some("(3)Player"),
+        "duplicate `(2)Player` must strip `(2)` instead of stacking `(1)(2)Player`"
+    );
+}
+
+#[test]
 fn setinfo_flood_is_limited_and_coalesced() {
     let mut h = Harness::new(4);
     let mut a = joined(&mut h, "A", &mut []);
