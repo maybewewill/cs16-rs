@@ -469,10 +469,13 @@ pub fn apply_decorator(
             repeat,
             arg,
         } => {
+            let local_id = vm.alloc_timer_id();
             let cb_id = vm.next_callback_id();
             let delay_ms = (interval_sec.max(0.001) * 1000.0).round() as u32;
             vm.timer_callbacks.insert(cb_id, target.clone());
+            vm.timer_id_to_cb.insert(local_id, cb_id);
             vm.startup_timers.push(RegisteredStartupTimer {
+                local_id,
                 delay_ms,
                 repeat,
                 cb_id,
@@ -1635,9 +1638,11 @@ fn call_mod_method(
             h.ops.push(EngineOp::SetCvar { name, value });
             Ok(PyVal::None)
         }
-        "set_timer" => {
+        "set_timer" | "after" | "repeat" => {
             let delay = args
                 .first()
+                .or_else(|| kwargs.get("delay"))
+                .or_else(|| kwargs.get("interval"))
                 .and_then(PyVal::as_float)
                 .ok_or_else(|| vm.runtime_err("TypeError", "set_timer(delay, callback) expects float"))?;
             let cb = args
@@ -1645,45 +1650,60 @@ fn call_mod_method(
                 .or_else(|| kwargs.get("callback"))
                 .cloned()
                 .ok_or_else(|| vm.runtime_err("TypeError", "set_timer() requires callback"))?;
-            let repeat = args
-                .get(2)
-                .or_else(|| kwargs.get("repeat"))
-                .is_some_and(|v| vm.is_truthy(v));
+            let (repeat, arg_pos) = match method {
+                "after" => (false, 2usize),
+                "repeat" => (true, 2usize),
+                _ => (
+                    args.get(2)
+                        .or_else(|| kwargs.get("repeat"))
+                        .is_some_and(|v| vm.is_truthy(v)),
+                    3usize,
+                ),
+            };
             let arg = args
-                .get(3)
+                .get(arg_pos)
                 .or_else(|| kwargs.get("arg"))
                 .and_then(PyVal::as_int)
                 .unwrap_or(0) as i32;
+            let local_id = vm.alloc_timer_id();
             let cb_id = vm.next_callback_id();
             let delay_ms = (delay.max(0.001) * 1000.0).round() as u32;
             vm.timer_callbacks.insert(cb_id, cb);
+            vm.timer_id_to_cb.insert(local_id, cb_id);
             if let Some(h) = host {
                 require_perm(vm, h, Permission::Timers)?;
-                let local_id = h.next_local_timer_id;
-                h.next_local_timer_id = h.next_local_timer_id.wrapping_add(1).max(1);
                 h.timers.push(TimerRequest {
+                    local_id,
                     delay_ms,
                     repeat,
                     cb_id,
                     arg,
                 });
-                Ok(PyVal::Int(i64::from(local_id)))
             } else {
                 vm.startup_timers.push(RegisteredStartupTimer {
+                    local_id,
                     delay_ms,
                     repeat,
                     cb_id,
                     arg,
                 });
-                Ok(PyVal::Int(i64::from(cb_id)))
             }
+            Ok(PyVal::Int(i64::from(local_id)))
         }
         "cancel_timer" => {
             let tid = args
                 .first()
                 .and_then(PyVal::as_int)
+                .filter(|&n| n > 0)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| vm.runtime_err("TypeError", "cancel_timer(id) expects positive int"))?;
+            if let Some(cb_id) = vm.timer_id_to_cb.remove(&tid) {
+                vm.timer_callbacks.remove(&cb_id);
+                vm.startup_timers.retain(|t| t.local_id != tid);
+                if let Some(h) = host.as_deref_mut() {
+                    h.timers.retain(|t| t.local_id != tid);
+                }
+            }
             if let Some(h) = host {
                 require_perm(vm, h, Permission::Timers)?;
                 h.cancel_timers.push(tid);

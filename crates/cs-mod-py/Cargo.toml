@@ -16,3 +16,10 @@ glam = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+cs-cvar = { workspace = true }
+cs-engine = { workspace = true }
+cs-game = { workspace = true }
+cs-proto48 = { workspace = true }
+cs-transport = { workspace = true }

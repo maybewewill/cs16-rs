@@ -441,9 +441,10 @@ impl ModInstance for PyModInstance {
             }
         }
 
-        // Schedule decorator-registered timers
+        // Schedule decorator-registered and top-level startup timers
         for t in &self.vm.startup_timers {
             bridge.timers.push(TimerRequest {
+                local_id: t.local_id,
                 delay_ms: t.delay_ms,
                 repeat: t.repeat,
                 cb_id: t.cb_id,

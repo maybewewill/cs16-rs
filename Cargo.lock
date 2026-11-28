@@ -839,9 +839,14 @@ version = "0.4.0"
 name = "cs-mod-py"
 version = "0.4.0"
 dependencies = [
+ "cs-cvar",
+ "cs-engine",
+ "cs-game",
  "cs-mod-api",
  "cs-mod-host",
  "cs-pm",
+ "cs-proto48",
+ "cs-transport",
  "glam",
  "serde",
  "thiserror 2.0.21",
