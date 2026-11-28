@@ -268,6 +268,8 @@ pub struct WebClientState {
     pub storage: Box<dyn ConfigStorage>,
     pub cvars: CVarRegistry,
     pub camera: Camera,
+    /// `CAM_Think` state (`thirdperson` / `firstperson`), shared with the native shell.
+    pub third_cam: cs_clientcore::camera::CameraState,
     pub input: WebInputState,
     pub egui_bridge: WebEguiBridge,
     pub view: ViewBuilder,
@@ -377,6 +379,7 @@ impl WebClientState {
             storage,
             cvars,
             camera: Camera::default(),
+            third_cam: cs_clientcore::camera::CameraState::default(),
             input: WebInputState::new(),
             egui_bridge: WebEguiBridge::default(),
             view: ViewBuilder::new(),
@@ -1148,6 +1151,15 @@ impl WebClientState {
     }
 
     /// Returns current session time in seconds (`game.time() + pending` or remote `now`).
+    /// The engine `ScreenFade` the server last sent (drawn by the renderer's own pass).
+    pub fn screen_fade(&self) -> Option<cs_clientcore::hud::ScreenFade> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game.connection().fx().hud.screen_fade,
+            SessionMode::Remote { conn, .. } => conn.fx().hud.screen_fade,
+        }
+    }
+
     pub fn session_time(&self) -> f64 {
         match &self.session {
             SessionMode::Idle => 0.0,
@@ -2150,6 +2162,24 @@ impl WebClientState {
         };
         // `V_CalcIntermissionRefdef` clears the view model during the intermission.
         let draw_viewmodel = self.cvars.get_bool("r_drawviewmodel") && !in_intermission;
+        // `CAM_Think` (client.dll 0x10059cd0): `thirdperson` is refused with more than one slot.
+        let max_clients = match &self.session {
+            SessionMode::Idle => 0,
+            SessionMode::Local { game, .. } => {
+                game.connection().server_info().map_or(0, |i| u32::from(i.max_clients))
+            }
+            SessionMode::Remote { conn, .. } => {
+                conn.server_info().map_or(0, |i| u32::from(i.max_clients))
+            }
+        };
+        let cam_view = [self.camera.pitch_deg, self.camera.yaw_deg, 0.0];
+        let held_actions = &self.input.actions;
+        self.third_cam.think_with_registry(
+            &mut self.cvars,
+            |n| held_actions.contains(n),
+            max_clients,
+            cam_view,
+        );
 
         let pending_cmds = std::mem::take(&mut self.input.pending_commands);
         for cmd in pending_cmds {
@@ -2295,6 +2325,7 @@ impl WebClientState {
             frametime: dt,
             right_hand,
             draw_viewmodel,
+            third_person: self.third_cam.third_person,
             default_fov,
             viewmodel_fov: self.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0),
             cl_bob: self.cvars.get_f32("cl_bob"),

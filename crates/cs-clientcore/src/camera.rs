@@ -259,6 +259,59 @@ impl CameraState {
         out
     }
 
+    /// `CAM_Think` driven by the console registry: reads the camera cvars, runs [`think`]
+    /// (`held` says whether a `+cam*` action is down) and writes `cam_command`,
+    /// `cam_idealpitch`, `cam_idealyaw` and `cam_idealdist` back like the binary does. The
+    /// cursor is captured while playing, so the mouse modes see no offset.
+    ///
+    /// [`think`]: Self::think
+    pub fn think_with_registry(
+        &mut self,
+        reg: &mut cs_cvar::CVarRegistry,
+        held: impl Fn(&str) -> bool,
+        max_clients: u32,
+        view_angles: [f32; 3],
+    ) {
+        let d = CamCvars::default();
+        let f = |reg: &cs_cvar::CVarRegistry, name: &str, def: f32| {
+            if reg.get(name).is_some() {
+                reg.get_f32(name)
+            } else {
+                def
+            }
+        };
+        let cv = CamCvars {
+            command: reg.get_f32("cam_command") as i32,
+            snapto: reg.get_f32("cam_snapto") != 0.0,
+            ideal_yaw: f(reg, "cam_idealyaw", d.ideal_yaw),
+            ideal_pitch: f(reg, "cam_idealpitch", d.ideal_pitch),
+            max_pitch: f(reg, "c_maxpitch", d.max_pitch),
+            min_pitch: f(reg, "c_minpitch", d.min_pitch),
+            max_yaw: f(reg, "c_maxyaw", d.max_yaw),
+            min_yaw: f(reg, "c_minyaw", d.min_yaw),
+            max_dist: f(reg, "c_maxdistance", d.max_dist),
+            min_dist: f(reg, "c_mindistance", d.min_dist),
+        };
+        let input = CamInput {
+            pitch_up: held("campitchup"),
+            pitch_down: held("campitchdown"),
+            yaw_left: held("camyawleft"),
+            yaw_right: held("camyawright"),
+            cam_in: held("camin"),
+            cam_out: held("camout"),
+            mouse_move: held("cammousemove"),
+            distance_move: held("camdistance"),
+            ..CamInput::default()
+        };
+        let out = self.think(&cv, &input, max_clients, view_angles);
+        if self.third_person || cv.command != 0 {
+            reg.set("cam_command", out.command.to_string());
+            reg.set("cam_idealpitch", out.ideal_pitch.to_string());
+            reg.set("cam_idealyaw", out.ideal_yaw.to_string());
+            reg.set("cam_idealdist", out.ideal_dist.to_string());
+        }
+    }
+
     /// The view origin and angles `V_CalcNormalRefdef` derives from the camera: the eye moved
     /// `ofs[2]` units backwards along the camera angles, looking along them.
     pub fn view_from_eye(&self, eye: [f32; 3]) -> ([f32; 3], [f32; 3]) {

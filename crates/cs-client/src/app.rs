@@ -1519,47 +1519,15 @@ impl Cs16App {
     /// the `+cam*` keys and writes the camera cvars back. The cursor is captured while playing,
     /// so `+cammousemove` / `+camdistance` see no mouse offset.
     fn think_third_person_camera(&mut self) {
-        use cs_clientcore::camera::{CamCvars, CamInput};
-        let d = CamCvars::default();
-        let f = |c: &cs_cvar::CVarRegistry, name: &str, def: f32| {
-            let v = c.get_f32(name);
-            if c.get(name).is_some() { v } else { def }
-        };
-        let cv = CamCvars {
-            command: self.cvars.get_f32("cam_command") as i32,
-            snapto: self.cvars.get_f32("cam_snapto") != 0.0,
-            ideal_yaw: f(&self.cvars, "cam_idealyaw", d.ideal_yaw),
-            ideal_pitch: f(&self.cvars, "cam_idealpitch", d.ideal_pitch),
-            max_pitch: f(&self.cvars, "c_maxpitch", d.max_pitch),
-            min_pitch: f(&self.cvars, "c_minpitch", d.min_pitch),
-            max_yaw: f(&self.cvars, "c_maxyaw", d.max_yaw),
-            min_yaw: f(&self.cvars, "c_minyaw", d.min_yaw),
-            max_dist: f(&self.cvars, "c_maxdistance", d.max_dist),
-            min_dist: f(&self.cvars, "c_mindistance", d.min_dist),
-        };
-        let held = |n: &str| self.input_state.active_actions.contains(n);
-        let input = CamInput {
-            pitch_up: held("campitchup"),
-            pitch_down: held("campitchdown"),
-            yaw_left: held("camyawleft"),
-            yaw_right: held("camyawright"),
-            cam_in: held("camin"),
-            cam_out: held("camout"),
-            mouse_move: held("cammousemove"),
-            distance_move: held("camdistance"),
-            mouse: (0, 0),
-            center: (0, 0),
-        };
         let view = [self.camera.pitch_deg, self.camera.yaw_deg, 0.0];
-        let out = self
-            .third_cam
-            .think(&cv, &input, u32::from(self.session.max_clients()), view);
-        if self.third_cam.third_person || cv.command != 0 {
-            self.cvars.set("cam_command", out.command.to_string());
-            self.cvars.set("cam_idealpitch", out.ideal_pitch.to_string());
-            self.cvars.set("cam_idealyaw", out.ideal_yaw.to_string());
-            self.cvars.set("cam_idealdist", out.ideal_dist.to_string());
-        }
+        let max_clients = u32::from(self.session.max_clients());
+        let actions = &self.input_state.active_actions;
+        self.third_cam.think_with_registry(
+            &mut self.cvars,
+            |n| actions.contains(n),
+            max_clients,
+            view,
+        );
     }
 
     /// `gHUD.m_iIntermission`: `svc_intermission` / `svc_finale` / `svc_cutscene` arrived.
@@ -3657,6 +3625,7 @@ impl Cs16App {
                 right_hand: self.cvars.get_bool("cl_righthand"),
                 // `V_CalcIntermissionRefdef` clears the view model during the intermission.
                 draw_viewmodel: self.cvars.get_bool("r_drawviewmodel") && !self.hud_intermission(),
+                third_person: self.third_cam.third_person,
                 default_fov,
                 viewmodel_fov: finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0)
                     .clamp(50.0, 120.0),
@@ -4847,6 +4816,15 @@ impl Cs16App {
         rt.renderer.sync_swapchain_latency(gl_vsync, gl_lowlatency);
         rt.renderer.sync_modern_graphics(&self.cvars);
         rt.renderer.set_entity_scene(scene_for_frame);
+        let screen_fade_draw = self
+            .session
+            .with_hud(|h| cs_client::view_effects::evaluate_screen_fade(h.screen_fade.as_ref(), sess_now))
+            .flatten()
+            .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
+                rgba: e.rgba,
+                modulate: e.modulate,
+            });
+        rt.renderer.set_screen_fade(screen_fade_draw);
 
         let mut render_cam = self.camera.clone();
         let mut fov = default_fov;

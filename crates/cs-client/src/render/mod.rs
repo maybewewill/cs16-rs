@@ -10,6 +10,7 @@ pub mod elights;
 pub mod fog;
 pub mod fx_renderer;
 pub mod gamma;
+pub mod screen_fade;
 pub mod lighting;
 pub mod mdl_renderer;
 pub mod particles;
@@ -456,6 +457,9 @@ pub struct Renderer {
     /// `r_glowshellfreq`.
     glow_shell_freq: f32,
     pub fx: FxRenderer,
+    /// The engine `ScreenFade` quad (wgpu blend states), drawn before the HUD pass.
+    screen_fade: screen_fade::ScreenFadeRenderer,
+    pending_fade: Option<screen_fade::ScreenFadeDraw>,
     pub fsr: FsrRenderer,
     pub rtx: RtxRenderer,
     fsr_config: FsrConfig,
@@ -686,6 +690,7 @@ impl Renderer {
     ) -> Result<Self, String> {
         let format = config.format;
         let config_format = config.format;
+        let screen_fade = screen_fade::ScreenFadeRenderer::new(&device, format);
         let msaa_samples = 1;
         let depth_view = create_depth_view(&device, config.width, config.height, msaa_samples);
         let bsp = BspRenderer::new(&device, format);
@@ -738,6 +743,8 @@ impl Renderer {
             sky_color: None,
             glow_shell_freq: 2.2,
             fx,
+            screen_fade,
+            pending_fade: None,
             fsr,
             rtx,
             fsr_config: FsrConfig::default(),
@@ -1324,6 +1331,13 @@ impl Renderer {
     /// Provide the entities of the next frame through the scene API. While a scene is set the
     /// world pass skips the BSP submodels (they are drawn as entities with their transform).
     /// `None` draws the world alone.
+    /// The `ScreenFade` to draw this frame (`None` for none): a full-screen quad with the
+    /// retail blend states, drawn after the 3D scene and before the HUD, so `hud_draw 0` cannot
+    /// skip it.
+    pub fn set_screen_fade(&mut self, fade: Option<screen_fade::ScreenFadeDraw>) {
+        self.pending_fade = fade;
+    }
+
     pub fn set_entity_scene(&mut self, scene: Option<SceneFrame>) {
         self.entity_scene = scene;
     }
@@ -2251,6 +2265,26 @@ impl Renderer {
             self.last_frame_stats_inset = frame_stats;
         } else {
             self.last_frame_stats = frame_stats;
+        }
+
+        // 3c. The engine's ScreenFade quad (after the world, before the HUD).
+        if !inset_pass && let Some(fade) = self.pending_fade {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cs16_screen_fade_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    ..Default::default()
+                });
+            self.screen_fade.draw(&self.queue, &mut pass, fade);
         }
 
         // 4. VGUI2 / HUD / Console pass (egui)
