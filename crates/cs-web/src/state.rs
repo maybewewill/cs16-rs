@@ -34,7 +34,7 @@ use cs_client::ui::hud::{
     PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
 };
 use cs_client::ui::hud_extras::{
-    OverviewMapTex, WeaponBucketSound, WeaponBucketState, draw_overview_map,
+    OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
 };
 use cs_client::ui::main_menu::{MainMenuRenderCtx, MainMenuUi};
 use cs_client::ui::mod_hud::{draw_mod_approval_prompt, draw_mod_hud};
@@ -311,6 +311,8 @@ pub struct WebClientState {
     pub password_ui: ServerPasswordUi,
     pub disconnect_err_ui: DisconnectErrorDialog,
     overview_tex: Option<OverviewMapTex>,
+    /// `gfx.wad`'s `PAUSED` picture: not tried yet / tried and absent / loaded.
+    paused_plaque: Option<Option<PausedPlaque>>,
     overview_map_name: String,
     scoreboard_toggled: bool,
     motd_shown: bool,
@@ -421,6 +423,7 @@ impl WebClientState {
             password_ui: ServerPasswordUi::default(),
             disconnect_err_ui: DisconnectErrorDialog::default(),
             overview_tex: None,
+            paused_plaque: None,
             overview_map_name: String::new(),
             scoreboard_toggled: false,
             motd_shown: false,
@@ -3846,6 +3849,26 @@ impl WebClientState {
                     &mut self.vgui_rt,
                     self.vfs.as_ref(),
                 );
+                // `SCR_DrawPause`: the plaque of a paused server (`cl.paused`).
+                let server_paused = match &self.session {
+                    SessionMode::Idle => false,
+                    SessionMode::Local { game, .. } => game.connection().server_paused(),
+                    SessionMode::Remote { conn, .. } => conn.server_paused(),
+                };
+                if server_paused {
+                    let plaque = self.paused_plaque.get_or_insert_with(|| {
+                        self.vfs
+                            .as_ref()
+                            .and_then(|vfs| PausedPlaque::load(ctx, vfs))
+                    });
+                    if let Some(plaque) = plaque {
+                        let painter = ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            egui::Id::unique("cs16_paused_plaque"),
+                        ));
+                        plaque.paint(&painter, ctx.content_rect());
+                    }
+                }
                 if !alive
                     && matches!(
                         self.spectator_ui.mode,

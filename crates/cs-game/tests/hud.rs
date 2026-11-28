@@ -211,12 +211,16 @@ impl Bench {
             .collect()
     }
 
-    /// The names of the user messages probe `n` has received since its message number `from`.
+    /// The names of the user messages probe `n` has received since its message number `from`,
+    /// less the voice manager's `ReqState` and `VoiceMask`: the manager answers to the clock
+    /// (every 0.3 seconds of server time, see `gap_002_voice.rs`), not to what the player does,
+    /// and the HUD sequences here are about the latter.
     fn names_from(&self, n: usize, from: usize) -> Vec<String> {
         self.messages(n)
             .into_iter()
             .skip(from)
             .map(|(name, _)| name)
+            .filter(|name| name != "ReqState" && name != "VoiceMask")
             .collect()
     }
 }
@@ -250,6 +254,8 @@ const REGAMEDLL_ORDER: &[(&str, i8)] = &[
     ("BuyClose", 0), ("SpecHealth2", 2), ("BarTime2", 4), ("ItemStatus", 1), ("Location", -1),
     ("BotProgress", -1), ("Brass", -1), ("Fog", 7), ("ShowTimer", 0), ("HudTextArgs", -1),
     ("Account", 5), ("HealthInfo", 5),
+    // The voice manager's (`CVoiceGameMgr::Init`, `InstallGameRules`), after `LinkUserMessages`.
+    ("VoiceMask", 8), ("ReqState", 0),
 ];
 
 #[test]
@@ -500,7 +506,11 @@ fn init_hud_sequence_as_regamedll() {
         ["ScoreAttrib", "TeamInfo", "ScoreInfo", "TextMsg", "ScoreAttrib"]
     );
     assert_eq!(
-        b.messages(0).last().unwrap().1,
+        b.messages(0)
+            .iter()
+            .rfind(|(name, _)| name != "VoiceMask" && name != "ReqState")
+            .unwrap()
+            .1,
         CsUserMsg::ScoreAttrib { player_id: 2, flags: 1 }
     );
 }

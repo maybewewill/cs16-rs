@@ -400,11 +400,13 @@ impl FrameRing {
         else {
             return;
         };
-        let ping = now - frame.sent_at - update_interval;
+        // `*(float *)&frame->ping_time = realtime - senttime - interval` (hw.dll
+        // `SV_CalcClientTime` `0x1021C3D0`): stored as a float.
+        let ping = (now - frame.sent_at - update_interval) as f32;
         frame.ping_time = if ping <= 0.0 || since_connect < 2.0 {
             0.0
         } else {
-            ping
+            f64::from(ping)
         };
     }
 
@@ -424,21 +426,26 @@ impl FrameRing {
     /// 0.2 s.
     pub fn client_time(&self, ack: u32, samples: i32) -> f64 {
         let samples = samples.clamp(1, 16) as u32;
+        // All in `float`, as the retail loop is (the sum, the average and the spread).
         let ping_of = |i: u32| {
             self.get(ack.wrapping_sub(i))
-                .map(|f| f.ping_time)
+                .map(|f| f.ping_time as f32)
                 .filter(|&p| p > 0.0)
         };
-        let known: Vec<f64> = (0..samples).filter_map(ping_of).collect();
+        let known: Vec<f32> = (0..samples).filter_map(ping_of).collect();
         if known.is_empty() {
             return 0.0;
         }
-        let average = known.iter().sum::<f64>() / known.len() as f64;
-        let recent: Vec<f64> = (0..4).filter_map(ping_of).collect();
-        let min = recent.iter().copied().fold(9999.0, f64::min);
-        let max = recent.iter().copied().fold(-9999.0, f64::max);
+        let mut sum = 0.0f32;
+        for p in &known {
+            sum += p;
+        }
+        let average = sum / known.len() as f32;
+        let recent: Vec<f32> = (0..4).filter_map(ping_of).collect();
+        let min = recent.iter().copied().fold(9999.0, f32::min);
+        let max = recent.iter().copied().fold(-9999.0, f32::max);
         if max < min || (max - min).abs() <= 0.2 {
-            average
+            f64::from(average)
         } else {
             0.0
         }

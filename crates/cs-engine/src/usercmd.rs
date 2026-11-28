@@ -132,10 +132,17 @@ pub fn select_cmds_with_seeds(
     run
 }
 
-/// `SV_ClearMoveCmds` (ReHLDS `sv_user.cpp`, read 2026-11-22), for a frozen player: the first
-/// `numcmds` commands lose their `msec`, moves and buttons and the `impulse` (the player is
-/// frozen), and look where `v_angle` looks.
-fn clear_move_cmds(cmds: &[GoldSrcUserCmd], numcmds: usize, v_angle: glam::Vec3) -> Vec<GoldSrcUserCmd> {
+/// `SV_ClearMoveCmds` (ReHLDS `sv_user.cpp`, read 2026-11-22; hw.dll build 10210
+/// `0x1021B2B8`), for a player whose commands do not move it (frozen or the server paused):
+/// the first `numcmds` commands lose their `msec`, moves and buttons, and look where `v_angle`
+/// looks. The `impulse` is cleared only for a frozen player (`FL_FROZEN`): while the game is
+/// paused a pending impulse stays.
+fn clear_move_cmds(
+    cmds: &[GoldSrcUserCmd],
+    numcmds: usize,
+    v_angle: glam::Vec3,
+    clear_impulse: bool,
+) -> Vec<GoldSrcUserCmd> {
     let mut out = cmds.to_vec();
     for cmd in out.iter_mut().take(numcmds) {
         cmd.msec = 0;
@@ -143,7 +150,9 @@ fn clear_move_cmds(cmds: &[GoldSrcUserCmd], numcmds: usize, v_angle: glam::Vec3)
         cmd.sidemove = 0.0;
         cmd.upmove = 0.0;
         cmd.buttons = 0;
-        cmd.impulse = 0;
+        if clear_impulse {
+            cmd.impulse = 0;
+        }
         cmd.viewangles = v_angle;
     }
     out
@@ -259,19 +268,22 @@ impl<G: GameDll> Server<G> {
         if self.clients[index].state != ClientState::Active {
             return;
         }
-        // `SV_ParseMove` (ReHLDS `sv_user.cpp`, read 2026-11-22): a frozen player gets no
-        // movement. `SV_ClearMoveCmds` strips the new commands (not the backups) and keeps the
-        // view where it is, and `net_drop = 0` replays nothing. (The server pause and the
-        // singleplayer console of the same condition do not exist here.)
+        // `SV_ParseMove` (ReHLDS `sv_user.cpp`, read 2026-11-22; hw.dll build 10210
+        // `0x1021B249`): a frozen player, and every player while the server is paused
+        // (`g_psv.paused`), gets no movement. `SV_ClearMoveCmds` strips the new commands (not
+        // the backups) and keeps the view where it is, and `net_drop = 0` replays nothing, so
+        // nobody walks, shoots, plants or defuses while paused. (The singleplayer console of
+        // the same condition does not exist here.)
+        let paused = self.paused;
         let frozen = self
             .edicts
             .get(self.edicts.client(slot))
-            .filter(|e| e.vars.flags & FL_FROZEN != 0)
-            .map(|e| e.vars.v_angle);
+            .filter(|e| paused || e.vars.flags & FL_FROZEN != 0)
+            .map(|e| (e.vars.v_angle, e.vars.flags & FL_FROZEN != 0));
         let cleared;
-        let (cmds_newest_first, dropped) = if let Some(v_angle) = frozen {
+        let (cmds_newest_first, dropped) = if let Some((v_angle, is_frozen)) = frozen {
             let new = cmds_newest_first.len() - usize::from(num_backup).min(cmds_newest_first.len());
-            cleared = clear_move_cmds(cmds_newest_first, new, v_angle);
+            cleared = clear_move_cmds(cmds_newest_first, new, v_angle, is_frozen);
             (&cleared[..], 0)
         } else {
             (cmds_newest_first, dropped)
