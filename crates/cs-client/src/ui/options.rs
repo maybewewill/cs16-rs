@@ -2098,7 +2098,7 @@ impl OptionsUi {
                 egui::PopupAnchor::Pointer,
             )
             .show(|ui| {
-                ui.label(reason);
+                crate::ui::vgui2::fallback_text::label(ui, reason, 13.0, ui.visuals().text_color());
             });
         }
 

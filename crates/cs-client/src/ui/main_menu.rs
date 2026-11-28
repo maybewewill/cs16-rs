@@ -1245,6 +1245,9 @@ impl MainMenuUi {
             if !self.server_browser.open {
                 self.find_servers_open = false;
             }
+        } else {
+            // The dialog is gone: a running A2S refresh must not keep querying in the background.
+            self.server_browser.stop_refresh();
         }
 
         out
