@@ -144,6 +144,7 @@ fn viewmodel_mask_stats(with_vm: &[u8], without_vm: &[u8], width: usize) -> (usi
 
 #[test]
 fn gap_216_app_render_cam_ignores_bob_while_viewmodel_moves_with_bob() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let (w, h) = (256u32, 192u32);
 
     // Run two identical deterministic headless Cs16App instances:
@@ -272,6 +273,7 @@ fn trigger_zoom_55(app: &mut Cs16App) {
 
 #[test]
 fn gap_223_app_aug_and_sg552_55_deg_zoom_narrows_viewmodel_fov_per_retail() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let (w, h) = (256u32, 192u32);
 
     // --- 1. AUG (CT) ---

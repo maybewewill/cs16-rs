@@ -2056,6 +2056,7 @@ fn ui_main_buy_menu_ammo_captions_fit_single_line_without_clipping() {
         return;
     };
     let mut rt = VguiRuntime::new();
+    rt.load_scheme_fonts(&vfs);
     assert!(rt.load_res(&vfs, "resource/UI/MainBuyMenu.res").is_some());
     let loc = LocalizationTable::load(&vfs);
     let client_fonts = rt.client_scheme.fonts.clone();

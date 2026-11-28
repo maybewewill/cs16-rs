@@ -205,15 +205,20 @@ fn entity_shader_params(
     }
 }
 
-/// `EntityUniforms::params.w` of a brush entity: retail draws `kRenderTransTexture`, `kRenderGlow`
-/// and `kRenderTransAdd` brush faces without the lightmap (`R_SetRenderMode` leaves the colour
-/// at `1` / the render amount), and fogs everything except `kRenderGlow` / `kRenderTransAdd`.
+/// `EntityUniforms::params.w` of a brush entity: retail `R_DrawSequentialPoly`
+/// (`hw.dll:0x1024a3f0..0x1024aa30`) draws only `kRenderNormal` and `kRenderTransAlpha` with the
+/// baked lightmap (leaving `kRenderTransColor`, `kRenderTransTexture`, `kRenderGlow`, and
+/// `kRenderTransAdd` unlit), and `R_DrawTEntitiesOnList` (`hw.dll:0x101fa957..0x101fa986`) fogs
+/// every brush mode except `kRenderGlow` (3) and `kRenderTransAdd` (5).
 fn entity_render_flags(mode: EntRenderMode) -> f32 {
     use crate::render::fog::{FogApplication, FogDrawClass, fog_application};
     let mut flags = 0.0;
     if matches!(
         mode,
-        EntRenderMode::TransAdd | EntRenderMode::TransTexture | EntRenderMode::Glow
+        EntRenderMode::TransColor
+            | EntRenderMode::TransAdd
+            | EntRenderMode::TransTexture
+            | EntRenderMode::Glow
     ) {
         flags += ENT_FLAG_UNLIT;
     }
@@ -2407,6 +2412,7 @@ mod tests {
         let Ok(map) = BspMap::load(&vfs, "de_dust2") else {
             return;
         };
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -2474,6 +2480,7 @@ mod gap_137_tests {
     #[test]
     fn gap_137_translucent_brush_modes_render_unlit_and_additive_glow_skip_fog() {
         for mode in [
+            EntRenderMode::TransColor,
             EntRenderMode::TransAdd,
             EntRenderMode::TransTexture,
             EntRenderMode::Glow,
@@ -2484,18 +2491,36 @@ mod gap_137_tests {
                 "{mode:?} is drawn without the baked lightmap"
             );
         }
-        for mode in [
-            EntRenderMode::Normal,
-            EntRenderMode::TransAlpha,
-            EntRenderMode::TransColor,
-        ] {
-            assert_eq!(entity_render_flags(mode) as u32 & 1, 0, "{mode:?} stays lit");
+        for mode in [EntRenderMode::Normal, EntRenderMode::TransAlpha] {
+            assert_eq!(
+                entity_render_flags(mode) as u32 & 1,
+                0,
+                "{mode:?} stays lit"
+            );
         }
-        // Retail turns `GL_FOG` off for kRenderGlow / kRenderTransAdd brush entities only.
+        // Retail `R_DrawTEntitiesOnList` (`hw.dll:0x101fa957..0x101fa986`) turns `GL_FOG` off
+        // only for `kRenderGlow` (3) and `kRenderTransAdd` (5); `kRenderTransColor` (1) IS fogged.
         assert_eq!(entity_render_flags(EntRenderMode::TransAdd) as u32 & 2, 2);
         assert_eq!(entity_render_flags(EntRenderMode::Glow) as u32 & 2, 2);
-        assert_eq!(entity_render_flags(EntRenderMode::TransTexture) as u32 & 2, 0);
+        assert_eq!(entity_render_flags(EntRenderMode::Normal) as u32 & 2, 0);
+        assert_eq!(entity_render_flags(EntRenderMode::TransColor) as u32 & 2, 0);
+        assert_eq!(
+            entity_render_flags(EntRenderMode::TransTexture) as u32 & 2,
+            0
+        );
         assert_eq!(entity_render_flags(EntRenderMode::TransAlpha) as u32 & 2, 0);
+
+        // `bsp.wgsl` must return the fogged `final_rgb` for `kRenderTransColor` (`ent_mode == 1`),
+        // never the raw unfogged `ent.color.rgb`.
+        let src = include_str!("shaders/bsp.wgsl");
+        assert!(
+            !src.contains("return vec4<f32>(ent.color.rgb, ent.color.a)"),
+            "kRenderTransColor must not bypass GL_FOG"
+        );
+        assert!(
+            src.contains("return vec4<f32>(final_rgb, ent.color.a)"),
+            "kRenderTransColor must return fogged final_rgb"
+        );
     }
 
     #[test]

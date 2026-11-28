@@ -16,16 +16,19 @@ use cs_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
 fn open_steam_vfs() -> Option<Vfs> {
-    if let Ok(dir) = std::env::var("CS16_GAMEDIR")
-        && let Ok(vfs) = Vfs::open(Path::new(&dir), VfsConfig::default())
-    {
-        return Some(vfs);
+    let require = std::env::var_os("CS16_REQUIRE_RETAIL").is_some_and(|v| v == "1");
+    let vfs = match std::env::var("CS16_GAMEDIR") {
+        Ok(dir) if !dir.is_empty() => Vfs::open(Path::new(&dir), VfsConfig::default()).ok(),
+        _ => Vfs::discover(None, VfsConfig::default()).ok(),
+    };
+    if vfs.is_none() {
+        assert!(
+            !require,
+            "CS16_REQUIRE_RETAIL=1 but retail CS 1.6 assets could not be opened"
+        );
+        eprintln!("SKIPPED v1_fsr_rtx_test: retail CS 1.6 assets not available");
     }
-    let steam_root = Path::new(r"D:\SteamLibrary\steamapps\common\Half-Life");
-    if steam_root.join("cstrike").is_dir() {
-        return Vfs::discover(Some(steam_root), VfsConfig::default()).ok();
-    }
-    None
+    vfs
 }
 
 fn load_skybox_or_default(vfs: &Vfs, skyname: &str) -> SkyboxTextures {
@@ -163,6 +166,7 @@ fn fsr_and_rtx_cvars_default_off_and_sync_to_renderer() {
     assert_eq!(cvars.get_str("r_rtx_reflections"), "1");
     assert_eq!(cvars.get_str("r_rtx_gi"), "1");
 
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let Ok(mut renderer) = Renderer::new_headless(320, 240) else {
         return;
     };
@@ -182,6 +186,7 @@ fn headless_gpu_fsr_1_0_and_rtx_bvh_on_steam_dust2_and_aztec() {
     let Ok(aztec) = BspMap::load(&vfs, "de_aztec") else {
         return;
     };
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let Ok(mut renderer) = Renderer::new_headless(1280, 720) else {
         return;
     };

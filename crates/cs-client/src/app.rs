@@ -2347,6 +2347,7 @@ impl Cs16App {
                         self.demo_player_ui.total_ticks =
                             (p.total_duration() * 100.0).ceil().max(1.0) as u32;
                     }
+                    self.unmount_session_mod_assets();
                     self.session.close();
                     self.session = sess;
                     self.audio_precache_warmed = false;
