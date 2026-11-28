@@ -1,7 +1,7 @@
-//! Batch B8 behavioural regression tests for `cs-bot` audit gaps:
+//! Batch B8 / B8-fix behavioural regression tests for `cs-bot` audit gaps:
 //! - GAP-093: ZBot ladder pathing (`LadderUp` mount + top dismount, `LadderDown` top mount + bottom dismount)
-//! - GAP-097: ZBot hostage escort (gathers adjacent unfollowed hostages `< 360u` up to 4 before escorting)
-//! - GAP-228: ZBot human radio order compliance (`FollowMe`, `HoldThisPosition`, `NeedBackup`, `SectorClear`, `ReportIn`),
+//! - GAP-097: ZBot hostage escort (gathers adjacent unfollowed hostages `< 360u`, capped at `<= 4` when `> 4` nearby)
+//! - GAP-228: ZBot human radio order compliance (`FollowMe`, `CoverMe`, `HoldThisPosition`, `NeedBackup`, `SectorClear`, `ReportIn`),
 //!   one-shot event deduplication, and `Affirmative` / `Negative` / `ReportingIn` replies.
 
 use cs_assets::nav::{NAV_VERSION, NavArea, NavAttribute, NavDir, NavFile, NavLadder};
@@ -318,6 +318,109 @@ fn gap_097_tactics_gathers_adjacent_unfollowed_hostages_before_escort() {
     );
 }
 
+/// GAP-097: CT tactical planner caps hostage gathering at `<= 4` even when `> 4` unfollowed
+/// hostages are nearby (`< 360u` and even `< 60u`), escorting the 4 gathered hostages instead.
+#[test]
+fn gap_097_tactics_caps_hostage_gathering_at_four() {
+    let prof = BotProfile::fallback("Quinn", BotDifficulty::Hard);
+    let settings = BotSettings::default();
+    let mut brain = BotTacticalBrain::default();
+    let rescue_zones = [Vec3::new(1000.0, 0.0, 0.0)];
+
+    // 1. With 3 hostages following and 2 unfollowed nearby (< 360u), bot MUST gather the 4th.
+    let h_three_following = [
+        TacticalHostage {
+            id: 10,
+            pos: Vec3::new(-20.0, -20.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 11,
+            pos: Vec3::new(-20.0, 20.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 12,
+            pos: Vec3::new(-40.0, 0.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 13,
+            pos: Vec3::new(120.0, 0.0, 0.0),
+            follower_id: None,
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 14,
+            pos: Vec3::new(160.0, 0.0, 0.0),
+            follower_id: None,
+            rescued: false,
+        },
+    ];
+    let mut ctx = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+    ctx.hostages = &h_three_following;
+    ctx.rescue_zones = &rescue_zones;
+
+    let d_three = brain.step(&ctx);
+    assert_eq!(d_three.state, BotTacticalState::RescueHostage);
+    assert_eq!(
+        d_three.move_goal,
+        Some(h_three_following[3].pos),
+        "with 3 hostages following (< 4), CT bot must still detour to gather the 4th nearby hostage"
+    );
+
+    // 2. With 4 hostages already following and a 5th unfollowed hostage right beside the bot
+    //    (40u < 60u < 360u), bot MUST stop gathering and escort the 4 gathered hostages.
+    let h_four_following = [
+        TacticalHostage {
+            id: 10,
+            pos: Vec3::new(-20.0, -20.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 11,
+            pos: Vec3::new(-20.0, 20.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 12,
+            pos: Vec3::new(-40.0, -10.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 13,
+            pos: Vec3::new(-40.0, 10.0, 0.0),
+            follower_id: Some(1),
+            rescued: false,
+        },
+        TacticalHostage {
+            id: 14,
+            pos: Vec3::new(40.0, 0.0, 0.0),
+            follower_id: None,
+            rescued: false,
+        },
+    ];
+    ctx.now = 21.0;
+    ctx.hostages = &h_four_following;
+    let d_four = brain.step(&ctx);
+    assert_eq!(d_four.state, BotTacticalState::RescueHostage);
+    assert_eq!(
+        d_four.move_goal,
+        Some(rescue_zones[0]),
+        "once 4 hostages are following, CT bot must cap gathering at 4 and escort to rescue zone"
+    );
+    assert!(
+        !d_four.use_key,
+        "at the 4-hostage gather cap, CT bot must NOT press +use on a 5th nearby hostage"
+    );
+}
+
 /// GAP-228: Human radio orders (`FollowMe`, `HoldThisPosition`, `NeedBackup`, `SectorClear`,
 /// `ReportIn`) wire cleanly to `follow_leader_id` / `HoldPosition` / `MoveTo` / noise clear,
 /// deduplicate identical events one-shot, and emit `Affirmative` / `Negative` / `ReportingIn`.
@@ -486,4 +589,29 @@ fn gap_228_tactics_human_radio_orders_dedup_and_replies() {
         "C4 carrier must decline FollowMe with Negative"
     );
     assert_eq!(c4_brain.follow_leader_id, None);
+
+    // 8. CoverMe -> Follow state, follow_leader_id = Some(99), Affirmative reply.
+    let mut cover_brain = BotTacticalBrain::default();
+    let cover_radio = [IncomingRadio {
+        event_seq: 107,
+        sender_id: 99,
+        sender_team: BotTeam::CounterTerrorist,
+        sender_pos: human_pos,
+        sender_place: None,
+        message: RadioMessage::CoverMe,
+        time: 26.0,
+        is_human: true,
+    }];
+    let mut ctx_cov = base_ctx(&prof, &settings, BotTeam::CounterTerrorist);
+    ctx_cov.now = 26.0;
+    ctx_cov.incoming_radio = &cover_radio;
+    ctx_cov.follow_leader_pos = Some(human_pos);
+    let d_cov = cover_brain.step(&ctx_cov);
+    assert_eq!(d_cov.state, BotTacticalState::Follow);
+    assert_eq!(cover_brain.follow_leader_id, Some(99));
+    assert_eq!(
+        d_cov.outgoing_radio.as_ref().map(|r| r.message),
+        Some(RadioMessage::Affirmative),
+        "CoverMe must reply Affirmative"
+    );
 }

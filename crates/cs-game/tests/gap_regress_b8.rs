@@ -1,22 +1,22 @@
-//! Batch B8 behavioural regression tests for `cs-game` audit gaps:
+//! Batch B8 / B8-fix behavioural regression tests for `cs-game` audit gaps:
 //! - GAP-048: `WeaponBox` dropper grace (0.6s + hull separation) & `WorldShield` dropper grace (0.5s)
 //! - GAP-050: `WaterMove` `FL_INWATER` reset before hazard block, lava 0.2s & slime 1.0s gating
-//! - GAP-059: Player edict model matches all 8 CS class `.mdl`s and `vip.mdl`
+//! - GAP-059: Player edict model matches all 8 CS class `.mdl`s, `vip.mdl`, and `unmake_vip` (`reset_current_vip`) restore
 //! - GAP-060: `player_anim` `speed > 135` preserves unfinished reload/attack upper body,
-//!   same-sequence retrigger calls `reset_sequence_info`, retail `head_flinch`/`gut_flinch`
-//! - GAP-066: `impulse 201` emits `TE_PLAYERDECAL` (not `TE_BSPDECAL`)
+//!   same-sequence retrigger (`Reload`/`Attack1`/`Attack2`) & `sequence != anim_desired` transition reset, retail `head_flinch`/`gut_flinch`
+//! - GAP-066: `impulse 201` (`SprayCan::think`) emits `TE_PLAYERDECAL` with exact `decal_index("{lambda06")` (synthetic + retail `decals.wad`)
 //! - GAP-078: Planted C4 emits `CsUserMsg::Scenario { active: true, sprite: "bombticking", ... }`,
 //!   re-sends to late joiners, and clears on blow
 //! - GAP-079: Glock18 burst `fire_remaining` scales punch by `100.0` (not `10000.0`)
 //! - GAP-081: Tactical Shield adds `+0.2` `flShieldRatio` in `player::take_damage_with`
 //! - GAP-086: Doors & Buttons (`SF_DOOR_USE_ONLY`, `func_water` default skin, default `lip = 8`,
-//!   rotating door two-way swing, hostage touch-open, double-door linkage, `SF_MOMENTARY_NOT_SOLID`,
-//!   door/button audio)
-//! - GAP-093: ZBot climbs vertical `func_ladder` with `bot_on_ladder == true` and zero jumps
+//!   rotating door two-way swing, hostage touch-open, no unnamed neighbour linkage for sliding or rotating doors per retail `mp.dll`,
+//!   `SF_MOMENTARY_NOT_SOLID`, door/button audio)
+//! - GAP-093: ZBot climbs vertical `func_ladder` (`MOVETYPE_FLY`), zero jumps, dismounts onto top ledge and resumes `Walk`
 //! - GAP-095: ZBot `run_player_move` ticks at 100 Hz (not 30 Hz)
-//! - GAP-097: ZBot CT gathers adjacent hostages and escorts trailing hostages into rescue zone
-//! - GAP-100: ZBot door `+use` edge-pulsed `< 52u` (never at `>= 64u`) and shoots `func_breakable`
-//! - GAP-228: ZBot human radio orders wired end-to-end (`followme`, `holdpos`, `needbackup`, `report`)
+//! - GAP-097: ZBot CT gathers adjacent hostages (capped at `<= 4` with 5 nearby) and escorts trailing hostages into rescue zone
+//! - GAP-100: ZBot door `+use` edge-pulsed `< 52u` (never at `>= 64u`), shoots AND knifes blocking `func_breakable`
+//! - GAP-228: ZBot human radio orders wired end-to-end (`followme`, `coverme`, `holdpos`, `needbackup`, `sectorclear`, `report`, C4 `Negative`)
 #![cfg(feature = "test-hooks")]
 
 mod common;
@@ -27,8 +27,10 @@ use common::{Bench, command, discover, entity, run_cmd, stub_spawns};
 use cs_assets::bsp::{BspMap, BspModel, ClipNode, Entity, Leaf, LightmapAtlas, Node, Plane};
 use cs_bot::tactics::BotTacticalState;
 use cs_engine::collision::{CONTENTS_WATER, Hull};
-use cs_engine::consts::{FL_INWATER, FL_ONGROUND, SOLID_NOT};
-use cs_engine::{EdictId, EngineApi, GameDll, ServerConfig, ServerMap};
+use cs_engine::consts::{FL_INWATER, FL_ONGROUND, MOVETYPE_FLY, MOVETYPE_WALK, SOLID_NOT};
+use cs_engine::{
+    EdictId, EngineApi, GameDll, ServerConfig, ServerMap, decal_names_from_wads, wad_lump_names,
+};
 use cs_game::CsGame;
 use cs_game::bots::{
     bot_cmd_tick_count, bot_follow_leader_id, bot_last_buttons, bot_on_ladder, bot_tactical_state,
@@ -38,6 +40,7 @@ use cs_game::entity::{FCAP_IMPULSE_USE, GameEntity};
 use cs_game::player::{ArmorType, Team};
 use cs_game::weapons::WeaponId;
 use cs_game::weapons::core::PlayerAnim;
+use cs_proto48::bitbuf::MsgReader;
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::tempent::te;
@@ -749,6 +752,103 @@ fn gap_059_player_edict_model_matches_all_cs_classes_and_vip() {
     });
 }
 
+#[test]
+fn gap_059_unmake_vip_restores_ct_class_mdl() {
+    let ct_class_mdl = |class: u8| -> &'static str {
+        match class {
+            1 => "models/player/urban/urban.mdl",
+            2 => "models/player/gsg9/gsg9.mdl",
+            3 => "models/player/sas/sas.mdl",
+            4 => "models/player/gign/gign.mdl",
+            other => panic!("unexpected CT class {other} after reset_current_vip"),
+        }
+    };
+
+    let vip_extra = vec![
+        entity(&[("classname", "info_vip_start"), ("origin", "0 0 64")]),
+        entity(&[("classname", "info_player_start"), ("origin", "128 0 64")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "-256 0 64"),
+        ]),
+        entity(&[("classname", "func_vip_safetyzone"), ("origin", "500 0 64")]),
+    ];
+    let mut b = setup_stub_bench(vip_extra, 3);
+
+    // Put slot 0 and slot 1 on Team::Ct (with slot 2 on Team::Terrorist and autoteambalance off)
+    // so VIP rotates cleanly between slot 0 and slot 1 via `become_vip` and `consecutive_vip >= 3`,
+    // exercising `vip::reset_current_vip` ("unmake_vip").
+    b.run(move |game, eng| {
+        eng.set_cvar("mp_autoteambalance", "0");
+        eng.set_cvar("mp_limitteams", "0");
+        assert!(game.spawn_player(eng, 0, Team::Ct, 1));
+        assert!(game.spawn_player(eng, 1, Team::Ct, 2));
+        assert!(game.spawn_player(eng, 2, Team::Terrorist, 1));
+        game.restart_round_now(eng);
+
+        let p0 = eng.client_edict(0);
+        assert!(
+            game.state().players[0].as_ref().is_some_and(|p| p.is_vip),
+            "slot 0 must be initial VIP"
+        );
+        assert_eq!(
+            eng.ent(p0).unwrap().model,
+            "models/player/vip/vip.mdl",
+            "initial VIP edict must use models/player/vip/vip.mdl"
+        );
+
+        // 1. Slot 1 requests `become_vip` -> next round restart runs `reset_current_vip` on slot 0
+        //    and promotes slot 1 to VIP.
+        game.client_command(eng, 1, &["become_vip".to_string()]);
+        game.restart_round_now(eng);
+
+        let p0_state = game.state().players[0].as_ref().unwrap();
+        let p1_state = game.state().players[1].as_ref().unwrap();
+        assert!(
+            !p0_state.is_vip,
+            "reset_current_vip must clear is_vip on demoted slot 0"
+        );
+        assert!(
+            (1..=4).contains(&p0_state.class),
+            "reset_current_vip must assign a regular CT class 1..=4, got {}",
+            p0_state.class
+        );
+        let expected_p0_mdl = ct_class_mdl(p0_state.class);
+        assert_eq!(
+            eng.ent(p0).unwrap().model,
+            expected_p0_mdl,
+            "unmake_vip (reset_current_vip) must restore demoted VIP edict to its CT class .mdl"
+        );
+        assert_ne!(eng.ent(p0).unwrap().model, "models/player/vip/vip.mdl");
+        assert!(p1_state.is_vip, "queued slot 1 must become the new VIP");
+        assert_eq!(
+            eng.ent(eng.client_edict(1)).unwrap().model,
+            "models/player/vip/vip.mdl",
+            "new VIP slot 1 must use models/player/vip/vip.mdl"
+        );
+
+        // 2. Consecutive VIP rotation (>= 3 rounds without queue) also runs `reset_current_vip`
+        //    on slot 1 and restores its CT class .mdl.
+        for _ in 0..4 {
+            game.restart_round_now(eng);
+            if !game.state().players[1].as_ref().unwrap().is_vip {
+                break;
+            }
+        }
+        let p1_after = game.state().players[1].as_ref().unwrap();
+        assert!(
+            !p1_after.is_vip,
+            "after consecutive_vip >= 3 rounds, slot 1 must be rotated out of VIP"
+        );
+        let expected_p1_mdl = ct_class_mdl(p1_after.class);
+        assert_eq!(
+            eng.ent(eng.client_edict(1)).unwrap().model,
+            expected_p1_mdl,
+            "consecutive VIP rotation must restore demoted slot 1 edict to its CT class .mdl"
+        );
+    });
+}
+
 // ============================================================================
 // GAP-060: player_anim speed > 135 upper-body guard, same-sequence retrigger, flinch
 // ============================================================================
@@ -816,17 +916,86 @@ fn gap_060_speed_over_135_preserves_reload_and_attack_upper_body() {
     });
 }
 
+/// Synthetic multi-sequence IDST v10 player model (zero retail dependency) with distinct
+/// non-zero indices for aim, shoot, shoot2, reload, run, and flinch sequences.
+type SyntheticSeq = (&'static str, i32, i32, i32, f32, i32);
+
+const SYNTHETIC_PLAYER_SEQS: [SyntheticSeq; 15] = [
+    ("dummy", 0, 0, 10, 24.0, 1),
+    ("idle1", 1, 1, 30, 15.0, 1),
+    ("walk", 3, 1, 30, 30.0, 1),
+    ("run", 4, 1, 30, 60.0, 1),
+    ("crouchrun", 17, 1, 30, 30.0, 1),
+    ("crouch_idle", 18, 1, 30, 10.0, 1),
+    ("jump", 7, 1, 30, 30.0, 0),
+    ("longjump", 8, 1, 30, 30.0, 0),
+    ("ref_aim_onehanded", 0, 0, 2, 30.0, 1),
+    ("ref_shoot_onehanded", 0, 0, 7, 15.0, 0),
+    ("ref_shoot2_onehanded", 0, 0, 9, 20.0, 0),
+    ("ref_reload_onehanded", 0, 0, 20, 30.0, 0),
+    ("ref_run_onehanded", 0, 0, 16, 30.0, 1),
+    ("head_flinch", 0, 0, 6, 30.0, 0),
+    ("gut_flinch", 0, 0, 6, 30.0, 0),
+];
+
+fn synthetic_player_mdl() -> Vec<u8> {
+    let (bone_off, seq_off) = (244usize, 244usize + 112);
+    let mut b = vec![0u8; seq_off + SYNTHETIC_PLAYER_SEQS.len() * 176];
+    b[0..4].copy_from_slice(b"IDST");
+    b[4..8].copy_from_slice(&10i32.to_le_bytes());
+    b[8..14].copy_from_slice(b"player");
+    let put = |b: &mut Vec<u8>, at: usize, v: i32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut b, 140, 1);
+    put(&mut b, 144, bone_off as i32);
+    put(&mut b, 164, SYNTHETIC_PLAYER_SEQS.len() as i32);
+    put(&mut b, 168, seq_off as i32);
+    put(&mut b, bone_off + 32, -1);
+    for c in 0..6 {
+        put(&mut b, bone_off + 40 + c * 4, -1);
+    }
+    for (i, (label, activity, weight, frames, fps, flags)) in
+        SYNTHETIC_PLAYER_SEQS.iter().enumerate()
+    {
+        let at = seq_off + i * 176;
+        b[at..at + label.len()].copy_from_slice(label.as_bytes());
+        b[at + 32..at + 36].copy_from_slice(&fps.to_le_bytes());
+        put(&mut b, at + 36, *flags);
+        put(&mut b, at + 40, *activity);
+        put(&mut b, at + 44, *weight);
+        put(&mut b, at + 56, *frames);
+        put(&mut b, at + 120, 1);
+    }
+    b
+}
+
+fn synthetic_seq_index(label: &str) -> u16 {
+    SYNTHETIC_PLAYER_SEQS
+        .iter()
+        .position(|s| s.0 == label)
+        .expect("synthetic sequence label must exist") as u16
+}
+
 #[test]
 fn gap_060_same_sequence_retrigger_resets_sequence_info() {
     let mut b = setup_stub_bench(Vec::new(), 1);
+    let mdl = synthetic_player_mdl();
+    b.server.set_model_loader(Arc::new(move |name| {
+        name.starts_with("models/player").then(|| mdl.clone())
+    }));
 
-    // 1. Same-sequence ACT_RELOAD retrigger resets frame=0, animtime=now, sequence_finished=false.
-    let t1 = b.run(|game, eng| {
+    let reload_seq = synthetic_seq_index("ref_reload_onehanded");
+    let shoot1_seq = synthetic_seq_index("ref_shoot_onehanded");
+    let shoot2_seq = synthetic_seq_index("ref_shoot2_onehanded");
+
+    // 1. Same-sequence ACT_RELOAD retrigger resets frame=0, framerate=1, animtime=now, sequence_finished=false.
+    let t1 = b.run(move |game, eng| {
         game.set_anim_extension(0, "onehanded");
         game.set_animation(eng, 0, PlayerAnim::Reload, 0);
         let p0 = eng.client_edict(0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, reload_seq);
         if let Some(v) = eng.ent_mut(p0) {
             v.frame = 180.0;
+            v.framerate = 0.25;
         }
         eng.time() as f32
     });
@@ -836,7 +1005,12 @@ fn gap_060_same_sequence_retrigger_resets_sequence_info() {
         assert!(now > t1 + 0.4);
         game.set_animation(eng, 0, PlayerAnim::Reload, 0);
         let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(v.sequence, reload_seq);
         assert_eq!(v.frame, 0.0, "same-sequence reload retrigger must reset frame");
+        assert_eq!(
+            v.framerate, 1.0,
+            "same-sequence reload retrigger must reset framerate via reset_sequence_info"
+        );
         assert!(
             (v.animtime - now).abs() < 0.02,
             "same-sequence reload retrigger must call reset_sequence_info (animtime={} vs now={now})",
@@ -848,12 +1022,14 @@ fn gap_060_same_sequence_retrigger_resets_sequence_info() {
         );
     });
 
-    // 2. Same-sequence ACT_RANGE_ATTACK1 retrigger resets frame=0, animtime=now, sequence_finished=false.
-    let t2 = b.run(|game, eng| {
+    // 2. Same-sequence ACT_RANGE_ATTACK1 retrigger resets frame=0, framerate=1, animtime=now, sequence_finished=false.
+    let t2 = b.run(move |game, eng| {
         game.set_animation(eng, 0, PlayerAnim::Attack1, 0);
         let p0 = eng.client_edict(0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, shoot1_seq);
         if let Some(v) = eng.ent_mut(p0) {
             v.frame = 200.0;
+            v.framerate = 0.25;
         }
         eng.time() as f32
     });
@@ -863,14 +1039,174 @@ fn gap_060_same_sequence_retrigger_resets_sequence_info() {
         assert!(now > t2 + 0.4);
         game.set_animation(eng, 0, PlayerAnim::Attack1, 0);
         let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(v.sequence, shoot1_seq);
         assert_eq!(
             v.frame, 0.0,
             "same-sequence Attack1 retrigger must reset frame"
+        );
+        assert_eq!(
+            v.framerate, 1.0,
+            "same-sequence Attack1 retrigger must reset framerate via reset_sequence_info"
         );
         assert!(
             (v.animtime - now).abs() < 0.02,
             "same-sequence Attack1 retrigger must call reset_sequence_info"
         );
+        assert!(!game.anim_state(0).unwrap().2);
+    });
+
+    // 3. Same-sequence ACT_RANGE_ATTACK2 retrigger resets frame=0, framerate=1, animtime=now, sequence_finished=false.
+    let t3 = b.run(move |game, eng| {
+        game.set_animation(eng, 0, PlayerAnim::Attack2, 0);
+        let p0 = eng.client_edict(0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, shoot2_seq);
+        assert_eq!(game.anim_state(0).unwrap().0, ACT_RANGE_ATTACK2);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.frame = 190.0;
+            v.framerate = 0.25;
+        }
+        eng.time() as f32
+    });
+    b.step(50);
+    b.run(move |game, eng| {
+        let now = eng.time() as f32;
+        assert!(now > t3 + 0.4);
+        game.set_animation(eng, 0, PlayerAnim::Attack2, 0);
+        let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(v.sequence, shoot2_seq);
+        assert_eq!(game.anim_state(0).unwrap().0, ACT_RANGE_ATTACK2);
+        assert_eq!(
+            v.frame, 0.0,
+            "same-sequence Attack2 retrigger must reset frame"
+        );
+        assert_eq!(
+            v.framerate, 1.0,
+            "same-sequence Attack2 retrigger must reset framerate via reset_sequence_info"
+        );
+        assert!(
+            (v.animtime - now).abs() < 0.02,
+            "same-sequence Attack2 retrigger must call reset_sequence_info (animtime={} vs now={now})",
+            v.animtime
+        );
+        assert!(
+            !game.anim_state(0).unwrap().2,
+            "same-sequence Attack2 retrigger must clear sequence_finished"
+        );
+    });
+}
+
+#[test]
+fn gap_060_sequence_transition_resets_frame_and_sequence_info() {
+    let mut b = setup_stub_bench(Vec::new(), 1);
+    let mdl = synthetic_player_mdl();
+    b.server.set_model_loader(Arc::new(move |name| {
+        name.starts_with("models/player").then(|| mdl.clone())
+    }));
+    // Advance > 5s so `last_fired + 4.0 < time` allows Walk -> Run transitions.
+    b.step(500);
+
+    let aim_seq = synthetic_seq_index("ref_aim_onehanded");
+    let reload_seq = synthetic_seq_index("ref_reload_onehanded");
+    let run_seq = synthetic_seq_index("ref_run_onehanded");
+    let head_flinch_seq = synthetic_seq_index("head_flinch");
+
+    // 1. Transition `ref_aim_onehanded` -> `ref_reload_onehanded` (`sequence != anim_desired`
+    //    hits the tail reset at player_anim.rs:652-656; ACT_RELOAD skips reset_sequence_info in its arm).
+    let t1 = b.run(move |game, eng| {
+        game.set_anim_extension(0, "onehanded");
+        let p0 = eng.client_edict(0);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.flags |= FL_ONGROUND;
+            v.velocity = Vec3::new(50.0, 0.0, 0.0);
+        }
+        game.set_animation(eng, 0, PlayerAnim::Walk, 0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, aim_seq);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.frame = 175.0;
+            v.framerate = 0.25;
+        }
+        eng.time() as f32
+    });
+    b.step(50);
+    b.run(move |game, eng| {
+        let now = eng.time() as f32;
+        assert!(now > t1 + 0.4);
+        game.set_animation(eng, 0, PlayerAnim::Reload, 0);
+        let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(
+            v.sequence, reload_seq,
+            "Reload transition must switch sequence from aim to ref_reload_onehanded"
+        );
+        assert_eq!(v.frame, 0.0, "sequence != anim_desired must reset frame");
+        assert_eq!(
+            v.framerate, 1.0,
+            "sequence != anim_desired must call reset_sequence_info (framerate=1.0)"
+        );
+        assert!(
+            (v.animtime - now).abs() < 0.02,
+            "sequence != anim_desired must update animtime to now ({} vs {now})",
+            v.animtime
+        );
+        assert!(!game.anim_state(0).unwrap().2);
+    });
+
+    // 2. Transition `ref_aim_onehanded` -> `ref_run_onehanded` (`Walk` at speed > 135).
+    let t2 = b.run(move |game, eng| {
+        assert!(game.spawn_player(eng, 0, Team::Ct, 1));
+        game.set_anim_extension(0, "onehanded");
+        let p0 = eng.client_edict(0);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.flags |= FL_ONGROUND;
+            v.velocity = Vec3::new(50.0, 0.0, 0.0);
+        }
+        game.set_animation(eng, 0, PlayerAnim::Walk, 0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, aim_seq);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.frame = 190.0;
+            v.framerate = 0.25;
+            v.velocity = Vec3::new(250.0, 0.0, 0.0);
+        }
+        eng.time() as f32
+    });
+    b.step(50);
+    b.run(move |game, eng| {
+        let now = eng.time() as f32;
+        assert!(now > t2 + 0.4);
+        game.set_animation(eng, 0, PlayerAnim::Walk, 0);
+        let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(
+            v.sequence, run_seq,
+            "speed > 135 Walk transition must switch sequence from aim to ref_run_onehanded"
+        );
+        assert_eq!(v.frame, 0.0);
+        assert_eq!(v.framerate, 1.0);
+        assert!((v.animtime - now).abs() < 0.02);
+        assert!(!game.anim_state(0).unwrap().2);
+    });
+
+    // 3. Transition `ref_run_onehanded` -> `head_flinch` (`Flinch` with HITGROUP_HEAD).
+    let t3 = b.run(move |_game, eng| {
+        let p0 = eng.client_edict(0);
+        assert_eq!(eng.ent(p0).unwrap().sequence, run_seq);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.frame = 210.0;
+            v.framerate = 0.25;
+        }
+        eng.time() as f32
+    });
+    b.step(50);
+    b.run(move |game, eng| {
+        let now = eng.time() as f32;
+        assert!(now > t3 + 0.4);
+        game.set_animation(eng, 0, PlayerAnim::Flinch, HITGROUP_HEAD);
+        let v = eng.ent(eng.client_edict(0)).unwrap();
+        assert_eq!(
+            v.sequence, head_flinch_seq,
+            "Flinch transition must switch sequence to head_flinch"
+        );
+        assert_eq!(v.frame, 0.0);
+        assert_eq!(v.framerate, 1.0);
+        assert!((v.animtime - now).abs() < 0.02);
         assert!(!game.anim_state(0).unwrap().2);
     });
 }
@@ -954,6 +1290,18 @@ fn gap_060_flinch_uses_retail_head_and_gut_flinch_on_retail_mdl() {
 // GAP-066: impulse 201 emits TE_PLAYERDECAL (not TE_BSPDECAL)
 // ============================================================================
 
+fn decode_player_decal(raw: &[u8]) -> (u8, Vec3, u16, u8) {
+    let mut r = MsgReader::new(raw);
+    let player_slot = r.read_u8().expect("TE_PLAYERDECAL player_slot");
+    let x = r.read_coord().expect("TE_PLAYERDECAL x");
+    let y = r.read_coord().expect("TE_PLAYERDECAL y");
+    let z = r.read_coord().expect("TE_PLAYERDECAL z");
+    let entity = r.read_u16().expect("TE_PLAYERDECAL entity");
+    let decal_idx = r.read_u8().expect("TE_PLAYERDECAL decal_idx");
+    assert_eq!(r.remaining(), 0, "TE_PLAYERDECAL must be exactly 10 bytes");
+    (player_slot, Vec3::new(x, y, z), entity, decal_idx)
+}
+
 #[test]
 fn gap_066_impulse_201_emits_te_playerdecal() {
     let ents = vec![
@@ -971,13 +1319,29 @@ fn gap_066_impulse_201_emits_te_playerdecal() {
         &[(Vec3::new(64.0, -128.0, 0.0), Vec3::new(128.0, 128.0, 128.0))],
     );
     let mut b = Bench::with_userinfo(map, 2, &[]);
+    // Put `{lambda06` at a non-zero decal table index (3) so we prove the exact index is emitted.
+    b.server.set_decals(vec![
+        "{shot1".to_string(),
+        "{blood1".to_string(),
+        "{scorch1".to_string(),
+        "{lambda06".to_string(),
+        "{bigshot1".to_string(),
+    ]);
+    assert_eq!(b.server.decal_index("{lambda06"), 3);
     b.idle_cmds = false;
     b.step(4);
-    b.run(|game, eng| {
+    let (wall_idx, spray_snd_idx) = b.run(|game, eng| {
         eng.set_cvar("mp_freezetime", "0");
-        eng.set_cvar("decalfrequency", "0");
+        eng.set_cvar("decalfrequency", "30");
         assert!(game.spawn_player(eng, 0, Team::Ct, 1));
         game.place_player(eng, 0, Vec3::new(0.0, 0.0, 36.0));
+        let wall = eng
+            .find_by_classname(None, "func_wall")
+            .expect("func_wall must exist");
+        let snd = eng
+            .sound_index("player/sprayer.wav")
+            .expect("player/sprayer.wav must be precached");
+        (wall.index, snd)
     });
     b.step(2);
     b.probe.clear_messages();
@@ -992,28 +1356,168 @@ fn gap_066_impulse_201_emits_te_playerdecal() {
     b.step(20); // 0.20s (> 0.1s SprayCan think delay)
 
     let mut player_decals = Vec::new();
-    let mut bsp_decals = 0usize;
+    let mut legacy_decals = 0usize;
+    let mut got_spray_sound = false;
     for msg in b.probe.messages() {
-        if let SvcMessage::TempEntity { te_type, raw } = msg {
-            if *te_type == te::PLAYERDECAL {
+        match msg {
+            SvcMessage::TempEntity { te_type, raw } if *te_type == te::PLAYERDECAL => {
                 player_decals.push(raw.clone());
-            } else if *te_type == te::BSPDECAL {
-                bsp_decals += 1;
             }
+            SvcMessage::TempEntity { te_type, .. }
+                if matches!(
+                    *te_type,
+                    te::BSPDECAL | te::DECAL | te::DECALHIGH | te::WORLDDECAL | te::WORLDDECALHIGH
+                ) =>
+            {
+                legacy_decals += 1;
+            }
+            SvcMessage::Sound(s) if s.sound_index == spray_snd_idx => {
+                got_spray_sound = true;
+            }
+            _ => {}
         }
     }
+    assert_eq!(
+        player_decals.len(),
+        1,
+        "impulse 201 must emit exactly 1 TE_PLAYERDECAL (112), got {}",
+        player_decals.len()
+    );
+    assert_eq!(
+        legacy_decals, 0,
+        "impulse 201 must NOT emit hardcoded TE_BSPDECAL / TE_DECAL / TE_WORLDDECAL"
+    );
     assert!(
-        !player_decals.is_empty(),
-        "impulse 201 must emit TE_PLAYERDECAL (112), got no PLAYERDECAL tempents"
+        got_spray_sound,
+        "impulse 201 must emit player/sprayer.wav when spawning SprayCan"
     );
+    let (player_slot, pos, entity_idx, decal_idx) = decode_player_decal(&player_decals[0]);
     assert_eq!(
-        bsp_decals, 0,
-        "impulse 201 must NOT emit hardcoded TE_BSPDECAL"
-    );
-    // TE_PLAYERDECAL payload starts with player_slot: u8 (1-based edict index).
-    assert_eq!(
-        player_decals[0][0], 1,
+        player_slot, 1,
         "TE_PLAYERDECAL player_slot must be 1 for client slot 0"
+    );
+    assert!(
+        (pos.x - 64.0).abs() <= 1.0,
+        "TE_PLAYERDECAL hit position must lie on func_wall face x=64, got {pos:?}"
+    );
+    assert_eq!(
+        entity_idx, wall_idx,
+        "TE_PLAYERDECAL entity index must reference the struck func_wall brush"
+    );
+    assert_eq!(
+        decal_idx, 3,
+        "TE_PLAYERDECAL decal index must equal eng.decal_index(\"{{lambda06\") == 3"
+    );
+    b.run(|_, eng| {
+        assert!(
+            eng.find_by_classname(None, "spraycan").is_none(),
+            "SprayCan must remove itself after thinking"
+        );
+    });
+
+    // Immediate second spray inside decalfrequency=30s window must be suppressed.
+    b.probe.clear_messages();
+    b.probe.queue_cmd(GoldSrcUserCmd {
+        msec: 10,
+        viewangles: Vec3::new(0.0, 0.0, 0.0),
+        impulse: 201,
+        ..Default::default()
+    });
+    b.step(20);
+    let second_count = b
+        .probe
+        .messages()
+        .iter()
+        .filter(
+            |m| matches!(m, SvcMessage::TempEntity { te_type, .. } if *te_type == te::PLAYERDECAL),
+        )
+        .count();
+    assert_eq!(
+        second_count, 0,
+        "impulse 201 must respect decalfrequency cooldown"
+    );
+}
+
+#[test]
+fn gap_066_retail_decals_wad_playerdecal_uses_exact_lambda06_index() {
+    let Some(vfs) = discover() else {
+        if require_retail() {
+            panic!("CS16_REQUIRE_RETAIL=1 set but retail CS 1.6 assets were not discovered");
+        }
+        eprintln!(
+            "skipping gap_066_retail_decals_wad_playerdecal_uses_exact_lambda06_index: retail assets absent"
+        );
+        return;
+    };
+
+    let mut wads = Vec::new();
+    for dir in ["valve", "cstrike"] {
+        if let Ok(bytes) = std::fs::read(vfs.root().join(dir).join("decals.wad"))
+            && let Some(names) = wad_lump_names(&bytes)
+        {
+            wads.push(names);
+        }
+    }
+    let merged = decal_names_from_wads(&wads);
+    let mut b = Bench::with_config(
+        common::map_named(&vfs, "de_dust2"),
+        ServerConfig {
+            max_clients: 2,
+            max_edicts: cs_engine::DEFAULT_MAX_EDICTS,
+            ..ServerConfig::default()
+        },
+        &[],
+        true,
+    );
+    b.server.set_decals(merged);
+    let expected_lambda = b.server.decal_index("{lambda06");
+    assert!(
+        expected_lambda > 0 && expected_lambda <= i32::from(u8::MAX),
+        "retail valve+cstrike decals.wad must contain {{lambda06 at a valid non-zero byte index, got {expected_lambda}"
+    );
+
+    b.idle_cmds = false;
+    b.step(4);
+    b.run(|game, eng| {
+        eng.set_cvar("mp_freezetime", "0");
+        eng.set_cvar("decalfrequency", "30");
+        assert!(game.spawn_player(eng, 0, Team::Ct, 1));
+    });
+    b.step(4);
+    b.probe.clear_messages();
+
+    // Look straight down at the de_dust2 world floor (distance ~64u <= 128u).
+    b.probe.queue_cmd(GoldSrcUserCmd {
+        msec: 10,
+        viewangles: Vec3::new(89.0, 0.0, 0.0),
+        impulse: 201,
+        ..Default::default()
+    });
+    b.step(20);
+
+    let decals: Vec<Vec<u8>> = b
+        .probe
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            SvcMessage::TempEntity { te_type, raw } if *te_type == te::PLAYERDECAL => {
+                Some(raw.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decals.len(),
+        1,
+        "impulse 201 on retail de_dust2 must emit 1 TE_PLAYERDECAL, got {}",
+        decals.len()
+    );
+    let (player_slot, _pos, entity_idx, decal_idx) = decode_player_decal(&decals[0]);
+    assert_eq!(player_slot, 1);
+    assert_eq!(entity_idx, 0, "spraying world floor must target entity 0");
+    assert_eq!(
+        decal_idx, expected_lambda as u8,
+        "TE_PLAYERDECAL decal index must match retail decals.wad index for {{lambda06 ({expected_lambda})"
     );
 }
 
@@ -1708,6 +2212,39 @@ fn gap_086_touching_one_unnamed_door_does_not_open_its_neighbour() {
         );
         game.touch(eng, door_b, p0);
         assert!(eng.ent(door_b).unwrap().velocity.length() > 1.0);
+
+        // Retail `CRotDoor` (`func_door_rotating`) likewise has NO unnamed partner linkage.
+        let rot_a = spawn_brush_box(
+            game,
+            eng,
+            "func_door_rotating",
+            Vec3::new(0.0, -200.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(64.0, 16.0, 64.0),
+            0,
+            &[("speed", "200"), ("distance", "90")],
+        );
+        let rot_b = spawn_brush_box(
+            game,
+            eng,
+            "func_door_rotating",
+            Vec3::new(64.0, -200.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(64.0, 16.0, 64.0),
+            0,
+            &[("speed", "200"), ("distance", "90")],
+        );
+        game.touch(eng, rot_a, p0);
+        assert!(
+            eng.ent(rot_a).unwrap().avelocity.length() > 1.0,
+            "touched rot_a must rotate"
+        );
+        assert!(
+            eng.ent(rot_b).unwrap().avelocity.length() < 1.0,
+            "unnamed rotating neighbour rot_b must NOT be linked to rot_a (retail mp.dll ground truth)"
+        );
+        game.touch(eng, rot_b, p0);
+        assert!(eng.ent(rot_b).unwrap().avelocity.length() > 1.0);
     });
 }
 
@@ -1813,61 +2350,79 @@ fn gap_086_door_and_button_emit_move_stop_and_press_sounds() {
 
 #[test]
 fn gap_093_bot_climbs_func_ladder_sets_on_ladder_and_never_jumps() {
+    // Upper ledge `*2` (`x in [160..420], y in [-140..140], z in [0..160]`),
+    // vertical `func_ladder` `*1` flush against its West face (`x in [148..160], y in [-28..28], z in [0..160]`),
+    // objective on top ledge at `(340, 0, 160)` so bot climbs up, dismounts onto top ledge, and resumes Walk.
     let ents = vec![
         entity(&[("classname", "worldspawn")]),
-        entity(&[("classname", "info_player_start"), ("origin", "0 0 36")]),
-        entity(&[
-            ("classname", "info_player_deathmatch"),
-            ("origin", "350 0 216"),
-        ]),
+        entity(&[("classname", "info_player_start"), ("origin", "60 0 36")]),
         entity(&[("classname", "func_ladder"), ("model", "*1")]),
         entity(&[("classname", "func_wall"), ("model", "*2")]),
-        entity(&[("classname", "func_bomb_target"), ("model", "*3")]),
+        entity(&[("classname", "info_bomb_target"), ("origin", "340 0 160")]),
     ];
     let map = bsp_with_boxes(
         "gap_093_ladder",
         ents,
         &[
-            (Vec3::new(140.0, -32.0, 0.0), Vec3::new(164.0, 32.0, 180.0)),
-            (Vec3::new(164.0, -96.0, 0.0), Vec3::new(420.0, 96.0, 180.0)),
+            (Vec3::new(148.0, -28.0, 0.0), Vec3::new(160.0, 28.0, 160.0)),
             (
-                Vec3::new(260.0, -64.0, 180.0),
-                Vec3::new(380.0, 64.0, 260.0),
+                Vec3::new(160.0, -140.0, 0.0),
+                Vec3::new(420.0, 140.0, 160.0),
             ),
         ],
     );
     let mut b = setup_bot_bench(map, 4);
     let _ = b.server.console_command("bot_add_ct");
-    b.step(5);
+    b.step(10);
 
     let bot = b.run(|g, eng| {
         let slot = *bot_slots(eng).first().expect("CT bot must exist");
-        g.place_player(eng, slot, Vec3::new(112.0, 0.0, 36.0));
+        g.place_player(eng, slot, Vec3::new(100.0, 0.0, 36.0));
         slot
     });
 
     let mut saw_on_ladder = false;
+    let mut saw_movetype_fly = false;
     let mut jump_while_on_ladder = 0u32;
     let mut max_z = 0.0f32;
-    for _ in 0..450 {
+    let mut dismount_x: Option<f32> = None;
+    let mut resumed_walk_on_ledge = false;
+
+    for _ in 0..950 {
         b.step(1);
-        let (z, on_lad, buttons) = b.run(move |g, eng| {
-            let z = eng.ent(eng.client_edict(bot)).map_or(0.0, |v| v.origin.z);
+        let (pos, movetype, flags, on_lad, buttons) = b.run(move |g, eng| {
+            let v = eng.ent(eng.client_edict(bot)).unwrap();
             (
-                z,
+                v.origin,
+                v.movetype,
+                v.flags,
                 bot_on_ladder(g.state(), bot),
                 bot_last_buttons(g.state(), bot),
             )
         });
         if on_lad {
             saw_on_ladder = true;
+            if movetype == MOVETYPE_FLY {
+                saw_movetype_fly = true;
+            }
             if buttons & (IN_JUMP as u16) != 0 {
                 jump_while_on_ladder += 1;
             }
         }
-        max_z = max_z.max(z);
-        if max_z >= 150.0 && saw_on_ladder {
-            break;
+        max_z = max_z.max(pos.z);
+
+        let on_top_ledge_walking = saw_on_ladder
+            && !on_lad
+            && movetype == MOVETYPE_WALK
+            && (flags & FL_ONGROUND) != 0
+            && pos.z >= 192.0
+            && pos.x >= 166.0;
+        if on_top_ledge_walking {
+            let first_x = *dismount_x.get_or_insert(pos.x);
+            if pos.x >= first_x + 40.0 {
+                resumed_walk_on_ledge = true;
+                break;
+            }
         }
     }
 
@@ -1876,12 +2431,24 @@ fn gap_093_bot_climbs_func_ladder_sets_on_ladder_and_never_jumps() {
         "bot climbing func_ladder must detect on_ladder (MOVETYPE_FLY / func_ladder)"
     );
     assert!(
-        max_z >= 120.0,
-        "bot must climb vertical func_ladder > 120u, reached max_z={max_z}"
+        saw_movetype_fly,
+        "bot climbing func_ladder must enter MOVETYPE_FLY physics"
+    );
+    assert!(
+        max_z >= 192.0,
+        "bot must climb vertical func_ladder all the way to top ledge (z >= 192), reached max_z={max_z}"
     );
     assert_eq!(
         jump_while_on_ladder, 0,
         "3D ladder stuck check must NEVER press IN_JUMP while on_ladder"
+    );
+    assert!(
+        dismount_x.is_some(),
+        "bot must dismount cleanly onto the top ledge with MOVETYPE_WALK + FL_ONGROUND + !on_ladder (max_z={max_z})"
+    );
+    assert!(
+        resumed_walk_on_ledge,
+        "after top-ledge dismount at x={dismount_x:?}, bot must resume normal Walk traversal >= 40u across the top ledge"
     );
 }
 
@@ -1961,6 +2528,94 @@ fn gap_097_ct_bot_gathers_both_hostages_and_escorts_trailing_into_rescue_zone() 
     assert!(
         rescued_total >= 2,
         "CT bot must gather BOTH adjacent hostages and escort trailing hostage all the way into func_hostage_rescue, rescued={rescued_total}"
+    );
+}
+
+#[test]
+fn gap_097_ct_bot_caps_hostage_gathering_at_four_with_five_nearby() {
+    // Place 5 unfollowed hostages clustered within < 200u of each other, well away from the rescue
+    // zone (> 260u) so `!near_rescue_zone` holds during gathering.
+    let ents = vec![
+        entity(&[("classname", "worldspawn")]),
+        entity(&[("classname", "info_player_start"), ("origin", "0 0 36")]),
+        entity(&[
+            ("classname", "info_player_deathmatch"),
+            ("origin", "700 500 36"),
+        ]),
+        entity(&[("classname", "hostage_entity"), ("origin", "120 -96 0")]),
+        entity(&[("classname", "hostage_entity"), ("origin", "120 -48 0")]),
+        entity(&[("classname", "hostage_entity"), ("origin", "120 0 0")]),
+        entity(&[("classname", "hostage_entity"), ("origin", "120 48 0")]),
+        entity(&[("classname", "hostage_entity"), ("origin", "120 96 0")]),
+        entity(&[("classname", "func_hostage_rescue"), ("model", "*1")]),
+    ];
+    let map = bsp_with_boxes(
+        "gap_097_five_hostages",
+        ents,
+        &[(
+            Vec3::new(460.0, -120.0, 0.0),
+            Vec3::new(600.0, 120.0, 128.0),
+        )],
+    );
+    let mut b = setup_bot_bench(map, 4);
+    let _ = b.server.console_command("bot_defer_to_human 0");
+    let _ = b.server.console_command("bot_add_ct");
+    b.step(5);
+
+    let bot = b.run(|g, eng| {
+        let slot = *bot_slots(eng).first().expect("CT bot must exist");
+        g.place_player(eng, slot, Vec3::new(40.0, 0.0, 36.0));
+        slot
+    });
+
+    let mut max_simultaneous_following = 0usize;
+    let mut saw_escort_at_cap = false;
+    let mut rescued_total = 0i32;
+
+    for _ in 0..1600 {
+        b.step(1);
+        let (bot_x, following, rescued) = b.run(move |g, eng| {
+            let bot_edict = eng.client_edict(bot);
+            let bot_x = eng.ent(bot_edict).map_or(0.0, |v| v.origin.x);
+            let mut f = 0usize;
+            let mut cur = None;
+            while let Some(id) = eng.find_by_classname(cur, "hostage_entity") {
+                if let Some(ent) = eng.private::<Box<dyn GameEntity>>(id)
+                    && ent.is_hostage()
+                    && !ent.is_hostage_rescued()
+                    && ent.hostage_follower() == Some(bot_edict)
+                {
+                    f += 1;
+                }
+                cur = Some(id);
+            }
+            (bot_x, f, g.state().rules.hostages_rescued)
+        });
+        max_simultaneous_following = max_simultaneous_following.max(following);
+        if following == 4 && bot_x > 260.0 {
+            saw_escort_at_cap = true;
+        }
+        rescued_total = rescued;
+        if rescued_total >= 4 {
+            break;
+        }
+    }
+
+    assert!(
+        max_simultaneous_following <= 4,
+        "CT bot must NEVER gather more than 4 hostages simultaneously when 5 are nearby, saw {max_simultaneous_following}"
+    );
+    assert_eq!(
+        max_simultaneous_following, 4,
+        "CT bot must gather up to the 4-hostage cap before escorting (max_following={max_simultaneous_following}, rescued={rescued_total})"
+    );
+    assert!(
+        saw_escort_at_cap || rescued_total >= 4,
+        "once 4 of 5 nearby hostages are gathered, CT bot must escort them toward rescue zone"
+    );
+    assert!(
+        rescued_total >= 4,
+        "CT bot must complete rescue of the 4 gathered hostages, rescued={rescued_total}"
     );
 }
 
@@ -2138,6 +2793,124 @@ fn gap_100_bot_shoots_and_shatters_blocking_func_breakable() {
     );
 }
 
+#[test]
+fn gap_100_bot_knifes_and_shatters_blocking_func_breakable_when_out_of_ammo() {
+    let ents = vec![
+        entity(&[("classname", "worldspawn")]),
+        entity(&[("classname", "info_player_start"), ("origin", "40 0 36")]),
+        entity(&[
+            ("classname", "func_breakable"),
+            ("model", "*1"),
+            ("health", "40"),
+            ("material", "0"), // glass
+        ]),
+        entity(&[("classname", "func_wall"), ("model", "*2")]),
+        entity(&[("classname", "func_wall"), ("model", "*3")]),
+        entity(&[("classname", "info_bomb_target"), ("origin", "360 0 0")]),
+    ];
+    let brk_min = Vec3::new(152.0, -56.0, 0.0);
+    let brk_max = Vec3::new(168.0, 56.0, 96.0);
+    let map = bsp_with_boxes(
+        "gap_100_breakable_knife",
+        ents,
+        &[
+            (brk_min, brk_max),
+            (Vec3::new(144.0, 56.0, 0.0), Vec3::new(176.0, 336.0, 128.0)),
+            (
+                Vec3::new(144.0, -336.0, 0.0),
+                Vec3::new(176.0, -56.0, 128.0),
+            ),
+        ],
+    );
+    let mut b = setup_bot_bench(map, 4);
+    let _ = b.server.console_command("bot_add_ct");
+    b.step(10);
+
+    // Drain ALL gun clip & reserve ammo while keeping the pistol active initially so the
+    // `!has_gun_ammo` branch in bots.rs equips the knife, closes to melee range (<= 46u),
+    // and slashes the blocking func_breakable until it shatters.
+    let bot = b.run(|g, eng| {
+        let slot = *bot_slots(eng).first().expect("CT bot must exist");
+        for wid in g.carried_weapons(slot) {
+            if wid != WeaponId::Knife
+                && let Some(w) = g.weapon_mut(slot, wid)
+            {
+                w.clip = 0;
+            }
+        }
+        for ammo_idx in 0..32 {
+            g.set_player_ammo(slot, ammo_idx, 0);
+        }
+        assert_ne!(
+            g.player_weapon_state(slot).and_then(|s| s.2),
+            Some(WeaponId::Knife),
+            "bot should start holding a gun with 0 ammo so !has_gun_ammo triggers knife equip"
+        );
+        slot
+    });
+
+    let mut saw_knife_active = false;
+    let mut attacked_with_knife = false;
+    let mut attacked_far_with_knife = 0u32;
+    let mut shattered = false;
+    let mut advanced = false;
+
+    for _ in 0..900 {
+        b.step(1);
+        let (pos, active_wpn, buttons, breakable_alive) = b.run(move |g, eng| {
+            let pos = eng
+                .ent(eng.client_edict(bot))
+                .map_or(Vec3::ZERO, |v| v.origin);
+            let active = g.player_weapon_state(bot).and_then(|s| s.2);
+            let alive = eng
+                .find_by_classname(None, "func_breakable")
+                .and_then(|id| eng.ent(id))
+                .is_some_and(|v| v.health > 0.0 && v.solid != SOLID_NOT);
+            (pos, active, bot_last_buttons(g.state(), bot), alive)
+        });
+        let closest = pos.clamp(brk_min, brk_max);
+        let dist_box = (pos - closest).length();
+        if active_wpn == Some(WeaponId::Knife) {
+            saw_knife_active = true;
+            if breakable_alive && (buttons & (IN_ATTACK as u16)) != 0 {
+                if dist_box > 50.0 {
+                    attacked_far_with_knife += 1;
+                } else {
+                    attacked_with_knife = true;
+                }
+            }
+        }
+        if !breakable_alive {
+            shattered = true;
+        }
+        if shattered && pos.x > 220.0 {
+            advanced = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_knife_active,
+        "out-of-ammo bot facing blocking func_breakable must switch to WeaponId::Knife"
+    );
+    assert_eq!(
+        attacked_far_with_knife, 0,
+        "knife breakable branch must NOT swing from gun range (> 50u), saw {attacked_far_with_knife} far swings"
+    );
+    assert!(
+        attacked_with_knife,
+        "bot must swing WeaponId::Knife within <= 46u against blocking func_breakable"
+    );
+    assert!(
+        shattered,
+        "knife swings must shatter blocking func_breakable glass/vent"
+    );
+    assert!(
+        advanced,
+        "bot must advance past the knife-shattered func_breakable"
+    );
+}
+
 // ============================================================================
 // GAP-228: ZBot human radio order compliance wired end-to-end in cs-game
 // ============================================================================
@@ -2246,4 +3019,282 @@ fn gap_228_game_human_radio_wires_to_bot_follow_hold_backup_report_dedup() {
         )),
         "report radio must elicit a ReportingIn/Clear/Enemy reply, got {report_msgs:?}"
     );
+}
+
+#[test]
+fn gap_228_game_human_radio_coverme_sectorclear_and_c4_carrier_negative() {
+    // Part 1: `coverme` via real client_command -> Follow, follow_leader_id = Some(0), single Affirmative/Roger.
+    {
+        let ents = vec![
+            entity(&[("classname", "worldspawn")]),
+            entity(&[("classname", "info_player_start"), ("origin", "0 0 36")]),
+            entity(&[("classname", "info_player_start"), ("origin", "220 0 36")]),
+            entity(&[("classname", "info_bomb_target"), ("origin", "1400 0 0")]),
+        ];
+        let map = bsp_with_boxes("gap_228_coverme", ents, &[]);
+        let mut b = setup_bot_bench(map, 4);
+        b.run(|game, eng| {
+            assert!(game.spawn_player(eng, 0, Team::Ct, 1));
+            game.place_player(eng, 0, Vec3::new(-140.0, 0.0, 36.0));
+        });
+        let _ = b.server.console_command("bot_add_ct");
+        b.step(20);
+        let bot = b.run(|_, eng| *bot_slots(eng).first().expect("CT bot must exist"));
+        b.run(move |game, eng| {
+            game.place_player(eng, 0, Vec3::new(-140.0, 0.0, 36.0));
+            game.place_player(eng, bot, Vec3::new(220.0, 0.0, 36.0));
+        });
+        b.probe.clear_messages();
+
+        b.run(|g, eng| g.client_command(eng, 0, &["coverme".to_string()]));
+        b.step(80);
+        let (leader, state) = b.run(move |g, _| {
+            (
+                bot_follow_leader_id(g.state(), bot),
+                bot_tactical_state(g.state(), bot),
+            )
+        });
+        assert_eq!(
+            leader,
+            Some(0),
+            "coverme radio must set follow_leader_id to human slot 0"
+        );
+        assert_eq!(
+            state,
+            Some(BotTacticalState::Follow),
+            "coverme radio must put teammate bot in Follow state"
+        );
+        let affirm_count = b
+            .messages()
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    CsUserMsg::SendAudio { sender_id, audio_code, .. }
+                        if *sender_id == bot + 1
+                            && (audio_code.to_ascii_uppercase().contains("AFFIRM")
+                                || audio_code.to_ascii_uppercase().contains("ROGER"))
+                )
+            })
+            .count();
+        assert_eq!(
+            affirm_count, 1,
+            "coverme must trigger exactly 1 Affirmative/Roger reply, got {affirm_count}"
+        );
+    }
+
+    // Part 2: `sectorclear` via real client_command clears active InvestigateNoise from enemy gunfire.
+    {
+        // Opaque solid dividing wall `*1` between CT side (x < 0) and enemy T shooter (x = +220)
+        // so the CT bot hears the T's gunfire without line-of-sight and enters InvestigateNoise.
+        let ents = vec![
+            entity(&[("classname", "worldspawn")]),
+            entity(&[("classname", "info_player_start"), ("origin", "-240 0 36")]),
+            entity(&[
+                ("classname", "info_player_start"),
+                ("origin", "-240 160 36"),
+            ]),
+            entity(&[
+                ("classname", "info_player_deathmatch"),
+                ("origin", "220 0 36"),
+            ]),
+            entity(&[("classname", "func_wall"), ("model", "*1")]),
+            entity(&[("classname", "info_bomb_target"), ("origin", "-900 0 0")]),
+        ];
+        let map = bsp_with_boxes(
+            "gap_228_sectorclear",
+            ents,
+            &[(Vec3::new(-16.0, -512.0, 0.0), Vec3::new(16.0, 512.0, 256.0))],
+        );
+        let mut b = setup_bot_bench(map, 4);
+        let _ = b.server.console_command("bot_add_ct");
+        b.step(10);
+        let ct_bot = b.run(|_, eng| *bot_slots(eng).first().expect("CT bot must exist"));
+        let t_slot = if ct_bot == 1 { 2u8 } else { 1u8 };
+        b.run(move |game, eng| {
+            let _ = game.client_connect(eng, t_slot);
+            game.client_put_in_server(eng, t_slot);
+            eng.test_set_client_active(t_slot, true);
+            assert!(game.spawn_player(eng, 0, Team::Ct, 1));
+            assert!(game.spawn_player(eng, t_slot, Team::Terrorist, 1));
+        });
+        // Step past Game_Commencing restart so the round stays stable.
+        b.step(360);
+        b.run(move |game, eng| {
+            game.restart_round_now(eng);
+            game.end_freeze_period(eng);
+            assert!(
+                game.state().players[usize::from(ct_bot)]
+                    .as_ref()
+                    .is_some_and(|p| p.alive),
+                "CT bot must be alive after round restart"
+            );
+            assert!(game.test_give_named_item(eng, t_slot, "weapon_ak47"));
+            game.client_command(eng, t_slot, &["weapon_ak47".to_string()]);
+            game.set_next_attack(t_slot, 0.0);
+            if let Some(w) = game.weapon_mut(t_slot, WeaponId::Ak47) {
+                w.next_primary_attack = 0.0;
+            }
+            // Place CT bot on the far side of the opaque wall so gunfire is heard but T is unseen,
+            // and place human CT within < 500u of the gunfire origin (220, 0, 36).
+            game.place_player(eng, ct_bot, Vec3::new(-220.0, 0.0, 36.0));
+            game.place_player(eng, 0, Vec3::new(120.0, 0.0, 36.0));
+            game.place_player(eng, t_slot, Vec3::new(220.0, 0.0, 36.0));
+            let clip_before = game.weapon_mut(t_slot, WeaponId::Ak47).unwrap().clip;
+            // T fires 1 AK47 round -> bullets.rs emits SoundKind::Gunfire into ZBot perception.
+            if let Some(v) = eng.ent_mut(eng.client_edict(t_slot)) {
+                v.v_angle = Vec3::new(0.0, 0.0, 0.0);
+                v.button = IN_ATTACK;
+            }
+            run_cmd(
+                game,
+                eng,
+                t_slot,
+                &GoldSrcUserCmd {
+                    msec: 10,
+                    viewangles: Vec3::new(0.0, 0.0, 0.0),
+                    buttons: IN_ATTACK as u16,
+                    ..Default::default()
+                },
+                0,
+            );
+            let clip_after = game.weapon_mut(t_slot, WeaponId::Ak47).unwrap().clip;
+            assert!(
+                clip_after < clip_before,
+                "enemy T must actually fire AK47 to emit SoundKind::Gunfire (clip {clip_before} -> {clip_after})"
+            );
+            // Move T far away behind the wall so it cannot become visible later.
+            game.place_player(eng, t_slot, Vec3::new(1800.0, 0.0, 36.0));
+        });
+
+        // Wait 2.20s (note `b.run` advances 1 server tick = 10ms per call): gunfire ages out of
+        // `perceive_most_relevant_sound`'s 2.0s window while CT bot stays inside its 4.5s
+        // `InvestigateNoise` memory window (`now - noise_time < 4.5`).
+        let mut saw_investigate = false;
+        for _ in 0..220 {
+            let st = b.run(move |g, _| bot_tactical_state(g.state(), ct_bot));
+            if st == Some(BotTacticalState::InvestigateNoise) {
+                saw_investigate = true;
+            }
+        }
+        assert!(
+            saw_investigate,
+            "CT bot must hear T gunfire behind wall and enter InvestigateNoise"
+        );
+        assert_eq!(
+            b.run(move |g, _| bot_tactical_state(g.state(), ct_bot)),
+            Some(BotTacticalState::InvestigateNoise),
+            "CT bot must still be in InvestigateNoise at 2.2s (< 4.5s timeout) before SectorClear"
+        );
+
+        // Human CT near the gunfire position sends real `sectorclear` client command.
+        b.run(|g, eng| {
+            g.place_player(eng, 0, Vec3::new(140.0, 0.0, 36.0));
+            g.client_command(eng, 0, &["sectorclear".to_string()]);
+        });
+        b.step(30); // now ~3.0s (< 4.5s), well before natural InvestigateNoise expiry
+        let state_after_clear = b.run(move |g, _| bot_tactical_state(g.state(), ct_bot));
+        assert_ne!(
+            state_after_clear,
+            Some(BotTacticalState::InvestigateNoise),
+            "sectorclear radio near noise origin must clear InvestigateNoise before 4.5s expiry, got {state_after_clear:?}"
+        );
+    }
+
+    // Part 3: Terrorist C4 carrier declines `followme` and `holdpos` with `Negative` SendAudio.
+    {
+        let ents = vec![
+            entity(&[("classname", "worldspawn")]),
+            entity(&[
+                ("classname", "info_player_deathmatch"),
+                ("origin", "0 0 36"),
+            ]),
+            entity(&[
+                ("classname", "info_player_deathmatch"),
+                ("origin", "180 0 36"),
+            ]),
+            entity(&[("classname", "info_player_start"), ("origin", "1800 0 36")]),
+            entity(&[("classname", "info_bomb_target"), ("origin", "1400 0 0")]),
+        ];
+        let map = bsp_with_boxes("gap_228_c4_negative", ents, &[]);
+        let mut b = setup_bot_bench(map, 4);
+        b.run(|game, eng| {
+            assert!(game.spawn_player(eng, 0, Team::Terrorist, 1));
+            if let Some(p) = game.state_mut().players[0].as_mut() {
+                p.has_c4 = false;
+            }
+            game.place_player(eng, 0, Vec3::new(0.0, 0.0, 36.0));
+        });
+        let _ = b.server.console_command("bot_add_t");
+        b.step(20);
+        let t_bot = b.run(|_, eng| *bot_slots(eng).first().expect("T bot must exist"));
+        b.run(move |game, eng| {
+            game.place_player(eng, 0, Vec3::new(0.0, 0.0, 36.0));
+            game.place_player(eng, t_bot, Vec3::new(180.0, 0.0, 36.0));
+            if !game.carried_weapons(t_bot).contains(&WeaponId::C4) {
+                assert!(game.test_give_named_item(eng, t_bot, "weapon_c4"));
+            }
+            if let Some(p) = game.state_mut().players[usize::from(t_bot)].as_mut() {
+                p.has_c4 = true;
+            }
+        });
+        b.probe.clear_messages();
+
+        // Human T sends `followme` -> C4 carrier declines with Negative and keeps follow_leader_id == None.
+        b.run(|g, eng| g.client_command(eng, 0, &["followme".to_string()]));
+        b.step(40);
+        let (leader_c4, state_c4) = b.run(move |g, _| {
+            (
+                bot_follow_leader_id(g.state(), t_bot),
+                bot_tactical_state(g.state(), t_bot),
+            )
+        });
+        assert_eq!(
+            leader_c4, None,
+            "C4 carrier must decline followme and keep follow_leader_id == None"
+        );
+        assert_ne!(
+            state_c4,
+            Some(BotTacticalState::Follow),
+            "C4 carrier must NOT enter Follow on followme"
+        );
+        let neg_follow = b.messages().iter().any(|m| {
+            matches!(
+                m,
+                CsUserMsg::SendAudio { sender_id, audio_code, .. }
+                    if *sender_id == t_bot + 1
+                        && audio_code.to_ascii_uppercase().contains("NEGATIVE")
+            )
+        });
+        assert!(
+            neg_follow,
+            "C4 carrier declining followme must emit Negative SendAudio, got {:?}",
+            b.messages()
+        );
+
+        // Wait past radio cooldown (1.5s) and send `holdpos` -> C4 carrier also replies Negative.
+        b.step(170);
+        b.probe.clear_messages();
+        b.run(|g, eng| g.client_command(eng, 0, &["holdpos".to_string()]));
+        b.step(40);
+        let state_after_hold = b.run(move |g, _| bot_tactical_state(g.state(), t_bot));
+        assert_ne!(
+            state_after_hold,
+            Some(BotTacticalState::HoldPosition),
+            "C4 carrier must NOT enter HoldPosition on holdpos"
+        );
+        let neg_hold = b.messages().iter().any(|m| {
+            matches!(
+                m,
+                CsUserMsg::SendAudio { sender_id, audio_code, .. }
+                    if *sender_id == t_bot + 1
+                        && audio_code.to_ascii_uppercase().contains("NEGATIVE")
+            )
+        });
+        assert!(
+            neg_hold,
+            "C4 carrier declining holdpos must emit Negative SendAudio, got {:?}",
+            b.messages()
+        );
+    }
 }
