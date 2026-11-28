@@ -2759,6 +2759,7 @@ fn bot_speak(
         "",
         None,
         i16::try_from(pitch).unwrap_or(PITCH_NORM as i16),
+        false,
     );
     let bot_index = eng.client_edict(slot).index.min(u16::from(u8::MAX)) as u8;
     let team = g.players.get(usize::from(slot)).and_then(Option::as_ref).map(|p| p.team);
@@ -2852,6 +2853,7 @@ fn dispatch_bot_radio(
             text,
             out_radio.place_name.as_deref(),
             i16::try_from(pitch).unwrap_or(PITCH_NORM as i16),
+            true,
         );
     }
     if g.bots.incoming_radios.len() >= MAX_RADIO_EVENTS {

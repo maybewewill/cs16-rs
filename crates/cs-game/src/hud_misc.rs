@@ -433,7 +433,7 @@ pub(crate) fn radio(
     msg_id: &str,
     msg_verbose: &str,
 ) {
-    radio_with_place(g, eng, slot, msg_id, msg_verbose, None, i16::from(PITCH_NORM));
+    radio_with_place(g, eng, slot, msg_id, msg_verbose, None, i16::from(PITCH_NORM), true);
 }
 
 /// Location-aware `CBasePlayer::Radio` used by Condition Zero / ZBot (`#Game_radio_location`).
@@ -445,6 +445,7 @@ pub(crate) fn radio_with_place(
     msg_verbose: &str,
     place: Option<&str>,
     pitch: i16,
+    icon: bool,
 ) {
     let id = eng.client_edict(slot);
     let Some(me) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
@@ -462,6 +463,7 @@ pub(crate) fn radio_with_place(
     let sender = id.index.min(u16::from(u8::MAX)) as u8;
     let name = me.chat.netname.clone();
     let sender_text = id.index.to_string();
+    let show_icon = icon;
     let sprite = eng.model_index(RADIO_SPRITE).unwrap_or(0);
     let mut icon = MsgWriter::new();
     icon.write_u8(sender);
@@ -531,7 +533,11 @@ pub(crate) fn radio_with_place(
                 );
             }
         }
-        eng.temp_entity(dest, TE_PLAYERATTACHMENT, icon.as_slice());
+        // `if (a5)` of mp.dll `0x1009D140`: the radio icon over the speaker's head. A bot's
+        // `BotStatement::Update` (`0x1001D970`) calls it with 0.
+        if show_icon {
+            eng.temp_entity(dest, TE_PLAYERATTACHMENT, icon.as_slice());
+        }
     }
 }
 

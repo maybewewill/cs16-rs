@@ -1716,9 +1716,15 @@ End
         assert!(matches!(bare.parse_error, Some(ProfileParseError::UnknownTemplate { .. })));
     }
 
-    /// Template cycles of the extended `Template A : B` form end the read too.
+    /// An unknown template reference and a cycle of the extended `Template A : B` form each end
+    /// the read with an error (kept under the name the parity registry cites).
     #[test]
-    fn errors_on_cyclic_templates() {
+    fn errors_on_unknown_and_cyclic_templates() {
+        let missing = BotProfileDb::parse("UnknownTpl BotOne
+End
+");
+        assert!(matches!(missing.parse_error, Some(ProfileParseError::UnknownTemplate { .. })));
+        assert!(missing.profiles.is_empty());
         let cycle = r#"
 Template A : B
     Skill = 50

@@ -8,7 +8,10 @@ use cs_sim::weapons::WeaponId as S;
 /// The damage and range modifier of each weapon the game fires, from its own constants.
 fn game_shot(id: S) -> Option<(f32, f32)> {
     Some(match id {
-        S::Glock18 => (cs_game::weapons::core::GLOCK18_DAMAGE, p::GLOCK18_RANGE_MODIFIER),
+        S::Glock18 => (
+            cs_game::weapons::core::GLOCK18_DAMAGE,
+            p::GLOCK18_RANGE_MODIFIER,
+        ),
         S::Usp => (p::USP_DAMAGE, p::USP_RANGE_MODIFIER),
         S::P228 => (p::P228_DAMAGE, p::P228_RANGE_MODIFIER),
         S::Deagle => (p::DEAGLE_DAMAGE, p::DEAGLE_RANGE_MODIFIER),
@@ -78,7 +81,11 @@ fn gap_105_sim_weapon_table_matches_the_game() {
         let game = info::weapon_info(game_id(id)).unwrap_or_else(|| panic!("{id:?} has no row"));
         assert_eq!(spec.price, game.cost, "{id:?} price");
         assert_eq!(i32::from(spec.clip_size), game.gun_clip_size, "{id:?} clip");
-        assert_eq!(i32::from(spec.max_reserve), game.max_rounds, "{id:?} reserve");
+        assert_eq!(
+            i32::from(spec.max_reserve),
+            game.max_rounds,
+            "{id:?} reserve"
+        );
         let (damage, range) = game_shot(id).unwrap_or_else(|| panic!("{id:?} has no shot"));
         assert_eq!(spec.damage, damage, "{id:?} damage");
         if !range.is_nan() {
@@ -93,11 +100,19 @@ fn gap_105_sim_weapon_table_matches_the_game() {
 /// the simulator are the game's constants.
 #[test]
 fn gap_105_sim_knife_silencer_and_burst_constants_match_the_game() {
-    use cs_game::weapons::knife::{KNIFE_BACKSTAB_MULTIPLIER, KNIFE_STAB_DAMAGE, KNIFE_SWING_DAMAGE};
+    use cs_game::weapons::knife::{
+        KNIFE_BACKSTAB_MULTIPLIER, KNIFE_STAB_DAMAGE, KNIFE_SWING_DAMAGE,
+    };
     assert_eq!(S::Knife.spec().damage, KNIFE_SWING_DAMAGE);
     assert_eq!(KNIFE_STAB_DAMAGE * KNIFE_BACKSTAB_MULTIPLIER, 195.0);
     assert_eq!(cs_sim::weapons::USP_SILENCED_DAMAGE, p::USP_DAMAGE_SIL);
     assert_eq!(cs_sim::weapons::M4A1_SILENCED_DAMAGE, r::M4A1_DAMAGE_SIL);
-    assert_eq!(cs_sim::weapons::M4A1_SILENCED_RANGE_MODIFIER, r::M4A1_RANGE_MODIFER_SIL);
-    assert_eq!(cs_sim::weapons::FAMAS_BURST_FIRST_DAMAGE, r::FAMAS_DAMAGE_BURST);
+    assert_eq!(
+        cs_sim::weapons::M4A1_SILENCED_RANGE_MODIFIER,
+        r::M4A1_RANGE_MODIFER_SIL
+    );
+    assert_eq!(
+        cs_sim::weapons::FAMAS_BURST_FIRST_DAMAGE,
+        r::FAMAS_DAMAGE_BURST
+    );
 }

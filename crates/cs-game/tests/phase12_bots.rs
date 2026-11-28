@@ -608,6 +608,17 @@ End
     assert!(msgs.iter().any(
         |m| matches!(m, CsUserMsg::BotVoice { active: true, player } if *player == bot + 1)
     ));
+    // A phrase is said without the radio icon over the head (`0x1009D140` with its icon
+    // argument 0) and without a chat line.
+    assert!(
+        !b.probe.messages().iter().any(|m| matches!(
+            m,
+            cs_proto48::messages::SvcMessage::TempEntity { te_type, raw }
+                if *te_type == cs_proto48::tempent::te::PLAYERATTACHMENT
+                    && raw.first() == Some(&(bot + 1))
+        )),
+        "no radio icon over the bot for a spoken sample (the human's own call has one)"
+    );
     assert!(
         !msgs.iter().any(|m| matches!(m, CsUserMsg::BotVoice { active: false, .. })),
         "the 2 s sample plus the 1 s tail has not ended yet"
