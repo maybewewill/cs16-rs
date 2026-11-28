@@ -1512,6 +1512,13 @@ impl Cs16App {
     }
 
     /// Moves what the HUD state collects into the timed logs the HUD draws.
+    /// `gHUD.m_iIntermission`: `svc_intermission` / `svc_finale` / `svc_cutscene` arrived.
+    fn hud_intermission(&mut self) -> bool {
+        self.session
+            .with_hud_mut(|hud| hud.intermission)
+            .unwrap_or(false)
+    }
+
     fn collect_hud_feeds(&mut self, now: f64) {
         let loc = self.loc.as_ref();
         let titles = Some(&self.titles);
@@ -2797,7 +2804,12 @@ impl Cs16App {
         //    `dx/dy` immediately before `queue_usercmd` so this frame's motion hits same-frame!
         self.cvars.set_forward_unknown(self.session.is_active());
         self.apply_view_angle_updates();
-        if self.wants_mouse_capture() {
+        if self.hud_intermission() {
+            // The map is over: the view is the intermission camera, mouse and keyboard look
+            // are frozen (the motion is dropped, not queued for after the intermission).
+            self.pending_mouse_delta = (0.0, 0.0);
+            self.prev_mouse_delta = (0.0, 0.0);
+        } else if self.wants_mouse_capture() {
             let klook_params = KeyboardLookParams {
                 dt,
                 yawspeed: finite_or(self.cvars.get_f32("cl_yawspeed"), 210.0),
@@ -2962,8 +2974,10 @@ impl Cs16App {
             self.last_log_seen = total_logs;
         }
         let in_game = self.is_in_game();
+        // `CHudScoreboard`: the scoreboard is shown for the whole intermission.
         let show_scores = (self.input_state.active_actions.contains("showscores")
-            || self.scoreboard_toggled)
+            || self.scoreboard_toggled
+            || self.hud_intermission())
             && in_game
             && !self.menu_ui.visible;
         let master = finite_or(self.cvars.get_f32("volume"), 1.0).clamp(0.0, 1.0);
@@ -3590,7 +3604,8 @@ impl Cs16App {
                 now: sess_now_pre,
                 frametime: f64::from(dt),
                 right_hand: self.cvars.get_bool("cl_righthand"),
-                draw_viewmodel: self.cvars.get_bool("r_drawviewmodel"),
+                // `V_CalcIntermissionRefdef` clears the view model during the intermission.
+                draw_viewmodel: self.cvars.get_bool("r_drawviewmodel") && !self.hud_intermission(),
                 default_fov,
                 viewmodel_fov: finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0)
                     .clamp(50.0, 120.0),

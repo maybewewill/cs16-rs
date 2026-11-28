@@ -2143,7 +2143,13 @@ impl WebClientState {
             SessionMode::Remote { conn, .. } => conn.frames().settings.interp,
         };
         let right_hand = self.cvars.get_bool("cl_righthand");
-        let draw_viewmodel = self.cvars.get_bool("r_drawviewmodel");
+        let in_intermission = match &self.session {
+            SessionMode::Idle => false,
+            SessionMode::Local { game, .. } => game.connection().fx().hud.intermission,
+            SessionMode::Remote { conn, .. } => conn.fx().hud.intermission,
+        };
+        // `V_CalcIntermissionRefdef` clears the view model during the intermission.
+        let draw_viewmodel = self.cvars.get_bool("r_drawviewmodel") && !in_intermission;
 
         let pending_cmds = std::mem::take(&mut self.input.pending_commands);
         for cmd in pending_cmds {

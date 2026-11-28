@@ -493,6 +493,8 @@ pub struct HudState {
     /// `gHUD.m_iIntermission`: `svc_intermission` arrived (the map is over); reset by the next
     /// `svc_serverinfo` with the rest of the HUD.
     pub intermission: bool,
+    /// `cl.intermission`: 0 none, 1 `svc_intermission`, 2 `svc_finale`, 3 `svc_cutscene`.
+    pub intermission_kind: u8,
 }
 
 impl Default for HudState {
@@ -579,6 +581,7 @@ impl Default for HudState {
             initialized: false,
             hud_resets: 0,
             intermission: false,
+            intermission_kind: 0,
         }
     }
 }
@@ -735,7 +738,22 @@ impl HudState {
                 );
             }
             SvcMessage::CenterPrint(text) => self.center_print = Some(text.clone()),
-            SvcMessage::Intermission => self.intermission = true,
+            // hw.dll `0x101aa000` / `0x101a9fc0` / `0x101a9d60`: `cl.intermission` = 1 / 2 / 3; the
+            // finale and cutscene texts go to `SCR_CenterPrint`.
+            SvcMessage::Intermission => {
+                self.intermission = true;
+                self.intermission_kind = 1;
+            }
+            SvcMessage::Finale(text) => {
+                self.intermission = true;
+                self.intermission_kind = 2;
+                self.center_print = Some(text.clone());
+            }
+            SvcMessage::Cutscene(text) => {
+                self.intermission = true;
+                self.intermission_kind = 3;
+                self.center_print = Some(text.clone());
+            }
             SvcMessage::WeaponAnim { anim, body } => {
                 self.server_weapon_anim = Some(ViewAnim {
                     sequence: i32::from(*anim),
@@ -1400,6 +1418,8 @@ impl ClientEffects {
             | SvcMessage::WeaponAnim { .. }
             | SvcMessage::Pings(_)
             | SvcMessage::Intermission
+            | SvcMessage::Finale(_)
+            | SvcMessage::Cutscene(_)
             | SvcMessage::Director(_) => self.hud.handle(msg, env.time),
             SvcMessage::LightStyle { index, pattern } => {
                 if let Some(slot) = self.hud.lightstyles.get_mut(usize::from(*index)) {
@@ -2711,5 +2731,44 @@ mod gap_155_tests {
         assert!(s.amplitude.abs() < 1e-5);
         s.update(0.3, 0.1, &mut rng);
         assert!(!s.is_active());
+    }
+}
+
+#[cfg(test)]
+mod gap_256_tests {
+    use super::*;
+
+    #[test]
+    fn gap_256_intermission_finale_and_cutscene_set_the_intermission_state() {
+        let mut h = HudState::default();
+        assert!(!h.intermission && h.intermission_kind == 0);
+        h.handle(&SvcMessage::Intermission, 1.0);
+        assert!(h.intermission);
+        assert_eq!(h.intermission_kind, 1);
+        assert!(h.center_print.is_none());
+
+        let mut h = HudState::default();
+        h.handle(&SvcMessage::Finale("the end".into()), 2.0);
+        assert!(h.intermission);
+        assert_eq!(h.intermission_kind, 2);
+        assert_eq!(h.center_print.as_deref(), Some("the end"));
+
+        let mut h = HudState::default();
+        h.handle(&SvcMessage::Cutscene("meanwhile".into()), 3.0);
+        assert!(h.intermission);
+        assert_eq!(h.intermission_kind, 3);
+        assert_eq!(h.center_print.as_deref(), Some("meanwhile"));
+    }
+
+    #[test]
+    fn gap_256_effects_route_finale_and_cutscene_to_the_hud() {
+        use crate::tempents::NoWorld;
+        let precache = crate::precache::PrecacheTables::default();
+        let entities = std::collections::BTreeMap::new();
+        let env = FxEnv::new(1.0, &precache, &entities, &NoWorld);
+        let mut fx = ClientEffects::with_seed(1);
+        fx.handle(&SvcMessage::Cutscene("x".into()), &env);
+        assert!(fx.hud.intermission);
+        assert_eq!(fx.hud.intermission_kind, 3);
     }
 }
