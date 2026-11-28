@@ -55,9 +55,12 @@ pub fn load_brand_logo_texture(ctx: &egui::Context, name: &str) -> Option<Textur
 pub struct VguiAssetBank {
     pub client_palette: ClientPalette,
     pub steam_icon: Option<TextureHandle>,
-    /// Retail `gfx/vgui/icntlk_pl.tga` local microphone indicator (`CVoiceStatus`).
+    /// Retail `gfx/vgui/icntlk_pl.tga` (`32x32`) local microphone indicator
+    /// (`client.dll` `0x10038188` `CVoiceStatusHud::Init`).
     pub voice_local_icon: Option<TextureHandle>,
-    /// Retail `gfx/vgui/icntlk_sv.tga` remote speaker plate icon (`CVoiceStatus`).
+    /// Retail `gfx/vgui/speaker4.tga` (`16x16`) remote speaker plate icon
+    /// (`client.dll` `0x10037d48` `VoiceVGUILabel::ApplySchemeSettings`), falling back to
+    /// `gfx/vgui/icntlk_sv.tga` only if `speaker4.tga` is absent from VFS.
     pub voice_speaker_icon: Option<TextureHandle>,
 }
 
@@ -80,7 +83,8 @@ impl VguiAssetBank {
             .or_else(|| load_tga_nearest("platform/resource/icon_steam.tga", "vgui_icon_steam"))
             .or_else(|| load_brand_logo_texture(ctx, "vgui_cs16rs_icon"));
         let voice_local_icon = load_tga_nearest("gfx/vgui/icntlk_pl.tga", "vgui_icntlk_pl");
-        let voice_speaker_icon = load_tga_nearest("gfx/vgui/icntlk_sv.tga", "vgui_icntlk_sv");
+        let voice_speaker_icon = load_tga_nearest("gfx/vgui/speaker4.tga", "vgui_speaker4")
+            .or_else(|| load_tga_nearest("gfx/vgui/icntlk_sv.tga", "vgui_icntlk_sv"));
         Self {
             client_palette,
             steam_icon,
@@ -194,29 +198,17 @@ pub fn show_tracker_window_ordered(
                     } else {
                         palette.base_text
                     };
-                    let marlett_ok = cfg.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"))
-                        && tracker_fonts.resolve("Marlett", screen_h).is_some()
-                        && runtime
-                            .font_atlas
-                            .paint_text(
-                                ui.painter(),
-                                ctx,
-                                cfg.vfs,
-                                &tracker_fonts,
-                                "tracker",
-                                "Marlett",
-                                screen_h,
-                                btn_rect,
-                                "r",
-                                x_col,
-                                VguiTextDrawOpts {
-                                    align: TextAlignment::Center,
-                                    process_hotkey: false,
-                                    proportional_scale: false,
-                                },
-                            )
-                            .x
-                            > 0.0;
+                    let marlett_ok = crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                        ui.painter(),
+                        ctx,
+                        runtime,
+                        cfg.vfs,
+                        screen_h,
+                        1.0,
+                        btn_rect,
+                        cs_assets::vgui_font::MarlettGlyph::CLOSE,
+                        x_col,
+                    );
                     if !marlett_ok {
                         let c = btn_rect.center();
                         let s = Stroke::new(1.5, x_col);

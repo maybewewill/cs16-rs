@@ -3590,7 +3590,45 @@ pub fn team_color(team: &str) -> Color32 {
     }
 }
 
-/// Compact GoldSrc-style bottom-right voice speaker plates (`CVoiceStatus`).
+/// Alpha byte passed by `CVoiceStatusHud::UpdateSpeakerStatus` (`client.dll 0x100388d7: 0xb4`)
+/// to `VoiceVGUILabel::SetBgColor(r, g, b, 180)`.
+pub const VOICE_BG_ALPHA: u8 = 180;
+/// Minimum vertical row pitch in `CVoiceStatusHud::RepositionLabels`
+/// (`client.dll 0x1003849e..0x100384ac`: `cmp eax, 0x20; cmovl eax, ecx`).
+pub const VOICE_LABEL_MIN_HEIGHT: f32 = 32.0;
+/// Vertical spacing added between consecutive speaker plates
+/// (`client.dll 0x100384eb`: `add ecx, 2`).
+pub const VOICE_LABEL_GAP: f32 = 2.0;
+/// Right margin of speaker plates (`client.dll 0x100384b9`: `ScreenWidth - wide - 8`).
+pub const VOICE_LABEL_RIGHT_MARGIN: f32 = 8.0;
+/// Right margin of the local microphone indicator
+/// (`client.dll 0x10038727`: `ScreenWidth - icon_w - 10`).
+pub const VOICE_LOCAL_RIGHT_MARGIN: f32 = 10.0;
+
+/// Retail `CCStrikeVoiceStatusHelper::GetAckIconHeight` (`client.dll 0x10050270`):
+/// `gHUD.m_iFontHeight * 3 + 6`, where `m_iFontHeight` is the height of `number_0` in
+/// `sprites/hud.txt` (`25` at `>= 640`, `20` at `< 640`).
+pub fn voice_ack_icon_height(screen_width: f32, hud_font_height: Option<f32>) -> f32 {
+    let font_h = hud_font_height
+        .filter(|h| *h > 0.0)
+        .unwrap_or(if screen_width < 640.0 { 20.0 } else { 25.0 });
+    font_h * 3.0 + 6.0
+}
+
+/// Retail `CVoiceStatusHud` remote speaker plate background color:
+/// `CCStrikeVoiceStatusHelper::GetPlayerTextColor` (`client.dll 0x100501a0` + `0x100b1940`)
+/// reads `ClientScheme.res` `"team0"` (`204,204,204`), `"team1"` (`255,64,64`), `"team2"`
+/// (`153,204,255`) and `UpdateSpeakerStatus` (`0x100388d7`) applies alpha `180` (`0xb4`).
+pub fn voice_team_bg_color(team: Option<&str>) -> Color32 {
+    let rgb = match team {
+        Some("CT") => TEAM_CT_COLOR,
+        Some("TERRORIST") => TEAM_T_COLOR,
+        _ => CHAT_SPEC_COLOR,
+    };
+    Color32::from_rgba_unmultiplied(rgb.r(), rgb.g(), rgb.b(), VOICE_BG_ALPHA)
+}
+
+/// Retail CS 1.6 `CVoiceStatusHud` voice indicators without VFS textures (fallback entry point).
 pub fn draw_voice_speakers(
     ctx: &egui::Context,
     names: &BTreeMap<u8, String>,
@@ -3609,8 +3647,7 @@ pub fn draw_voice_speakers(
     );
 }
 
-/// Retail CS 1.6 `CVoiceStatus` speaker plates using `gfx/vgui/icntlk_pl.tga` (local talk icon)
-/// and `gfx/vgui/icntlk_sv.tga` (remote speaker icon) with team-colored names.
+/// Convenience wrapper over [`draw_voice_speakers_retail`] for callers without a [`VguiRuntime`].
 #[allow(clippy::too_many_arguments)]
 pub fn draw_voice_speakers_vgui(
     ctx: &egui::Context,
@@ -3618,107 +3655,198 @@ pub fn draw_voice_speakers_vgui(
     teams: &BTreeMap<u8, String>,
     speakers: &[u8],
     local_talking: bool,
-    local_team: Option<&str>,
+    _local_team: Option<&str>,
     local_icon: Option<&TextureHandle>,
     speaker_icon: Option<&TextureHandle>,
+) {
+    draw_voice_speakers_retail(
+        ctx,
+        names,
+        teams,
+        speakers,
+        local_talking,
+        local_icon,
+        speaker_icon,
+        None,
+        None,
+        None,
+    );
+}
+
+/// Retail CS 1.6 `CVoiceStatusHud` (`client.dll 0x10038410..0x10038910`, `0x10037d10..0x10037d5e`,
+/// `0x100501a0..0x1005027f`):
+/// - Remote speakers (`VoiceVGUILabel`): stacked downward from `ScreenHeight / 2`, right-aligned
+///   at `ScreenWidth - wide - 8`, translucent team-colored fill (`alpha = 180`, no border),
+///   untinted `gfx/vgui/speaker4.tga` (`16x16`) + `2px` pre-offset + white `ClientScheme`
+///   `"Default"` text (`"%ls   "`), vertical step `max(content_h, 32) + 2`.
+/// - Local transmit icon (`LocalPlayerIcon`): independent bottom-right anchor at
+///   `(ScreenWidth - icon_w - 10, ScreenHeight - (m_iFontHeight * 3 + 6) - icon_h)` drawing
+///   untinted `gfx/vgui/icntlk_pl.tga` (`32x32`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_voice_speakers_retail(
+    ctx: &egui::Context,
+    names: &BTreeMap<u8, String>,
+    teams: &BTreeMap<u8, String>,
+    speakers: &[u8],
+    local_talking: bool,
+    local_icon: Option<&TextureHandle>,
+    speaker_icon: Option<&TextureHandle>,
+    hud_font_height: Option<f32>,
+    mut vgui_rt: Option<&mut VguiRuntime>,
+    vfs: Option<&Vfs>,
 ) {
     if !local_talking && speakers.is_empty() {
         return;
     }
     let screen = ctx.content_rect();
+    let screen_h = screen.height().round().max(480.0) as u32;
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("cs16_voice_speakers"),
     ));
-    let bg = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
-    let mut y = (screen.bottom() - 120.0).floor();
 
-    // Remote speaker plates: `icntlk_sv.tga` + team-colored player name.
-    for &slot in speakers.iter().rev().take(6) {
-        let label = names
+    // Remote speaker plates: `CVoiceStatusHud::RepositionLabels` (`0x10038410`).
+    let mut y = screen.top() + ((screen.height().round() as i32) / 2) as f32;
+    for &slot in speakers {
+        let base_label = names
             .get(&slot)
+            .filter(|s| !s.is_empty())
             .cloned()
             .unwrap_or_else(|| format!("Player #{slot}"));
-        let team_col = teams
-            .get(&slot)
-            .map(|t| team_color(t))
-            .unwrap_or(HUD_AMBER);
-        let border = Color32::from_rgba_unmultiplied(team_col.r(), team_col.g(), team_col.b(), 140);
-        let rect = Rect::from_min_size(
-            Pos2::new((screen.right() - 190.0).floor(), (y - 24.0).floor()),
-            Vec2::new(176.0, 22.0),
-        );
-        painter.rect(
-            rect,
-            egui::CornerRadius::ZERO,
-            bg,
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-        let text_left = if let Some(tex) = speaker_icon {
-            let icon_rect = Rect::from_min_size(
-                Pos2::new(rect.left() + 3.0, rect.top() + 2.0),
-                Vec2::new(18.0, 18.0),
-            );
-            painter.image(
-                tex.id(),
-                icon_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                team_col,
-            );
-            icon_rect.right() + 5.0
-        } else {
-            rect.left() + 8.0
-        };
-        let pos = Pos2::new(text_left, rect.center().y.floor());
-        crate::ui::vgui2::fallback_text::paint_shadowed(
-            &painter,
-            ctx,
-            egui::Align2::LEFT_CENTER,
-            pos,
-            &label,
-            13.0,
-            team_col,
-        );
-        y -= 26.0;
-    }
+        // `CVoiceLabel::UpdateText` (`0x100cbf00`): `L"%ls   "` (three trailing spaces).
+        let padded_text = format!("{base_label}   ");
+        let bg = voice_team_bg_color(teams.get(&slot).map(String::as_str));
 
-    // Local microphone transmit indicator (`gfx/vgui/icntlk_pl.tga`).
-    if local_talking {
-        let tint = local_team.map(team_color).unwrap_or(HUD_AMBER);
-        if let Some(tex) = local_icon {
-            let icon_sz = 32.0;
+        let (icon_w, icon_h) = speaker_icon.map_or((0.0, 0.0), |t| {
+            let [w, h] = t.size();
+            (w as f32, h as f32)
+        });
+        let text_sz = if let Some(rt) = vgui_rt.as_deref_mut() {
+            let client_fonts = rt.client_scheme.fonts.clone();
+            rt.font_atlas.measure_text_scaled(
+                ctx,
+                vfs,
+                &client_fonts,
+                "client",
+                "Default",
+                screen_h,
+                &padded_text,
+                false,
+            )
+        } else {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    padded_text.clone(),
+                    egui::FontId::proportional(13.0),
+                    Color32::WHITE,
+                )
+                .size()
+            })
+        };
+
+        // `VoiceVGUILabel::ApplySchemeSettings` (`0x10037d2f`): `SetImagePreOffset(1, 2)` and
+        // VGUI2 `Label` horizontal text inset (`3px`).
+        let pre_offset = if speaker_icon.is_some() { 2.0 } else { 0.0 };
+        let text_inset_x = 3.0;
+        let content_w = (text_inset_x + icon_w + pre_offset + text_sz.x + text_inset_x)
+            .ceil()
+            .max(32.0);
+        let content_h = icon_h.max(text_sz.y).ceil().max(16.0);
+        let step_h = content_h.max(VOICE_LABEL_MIN_HEIGHT);
+
+        let x = (screen.right() - content_w - VOICE_LABEL_RIGHT_MARGIN).floor();
+        let rect = Rect::from_min_size(Pos2::new(x, y.floor()), Vec2::new(content_w, content_h));
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, bg);
+
+        let text_left = if let Some(tex) = speaker_icon {
+            let icon_y = (rect.top() + (rect.height() - icon_h) * 0.5).floor();
             let icon_rect = Rect::from_min_size(
-                Pos2::new((screen.right() - 14.0 - icon_sz).floor(), (y - icon_sz).floor()),
-                Vec2::new(icon_sz, icon_sz),
+                Pos2::new(rect.left() + text_inset_x, icon_y),
+                Vec2::new(icon_w, icon_h),
             );
             painter.image(
                 tex.id(),
                 icon_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                tint,
+                Color32::WHITE,
             );
+            icon_rect.right() + pre_offset
         } else {
-            let border = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 140);
-            let rect = Rect::from_min_size(
-                Pos2::new((screen.right() - 110.0).floor(), (y - 22.0).floor()),
-                Vec2::new(96.0, 20.0),
+            rect.left() + text_inset_x
+        };
+
+        // `UpdateSpeakerStatus` (`0x100388b7`): `SetFgColor(255, 255, 255, 255)`.
+        if let Some(rt) = vgui_rt.as_deref_mut() {
+            let client_fonts = rt.client_scheme.fonts.clone();
+            let text_rect = Rect::from_min_max(
+                Pos2::new(text_left, rect.top()),
+                Pos2::new(rect.right(), rect.bottom()),
             );
-            painter.rect(
-                rect,
-                egui::CornerRadius::ZERO,
-                bg,
-                Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
-            crate::ui::vgui2::fallback_text::paint_shadowed(
+            rt.font_atlas.paint_text(
                 &painter,
                 ctx,
-                egui::Align2::CENTER_CENTER,
-                rect.center(),
-                "VOICE",
-                12.0,
-                tint,
+                vfs,
+                &client_fonts,
+                "client",
+                "Default",
+                screen_h,
+                text_rect,
+                &padded_text,
+                Color32::WHITE,
+                VguiTextDrawOpts {
+                    align: TextAlignment::West,
+                    process_hotkey: false,
+                    proportional_scale: false,
+                },
+            );
+        } else {
+            painter.text(
+                Pos2::new(text_left, rect.center().y.floor()),
+                egui::Align2::LEFT_CENTER,
+                &padded_text,
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+        }
+
+        y += step_h + VOICE_LABEL_GAP;
+    }
+
+    // Local microphone transmit indicator: `CVoiceStatusHud::UpdateSpeakerStatus` (`entindex == -2`,
+    // `client.dll 0x100386e5..0x1003875f`).
+    if local_talking {
+        let ack_h = voice_ack_icon_height(screen.width(), hud_font_height);
+        if let Some(tex) = local_icon {
+            let [w, h] = tex.size();
+            let icon_w = w as f32;
+            let icon_h = h as f32;
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(
+                    (screen.right() - icon_w - VOICE_LOCAL_RIGHT_MARGIN).floor(),
+                    (screen.bottom() - ack_h - icon_h).floor(),
+                ),
+                Vec2::new(icon_w, icon_h),
+            );
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            // Headless / asset-absent fallback at the exact retail `32x32` anchor (no ASCII tags).
+            let icon_sz = 32.0;
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(
+                    (screen.right() - icon_sz - VOICE_LOCAL_RIGHT_MARGIN).floor(),
+                    (screen.bottom() - ack_h - icon_sz).floor(),
+                ),
+                Vec2::new(icon_sz, icon_sz),
+            );
+            painter.rect_filled(
+                icon_rect,
+                egui::CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(255, 160, 0, VOICE_BG_ALPHA),
             );
         }
     }
@@ -4485,67 +4613,124 @@ mod tests {
     }
 
     #[test]
-    fn gap_188_voice_plates_render_icntlk_tga_icons_and_team_colors_without_ascii_tags() {
+    fn gap_188_voice_plates_match_client_dll_layout_colors_and_untinted_icons() {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
-        let img = egui::ColorImage::filled([32, 32], Color32::WHITE);
-        let pl_tex = ctx.load_texture("test_icntlk_pl", img.clone(), egui::TextureOptions::NEAREST);
-        let sv_tex = ctx.load_texture("test_icntlk_sv", img, egui::TextureOptions::NEAREST);
+        let pl_img = egui::ColorImage::filled([32, 32], Color32::WHITE);
+        let spk_img = egui::ColorImage::filled([16, 16], Color32::WHITE);
+        let pl_tex = ctx.load_texture("test_icntlk_pl", pl_img, egui::TextureOptions::NEAREST);
+        let spk_tex = ctx.load_texture("test_speaker4", spk_img, egui::TextureOptions::NEAREST);
 
         let mut names = BTreeMap::new();
         names.insert(1u8, "Alpha".to_string());
         names.insert(2u8, "Bravo".to_string());
+        names.insert(3u8, "Spec".to_string());
         let mut teams = BTreeMap::new();
         teams.insert(1u8, "CT".to_string());
         teams.insert(2u8, "TERRORIST".to_string());
+        teams.insert(3u8, "SPECTATOR".to_string());
 
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
         });
-        draw_voice_speakers_vgui(
+        draw_voice_speakers_retail(
             &ctx,
             &names,
             &teams,
-            &[1, 2],
+            &[1, 2, 3],
             true,
-            Some("CT"),
             Some(&pl_tex),
-            Some(&sv_tex),
+            Some(&spk_tex),
+            Some(25.0),
+            None,
+            None,
         );
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
 
-        let mut saw_pl_tex = false;
-        let mut saw_sv_ct = false;
-        let mut saw_sv_t = false;
+        let mut plate_rects: Vec<(Rect, Color32)> = Vec::new();
+        let mut local_icon_rect: Option<Rect> = None;
+        let mut speaker_icon_rects: Vec<Rect> = Vec::new();
+        let mut texts: Vec<(String, Color32)> = Vec::new();
+
         for clipped in &out.shapes {
-            if let egui::epaint::Shape::Mesh(m) = &clipped.shape {
-                if m.texture_id == pl_tex.id() {
-                    saw_pl_tex = true;
+            match &clipped.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    assert_eq!(
+                        r.stroke,
+                        Stroke::NONE,
+                        "retail VoiceVGUILabel has no border stroke"
+                    );
+                    plate_rects.push((r.rect, r.fill));
                 }
-                if m.texture_id == sv_tex.id() {
-                    if m.vertices.iter().any(|v| v.color == TEAM_CT_COLOR) {
-                        saw_sv_ct = true;
-                    }
-                    if m.vertices.iter().any(|v| v.color == TEAM_T_COLOR) {
-                        saw_sv_t = true;
+                egui::epaint::Shape::Mesh(m) => {
+                    assert!(
+                        m.vertices.iter().all(|v| v.color == Color32::WHITE),
+                        "retail icntlk_pl / speaker4 icons must be drawn untinted (WHITE)"
+                    );
+                    let bounds = m.calc_bounds();
+                    if m.texture_id == pl_tex.id() {
+                        local_icon_rect = Some(bounds);
+                    } else if m.texture_id == spk_tex.id() {
+                        speaker_icon_rects.push(bounds);
                     }
                 }
-            }
-            if let egui::epaint::Shape::Text(t) = &clipped.shape {
-                let s = t.galley.text();
-                assert!(!s.contains("[MIC]"), "must not draw ASCII [MIC]: {s}");
-                assert!(!s.contains("[VOICE]"), "must not draw ASCII [VOICE]: {s}");
+                egui::epaint::Shape::Text(t) => {
+                    let s = t.galley.text().to_string();
+                    assert!(!s.contains("[MIC]"), "must not draw ASCII [MIC]: {s}");
+                    assert!(!s.contains("[VOICE]"), "must not draw ASCII [VOICE]: {s}");
+                    let col = t
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|sec| sec.format.color)
+                        .unwrap_or(t.override_text_color.unwrap_or(Color32::TRANSPARENT));
+                    texts.push((s, col));
+                }
+                _ => {}
             }
         }
-        assert!(saw_pl_tex, "local talking must draw icntlk_pl texture");
-        assert!(saw_sv_ct, "CT speaker must tint icntlk_sv with TEAM_CT_COLOR");
-        assert!(saw_sv_t, "T speaker must tint icntlk_sv with TEAM_T_COLOR");
+
+        // Retail `CVoiceStatusHud::RepositionLabels` (`client.dll 0x10038410..0x10038506`):
+        // 3 plates stacked downward from ScreenHeight/2 = 384, right-aligned at 1024 - 8 = 1016,
+        // vertical pitch max(tall, 32) + 2 = 34, team bg alpha 180 (`0xb4`).
+        assert_eq!(plate_rects.len(), 3);
+        assert_eq!(plate_rects[0].0.top(), 384.0);
+        assert_eq!(plate_rects[1].0.top(), 384.0 + 34.0);
+        assert_eq!(plate_rects[2].0.top(), 384.0 + 68.0);
+        for (rect, _) in &plate_rects {
+            assert_eq!(rect.right(), 1024.0 - 8.0);
+        }
+        assert_eq!(plate_rects[0].1, voice_team_bg_color(Some("CT")));
+        assert_eq!(plate_rects[1].1, voice_team_bg_color(Some("TERRORIST")));
+        assert_eq!(plate_rects[2].1, voice_team_bg_color(Some("SPECTATOR")));
+        assert_eq!(plate_rects[0].1, Color32::from_rgba_unmultiplied(153, 204, 255, 180));
+        assert_eq!(plate_rects[1].1, Color32::from_rgba_unmultiplied(255, 64, 64, 180));
+        assert_eq!(plate_rects[2].1, Color32::from_rgba_unmultiplied(204, 204, 204, 180));
+
+        // Untinted 16x16 speaker4 icons + white text with 3 trailing spaces (`0x100cbf00`).
+        assert_eq!(speaker_icon_rects.len(), 3);
+        for r in &speaker_icon_rects {
+            assert_eq!(r.size(), Vec2::new(16.0, 16.0));
+        }
+        assert_eq!(texts.len(), 3);
+        assert_eq!(texts[0], ("Alpha   ".to_string(), Color32::WHITE));
+        assert_eq!(texts[1], ("Bravo   ".to_string(), Color32::WHITE));
+        assert_eq!(texts[2], ("Spec   ".to_string(), Color32::WHITE));
+
+        // Retail `LocalPlayerIcon` (`0x1003871e..0x10038743`, `GetAckIconHeight` `0x10050270`):
+        // x = 1024 - 32 - 10 = 982, y = 768 - (25 * 3 + 6) - 32 = 655.
+        let local_r = local_icon_rect.expect("local talking must draw icntlk_pl texture");
+        assert_eq!(local_r.min, Pos2::new(982.0, 655.0));
+        assert_eq!(local_r.size(), Vec2::new(32.0, 32.0));
+        assert_eq!(voice_ack_icon_height(640.0, None), 81.0);
+        assert_eq!(voice_ack_icon_height(320.0, None), 66.0);
     }
 
     #[test]
-    fn gap_188_retail_vgui_asset_bank_loads_icntlk_tga() {
+    fn gap_188_retail_vgui_asset_bank_loads_icntlk_pl_and_speaker4_tga() {
         let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
             assert!(
                 std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
@@ -4556,13 +4741,52 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let bank = crate::ui::vgui_assets::VguiAssetBank::load(&ctx, Some(&vfs));
-        assert!(
-            bank.voice_local_icon.is_some(),
-            "retail VFS must load gfx/vgui/icntlk_pl.tga"
+        let local = bank
+            .voice_local_icon
+            .as_ref()
+            .expect("retail VFS must load gfx/vgui/icntlk_pl.tga");
+        assert_eq!(local.size(), [32, 32], "retail icntlk_pl.tga is 32x32");
+        let speaker = bank
+            .voice_speaker_icon
+            .as_ref()
+            .expect("retail VFS must load gfx/vgui/speaker4.tga");
+        assert_eq!(speaker.size(), [16, 16], "retail speaker4.tga is 16x16");
+
+        // Drive the full production `draw_voice_speakers_retail` path with retail VFS + VguiRuntime
+        // (`ClientScheme.res` `"Default"` font + `speaker4.tga` + `icntlk_pl.tga`).
+        let mut rt = VguiRuntime::new();
+        rt.load_scheme_fonts(&vfs);
+        let mut names = BTreeMap::new();
+        names.insert(1u8, "RetailPlayer".to_string());
+        let mut teams = BTreeMap::new();
+        teams.insert(1u8, "CT".to_string());
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_retail(
+            &ctx,
+            &names,
+            &teams,
+            &[1],
+            true,
+            Some(local),
+            Some(speaker),
+            Some(25.0),
+            Some(&mut rt),
+            Some(&vfs),
         );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        let mesh_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+            .count();
         assert!(
-            bank.voice_speaker_icon.is_some(),
-            "retail VFS must load gfx/vgui/icntlk_sv.tga"
+            mesh_count >= 3,
+            "retail voice HUD must emit textured quads for speaker4, ClientScheme text, and icntlk_pl; got {mesh_count}"
         );
     }
 }
