@@ -47,8 +47,9 @@ use crate::render::particles::{BeamSystem, ParticleSystem};
 use crate::render::scene::{
     BrushCollider, EF_NODRAW, EntRenderMode, ModelHandle, ModelKind, ModelRegistry,
     RENDERFX_DEAD_PLAYER, RenderEntity, SOLID_BSP, SceneFrame, ViewBasis,
-    collect_opaque_brush_colliders, collect_solid_brush_colliders, trace_brush_collider,
-    trace_glow_occlusion, trace_studio_shadow, world_to_brush_local,
+    collect_opaque_brush_colliders, trace_brush_collider,
+    collect_glow_studio_boxes, trace_glow_occlusion_with_studio, trace_retail_shadow,
+    world_to_brush_local,
 };
 use crate::view_effects::{
     BobParams, BobState, StairSmoothState, ViewModelLagState, calc_roll, calc_screen_shake,
@@ -199,6 +200,8 @@ pub struct ViewInputs {
     pub right_hand: bool,
     /// `r_drawviewmodel`.
     pub draw_viewmodel: bool,
+    /// `r_traceglow`: glow sprites are occluded by studio models as well.
+    pub trace_glow: bool,
     /// `CL_IsThirdPerson`: the camera is behind the player, who is drawn (with the `p_` weapon).
     pub third_person: bool,
     /// The fov when the server does not send one.
@@ -243,6 +246,7 @@ impl Default for ViewInputs {
             frametime: 0.016,
             right_hand: true,
             draw_viewmodel: true,
+            trace_glow: false,
             third_person: false,
             default_fov: 90.0,
             viewmodel_fov: 90.0,
@@ -907,7 +911,8 @@ pub struct ViewBuilder {
     puff_clock: f64,
     puff_step_acc: f64,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
-    shadow_origins_scratch: Vec<Vec3>,
+    /// `(origin, quad scale)`: 20 for a player, 12 for a hostage.
+    shadow_origins_scratch: Vec<(Vec3, f32)>,
     player_model_handles: [Option<ModelHandle>; 32],
     player_model_extra: Vec<(u8, ModelHandle)>,
     player_model_path_buf: String,
@@ -2328,7 +2333,8 @@ impl ViewBuilder {
                     CoreModelKind::Studio => {
                         out.stats.studio += 1;
                         if is_shadow_eligible(e, &r, &self.models, &fx.hud.players) {
-                            self.shadow_origins_scratch.push(e.origin);
+                            self.shadow_origins_scratch
+                                .push((e.origin, if r.player { 20.0 } else { 12.0 }));
                         }
                         if r.player
                             && r.renderfx != RENDERFX_DEAD_PLAYER
@@ -2374,18 +2380,20 @@ impl ViewBuilder {
             }
         }
         let mut added_tempent_client_model = self.client_models.len() != prev_client_models;
+        // client.dll `0x10067440`: the ground shadow is the `ShadowIdx` sprite on a quad; with
+        // no `ShadowIdx` yet (or `cl_shadows 0`) nothing is drawn.
         if cvars.cl_shadows
             && !self.shadow_origins_scratch.is_empty()
             && let Some(world) = self.collision.as_deref()
+            && let Some(sprite) = self.models.resolve(fx.hud.shadow_index)
         {
-            let solid_colliders = collect_solid_brush_colliders(&out.scene.entities, &self.models);
-            for &origin in &self.shadow_origins_scratch {
-                if let Some(sh) = trace_studio_shadow(world, &solid_colliders, origin, 18.0) {
+            for &(origin, scale) in &self.shadow_origins_scratch {
+                if let Some(sh) = trace_retail_shadow(world, origin, scale, sprite) {
                     out.scene.shadows.push(sh);
                 }
             }
         }
-        self.apply_glow_occlusion(&mut out.scene);
+        self.apply_glow_occlusion(&mut out.scene, inputs.trace_glow);
 
         // Effects that are not entries of the pool (O(1) flat position lookup).
         let positions = &out.entity_positions;
@@ -3866,7 +3874,7 @@ impl ViewBuilder {
     /// Suppress `EntRenderMode::Glow` entities and `TE_GLOWSPRITE` tempents occluded by world BSP
     /// or opaque `SOLID_BSP` brush entities (`R_SpriteGlowBlend`, `ref/gl/gl_sprite.c:220-242`,
     /// read 2026-11-25).
-    fn apply_glow_occlusion(&self, scene: &mut SceneFrame) {
+    fn apply_glow_occlusion(&self, scene: &mut SceneFrame, trace_glow: bool) {
         let Some(world) = self.collision.as_deref() else {
             return;
         };
@@ -3879,10 +3887,17 @@ impl ViewBuilder {
         }
         let colliders = collect_opaque_brush_colliders(&scene.entities, &self.models);
         let eye = scene.view.origin;
+        // `r_traceglow 1` (hw.dll `0x101fa870` traces with flags 4 instead of 5): studio
+        // models block the line of sight too.
+        let studio = if trace_glow {
+            collect_glow_studio_boxes(&scene.entities, eye)
+        } else {
+            Vec::new()
+        };
         for e in &mut scene.entities {
             if e.rendermode == EntRenderMode::Glow
                 && (e.effects & EF_NODRAW) == 0
-                && trace_glow_occlusion(world, &colliders, eye, e.origin)
+                && trace_glow_occlusion_with_studio(world, &colliders, &studio, eye, e.origin)
             {
                 e.renderamt = 0;
                 e.effects |= EF_NODRAW;

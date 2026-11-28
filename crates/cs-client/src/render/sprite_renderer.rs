@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use cs_assets::spr::{GoldSrcSprite, SpriteType};
-use cs_pm::collision::WorldCollision;
 use cs_vfs::Vfs;
 use glam::Mat4;
 use tracing::warn;
@@ -15,8 +14,8 @@ use wgpu::util::DeviceExt;
 
 use crate::render::lighting::{TextureFilterMode, create_sampler, upload_rgba_texture_mipmapped};
 use crate::render::scene::{
-    BrushCollider, EntRenderMode, ModelRegistry, SpriteDraw, ViewBasis, glow_blend, sprite_axes,
-    sprite_quad, trace_glow_occlusion,
+    EntRenderMode, ModelRegistry, SpriteAxes, SpriteDraw, ViewBasis, glow_blend, sprite_axes,
+    sprite_quad,
 };
 
 #[repr(C)]
@@ -545,8 +544,6 @@ impl SpriteRenderer {
         paths: &[Option<&str>],
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.prepare_iter(
             device,
@@ -555,8 +552,6 @@ impl SpriteRenderer {
             draws.iter().zip(paths.iter().copied()),
             view,
             params,
-            collision,
-            brush_colliders,
         )
     }
 
@@ -570,8 +565,6 @@ impl SpriteRenderer {
         models: &ModelRegistry,
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.prepare_iter(
             device,
@@ -582,8 +575,6 @@ impl SpriteRenderer {
                 .map(|d| (d, models.get(d.model).map(|e| e.name.as_str()))),
             view,
             params,
-            collision,
-            brush_colliders,
         )
     }
 
@@ -596,8 +587,6 @@ impl SpriteRenderer {
         items: impl Iterator<Item = (&'a SpriteDraw, Option<&'a str>)>,
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.scratch_verts.clear();
         self.prepared_batches.clear();
@@ -605,12 +594,6 @@ impl SpriteRenderer {
 
         for (d, path) in items {
             let Some(path) = path else { continue };
-            if d.mode == EntRenderMode::Glow
-                && let Some(world) = collision
-                && trace_glow_occlusion(world, brush_colliders, view.origin, d.origin)
-            {
-                continue;
-            }
             let Some(sprite_idx) = self.ensure_loaded(device, queue, vfs, path) else {
                 continue;
             };
@@ -626,22 +609,44 @@ impl SpriteRenderer {
                 continue;
             };
             let frame = &spr.frames[frame_idx];
-            let Some(axes) = sprite_axes(spr.sprite_type, d.origin, d.angles, view) else {
-                continue;
+            let axes = if d.quad.is_some() {
+                SpriteAxes {
+                    origin: d.origin,
+                    right: glam::Vec3::X,
+                    up: glam::Vec3::Z,
+                }
+            } else {
+                let Some(axes) = sprite_axes(spr.sprite_type, d.origin, d.angles, view) else {
+                    continue;
+                };
+                axes
             };
             let mut scale = d.scale;
             let mut alpha = d.blend;
             if d.mode == EntRenderMode::Glow {
-                let (brightness_mul, scale_mul) =
-                    glow_blend((d.origin - view.origin).length(), d.renderfx);
-                alpha *= brightness_mul;
-                scale *= scale_mul;
+                // The line-of-sight trace ran once already, when the scene was built
+                // (`ViewBuilder::apply_glow_occlusion`): occluded glows never get here.
+                let glow = glow_blend((d.origin - view.origin).length(), d.renderfx, d.blend);
+                alpha *= glow.brightness;
+                if let Some(glow_scale) = glow.scale {
+                    // `R_DrawSpriteModel` (hw.dll `0x10242cb0`) takes `scale <= 0` as 1.
+                    scale = if glow_scale > 0.0 { glow_scale } else { 1.0 };
+                }
                 if alpha <= 0.01 {
                     continue;
                 }
             }
             let color = [d.color[0], d.color[1], d.color[2], alpha];
-            let quad = sprite_quad(&axes, frame.left, frame.right, frame.up, frame.down, scale);
+            let quad = match d.quad {
+                // The corners go round the quad; the sprite covers all of it.
+                Some(c) => [
+                    (c[0], [0.0, 1.0]),
+                    (c[1], [0.0, 0.0]),
+                    (c[2], [1.0, 0.0]),
+                    (c[3], [1.0, 1.0]),
+                ],
+                None => sprite_quad(&axes, frame.left, frame.right, frame.up, frame.down, scale),
+            };
             let first_vertex = self.scratch_verts.len() as u32;
             for i in [0usize, 1, 2, 0, 2, 3] {
                 self.scratch_verts.push(SpriteVertex {
@@ -854,6 +859,7 @@ mod tests {
                 distance_sq: 10_000.0 - (i as f32),
                 rank: 0,
                 attachment_anchor: None,
+                quad: None,
             })
             .collect();
         let paths: Vec<Option<&str>> = vec![Some("sprites/gas_puff_01.spr"); 45];
@@ -875,8 +881,6 @@ mod tests {
             &paths,
             &view,
             &params,
-            None,
-            &[],
         );
         assert_eq!(prep.sprite_count(), 45);
         assert_eq!(
@@ -1040,6 +1044,7 @@ mod gap_143_tests {
             distance_sq: 1.0,
             rank: 0,
             attachment_anchor: None,
+            quad: None,
         };
         let mut shown = |frame: f32, time: f32| {
             let params = SpritePassParams {
@@ -1060,8 +1065,6 @@ mod gap_143_tests {
                 &paths,
                 &view,
                 &params,
-                None,
-                &[],
             );
             assert_eq!(prep.sprite_count(), 1);
             renderer.prepared_batches[0].frame

@@ -1124,7 +1124,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         r_decals: decal_limit,
         wave_height,
         debug_mode,
-        time_sec,
+        time_sec: cs_client::render::scene::effective_render_time(
+            scene.as_ref().map(|s| s.time),
+            time_sec,
+        ),
         fog,
     };
 

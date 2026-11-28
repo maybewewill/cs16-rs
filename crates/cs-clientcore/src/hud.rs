@@ -495,6 +495,9 @@ pub struct HudState {
     pub intermission: bool,
     /// `cl.intermission`: 0 none, 1 `svc_intermission`, 2 `svc_finale`, 3 `svc_cutscene`.
     pub intermission_kind: u8,
+    /// `ShadowIdx` (client.dll `0x10051cd0` stores it in `dword_1012E974`): the model index of
+    /// `sprites/shadow_circle.spr` the ground shadow quads are drawn with; `0` until it arrives.
+    pub shadow_index: i32,
 }
 
 impl Default for HudState {
@@ -581,6 +584,7 @@ impl Default for HudState {
             initialized: false,
             hud_resets: 0,
             intermission: false,
+            shadow_index: 0,
             intermission_kind: 0,
         }
     }
@@ -1251,10 +1255,10 @@ impl HudState {
             | CsUserMsg::Spectator { .. }
             | CsUserMsg::Hltv { .. }
             | CsUserMsg::ADStop
-            | CsUserMsg::ShadowIdx(_)
             | CsUserMsg::TaskTime { .. }
             | CsUserMsg::BotVoice { .. }
             | CsUserMsg::Location { .. } => {}
+            CsUserMsg::ShadowIdx(index) => self.shadow_index = *index,
             CsUserMsg::Unknown { name, payload } => match name.as_str() {
                 "Geiger" => {
                     if let Some(&range) = payload.first() {
@@ -2756,6 +2760,15 @@ mod gap_256_tests {
         assert!(h.intermission);
         assert_eq!(h.intermission_kind, 3);
         assert_eq!(h.center_print.as_deref(), Some("meanwhile"));
+    }
+
+    #[test]
+    fn gap_150_shadow_idx_stores_the_sprite_model_index() {
+        // client.dll `0x10051cd0` keeps the `ShadowIdx` value in `dword_1012E974`.
+        let mut h = HudState::default();
+        assert_eq!(h.shadow_index, 0);
+        h.user_message(1, &CsUserMsg::ShadowIdx(14), 1.0);
+        assert_eq!(h.shadow_index, 14);
     }
 
     #[test]

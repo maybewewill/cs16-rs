@@ -2415,7 +2415,7 @@ impl MdlRenderer {
             return;
         }
         self.scratch_shadow_verts.clear();
-        for s in shadows {
+        for s in shadows.iter().filter(|s| s.sprite.is_none()) {
             push_shadow_disc_vertices(s, &mut self.scratch_shadow_verts);
         }
         self.shadow_vertex_count = self.scratch_shadow_verts.len() as u32;
@@ -2946,6 +2946,8 @@ mod tests {
             normal: Vec3::Z,
             radius: 18.0,
             alpha: 0.45,
+            sprite: None,
+            quad: [Vec3::ZERO; 4],
         };
         let verts = build_shadow_disc_vertices(&shadow);
         assert_eq!(verts.len(), 24);

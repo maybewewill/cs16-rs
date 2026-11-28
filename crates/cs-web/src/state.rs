@@ -2336,6 +2336,7 @@ impl WebClientState {
             frametime: dt,
             right_hand,
             draw_viewmodel,
+            trace_glow: self.cvars.get_bool("r_traceglow"),
             third_person: self.third_cam.third_person,
             default_fov,
             viewmodel_fov: self.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0),
