@@ -35,10 +35,17 @@ fn server_voice_init_relay_vban_and_enable_flag() {
         )),
         "Bob must receive Alice's voice packet"
     );
-    assert!(
-        !a.messages().iter().any(|m| matches!(m, SvcMessage::VoiceData { .. })),
-        "server must not echo sender's voice packet back to sender"
-    );
+    // The speaker is sent its own frame with no data (swds 0x10219947: the loopback
+    // acknowledgement), never the voice itself.
+    let own: Vec<_> = a
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            SvcMessage::VoiceData { player_slot, data } => Some((*player_slot, data.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(own, [(0, 0)], "one empty frame of its own to the speaker");
     assert!(
         !b.core().fx().voice.pending().is_empty(),
         "clientcore VoiceQueue must record incoming VoiceData events"
@@ -111,7 +118,14 @@ fn gap_002_a_game_that_keeps_the_masks_decides_who_hears_a_speaker() {
     h.step(&mut [&mut a, &mut b, &mut c], 20);
     assert_eq!(voice_from(&b), [0]);
     assert!(voice_from(&c).is_empty());
-    assert!(voice_from(&a).is_empty(), "never echoed to the speaker");
+    // Never the voice to the speaker, only the empty acknowledgement of each frame.
+    assert!(
+        a.messages().iter().all(|m| match m {
+            SvcMessage::VoiceData { data, .. } => data.is_empty(),
+            _ => true,
+        }),
+        "the speaker never gets its own voice back"
+    );
 
     // Taking the listening back stops it; a slot out of range or free changes nothing.
     b.clear_messages();
@@ -172,4 +186,36 @@ fn gap_002_the_masks_of_a_slot_start_over_with_the_next_connection() {
     a2.core_mut().send_voice_data(&[1, 2, 3, 4]);
     h.step(&mut [&mut a2, &mut b], 20);
     assert!(voice_from(&b).is_empty(), "{:?}", voice_from(&b));
+}
+
+#[test]
+fn gap_002_the_speaker_is_sent_an_empty_frame_of_its_own_even_when_nobody_listens() {
+    let game = TestGame {
+        manages_voice: true,
+        ..TestGame::default()
+    };
+    let mut h = Harness::with_game(4, game);
+    let mut a = h.add_probe("Alice");
+    h.step(&mut [&mut a], 200);
+    a.clear_messages();
+    a.core_mut().send_voice_data(&[1, 2, 3, 4]);
+    h.step(&mut [&mut a], 10);
+    let frames: Vec<_> = a
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            SvcMessage::VoiceData { player_slot, data } => Some((*player_slot, data.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames, [(0, Vec::new())]);
+    // The client plays nothing of it.
+    assert!(
+        !a.core()
+            .fx()
+            .voice
+            .pending()
+            .iter()
+            .any(|e| format!("{e:?}").starts_with("Data"))
+    );
 }

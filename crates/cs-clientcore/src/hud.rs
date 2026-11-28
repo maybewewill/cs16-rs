@@ -1313,6 +1313,9 @@ impl ClientEffects {
                     quality: *quality,
                 });
             }
+            // The empty frame the server sends the speaker for its own (the loopback
+            // acknowledgement) has nothing to play.
+            SvcMessage::VoiceData { data, .. } if data.is_empty() => {}
             SvcMessage::VoiceData { player_slot, data } => {
                 self.voice.push(VoiceEvent::Data {
                     player_slot: *player_slot,

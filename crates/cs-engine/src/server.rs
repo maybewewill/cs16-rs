@@ -251,6 +251,13 @@ pub(crate) fn baselined(index: u16, v: &crate::edict::EntVars, max_clients: u8) 
     index <= u16::from(max_clients) || v.modelindex != 0
 }
 
+/// `svc_voicedata` of `speaker` with no data: what the speaker is sent of its own frame.
+fn voice_loopback_ack(speaker: u8) -> Vec<u8> {
+    let mut msg = MsgWriter::with_capacity(4);
+    write_svc_voicedata(&mut msg, speaker, &[]);
+    msg.into_bytes()
+}
+
 impl<G: GameDll> Server<G> {
     /// The server's name: the `hostname` cvar, which [`Server::new`] sets from
     /// `ServerConfig::hostname` and the console may change (the original has this one cvar for
@@ -1359,9 +1366,17 @@ impl<G: GameDll> Server<G> {
             let mut msg = MsgWriter::with_capacity(data.len() + 4);
             write_svc_voicedata(&mut msg, sender_slot, data);
             let packet = msg.into_bytes();
+            let ack = voice_loopback_ack(sender_slot);
             for (rec_idx, client) in self.clients.iter_mut().enumerate() {
-                if rec_idx == index
-                    || client.is_free()
+                if rec_idx == index {
+                    // `SV_ParseVoiceData` (swds `0x10219947`, hw.dll `0x1021B66D`): the speaker
+                    // itself gets the frame with no data (`m_bLoopback` off), the acknowledgement.
+                    if !client.is_free() && !client.fake && client.state == ClientState::Active {
+                        client.queue_unreliable(&ack);
+                    }
+                    continue;
+                }
+                if client.is_free()
                     || client.fake
                     || client.state != ClientState::Active
                     || !hears(rec_idx, client)
@@ -1380,6 +1395,12 @@ impl<G: GameDll> Server<G> {
 
         for rec_idx in 0..self.clients.len() {
             if rec_idx == index {
+                // The speaker's own empty frame, as above.
+                let client = &self.clients[index];
+                if !client.is_free() && !client.fake && client.state == ClientState::Active {
+                    let ack = voice_loopback_ack(sender_slot);
+                    self.clients[index].queue_unreliable(&ack);
+                }
                 continue;
             }
             let (eligible, target_kind) = {
