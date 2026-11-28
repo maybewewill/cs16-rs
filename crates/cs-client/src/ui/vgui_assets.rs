@@ -51,10 +51,14 @@ pub fn load_brand_logo_texture(ctx: &egui::Context, name: &str) -> Option<Textur
     Some(ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR))
 }
 
-/// The VGUI2 colours and the emblem icon the menus and dialogs draw with.
+/// The VGUI2 colours and the emblem/voice icons the menus, dialogs and HUD draw with.
 pub struct VguiAssetBank {
     pub client_palette: ClientPalette,
     pub steam_icon: Option<TextureHandle>,
+    /// Retail `gfx/vgui/icntlk_pl.tga` local microphone indicator (`CVoiceStatus`).
+    pub voice_local_icon: Option<TextureHandle>,
+    /// Retail `gfx/vgui/icntlk_sv.tga` remote speaker plate icon (`CVoiceStatus`).
+    pub voice_speaker_icon: Option<TextureHandle>,
 }
 
 impl VguiAssetBank {
@@ -64,25 +68,24 @@ impl VguiAssetBank {
         } else {
             ClientPalette::from(ClientVguiColors::default())
         };
-        let steam_icon = vfs
-            .and_then(|v| {
-                cs_assets::scheme::load_image_rgba(v, "resource/icon_steam.tga")
-                    .or_else(|_| {
-                        cs_assets::scheme::load_image_rgba(v, "platform/resource/icon_steam.tga")
-                    })
-                    .ok()
-            })
-            .map(|img| {
-                let col = egui::ColorImage::from_rgba_unmultiplied(
-                    [img.width as usize, img.height as usize],
-                    &img.rgba,
-                );
-                ctx.load_texture("vgui_icon_steam", col, egui::TextureOptions::NEAREST)
-            })
+        let load_tga_nearest = |path: &str, name: &str| -> Option<TextureHandle> {
+            let img = vfs.and_then(|v| cs_assets::scheme::load_image_rgba(v, path).ok())?;
+            let col = egui::ColorImage::from_rgba_unmultiplied(
+                [img.width as usize, img.height as usize],
+                &img.rgba,
+            );
+            Some(ctx.load_texture(name, col, egui::TextureOptions::NEAREST))
+        };
+        let steam_icon = load_tga_nearest("resource/icon_steam.tga", "vgui_icon_steam")
+            .or_else(|| load_tga_nearest("platform/resource/icon_steam.tga", "vgui_icon_steam"))
             .or_else(|| load_brand_logo_texture(ctx, "vgui_cs16rs_icon"));
+        let voice_local_icon = load_tga_nearest("gfx/vgui/icntlk_pl.tga", "vgui_icntlk_pl");
+        let voice_speaker_icon = load_tga_nearest("gfx/vgui/icntlk_sv.tga", "vgui_icntlk_sv");
         Self {
             client_palette,
             steam_icon,
+            voice_local_icon,
+            voice_speaker_icon,
         }
     }
 }

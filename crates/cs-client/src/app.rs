@@ -49,7 +49,7 @@ use cs_client::ui::chat::ChatInputUi;
 use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
 use cs_client::ui::hud::{
     HudAnimState, HudChatEntry, HudExtrasContext, HudSprites, HudView, PickupHistoryEntry,
-    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
+    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers_vgui,
 };
 use cs_client::ui::hud_extras::{
     OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
@@ -4166,8 +4166,33 @@ impl Cs16App {
                     }
                 }
             });
+            let (voice_teams, voice_local_team) = self
+                .session
+                .with_hud(|h| {
+                    let teams: BTreeMap<u8, String> = h
+                        .players
+                        .iter()
+                        .map(|(&slot, p)| (slot, p.team.clone()))
+                        .collect();
+                    let lt = self
+                        .session
+                        .local_slot()
+                        .and_then(|s| h.players.get(&(s + 1)))
+                        .map(|p| p.team.clone());
+                    (teams, lt)
+                })
+                .unwrap_or_default();
             let _ = hud_state;
-            draw_voice_speakers(&rt.egui_ctx, &names, &voice_speakers, voice_local_talking);
+            draw_voice_speakers_vgui(
+                &rt.egui_ctx,
+                &names,
+                &voice_teams,
+                &voice_speakers,
+                voice_local_talking,
+                voice_local_team.as_deref(),
+                rt.vgui_bank.voice_local_icon.as_ref(),
+                rt.vgui_bank.voice_speaker_icon.as_ref(),
+            );
             draw_mod_hud(&rt.egui_ctx, &mod_hud_cmds);
             if let Some(styled) = &styled_menu_now {
                 let scale = (rt.egui_ctx.content_rect().height() / 768.0).clamp(0.85, 1.45);

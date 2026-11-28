@@ -3582,12 +3582,37 @@ pub fn team_color(team: &str) -> Color32 {
     }
 }
 
-/// Compact GoldSrc-style bottom-right voice speaker badges for active voice chat participants.
+/// Compact GoldSrc-style bottom-right voice speaker plates (`CVoiceStatus`).
 pub fn draw_voice_speakers(
     ctx: &egui::Context,
     names: &BTreeMap<u8, String>,
     speakers: &[u8],
     local_talking: bool,
+) {
+    draw_voice_speakers_vgui(
+        ctx,
+        names,
+        &BTreeMap::new(),
+        speakers,
+        local_talking,
+        None,
+        None,
+        None,
+    );
+}
+
+/// Retail CS 1.6 `CVoiceStatus` speaker plates using `gfx/vgui/icntlk_pl.tga` (local talk icon)
+/// and `gfx/vgui/icntlk_sv.tga` (remote speaker icon) with team-colored names.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_voice_speakers_vgui(
+    ctx: &egui::Context,
+    names: &BTreeMap<u8, String>,
+    teams: &BTreeMap<u8, String>,
+    speakers: &[u8],
+    local_talking: bool,
+    local_team: Option<&str>,
+    local_icon: Option<&TextureHandle>,
+    speaker_icon: Option<&TextureHandle>,
 ) {
     if !local_talking && speakers.is_empty() {
         return;
@@ -3597,27 +3622,23 @@ pub fn draw_voice_speakers(
         egui::Order::Foreground,
         egui::Id::unique("cs16_voice_speakers"),
     ));
-    let mut labels: Vec<(String, Color32)> = Vec::new();
-    if local_talking {
-        labels.push((
-            "[MIC] SPEAKING".to_string(),
-            Color32::from_rgb(255, 180, 30),
-        ));
-    }
-    for &slot in speakers {
+    let bg = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
+    let mut y = (screen.bottom() - 120.0).floor();
+
+    // Remote speaker plates: `icntlk_sv.tga` + team-colored player name.
+    for &slot in speakers.iter().rev().take(6) {
         let label = names
             .get(&slot)
             .cloned()
             .unwrap_or_else(|| format!("Player #{slot}"));
-        labels.push((format!("[VOICE] {label}"), HUD_AMBER));
-    }
-    let border = Color32::from_rgba_unmultiplied(188, 112, 0, 128);
-    let bg = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
-    let mut y = (screen.bottom() - 120.0).floor();
-    for (text, color) in labels.into_iter().rev().take(6) {
+        let team_col = teams
+            .get(&slot)
+            .map(|t| team_color(t))
+            .unwrap_or(HUD_AMBER);
+        let border = Color32::from_rgba_unmultiplied(team_col.r(), team_col.g(), team_col.b(), 140);
         let rect = Rect::from_min_size(
-            Pos2::new((screen.right() - 190.0).floor(), (y - 22.0).floor()),
-            Vec2::new(176.0, 20.0),
+            Pos2::new((screen.right() - 190.0).floor(), (y - 24.0).floor()),
+            Vec2::new(176.0, 22.0),
         );
         painter.rect(
             rect,
@@ -3626,17 +3647,72 @@ pub fn draw_voice_speakers(
             Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
         );
-        let pos = Pos2::new(rect.left() + 8.0, rect.center().y.floor());
+        let text_left = if let Some(tex) = speaker_icon {
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + 3.0, rect.top() + 2.0),
+                Vec2::new(18.0, 18.0),
+            );
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                team_col,
+            );
+            icon_rect.right() + 5.0
+        } else {
+            rect.left() + 8.0
+        };
+        let pos = Pos2::new(text_left, rect.center().y.floor());
         crate::ui::vgui2::fallback_text::paint_shadowed(
             &painter,
             ctx,
             egui::Align2::LEFT_CENTER,
             pos,
-            &text,
+            &label,
             13.0,
-            color,
+            team_col,
         );
-        y -= 24.0;
+        y -= 26.0;
+    }
+
+    // Local microphone transmit indicator (`gfx/vgui/icntlk_pl.tga`).
+    if local_talking {
+        let tint = local_team.map(team_color).unwrap_or(HUD_AMBER);
+        if let Some(tex) = local_icon {
+            let icon_sz = 32.0;
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((screen.right() - 14.0 - icon_sz).floor(), (y - icon_sz).floor()),
+                Vec2::new(icon_sz, icon_sz),
+            );
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                tint,
+            );
+        } else {
+            let border = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 140);
+            let rect = Rect::from_min_size(
+                Pos2::new((screen.right() - 110.0).floor(), (y - 22.0).floor()),
+                Vec2::new(96.0, 20.0),
+            );
+            painter.rect(
+                rect,
+                egui::CornerRadius::ZERO,
+                bg,
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+            crate::ui::vgui2::fallback_text::paint_shadowed(
+                &painter,
+                ctx,
+                egui::Align2::CENTER_CENTER,
+                rect.center(),
+                "VOICE",
+                12.0,
+                tint,
+            );
+        }
     }
 }
 
@@ -4398,6 +4474,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gap_188_voice_plates_render_icntlk_tga_icons_and_team_colors_without_ascii_tags() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        let img = egui::ColorImage::filled([32, 32], Color32::WHITE);
+        let pl_tex = ctx.load_texture("test_icntlk_pl", img.clone(), egui::TextureOptions::NEAREST);
+        let sv_tex = ctx.load_texture("test_icntlk_sv", img, egui::TextureOptions::NEAREST);
+
+        let mut names = BTreeMap::new();
+        names.insert(1u8, "Alpha".to_string());
+        names.insert(2u8, "Bravo".to_string());
+        let mut teams = BTreeMap::new();
+        teams.insert(1u8, "CT".to_string());
+        teams.insert(2u8, "TERRORIST".to_string());
+
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_vgui(
+            &ctx,
+            &names,
+            &teams,
+            &[1, 2],
+            true,
+            Some("CT"),
+            Some(&pl_tex),
+            Some(&sv_tex),
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+
+        let mut saw_pl_tex = false;
+        let mut saw_sv_ct = false;
+        let mut saw_sv_t = false;
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Mesh(m) = &clipped.shape {
+                if m.texture_id == pl_tex.id() {
+                    saw_pl_tex = true;
+                }
+                if m.texture_id == sv_tex.id() {
+                    if m.vertices.iter().any(|v| v.color == TEAM_CT_COLOR) {
+                        saw_sv_ct = true;
+                    }
+                    if m.vertices.iter().any(|v| v.color == TEAM_T_COLOR) {
+                        saw_sv_t = true;
+                    }
+                }
+            }
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                let s = t.galley.text();
+                assert!(!s.contains("[MIC]"), "must not draw ASCII [MIC]: {s}");
+                assert!(!s.contains("[VOICE]"), "must not draw ASCII [VOICE]: {s}");
+            }
+        }
+        assert!(saw_pl_tex, "local talking must draw icntlk_pl texture");
+        assert!(saw_sv_ct, "CT speaker must tint icntlk_sv with TEAM_CT_COLOR");
+        assert!(saw_sv_t, "T speaker must tint icntlk_sv with TEAM_T_COLOR");
+    }
+
+    #[test]
+    fn gap_188_retail_vgui_asset_bank_loads_icntlk_tga() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let bank = crate::ui::vgui_assets::VguiAssetBank::load(&ctx, Some(&vfs));
+        assert!(
+            bank.voice_local_icon.is_some(),
+            "retail VFS must load gfx/vgui/icntlk_pl.tga"
+        );
+        assert!(
+            bank.voice_speaker_icon.is_some(),
+            "retail VFS must load gfx/vgui/icntlk_sv.tga"
+        );
     }
 }
 
