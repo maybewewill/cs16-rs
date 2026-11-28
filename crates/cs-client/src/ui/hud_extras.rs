@@ -24,6 +24,8 @@ pub const DMG_NERVEGAS: u32 = 1 << 16;
 pub const DMG_POISON: u32 = 1 << 17;
 pub const DMG_RADIATION: u32 = 1 << 18;
 pub const DMG_ACID: u32 = 1 << 20;
+pub const DMG_SLOWBURN: u32 = 1 << 21;
+pub const DMG_SLOWFREEZE: u32 = 1 << 22;
 
 #[derive(Clone)]
 pub struct OverviewMapTex {
@@ -277,22 +279,29 @@ pub fn compute_damage_quadrants(
     quads
 }
 
-/// Map `Damage` bitmask to GoldSrc `hud.txt` `dmg_*` hazard sprite names.
+/// Map `Damage` bitmask to GoldSrc `hud.txt` `dmg_*` hazard sprite names
+/// (`client.dll` `CHudHealth::giDmgFlags` + retail `cstrike/sprites/hud.txt`).
 pub fn damage_hazard_icons(bits: u32) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if bits & DMG_BURN != 0 {
+    if bits & (DMG_BURN | DMG_SLOWBURN) != 0 {
         out.push("dmg_heat");
     }
-    if bits & DMG_FREEZE != 0 {
+    if bits & (DMG_FREEZE | DMG_SLOWFREEZE) != 0 {
         out.push("dmg_cold");
     }
     if bits & DMG_SHOCK != 0 {
         out.push("dmg_shock");
     }
-    if bits & (DMG_POISON | DMG_ACID) != 0 {
-        out.push("dmg_poison");
+    if bits & DMG_POISON != 0 {
+        out.push("dmg_bio");
     }
-    if bits & (DMG_NERVEGAS | DMG_DROWN) != 0 {
+    if bits & DMG_ACID != 0 {
+        out.push("dmg_chem");
+    }
+    if bits & DMG_DROWN != 0 {
+        out.push("dmg_drown");
+    }
+    if bits & DMG_NERVEGAS != 0 {
         out.push("dmg_gas");
     }
     if bits & DMG_RADIATION != 0 {
@@ -811,5 +820,24 @@ mod tests {
         let ctx = egui::Context::default();
         let plaque = PausedPlaque::load(&ctx, &vfs).expect("gfx.wad has PAUSED");
         assert_eq!(plaque.size, [64, 64]);
+    }
+
+    #[test]
+    fn gap_186_damage_hazard_icons_match_retail_hud_txt_mapping() {
+        assert_eq!(damage_hazard_icons(DMG_BURN), vec!["dmg_heat"]);
+        assert_eq!(damage_hazard_icons(DMG_SLOWBURN), vec!["dmg_heat"]);
+        assert_eq!(damage_hazard_icons(DMG_FREEZE), vec!["dmg_cold"]);
+        assert_eq!(damage_hazard_icons(DMG_SLOWFREEZE), vec!["dmg_cold"]);
+        assert_eq!(damage_hazard_icons(DMG_SHOCK), vec!["dmg_shock"]);
+        assert_eq!(damage_hazard_icons(DMG_POISON), vec!["dmg_bio"]);
+        assert_eq!(damage_hazard_icons(DMG_ACID), vec!["dmg_chem"]);
+        assert_eq!(damage_hazard_icons(DMG_DROWN), vec!["dmg_drown"]);
+        assert_eq!(damage_hazard_icons(DMG_NERVEGAS), vec!["dmg_gas"]);
+        assert_eq!(damage_hazard_icons(DMG_RADIATION), vec!["dmg_rad"]);
+        // Combined bits emit distinct retail sprites without conflating DROWN/GAS or ACID/POISON.
+        let all = damage_hazard_icons(
+            DMG_DROWN | DMG_ACID | DMG_POISON | DMG_NERVEGAS | DMG_RADIATION,
+        );
+        assert_eq!(all, vec!["dmg_bio", "dmg_chem", "dmg_drown", "dmg_gas", "dmg_rad"]);
     }
 }
