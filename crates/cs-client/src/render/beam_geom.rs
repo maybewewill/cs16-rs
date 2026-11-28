@@ -38,9 +38,38 @@ pub const BEAM_FSHADEIN: u8 = 0x20;
 /// `BEAM_FSHADEOUT`.
 pub const BEAM_FSHADEOUT: u8 = 0x40;
 
-/// `entity.sequence` / `entity.skin`: entity number in the low 12 bits, attachment in the high 4.
+/// Entity number and attachment of a beam endpoint field (`sub_101EA7B0`, hw.dll): the entity is
+/// the low 12 bits, the attachment `1..=15` the next four (`0` = the entity origin itself).
 pub fn decode_beam_attachment(raw: u16) -> (u16, u8) {
     (raw & 0x0FFF, (raw >> 12) as u8)
+}
+
+/// [`decode_beam_attachment`] of a signed field (`entity.skin` is an `int`): retail takes the
+/// attachment of a negative value from `-raw >> 12`.
+pub fn decode_signed_beam_attachment(raw: i32) -> (u16, u8) {
+    let att = if raw < 0 { (-raw) >> 12 } else { raw >> 12 };
+    ((raw & 0x0FFF) as u16, (att & 0xF) as u8)
+}
+
+/// Where an endpoint `(entity, attachment)` is: an attachment `1..=4` of a posed model
+/// (`attach`), or for attachment `0` the entity origin, except for the local player whose
+/// attachment `0` is the view origin (`dword_11282B68`, `sub_101EA7B0`).
+pub fn beam_endpoint(
+    positions: &[Option<Vec3>],
+    local_entity: Option<u16>,
+    view_origin: Vec3,
+    entity: u16,
+    attachment: u8,
+    attach: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
+) -> Option<Vec3> {
+    let origin = positions.get(usize::from(entity)).copied().flatten();
+    if attachment == 0 {
+        if Some(entity) == local_entity {
+            return Some(view_origin);
+        }
+        return origin;
+    }
+    attach(entity, attachment).or(origin)
 }
 
 /// Maximum number of divisions a beam is split into.
@@ -183,32 +212,21 @@ pub fn build_beam_pieces(spec: &BeamGeomSpec) -> Vec<BeamPiece> {
 /// - `BEAM_ENTPOINT`: `origin` -> the end entity (`skin`).
 /// - `BEAM_ENTS`: the start entity (`sequence`) -> the end entity (`skin`).
 ///
-/// `positions` is the flat entity-origin table; an entity that is not visible falls back to the
-/// beam's own `origin` / `angles`. An endpoint entity with an attachment index `1..=4` (high four
-/// bits of `sequence` / `skin`) is placed at that attachment of its posed model: `attach(entity,
-/// attachment)` returns it (`None` falls back to the entity origin).
+/// `point(entity, attachment)` resolves an endpoint ([`beam_endpoint`]); an entity that is not
+/// visible falls back to the beam's own `origin` / `angles`.
 pub fn entity_beam_endpoints(
     e: &VisibleEntity,
-    positions: &[Option<Vec3>],
-    attach: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
+    point: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
 ) -> (Vec3, Vec3) {
-    let (start_ent, start_att) = decode_beam_attachment(e.state.sequence);
-    let (end_ent, end_att) = decode_beam_attachment(e.state.skin as u16);
+    let (start_ent, start_att) = decode_signed_beam_attachment(i32::from(e.state.sequence));
+    let (end_ent, end_att) = decode_signed_beam_attachment(i32::from(e.state.skin));
     let own_end = e.state.angles;
-    let mut lookup = |n: u16, att: u8| -> Option<Vec3> {
-        let origin = positions.get(usize::from(n)).copied().flatten()?;
-        if (1..=4).contains(&att) {
-            Some(attach(n, att).unwrap_or(origin))
-        } else {
-            Some(origin)
-        }
-    };
     match BeamType::from_rendermode(e.rendermode) {
         BeamType::Points | BeamType::Hose => (e.origin, own_end),
-        BeamType::EntPoint => (e.origin, lookup(end_ent, end_att).unwrap_or(own_end)),
+        BeamType::EntPoint => (e.origin, point(end_ent, end_att).unwrap_or(own_end)),
         BeamType::Ents => (
-            lookup(start_ent, start_att).unwrap_or(e.origin),
-            lookup(end_ent, end_att).unwrap_or(own_end),
+            point(start_ent, start_att).unwrap_or(e.origin),
+            point(end_ent, end_att).unwrap_or(own_end),
         ),
     }
 }
@@ -218,12 +236,11 @@ pub fn entity_beam_endpoints(
 /// `renderamt`, sprite `modelindex`, frame `frame`; always additive.
 pub fn entity_beam_fx(
     e: &VisibleEntity,
-    positions: &[Option<Vec3>],
-    attach: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
+    point: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
     time: f64,
     out: &mut Vec<FxBeam>,
 ) {
-    let (start, end) = entity_beam_endpoints(e, positions, attach);
+    let (start, end) = entity_beam_endpoints(e, point);
     let brightness = f32::from(e.renderamt) / 255.0;
     if brightness <= 0.0 || e.state.scale <= 0.0 {
         return;
@@ -347,10 +364,6 @@ mod tests {
         assert_eq!(p[0].fade1, 0.0);
     }
 
-    fn no_att(_: u16, _: u8) -> Option<Vec3> {
-        None
-    }
-
     fn beam_entity(rendermode: u8, sequence: u16, skin: i16) -> VisibleEntity {
         use cs_clientcore::entities::ModelKind;
         use cs_clientcore::interp::EntityKind;
@@ -383,70 +396,105 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gap_152_et_beam_endpoints_follow_the_beam_type_and_entity_fields() {
+    /// A resolver over a flat origin table, attachment `n` of entity `e` at `(e, n, 7)` when
+    /// `with_att`, the local player (entity 9) at view origin `(0, 0, 64)`.
+    fn resolver(
+        pos: Vec<Option<Vec3>>,
+        with_att: bool,
+    ) -> impl FnMut(u16, u8) -> Option<Vec3> {
+        move |ent, att| {
+            let mut attach = |e: u16, a: u8| {
+                with_att.then(|| Vec3::new(f32::from(e), f32::from(a), 7.0))
+            };
+            beam_endpoint(&pos, Some(9), Vec3::new(0.0, 0.0, 64.0), ent, att, &mut attach)
+        }
+    }
+
+    fn positions() -> Vec<Option<Vec3>> {
         let mut pos = vec![None; 16];
         pos[3] = Some(Vec3::new(100.0, 0.0, 0.0));
         pos[4] = Some(Vec3::new(0.0, 100.0, 0.0));
+        pos[9] = Some(Vec3::new(5.0, 5.0, 0.0));
+        pos
+    }
+
+    #[test]
+    fn gap_152_et_beam_endpoints_follow_the_beam_type_and_entity_fields() {
+        let mut p = resolver(positions(), false);
         // BEAM_POINTS: origin -> angles.
         let e = beam_entity(0, 0, 0);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos, &mut no_att),
+            entity_beam_endpoints(&e, &mut p),
             (Vec3::new(1.0, 2.0, 3.0), Vec3::new(10.0, 20.0, 30.0))
         );
-        // BEAM_ENTPOINT: origin -> end entity (skin), attachment bits ignored for the lookup.
+        // BEAM_ENTPOINT: origin -> end entity (skin); the attachment bits are decoded.
         let e = beam_entity(1, 0, ((2 << 12) | 4) as i16);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos, &mut no_att),
+            entity_beam_endpoints(&e, &mut p),
             (Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 100.0, 0.0))
         );
         // BEAM_ENTS: start entity (sequence) -> end entity (skin).
         let e = beam_entity(2, 3, 4);
         assert_eq!(
-            entity_beam_endpoints(&e, &pos, &mut no_att),
+            entity_beam_endpoints(&e, &mut p),
             (Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 100.0, 0.0))
         );
         // A missing entity falls back to the beam's own fields.
-        let e = beam_entity(2, 9, 4);
-        assert_eq!(
-            entity_beam_endpoints(&e, &pos, &mut no_att).0,
-            Vec3::new(1.0, 2.0, 3.0)
-        );
+        let e = beam_entity(2, 11, 4);
+        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(1.0, 2.0, 3.0));
     }
 
     #[test]
     fn gap_152_et_beam_endpoint_uses_the_entity_attachment_point() {
-        let mut pos = vec![None; 16];
-        pos[3] = Some(Vec3::new(100.0, 0.0, 0.0));
-        pos[4] = Some(Vec3::new(0.0, 100.0, 0.0));
+        let mut p = resolver(positions(), true);
         // BEAM_ENTS from entity 3 attachment 2 to entity 4 attachment 1.
         let e = beam_entity(2, (2 << 12) | 3, ((1 << 12) | 4) as i16);
-        let mut asked = Vec::new();
-        let mut attach = |ent: u16, att: u8| {
-            asked.push((ent, att));
-            Some(Vec3::new(f32::from(ent), f32::from(att), 7.0))
-        };
-        let (s, en) = entity_beam_endpoints(&e, &pos, &mut attach);
+        let (s, en) = entity_beam_endpoints(&e, &mut p);
         assert_eq!(s, Vec3::new(3.0, 2.0, 7.0));
         assert_eq!(en, Vec3::new(4.0, 1.0, 7.0));
-        assert_eq!(asked, vec![(3, 2), (4, 1)]);
-        // An attachment the model does not have falls back to the entity origin.
-        let (s, _) = entity_beam_endpoints(&e, &pos, &mut no_att);
-        assert_eq!(s, Vec3::new(100.0, 0.0, 0.0));
-        // Attachment 0 never asks.
+        // A model without that attachment falls back to the entity origin.
+        let mut p = resolver(positions(), false);
+        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(100.0, 0.0, 0.0));
+        // Attachment 0 never asks the model.
+        let mut p = resolver(positions(), true);
         let e = beam_entity(2, 3, 4);
-        let mut attach = |_: u16, _: u8| -> Option<Vec3> { panic!("attachment 0 uses the origin") };
+        assert_eq!(entity_beam_endpoints(&e, &mut p).0, Vec3::new(100.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn gap_152_attachment_zero_of_the_local_player_is_the_view_origin() {
+        let pos = positions();
+        let mut none = |_: u16, _: u8| None;
+        // Entity 9 is the local player: attachment 0 = view origin, other entities = origin.
+        let v = Vec3::new(0.0, 0.0, 64.0);
+        assert_eq!(beam_endpoint(&pos, Some(9), v, 9, 0, &mut none), Some(v));
         assert_eq!(
-            entity_beam_endpoints(&e, &pos, &mut attach).0,
-            Vec3::new(100.0, 0.0, 0.0)
+            beam_endpoint(&pos, Some(9), v, 3, 0, &mut none),
+            Some(Vec3::new(100.0, 0.0, 0.0))
         );
+        // An attachment of the local player is its posed attachment, not the view origin.
+        let mut att = |_: u16, _: u8| Some(Vec3::splat(1.0));
+        assert_eq!(
+            beam_endpoint(&pos, Some(9), v, 9, 1, &mut att),
+            Some(Vec3::splat(1.0))
+        );
+    }
+
+    #[test]
+    fn gap_152_signed_decode_matches_the_retail_quirk_for_negative_fields() {
+        assert_eq!(decode_signed_beam_attachment((3 << 12) | 5), (5, 3));
+        // -raw >> 12 for negatives (sub_101EA7B0).
+        let raw = -((2 << 12) | 7);
+        assert_eq!(decode_signed_beam_attachment(raw).1, 2);
+        // Raw u16 TE fields: high bits are the attachment, never an entity index.
+        assert_eq!(decode_beam_attachment(0x2005), (5, 2));
     }
 
     #[test]
     fn gap_152_et_beam_is_textured_with_modelindex_scroll_and_additive() {
         let e = beam_entity(0, 0, 0);
         let mut out = Vec::new();
-        entity_beam_fx(&e, &[], &mut no_att, 2.0, &mut out);
+        entity_beam_fx(&e, &mut resolver(Vec::new(), false), 2.0, &mut out);
         assert_eq!(out.len(), 1);
         let b = out[0];
         assert_eq!(b.tex, FxTex::Model(9));
@@ -454,14 +502,14 @@ mod tests {
         assert_eq!(b.width, 6.0);
         // animtime 10 * 0.1 = 1 repeat per second: t = 2.25 s scrolls by 0.25.
         out.clear();
-        entity_beam_fx(&e, &[], &mut no_att, 2.25, &mut out);
+        entity_beam_fx(&e, &mut resolver(Vec::new(), false), 2.25, &mut out);
         assert!((out[0].v0 - 0.25).abs() < 1e-4);
         assert!((out[0].color[3] - 200.0 / 255.0).abs() < 1e-6);
         // Invisible beams emit nothing.
         let mut dark = beam_entity(0, 0, 0);
         dark.renderamt = 0;
         out.clear();
-        entity_beam_fx(&dark, &[], &mut no_att, 1.0, &mut out);
+        entity_beam_fx(&dark, &mut resolver(Vec::new(), false), 1.0, &mut out);
         assert!(out.is_empty());
     }
 }

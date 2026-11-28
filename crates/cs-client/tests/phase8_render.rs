@@ -638,7 +638,7 @@ fn beams_and_lasers_subdivision_and_kill() {
                 speed: 10,
             },
         },
-        &|_| None,
+        &mut |_, _| None,
     );
     let mut fx_beams = Vec::new();
     bs.emit_fx(1.1, &mut fx_beams);

@@ -190,10 +190,12 @@ fn vs_main(in: VsIn) -> VsOut {
     let tex_flags = u32(u.flags_params.y + 0.5);
     let lv = r_studio_lighting(tex_flags, n);
     out.color = u.light_color.rgb * lv;
-    if (tex_flags & TEX_FLAG_CHROME) == 0u {
+    let is_shell = i32(u.flags_params.x + 0.5) == 5;
+    // `sub_101F4B60` runs the elight routine on chrome and plain meshes alike; only the glow
+    // shell (its own chrome pass at constant colour) skips it.
+    if !is_shell {
         out.color = apply_elights(out.color, wp, n);
     }
-    let is_shell = i32(u.flags_params.x + 0.5) == 5;
     if (tex_flags & TEX_FLAG_CHROME) != 0u || is_shell {
         // GoldSrc `R_StudioChrome`: build per-bone spherical reflection basis around
         // `(camera_pos - bone_origin)` so chrome highlights shift per bone. A glow shell

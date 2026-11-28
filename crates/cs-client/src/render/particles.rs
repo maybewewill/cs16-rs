@@ -8,7 +8,9 @@ use cs_pm::collision::{
 use cs_proto48::tempent::{BeamParams, TempEffect};
 use glam::Vec3;
 
-use crate::render::beam_geom::{BeamGeomSpec, beam_v_span, build_beam_pieces};
+use crate::render::beam_geom::{
+    BeamGeomSpec, beam_v_span, build_beam_pieces, decode_beam_attachment,
+};
 use crate::render::fx_renderer::{FxBeam, FxPoint, FxTex};
 
 const MAX_PARTICLES: usize = 4096;
@@ -1055,8 +1057,8 @@ enum BeamShape {
     Segment {
         start: Vec3,
         end: Vec3,
-        start_ent: Option<u16>,
-        end_ent: Option<u16>,
+        start_ent: Option<(u16, u8)>,
+        end_ent: Option<(u16, u8)>,
     },
     Ring {
         center: Vec3,
@@ -1064,7 +1066,7 @@ enum BeamShape {
         mode: RingMode,
     },
     FollowTrail {
-        entity: u16,
+        entity: (u16, u8),
         points: Vec<Vec3>,
     },
     /// `TE_TRACER`: the retail tracer particle (`R_TracerEffect` / `CL_DrawTracers`). `org` is the
@@ -1206,8 +1208,10 @@ impl BeamSystem {
         self.beams.retain(|b| match &b.shape {
             BeamShape::Segment {
                 start_ent, end_ent, ..
-            } => *start_ent != Some(entity) && *end_ent != Some(entity),
-            BeamShape::FollowTrail { entity: e, .. } => *e != entity,
+            } => {
+                start_ent.is_none_or(|(e, _)| e != entity) && end_ent.is_none_or(|(e, _)| e != entity)
+            }
+            BeamShape::FollowTrail { entity: e, .. } => e.0 != entity,
             BeamShape::Ring { .. } | BeamShape::Tracer { .. } => true,
         });
     }
@@ -1290,13 +1294,15 @@ impl BeamSystem {
         &mut self,
         now: f64,
         effect: &TempEffect,
-        entity_pos: &dyn Fn(u16) -> Option<Vec3>,
+        point: &mut dyn FnMut(u16, u8) -> Option<Vec3>,
     ) {
         self.seed_counter = self.seed_counter.wrapping_add(1);
         let seed = self.seed_counter;
 
         match effect {
-            TempEffect::KillBeam { entity } => self.kill_entity_beams(*entity),
+            TempEffect::KillBeam { entity } => {
+                self.kill_entity_beams(decode_beam_attachment(*entity).0)
+            }
             TempEffect::BeamPoints { start, end, beam } => {
                 self.beams.push(Self::from_params(
                     BeamShape::Segment {
@@ -1315,12 +1321,13 @@ impl BeamSystem {
                 end,
                 beam,
             } => {
-                let start = entity_pos(*start_entity).unwrap_or(*end);
+                let se = decode_beam_attachment(*start_entity);
+                let start = point(se.0, se.1).unwrap_or(*end);
                 self.beams.push(Self::from_params(
                     BeamShape::Segment {
                         start,
                         end: *end,
-                        start_ent: Some(*start_entity),
+                        start_ent: Some(se),
                         end_ent: None,
                     },
                     now,
@@ -1333,14 +1340,16 @@ impl BeamSystem {
                 end_entity,
                 beam,
             } => {
-                let start = entity_pos(*start_entity).unwrap_or(Vec3::ZERO);
-                let end = entity_pos(*end_entity).unwrap_or(start);
+                let se = decode_beam_attachment(*start_entity);
+                let ee = decode_beam_attachment(*end_entity);
+                let start = point(se.0, se.1).unwrap_or(Vec3::ZERO);
+                let end = point(ee.0, ee.1).unwrap_or(start);
                 self.beams.push(Self::from_params(
                     BeamShape::Segment {
                         start,
                         end,
-                        start_ent: Some(*start_entity),
-                        end_ent: Some(*end_entity),
+                        start_ent: Some(se),
+                        end_ent: Some(ee),
                     },
                     now,
                     beam,
@@ -1355,10 +1364,11 @@ impl BeamSystem {
                 color,
                 brightness,
             } => {
-                let pts = entity_pos(*entity).into_iter().collect();
+                let ent = decode_beam_attachment(*entity);
+                let pts = point(ent.0, ent.1).into_iter().collect();
                 let mut b = Self::base_beam(
                     BeamShape::FollowTrail {
-                        entity: *entity,
+                        entity: ent,
                         points: pts,
                     },
                     now,
@@ -1414,8 +1424,10 @@ impl BeamSystem {
                 end_entity,
                 beam,
             } => {
-                let a = entity_pos(*start_entity).unwrap_or(Vec3::ZERO);
-                let b_pos = entity_pos(*end_entity).unwrap_or(a + Vec3::X * 32.0);
+                let sa = decode_beam_attachment(*start_entity);
+                let eb = decode_beam_attachment(*end_entity);
+                let a = point(sa.0, sa.1).unwrap_or(Vec3::ZERO);
+                let b_pos = point(eb.0, eb.1).unwrap_or(a + Vec3::X * 32.0);
                 let mid = (a + b_pos) * 0.5;
                 let rad = ((b_pos - a).length() * 0.5).max(8.0);
                 let mut b = Self::from_params(
@@ -1489,7 +1501,7 @@ impl BeamSystem {
         }
     }
 
-    pub fn step(&mut self, now: f64, entity_pos: &dyn Fn(u16) -> Option<Vec3>) {
+    pub fn step(&mut self, now: f64, point: &mut dyn FnMut(u16, u8) -> Option<Vec3>) {
         self.beams.retain_mut(|b| {
             if now >= b.die {
                 return false;
@@ -1501,19 +1513,19 @@ impl BeamSystem {
                     start_ent,
                     end_ent,
                 } => {
-                    if let Some(se) = *start_ent
-                        && let Some(p) = entity_pos(se)
+                    if let Some((se, sa)) = *start_ent
+                        && let Some(p) = point(se, sa)
                     {
                         *start = p;
                     }
-                    if let Some(ee) = *end_ent
-                        && let Some(p) = entity_pos(ee)
+                    if let Some((ee, ea)) = *end_ent
+                        && let Some(p) = point(ee, ea)
                     {
                         *end = p;
                     }
                 }
                 BeamShape::FollowTrail { entity, points } => {
-                    if let Some(p) = entity_pos(*entity)
+                    if let Some(p) = point(entity.0, entity.1)
                         && points
                             .last()
                             .is_none_or(|last| last.distance_squared(p) > 4.0)
@@ -1686,7 +1698,7 @@ mod tests {
                 amplitude: 8,
                 sprite: 1,
             },
-            &|_| None,
+            &mut |_, _| None,
         );
         let mut out = Vec::new();
         bs.emit_fx(1.1, &mut out);
@@ -1704,7 +1716,7 @@ mod tests {
                 color: [255, 100, 50],
                 brightness: 255,
             },
-            &|_| Some(Vec3::new(10.0, 0.0, 0.0)),
+            &mut |_, _| Some(Vec3::new(10.0, 0.0, 0.0)),
         );
         assert_eq!(bs.len(), 2);
         bs.kill_entity_beams(7);
@@ -1868,12 +1880,12 @@ mod gap_152_tests {
         assert!((b.color[0] - 0.4).abs() < 1e-6 && (b.color[2] - 0.2).abs() < 1e-6);
         assert_eq!(b.color[3], 1.0);
         // After 0.5 s the particle is 3000 units further on.
-        bs.step(10.5, &|_| None);
+        bs.step(10.5, &mut |_, _| None);
         out.clear();
         bs.emit_fx(10.5, &mut out);
         assert!((out[0].start.x - 3030.0).abs() < 1.0, "{}", out[0].start.x);
         // Past `len / speed` it is gone.
-        bs.step(11.1, &|_| None);
+        bs.step(11.1, &mut |_, _| None);
         assert!(bs.is_empty());
     }
 
@@ -1882,7 +1894,7 @@ mod gap_152_tests {
         let mut bs = BeamSystem::new();
         bs.spawn_tracer(0.0, Vec3::ZERO, Vec3::new(6000.0, 0.0, 0.0), 0);
         let mut out = Vec::new();
-        bs.step(0.95, &|_| None);
+        bs.step(0.95, &mut |_, _| None);
         bs.emit_fx(0.95, &mut out);
         // 0.05 s left: (die - now) * tracerlength * speed = 0.05 * 0.8 * 6000 = 240 units.
         assert!((out[0].end.x - out[0].start.x - 240.0).abs() < 1.0);
@@ -1909,7 +1921,7 @@ mod gap_152_tests {
                 end: Vec3::new(100.0, 0.0, 0.0),
                 beam,
             },
-            &|_| None,
+            &mut |_, _| None,
         );
         let mut a = Vec::new();
         bs.emit_fx(0.25, &mut a);
@@ -1917,5 +1929,96 @@ mod gap_152_tests {
         assert!((a[0].v0 - 0.25).abs() < 1e-5);
         // frame = start_frame + age * frame_rate.
         assert!((a[0].frame - 4.5).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod gap_152_endpoint_tests {
+    use super::*;
+
+    fn params() -> BeamParams {
+        BeamParams {
+            sprite: 1,
+            start_frame: 0,
+            frame_rate: 0,
+            life: 10,
+            width: 10,
+            noise: 0,
+            color: [255; 3],
+            brightness: 255,
+            speed: 0,
+        }
+    }
+
+    #[test]
+    fn gap_152_te_beam_entities_are_masked_and_attachment_decoded() {
+        let mut bs = BeamSystem::new();
+        let mut asked = Vec::new();
+        let mut point = |e: u16, a: u8| {
+            asked.push((e, a));
+            Some(Vec3::new(f32::from(e), f32::from(a), 0.0))
+        };
+        // Raw u16 fields: attachment 2 of entity 3, attachment 0 of entity 4.
+        bs.spawn_from_temp_effect(
+            1.0,
+            &TempEffect::BeamEnts {
+                start_entity: (2 << 12) | 3,
+                end_entity: 4,
+                beam: params(),
+            },
+            &mut point,
+        );
+        assert_eq!(asked, vec![(3, 2), (4, 0)]);
+        let mut out = Vec::new();
+        bs.emit_fx(1.0, &mut out);
+        assert_eq!(out[0].start, Vec3::new(3.0, 2.0, 0.0));
+        assert_eq!(out[0].end, Vec3::new(4.0, 0.0, 0.0));
+        // The beam keeps following the attachment every frame.
+        let mut moved = |e: u16, a: u8| Some(Vec3::new(f32::from(e) * 10.0, f32::from(a), 5.0));
+        bs.step(1.1, &mut moved);
+        out.clear();
+        bs.emit_fx(1.1, &mut out);
+        assert_eq!(out[0].start, Vec3::new(30.0, 2.0, 5.0));
+        // TE_KILLBEAM carries the same raw field and kills by the masked entity.
+        bs.spawn_from_temp_effect(
+            1.2,
+            &TempEffect::KillBeam {
+                entity: (1 << 12) | 4,
+            },
+            &mut moved,
+        );
+        assert!(bs.is_empty());
+    }
+
+    #[test]
+    fn gap_152_beament_point_and_follow_decode_their_entity_field() {
+        let mut bs = BeamSystem::new();
+        let mut asked = Vec::new();
+        let mut point = |e: u16, a: u8| {
+            asked.push((e, a));
+            Some(Vec3::ZERO)
+        };
+        bs.spawn_from_temp_effect(
+            0.0,
+            &TempEffect::BeamEntPoint {
+                start_entity: (3 << 12) | 7,
+                end: Vec3::X,
+                beam: params(),
+            },
+            &mut point,
+        );
+        bs.spawn_from_temp_effect(
+            0.0,
+            &TempEffect::BeamFollow {
+                entity: (1 << 12) | 9,
+                sprite: 1,
+                life: 5,
+                width: 5,
+                color: [255; 3],
+                brightness: 255,
+            },
+            &mut point,
+        );
+        assert_eq!(asked, vec![(7, 3), (9, 1)]);
     }
 }

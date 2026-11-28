@@ -4022,5 +4022,10 @@ mod gap_146_elight_tests {
         // The shader applies them to every non-chrome vertex.
         let src = include_str!("shaders/mdl.wgsl");
         assert!(src.contains("apply_elights(out.color, wp, n)"));
+        assert!(
+            !src.contains("(tex_flags & TEX_FLAG_CHROME) == 0u {
+        out.color"),
+            "chrome meshes are lit by elights like plain ones"
+        );
     }
 }
