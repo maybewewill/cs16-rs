@@ -128,15 +128,26 @@ impl CsModArchive {
         Ok(out)
     }
 
-    /// Reads and verifies all entries from a `.csmod` ZIP archive.
+    /// Reads and verifies all entries from a `.csmod` ZIP archive using the default `.csmod`
+    /// safety limits ([`MAX_ARCHIVE_ENTRIES`] and [`MAX_UNCOMPRESSED_BYTES`]).
     pub fn read_zip(zip_bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
+        Self::read_zip_with_limits(zip_bytes, MAX_ARCHIVE_ENTRIES, MAX_UNCOMPRESSED_BYTES)
+    }
+
+    /// Reads and verifies all entries from a ZIP archive (Stored + Deflate, CRC-32 verified,
+    /// path-traversal guarded) with caller-specified entry-count and uncompressed byte limits.
+    pub fn read_zip_with_limits(
+        zip_bytes: &[u8],
+        max_entries: usize,
+        max_uncompressed_bytes: usize,
+    ) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
         let eocd_pos = find_eocd(zip_bytes).ok_or(ArchiveError::InvalidZip)?;
         let entry_count = usize::from(read_u16(zip_bytes, eocd_pos + 10)?);
         let cd_size = usize::try_from(read_u32(zip_bytes, eocd_pos + 12)?)
             .map_err(|_| ArchiveError::InvalidZip)?;
         let cd_offset = usize::try_from(read_u32(zip_bytes, eocd_pos + 16)?)
             .map_err(|_| ArchiveError::InvalidZip)?;
-        if entry_count > MAX_ARCHIVE_ENTRIES {
+        if entry_count > max_entries {
             return Err(ArchiveError::LimitExceeded("too many entries"));
         }
         let cd_end = cd_offset
@@ -170,9 +181,9 @@ impl CsModArchive {
             if next_cursor > cd_end {
                 return Err(ArchiveError::InvalidZip);
             }
-            let name = std::str::from_utf8(&zip_bytes[name_start..name_end])
-                .map_err(|_| ArchiveError::InvalidZip)?
-                .to_string();
+            let raw_name = std::str::from_utf8(&zip_bytes[name_start..name_end])
+                .map_err(|_| ArchiveError::InvalidZip)?;
+            let name = raw_name.replace('\\', "/");
             cursor = next_cursor;
 
             if name.ends_with('/') {
@@ -187,7 +198,7 @@ impl CsModArchive {
 
             total_uncompressed = total_uncompressed
                 .checked_add(uncomp_size)
-                .filter(|&tot| tot <= MAX_UNCOMPRESSED_BYTES)
+                .filter(|&tot| tot <= max_uncompressed_bytes)
                 .ok_or(ArchiveError::LimitExceeded("uncompressed size"))?;
 
             if local_off + 30 > cd_offset || read_u32(zip_bytes, local_off)? != 0x0403_4b50 {

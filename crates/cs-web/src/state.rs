@@ -466,6 +466,88 @@ impl WebClientState {
         self.staged_files.push((path.into(), bytes));
     }
 
+    /// Extracts a ZIP archive (Stored or Deflate, CRC-32 verified, path-traversal guarded) and
+    /// stages every accepted GoldSrc/mod asset into the layered VFS queue with automatic layer
+    /// inference when the archive omits a `cstrike/` or `valve/` top-level prefix.
+    pub fn mount_zip(&mut self, zip_bytes: &[u8]) -> Result<usize, String> {
+        const MAX_VFS_ZIP_ENTRIES: usize = 32_768;
+        const MAX_VFS_ZIP_BYTES: usize = 512 * 1024 * 1024;
+        const LAYERS: &[&str] = &[
+            "cstrike",
+            "cstrike_hd",
+            "cstrike_downloads",
+            "cstrike_addon",
+            "cstrike_lv",
+            "valve",
+            "valve_hd",
+            "valve_addon",
+            "valve_lv",
+            "platform",
+            "mods",
+            "localization",
+        ];
+        const SUBDIRS: &[&str] = &[
+            "maps",
+            "models",
+            "sprites",
+            "sound",
+            "gfx",
+            "resource",
+            "overviews",
+            "media",
+            "addons",
+            "cl_dlls",
+            "dlls",
+            "events",
+            "classes",
+        ];
+        const ALLOWED_EXT: &[&str] = &[
+            "bsp", "wad", "mdl", "spr", "wav", "mp3", "tga", "bmp", "res", "txt", "cfg", "sc",
+            "lst", "vdf", "db", "ttf", "fon", "nav", "rc", "scr", "dem", "gam", "ini", "amxx",
+            "py", "wasm", "csmod",
+        ];
+
+        let entries = cs_mod_api::CsModArchive::read_zip_with_limits(
+            zip_bytes,
+            MAX_VFS_ZIP_ENTRIES,
+            MAX_VFS_ZIP_BYTES,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let has_layer = entries.keys().any(|k| {
+            k.split('/')
+                .any(|seg| LAYERS.iter().any(|l| seg.eq_ignore_ascii_case(l)))
+        });
+
+        let mut count = 0usize;
+        for (raw_path, data) in entries {
+            let ext = raw_path
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase());
+            let Some(ext) = ext else {
+                continue;
+            };
+            if !ALLOWED_EXT.contains(&ext.as_str()) {
+                continue;
+            }
+            let norm_path = if has_layer {
+                raw_path
+            } else {
+                let segs: Vec<&str> = raw_path.split('/').filter(|s| !s.is_empty()).collect();
+                if segs.len() >= 2
+                    && !SUBDIRS.iter().any(|d| segs[0].eq_ignore_ascii_case(d))
+                {
+                    format!("cstrike/{}", segs[1..].join("/"))
+                } else {
+                    format!("cstrike/{}", segs.join("/"))
+                }
+            };
+            self.mount_file(norm_path, data);
+            count += 1;
+        }
+        Ok(count)
+    }
+
     pub fn finish_mount(&mut self) {
         let entries = std::mem::take(&mut self.staged_files);
         if !entries.is_empty() {
@@ -1582,6 +1664,14 @@ impl WebClientState {
         if self.wants_mouse_capture() {
             self.menu_ui.visible = true;
         }
+    }
+
+    /// Called when the browser window loses focus or the tab becomes hidden (`blur` /
+    /// `visibilitychange`), clearing held gameplay inputs and UI modifiers so `+forward`,
+    /// `+attack`, or `Alt` never stick across Alt-Tab.
+    pub fn on_blur(&mut self) {
+        self.input.clear_held();
+        self.egui_bridge.clear_modifiers();
     }
 
     /// Executes a console or chat/gameplay command (used by Playground quick-action triggers such
@@ -5401,5 +5491,139 @@ mod tests {
             "_vgui_menus 1 must request VGUI menus, not text_menus"
         );
         assert!(st.weapon_buckets.active_slot.is_none());
+    }
+
+    #[test]
+    fn gap_193_on_blur_clears_held_keys_buttons_and_modifiers() {
+        let mut st = WebClientState::default();
+        // Start a local demo match so gameplay capture is active and keys bind to +forward/+attack.
+        let _ = st.start_instant_demo(1).expect("start_instant_demo");
+        assert!(st.wants_mouse_capture());
+
+        // Hold W (+forward), AltLeft modifier, and Mouse0 (+attack).
+        st.on_key_event("KeyW", "w", true, false, false, false, true, false);
+        st.on_mouse_button_event(0, true);
+        assert!(
+            st.input.actions.contains("forward"),
+            "KeyW should latch +forward"
+        );
+        assert!(
+            st.input.actions.contains("attack") || st.input.mouse1,
+            "Mouse0 should latch +attack"
+        );
+
+        // Also latch an egui Alt modifier (e.g. Alt-Tab starting while a menu/overlay was active).
+        st.egui_bridge
+            .push_pointer_button(10.0, 10.0, 0, true, false, false, true, false);
+        let _ = st.egui_bridge.take_raw_input(1280.0, 720.0, 0.5, 0.016);
+
+        // Simulate window blur / tab visibilitychange -> all held inputs & modifiers clear.
+        st.on_blur();
+        assert!(
+            st.input.actions.is_empty(),
+            "on_blur must clear held gameplay actions"
+        );
+        assert!(
+            st.input.impulse_actions.is_empty(),
+            "on_blur must clear impulse actions"
+        );
+        assert!(!st.input.mouse1 && !st.input.mouse2);
+        assert_eq!(st.input.touch_mask, 0);
+        assert_eq!(st.input.gamepad_mask, 0);
+
+        let raw = st.egui_bridge.take_raw_input(1280.0, 720.0, 1.0, 0.016);
+        assert!(
+            raw.events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::ModifiersChanged(m) if *m == egui::Modifiers::NONE)),
+            "on_blur must emit ModifiersChanged(NONE) to clear stuck Alt/Ctrl/Shift modifiers"
+        );
+
+        // Verify on_pointer_lock_lost also clears held inputs and opens the pause menu.
+        st.on_key_event("KeyW", "w", true, false, false, false, false, false);
+        assert!(st.input.actions.contains("forward"));
+        st.on_pointer_lock_lost();
+        assert!(st.input.actions.is_empty());
+        assert!(st.menu_ui.visible, "pointer lock loss during play opens menu");
+    }
+
+    #[test]
+    fn gap_196_mount_zip_and_layerless_paths_preserve_extended_assets_and_decals() {
+        fn minimal_wad3(lump_names: &[&str]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"WAD3");
+            out.extend_from_slice(&(lump_names.len() as u32).to_le_bytes());
+            let dir_ofs: u32 = 12;
+            out.extend_from_slice(&dir_ofs.to_le_bytes());
+            for name in lump_names {
+                out.extend_from_slice(&0u32.to_le_bytes()); // filepos
+                out.extend_from_slice(&0u32.to_le_bytes()); // disksize
+                out.extend_from_slice(&0u32.to_le_bytes()); // size
+                out.push(0x43); // mip type
+                out.push(0); // compression
+                out.extend_from_slice(&0u16.to_le_bytes()); // pad
+                let mut name_buf = [0u8; 16];
+                let b = name.as_bytes();
+                let n = b.len().min(15);
+                name_buf[..n].copy_from_slice(&b[..n]);
+                out.extend_from_slice(&name_buf);
+            }
+            out
+        }
+
+        let valve_wad = minimal_wad3(&["{shot1", "{blood1"]);
+        let cstrike_wad = minimal_wad3(&["{cstrike_decal"]);
+
+        // 1. Layered ZIP containing valve/ + cstrike/ + extended asset types (.ttf, .nav, .rc,
+        // .amxx, .py, .wasm, .csmod, .gam, .ini, .dem, .scr, .fon).
+        let layered_zip = cs_mod_api::CsModArchive::write_zip([
+            ("Half-Life/valve/decals.wad", valve_wad.as_slice()),
+            ("Half-Life/cstrike/decals.wad", cstrike_wad.as_slice()),
+            ("Half-Life/cstrike/maps/de_dust2.bsp", &[30, 0, 0, 0]),
+            ("Half-Life/cstrike/maps/de_dust2.nav", b"NAV_DATA".as_slice()),
+            ("Half-Life/cstrike/resource/tahoma.ttf", b"TTF_DATA".as_slice()),
+            ("Half-Life/cstrike/valve.rc", b"exec config.cfg\n".as_slice()),
+            ("Half-Life/cstrike/liblist.gam", b"game \"Counter-Strike\"\n".as_slice()),
+            ("Half-Life/cstrike/addons/amxmodx/plugins/test.amxx", b"AMXX".as_slice()),
+            ("Half-Life/cstrike/mods/community/demo.py", b"x = 1\n".as_slice()),
+            ("Half-Life/cstrike/mods/std/admin/server.wasm", b"\0asm".as_slice()),
+            ("Half-Life/cstrike/mods/demo.csmod", b"PK\x03\x04".as_slice()),
+            ("Half-Life/cstrike/ignored.exe", b"MZ".as_slice()),
+        ])
+        .unwrap();
+
+        let mut st = WebClientState::default();
+        let mounted = st.mount_zip(&layered_zip).expect("mount layered zip");
+        assert_eq!(mounted, 11, "all 11 allowed assets mounted; .exe excluded");
+        st.finish_mount();
+
+        let vfs = st.vfs.as_ref().expect("vfs built");
+        assert!(vfs.read_bytes("maps/de_dust2.nav").is_ok());
+        assert!(vfs.read_bytes("resource/tahoma.ttf").is_ok());
+        assert!(vfs.read_bytes("valve.rc").is_ok());
+        assert!(vfs.read_bytes("liblist.gam").is_ok());
+        assert!(vfs.read_bytes("addons/amxmodx/plugins/test.amxx").is_ok());
+        assert!(vfs.read_bytes("ignored.exe").is_err());
+
+        let decals = cs_local::load_decal_names(vfs);
+        // GoldSrc `Decal_Init` merges valve then cstrike via linked-list prepend (reversed order).
+        assert_eq!(decals, vec!["{cstrike_decal", "{blood1", "{shot1"]);
+
+        // 2. Layer-less ZIP (user zipped a custom folder `MyCS16/` without `cstrike/` in path)
+        // preserves >=3-segment nested paths like `models/player/gign/gign.mdl`.
+        let layerless_zip = cs_mod_api::CsModArchive::write_zip([
+            ("MyCS16/models/player/gign/gign.mdl", b"IDST".as_slice()),
+            ("MyCS16/maps/cs_office.nav", b"NAV".as_slice()),
+        ])
+        .unwrap();
+        let mut st2 = WebClientState::default();
+        assert_eq!(st2.mount_zip(&layerless_zip).unwrap(), 2);
+        st2.finish_mount();
+        let vfs2 = st2.vfs.as_ref().unwrap();
+        assert_eq!(
+            vfs2.read_bytes("models/player/gign/gign.mdl").unwrap(),
+            b"IDST"
+        );
+        assert_eq!(vfs2.read_bytes("maps/cs_office.nav").unwrap(), b"NAV");
     }
 }

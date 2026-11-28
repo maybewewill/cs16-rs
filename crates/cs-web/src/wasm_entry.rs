@@ -163,6 +163,25 @@ pub fn install() {
         );
     }
 
+    // mountZip(bytes) -> number
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut(Uint8Array) -> Result<u32, JsValue>> =
+            Closure::new(move |bytes: Uint8Array| {
+                let count = rt_c
+                    .borrow_mut()
+                    .state
+                    .mount_zip(&bytes.to_vec())
+                    .map_err(|e| JsValue::from_str(&e))?;
+                Ok(count as u32)
+            });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("mountZip"),
+            &closure.into_js_value(),
+        );
+    }
+
     // finishMount()
     {
         let rt_c = Rc::clone(&rt);
@@ -507,6 +526,19 @@ pub fn install() {
         let _ = Reflect::set(
             &api,
             &JsValue::from_str("onPointerLockLost"),
+            &closure.into_js_value(),
+        );
+    }
+
+    // onBlur()
+    {
+        let rt_c = Rc::clone(&rt);
+        let closure: Closure<dyn FnMut()> = Closure::new(move || {
+            rt_c.borrow_mut().state.on_blur();
+        });
+        let _ = Reflect::set(
+            &api,
+            &JsValue::from_str("onBlur"),
             &closure.into_js_value(),
         );
     }
