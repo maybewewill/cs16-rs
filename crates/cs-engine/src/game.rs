@@ -116,6 +116,9 @@ pub(crate) struct Outbox {
     pub(crate) stat_events: Vec<GameStatEvent>,
     /// `UTIL_LogPrintf` lines (`ALERT( at_logged, .. )`) the game wrote; the server logs them.
     pub(crate) log_lines: Vec<String>,
+    /// Slot of the client whose `SV_RunCmd` (`run_player_cmd`) is currently executing, matching
+    /// retail `host_client` (`swds.dll:0x10b7a150`) for `FEV_NOTHOST` in `EV_Playback`.
+    pub(crate) active_cmd_slot: Option<u8>,
 }
 
 /// One `PF_RunPlayerMove_I` waiting to run.
@@ -151,6 +154,7 @@ impl Outbox {
             fake_moves_dropped: 0,
             stat_events: Vec::new(),
             log_lines: Vec::new(),
+            active_cmd_slot: None,
         }
     }
 
@@ -442,8 +446,9 @@ impl EngineApi<'_> {
         userinfo.set("bottomcolor", "1");
         userinfo.set("*bot", "1");
         let edict = self.edicts.client(slot_u8);
-        self.edicts.get_mut(edict)?.vars.flags =
-            crate::world::consts::FL_FAKECLIENT | crate::world::consts::FL_CLIENT;
+        let vars = &mut self.edicts.get_mut(edict)?.vars;
+        vars.flags = crate::world::consts::FL_FAKECLIENT | crate::world::consts::FL_CLIENT;
+        vars.colormap = edict.index;
         self.clients[slot] = ClientView {
             userinfo,
             in_use: true,

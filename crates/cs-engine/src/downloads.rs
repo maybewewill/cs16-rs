@@ -6,8 +6,10 @@
 //! read 2026-11-25).
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
-use cs_assets::hpak::validate_spray_wad;
+use cs_assets::hpak::{HpakArchive, HpakResource, validate_spray_wad};
 use cs_proto48::bitbuf::{MsgReader, MsgWriter};
 use cs_proto48::compress::decompress_stream;
 use cs_proto48::crypto::{com_munge, com_unmunge, md5_digest, md5_digest_hex};
@@ -17,9 +19,17 @@ use cs_proto48::messages::{
 };
 
 use crate::client::{ClientState, SignonStage};
+use crate::console::ConsoleOutcome;
 use crate::game::GameDll;
 use crate::server::Server;
 use crate::signon::write_sendres_stage_with_consistency;
+
+/// Resource flag: custom resource carrying MD5 (`RES_CUSTOM`).
+pub const RES_CUSTOM: u8 = 0x04;
+/// Resource flag: already requested from server (`RES_REQUESTED`).
+pub const RES_REQUESTED: u8 = 0x08;
+/// Resource flag: enforce `mp_consistency` check (`RES_CHECKFILE`, `swds.dll:0x1021cb9b`).
+pub const RES_CHECKFILE: u8 = 0x80;
 
 /// Bits per resource index in `clc_fileconsistency` (`SV_ParseConsistencyResponse`,
 /// `sv_user.cpp:173` — 12 bits, whereas `SV_SendConsistencyList` writes 10 bits).
@@ -130,7 +140,7 @@ pub fn attach_consistency_rules(
             .get(&lookup.to_ascii_lowercase())
             .or_else(|| rules.get(&r.filename.to_ascii_lowercase()))
         {
-            r.flags |= 0x08; // RES_CHECKFILE
+            r.flags |= RES_CHECKFILE;
             match rule {
                 ConsistencyRule::ExactFile { md5 } => {
                     r.md5 = Some(*md5);
@@ -264,16 +274,25 @@ pub fn verify_consistency_response(
 }
 
 /// Server-side cache of validated client custom sprays (`!MD5<hex>`, `SV_CreateCustomizationList`
-/// in `sv_upld.cpp`).
+/// in `sv_upld.cpp`) with optional `custom.hpk` (`HPAK`) persistence.
 #[derive(Debug, Default)]
 pub struct CustomizationStore {
     sprays: HashMap<[u8; 16], Vec<u8>>,
+    order: Vec<[u8; 16]>,
     by_slot: BTreeMap<u8, CustomizationMsg>,
+    #[cfg(not(target_arch = "wasm32"))]
+    hpk_path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    hpk_dir: Option<PathBuf>,
 }
 
 impl CustomizationStore {
     pub fn contains_md5(&self, md5: &[u8; 16]) -> bool {
         self.sprays.contains_key(md5)
+    }
+
+    pub fn spray_count(&self) -> usize {
+        self.sprays.len()
     }
 
     pub fn get_spray(&self, md5: &[u8; 16]) -> Option<&[u8]> {
@@ -290,6 +309,147 @@ impl CustomizationStore {
             *slot = u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16).ok()?;
         }
         self.get_spray(&md5)
+    }
+
+    fn insert_cached(&mut self, md5: [u8; 16], data: Vec<u8>) {
+        if self.sprays.contains_key(&md5) {
+            self.order.retain(|m| m != &md5);
+        } else if self.sprays.len() >= 256
+            && let Some(oldest) = self.order.first().copied()
+        {
+            self.order.remove(0);
+            self.sprays.remove(&oldest);
+        }
+        self.sprays.insert(md5, data);
+        self.order.push(md5);
+    }
+
+    pub fn remove_by_md5(&mut self, md5: &[u8; 16]) -> bool {
+        self.order.retain(|m| m != md5);
+        self.sprays.remove(md5).is_some()
+    }
+
+    /// Loads valid custom sprays from raw `HPAK` (`.hpk`) archive bytes, skipping entries whose
+    /// MD5 or WAD3 spray payload fails validation.
+    pub fn load_hpk_bytes(&mut self, data: &[u8], max_spray_bytes: usize) -> Result<usize, String> {
+        let archive = HpakArchive::parse(data).map_err(|e| e.to_string())?;
+        let mut loaded = 0usize;
+        for lump in archive.lumps {
+            let actual_md5 = md5_digest(&lump.data);
+            if actual_md5 != lump.resource.md5 {
+                tracing::warn!("Bogus data retrieved from custom.hpk, skipping entry");
+                continue;
+            }
+            if validate_spray_wad(&lump.data, max_spray_bytes).is_err() {
+                tracing::warn!("Invalid spray WAD in custom.hpk, skipping entry");
+                continue;
+            }
+            self.insert_cached(actual_md5, lump.data);
+            loaded += 1;
+        }
+        Ok(loaded)
+    }
+
+    /// Serializes cached sprays into `HPAK` v1 archive bytes. Returns `Ok(None)` when empty.
+    /// When `max_bytes` is `Some(cap)`, retains the newest entries that fit within `cap`.
+    pub fn to_hpk_bytes(&self, max_bytes: Option<usize>) -> Result<Option<Vec<u8>>, String> {
+        if self.order.is_empty() {
+            return Ok(None);
+        }
+        let mut selected: Vec<([u8; 16], &[u8])> = Vec::new();
+        let mut est_bytes = cs_assets::hpak::HPAK_HEADER_BYTES + 4;
+        for md5 in self.order.iter().rev() {
+            let Some(data) = self.sprays.get(md5) else {
+                continue;
+            };
+            let entry_cost = data.len() + cs_assets::hpak::HPAK_LUMP_BYTES;
+            if let Some(cap) = max_bytes
+                && !selected.is_empty()
+                && est_bytes.saturating_add(entry_cost) > cap
+            {
+                break;
+            }
+            est_bytes = est_bytes.saturating_add(entry_cost);
+            selected.push((*md5, data.as_slice()));
+        }
+        selected.reverse();
+        let mut archive = HpakArchive::default();
+        for (md5, data) in selected {
+            let res = HpakResource {
+                filename: format!("!MD5{}", md5_digest_hex(&md5)),
+                res_type: crate::precache::res_type::DECAL,
+                index: 0,
+                download_size: data.len() as u32,
+                flags: RES_CUSTOM,
+                md5,
+                reserved: [0u8; 32],
+            };
+            archive
+                .insert(res, data.to_vec())
+                .map_err(|e| e.to_string())?;
+        }
+        if archive.lumps.is_empty() {
+            return Ok(None);
+        }
+        archive.to_bytes().map(Some).map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_hpk_path(&mut self, path: PathBuf) {
+        if self.hpk_dir.is_none()
+            && let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            self.hpk_dir = Some(parent.to_path_buf());
+        }
+        self.hpk_path = Some(path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_hpk_dir(&mut self, dir: PathBuf) {
+        self.hpk_dir = Some(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hpk_path(&self) -> Option<&Path> {
+        self.hpk_path.as_deref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hpk_dir(&self) -> Option<&Path> {
+        self.hpk_dir.as_deref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_hpk_file(&mut self, path: &Path, max_spray_bytes: usize) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+        self.load_hpk_bytes(&bytes, max_spray_bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_hpk_file(&self, path: &Path, max_mb: f32) -> Result<(), String> {
+        let max_bytes = if max_mb.is_finite() && max_mb > 0.0 {
+            Some((f64::from(max_mb) * 1024.0 * 1024.0) as usize)
+        } else {
+            None
+        };
+        match self.to_hpk_bytes(max_bytes)? {
+            Some(bytes) => {
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(path, &bytes)
+                    .map_err(|e| format!("failed writing {}: {e}", path.display()))
+            }
+            None => {
+                if path.exists() {
+                    let _ = std::fs::remove_file(path);
+                }
+                Ok(())
+            }
+        }
     }
 
     pub fn register_spray(
@@ -313,13 +473,10 @@ impl CustomizationStore {
             filename: name,
             index: 0,
             download_size: data.len() as u32,
-            flags: 4, // RES_CUSTOM
+            flags: RES_CUSTOM,
             md5: Some(actual_md5),
         };
-        if self.sprays.len() >= 256 && !self.sprays.contains_key(&actual_md5) {
-            self.sprays.clear();
-        }
-        self.sprays.insert(actual_md5, data);
+        self.insert_cached(actual_md5, data);
         self.by_slot.insert(player_slot, msg.clone());
         Ok(msg)
     }
@@ -376,6 +533,46 @@ impl<G: GameDll> Server<G> {
 
     pub fn customization_store(&self) -> &CustomizationStore {
         &self.customizations
+    }
+
+    pub fn resource_cache(&self) -> &[ResourceEntry] {
+        &self.resource_cache
+    }
+
+    pub fn customization_store_mut(&mut self) -> &mut CustomizationStore {
+        &mut self.customizations
+    }
+
+    /// Configures persistent `custom.hpk` storage and loads any valid cached sprays already on disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_custom_hpk_path(&mut self, path: PathBuf) -> Result<usize, String> {
+        self.customizations.set_hpk_path(path.clone());
+        if path.exists() {
+            self.customizations.load_hpk_file(&path, MAX_CUSTOM_SPRAY_BYTES)
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// Sets the base directory used by `hpklist`/`hpkextract`/`hpkremove`/`hpkval`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_hpk_dir(&mut self, dir: PathBuf) {
+        self.customizations.set_hpk_dir(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn persist_custom_hpk(&mut self) {
+        let Some(path) = self.customizations.hpk_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let mut max_mb = self.cvars.get_f32("hpk_maxsize");
+        if max_mb < 0.0 {
+            self.cvars.set("hpk_maxsize", "0");
+            max_mb = 0.0;
+        }
+        if let Err(err) = self.customizations.save_hpk_file(&path, max_mb) {
+            tracing::warn!(%err, "failed persisting custom.hpk");
+        }
     }
 
     pub(crate) fn on_stage_sendres(&mut self, slot: u8) {
@@ -549,7 +746,11 @@ impl<G: GameDll> Server<G> {
             .customizations
             .register_spray(slot, expected_md5, raw, MAX_CUSTOM_SPRAY_BYTES)
         {
-            Ok(msg) => self.broadcast_customization(&msg),
+            Ok(msg) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.persist_custom_hpk();
+                self.broadcast_customization(&msg);
+            }
             Err(err) => tracing::warn!(slot, %err, "rejected invalid custom spray upload"),
         }
     }
@@ -563,6 +764,276 @@ impl<G: GameDll> Server<G> {
                 client.chan.write_reliable(&bytes);
             }
         }
+    }
+
+    fn read_hpk_bytes(&self, hpk_name: &str) -> Result<Vec<u8>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = self.resolve_hpk_disk_path(hpk_name)
+            && path.exists()
+        {
+            return std::fs::read(&path)
+                .map_err(|_| format!("Couldn't open {hpk_name}\n"));
+        }
+        if let Some(bytes) = self.file_provider.as_ref().and_then(|p| p.read_file(hpk_name)) {
+            return Ok(bytes);
+        }
+        if hpk_name.eq_ignore_ascii_case("custom.hpk")
+            && let Ok(Some(bytes)) = self.customizations.to_hpk_bytes(None)
+        {
+            return Ok(bytes);
+        }
+        Err(format!("Couldn't open {hpk_name}\n"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolve_hpk_disk_path(&self, hpk_name: &str) -> Option<PathBuf> {
+        if let Some(p) = self.customizations.hpk_path()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(hpk_name))
+        {
+            return Some(p.to_path_buf());
+        }
+        self.customizations.hpk_dir().map(|d| d.join(hpk_name))
+    }
+
+    /// `hpklist <hpkname>` (`swds.dll:0x101c86f0`, `0x102b55b8..0x102b5624`).
+    pub(crate) fn console_hpklist(&self, args: &[String]) -> ConsoleOutcome {
+        let Some(raw) = args.first() else {
+            return ConsoleOutcome::Output("Usage:  hpklist <hpkname>\n".into());
+        };
+        let Some(name) = normalize_hpk_name(raw) else {
+            return ConsoleOutcome::Output(format!("Invalid HPAK name: {raw}\n"));
+        };
+        let mut out = format!("Contents for {name}.\n");
+        let bytes = match self.read_hpk_bytes(&name) {
+            Ok(b) => b,
+            Err(e) => {
+                out.push_str(&e);
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        let archive = match HpakArchive::parse(&bytes) {
+            Ok(a) => a,
+            Err(_) => {
+                out.push_str("ERROR: HPAK version outdated\n");
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        out.push_str(&format!("# of Entries:  {}\n", archive.lumps.len()));
+        out.push_str("# Type Size FileName : MD5 Hash\n");
+        for (i, lump) in archive.lumps.iter().enumerate() {
+            let kb = lump.data.len() as f64 / 1024.0;
+            out.push_str(&format!(
+                "{}: {:>10} {:.2}K {}\n  :  {}\n",
+                i + 1,
+                hpk_res_type_name(lump.resource.res_type),
+                kb,
+                lump.resource.filename,
+                md5_digest_hex(&lump.resource.md5),
+            ));
+        }
+        ConsoleOutcome::Output(out)
+    }
+
+    /// `hpkval <hpkname>` (`swds.dll:0x101c9690`, `0x102b5748..0x102b57ec`).
+    pub(crate) fn console_hpkval(&self, args: &[String]) -> ConsoleOutcome {
+        let Some(raw) = args.first() else {
+            return ConsoleOutcome::Output("Usage:  hpkval hpkname\n".into());
+        };
+        let Some(name) = normalize_hpk_name(raw) else {
+            return ConsoleOutcome::Output(format!("Invalid HPAK name: {raw}\n"));
+        };
+        let mut out = format!("Validating {name}.\n");
+        let bytes = match self.read_hpk_bytes(&name) {
+            Ok(b) => b,
+            Err(e) => {
+                out.push_str(&e);
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        let archive = match HpakArchive::parse(&bytes) {
+            Ok(a) => a,
+            Err(_) => {
+                out.push_str("hpkval:  version mismatch\n");
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        for (i, lump) in archive.lumps.iter().enumerate() {
+            let kb = lump.data.len() as f64 / 1024.0;
+            let stored = md5_digest_hex(&lump.resource.md5);
+            let actual = md5_digest_hex(&md5_digest(&lump.data));
+            out.push_str(&format!(
+                "{}: {:>10} {:.2}K {}:  ",
+                i + 1,
+                hpk_res_type_name(lump.resource.res_type),
+                kb,
+                lump.resource.filename,
+            ));
+            if stored == actual {
+                out.push_str(" OK\n");
+            } else {
+                out.push_str(&format!(
+                    " MISMATCHED\n--------------------\n File  :  {stored}\n Actual:  {actual}\n"
+                ));
+            }
+        }
+        ConsoleOutcome::Output(out)
+    }
+
+    /// `hpkremove <hpk> <index>` (`swds.dll:0x101c8e90`, `0x102b5504..0x102b5724`).
+    pub(crate) fn console_hpkremove(&mut self, args: &[String]) -> ConsoleOutcome {
+        let [raw_name, raw_idx] = args else {
+            return ConsoleOutcome::Output("Usage:  hpkremove <hpk> <index>\n".into());
+        };
+        let Some(name) = normalize_hpk_name(raw_name) else {
+            return ConsoleOutcome::Output(format!("Invalid HPAK name: {raw_name}\n"));
+        };
+        let idx: i32 = raw_idx.trim().parse().unwrap_or(0);
+        let bytes = match self.read_hpk_bytes(&name) {
+            Ok(b) => b,
+            Err(_) => {
+                return ConsoleOutcome::Output(format!(
+                    "Error:  couldn't open HPAK file {name} for removal.\n"
+                ));
+            }
+        };
+        let mut archive = match HpakArchive::parse(&bytes) {
+            Ok(a) => a,
+            Err(_) => return ConsoleOutcome::Output("ERROR: HPAK version outdated\n".into()),
+        };
+        if idx < 1 || (idx as usize) > archive.lumps.len() {
+            return ConsoleOutcome::Output(format!("Could not locate resource {idx} in {name}\n"));
+        }
+        let removed = archive.lumps.remove((idx - 1) as usize);
+        if name.eq_ignore_ascii_case("custom.hpk") {
+            self.customizations.remove_by_md5(&removed.resource.md5);
+        }
+        if archive.lumps.is_empty() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = self.resolve_hpk_disk_path(&name)
+                && path.exists()
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            return ConsoleOutcome::Output(format!(
+                "Removing final lump from HPAK, deleting HPAK:\n  {name}\n"
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = self.resolve_hpk_disk_path(&name) {
+            match archive.to_bytes() {
+                Ok(new_bytes) => {
+                    if std::fs::write(&path, &new_bytes).is_err() {
+                        return ConsoleOutcome::Output(format!("ERROR: couldn't create {name}.\n"));
+                    }
+                }
+                Err(_) => return ConsoleOutcome::Output(format!("ERROR: couldn't create {name}.\n")),
+            }
+        }
+        ConsoleOutcome::Output(format!(
+            "Removing {} from HPAK {name}.\n",
+            removed.resource.filename
+        ))
+    }
+
+    /// `hpkextract <hpkname> [all | single index]` (`swds.dll:0x101c7e20`, `0x102b5820..0x102b58e8`).
+    pub(crate) fn console_hpkextract(&self, args: &[String]) -> ConsoleOutcome {
+        let [raw_name, target] = args else {
+            return ConsoleOutcome::Output(
+                "Usage:  hpkextract hpkname [all | single index]\n".into(),
+            );
+        };
+        let Some(name) = normalize_hpk_name(raw_name) else {
+            return ConsoleOutcome::Output(format!("Invalid HPAK name: {raw_name}\n"));
+        };
+        let extract_all = target.eq_ignore_ascii_case("all");
+        let single_idx: i32 = if extract_all {
+            -1
+        } else {
+            target.trim().parse().unwrap_or(0)
+        };
+        let mut out = if extract_all {
+            format!("Extracting all lumps from {name}.\n")
+        } else {
+            format!("Extracting lump {single_idx} from {name}\n")
+        };
+        let bytes = match self.read_hpk_bytes(&name) {
+            Ok(b) => b,
+            Err(e) => {
+                out.push_str(&e);
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        let archive = match HpakArchive::parse(&bytes) {
+            Ok(a) => a,
+            Err(_) => {
+                out.push_str("hpkextract:  version mismatch\n");
+                return ConsoleOutcome::Output(out);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let out_dir = self
+            .customizations
+            .hpk_dir()
+            .map(|d| d.join("hpklmps"));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = &out_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        for (i, lump) in archive.lumps.iter().enumerate() {
+            let idx_1 = (i + 1) as i32;
+            if !extract_all && idx_1 != single_idx {
+                continue;
+            }
+            let kb = lump.data.len() as f64 / 1024.0;
+            out.push_str(&format!(
+                "Extracting {idx_1}: {:>10} {:.2}K {}\n",
+                hpk_res_type_name(lump.resource.res_type),
+                kb,
+                lump.resource.filename,
+            ));
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(dir) = &out_dir {
+                let lump_path = dir.join(format!("lmp{i:04}.wad"));
+                if std::fs::write(&lump_path, &lump.data).is_err() {
+                    out.push_str(&format!(
+                        "Error creating lump file hpklmps/lmp{i:04}.wad\n"
+                    ));
+                }
+            }
+        }
+        ConsoleOutcome::Output(out)
+    }
+}
+
+fn normalize_hpk_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return None;
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".hpk") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("{trimmed}.hpk"))
+    }
+}
+
+fn hpk_res_type_name(res_type: u8) -> &'static str {
+    match res_type {
+        0 => "sound",
+        1 => "skin",
+        2 => "model",
+        3 => "decal",
+        4 => "generic",
+        5 => "event",
+        _ => "unknown",
     }
 }
 

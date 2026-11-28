@@ -24,6 +24,57 @@ pub const MAX_CONSOLE_LINE: usize = 1024;
 const MAX_MAP_NAME: usize = 64;
 /// Reason a client is told when `kick` is given none (`swds.dll` `Host_Kick_f` `0x1020333f`).
 const DEFAULT_KICK_REASON: &str = "Kicked";
+/// Built-in server console commands listed by `cmdlist`.
+const SERVER_CONSOLE_COMMANDS: &[&str] = &[
+    "addip",
+    "banid",
+    "changelevel",
+    "changelevel2",
+    "cmdlist",
+    "cvarlist",
+    "dropclient",
+    "echo",
+    "exec",
+    "exit",
+    "fullinfo",
+    "hpkextract",
+    "hpklist",
+    "hpkremove",
+    "hpkval",
+    "kick",
+    "listid",
+    "listip",
+    "localinfo",
+    "log",
+    "logaddress",
+    "logaddress_add",
+    "logaddress_del",
+    "logaddress_delall",
+    "map",
+    "maps",
+    "pause",
+    "ping",
+    "quit",
+    "removeid",
+    "removeip",
+    "resetrcon",
+    "restart",
+    "say",
+    "serverinfo",
+    "setmaster",
+    "setpause",
+    "showinfo",
+    "stat",
+    "stats",
+    "status",
+    "tell",
+    "unpause",
+    "user",
+    "users",
+    "version",
+    "writeid",
+    "writeip",
+];
 
 /// What a console command asks of its caller.
 #[derive(Debug, PartialEq)]
@@ -173,6 +224,14 @@ impl<G: GameDll> Server<G> {
             "tell" => return self.console_tell(&argv[1..]),
             "setmaster" => return self.console_setmaster(&argv[1..]),
             "say" => return self.console_say(&argv[1..]),
+            "echo" => return self.console_echo(&argv[1..]),
+            "cvarlist" => return self.console_cvarlist(&argv[1..]),
+            "cmdlist" => return self.console_cmdlist(&argv[1..]),
+            "restart" => return self.console_restart(),
+            "hpklist" => return self.console_hpklist(&argv[1..]),
+            "hpkextract" => return self.console_hpkextract(&argv[1..]),
+            "hpkremove" => return self.console_hpkremove(&argv[1..]),
+            "hpkval" => return self.console_hpkval(&argv[1..]),
             "changelevel" | "changelevel2" | "map" => return console_changelevel(&argv[1..]),
             "exec" => return self.console_exec(&argv[1..]),
             "quit" | "exit" => return ConsoleOutcome::Quit,
@@ -621,12 +680,129 @@ impl<G: GameDll> Server<G> {
 
     fn console_stats(&self) -> ConsoleOutcome {
         let active = self.clients.iter().filter(|c| !c.is_free()).count();
-        let users = self.clients.iter().filter(|c| !c.is_free() && !c.fake).count();
-        let uptime_mins = (self.real_time / 60.0).max(0.0);
-        let fps = self.cvars.get_f32("sys_ticrate").max(0.0);
+        let users = self.next_userid.saturating_sub(1).max(0);
+        let uptime_mins = ((self.real_time / 60.0).max(0.0)) as u64;
+        let cpu = self.perf_stats.cpu_percent;
+        let in_kb = self.perf_stats.in_kbps;
+        let out_kb = self.perf_stats.out_kbps;
+        let fps = self.perf_stats.fps;
         output(format!(
-            "CPU   In    Out   Uptime  Users   FPS    Players\n 0.00  0.00  0.00 {uptime_mins:>6.1}  {users:>5}  {fps:>6.2}  {active:>7}\n"
+            "CPU   In    Out   Uptime  Users   FPS    Players\n{cpu:>5.2} {in_kb:>5.2} {out_kb:>5.2} {uptime_mins:>7} {users:>5} {fps:>7.2} {active:>7}\n"
         ))
+    }
+
+    fn console_echo(&self, args: &[String]) -> ConsoleOutcome {
+        output(format!("{}\n", clean(&args.join(" "))))
+    }
+
+    fn console_restart(&self) -> ConsoleOutcome {
+        ConsoleOutcome::ChangeLevel(self.map.name.clone())
+    }
+
+    /// `Cvar_List_f` (`swds.dll:0x101bd9e2`, strings `0x102b37e9..0x102b3904`).
+    fn console_cvarlist(&self, args: &[String]) -> ConsoleOutcome {
+        if args.first().is_some_and(|a| a == "?") {
+            return output(
+                "CvarList log [Partial] : Logs cvars to file \"cvarlist.txt\" in the gamedir.\n",
+            );
+        }
+        let mut archive_only = false;
+        let mut server_only = false;
+        let mut partial: Option<String> = None;
+        for arg in args {
+            match arg.as_str() {
+                "-a" => archive_only = true,
+                "-s" => server_only = true,
+                a if a.eq_ignore_ascii_case("log") => {}
+                a => {
+                    if partial.is_none() {
+                        partial = Some(a.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let mut names: Vec<&str> = self.cvars.vars().keys().map(String::as_str).collect();
+        names.sort_unstable();
+        let mut out = String::from("CVar List\n--------------\n");
+        let mut count = 0usize;
+        for name in names {
+            let Some(c) = self.cvars.get(name) else {
+                continue;
+            };
+            if archive_only && !c.flags.contains(cs_cvar::CVarFlags::ARCHIVE) {
+                continue;
+            }
+            if server_only && !c.flags.contains(cs_cvar::CVarFlags::SERVER) {
+                continue;
+            }
+            if let Some(ref p) = partial
+                && !c.name.to_ascii_lowercase().starts_with(p)
+            {
+                continue;
+            }
+            let mut flags = String::new();
+            if c.flags.contains(cs_cvar::CVarFlags::ARCHIVE) {
+                flags.push_str(", a");
+            }
+            if c.flags.contains(cs_cvar::CVarFlags::SERVER) {
+                flags.push_str(", sv");
+            }
+            if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
+                flags.push_str(", p");
+            }
+            out.push_str(&format!(
+                "{:<24} : {:<12}{flags}\n",
+                clean(&c.name),
+                clean(&c.public_rules_value())
+            ));
+            count += 1;
+        }
+        match partial {
+            Some(p) => out.push_str(&format!(
+                "--------------\n{count:>3} CVars for [{}]\nCvarList ? for syntax\n",
+                clean(&p)
+            )),
+            None => out.push_str(&format!(
+                "--------------\n{count:>3} Total CVars\nCvarList ? for syntax\n"
+            )),
+        }
+        output(out)
+    }
+
+    /// `Cmd_List_f` (`swds.dll:0x101b59be`, strings `0x102b2807..0x102b28c8`).
+    fn console_cmdlist(&self, args: &[String]) -> ConsoleOutcome {
+        if args.first().is_some_and(|a| a == "?") {
+            return output(
+                "CmdList log [Partial] : Logs commands to file \"cmdlist.txt\" in the gamedir.\n",
+            );
+        }
+        let partial = args
+            .iter()
+            .find(|a| !a.eq_ignore_ascii_case("log"))
+            .map(|a| a.to_ascii_lowercase());
+        let mut cmds: Vec<&str> = SERVER_CONSOLE_COMMANDS.to_vec();
+        cmds.sort_unstable();
+        let mut out = String::from("Command List\n--------------\n");
+        let mut count = 0usize;
+        for cmd in cmds {
+            if let Some(ref p) = partial
+                && !cmd.starts_with(p)
+            {
+                continue;
+            }
+            out.push_str(&format!("{cmd}\n"));
+            count += 1;
+        }
+        match partial {
+            Some(p) => out.push_str(&format!(
+                "--------------\n{count:>3} Commands for [{}]\nCmdList ? for syntax\n",
+                clean(&p)
+            )),
+            None => out.push_str(&format!(
+                "--------------\n{count:>3} Total Commands\nCmdList ? for syntax\n"
+            )),
+        }
+        output(out)
     }
 
     fn console_user(&self, args: &[String]) -> ConsoleOutcome {
@@ -649,25 +825,50 @@ impl<G: GameDll> Server<G> {
         output(out)
     }
 
-    fn console_serverinfo(&self, args: &[String]) -> ConsoleOutcome {
-        if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
-            return output(format!(
-                "Use cvar command directly: \"{}\" = \"{}\"\n",
-                clean(k),
-                clean(v)
-            ));
-        }
-        let mut out = String::from("Server info settings:\n");
-        for c in self.cvars.vars().values() {
-            if c.flags.contains(cs_cvar::CVarFlags::SERVER) {
-                out.push_str(&format!(
-                    "  {:<26} {}\n",
-                    clean(&c.name),
-                    clean(&c.public_rules_value())
-                ));
+    /// `SV_Serverinfo_f` (`swds.dll:0x1020c6e0..0x1020c7ad`).
+    fn console_serverinfo(&mut self, args: &[String]) -> ConsoleOutcome {
+        if args.is_empty() {
+            let mut entries: std::collections::BTreeMap<String, String> = self
+                .cvars
+                .vars()
+                .values()
+                .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
+                .map(|c| (c.name.clone(), c.public_rules_value()))
+                .collect();
+            for (k, v) in &self.serverinfo {
+                entries.entry(k.clone()).or_insert_with(|| v.clone());
             }
+            let mut out = String::from("Server info settings:\n");
+            for (k, v) in entries {
+                out.push_str(&format!("  {:<26} {}\n", clean(&k), clean(&v)));
+            }
+            return output(out);
         }
-        output(out)
+        if args.len() != 2 {
+            return output("usage: serverinfo [ <key> <value> ]\n");
+        }
+        let key = &args[0];
+        let val = &args[1];
+        if key.starts_with('*') {
+            return output("Star variables cannot be changed.\n");
+        }
+        if key.is_empty()
+            || key.contains('\\')
+            || key.contains('"')
+            || val.contains('\\')
+            || val.contains('"')
+        {
+            return output("Can't set serverinfo key with invalid characters.\n");
+        }
+        if val.is_empty() {
+            self.serverinfo.remove(key);
+        } else {
+            self.serverinfo.insert(key.clone(), val.clone());
+        }
+        if self.cvars.get(key).is_some() {
+            self.cvars.set(key, val.clone());
+        }
+        output("")
     }
 
     fn console_localinfo(&mut self, args: &[String]) -> ConsoleOutcome {
@@ -711,6 +912,9 @@ impl<G: GameDll> Server<G> {
                 clean(&c.name),
                 clean(&c.public_rules_value())
             ));
+        }
+        if let Some(v) = self.serverinfo.get(key) {
+            return output(format!("\"{}\" is \"{}\"\n", clean(key), clean(v)));
         }
         if let Some(v) = self.localinfo.get(&key.to_ascii_lowercase()) {
             return output(format!("\"{}\" is \"{}\"\n", clean(key), clean(v)));

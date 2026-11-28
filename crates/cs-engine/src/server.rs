@@ -162,8 +162,25 @@ pub struct Server<G: GameDll> {
     pub(crate) replay_svc_packets: Vec<Vec<u8>>,
     pub(crate) next_replay_snapshot_at: f64,
     pub(crate) localinfo: BTreeMap<String, String>,
+    pub(crate) serverinfo: BTreeMap<String, String>,
+    pub(crate) perf_stats: ServerPerfStats,
     pub(crate) available_maps: Vec<String>,
     pub(crate) voice_bridge: Option<Box<dyn crate::voice_bridge::VoiceBridge>>,
+}
+
+/// Rolling runtime metrics backing the `stats` console command (`Host_Stats_f`,
+/// `swds.dll:0x101cd570..0x101cd710`).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ServerPerfStats {
+    pub(crate) initialized: bool,
+    pub(crate) window_start: f64,
+    pub(crate) window_start_bytes_in: u64,
+    pub(crate) window_start_bytes_out: u64,
+    pub(crate) frames_in_window: u64,
+    pub(crate) in_kbps: f64,
+    pub(crate) out_kbps: f64,
+    pub(crate) fps: f64,
+    pub(crate) cpu_percent: f64,
 }
 
 /// Snapshot of a connected client or bot slot for server admin / status APIs.
@@ -214,6 +231,10 @@ pub struct NetStats {
     pub datagrams_split: u64,
     /// The split sequence of the last split datagram (`NET_SendLong`'s counter).
     pub(crate) split_seq: i32,
+    /// Total bytes sent across the transport (used by `stats` Out KB/s).
+    pub bytes_sent: u64,
+    /// Total bytes received across the transport (used by `stats` In KB/s).
+    pub bytes_received: u64,
 }
 
 impl NetStats {
@@ -232,13 +253,17 @@ impl NetStats {
             };
             self.datagrams_split += 1;
             for piece in pieces {
-                if net.send(to, &piece).is_err() {
+                if net.send(to, &piece).is_ok() {
+                    self.bytes_sent = self.bytes_sent.saturating_add(piece.len() as u64);
+                } else {
                     self.send_failures += 1;
                 }
             }
             return;
         }
-        if net.send(to, data).is_err() {
+        if net.send(to, data).is_ok() {
+            self.bytes_sent = self.bytes_sent.saturating_add(data.len() as u64);
+        } else {
             self.send_failures += 1;
         }
     }
@@ -347,6 +372,8 @@ impl<G: GameDll> Server<G> {
             replay_svc_packets: Vec::new(),
             next_replay_snapshot_at: 0.0,
             localinfo: BTreeMap::new(),
+            serverinfo: BTreeMap::new(),
+            perf_stats: ServerPerfStats::default(),
             available_maps: Vec::new(),
             voice_bridge: None,
         };
@@ -458,6 +485,8 @@ impl<G: GameDll> Server<G> {
         if ticrate.is_finite() && ticrate > 0.0 && real_dt < 1.0 / (ticrate + 1.0) {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let frame_wall_start = std::time::Instant::now();
         self.real_time = now;
         self.frametime = real_dt.min(MAX_FRAMETIME);
         self.sync_rate_cvars();
@@ -486,8 +515,52 @@ impl<G: GameDll> Server<G> {
         self.cleanup_ents();
         self.send_farewells(net);
         self.logger.flush(net);
-        self.masters.tick(net, now);
+        let sv_lan = self.cvars.get_f32("sv_lan") > 0.0;
+        self.masters.tick_with_lan(net, now, sv_lan);
+        #[cfg(not(target_arch = "wasm32"))]
+        let wall_secs = frame_wall_start.elapsed().as_secs_f64();
+        #[cfg(target_arch = "wasm32")]
+        let wall_secs = 0.0;
+        self.update_perf_stats(now, real_dt, wall_secs);
         self.frametime = 0.0;
+    }
+
+    fn update_perf_stats(&mut self, now: f64, real_dt: f64, wall_secs: f64) {
+        if !self.perf_stats.initialized {
+            self.perf_stats.initialized = true;
+            self.perf_stats.window_start = (now - real_dt).max(0.0);
+            self.perf_stats.window_start_bytes_in = 0;
+            self.perf_stats.window_start_bytes_out = 0;
+        }
+        self.perf_stats.frames_in_window = self.perf_stats.frames_in_window.saturating_add(1);
+        if real_dt > 0.0 && wall_secs.is_finite() {
+            let inst_cpu = (wall_secs / real_dt * 100.0).clamp(0.0, 100.0);
+            self.perf_stats.cpu_percent = if self.perf_stats.frames_in_window == 1 && self.perf_stats.cpu_percent == 0.0 {
+                inst_cpu
+            } else {
+                self.perf_stats.cpu_percent * 0.8 + inst_cpu * 0.2
+            };
+        }
+        let elapsed = (now - self.perf_stats.window_start).max(real_dt);
+        if elapsed >= 0.05 {
+            let in_bytes = self
+                .net_stats
+                .bytes_received
+                .saturating_sub(self.perf_stats.window_start_bytes_in);
+            let out_bytes = self
+                .net_stats
+                .bytes_sent
+                .saturating_sub(self.perf_stats.window_start_bytes_out);
+            self.perf_stats.in_kbps = (in_bytes as f64) / elapsed / 1024.0;
+            self.perf_stats.out_kbps = (out_bytes as f64) / elapsed / 1024.0;
+            self.perf_stats.fps = (self.perf_stats.frames_in_window as f64) / elapsed;
+        }
+        if now - self.perf_stats.window_start >= 1.0 {
+            self.perf_stats.window_start = now;
+            self.perf_stats.window_start_bytes_in = self.net_stats.bytes_received;
+            self.perf_stats.window_start_bytes_out = self.net_stats.bytes_sent;
+            self.perf_stats.frames_in_window = 0;
+        }
     }
 
     /// `SV_RunCmd`'s movevars check (ReHLDS `sv_user.cpp` 1018-1030, read 2026-11-22), run for
@@ -1199,6 +1272,7 @@ impl<G: GameDll> Server<G> {
     }
 
     fn handle_datagram(&mut self, net: &mut dyn PacketTransport, from: PeerAddr, data: &[u8]) {
+        self.net_stats.bytes_received = self.net_stats.bytes_received.saturating_add(data.len() as u64);
         // `SV_ReadPackets` runs `SV_FilterPacket` on EVERY datagram (hw.dll 0x1020cd90): a
         // filtered address gets the ban text and nothing else is processed, so a banned IP can
         // neither query, send rcon, nor keep talking on an existing connection.
@@ -1511,12 +1585,12 @@ impl<G: GameDll> Server<G> {
         self.queue_setpause();
     }
 
-    /// Whether `slot` connected as an HLTV proxy (`*hltv` in the connect userinfo; a `*` key
-    /// cannot be set by the client afterwards).
+    /// Whether `slot` connected as an HLTV proxy (`*hltv\1` in the connect userinfo, per
+    /// `swds.dll:0x102085a2..0x102085dc`; a `*` key cannot be set by the client afterwards).
     pub(crate) fn is_proxy(&self, slot: u8) -> bool {
         self.views
             .get(usize::from(slot))
-            .is_some_and(|v| v.userinfo.get("*hltv").is_some())
+            .is_some_and(|v| crate::connect::is_hltv_proxy_userinfo(&v.userinfo))
     }
 
     /// Runs one string command. A sign-on stage command is honoured only in the stage that
@@ -1696,6 +1770,9 @@ impl<G: GameDll> Server<G> {
         let crc = argv.get(2).and_then(|a| a.parse::<i32>().ok());
         if crc != Some(expected) {
             tracing::warn!(slot, ?crc, expected, "map CRC mismatch in spawn");
+            let reason = format!("Your map [{}] differs from the server's.\n", self.map.path);
+            self.kick(slot, &reason);
+            return;
         }
 
         // `SV_Spawn_f` (ReHLDS `sv_main.cpp`, read 2026-11-22): the answer starts with the signon

@@ -21,6 +21,8 @@ pub struct HeartbeatSnapshot {
     pub gamedir: String,
     pub map: String,
     pub password: bool,
+    pub lan: bool,
+    pub region: u8,
     pub build: u32,
 }
 
@@ -89,7 +91,13 @@ impl MasterRegistration {
 
     /// Sends `"q"` heartbeat challenge requests to any registered master due at `now`.
     pub fn tick(&mut self, net: &mut dyn PacketTransport, now: f64) {
-        if !self.enabled || self.targets.is_empty() {
+        self.tick_with_lan(net, now, false);
+    }
+
+    /// Sends `"q"` heartbeat challenge requests to any registered master due at `now`,
+    /// gated off when `sv_lan` is enabled (`swds.dll:0x102155fc..0x102156d4`).
+    pub fn tick_with_lan(&mut self, net: &mut dyn PacketTransport, now: f64, sv_lan: bool) {
+        if sv_lan || !self.enabled || self.targets.is_empty() {
             return;
         }
         for target in &mut self.targets {
@@ -116,18 +124,21 @@ impl MasterRegistration {
         }
     }
 
-    /// Encodes `0\n\protocol\48\challenge\<ch>\...` matching `cs_master::protocol::parse_heartbeat_packet`.
+    /// Encodes `0\n\protocol\48\challenge\<ch>\...` matching `cs_master::protocol::parse_heartbeat_packet`
+    /// and retail Build 10210 (`cstrike/steam.inf` `PatchVersion=1.1.2.7`, `1.1.2.7/Stdio`).
     pub fn encode_heartbeat_update(challenge: u32, snap: &HeartbeatSnapshot) -> Vec<u8> {
         let gamedir = snap.gamedir.replace('\\', "");
         let map = snap.map.replace('\\', "");
         let os = if cfg!(windows) { "w" } else { "l" };
         let pw = u8::from(snap.password);
+        let lan = u8::from(snap.lan);
+        let region = snap.region;
+        let _ = snap.build;
         format!(
-            "0\n\\protocol\\48\\challenge\\{challenge}\\players\\{}\\max\\{}\\bots\\{}\\gamedir\\{gamedir}\\map\\{map}\\type\\d\\password\\{pw}\\os\\{os}\\secure\\0\\lan\\0\\version\\1.1.2.{}\\region\\255\\product\\{gamedir}\n",
+            "0\n\\protocol\\48\\challenge\\{challenge}\\players\\{}\\max\\{}\\bots\\{}\\gamedir\\{gamedir}\\map\\{map}\\type\\d\\password\\{pw}\\os\\{os}\\secure\\0\\lan\\{lan}\\version\\1.1.2.7/Stdio\\region\\{region}\\product\\{gamedir}\n",
             snap.players,
             snap.max_players,
             snap.bots,
-            snap.build,
         )
         .into_bytes()
     }
@@ -157,12 +168,15 @@ mod tests {
                 gamedir: "cstrike".into(),
                 map: "de_dust2".into(),
                 password: false,
-                build: 10211,
+                lan: false,
+                region: 255,
+                build: 10210,
             },
         );
         let text = String::from_utf8(pkt).unwrap();
         assert!(text.starts_with("0\n\\protocol\\48\\challenge\\77"));
         assert!(text.contains("\\map\\de_dust2\\"));
+        assert!(text.contains("\\version\\1.1.2.7/Stdio\\"));
         assert!(reg.remove(&addr));
         assert!(!reg.is_registered(&addr));
     }

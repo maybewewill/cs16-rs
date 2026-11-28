@@ -48,6 +48,10 @@ const MAX_DELTA_AGE: u32 = UPDATE_BACKUP as u32 - 1;
 const DEFAULT_UPDATE_RATE: f64 = 20.0;
 /// `rate` of a client whose userinfo has no usable value.
 const DEFAULT_RATE: f64 = 30_000.0;
+/// Retail Build 10210 minimum client bandwidth rate (`MIN_RATE`, `swds.dll:0x102b0288`).
+pub const MIN_RATE: u32 = 1_000;
+/// Retail Build 10210 maximum client bandwidth rate (`MAX_RATE`, `swds.dll:0x10208465`, `0x102b028c`).
+pub const MAX_RATE: u32 = 100_000;
 
 /// One update sent to a client, kept as the base of later deltas.
 #[derive(Debug, Clone, PartialEq)]
@@ -488,18 +492,20 @@ pub fn update_interval(cl_updaterate: Option<&str>, cfg: &ServerConfig) -> f64 {
 }
 
 /// Bytes per second a client may be sent: `rate`, defaulting to 30000 and clamped to
-/// `min_rate..=max_rate`.
+/// `min_rate..=max_rate` (capped at retail Build 10210 [`MAX_RATE`] = 100,000, unless overridden
+/// by `sv_lan_rate` under `sv_lan`).
 pub fn clamp_rate(rate: Option<&str>, cfg: &ServerConfig) -> u32 {
     let rate = parse_number(rate).unwrap_or(DEFAULT_RATE);
-    let min = f64::from(cfg.min_rate);
-    rate.max(min).min(f64::from(cfg.max_rate).max(min)) as u32
+    let min = f64::from(cfg.min_rate.min(MAX_RATE));
+    let ceiling = f64::from(cfg.max_rate.min(MAX_RATE).max(cfg.min_rate.min(MAX_RATE)));
+    rate.max(min).min(ceiling) as u32
 }
 
 /// Resolves live server rate and updaterate bounds from `cvars` (`sv_minupdaterate`,
 /// `sv_maxupdaterate`, `sv_minrate`, `sv_maxrate`, `sv_lan`, `sv_lan_rate`, per
-/// `swds.dll:FUN_102081e0` and ReHLDS `SV_CheckUpdateRate` / `SV_CheckRate` in `sv_main.cpp`,
-/// read 2026-11-25), falling back to `base_min_rate` / `base_max_rate` / `fallback` when unset
-/// or `0`.
+/// `swds.dll:0x10208465`, `0x102086f0..0x10208742`, and `Netchan_Transmit`
+/// `swds.dll:0x101da674..0x101da6b1` / `hw.dll:0x101dd2e4..0x101dd321`), falling back to
+/// `base_min_rate` / `base_max_rate` / `fallback` when unset or `0`.
 pub(crate) fn effective_rate_config(
     cvars: &cs_cvar::CVarRegistry,
     base_min_rate: u32,
@@ -523,23 +529,30 @@ pub(crate) fn effective_rate_config(
     if let Some(c) = cvars.get("sv_minrate") {
         let v = c.as_f32();
         cfg.min_rate = if v.is_finite() && v > 0.0 {
-            (v as u32).max(1000)
+            (v as u32).clamp(MIN_RATE, MAX_RATE)
         } else {
-            base_min_rate
+            base_min_rate.min(MAX_RATE)
         };
+    } else {
+        cfg.min_rate = cfg.min_rate.min(MAX_RATE);
     }
     if let Some(c) = cvars.get("sv_maxrate") {
         let v = c.as_f32();
         cfg.max_rate = if v.is_finite() && v > 0.0 {
-            (v as u32).max(cfg.min_rate)
+            (v as u32).min(MAX_RATE).max(cfg.min_rate)
         } else {
-            base_max_rate.max(cfg.min_rate)
+            base_max_rate.min(MAX_RATE).max(cfg.min_rate)
         };
+    } else {
+        cfg.max_rate = cfg.max_rate.min(MAX_RATE).max(cfg.min_rate);
     }
+    // Retail `Netchan_Transmit` (`swds.dll:0x101da674..0x101da6b1`, `hw.dll:0x101dd2e4..0x101dd321`):
+    // when `sv_lan != 0`, override with `sv_lan_rate` ONLY when `sv_lan_rate > 1000.0`;
+    // for `sv_lan_rate <= 1000.0`, skip the LAN override and use normal clamped `chan->rate`.
     if cvars.get_f32("sv_lan") > 0.0 {
         let lan_rate = cvars.get_f32("sv_lan_rate");
-        if lan_rate.is_finite() && lan_rate > 0.0 {
-            let r = (lan_rate as u32).max(1000);
+        if lan_rate.is_finite() && lan_rate > MIN_RATE as f32 {
+            let r = (lan_rate as u32).min(MAX_RATE);
             cfg.min_rate = r;
             cfg.max_rate = r;
         }
