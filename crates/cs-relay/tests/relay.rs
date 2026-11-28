@@ -85,3 +85,124 @@ fn relay_bridges_ws_client_to_udp_protocol48_server() {
     assert_eq!(conn.stats().parse_errors, 0);
     assert!(conn.stats().full_updates >= 1);
 }
+
+fn open_raw_relay_ws(relay_addr: std::net::SocketAddr, target: std::net::SocketAddr) -> TcpStream {
+    let mut tcp = TcpStream::connect(relay_addr).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let req = format!(
+        "GET /relay?target={target} HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    tcp.write_all(req.as_bytes()).unwrap();
+    tcp.flush().unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        tcp.read_exact(&mut b).unwrap();
+        head.push(b[0]);
+    }
+    let text = String::from_utf8_lossy(&head);
+    assert!(text.starts_with("HTTP/1.1 101"), "{text}");
+    tcp
+}
+
+#[test]
+fn gap_044_relay_passes_rcon_a2a_ping_rate_limits_rcon_and_reassembles_fragments() {
+    use cs_transport::ws_proto::{WsFrame, WsOpcode, encode_frame};
+    use cs_transport::PacketTransport;
+
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.set_read_timeout(Some(Duration::from_millis(250)))
+        .unwrap();
+    let udp_addr = udp.local_addr().unwrap();
+
+    // 1. Default policy allows rcon & A2A_PING, with per-IP rcon rate limit (burst 2).
+    let policy = RelayPolicy {
+        allowlist: TargetAllowlist::from_addrs([udp_addr]),
+        allow_rcon: true,
+        rcon_max_packets_per_sec: 0.0,
+        rcon_burst_packets: 2.0,
+        ..RelayPolicy::default()
+    };
+    let relay = RelayServer::bind("127.0.0.1:0", policy).unwrap();
+    let relay_addr = relay.local_addr();
+
+    let mut ws = WsClientTransport::connect(&format!("ws://{relay_addr}/relay?target={udp_addr}"))
+        .unwrap();
+
+    // A2A_PING (`\xff\xff\xff\xffi\0`) passes through.
+    ws.send(PeerAddr::Web(0), b"\xff\xff\xff\xffi\0").unwrap();
+    let mut buf = [0u8; 256];
+    let n = udp.recv(&mut buf).expect("relay forwards A2A_PING");
+    assert_eq!(&buf[..n], b"\xff\xff\xff\xffi\0");
+
+    // First two `rcon ` packets pass; third is dropped by the per-IP RCON limiter.
+    let rcon_pkt = b"\xff\xff\xff\xffrcon 12345 \"pw\" status";
+    ws.send(PeerAddr::Web(0), rcon_pkt).unwrap();
+    ws.send(PeerAddr::Web(0), rcon_pkt).unwrap();
+    ws.send(PeerAddr::Web(0), rcon_pkt).unwrap();
+    let n1 = udp.recv(&mut buf).expect("first rcon forwarded");
+    let n2 = udp.recv(&mut buf).expect("second rcon forwarded");
+    assert_eq!(&buf[..n1], rcon_pkt);
+    assert_eq!(&buf[..n2], rcon_pkt);
+    assert!(
+        udp.recv(&mut buf).is_err(),
+        "third rcon must be dropped by per-IP RCON rate limit"
+    );
+    drop(ws);
+
+    // 2. Fragmented RFC 6455 Binary + Continuation frames reassemble into one UDP datagram.
+    let mut raw_ws = open_raw_relay_ws(relay_addr, udp_addr);
+    let f1 = encode_frame(
+        &WsFrame {
+            fin: false,
+            opcode: WsOpcode::Binary,
+            payload: b"\xff\xff\xff\xffget".to_vec(),
+        },
+        Some([0x11, 0x22, 0x33, 0x44]),
+    );
+    let f2 = encode_frame(
+        &WsFrame {
+            fin: true,
+            opcode: WsOpcode::Continuation,
+            payload: b"challenge steam\n".to_vec(),
+        },
+        Some([0x55, 0x66, 0x77, 0x88]),
+    );
+    raw_ws.write_all(&f1).unwrap();
+    raw_ws.write_all(&f2).unwrap();
+    raw_ws.flush().unwrap();
+    let n = udp
+        .recv(&mut buf)
+        .expect("relay reassembles fragmented binary frames");
+    assert_eq!(&buf[..n], b"\xff\xff\xff\xffgetchallenge steam\n");
+    drop(raw_ws);
+
+    // 3. `allow_rcon: false` blocks `rcon ` while still forwarding `A2A_PING`.
+    let no_rcon_relay = RelayServer::bind(
+        "127.0.0.1:0",
+        RelayPolicy {
+            allowlist: TargetAllowlist::from_addrs([udp_addr]),
+            allow_rcon: false,
+            ..RelayPolicy::default()
+        },
+    )
+    .unwrap();
+    let mut ws2 = WsClientTransport::connect(&format!(
+        "ws://{}/relay?target={udp_addr}",
+        no_rcon_relay.local_addr()
+    ))
+    .unwrap();
+    ws2.send(PeerAddr::Web(0), rcon_pkt).unwrap();
+    ws2.send(PeerAddr::Web(0), b"\xff\xff\xff\xffi\0").unwrap();
+    let n = udp.recv(&mut buf).expect("A2A_PING still arrives");
+    assert_eq!(
+        &buf[..n],
+        b"\xff\xff\xff\xffi\0",
+        "rcon must be dropped when allow_rcon is false"
+    );
+}
