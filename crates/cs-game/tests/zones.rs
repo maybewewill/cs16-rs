@@ -607,3 +607,55 @@ fn cs_office_edict_numbers_as_hlds() {
     assert!(only_ours.is_empty(), "extra in ours vs HLDS: {only_ours:?}");
     assert_eq!(ours, hlds);
 }
+
+/// `EscapeTouch` (mp.dll `0x100B2880`) and `VIP_SafetyTouch` (`0x100B5FF0`) start with
+/// `pOther->IsPlayer()`, which is `!(flags & FL_SPECTATOR)` for a player (`0x1001F420`): an
+/// observer escapes nobody and is paid nothing. Past that there is no `alive` or `escaped` test
+/// (the audit's claim): a dead player is `SOLID_NOT`, never touched.
+#[test]
+fn gap_067_an_observer_does_not_escape_or_collect_the_vip_reward() {
+    let spectator = |b: &mut Bench, on: bool| {
+        b.run(move |_, eng| {
+            let id = eng.client_edict(0);
+            let v = eng.ent_mut(id).unwrap();
+            if on {
+                v.flags |= cs_engine::consts::FL_SPECTATOR;
+            } else {
+                v.flags &= !cs_engine::consts::FL_SPECTATOR;
+            }
+        });
+    };
+    // A terrorist.
+    let mut b = bench(all_zones());
+    spawn_at(&mut b, Team::Terrorist, NOWHERE);
+    spectator(&mut b, true);
+    place(&mut b, ESCAPE_AT);
+    b.step(5);
+    assert!(!with_player(&b, |p| p.escaped), "an observer does not escape");
+    spectator(&mut b, false);
+    place(&mut b, NOWHERE);
+    b.step(2);
+    place(&mut b, ESCAPE_AT);
+    b.step(5);
+    assert!(with_player(&b, |p| p.escaped), "a player does");
+    // The VIP.
+    let mut b = bench(all_zones());
+    spawn_at(&mut b, Team::Ct, NOWHERE);
+    set_player(&mut b, |p| {
+        p.is_vip = true;
+        p.money = 1000;
+    });
+    spectator(&mut b, true);
+    place(&mut b, VIP_AT);
+    b.step(10);
+    assert!(!with_player(&b, |p| p.escaped));
+    assert_eq!(with_player(&b, |p| p.money), 1000);
+    assert_eq!(signals(&b) & SIGNAL_VIPSAFETY, 0, "an observer does not signal the zone");
+    spectator(&mut b, false);
+    place(&mut b, NOWHERE);
+    b.step(2);
+    place(&mut b, VIP_AT);
+    b.step(10);
+    assert!(with_player(&b, |p| p.escaped));
+    assert_eq!(with_player(&b, |p| p.money), 3500, "paid once");
+}
