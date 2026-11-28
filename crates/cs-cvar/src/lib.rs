@@ -3020,4 +3020,21 @@ mod tests {
         assert!(reg.execute_script("dem_jump").is_empty());
         assert!(reg.execute_script("dem_speed fast").is_empty());
     }
+
+    #[test]
+    fn gap_248_cancelselect_command_and_escape_bind_dispatch_toggle_menu() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert!(
+            KNOWN_COMMANDS.iter().any(|(name, _)| *name == "cancelselect"),
+            "cancelselect must be in KNOWN_COMMANDS"
+        );
+        assert_eq!(
+            reg.execute_script("cancelselect"),
+            vec![EngineAction::ToggleMenu]
+        );
+        assert_eq!(
+            reg.handle_key_bind("escape", true),
+            vec![EngineAction::ToggleMenu]
+        );
+    }
 }

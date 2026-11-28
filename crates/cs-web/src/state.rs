@@ -31,7 +31,7 @@ use cs_client::ui::chat::ChatInputUi;
 use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
 use cs_client::ui::hud::{
     HudAnimState, HudChatEntry, HudExtrasContext, HudSprites, HudView, PickupHistoryEntry,
-    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
+    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers_vgui,
 };
 use cs_client::ui::hud_extras::{
     OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
@@ -1416,7 +1416,31 @@ impl WebClientState {
             return;
         }
         if pressed
-            && key_name == "mouse1"
+            && self.weapon_buckets.active_slot.is_some()
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                )
+            })
+            && let Some(snd) = self.weapon_buckets.cancel()
+        {
+            self.play_ui_sound(snd.vfs_path());
+            let filtered: Vec<EngineAction> = actions
+                .into_iter()
+                .filter(|a| {
+                    !matches!(
+                        a,
+                        EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                    )
+                })
+                .collect();
+            if !filtered.is_empty() {
+                self.process_actions(filtered);
+            }
+            return;
+        }
+        if pressed
             && self.weapon_buckets.active_slot.is_some()
             && actions.iter().any(|a| {
                 matches!(
@@ -1716,8 +1740,8 @@ impl WebClientState {
                             self.clear_vgui_menu();
                         } else if has_text_menu {
                             self.clear_text_menu();
-                        } else if self.weapon_buckets.active_slot.is_some() {
-                            self.weapon_buckets.close();
+                        } else if let Some(snd) = self.weapon_buckets.cancel() {
+                            self.play_ui_sound(snd.vfs_path());
                         } else if self.command_menu_ui.open {
                             self.command_menu_ui.set_open(false);
                         } else if self.player_list_ui.open {
@@ -3897,9 +3921,38 @@ impl WebClientState {
                 }
             }
 
+            let (voice_teams, voice_local_team) = self
+                .with_hud(|h| {
+                    let teams: BTreeMap<u8, String> = h
+                        .players
+                        .iter()
+                        .map(|(&slot, p)| (slot, p.team.clone()))
+                        .collect();
+                    let lt = self
+                        .local_slot()
+                        .and_then(|s| h.players.get(&(s + 1)))
+                        .map(|p| p.team.clone());
+                    (teams, lt)
+                })
+                .unwrap_or_default();
             let speakers = self.voice.active_speakers(sess_now);
             let local_talking = self.voice.is_local_transmitting(sess_now);
-            draw_voice_speakers(ctx, &names, &speakers, local_talking);
+            let voice_pl_tex = self
+                .vgui_rt
+                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
+            let voice_sv_tex = self
+                .vgui_rt
+                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_sv.tga");
+            draw_voice_speakers_vgui(
+                ctx,
+                &names,
+                &voice_teams,
+                &speakers,
+                local_talking,
+                voice_local_team.as_deref(),
+                voice_pl_tex.as_ref(),
+                voice_sv_tex.as_ref(),
+            );
             draw_mod_hud(ctx, &self.last_mod_hud);
 
             if let Some(styled) = &styled_menu_now {

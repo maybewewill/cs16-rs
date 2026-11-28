@@ -840,4 +840,19 @@ mod tests {
         );
         assert_eq!(all, vec!["dmg_bio", "dmg_chem", "dmg_drown", "dmg_gas", "dmg_rad"]);
     }
+
+    #[test]
+    fn gap_248_weapon_bucket_cancel_emits_wpn_hudoff_wav() {
+        let (hud, owned) = sample_hud();
+        let mut b = WeaponBucketState::default();
+        assert_eq!(b.cancel(), None);
+        let (_, snd_open) = b.on_slot_press_mode(&hud, &owned, 1, 0);
+        assert_eq!(snd_open, Some(WeaponBucketSound::HudOn));
+        assert_eq!(b.active_slot, Some(1));
+        let snd_off = b.cancel().expect("open bucket cancel emits HudOff");
+        assert_eq!(snd_off, WeaponBucketSound::HudOff);
+        assert_eq!(snd_off.vfs_path(), "common/wpn_hudoff.wav");
+        assert_eq!(b.active_slot, None);
+        assert_eq!(b.cancel(), None);
+    }
 }
