@@ -1283,7 +1283,13 @@ mod tests {
                 let bmp = ttf
                     .rasterize_glyph_rgba(ch, &opts)
                     .unwrap_or_else(|| panic!("failed to rasterize '{ch}' for {fam}"));
-                let nonzero_alpha = bmp.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+                let nonzero_alpha = bmp
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[3] > 0)
+                    .count();
                 assert!(
                     bmp.width > 0 && bmp.height > 0 && nonzero_alpha > 0,
                     "{fam} '{ch}' produced empty bitmap ({}x{}, alpha_px={nonzero_alpha})",
