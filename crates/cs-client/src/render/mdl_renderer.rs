@@ -755,14 +755,16 @@ fn studio_draw_state(
     use crate::render::fog::FogDrawClass;
     if shell {
         // `R_StudioDrawPoints` pushes every vertex out along its normal by `renderamt * 0.05`
-        // (no clamp) and draws the chrome sprite additively at alpha 255.
+        // (no clamp) and draws the chrome sprite additively at alpha 255. Fog follows the entity's
+        // actual `rendermode` (`R_DrawTEntitiesOnList` `hw.dll:0x101fa8b8` disables `GL_FOG` for
+        // every translucent studio entity, including its glowshell).
         return StudioDrawState {
             shader_mode: 5.0,
             shell_offset: renderamt * 255.0 * 0.05,
             pipe_kind: MdlPipelineKind::Additive,
             alpha: 1.0,
             fog_class: FogDrawClass::Studio {
-                mode: EntRenderMode::Normal,
+                mode: rendermode,
                 additive_mesh: true,
             },
         };
@@ -789,11 +791,16 @@ fn studio_draw_state(
     }
 }
 
-/// World position of the glow-shell chrome origin: a far point that circles the model
-/// (`cos(a) * 4000, sin(a) * 4000, cos(a) * 4000` with `a = r_glowshellfreq * time`).
-fn glow_shell_chrome_origin(entity_origin: Vec3, freq: f32, time: f32) -> Vec3 {
-    let a = freq * time;
-    entity_origin + Vec3::new(a.cos(), a.sin(), a.cos()) * 4000.0
+/// World position of the glow-shell chrome origin (`hw.dll` `R_StudioDrawPoints`
+/// `0x101f4f63..0x101f4fea`): `(cos(t) * 4000, sin(t) * 4000, cos(t * 0.33) * 4000)` in world
+/// space with `t = cl.time * r_glowshellfreq` (never offset by `entity_origin`).
+fn glow_shell_chrome_origin(freq: f32, time: f32) -> Vec3 {
+    let t = f64::from(time) * f64::from(freq);
+    Vec3::new(
+        (t.cos() * 4000.0) as f32,
+        (t.sin() * 4000.0) as f32,
+        ((t * 0.33).cos() * 4000.0) as f32,
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2167,11 +2174,8 @@ impl MdlRenderer {
                             params.fog,
                             crate::render::fog::fog_application(draw_state.fog_class),
                         );
-                        let shell_chrome = glow_shell_chrome_origin(
-                            inst.transform.w_axis.truncate(),
-                            params.glow_shell_freq,
-                            inst.now,
-                        );
+                        let shell_chrome =
+                            glow_shell_chrome_origin(params.glow_shell_freq, inst.now);
 
                         let u = MdlUniforms {
                             view_proj: params.view_proj.to_cols_array_2d(),
@@ -2310,11 +2314,13 @@ impl MdlRenderer {
                     base_xf,
                     &self.bone_scratch.merged_bones[..merged_count],
                 );
-                // `EF_BONEMERGE` attached `p_*.mdl` weapons always use `body = 0` so the parent
-                // player's backpack/defuse-kit bodygroup never selects an invalid weapon submodel.
-                push_posed_model(att_id, att_cached, att_bone_offset, 0, false);
+                // Retail `client.dll` `StudioDrawPlayer` (`0x1004d13a..0x1004d1e4`) and `hw.dll`
+                // `R_StudioDrawPlayer` (`0x101f0a77..0x101f0ad6`) do not zero `curstate.body` for
+                // bonemerged `p_*.mdl` weapon models; `R_StudioSetupModel` (`0x101f9e70`) selects
+                // `(curstate.body / base) % nummodels` (single-submodel weapons wrap to 0).
+                push_posed_model(att_id, att_cached, att_bone_offset, inst.body, false);
                 if inst.renderfx == RENDERFX_GLOW_SHELL {
-                    push_posed_model(att_id, att_cached, att_bone_offset, 0, true);
+                    push_posed_model(att_id, att_cached, att_bone_offset, inst.body, true);
                 }
             }
         }
@@ -3436,6 +3442,7 @@ mod tests {
 
         // 2. End-to-end headless GPU render check for urban.mdl (normal + X-Ray) and v_ak47.mdl (righthand 1)
         // under WebGL2 downlevel uniform limits!
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Some(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -3808,6 +3815,7 @@ mod tests {
         let Ok(vfs) = Vfs::discover(Some(root), cs_vfs::VfsConfig::default()) else {
             return;
         };
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -3932,7 +3940,8 @@ mod gap_146_147_tests {
         assert_eq!(add_mesh.pipe_kind, MdlPipelineKind::Additive);
         assert_eq!(
             fog_application(add_mesh.fog_class),
-            FogApplication::Attenuate
+            FogApplication::Mix,
+            "retail R_StudioDrawPoints (0x101f567f) leaves map GL_FOG untouched on STUDIO_NF_ADDITIVE"
         );
         assert_eq!(fog_application(add.fog_class), FogApplication::None);
         assert_eq!(fog_application(opaque.fog_class), FogApplication::Mix);
@@ -3956,7 +3965,22 @@ mod gap_146_147_tests {
         assert_eq!(s.pipe_kind, MdlPipelineKind::Additive);
         assert!((s.shell_offset - 10.0).abs() < 1e-3, "{}", s.shell_offset);
         assert_eq!(s.alpha, 1.0);
-        assert_eq!(fog_application(s.fog_class), FogApplication::Attenuate);
+        assert_eq!(fog_application(s.fog_class), FogApplication::Mix);
+        // Glowshells on translucent studio entities disable fog per `hw.dll:0x101fa8b8`.
+        for mode in [
+            EntRenderMode::TransColor,
+            EntRenderMode::TransTexture,
+            EntRenderMode::Glow,
+            EntRenderMode::TransAlpha,
+            EntRenderMode::TransAdd,
+        ] {
+            let trans_shell = studio_draw_state(mode, 200.0 / 255.0, 0.5, false, true);
+            assert_eq!(
+                fog_application(trans_shell.fog_class),
+                FogApplication::None,
+                "translucent studio glowshell ({mode:?}) must skip fog"
+            );
+        }
         let thin = studio_draw_state(EntRenderMode::Normal, 4.0 / 255.0, 1.0, false, true);
         assert!((thin.shell_offset - 0.2).abs() < 1e-3);
         assert_eq!(SHELL_CHROME_SPRITE, "sprites/shellchrome.spr");
@@ -3969,13 +3993,18 @@ mod gap_146_147_tests {
 
     #[test]
     fn gap_147_chrome_origin_circles_the_model_at_r_glowshellfreq() {
-        let o = Vec3::new(10.0, 20.0, 30.0);
-        let p0 = glow_shell_chrome_origin(o, 2.2, 0.0);
-        assert!((p0 - (o + Vec3::new(4000.0, 0.0, 4000.0))).length() < 1e-2);
+        // Retail `hw.dll:0x101f4f63..0x101f4fea`: world-space
+        // `(cos(t) * 4000, sin(t) * 4000, cos(t * 0.33) * 4000)`, never offset by `entity_origin`.
+        let p0 = glow_shell_chrome_origin(2.2, 0.0);
+        assert!((p0 - Vec3::new(4000.0, 0.0, 4000.0)).length() < 1e-2, "{p0:?}");
         let t = std::f32::consts::FRAC_PI_2 / 2.2;
-        let p1 = glow_shell_chrome_origin(o, 2.2, t);
-        assert!((p1 - (o + Vec3::new(0.0, 4000.0, 0.0))).length() < 0.5, "{p1:?}");
-        let p2 = glow_shell_chrome_origin(o, 4.4, t / 2.0);
+        let p1 = glow_shell_chrome_origin(2.2, t);
+        let expected_z = ((std::f64::consts::FRAC_PI_2 * 0.33).cos() * 4000.0) as f32;
+        assert!(
+            (p1 - Vec3::new(0.0, 4000.0, expected_z)).length() < 0.5,
+            "expected (0, 4000, {expected_z}), got {p1:?}"
+        );
+        let p2 = glow_shell_chrome_origin(4.4, t / 2.0);
         assert!((p1 - p2).length() < 0.5);
     }
 }
@@ -4062,22 +4091,29 @@ mod gap_149_bonemerge_tests {
     }
 
     #[test]
-    fn gap_149_bonemerge_attachment_is_drawn_with_body_zero_not_the_parents_body() {
+    fn gap_149_bonemerge_attachment_inherits_parent_body_modulo_nummodels() {
         let player = build_player_mdl("models/player/urban/urban.mdl", CT_PALETTE);
-        let weapon = with_empty_second_submodel(build_world_or_player_weapon_mdl(
+        let weapon_single = build_world_or_player_weapon_mdl(
+            "models/p_single.mdl",
+            WeaponStyle::Ak47,
+            true,
+        );
+        let weapon_multi = with_empty_second_submodel(build_world_or_player_weapon_mdl(
             "models/p_test.mdl",
             WeaponStyle::Ak47,
             true,
         ));
         let vfs = Vfs::from_memory([
             ("models/player/urban/urban.mdl".to_string(), player),
-            ("models/p_test.mdl".to_string(), weapon),
+            ("models/p_single.mdl".to_string(), weapon_single),
+            ("models/p_test.mdl".to_string(), weapon_multi),
         ]);
         let parsed = StudioModel::load(&vfs, "models/p_test.mdl").expect("patched weapon parses");
         assert_eq!(parsed.bodyparts[0].submodels.len(), 2);
         assert!(!parsed.bodyparts[0].submodels[0].meshes.is_empty());
         assert!(parsed.bodyparts[0].submodels[1].meshes.is_empty());
 
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -4117,11 +4153,24 @@ mod gap_149_bonemerge_tests {
         let alone = draws(&mut renderer, 1, None);
         let merged_body0 = draws(&mut renderer, 0, Some("models/p_test.mdl"));
         let merged_body1 = draws(&mut renderer, 1, Some("models/p_test.mdl"));
-        assert!(merged_body0 > alone, "the attachment draws: {merged_body0} vs {alone}");
-        // If the attachment inherited body 1 it would select the empty submodel and vanish.
+        let merged_body2 = draws(&mut renderer, 2, Some("models/p_test.mdl"));
+        let single_body1 = draws(&mut renderer, 1, Some("models/p_single.mdl"));
+        // Retail `R_StudioSetupModel` (`hw.dll:0x101f9e70`): `(curstate.body / base) % nummodels`.
+        assert!(
+            merged_body0 > alone,
+            "body 0 -> (0/1)%2 = 0 draws submodel 0: {merged_body0} vs {alone}"
+        );
         assert_eq!(
-            merged_body1, merged_body0,
-            "attachment ignores the parent's body value"
+            merged_body1, alone,
+            "body 1 -> (1/1)%2 = 1 selects empty submodel 1 (curstate.body is NOT zeroed)"
+        );
+        assert_eq!(
+            merged_body2, merged_body0,
+            "body 2 -> (2/1)%2 = 0 wraps modulo nummodels back to submodel 0"
+        );
+        assert!(
+            single_body1 > alone,
+            "single-submodel p_*.mdl wraps any body via % 1 to submodel 0: {single_body1} vs {alone}"
         );
     }
 }

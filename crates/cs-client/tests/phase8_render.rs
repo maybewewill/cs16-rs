@@ -768,6 +768,7 @@ fn skybox_6face_and_fog_uniforms_if_installed() {
 
 #[test]
 fn msaa_and_anisotropy_pipeline_if_installed() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
@@ -806,6 +807,7 @@ fn screenshot_gpu_offscreen_readback_if_installed() {
     let Some((vfs, map)) = open_retail_vfs() else {
         return;
     };
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,

@@ -204,7 +204,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = albedo.rgb * lm * overbright_scale;
     }
 
-    var final_rgb = clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0));
+    var final_rgb = select(
+        clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)),
+        clamp(ent.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)),
+        ent_mode == 1,
+    );
 
     if u.gamma_params.w > 0.5 {
         let d = bayer4x4(in.clip_pos.xy);
@@ -220,7 +224,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if ent_mode == 1 {
-        return vec4<f32>(ent.color.rgb, ent.color.a);
+        return vec4<f32>(final_rgb, ent.color.a);
     }
     if ent_mode == 2 {
         return vec4<f32>(final_rgb * ent.color.a, 1.0);
