@@ -81,6 +81,19 @@ impl PacketTransport for MultiTransport {
         }
         Err(TransportError::Closed)
     }
+
+    fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        let want = PeerKind::of(addr);
+        for (kind, transport) in &self.entries {
+            if *kind == want {
+                return transport.peer_ip(addr);
+            }
+        }
+        match addr {
+            PeerAddr::Udp(sa) => Some(sa.ip()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

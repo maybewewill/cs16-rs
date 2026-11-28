@@ -214,6 +214,7 @@ impl PeerRateLimiter {
 }
 
 type PeerSenderMap = Arc<Mutex<HashMap<PeerAddr, tokio_mpsc::Sender<Vec<u8>>>>>;
+type PeerIpMap = Arc<Mutex<HashMap<PeerAddr, std::net::IpAddr>>>;
 type PacketQueue = Arc<Mutex<VecDeque<(PeerAddr, Vec<u8>)>>>;
 
 struct BoundServerInfo {
@@ -232,6 +233,7 @@ pub struct WtServerTransport {
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
     stats: Arc<SharedStats>,
     shutdown_tx: watch::Sender<bool>,
     worker: Option<JoinHandle<()>>,
@@ -255,6 +257,7 @@ impl WtServerTransport {
         let running = Arc::new(AtomicBool::new(true));
         let inbound: PacketQueue = Arc::new(Mutex::new(VecDeque::new()));
         let peers: PeerSenderMap = Arc::new(Mutex::new(HashMap::new()));
+        let peer_ips: PeerIpMap = Arc::new(Mutex::new(HashMap::new()));
         let stats = Arc::new(SharedStats::default());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (ready_tx, ready_rx) = std_mpsc::sync_channel::<io::Result<BoundServerInfo>>(1);
@@ -262,6 +265,7 @@ impl WtServerTransport {
         let r_flag = Arc::clone(&running);
         let q = Arc::clone(&inbound);
         let p_map = Arc::clone(&peers);
+        let ip_map = Arc::clone(&peer_ips);
         let s_stats = Arc::clone(&stats);
 
         let worker = std::thread::Builder::new()
@@ -283,6 +287,7 @@ impl WtServerTransport {
                     r_flag,
                     q,
                     p_map,
+                    ip_map,
                     s_stats,
                     shutdown_rx,
                     ready_tx,
@@ -298,6 +303,7 @@ impl WtServerTransport {
                 running,
                 inbound,
                 peers,
+                peer_ips,
                 stats,
                 shutdown_tx,
                 worker: Some(worker),
@@ -337,6 +343,11 @@ impl WtServerTransport {
     pub fn stats(&self) -> WtServerStats {
         self.stats.snapshot()
     }
+
+    /// Returns the remote socket IP of a connected `PeerAddr::WebTransport` client (`SEC-01`/`SEC-04`).
+    pub fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        self.peer_ips.lock().ok()?.get(addr).copied()
+    }
 }
 
 impl Drop for WtServerTransport {
@@ -344,6 +355,9 @@ impl Drop for WtServerTransport {
         self.running.store(false, Ordering::Relaxed);
         let _ = self.shutdown_tx.send(true);
         if let Ok(mut map) = self.peers.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.peer_ips.lock() {
             map.clear();
         }
         if let Some(h) = self.worker.take() {
@@ -374,9 +388,16 @@ impl PacketTransport for WtServerTransport {
                 if let Ok(mut map) = self.peers.lock() {
                     map.remove(&to);
                 }
+                if let Ok(mut map) = self.peer_ips.lock() {
+                    map.remove(&to);
+                }
                 Err(TransportError::Closed)
             }
         }
+    }
+
+    fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        WtServerTransport::peer_ip(self, addr)
     }
 }
 
@@ -458,6 +479,7 @@ async fn run_server_loop(
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
     stats: Arc<SharedStats>,
     mut shutdown_rx: watch::Receiver<bool>,
     ready_tx: std_mpsc::SyncSender<io::Result<BoundServerInfo>>,
@@ -544,6 +566,7 @@ async fn run_server_loop(
                 let r_flag = Arc::clone(&running);
                 let q = Arc::clone(&inbound);
                 let p_map = Arc::clone(&peers);
+                let ip_map = Arc::clone(&peer_ips);
                 let s_stats = Arc::clone(&stats);
                 let id_gen = Arc::clone(&next_id);
                 let path_cfg = Arc::clone(&wt_path);
@@ -580,6 +603,7 @@ async fn run_server_loop(
                         r_flag,
                         q,
                         p_map,
+                        ip_map,
                         Arc::clone(&s_stats),
                         peer_shutdown,
                         max_rate,
@@ -602,12 +626,17 @@ async fn pump_wt_server_peer(
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
     stats: Arc<SharedStats>,
     mut shutdown_rx: watch::Receiver<bool>,
     max_datagrams_per_sec: u32,
     max_datagram_burst: u32,
 ) {
+    let remote_ip = connection.remote_address().ip();
     let (tx, mut rx) = tokio_mpsc::channel::<Vec<u8>>(PEER_OUTBOUND_QUEUE);
+    if let Ok(mut map) = peer_ips.lock() {
+        map.insert(peer, remote_ip);
+    }
     if let Ok(mut map) = peers.lock() {
         map.insert(peer, tx);
     }
@@ -690,6 +719,9 @@ async fn pump_wt_server_peer(
     }
 
     if let Ok(mut map) = peers.lock() {
+        map.remove(&peer);
+    }
+    if let Ok(mut map) = peer_ips.lock() {
         map.remove(&peer);
     }
     connection.close(VarInt::from_u32(0), b"bye");
@@ -981,7 +1013,10 @@ mod split_path_tests {
         }
         assert_eq!(out, Some(packet.clone()));
         // Unknown path size: sent as is; hopeless path: refused.
-        assert_eq!(split_for_path(&packet, &mut seq, None).unwrap(), vec![packet.clone()]);
+        assert_eq!(
+            split_for_path(&packet, &mut seq, None).unwrap(),
+            vec![packet.clone()]
+        );
         assert!(split_for_path(&packet, &mut seq, Some(8)).is_none());
     }
 }

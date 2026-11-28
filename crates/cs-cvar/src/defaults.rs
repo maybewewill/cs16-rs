@@ -794,12 +794,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
 
     // Server / Physics (exact CS 1.6 defaults; engine `swds.dll:0x103133a4` `sv_accelerate` is "10",
     // overridden to "5" by `cs-game` `RestartRound`/`Think`)
-    reg.register(
-        "hostname",
-        "Counter-Strike 1.6 Rust",
-        srv,
-        "Server name",
-    );
+    reg.register("hostname", "Counter-Strike 1.6 Rust", srv, "Server name");
     reg.register(
         "sv_contact",
         "",
@@ -989,12 +984,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Updates averaged for the latency lag compensation uses (1..16)",
     );
-    reg.register(
-        "mp_roundtime",
-        "5",
-        srv,
-        "Round duration in minutes",
-    );
+    reg.register("mp_roundtime", "5", srv, "Round duration in minutes");
     reg.register(
         "mp_freezetime",
         "6",
@@ -1009,12 +999,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         srv,
         "Minutes of a round the players may buy in (at least 15 seconds)",
     );
-    reg.register(
-        "mp_c4timer",
-        "45",
-        srv,
-        "C4 detonation timer (seconds)",
-    );
+    reg.register("mp_c4timer", "45", srv, "C4 detonation timer (seconds)");
     reg.register("mp_friendlyfire", "0", srv, "Friendly fire (0 or 1)");
     // ReGameDLL `game.cpp` (read 2026-11-22): the team rules.
     reg.register(
@@ -1465,6 +1450,12 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Allow netchan dlfile fallback when sv_downloadurl is set",
     );
+    reg.register(
+        "sv_allow_legacy_queries",
+        "0",
+        CVarFlags::NONE,
+        "Allow unauthenticated legacy GoldSrc OOB info/players/rules queries (0 or 1)",
+    );
     reg.register("sv_downloadurl", "", sponly, "Fast HTTP download base URL");
     reg.register(
         "sv_send_logos",
@@ -1764,7 +1755,12 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Send instanced entity baselines",
     );
     // hw.dll `0x1031E0FC`: `v_dark` "0", no flags; `CWorld::Precache` (`startdark`) sets it.
-    reg.register("v_dark", "0", CVarFlags::NONE, "Fade the screen in from black");
+    reg.register(
+        "v_dark",
+        "0",
+        CVarFlags::NONE,
+        "Fade the screen in from black",
+    );
     reg.register(
         "sv_newunit",
         "0",
@@ -1922,10 +1918,30 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register("gl_fog", "1", arch, "Enable world fog rendering (0 or 1)");
     // Retail Build 10210 hw.dll / client.dll registrations (GAP-137/143/146/147/152). The `Fog`
     // user message writes `cl_fog_*` (colour as 0..255); the renderer reads them back each frame.
-    reg.register("cl_fog_density", "0", CVarFlags::NONE, "Fog density (set by the Fog message)");
-    reg.register("cl_fog_r", "0", CVarFlags::NONE, "Fog red 0..255 (set by the Fog message)");
-    reg.register("cl_fog_g", "0", CVarFlags::NONE, "Fog green 0..255 (set by the Fog message)");
-    reg.register("cl_fog_b", "0", CVarFlags::NONE, "Fog blue 0..255 (set by the Fog message)");
+    reg.register(
+        "cl_fog_density",
+        "0",
+        CVarFlags::NONE,
+        "Fog density (set by the Fog message)",
+    );
+    reg.register(
+        "cl_fog_r",
+        "0",
+        CVarFlags::NONE,
+        "Fog red 0..255 (set by the Fog message)",
+    );
+    reg.register(
+        "cl_fog_g",
+        "0",
+        CVarFlags::NONE,
+        "Fog green 0..255 (set by the Fog message)",
+    );
+    reg.register(
+        "cl_fog_b",
+        "0",
+        CVarFlags::NONE,
+        "Fog blue 0..255 (set by the Fog message)",
+    );
     reg.register(
         "gl_alphamin",
         "0.25",
@@ -1957,9 +1973,24 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Software-renderer studio lambert factor (hardware studio lighting uses the fixed 1.4953241)",
     );
-    reg.register("tracerspeed", "6000", CVarFlags::NONE, "Tracer speed (units per second)");
-    reg.register("traceroffset", "30", CVarFlags::NONE, "Tracer start offset along the shot");
-    reg.register("tracerlength", "0.8", CVarFlags::NONE, "Tracer streak length scale");
+    reg.register(
+        "tracerspeed",
+        "6000",
+        CVarFlags::NONE,
+        "Tracer speed (units per second)",
+    );
+    reg.register(
+        "traceroffset",
+        "30",
+        CVarFlags::NONE,
+        "Tracer start offset along the shot",
+    );
+    reg.register(
+        "tracerlength",
+        "0.8",
+        CVarFlags::NONE,
+        "Tracer streak length scale",
+    );
     reg.register("tracerred", "0.8", CVarFlags::NONE, "Tracer red");
     reg.register("tracergreen", "0.8", CVarFlags::NONE, "Tracer green");
     reg.register("tracerblue", "0.4", CVarFlags::NONE, "Tracer blue");

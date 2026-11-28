@@ -605,6 +605,7 @@ pub(crate) struct FuncPlat {
     state: PlatState,
     toggle_mode: bool,
     start_at_top: bool,
+    use_disabled: bool,
     sounds: PlatSounds,
 }
 
@@ -618,6 +619,7 @@ impl Default for FuncPlat {
             state: PlatState::AtBottom,
             toggle_mode: false,
             start_at_top: false,
+            use_disabled: false,
             sounds: PlatSounds::default(),
         }
     }
@@ -675,6 +677,7 @@ impl GameEntity for FuncPlat {
         self.pos2 = origin - Vec3::new(0.0, 0.0, height);
         self.toggle_mode = (spawnflags & SF_PLAT_TOGGLE) != 0;
         self.start_at_top = !targetname.is_empty() && !self.toggle_mode;
+        self.use_disabled = false;
         if self.start_at_top {
             self.state = PlatState::AtTop;
             eng.set_origin(id, self.pos1);
@@ -708,15 +711,38 @@ impl GameEntity for FuncPlat {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        _use_type: UseType,
+        use_type: UseType,
         _value: f32,
     ) {
-        // Retail `mp.dll:0x10091960` (`CFuncPlat::PlatUse`): respond only at rest
-        // (`AT_TOP` / `AT_BOTTOM`); never reverse a moving platform mid-flight.
-        match self.state {
-            PlatState::AtBottom => self.go_up(eng, id),
-            PlatState::AtTop => self.go_down(eng, id),
-            PlatState::GoingUp | PlatState::GoingDown => {}
+        // Retail `mp.dll:0x10091960..0x100919bc` (`CFuncPlat::PlatUse`):
+        // - Toggle plats (`SF_PLAT_TOGGLE`): gate with `ShouldToggle(useType, state == AT_BOTTOM)`,
+        //   then move only from `AT_TOP`/`AT_BOTTOM` (never reverse mid-flight).
+        // - Named non-toggle plats (`start_at_top`): one-shot `SetUse(NULL)` from `AT_TOP` -> `GoDown`.
+        // - Unnamed non-toggle plats (no separate `CPlatTrigger` child brush in cs-game): allow
+        //   `AT_BOTTOM` -> `GoUp` while never reversing mid-flight.
+        if self.toggle_mode {
+            if !should_toggle(use_type, self.state == PlatState::AtBottom) {
+                return;
+            }
+            match self.state {
+                PlatState::AtBottom => self.go_up(eng, id),
+                PlatState::AtTop => self.go_down(eng, id),
+                PlatState::GoingUp | PlatState::GoingDown => {}
+            }
+        } else if self.start_at_top {
+            if self.use_disabled {
+                return;
+            }
+            self.use_disabled = true;
+            if self.state == PlatState::AtTop {
+                self.go_down(eng, id);
+            }
+        } else {
+            match self.state {
+                PlatState::AtBottom => self.go_up(eng, id),
+                PlatState::AtTop => self.go_down(eng, id),
+                PlatState::GoingUp | PlatState::GoingDown => {}
+            }
         }
     }
 
@@ -769,6 +795,7 @@ impl GameEntity for FuncPlat {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.use_disabled = false;
         if let Some(v) = eng.ent_mut(id) {
             v.velocity = Vec3::ZERO;
             v.nextthink = 0.0;
@@ -1542,6 +1569,8 @@ impl GameEntity for FuncTrackTrain {
     /// Retail `mp.dll:0x10091510..0x1009162b` (`CFuncTrackTrain::OnControls`): returns `false`
     /// whenever `SF_TRACKTRAIN_NOCONTROL` is set; otherwise tests `tester`'s origin transformed
     /// into the train's local axes against `[control_mins, control_maxs]`.
+    /// Note `mp.dll:0x100915d7` (`xorps xmm2, [0x100d3bd0]`): GoldSrc's `AngleVectors` yields
+    /// `right = (0, -1, 0)` at zero angles, so local Y is **`-offset.dot(right)`**.
     fn on_controls(&self, eng: &EngineApi<'_>, id: EdictId, tester: EdictId) -> bool {
         let Some(train) = eng.ent(id) else {
             return false;
@@ -1554,13 +1583,18 @@ impl GameEntity for FuncTrackTrain {
         };
         let offset = test.origin - train.origin;
         let (forward, right, up) = cs_sim::pm::math::angle_vectors(train.angles);
-        let local = Vec3::new(offset.dot(forward), offset.dot(right), offset.dot(up));
-        local.x >= self.control_mins.x
-            && local.x <= self.control_maxs.x
-            && local.y >= self.control_mins.y
-            && local.y <= self.control_maxs.y
-            && local.z >= self.control_mins.z
-            && local.z <= self.control_maxs.z
+        let local = Vec3::new(offset.dot(forward), -offset.dot(right), offset.dot(up));
+        let (cmins, cmaxs) = if self.control_mins == Vec3::ZERO && self.control_maxs == Vec3::ZERO {
+            (train.mins, train.maxs)
+        } else {
+            (self.control_mins, self.control_maxs)
+        };
+        local.x >= cmins.x
+            && local.x <= cmaxs.x
+            && local.y >= cmins.y
+            && local.y <= cmaxs.y
+            && local.z >= cmins.z
+            && local.z <= cmaxs.z
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {

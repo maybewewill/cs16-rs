@@ -173,7 +173,10 @@ pub struct Server<G: GameDll> {
     pub(crate) bans: crate::bans::BanList,
     /// Optional remote IP attached to non-UDP peers (`PeerAddr::Web`, `PeerAddr::WebTransport`)
     /// so `filter_packet`, `addip`, and `derive_auth_id` apply across transports (`SEC-01`/`SEC-04`).
-    pub(crate) peer_ips: HashMap<PeerAddr, IpAddr>,
+    /// Tracked with LRU ordering so active connected slots can never be evicted by stale peers.
+    pub(crate) peer_ips: HashMap<PeerAddr, (IpAddr, u64)>,
+    pub(crate) peer_ip_order: BTreeMap<u64, PeerAddr>,
+    pub(crate) peer_ip_seq: u64,
     pub(crate) logger: crate::logging::ServerLogger,
     pub(crate) paused: bool,
     pub(crate) last_userinfo_hash: Vec<(String, f64)>,
@@ -361,6 +364,14 @@ impl<G: GameDll> Server<G> {
         {
             cvars.set("sv_maxupdaterate", cfg.max_update_rate.to_string());
         }
+        if cvars.get("sv_allow_legacy_queries").is_none() {
+            cvars.register(
+                "sv_allow_legacy_queries",
+                "0",
+                cs_cvar::CVarFlags::NONE,
+                "Allow unauthenticated legacy GoldSrc OOB info/players/rules queries (0 or 1)",
+            );
+        }
         let cfg = crate::frame::effective_rate_config(&cvars, base_min_rate, base_max_rate, &cfg);
         let usermsgs = game.usermsgs();
         let edicts = EdictPool::new(cfg.max_clients, cfg.max_edicts);
@@ -424,6 +435,8 @@ impl<G: GameDll> Server<G> {
             rcon: crate::rcon::RconState::new(),
             bans: crate::bans::BanList::default(),
             peer_ips: HashMap::new(),
+            peer_ip_order: BTreeMap::new(),
+            peer_ip_seq: 0,
             logger: crate::logging::ServerLogger::default(),
             paused: false,
             last_userinfo_hash: vec![(String::new(), -100.0); slots],
@@ -457,21 +470,41 @@ impl<G: GameDll> Server<G> {
 
     /// Associates a remote client `IpAddr` with a non-UDP peer (`PeerAddr::Web` /
     /// `PeerAddr::WebTransport`) so IP bans, `sv_filterban`, and stable `banid` auth IDs apply
-    /// across browser transports (`SEC-01`/`SEC-04`).
+    /// across browser transports (`SEC-01`/`SEC-04`). Uses LRU eviction while protecting every
+    /// peer currently bound to an active client slot.
     pub fn set_peer_ip(&mut self, addr: PeerAddr, ip: IpAddr) {
         const MAX_PEER_IPS: usize = 4096;
-        if !self.peer_ips.contains_key(&addr)
-            && self.peer_ips.len() >= MAX_PEER_IPS
-            && let Some(&evict) = self.peer_ips.keys().next()
-        {
-            self.peer_ips.remove(&evict);
+        let norm = crate::bans::normalize_ip(ip);
+        let seq = self.peer_ip_seq;
+        self.peer_ip_seq = self.peer_ip_seq.wrapping_add(1);
+        if let Some((stored_ip, old_seq)) = self.peer_ips.get_mut(&addr) {
+            self.peer_ip_order.remove(old_seq);
+            *stored_ip = norm;
+            *old_seq = seq;
+            self.peer_ip_order.insert(seq, addr);
+            return;
         }
-        self.peer_ips.insert(addr, crate::bans::normalize_ip(ip));
+        if self.peer_ips.len() >= MAX_PEER_IPS {
+            // Evict the oldest entry not attached to an active client slot.
+            let victim = self
+                .peer_ip_order
+                .iter()
+                .find_map(|(&k, &cand)| self.slot_of(&cand).is_none().then_some((k, cand)))
+                .or_else(|| self.peer_ip_order.iter().next().map(|(&k, &c)| (k, c)));
+            if let Some((evict_seq, evict_addr)) = victim {
+                self.peer_ip_order.remove(&evict_seq);
+                self.peer_ips.remove(&evict_addr);
+            }
+        }
+        self.peer_ips.insert(addr, (norm, seq));
+        self.peer_ip_order.insert(seq, addr);
     }
 
     /// Clears a previously recorded remote IP association for `addr`.
     pub fn clear_peer_ip(&mut self, addr: &PeerAddr) {
-        self.peer_ips.remove(addr);
+        if let Some((_, seq)) = self.peer_ips.remove(addr) {
+            self.peer_ip_order.remove(&seq);
+        }
     }
 
     /// Returns the normalized remote IP for `addr` (directly from `PeerAddr::Udp`, or from
@@ -479,7 +512,7 @@ impl<G: GameDll> Server<G> {
     pub fn peer_ip(&self, addr: &PeerAddr) -> Option<IpAddr> {
         match addr {
             PeerAddr::Udp(sa) => Some(crate::bans::normalize_ip(sa.ip())),
-            _ => self.peer_ips.get(addr).copied(),
+            _ => self.peer_ips.get(addr).map(|(ip, _)| *ip),
         }
     }
 
@@ -599,6 +632,11 @@ impl<G: GameDll> Server<G> {
             let Some((from, data)) = net.recv() else {
                 break;
             };
+            if !matches!(from, PeerAddr::Udp(_) | PeerAddr::Loopback(_))
+                && let Some(ip) = net.peer_ip(&from)
+            {
+                self.set_peer_ip(from, ip);
+            }
             self.handle_datagram(net, from, &data);
         }
         if !self.paused {

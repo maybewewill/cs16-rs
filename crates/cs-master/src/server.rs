@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
@@ -15,18 +18,96 @@ use crate::registry::{
 };
 
 const MAX_UDP_DATAGRAMS_PER_STEP: usize = 256;
-const MAX_HTTP_ACCEPTS_PER_STEP: usize = 16;
+const MAX_HTTP_DISPATCH_PER_STEP: usize = 32;
+const MAX_HTTP_WORKERS: usize = 16;
+const MAX_HTTP_QUEUE: usize = 64;
 const MAX_HTTP_REQUEST_BYTES: usize = 4096;
 const MAX_HTTP_BODY_BYTES: usize = 8192;
-/// Absolute per-connection HTTP deadline (`SEC-17`): prevents Slowloris 1-byte trickling from
-/// blocking the single-threaded master loop.
+/// Absolute per-connection HTTP deadline (`SEC-17`) covering header read, body read, in-memory
+/// dispatch wait, AND response write (`<= 250ms` total on an isolated worker thread, never on the
+/// UDP `step()` thread).
 const HTTP_CONNECTION_DEADLINE: Duration = Duration::from_millis(250);
-/// Maximum cumulative time spent in `poll_http` per `step()` so UDP handling is never starved.
-const HTTP_STEP_BUDGET: Duration = Duration::from_millis(300);
-/// Maximum server entries returned on an unverified first-page (`0.0.0.0:0` cursor) `0x31` query
-/// (`SEC-16`), bounding reflection amplification; subsequent cursor pages use `max_per_page`.
-const FIRST_PAGE_MAX_ENTRIES: usize = 16;
+/// Uniform maximum server entries returned per unverified `0x31` UDP query regardless of cursor
+/// (`SEC-16`), preventing 1-byte `0.0.0.1:0` cursor bypass amplification (`<= 84 B` reply).
+const UNVERIFIED_MAX_PER_PAGE: usize = 12;
 const UDP_LIMITER_MAX_IPS: usize = 4096;
+
+struct HttpWorkerPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl HttpWorkerPermit {
+    fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        let mut cur = active.load(Ordering::Acquire);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for HttpWorkerPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct HttpWorkItem {
+    method: String,
+    path: String,
+    query: Option<String>,
+    header_token: Option<String>,
+    peer_ip: IpAddr,
+    body: Vec<u8>,
+    reply_tx: mpsc::SyncSender<HttpReply>,
+}
+
+struct HttpReply {
+    status: &'static str,
+    content_type: &'static str,
+    extra_headers: Option<&'static str>,
+    body: String,
+}
+
+impl HttpReply {
+    fn new(
+        status: &'static str,
+        content_type: &'static str,
+        extra_headers: Option<&'static str>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            status,
+            content_type,
+            extra_headers,
+            body: body.into(),
+        }
+    }
+}
+
+struct HttpBridge {
+    running: Arc<AtomicBool>,
+    req_rx: mpsc::Receiver<HttpWorkItem>,
+    acceptor: Option<JoinHandle<()>>,
+}
+
+impl Drop for HttpBridge {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(h) = self.acceptor.take() {
+            let _ = h.join();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct UdpRateLimiter {
@@ -105,6 +186,9 @@ pub struct MasterConfig {
     pub max_entries: usize,
     pub max_challenges: usize,
     pub max_per_page: usize,
+    /// Explicit CORS `Origin` allowlist for the HTTP API (`SEC-19`). Empty by default
+    /// (strict same-origin; never emits hardcoded `Access-Control-Allow-Origin: *`).
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for MasterConfig {
@@ -116,6 +200,7 @@ impl Default for MasterConfig {
             max_entries: DEFAULT_MAX_ENTRIES,
             max_challenges: DEFAULT_MAX_CHALLENGES,
             max_per_page: DEFAULT_MAX_PER_PAGE,
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -124,7 +209,7 @@ impl Default for MasterConfig {
 pub struct MasterServer {
     udp: UdpSocket,
     udp_addr: SocketAddr,
-    http: Option<TcpListener>,
+    http: Option<HttpBridge>,
     http_addr: Option<SocketAddr>,
     registry: MasterRegistry,
     lobbies: LobbyRegistry,
@@ -135,17 +220,82 @@ pub struct MasterServer {
 
 impl MasterServer {
     /// Bind the UDP socket and optional HTTP/1.1 TCP listener in non-blocking mode.
+    ///
+    /// When `http_addr` is enabled, HTTP connection I/O runs on a bounded background worker pool
+    /// (`SEC-17`) so Slowloris or stalled TCP readers can never block [`Self::step`] / UDP.
     pub fn bind(config: MasterConfig) -> Result<Self, MasterError> {
         let udp = UdpSocket::bind(config.udp_addr)?;
         udp.set_nonblocking(true)?;
         let udp_addr = udp.local_addr()?;
 
+        let allowed_origins = Arc::new(config.allowed_origins);
         let (http, http_addr) = match config.http_addr {
             Some(addr) => {
                 let listener = TcpListener::bind(addr)?;
                 listener.set_nonblocking(true)?;
                 let local = listener.local_addr()?;
-                (Some(listener), Some(local))
+                let running = Arc::new(AtomicBool::new(true));
+                let active_workers = Arc::new(AtomicUsize::new(0));
+                let (req_tx, req_rx) = mpsc::sync_channel::<HttpWorkItem>(MAX_HTTP_QUEUE);
+                let run_bg = Arc::clone(&running);
+                let origins_bg = Arc::clone(&allowed_origins);
+                let acceptor = std::thread::Builder::new()
+                    .name("cs-master-http".to_string())
+                    .spawn(move || {
+                        while run_bg.load(Ordering::Relaxed) {
+                            match listener.accept() {
+                                Ok((mut stream, peer)) => {
+                                    let Some(permit) = HttpWorkerPermit::try_acquire(
+                                        &active_workers,
+                                        MAX_HTTP_WORKERS,
+                                    ) else {
+                                        let deadline = Instant::now() + Duration::from_millis(50);
+                                        let _ = stream.set_nonblocking(false);
+                                        write_http_response_with_deadline(
+                                            &mut stream,
+                                            deadline,
+                                            None,
+                                            "503 Service Unavailable",
+                                            "text/plain; charset=utf-8",
+                                            None,
+                                            "HTTP worker pool busy\n",
+                                        );
+                                        continue;
+                                    };
+                                    let tx = req_tx.clone();
+                                    let origins = Arc::clone(&origins_bg);
+                                    let _ = std::thread::Builder::new()
+                                        .name("cs-master-http-conn".to_string())
+                                        .spawn(move || {
+                                            let _permit = permit;
+                                            run_http_worker(stream, peer.ip(), &tx, &origins);
+                                        });
+                                }
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        ErrorKind::Interrupted
+                                            | ErrorKind::ConnectionAborted
+                                            | ErrorKind::ConnectionReset
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    })?;
+                (
+                    Some(HttpBridge {
+                        running,
+                        req_rx,
+                        acceptor: Some(acceptor),
+                    }),
+                    Some(local),
+                )
             }
             None => (None, None),
         };
@@ -162,7 +312,7 @@ impl MasterServer {
             ),
             lobbies: LobbyRegistry::default(),
             max_per_page: config.max_per_page.max(1),
-            query_limiter: UdpRateLimiter::new(32.0, 8.0, 200.0, 100.0),
+            query_limiter: UdpRateLimiter::new(16.0, 8.0, 128.0, 64.0),
             heartbeat_limiter: UdpRateLimiter::new(32.0, 8.0, 400.0, 200.0),
         })
     }
@@ -265,21 +415,13 @@ impl MasterServer {
                 debug!(%peer, "rate-limited 0x31 master query");
                 return;
             }
-            match parse_query_request(data).and_then(|req| {
-                Ok((
-                    req.cursor,
-                    req.is_start_cursor(),
-                    MasterFilter::parse(req.region, &req.filter)?,
-                ))
-            }) {
-                Ok((cursor, is_first_page, filter)) => {
-                    // SEC-16: cap unverified first-page (`0.0.0.0:0`) query size to limit
-                    // amplification; paginated continuation queries use `self.max_per_page`.
-                    let page_limit = if is_first_page {
-                        self.max_per_page.min(FIRST_PAGE_MAX_ENTRIES)
-                    } else {
-                        self.max_per_page
-                    };
+            match parse_query_request(data)
+                .and_then(|req| Ok((req.cursor, MasterFilter::parse(req.region, &req.filter)?)))
+            {
+                Ok((cursor, filter)) => {
+                    // SEC-16: cap ALL unverified `0x31` UDP replies uniformly regardless of cursor
+                    // (defeats `0.0.0.1:0` cursor bypass amplification; `<= 84 B` reply).
+                    let page_limit = self.max_per_page.min(UNVERIFIED_MAX_PER_PAGE);
                     let (addrs, has_more) =
                         self.registry
                             .query(&filter, Some(cursor), page_limit, now_secs);
@@ -317,336 +459,69 @@ impl MasterServer {
     }
 
     fn poll_http(&mut self, now_secs: f64) -> Result<usize, MasterError> {
-        let Some(listener) = self.http.as_ref() else {
-            return Ok(0);
-        };
-
-        let step_start = Instant::now();
-        let mut accepted = Vec::new();
-        for _ in 0..MAX_HTTP_ACCEPTS_PER_STEP {
-            match listener.accept() {
-                Ok((stream, peer)) => accepted.push((stream, peer)),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::Interrupted
-                            | ErrorKind::ConnectionAborted
-                            | ErrorKind::ConnectionReset
-                    ) =>
-                {
-                    continue;
+        let mut ready = Vec::new();
+        {
+            let Some(bridge) = self.http.as_ref() else {
+                return Ok(0);
+            };
+            for _ in 0..MAX_HTTP_DISPATCH_PER_STEP {
+                match bridge.req_rx.try_recv() {
+                    Ok(item) => ready.push(item),
+                    Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
                 }
-                Err(e) => return Err(MasterError::Io(e)),
             }
         }
-        let mut count = 0usize;
-        for (stream, peer) in accepted {
-            if step_start.elapsed() >= HTTP_STEP_BUDGET {
-                // Drop remaining accepted sockets instead of starving UDP processing.
-                break;
-            }
-            count += 1;
-            self.handle_http_connection(stream, peer.ip(), now_secs);
+        let count = ready.len();
+        for item in ready {
+            let reply = self.dispatch_http_request(&item, now_secs);
+            let _ = item.reply_tx.try_send(reply);
         }
         Ok(count)
     }
 
-    fn handle_http_connection(&mut self, mut stream: TcpStream, peer_ip: IpAddr, now_secs: f64) {
-        let deadline = Instant::now() + HTTP_CONNECTION_DEADLINE;
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(HTTP_CONNECTION_DEADLINE));
-        let _ = stream.set_write_timeout(Some(HTTP_CONNECTION_DEADLINE));
-
-        let mut buf = [0u8; MAX_HTTP_REQUEST_BYTES];
-        let mut total = 0usize;
-        let mut header_end = None;
-
-        while total < MAX_HTTP_REQUEST_BYTES {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            let _ = stream.set_read_timeout(Some(remaining));
-            match stream.read(&mut buf[total..]) {
-                Ok(0) => break,
-                Ok(n) => {
-                    total += n;
-                    if let Some(pos) = find_http_header_end(&buf[..total]) {
-                        header_end = Some(pos);
-                        break;
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) =>
-                {
-                    break;
-                }
-                Err(_) => return,
-            }
-        }
-
-        let Some(head_end) = header_end else {
-            if total == MAX_HTTP_REQUEST_BYTES {
-                write_http_response(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    "text/plain; charset=utf-8",
-                    None,
-                    "Request headers too large\n",
-                );
-            } else {
-                write_http_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    None,
-                    "Incomplete HTTP request\n",
-                );
-            }
-            return;
-        };
-
-        let Ok(raw_req) = std::str::from_utf8(&buf[..head_end]) else {
-            write_http_response(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                None,
-                "Invalid UTF-8 request\n",
-            );
-            return;
-        };
-
-        let mut lines = raw_req.lines();
-        let Some(request_line) = lines.next() else {
-            write_http_response(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                None,
-                "Empty request\n",
-            );
-            return;
-        };
-
-        let mut parts = request_line.split_whitespace();
-        let (Some(method), Some(target), Some(version)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            write_http_response(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                None,
-                "Malformed request line\n",
-            );
-            return;
-        };
-
-        if !version.starts_with("HTTP/1.") {
-            write_http_response(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain; charset=utf-8",
-                None,
-                "Unsupported HTTP version\n",
-            );
-            return;
-        }
-
-        let mut content_len: Option<usize> = None;
-        let mut header_token: Option<String> = None;
-        for line in lines {
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.trim();
-                let val = v.trim();
-                if key.eq_ignore_ascii_case("transfer-encoding") {
-                    write_http_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "text/plain; charset=utf-8",
-                        None,
-                        "Transfer-Encoding not supported\n",
-                    );
-                    return;
-                }
-                if key.eq_ignore_ascii_case("content-length") {
-                    // SEC-19: reject duplicate Content-Length headers.
-                    if content_len.is_some() {
-                        write_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/plain; charset=utf-8",
-                            None,
-                            "Duplicate Content-Length\n",
-                        );
-                        return;
-                    }
-                    let Ok(parsed) = val.parse::<usize>() else {
-                        write_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/plain; charset=utf-8",
-                            None,
-                            "Invalid Content-Length\n",
-                        );
-                        return;
-                    };
-                    if parsed > MAX_HTTP_BODY_BYTES {
-                        write_http_response(
-                            &mut stream,
-                            "413 Payload Too Large",
-                            "text/plain; charset=utf-8",
-                            None,
-                            "Request body too large\n",
-                        );
-                        return;
-                    }
-                    content_len = Some(parsed);
-                } else if key.eq_ignore_ascii_case("x-lobby-token") && !val.is_empty() {
-                    header_token = Some(val.to_string());
-                } else if key.eq_ignore_ascii_case("authorization")
-                    && header_token.is_none()
-                    && let Some(bearer) = val
-                        .strip_prefix("Bearer ")
-                        .or_else(|| val.strip_prefix("bearer "))
-                        .map(str::trim)
-                        .filter(|t| !t.is_empty())
-                {
-                    header_token = Some(bearer.to_string());
-                }
-            }
-        }
-        let content_len = content_len.unwrap_or(0);
-
-        let mut body = Vec::with_capacity(content_len);
-        let leftover = &buf[head_end..total];
-        if leftover.len() >= content_len {
-            body.extend_from_slice(&leftover[..content_len]);
-        } else {
-            body.extend_from_slice(leftover);
-            let mut chunk = [0u8; 1024];
-            while body.len() < content_len {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    write_http_response(
-                        &mut stream,
-                        "408 Request Timeout",
-                        "text/plain; charset=utf-8",
-                        None,
-                        "Request body timeout\n",
-                    );
-                    return;
-                };
-                if remaining.is_zero() {
-                    write_http_response(
-                        &mut stream,
-                        "408 Request Timeout",
-                        "text/plain; charset=utf-8",
-                        None,
-                        "Request body timeout\n",
-                    );
-                    return;
-                }
-                let _ = stream.set_read_timeout(Some(remaining));
-                let want = (content_len - body.len()).min(chunk.len());
-                match stream.read(&mut chunk[..want]) {
-                    Ok(0) => {
-                        write_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/plain; charset=utf-8",
-                            None,
-                            "Truncated request body\n",
-                        );
-                        return;
-                    }
-                    Ok(n) => body.extend_from_slice(&chunk[..n]),
-                    Err(_) => {
-                        write_http_response(
-                            &mut stream,
-                            "408 Request Timeout",
-                            "text/plain; charset=utf-8",
-                            None,
-                            "Truncated request body\n",
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-
-        if let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-            let _ = stream.set_write_timeout(Some(rem.max(Duration::from_millis(20))));
-        }
-
-        if method == "OPTIONS" {
-            write_http_response(
-                &mut stream,
-                "204 No Content",
-                "text/plain; charset=utf-8",
-                Some(
-                    "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Lobby-Token\r\n",
-                ),
-                "",
-            );
-            return;
-        }
-
-        let (path, query) = match target.split_once('?') {
-            Some((p, q)) => (p, Some(q)),
-            None => (target, None),
-        };
+    fn dispatch_http_request(&mut self, item: &HttpWorkItem, now_secs: f64) -> HttpReply {
+        let method = item.method.as_str();
+        let path = item.path.as_str();
+        let query = item.query.as_deref();
         if path == "/servers" {
-            if method == "GET" {
-                let json = self.registry.to_json(now_secs);
-                write_http_response(
-                    &mut stream,
+            return if method == "GET" {
+                HttpReply::new(
                     "200 OK",
                     "application/json; charset=utf-8",
                     None,
-                    &json,
-                );
+                    self.registry.to_json(now_secs),
+                )
             } else {
-                write_http_response(
-                    &mut stream,
+                HttpReply::new(
                     "405 Method Not Allowed",
                     "text/plain; charset=utf-8",
                     Some("Allow: GET\r\n"),
                     "Method Not Allowed\n",
-                );
-            }
-        } else if path == "/lobbies" || path.starts_with("/lobbies/") {
-            self.handle_lobby_http(
-                &mut stream,
+                )
+            };
+        }
+        if path == "/lobbies" || path.starts_with("/lobbies/") {
+            return self.handle_lobby_http(
                 method,
                 path,
                 query,
-                header_token.as_deref(),
-                peer_ip,
-                &body,
+                item.header_token.as_deref(),
+                item.peer_ip,
+                &item.body,
                 now_secs,
             );
-        } else {
-            write_http_response(
-                &mut stream,
-                "404 Not Found",
-                "text/plain; charset=utf-8",
-                None,
-                "Not Found\n",
-            );
         }
+        HttpReply::new(
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            None,
+            "Not Found\n",
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn handle_lobby_http(
         &mut self,
-        stream: &mut TcpStream,
         method: &str,
         path: &str,
         query: Option<&str>,
@@ -654,70 +529,59 @@ impl MasterServer {
         peer_ip: IpAddr,
         body: &[u8],
         now_secs: f64,
-    ) {
+    ) -> HttpReply {
         if path == "/lobbies" {
-            match method {
-                "GET" => {
-                    let json = self.lobbies.list_json(now_secs);
-                    write_http_response(
-                        stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        None,
-                        &json,
-                    );
-                }
-                "POST" => match self.lobbies.upsert_from_json_with_ip(
+            return match method {
+                "GET" => HttpReply::new(
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    None,
+                    self.lobbies.list_json(now_secs),
+                ),
+                "POST" => match self.lobbies.upsert_from_json_with_ip_and_signal_token(
                     body,
                     header_token,
                     Some(peer_ip),
                     now_secs,
                 ) {
-                    Ok(info) => write_http_response(
-                        stream,
+                    Ok((info, sig_tok)) => HttpReply::new(
                         "200 OK",
                         "application/json; charset=utf-8",
                         None,
-                        &info.to_json(),
+                        info.to_json_with_signal_token(&sig_tok),
                     ),
-                    Err(LobbyError::Forbidden) => write_http_response(
-                        stream,
+                    Err(LobbyError::Forbidden) => HttpReply::new(
                         "403 Forbidden",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby owner token missing or wrong\"}",
                     ),
-                    Err(LobbyError::TooManyForIp) => write_http_response(
-                        stream,
+                    Err(LobbyError::TooManyForIp) => HttpReply::new(
                         "429 Too Many Requests",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"too many lobby rooms from this IP\"}",
                     ),
-                    Err(LobbyError::CapacityReached) => write_http_response(
-                        stream,
+                    Err(LobbyError::CapacityReached) => HttpReply::new(
                         "503 Service Unavailable",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby capacity reached\"}",
                     ),
-                    Err(err) => write_http_response(
-                        stream,
+                    Err(err) => HttpReply::new(
                         "400 Bad Request",
                         "application/json; charset=utf-8",
                         None,
-                        &format!("{{\"error\":\"{err}\"}}"),
+                        format!("{{\"error\":\"{err}\"}}"),
                     ),
                 },
-                _ => write_http_response(
-                    stream,
+                _ => HttpReply::new(
                     "405 Method Not Allowed",
                     "text/plain; charset=utf-8",
                     Some("Allow: GET, POST\r\n"),
                     "Method Not Allowed\n",
                 ),
-            }
-            return;
+            };
         }
 
         let rest = path.strip_prefix("/lobbies/").unwrap_or("");
@@ -726,40 +590,36 @@ impl MasterServer {
                 .map(crate::lobbies::token_from_query)
                 .filter(|t| !t.is_empty());
             let effective_token = header_token.or(query_token);
-            match method {
+            return match method {
                 "POST" => match self.lobbies.push_signal_from_json_with_token(
                     room,
                     body,
                     effective_token,
                     now_secs,
                 ) {
-                    Ok(sig) => write_http_response(
-                        stream,
+                    Ok(sig) => HttpReply::new(
                         "200 OK",
                         "application/json; charset=utf-8",
                         None,
-                        &sig.to_json(),
+                        sig.to_json(),
                     ),
-                    Err(LobbyError::Forbidden) => write_http_response(
-                        stream,
+                    Err(LobbyError::Forbidden) => HttpReply::new(
                         "403 Forbidden",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby signal token missing or wrong\"}",
                     ),
-                    Err(LobbyError::NotFound) => write_http_response(
-                        stream,
+                    Err(LobbyError::NotFound) => HttpReply::new(
                         "404 Not Found",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby room not found\"}",
                     ),
-                    Err(err) => write_http_response(
-                        stream,
+                    Err(err) => HttpReply::new(
                         "400 Bad Request",
                         "application/json; charset=utf-8",
                         None,
-                        &format!("{{\"error\":\"{err}\"}}"),
+                        format!("{{\"error\":\"{err}\"}}"),
                     ),
                 },
                 "GET" => {
@@ -771,58 +631,50 @@ impl MasterServer {
                         effective_token,
                         now_secs,
                     ) {
-                        Ok(sigs) => write_http_response(
-                            stream,
+                        Ok(sigs) => HttpReply::new(
                             "200 OK",
                             "application/json; charset=utf-8",
                             None,
-                            &LobbyRegistry::signals_to_json(&sigs),
+                            LobbyRegistry::signals_to_json(&sigs),
                         ),
-                        Err(LobbyError::Forbidden) => write_http_response(
-                            stream,
+                        Err(LobbyError::Forbidden) => HttpReply::new(
                             "403 Forbidden",
                             "application/json; charset=utf-8",
                             None,
                             "{\"error\":\"lobby signal token missing or wrong\"}",
                         ),
-                        Err(LobbyError::NotFound) => write_http_response(
-                            stream,
+                        Err(LobbyError::NotFound) => HttpReply::new(
                             "404 Not Found",
                             "application/json; charset=utf-8",
                             None,
                             "{\"error\":\"lobby room not found\"}",
                         ),
-                        Err(err) => write_http_response(
-                            stream,
+                        Err(err) => HttpReply::new(
                             "400 Bad Request",
                             "application/json; charset=utf-8",
                             None,
-                            &format!("{{\"error\":\"{err}\"}}"),
+                            format!("{{\"error\":\"{err}\"}}"),
                         ),
                     }
                 }
-                _ => write_http_response(
-                    stream,
+                _ => HttpReply::new(
                     "405 Method Not Allowed",
                     "text/plain; charset=utf-8",
                     Some("Allow: GET, POST\r\n"),
                     "Method Not Allowed\n",
                 ),
-            }
-            return;
+            };
         }
 
         match method {
             "GET" => match self.lobbies.get(rest, now_secs) {
-                Some(info) => write_http_response(
-                    stream,
+                Some(info) => HttpReply::new(
                     "200 OK",
                     "application/json; charset=utf-8",
                     None,
-                    &info.to_json(),
+                    info.to_json(),
                 ),
-                None => write_http_response(
-                    stream,
+                None => HttpReply::new(
                     "404 Not Found",
                     "application/json; charset=utf-8",
                     None,
@@ -834,22 +686,19 @@ impl MasterServer {
                 let token = header_token
                     .unwrap_or_else(|| crate::lobbies::token_from_query(query.unwrap_or("")));
                 match self.lobbies.remove(rest, token) {
-                    Ok(()) => write_http_response(
-                        stream,
+                    Ok(()) => HttpReply::new(
                         "200 OK",
                         "application/json; charset=utf-8",
                         None,
                         "{\"deleted\":true}",
                     ),
-                    Err(LobbyError::Forbidden) => write_http_response(
-                        stream,
+                    Err(LobbyError::Forbidden) => HttpReply::new(
                         "403 Forbidden",
                         "application/json; charset=utf-8",
                         None,
                         "{\"error\":\"lobby owner token missing or wrong\"}",
                     ),
-                    Err(_) => write_http_response(
-                        stream,
+                    Err(_) => HttpReply::new(
                         "404 Not Found",
                         "application/json; charset=utf-8",
                         None,
@@ -857,14 +706,362 @@ impl MasterServer {
                     ),
                 }
             }
-            _ => write_http_response(
-                stream,
+            _ => HttpReply::new(
                 "405 Method Not Allowed",
                 "text/plain; charset=utf-8",
                 Some("Allow: GET, DELETE\r\n"),
                 "Method Not Allowed\n",
             ),
         }
+    }
+}
+
+fn resolve_cors_header(origin: Option<&str>, allowed_origins: &[String]) -> Option<String> {
+    let orig = origin?.trim();
+    if orig.is_empty() || orig.contains('\r') || orig.contains('\n') {
+        return None;
+    }
+    if allowed_origins.iter().any(|allowed| allowed == orig) {
+        Some(format!(
+            "Access-Control-Allow-Origin: {orig}\r\nVary: Origin\r\n"
+        ))
+    } else {
+        None
+    }
+}
+
+fn run_http_worker(
+    mut stream: TcpStream,
+    peer_ip: IpAddr,
+    req_tx: &mpsc::SyncSender<HttpWorkItem>,
+    allowed_origins: &[String],
+) {
+    let deadline = Instant::now() + HTTP_CONNECTION_DEADLINE;
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(HTTP_CONNECTION_DEADLINE));
+    let _ = stream.set_write_timeout(Some(HTTP_CONNECTION_DEADLINE));
+
+    let mut buf = [0u8; MAX_HTTP_REQUEST_BYTES];
+    let mut total = 0usize;
+    let mut header_end = None;
+
+    while total < MAX_HTTP_REQUEST_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
+        match stream.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n;
+                if let Some(pos) = find_http_header_end(&buf[..total]) {
+                    header_end = Some(pos);
+                    break;
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                break;
+            }
+            Err(_) => return,
+        }
+    }
+
+    let Some(head_end) = header_end else {
+        if total == MAX_HTTP_REQUEST_BYTES {
+            write_http_response_with_deadline(
+                &mut stream,
+                deadline,
+                None,
+                "413 Payload Too Large",
+                "text/plain; charset=utf-8",
+                None,
+                "Request headers too large\n",
+            );
+        } else {
+            write_http_response_with_deadline(
+                &mut stream,
+                deadline,
+                None,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                None,
+                "Incomplete HTTP request\n",
+            );
+        }
+        return;
+    };
+
+    let Ok(raw_req) = std::str::from_utf8(&buf[..head_end]) else {
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            None,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            None,
+            "Invalid UTF-8 request\n",
+        );
+        return;
+    };
+
+    let mut lines = raw_req.lines();
+    let Some(request_line) = lines.next() else {
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            None,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            None,
+            "Empty request\n",
+        );
+        return;
+    };
+
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            None,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            None,
+            "Malformed request line\n",
+        );
+        return;
+    };
+
+    if !version.starts_with("HTTP/1.") {
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            None,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            None,
+            "Unsupported HTTP version\n",
+        );
+        return;
+    }
+
+    let mut content_len: Option<usize> = None;
+    let mut header_token: Option<String> = None;
+    let mut req_origin: Option<String> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("transfer-encoding") {
+                write_http_response_with_deadline(
+                    &mut stream,
+                    deadline,
+                    None,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    None,
+                    "Transfer-Encoding not supported\n",
+                );
+                return;
+            }
+            if key.eq_ignore_ascii_case("content-length") {
+                // SEC-19: reject duplicate Content-Length headers.
+                if content_len.is_some() {
+                    write_http_response_with_deadline(
+                        &mut stream,
+                        deadline,
+                        None,
+                        "400 Bad Request",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Duplicate Content-Length\n",
+                    );
+                    return;
+                }
+                let Ok(parsed) = val.parse::<usize>() else {
+                    write_http_response_with_deadline(
+                        &mut stream,
+                        deadline,
+                        None,
+                        "400 Bad Request",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Invalid Content-Length\n",
+                    );
+                    return;
+                };
+                if parsed > MAX_HTTP_BODY_BYTES {
+                    write_http_response_with_deadline(
+                        &mut stream,
+                        deadline,
+                        None,
+                        "413 Payload Too Large",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Request body too large\n",
+                    );
+                    return;
+                }
+                content_len = Some(parsed);
+            } else if key.eq_ignore_ascii_case("origin") && !val.is_empty() {
+                req_origin = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("x-lobby-token") && !val.is_empty() {
+                header_token = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("authorization")
+                && header_token.is_none()
+                && let Some(bearer) = val
+                    .strip_prefix("Bearer ")
+                    .or_else(|| val.strip_prefix("bearer "))
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            {
+                header_token = Some(bearer.to_string());
+            }
+        }
+    }
+    let cors_hdr = resolve_cors_header(req_origin.as_deref(), allowed_origins);
+    let content_len = content_len.unwrap_or(0);
+
+    let mut body = Vec::with_capacity(content_len);
+    let leftover = &buf[head_end..total];
+    if leftover.len() >= content_len {
+        body.extend_from_slice(&leftover[..content_len]);
+    } else {
+        body.extend_from_slice(leftover);
+        let mut chunk = [0u8; 1024];
+        while body.len() < content_len {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                write_http_response_with_deadline(
+                    &mut stream,
+                    deadline,
+                    cors_hdr.as_deref(),
+                    "408 Request Timeout",
+                    "text/plain; charset=utf-8",
+                    None,
+                    "Request body timeout\n",
+                );
+                return;
+            };
+            if remaining.is_zero() {
+                write_http_response_with_deadline(
+                    &mut stream,
+                    deadline,
+                    cors_hdr.as_deref(),
+                    "408 Request Timeout",
+                    "text/plain; charset=utf-8",
+                    None,
+                    "Request body timeout\n",
+                );
+                return;
+            }
+            let _ = stream.set_read_timeout(Some(remaining));
+            let want = (content_len - body.len()).min(chunk.len());
+            match stream.read(&mut chunk[..want]) {
+                Ok(0) => {
+                    write_http_response_with_deadline(
+                        &mut stream,
+                        deadline,
+                        cors_hdr.as_deref(),
+                        "400 Bad Request",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Truncated request body\n",
+                    );
+                    return;
+                }
+                Ok(n) => body.extend_from_slice(&chunk[..n]),
+                Err(_) => {
+                    write_http_response_with_deadline(
+                        &mut stream,
+                        deadline,
+                        cors_hdr.as_deref(),
+                        "408 Request Timeout",
+                        "text/plain; charset=utf-8",
+                        None,
+                        "Truncated request body\n",
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    if method == "OPTIONS" {
+        let extra = cors_hdr.as_ref().map(|_| {
+            "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Lobby-Token\r\n"
+        });
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            cors_hdr.as_deref(),
+            "204 No Content",
+            "text/plain; charset=utf-8",
+            extra,
+            "",
+        );
+        return;
+    }
+
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), Some(q.to_string())),
+        None => (target.to_string(), None),
+    };
+    let (reply_tx, reply_rx) = mpsc::sync_channel::<HttpReply>(1);
+    let item = HttpWorkItem {
+        method: method.to_string(),
+        path,
+        query,
+        header_token,
+        peer_ip,
+        body,
+        reply_tx,
+    };
+    if req_tx.try_send(item).is_err() {
+        write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            cors_hdr.as_deref(),
+            "503 Service Unavailable",
+            "text/plain; charset=utf-8",
+            None,
+            "HTTP request queue full\n",
+        );
+        return;
+    }
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return;
+    };
+    if remaining.is_zero() {
+        return;
+    }
+    match reply_rx.recv_timeout(remaining) {
+        Ok(reply) => write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            cors_hdr.as_deref(),
+            reply.status,
+            reply.content_type,
+            reply.extra_headers,
+            &reply.body,
+        ),
+        Err(_) => write_http_response_with_deadline(
+            &mut stream,
+            deadline,
+            cors_hdr.as_deref(),
+            "503 Service Unavailable",
+            "text/plain; charset=utf-8",
+            None,
+            "Request dispatch timeout\n",
+        ),
     }
 }
 
@@ -892,16 +1089,29 @@ fn find_http_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(2).position(|w| w == b"\n\n").map(|pos| pos + 2)
 }
 
-fn write_http_response(
+/// Writes an HTTP response bounded strictly by the connection's remaining `deadline` (`SEC-17`).
+/// If the deadline has already elapsed, drops without writing so no connection can overshoot
+/// `HTTP_CONNECTION_DEADLINE`.
+fn write_http_response_with_deadline(
     stream: &mut TcpStream,
+    deadline: Instant,
+    cors_header: Option<&str>,
     status: &str,
     content_type: &str,
     extra_headers: Option<&str>,
     body: &str,
 ) {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return;
+    };
+    if remaining.is_zero() {
+        return;
+    }
+    let _ = stream.set_write_timeout(Some(remaining));
+    let cors = cors_header.unwrap_or("");
     let extra = extra_headers.unwrap_or("");
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nAccess-Control-Allow-Origin: *\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{cors}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -1010,6 +1220,7 @@ mod tests {
             max_entries: 128,
             max_challenges: 128,
             max_per_page: 2,
+            allowed_origins: vec!["https://play.example".to_string()],
         };
         let mut server = MasterServer::bind(config).unwrap();
         let udp_addr = server.udp_addr();
@@ -1055,19 +1266,29 @@ mod tests {
         .unwrap();
         assert_eq!(got_cstrike, expected_cstrike);
 
-        // GET /servers returns HTTP 200 JSON with CORS header.
+        // GET /servers returns HTTP 200 JSON with configured Origin echoed (never wildcard `*`).
         let resp = http_get(
             http_addr,
-            "GET /servers HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "GET /servers HTTP/1.1\r\nHost: localhost\r\nOrigin: https://play.example\r\nConnection: close\r\n\r\n",
         );
         assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{resp}");
-        assert!(resp.contains("Access-Control-Allow-Origin: *\r\n"));
+        assert!(resp.contains("Access-Control-Allow-Origin: https://play.example\r\n"));
+        assert!(resp.contains("Vary: Origin\r\n"));
+        assert!(!resp.contains("Access-Control-Allow-Origin: *"));
         assert!(resp.contains("Content-Type: application/json; charset=utf-8\r\n"));
         let (_, body) = resp.split_once("\r\n\r\n").unwrap();
         assert!(body.contains(&addr1.to_string()));
         assert!(body.contains(&addr4.to_string()));
         assert!(body.contains("\"gamedir\":\"cstrike\""));
         assert!(body.contains("\"gamedir\":\"czero\""));
+
+        // Unlisted Origin receives NO Access-Control-Allow-Origin header.
+        let evil_resp = http_get(
+            http_addr,
+            "GET /servers HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n",
+        );
+        assert!(evil_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{evil_resp}");
+        assert!(!evil_resp.contains("Access-Control-Allow-Origin"));
 
         // 405 Method Not Allowed on POST /servers, 404 on unknown route, 413 on oversized header.
         let resp_405 = http_get(
@@ -1123,7 +1344,7 @@ mod tests {
         let (_, empty_body) = empty_http.split_once("\r\n\r\n").unwrap();
         assert_eq!(empty_body, "[]");
 
-        // /lobbies registration, listing, signaling, and deletion.
+        // /lobbies registration, listing, capability-protected signaling, and deletion.
         let lobby_body = r#"{"room":"alpha","host":"127.0.0.1","port":27016,"map":"de_dust2","players":2,"max_players":16,"mode":"ws","owner_token":"alpha-owner-secret-0001"}"#;
         let create_lobby = http_get(
             http_addr,
@@ -1138,18 +1359,42 @@ mod tests {
             "{create_lobby}"
         );
         assert!(create_lobby.contains("?join=127.0.0.1:27016&room=alpha"));
+        let sig_prefix = "\"signal_token\":\"";
+        let tok_start = create_lobby
+            .find(sig_prefix)
+            .expect("POST /lobbies must return auto-generated signal_token")
+            + sig_prefix.len();
+        let tok_end = create_lobby[tok_start..].find('"').unwrap() + tok_start;
+        let auto_sig_tok = &create_lobby[tok_start..tok_end];
+        assert!(auto_sig_tok.len() >= 16);
 
         let list_lobbies = http_get(
             http_addr,
             "GET /lobbies HTTP/1.1\r\nHost: localhost\r\n\r\n",
         );
         assert!(list_lobbies.contains("\"room\":\"alpha\""));
+        assert!(
+            !list_lobbies.contains(auto_sig_tok),
+            "GET /lobbies must never leak signal_token"
+        );
 
         let sig_body = r#"{"from":"host","to":"guest","kind":"offer","payload":"sdp-offer"}"#;
-        let push_sig = http_get(
+        let unauth_push = http_get(
             http_addr,
             &format!(
                 "POST /lobbies/alpha/signal HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                sig_body.len(),
+                sig_body
+            ),
+        );
+        assert!(
+            unauth_push.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "unauthenticated signaling must fail: {unauth_push}"
+        );
+        let push_sig = http_get(
+            http_addr,
+            &format!(
+                "POST /lobbies/alpha/signal HTTP/1.1\r\nHost: localhost\r\nX-Lobby-Token: {auto_sig_tok}\r\nContent-Length: {}\r\n\r\n{}",
                 sig_body.len(),
                 sig_body
             ),
@@ -1158,7 +1403,9 @@ mod tests {
 
         let poll_sig = http_get(
             http_addr,
-            "GET /lobbies/alpha/signal?since=0&to=guest HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            &format!(
+                "GET /lobbies/alpha/signal?since=0&to=guest HTTP/1.1\r\nHost: localhost\r\nX-Lobby-Token: {auto_sig_tok}\r\n\r\n"
+            ),
         );
         assert!(poll_sig.contains("sdp-offer"));
 
@@ -1193,7 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn sec_16_17_19_udp_rate_limits_slowloris_deadline_duplicate_cl_and_header_tokens() {
+    fn sec_16_17_19_udp_cursor_cap_nonblocking_slowloris_strict_cors_and_tokens() {
         let config = MasterConfig {
             udp_addr: "127.0.0.1:0".parse().unwrap(),
             http_addr: Some("127.0.0.1:0".parse().unwrap()),
@@ -1201,13 +1448,14 @@ mod tests {
             max_entries: 128,
             max_challenges: 128,
             max_per_page: 200,
+            allowed_origins: Vec::new(),
         };
         let mut server = MasterServer::bind(config).unwrap();
         let udp_addr = server.udp_addr();
         let http_addr = server.http_addr().unwrap();
 
-        // Populate 30 servers from distinct IPs directly in the registry.
-        for i in 1..=30u8 {
+        // Populate 50 servers from distinct IPs directly in the registry.
+        for i in 1..=50u8 {
             let s = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, i), 27015);
             let ch = server.registry_mut().issue_challenge(s, 10.0);
             let upd = encode_heartbeat_update(&[
@@ -1222,8 +1470,9 @@ mod tests {
                 .unwrap();
         }
 
-        // SEC-16: empty-cursor 4-byte amplification packet is ignored; first-page query is capped
-        // to FIRST_PAGE_MAX_ENTRIES; and flooding 0x31 is rate-limited.
+        // SEC-16: empty-cursor 4-byte amplification packet is ignored; BOTH `0.0.0.0:0` AND
+        // spoofed non-zero cursor `0.0.0.1:0` are uniformly capped to UNVERIFIED_MAX_PER_PAGE
+        // (no 1-byte `0.0.0.1:0` bypass); and flooding 0x31 is rate-limited.
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();
@@ -1236,31 +1485,47 @@ mod tests {
             "empty cursor 0x31 must be rejected"
         );
 
+        let bypass_q = crate::protocol::encode_query_request(REGION_ALL, "0.0.0.1:0", "");
+        sock.send_to(&bypass_q, udp_addr).unwrap();
+        server.step(10.0).unwrap();
+        let (n, _) = sock.recv_from(&mut buf).unwrap();
+        let (addrs, has_more) = crate::protocol::parse_query_reply(&buf[..n]).unwrap();
+        assert_eq!(
+            addrs.len(),
+            UNVERIFIED_MAX_PER_PAGE,
+            "0.0.0.1:0 cursor must NOT bypass unverified page cap"
+        );
+        assert!(has_more);
+        assert!(n <= 90, "reply must stay compact (<= 90 B), got {n}");
+
         let valid_q = crate::protocol::encode_query_request(REGION_ALL, "0.0.0.0:0", "");
-        let mut replies = 0usize;
-        for _ in 0..50 {
+        let mut replies = 1usize; // already consumed 1 token above
+        for _ in 0..30 {
             sock.send_to(&valid_q, udp_addr).unwrap();
             server.step(10.0).unwrap();
             if let Ok((n, _)) = sock.recv_from(&mut buf) {
                 replies += 1;
-                let (addrs, has_more) = crate::protocol::parse_query_reply(&buf[..n]).unwrap();
-                assert_eq!(addrs.len(), FIRST_PAGE_MAX_ENTRIES);
-                assert!(has_more);
+                let (addrs, _) = crate::protocol::parse_query_reply(&buf[..n]).unwrap();
+                assert_eq!(addrs.len(), UNVERIFIED_MAX_PER_PAGE);
             }
         }
         assert!(
-            replies <= 32,
-            "0x31 query burst must be rate-limited, got {replies}"
+            replies <= 16,
+            "0x31 query burst must be rate-limited to <= 16, got {replies}"
         );
 
-        // SEC-19: duplicate Content-Length is rejected with 400 Bad Request, and header token
-        // works for DELETE /lobbies/<room> and protected signaling.
+        // SEC-19: strict default CORS omits Access-Control-Allow-Origin, duplicate Content-Length
+        // is rejected with 400, auto-generated signal_token is required, and header auth works.
         let dup_thread = std::thread::spawn(move || {
+            let r0 = http_get(
+                http_addr,
+                "GET /servers HTTP/1.1\r\nHost: localhost\r\nOrigin: https://any.example\r\n\r\n",
+            );
             let r1 = http_get(
                 http_addr,
                 "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
             );
-            let body = r#"{"room":"secroom","host":"127.0.0.1","port":27016,"owner_token":"owner-secret-token-1234","signal_token":"signal-secret-token-5678"}"#;
+            let body = r#"{"room":"secroom","host":"127.0.0.1","port":27016,"owner_token":"owner-secret-token-1234"}"#;
             let r2 = http_get(
                 http_addr,
                 &format!(
@@ -1273,49 +1538,68 @@ mod tests {
                 http_addr,
                 "GET /lobbies/secroom/signal?since=0 HTTP/1.1\r\nHost: localhost\r\n\r\n",
             );
+            let prefix = "\"signal_token\":\"";
+            let start = r2.find(prefix).unwrap() + prefix.len();
+            let end = r2[start..].find('"').unwrap() + start;
+            let sig_tok = &r2[start..end];
             let r4 = http_get(
                 http_addr,
-                "GET /lobbies/secroom/signal?since=0 HTTP/1.1\r\nHost: localhost\r\nX-Lobby-Token: signal-secret-token-5678\r\n\r\n",
+                &format!(
+                    "GET /lobbies/secroom/signal?since=0 HTTP/1.1\r\nHost: localhost\r\nX-Lobby-Token: {sig_tok}\r\n\r\n"
+                ),
             );
             let r5 = http_get(
                 http_addr,
                 "DELETE /lobbies/secroom HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owner-secret-token-1234\r\n\r\n",
             );
-            (r1, r2, r3, r4, r5)
+            (r0, r1, r2, r3, r4, r5)
         });
-        for _ in 0..50 {
+        for _ in 0..100 {
             server.step(20.0).unwrap();
             if dup_thread.is_finished() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let (r1, r2, r3, r4, r5) = dup_thread.join().unwrap();
+        let (r0, r1, r2, r3, r4, r5) = dup_thread.join().unwrap();
+        assert!(!r0.contains("Access-Control-Allow-Origin"), "{r0}");
         assert!(r1.starts_with("HTTP/1.1 400 Bad Request"), "{r1}");
         assert!(r2.starts_with("HTTP/1.1 200 OK"), "{r2}");
         assert!(r3.starts_with("HTTP/1.1 403 Forbidden"), "{r3}");
         assert!(r4.starts_with("HTTP/1.1 200 OK"), "{r4}");
         assert!(r5.contains("\"deleted\":true"), "{r5}");
 
-        // SEC-17: Slowloris 1-byte trickle is terminated by the absolute connection deadline.
-        let slow = std::thread::spawn(move || {
-            let mut s = TcpStream::connect(http_addr).unwrap();
-            for _ in 0..8 {
-                if s.write_all(b"G").is_err() {
-                    break;
+        // SEC-17: Multiple Slowloris HTTP trickle connections NEVER block MasterServer::step() or
+        // UDP 0x31 query serving because HTTP runs on isolated worker threads.
+        let mut slow_threads = Vec::new();
+        for _ in 0..4 {
+            slow_threads.push(std::thread::spawn(move || {
+                let mut s = TcpStream::connect(http_addr).unwrap();
+                for _ in 0..8 {
+                    if s.write_all(b"G").is_err() {
+                        break;
+                    }
+                    let _ = s.flush();
+                    std::thread::sleep(Duration::from_millis(60));
                 }
-                let _ = s.flush();
-                std::thread::sleep(Duration::from_millis(60));
-            }
-        });
+            }));
+        }
         std::thread::sleep(Duration::from_millis(30));
+        // Send a UDP query while 4 Slowloris HTTP sockets are actively trickling!
+        sock.send_to(&valid_q, udp_addr).unwrap();
         let t0 = Instant::now();
-        server.step(25.0).unwrap();
-        let elapsed = t0.elapsed();
+        server.step(30.0).unwrap();
+        let step_elapsed = t0.elapsed();
         assert!(
-            elapsed < Duration::from_millis(700),
-            "Slowloris connection must abort at absolute deadline, took {elapsed:?}"
+            step_elapsed < Duration::from_millis(50),
+            "Slowloris HTTP clients must NEVER stall UDP step(), took {step_elapsed:?}"
         );
-        let _ = slow.join();
+        let (n, _) = sock
+            .recv_from(&mut buf)
+            .expect("UDP query must be answered immediately despite active Slowloris HTTP");
+        assert!(n > 6);
+        for t in slow_threads {
+            let _ = t.join();
+        }
     }
 }

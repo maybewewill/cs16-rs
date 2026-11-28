@@ -24,12 +24,13 @@ fn main() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: cs-master [--udp <addr>] [--http <addr>] [--ttl <secs>]\n\
+                    "Usage: cs-master [--udp <addr>] [--http <addr>] [--ttl <secs>] [--allow-origin <origin>]\n\
                      \n\
                      Options:\n\
-                     \x20 --udp <addr>   UDP listen address (default: 0.0.0.0:27010)\n\
-                     \x20 --http <addr>  Optional HTTP/1.1 JSON listen address (e.g. 0.0.0.0:27080)\n\
-                     \x20 --ttl <secs>   Server heartbeat TTL in seconds (default: {DEFAULT_TTL_SECS})"
+                     \x20 --udp <addr>            UDP listen address (default: 0.0.0.0:27010)\n\
+                     \x20 --http <addr>           Optional HTTP/1.1 JSON listen address (e.g. 0.0.0.0:27080)\n\
+                     \x20 --ttl <secs>            Server heartbeat TTL in seconds (default: {DEFAULT_TTL_SECS})\n\
+                     \x20 --allow-origin <origin> Allowed CORS Origin for HTTP API (repeatable; default: none)"
                 );
                 return;
             }
@@ -61,6 +62,14 @@ fn main() {
                     exit_with_arg_error("--ttl must be a positive finite number");
                 }
                 config.ttl_secs = ttl;
+            }
+            "--allow-origin" => {
+                let origin = args
+                    .next()
+                    .unwrap_or_else(|| exit_with_arg_error("--allow-origin requires an origin"));
+                if !origin.trim().is_empty() {
+                    config.allowed_origins.push(origin.trim().to_string());
+                }
             }
             other => {
                 exit_with_arg_error(&format!("unknown argument '{other}' (try --help)"));

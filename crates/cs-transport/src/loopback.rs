@@ -139,7 +139,9 @@ impl LoopbackHub {
     /// Queues `data` for the hub as if `PeerAddr::Loopback(from)` had sent it, without faults.
     /// `from` need not be a connected endpoint: tests use it to send from many addresses.
     pub fn inject(&self, from: u32, data: &[u8]) {
-        lock(&self.shared).hub_inbox.push_back((from, data.to_vec()));
+        lock(&self.shared)
+            .hub_inbox
+            .push_back((from, data.to_vec()));
     }
 }
 

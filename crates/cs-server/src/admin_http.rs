@@ -645,17 +645,47 @@ pub fn handle_lobby_request(
         );
     }
 
+    let header_token = req
+        .authorization
+        .and_then(|v| {
+            let trimmed = v.trim();
+            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+                Some(trimmed[7..].trim())
+            } else {
+                None
+            }
+        })
+        .or(req.x_admin_token)
+        .filter(|t| !t.is_empty());
+
     if req.path == "/lobbies" {
         return match req.method {
-            "GET" | "HEAD" => {
-                AdminHttpResponse::cors_json(200, "OK", lobbies.list_json(now_secs))
-            }
-            "POST" => match lobbies.upsert_from_json(req.body, now_secs) {
-                Ok(info) => AdminHttpResponse::cors_json(200, "OK", info.to_json()),
+            "GET" | "HEAD" => AdminHttpResponse::cors_json(200, "OK", lobbies.list_json(now_secs)),
+            "POST" => match lobbies.upsert_from_json_with_ip_and_signal_token(
+                req.body,
+                header_token,
+                None,
+                now_secs,
+            ) {
+                Ok((info, sig_tok)) => AdminHttpResponse::cors_json(
+                    200,
+                    "OK",
+                    info.to_json_with_signal_token(&sig_tok),
+                ),
                 Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
                     403,
                     "Forbidden",
                     "lobby owner token missing or wrong",
+                ),
+                Err(LobbyError::TooManyForIp) => AdminHttpResponse::cors_json_error(
+                    429,
+                    "Too Many Requests",
+                    "too many lobby rooms from this IP",
+                ),
+                Err(LobbyError::CapacityReached) => AdminHttpResponse::cors_json_error(
+                    503,
+                    "Service Unavailable",
+                    "lobby capacity reached",
                 ),
                 Err(err) => {
                     AdminHttpResponse::cors_json_error(400, "Bad Request", &err.to_string())
@@ -675,9 +705,24 @@ pub fn handle_lobby_request(
 
     let rest = req.path.strip_prefix("/lobbies/").unwrap_or("");
     if let Some(room) = rest.strip_suffix("/signal") {
+        let query_token = req
+            .query
+            .map(cs_master::lobbies::token_from_query)
+            .filter(|t| !t.is_empty());
+        let effective_token = header_token.or(query_token);
         return match req.method {
-            "POST" => match lobbies.push_signal_from_json(room, req.body, now_secs) {
+            "POST" => match lobbies.push_signal_from_json_with_token(
+                room,
+                req.body,
+                effective_token,
+                now_secs,
+            ) {
                 Ok(sig) => AdminHttpResponse::cors_json(200, "OK", sig.to_json()),
+                Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
+                    403,
+                    "Forbidden",
+                    "lobby signal token missing or wrong",
+                ),
                 Err(LobbyError::NotFound) => {
                     AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found")
                 }
@@ -691,11 +736,22 @@ pub fn handle_lobby_request(
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(0);
                 let target = param_value(&params, "to").filter(|v| !v.is_empty());
-                match lobbies.poll_signals(room, since_id, target, now_secs) {
+                match lobbies.poll_signals_with_token(
+                    room,
+                    since_id,
+                    target,
+                    effective_token,
+                    now_secs,
+                ) {
                     Ok(sigs) => AdminHttpResponse::cors_json(
                         200,
                         "OK",
                         LobbyRegistry::signals_to_json(&sigs),
+                    ),
+                    Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
+                        403,
+                        "Forbidden",
+                        "lobby signal token missing or wrong",
                     ),
                     Err(LobbyError::NotFound) => {
                         AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found")
@@ -723,11 +779,10 @@ pub fn handle_lobby_request(
             None => AdminHttpResponse::cors_json_error(404, "Not Found", "lobby room not found"),
         },
         "DELETE" => {
-            let token = cs_master::lobbies::token_from_query(req.query.unwrap_or(""));
+            let token = header_token
+                .unwrap_or_else(|| cs_master::lobbies::token_from_query(req.query.unwrap_or("")));
             match lobbies.remove(rest, token) {
-                Ok(()) => {
-                    AdminHttpResponse::cors_json(200, "OK", "{\"deleted\":true}".to_string())
-                }
+                Ok(()) => AdminHttpResponse::cors_json(200, "OK", "{\"deleted\":true}".to_string()),
                 Err(LobbyError::Forbidden) => AdminHttpResponse::cors_json_error(
                     403,
                     "Forbidden",
@@ -825,7 +880,11 @@ impl AdminRouter {
                     };
                 }
                 let Some(id) = rest.strip_suffix(".dem") else {
-                    return AdminHttpResponse::json_error(404, "Not Found", "expected .dem or /timeline");
+                    return AdminHttpResponse::json_error(
+                        404,
+                        "Not Found",
+                        "expected .dem or /timeline",
+                    );
                 };
                 if !valid_replay_id(id) {
                     return AdminHttpResponse::json_error(400, "Bad Request", "invalid replay id");
@@ -864,11 +923,9 @@ impl AdminRouter {
                 }
                 match backend.map_overview_json(rest) {
                     Some(json) => AdminHttpResponse::json(200, "OK", json),
-                    None => AdminHttpResponse::json_error(
-                        404,
-                        "Not Found",
-                        "map overview not found",
-                    ),
+                    None => {
+                        AdminHttpResponse::json_error(404, "Not Found", "map overview not found")
+                    }
                 }
             }
             ("POST", "/api/rcon") => handle_rcon_post(req.body, backend),
@@ -905,9 +962,7 @@ impl AdminRouter {
                         }
                         resp
                     }
-                    None => {
-                        AdminHttpResponse::json_error(404, "Not Found", "fault dump not found")
-                    }
+                    None => AdminHttpResponse::json_error(404, "Not Found", "fault dump not found"),
                 }
             }
             ("GET" | "HEAD", path) if path.starts_with("/api/mods/source/") => {
@@ -948,9 +1003,7 @@ impl AdminRouter {
             ("PUT", path) if path.starts_with("/api/mods/source/") => {
                 handle_mod_source_put(path, req.body, backend)
             }
-            ("POST", path)
-                if path.starts_with("/api/mods/") && path.ends_with("/toggle") =>
-            {
+            ("POST", path) if path.starts_with("/api/mods/") && path.ends_with("/toggle") => {
                 handle_mod_toggle_post(path, req.body, backend)
             }
             ("GET" | "HEAD", _) => {
@@ -971,7 +1024,10 @@ fn extract_auth_token<'a>(req: &'a AdminHttpRequest<'a>) -> Option<&'a str> {
     req.x_admin_token.map(str::trim).filter(|t| !t.is_empty())
 }
 
-fn authenticate(req: &AdminHttpRequest<'_>, expected_password: &str) -> Result<(), AdminHttpResponse> {
+fn authenticate(
+    req: &AdminHttpRequest<'_>,
+    expected_password: &str,
+) -> Result<(), AdminHttpResponse> {
     if expected_password.is_empty() {
         return Err(AdminHttpResponse::json_error(
             401,
@@ -1008,11 +1064,7 @@ fn handle_rcon_post(body: &[u8], backend: &mut dyn AdminBackend) -> AdminHttpRes
     };
     let trimmed = command.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_RCON_CMD_BYTES {
-        return AdminHttpResponse::json_error(
-            400,
-            "Bad Request",
-            "command must be 1..=1024 bytes",
-        );
+        return AdminHttpResponse::json_error(400, "Bad Request", "command must be 1..=1024 bytes");
     }
     if trimmed
         .chars()
@@ -1178,10 +1230,7 @@ fn handle_mod_source_put(
 }
 
 /// Encodes unified ResMon plugin rows and editable Plugin Studio files into `/api/mods` JSON.
-pub fn encode_mods_json(
-    mods: &[cs_mod_host::PluginResmon],
-    editable_files: &[String],
-) -> String {
+pub fn encode_mods_json(mods: &[cs_mod_host::PluginResmon], editable_files: &[String]) -> String {
     let mut out = String::with_capacity(128 + mods.len() * 220 + editable_files.len() * 32);
     let _ = write!(out, "{{\"count\":{},\"mods\":[", mods.len());
     for (idx, m) in mods.iter().enumerate() {
@@ -1479,9 +1528,7 @@ pub fn extract_json_string_field(body: &[u8], target_key: &str) -> Result<String
             rest = after_val.trim_start();
         } else {
             // Skip primitive value (number, bool, null) safely up to comma/end.
-            let end = after_colon
-                .find(',')
-                .unwrap_or(after_colon.len());
+            let end = after_colon.find(',').unwrap_or(after_colon.len());
             let token = after_colon[..end].trim();
             if token.is_empty() || token.starts_with('{') || token.starts_with('[') {
                 return Err("unsupported JSON value");
@@ -1629,8 +1676,9 @@ mod tests {
         }
 
         fn replay_timeline_json(&self, id: &str) -> Option<String> {
-            (id == "r0001-de_dust2")
-                .then(|| "{\"id\":\"r0001-de_dust2\",\"sample_rate_hz\":10,\"frames\":[]}".to_string())
+            (id == "r0001-de_dust2").then(|| {
+                "{\"id\":\"r0001-de_dust2\",\"sample_rate_hz\":10,\"frames\":[]}".to_string()
+            })
         }
 
         fn map_overview_json(&self, map: &str) -> Option<String> {
@@ -1683,7 +1731,10 @@ mod tests {
             authorization: Some("Bearer wrong"),
             ..unauth.clone()
         };
-        assert_eq!(AdminRouter::handle(&bad_auth, &mut backend).status_code, 403);
+        assert_eq!(
+            AdminRouter::handle(&bad_auth, &mut backend).status_code,
+            403
+        );
 
         // Empty configured rcon_password must fail closed.
         backend.rcon_password.clear();
@@ -1691,7 +1742,10 @@ mod tests {
             authorization: Some("Bearer "),
             ..unauth
         };
-        assert_eq!(AdminRouter::handle(&empty_pw, &mut backend).status_code, 401);
+        assert_eq!(
+            AdminRouter::handle(&empty_pw, &mut backend).status_code,
+            401
+        );
     }
 
     #[test]
@@ -1712,7 +1766,10 @@ mod tests {
             host: None,
             body: b"",
         };
-        assert_eq!(AdminRouter::handle(&admin_req, &mut backend).status_code, 200);
+        assert_eq!(
+            AdminRouter::handle(&admin_req, &mut backend).status_code,
+            200
+        );
 
         // Status JSON escapes quotes and newlines.
         let status_req = AdminHttpRequest {
@@ -1771,10 +1828,7 @@ mod tests {
             &mut backend,
         );
         assert_eq!(rcon_resp.status_code, 200);
-        assert_eq!(
-            backend.last_cmd.as_deref(),
-            Some("changelevel \"de_nuke\"")
-        );
+        assert_eq!(backend.last_cmd.as_deref(), Some("changelevel \"de_nuke\""));
 
         let too_big = vec![b'a'; MAX_API_BODY_BYTES + 1];
         let big_resp = AdminRouter::handle(
@@ -1810,7 +1864,11 @@ mod tests {
             &mut backend,
         );
         assert_eq!(tl_resp.status_code, 200);
-        assert!(String::from_utf8(tl_resp.body).unwrap().contains("\"sample_rate_hz\":10"));
+        assert!(
+            String::from_utf8(tl_resp.body)
+                .unwrap()
+                .contains("\"sample_rate_hz\":10")
+        );
 
         let bad_tl = AdminRouter::handle(
             &AdminHttpRequest {
@@ -1830,7 +1888,11 @@ mod tests {
             &mut backend,
         );
         assert_eq!(ov_resp.status_code, 200);
-        assert!(String::from_utf8(ov_resp.body).unwrap().contains("\"/api/map-overview/de_dust2.png\""));
+        assert!(
+            String::from_utf8(ov_resp.body)
+                .unwrap()
+                .contains("\"/api/map-overview/de_dust2.png\"")
+        );
 
         let png_resp = AdminRouter::handle(
             &AdminHttpRequest {
@@ -1867,10 +1929,8 @@ mod tests {
 
     #[test]
     fn mod_studio_sandbox_blocks_traversal_and_symlinks_and_validates_python() {
-        let tmp = std::env::temp_dir().join(format!(
-            "cs16_studio_sandbox_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("cs16_studio_sandbox_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("mods/community")).unwrap();
         std::fs::create_dir_all(tmp.join("configs/lang")).unwrap();
@@ -1915,7 +1975,8 @@ mod tests {
         );
         assert_eq!(sb.read_source("mods/community/demo.py").unwrap(), orig);
 
-        let updated = "import cs16\n@cs16.mod.info(id=\"demo\", version=\"1.1.0\")\ndef init(): pass\n";
+        let updated =
+            "import cs16\n@cs16.mod.info(id=\"demo\", version=\"1.1.0\")\ndef init(): pass\n";
         sb.write_source("mods/community/demo.py", updated).unwrap();
         assert_eq!(sb.read_source("mods/community/demo.py").unwrap(), updated);
 
@@ -1978,7 +2039,8 @@ mod tests {
                 Ok(format!("{action}d {id}"))
             }
             fn mod_faults_json(&self) -> String {
-                "{\"count\":1,\"faults\":[{\"dump_id\":\"1000_bad_hook\",\"mod_id\":\"bad\"}]}".to_string()
+                "{\"count\":1,\"faults\":[{\"dump_id\":\"1000_bad_hook\",\"mod_id\":\"bad\"}]}"
+                    .to_string()
             }
             fn mod_fault_detail_json(&self, id: &str) -> Option<String> {
                 (id == "1000_bad_hook").then(|| "{\"dump_id\":\"1000_bad_hook\"}".to_string())
@@ -1986,17 +2048,19 @@ mod tests {
             fn read_mod_source(&self, rel_path: &str) -> Result<String, String> {
                 self.sandbox.read_source(rel_path)
             }
-            fn write_mod_source(&mut self, rel_path: &str, content: &str) -> Result<String, String> {
+            fn write_mod_source(
+                &mut self,
+                rel_path: &str,
+                content: &str,
+            ) -> Result<String, String> {
                 let _ = self.sandbox.write_source(rel_path, content)?;
                 self.reloads += 1;
                 Ok("hot-reloaded".to_string())
             }
         }
 
-        let tmp = std::env::temp_dir().join(format!(
-            "cs16_studio_routes_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("cs16_studio_routes_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("mods/community")).unwrap();
         std::fs::write(
@@ -2053,8 +2117,10 @@ mod tests {
         // GET /api/mods/faults & download .json
         let fl_resp = AdminRouter::handle(&auth_get("/api/mods/faults"), &mut backend);
         assert_eq!(fl_resp.status_code, 200);
-        let fd_resp =
-            AdminRouter::handle(&auth_get("/api/mods/faults/1000_bad_hook.json"), &mut backend);
+        let fd_resp = AdminRouter::handle(
+            &auth_get("/api/mods/faults/1000_bad_hook.json"),
+            &mut backend,
+        );
         assert_eq!(fd_resp.status_code, 200);
         assert_eq!(
             fd_resp.content_disposition.as_deref(),
@@ -2141,14 +2207,37 @@ mod tests {
             10.0,
         );
         assert_eq!(post_room.status_code, 200);
-        assert!(String::from_utf8(post_room.body).unwrap().contains("\"mode\":\"webrtc\""));
+        let post_room_text = String::from_utf8(post_room.body).unwrap();
+        assert!(post_room_text.contains("\"mode\":\"webrtc\""));
+        assert!(post_room_text.contains("\"signal_token\":\""));
 
-        let push_sig = handle_lobby_request(
+        // Unauthenticated signaling is forbidden (SEC-19).
+        let unauth_sig = handle_lobby_request(
             &AdminHttpRequest {
                 method: "POST",
                 path: "/lobbies/p2p-alpha/signal",
                 query: None,
                 authorization: None,
+                x_admin_token: None,
+                host: None,
+                body: br#"{"from":"guest1","to":"host","kind":"join","payload":""}"#,
+            },
+            &mut lobbies,
+            11.0,
+        );
+        assert_eq!(unauth_sig.status_code, 403);
+
+        let sig_token = lobbies
+            .signal_token_of("p2p-alpha")
+            .expect("signal token")
+            .to_string();
+        let bearer = format!("Bearer {sig_token}");
+        let push_sig = handle_lobby_request(
+            &AdminHttpRequest {
+                method: "POST",
+                path: "/lobbies/p2p-alpha/signal",
+                query: None,
+                authorization: Some(&bearer),
                 x_admin_token: None,
                 host: None,
                 body: br#"{"from":"guest1","to":"host","kind":"join","payload":""}"#,
@@ -2163,7 +2252,7 @@ mod tests {
                 method: "GET",
                 path: "/lobbies/p2p-alpha/signal",
                 query: Some("since=0&to=host"),
-                authorization: None,
+                authorization: Some(&bearer),
                 x_admin_token: None,
                 host: None,
                 body: b"",
@@ -2172,7 +2261,11 @@ mod tests {
             11.5,
         );
         assert_eq!(poll_sig.status_code, 200);
-        assert!(String::from_utf8(poll_sig.body).unwrap().contains("\"kind\":\"join\""));
+        assert!(
+            String::from_utf8(poll_sig.body)
+                .unwrap()
+                .contains("\"kind\":\"join\"")
+        );
 
         // GAP-045: no token, no delete.
         let del_denied = handle_lobby_request(
@@ -2231,10 +2324,7 @@ mod tests {
         assert_eq!(backend.last_cmd.as_deref(), Some("say A \u{1F680}"));
 
         // Lone high surrogate must be rejected with 400.
-        let lone_hi = AdminRouter::handle(
-            &make_req(br#"{"command":"say \uD83D"}"#),
-            &mut backend,
-        );
+        let lone_hi = AdminRouter::handle(&make_req(br#"{"command":"say \uD83D"}"#), &mut backend);
         assert_eq!(lone_hi.status_code, 400);
 
         // High surrogate followed by non-low-surrogate escape must be rejected with 400.
@@ -2245,10 +2335,7 @@ mod tests {
         assert_eq!(bad_pair.status_code, 400);
 
         // Lone low surrogate must be rejected with 400.
-        let lone_lo = AdminRouter::handle(
-            &make_req(br#"{"command":"say \uDE80"}"#),
-            &mut backend,
-        );
+        let lone_lo = AdminRouter::handle(&make_req(br#"{"command":"say \uDE80"}"#), &mut backend);
         assert_eq!(lone_lo.status_code, 400);
     }
 

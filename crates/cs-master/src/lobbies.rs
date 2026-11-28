@@ -1,11 +1,25 @@
 //! WASM-compatible lobby directory and signaling queue for `?join=<host:port>&room=<code>`
 //! invites and browser WebRTC/WebSocket matchmaking (`/lobbies`).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::net::IpAddr;
 
 use crate::registry::push_json_str;
+
+/// Normalizes IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to `IpAddr::V4` so dual-stack
+/// HTTP listeners enforce a single per-IP lobby quota (`SEC-19`).
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+    }
+}
 
 /// Default lobby expiration TTL in seconds.
 pub const DEFAULT_LOBBY_TTL_SECS: f64 = 180.0;
@@ -162,6 +176,19 @@ impl LobbyInfo {
         let _ = write!(out, ",\"last_seen\":{:.2}}}", self.last_seen.max(0.0));
         out
     }
+
+    /// Serializes the lobby creation response including the room's private `signal_token`
+    /// capability secret (`SEC-19`). Never returned by public `GET /lobbies` listings.
+    pub fn to_json_with_signal_token(&self, signal_token: &str) -> String {
+        let mut out = self.to_json();
+        if out.ends_with('}') {
+            out.pop();
+            out.push_str(",\"signal_token\":");
+            push_json_str(&mut out, signal_token);
+            out.push('}');
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -169,9 +196,9 @@ struct LobbyRecord {
     info: LobbyInfo,
     /// The creator's secret: refreshing or deleting the room needs it.
     owner_token: String,
-    /// Optional room capability token protecting `POST/GET /lobbies/<room>/signal` (`SEC-19`).
-    signal_token: Option<String>,
-    /// Client IP that created this lobby (enforces per-IP cap when known, `SEC-19`).
+    /// Room capability token ALWAYS protecting `POST/GET /lobbies/<room>/signal` (`SEC-19`).
+    signal_token: String,
+    /// Client IP that created this lobby (normalized, enforces per-IP cap when known, `SEC-19`).
     creator_ip: Option<IpAddr>,
     next_signal_id: u64,
     signals: VecDeque<LobbySignal>,
@@ -184,6 +211,9 @@ pub struct LobbyRegistry {
     ttl_secs: f64,
     max_lobbies: usize,
     max_lobbies_per_ip: usize,
+    token_hasher_a: RandomState,
+    token_hasher_b: RandomState,
+    token_seq: u64,
 }
 
 impl Default for LobbyRegistry {
@@ -199,7 +229,29 @@ impl LobbyRegistry {
             ttl_secs: ttl_secs.max(1.0),
             max_lobbies: max_lobbies.max(1),
             max_lobbies_per_ip: DEFAULT_MAX_LOBBIES_PER_IP,
+            token_hasher_a: RandomState::new(),
+            token_hasher_b: RandomState::new(),
+            token_seq: 1,
         }
+    }
+
+    fn generate_signal_token(&mut self, room: &str, now_secs: f64) -> String {
+        let seq = self.token_seq;
+        self.token_seq = self.token_seq.wrapping_add(1);
+        let mut h1 = self.token_hasher_a.build_hasher();
+        room.hash(&mut h1);
+        seq.hash(&mut h1);
+        now_secs.to_bits().hash(&mut h1);
+        let mut h2 = self.token_hasher_b.build_hasher();
+        seq.wrapping_mul(0x9E37_79B9_7F4A_7C15).hash(&mut h2);
+        room.hash(&mut h2);
+        now_secs.to_bits().rotate_left(17).hash(&mut h2);
+        format!("{:016x}{:016x}", h1.finish(), h2.finish())
+    }
+
+    /// Returns the capability `signal_token` protecting `room`'s signaling queue (`SEC-19`).
+    pub fn signal_token_of(&self, room: &str) -> Option<&str> {
+        self.rooms.get(room).map(|r| r.signal_token.as_str())
     }
 
     /// Removes expired lobby rooms and returns the number purged.
@@ -296,6 +348,7 @@ impl LobbyRegistry {
             map.trim().chars().take(64).collect()
         };
 
+        let creator_ip = creator_ip.map(normalize_ip);
         self.expire_stale(now_secs);
         if let Some(existing) = self.rooms.get(room)
             && !token_eq(&existing.owner_token, owner_token)
@@ -334,16 +387,18 @@ impl LobbyRegistry {
         };
         if let Some(rec) = self.rooms.get_mut(room) {
             rec.info = info.clone();
-            if clean_signal_token.is_some() {
-                rec.signal_token = clean_signal_token;
+            if let Some(tok) = clean_signal_token {
+                rec.signal_token = tok;
             }
         } else {
+            let effective_signal_token =
+                clean_signal_token.unwrap_or_else(|| self.generate_signal_token(room, now_secs));
             self.rooms.insert(
                 room.to_string(),
                 LobbyRecord {
                     info: info.clone(),
                     owner_token: owner_token.to_string(),
-                    signal_token: clean_signal_token,
+                    signal_token: effective_signal_token,
                     creator_ip,
                     next_signal_id: 1,
                     signals: VecDeque::new(),
@@ -451,11 +506,9 @@ impl LobbyRegistry {
 
         self.expire_stale(now_secs);
         let rec = self.rooms.get_mut(room).ok_or(LobbyError::NotFound)?;
-        if let Some(required) = rec.signal_token.as_deref() {
-            let provided = auth_token.unwrap_or("");
-            if !(token_eq(required, provided) || token_eq(&rec.owner_token, provided)) {
-                return Err(LobbyError::Forbidden);
-            }
+        let provided = auth_token.unwrap_or("");
+        if !(token_eq(&rec.signal_token, provided) || token_eq(&rec.owner_token, provided)) {
+            return Err(LobbyError::Forbidden);
         }
         let id = rec.next_signal_id;
         rec.next_signal_id = rec.next_signal_id.saturating_add(1);
@@ -503,11 +556,9 @@ impl LobbyRegistry {
         if age < 0.0 || age > self.ttl_secs {
             return Err(LobbyError::NotFound);
         }
-        if let Some(required) = rec.signal_token.as_deref() {
-            let provided = auth_token.unwrap_or("");
-            if !(token_eq(required, provided) || token_eq(&rec.owner_token, provided)) {
-                return Err(LobbyError::Forbidden);
-            }
+        let provided = auth_token.unwrap_or("");
+        if !(token_eq(&rec.signal_token, provided) || token_eq(&rec.owner_token, provided)) {
+            return Err(LobbyError::Forbidden);
         }
         let list = rec
             .signals
@@ -594,6 +645,23 @@ impl LobbyRegistry {
             creator_ip,
             now_secs,
         )
+    }
+
+    /// Parses `POST /lobbies` and returns `(LobbyInfo, signal_token)` so HTTP handlers can return
+    /// the generated or provided capability secret exclusively to the room creator (`SEC-19`).
+    pub fn upsert_from_json_with_ip_and_signal_token(
+        &mut self,
+        body: &[u8],
+        header_token: Option<&str>,
+        creator_ip: Option<IpAddr>,
+        now_secs: f64,
+    ) -> Result<(LobbyInfo, String), LobbyError> {
+        let info = self.upsert_from_json_with_ip(body, header_token, creator_ip, now_secs)?;
+        let sig_tok = self
+            .signal_token_of(&info.room)
+            .unwrap_or_default()
+            .to_string();
+        Ok((info, sig_tok))
     }
 
     /// Parses a flat JSON object for `POST /lobbies/<room>/signal` and pushes the signal.
@@ -796,23 +864,46 @@ mod tests {
             "?join=play.example.com:27016&room=dust-01"
         );
         assert!(reg.list_json(15.0).contains("\"room\":\"dust-01\""));
-
-        let s1 = reg
-            .push_signal_from_json(
+        let sig_token = reg
+            .signal_token_of("dust-01")
+            .expect("auto-generated signal_token")
+            .to_string();
+        assert!(valid_owner_token(&sig_token));
+        assert!(
+            !reg.list_json(15.0).contains(&sig_token),
+            "public lobby listing must never leak signal_token"
+        );
+        // Unauthenticated signaling is forbidden by default (SEC-19).
+        assert_eq!(
+            reg.push_signal_from_json(
                 "dust-01",
                 br#"{"from":"host","to":"guest1","kind":"offer","payload":"v=0"}"#,
+                12.0,
+            ),
+            Err(LobbyError::Forbidden)
+        );
+        assert_eq!(
+            reg.poll_signals("dust-01", 0, Some("guest1"), 12.0),
+            Err(LobbyError::Forbidden)
+        );
+
+        let s1 = reg
+            .push_signal_from_json_with_token(
+                "dust-01",
+                br#"{"from":"host","to":"guest1","kind":"offer","payload":"v=0"}"#,
+                Some(&sig_token),
                 12.0,
             )
             .unwrap();
         assert_eq!(s1.id, 1);
 
         let polled = reg
-            .poll_signals("dust-01", 0, Some("guest1"), 12.0)
+            .poll_signals_with_token("dust-01", 0, Some("guest1"), Some(&sig_token), 12.0)
             .unwrap();
         assert_eq!(polled.len(), 1);
         assert_eq!(polled[0].payload, "v=0");
         assert!(
-            reg.poll_signals("dust-01", 1, Some("guest1"), 12.0)
+            reg.poll_signals_with_token("dust-01", 1, Some("guest1"), Some(&sig_token), 12.0)
                 .unwrap()
                 .is_empty()
         );
@@ -902,9 +993,12 @@ mod tests {
         // Pushing a signal at t=50 did not extend last_seen=10, so room expires at t=71.
         assert!(reg.get("victim", 71.0).is_none());
 
-        // Per-IP cap refuses > DEFAULT_MAX_LOBBIES_PER_IP rooms from one IP.
+        // Per-IP cap refuses > DEFAULT_MAX_LOBBIES_PER_IP rooms from one IP, and IPv4-mapped IPv6
+        // (`::ffff:203.0.113.1`) shares the exact same quota as IPv4 `203.0.113.1`.
+        let ip1_mapped: IpAddr = "::ffff:203.0.113.1".parse().unwrap();
         let mut reg2 = LobbyRegistry::new(60.0, 64);
         for i in 0..DEFAULT_MAX_LOBBIES_PER_IP {
+            let creator = if i % 2 == 0 { ip1 } else { ip1_mapped };
             reg2.upsert_with_options(
                 &format!("r{i}"),
                 "1.2.3.4",
@@ -915,7 +1009,7 @@ mod tests {
                 "ws",
                 TOKEN,
                 None,
-                Some(ip1),
+                Some(creator),
                 1.0,
             )
             .unwrap();
@@ -931,7 +1025,7 @@ mod tests {
                 "ws",
                 TOKEN,
                 None,
-                Some(ip1),
+                Some(ip1_mapped),
                 1.0,
             ),
             Err(LobbyError::TooManyForIp)

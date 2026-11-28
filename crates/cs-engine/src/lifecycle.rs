@@ -312,11 +312,15 @@ impl<G: GameDll> Server<G> {
             *t = 0.0;
         }
         // The userid stays for the removal broadcast.
+        let old_addr = self.clients[index].addr;
         let userid = self.clients[index].userid;
         self.clients[index] = Client {
             userid,
             ..Client::free()
         };
+        if let Some(addr) = old_addr {
+            self.clear_peer_ip(&addr);
+        }
         self.views[index] = ClientView {
             userinfo_dirty: true,
             ..ClientView::default()

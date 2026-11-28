@@ -1039,14 +1039,44 @@ fn gap_240_nocontrol_tracktrain_toggles_on_use_but_blocks_on_controls() {
         );
 
         let p0 = eng.client_edict(0);
+        let base_org = eng.ent(controllable).unwrap().origin;
+        eng.set_size(
+            controllable,
+            Vec3::new(-16.0, 0.0, -16.0),
+            Vec3::new(16.0, 32.0, 16.0),
+        );
         eng.set_origin(p0, eng.ent(nocontrol).unwrap().origin);
         assert!(
             !cs_game::entity::on_controls_of(eng, nocontrol, p0),
             "SF_TRACKTRAIN_NOCONTROL must return false from OnControls"
         );
+        // Retail `mp.dll:0x100915d7`: local Y is `-offset.dot(right)` (left-handed `v_right` is
+        // `(0, -1, 0)` at angles=0). With asymmetric control box `y in [0, 32]`:
+        // `+Y` (+16) MUST be inside (`local.y = +16`), `-Y` (-16) MUST be outside (`local.y = -16`).
+        eng.ent_mut(controllable).unwrap().angles = Vec3::ZERO;
+        eng.set_origin(p0, base_org + Vec3::new(0.0, 16.0, 0.0));
         assert!(
             cs_game::entity::on_controls_of(eng, controllable, p0),
-            "normal tracktrain allows OnControls at its origin"
+            "offset (0, +16, 0) at angles=(0,0,0) has local.y=+16 inside [0, 32]"
+        );
+        eng.set_origin(p0, base_org + Vec3::new(0.0, -16.0, 0.0));
+        assert!(
+            !cs_game::entity::on_controls_of(eng, controllable, p0),
+            "offset (0, -16, 0) at angles=(0,0,0) has local.y=-16 outside [0, 32]"
+        );
+        // Rotated `angles = (0, 90, 0)`: `forward = (0, 1, 0)`, `right = (1, 0, 0)`, so
+        // `-offset.dot(right) = -offset.x`. Thus `(-16, 0, 0)` -> local.y = +16 (inside) and
+        // `(+16, 0, 0)` -> local.y = -16 (outside).
+        eng.ent_mut(controllable).unwrap().angles = Vec3::new(0.0, 90.0, 0.0);
+        eng.set_origin(p0, base_org + Vec3::new(-16.0, 0.0, 0.0));
+        assert!(
+            cs_game::entity::on_controls_of(eng, controllable, p0),
+            "offset (-16, 0, 0) at yaw=90 has local.y=+16 inside [0, 32]"
+        );
+        eng.set_origin(p0, base_org + Vec3::new(16.0, 0.0, 0.0));
+        assert!(
+            !cs_game::entity::on_controls_of(eng, controllable, p0),
+            "offset (+16, 0, 0) at yaw=90 has local.y=-16 outside [0, 32]"
         );
 
         // `Use` toggles start/stop even when `activator` is a player and `NOCONTROL` is set.
@@ -1128,8 +1158,16 @@ fn gap_090_train_unconditional_use_plat_no_midflight_reverse_and_pushable_break_
             "UseType::Off on stopped func_train also toggles to moving"
         );
 
-        // `func_plat`: starts moving up from `AT_BOTTOM`; a second `Use` mid-flight must NOT reverse.
+        // `func_plat` (SF_PLAT_TOGGLE): `ShouldToggle(useType, state == AT_BOTTOM)` gates
+        // `UseType::On` when already `AT_BOTTOM`; `UseType::Toggle` moves up and a second
+        // `Use` mid-flight must NOT reverse.
         let plat = named(eng, "func_plat", "p_tog");
+        game.test_use_entity_typed(eng, plat, cs_game::entity::UseType::On);
+        assert_eq!(
+            eng.ent(plat).unwrap().velocity,
+            Vec3::ZERO,
+            "toggle plat at AT_BOTTOM ignores UseType::On per mp.dll:0x10091978"
+        );
         game.test_use_entity(eng, plat);
         let vz_up = eng.ent(plat).unwrap().velocity.z;
         assert!(vz_up > 50.0, "plat should move up: {vz_up}");
