@@ -394,6 +394,11 @@ impl Session {
         with_conn_mut!(self, c => c.take_shell_commands(), else Vec::new())
     }
 
+    /// Drains allowed `(cvar, value)` assignments originating from `svc_stufftext`.
+    pub fn take_stuffed_cvars(&mut self) -> Vec<(String, String)> {
+        with_conn_mut!(self, c => c.take_stuffed_cvars(), else Vec::new())
+    }
+
     /// The server console of a local game; `None` when the server is somewhere else.
     pub fn server_console(&mut self, line: &str) -> Option<String> {
         match &mut self.kind {

@@ -243,6 +243,9 @@ pub struct Connection<T: PacketTransport> {
     console: VecDeque<String>,
     pending_console: VecDeque<String>,
     shell_commands: VecDeque<ConsoleCommand>,
+    /// Allowed `(cvar, value)` assignments executed from unprivileged `svc_stufftext`, drained by
+    /// the host shell (`cs-client` / `cs-web`) into `CVarRegistry::set_from_stufftext`.
+    stuffed_cvars: Vec<(String, String)>,
     /// The user's aliases (`Cmd_Alias_f` table), lower-case name to body, mirrored by the shell
     /// with [`set_aliases`](Connection::set_aliases). Aliases run before commands and cvars.
     aliases: BTreeMap<String, String>,
@@ -337,6 +340,7 @@ impl<T: PacketTransport> Connection<T> {
             console: VecDeque::new(),
             pending_console: VecDeque::new(),
             shell_commands: VecDeque::new(),
+            stuffed_cvars: Vec::new(),
             view_angle_updates: Vec::new(),
             view_entity: None,
             signon_progress: None,
@@ -558,10 +562,27 @@ impl<T: PacketTransport> Connection<T> {
         self.userinfo.set(key, value);
     }
 
-    /// Updates a userinfo key (`_ah`, `_pw`, `_vgui_menus`, ...) locally and, if already
-    /// connected, notifies the server with `setinfo "<key>" "<value>"` (`Setinfo_f`).
+    /// Updates a userinfo key (`_ah`, `_pw`, `_vgui_menus`, `name`, ...) locally and, if already
+    /// connected and the value actually changed, notifies the server once with
+    /// `setinfo "<key>" "<value>"` (`Setinfo_f`). Idempotent when called again with the same value
+    /// so `execute_local("setinfo ...")` + `take_dirty_userinfo()` never double-send.
     pub fn set_userinfo_live(&mut self, key: &str, value: &str) {
-        if key.is_empty() || key.starts_with('*') || key.contains(['\\', '"']) || value.contains(['\\', '"']) {
+        if key.is_empty()
+            || key.starts_with('*')
+            || key.contains(['\\', '"'])
+            || value.contains(['\\', '"'])
+        {
+            return;
+        }
+        if let Some(var) = self.cvars.find(key)
+            && var.flags & CVAR_USERINFO != 0
+        {
+            let name = var.name.clone();
+            self.set_cvar(&name, value);
+            return;
+        }
+        let current = self.userinfo.get(key).unwrap_or("");
+        if current == value {
             return;
         }
         if value.is_empty() {
@@ -722,6 +743,12 @@ impl<T: PacketTransport> Connection<T> {
         self.shell_commands.drain(..).collect()
     }
 
+    /// Drains allowed `(cvar, value)` assignments originating from `svc_stufftext` so the host
+    /// shell can mirror them into `CVarRegistry::set_from_stufftext`.
+    pub fn take_stuffed_cvars(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.stuffed_cvars)
+    }
+
     /// The console output (`Con_Printf`) of the connection: server prints, `echo`, refusals.
     pub fn console_log(&self) -> &VecDeque<String> {
         &self.console
@@ -827,9 +854,24 @@ impl<T: PacketTransport> Connection<T> {
                 self.print(format!("\"{}\" is \"{}\"", cvar.name, cvar.value));
             } else if privileged || self.cvars.stufftext_may_set(&cvar) {
                 self.set_cvar(&cvar.name, &cmd.args[0]);
+                if !privileged && self.stuffed_cvars.len() < MAX_SHELL_COMMANDS {
+                    self.stuffed_cvars.push((cvar.name, cmd.args[0].clone()));
+                }
             } else {
                 self.print(format!("{} is a privileged variable", cvar.name));
             }
+            return;
+        }
+        // Engine/client CVars outside `ClientCvars` (e.g. `gl_*`, `m_*`, `r_*`, `hud_*` when
+        // expanded from an alias): refuse privileged/filtered assignments instead of forwarding.
+        if !privileged
+            && !cmd.args.is_empty()
+            && crate::cvars::is_engine_cvar_privileged_for_stufftext(&cmd.name, filter)
+        {
+            self.print(format!(
+                "{} is a privileged variable",
+                cmd.name.to_ascii_lowercase()
+            ));
             return;
         }
         // `Cmd_ForwardToServer`: the game DLL parses what the engine does not know.
@@ -898,18 +940,9 @@ impl<T: PacketTransport> Connection<T> {
                 self.print(format!("User info settings: {text}"));
             }
             [key, value] => {
-                // A key that is a userinfo cvar goes through the cvar.
-                if let Some(var) = self.cvars.find(key)
-                    && var.flags & CVAR_USERINFO != 0
-                {
-                    let name = var.name.clone();
-                    self.set_cvar(&name, value);
-                } else {
-                    self.userinfo.set(key.as_str(), value.as_str());
-                    if self.chan.is_some() {
-                        self.send_stringcmd(&format!("setinfo \"{key}\" \"{value}\"\n"));
-                    }
-                }
+                // `set_userinfo_live` routes `CVAR_USERINFO` CVars through `set_cvar` and
+                // deduplicates live `setinfo` wire emission on unchanged keys.
+                self.set_userinfo_live(key, value);
             }
             _ => self.print("Usage: setinfo [ <key> <value> ]"),
         }
@@ -2704,7 +2737,7 @@ mod gap_107_tests {
     #[test]
     fn gap_107_engine_cvars_beyond_the_connection_table_are_answered() {
         let c = connection();
-        assert!(c.cvars().find("fps_max").is_none());
+        assert!(c.cvars().find("fps_override").is_none());
         assert_eq!(c.cvar_report("fps_max"), "100");
         assert_eq!(c.cvar_report("fps_override"), "0");
         assert_eq!(c.cvar_report("gamma"), "2.2");
@@ -2732,9 +2765,40 @@ mod gap_107_tests {
     #[test]
     fn gap_034_set_userinfo_live_propagates_non_cvar_setinfo_keys() {
         let mut c = connection();
+        c.chan = Some(NetChan::new(FRAGMENT_C2S_SIZE));
+        c.state = ConnState::InGame;
+
         c.set_userinfo_live("_pw", "secret");
         c.set_userinfo_live("_ah", "0");
         assert_eq!(c.userinfo().get("_pw"), Some("secret"));
         assert_eq!(c.userinfo().get("_ah"), Some("0"));
+        // Repeat identical call (as `execute_local` + `take_dirty_userinfo`) must not duplicate wire sends.
+        c.set_userinfo_live("_pw", "secret");
+        c.execute_local("setinfo _pw secret");
+        // Removing `_pw` via empty value removes from local userinfo and sends clear once.
+        c.set_userinfo_live("_pw", "");
+        assert_eq!(c.userinfo().get("_pw"), None);
+
+        let pkt = c.chan.as_mut().unwrap().build_packet(&[]);
+        let mut srv_chan = NetChan::new(FRAGMENT_C2S_SIZE);
+        let incoming = srv_chan.process_packet(&pkt).unwrap().unwrap();
+        let mut sent = Vec::new();
+        let mut r = cs_proto48::bitbuf::MsgReader::new(&incoming.payload);
+        while r.remaining() > 0 {
+            if r.read_u8().unwrap() == cs_proto48::messages::clc::STRINGCMD {
+                sent.push(r.read_str().unwrap());
+            } else {
+                break;
+            }
+        }
+        assert_eq!(
+            sent,
+            vec![
+                "setinfo \"_pw\" \"secret\"\n".to_string(),
+                "setinfo \"_ah\" \"0\"\n".to_string(),
+                "setinfo \"_pw\" \"\"\n".to_string(),
+            ],
+            "connected set_userinfo_live must emit exact deduplicated clc_stringcmd wire frames"
+        );
     }
 }

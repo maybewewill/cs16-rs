@@ -132,6 +132,19 @@ impl ClientCvars {
             ("cl_filterstuffcmd", "0", CVAR_ARCHIVE | CVAR_PRIVILEGED),
             ("cl_trace_stufftext", "0", 0),
             ("cl_trace_consistency", "0", 0),
+            // Remaining retail `hw.dll:0x101bda50` `FCVAR_PRIVILEGED` (`0x400`) CVars:
+            ("rcon_address", "", CVAR_PRIVILEGED),
+            ("rcon_password", "", CVAR_PRIVILEGED | CVAR_PROTECTED),
+            ("rcon_port", "27015", CVAR_PRIVILEGED),
+            ("sv_logsecret", "0", CVAR_PRIVILEGED | CVAR_SERVER_ONLY),
+            // Remaining retail `hw.dll:0x101bda50` `FCVAR_FILTERABLE` (`0x800`) CVars:
+            ("fps_max", "100", CVAR_ARCHIVE | CVAR_FILTERABLE),
+            ("developer", "0", CVAR_FILTERABLE),
+            ("volume", "0.8", CVAR_ARCHIVE | CVAR_FILTERABLE),
+            ("mp3volume", "0.8", CVAR_ARCHIVE | CVAR_FILTERABLE),
+            ("voice_enable", "1", CVAR_ARCHIVE | CVAR_FILTERABLE),
+            ("sys_ticrate", "100.0", CVAR_FILTERABLE),
+            ("speak_enabled", "1", CVAR_FILTERABLE),
         ];
         for &(name, value, flags) in table {
             cvars.register(name, value, flags);
@@ -211,17 +224,28 @@ pub fn has_filtered_prefix(name: &str) -> bool {
     FILTERED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
+fn engine_registry() -> &'static cs_cvar::CVarRegistry {
+    use std::sync::OnceLock;
+    static ENGINE: OnceLock<cs_cvar::CVarRegistry> = OnceLock::new();
+    ENGINE.get_or_init(cs_cvar::CVarRegistry::new_with_defaults)
+}
+
+/// Whether `name` is a registered engine/client CVar outside [`ClientCvars`] that is blocked
+/// from `svc_stufftext` mutation (`hw.dll:0x101bda50`, `CVarRegistry::is_privileged_for_stufftext`).
+pub fn is_engine_cvar_privileged_for_stufftext(name: &str, filter_enabled: bool) -> bool {
+    engine_registry().is_privileged_for_stufftext_with_filter(name, filter_enabled)
+}
+
 /// The answer to `svc_sendcvarvalue*` for a cvar the connection itself does not keep: the
 /// engine/client.dll cvars of the standard registry answer with their registration default
-/// (`fps_max`, `gamma`, `brightness`, ...). Engine `sv_*` cvars are `FCVAR_SERVER` and answer
+/// (`fps_override`, `gamma`, `brightness`, ...). Engine `sv_*` cvars are `FCVAR_SERVER` and answer
 /// `"CVAR is server-only"`; game-DLL cvars (`mp_*` and the rest of the `SERVER` set) do not
 /// exist in a client process, so they answer `"Bad CVAR request"`, like unknown names.
 pub fn engine_cvar_report(name: &str) -> String {
-    use cs_cvar::{CVarFlags, CVarRegistry};
-    use std::sync::OnceLock;
-    static ENGINE: OnceLock<CVarRegistry> = OnceLock::new();
-    let reg = ENGINE.get_or_init(CVarRegistry::new_with_defaults);
+    use cs_cvar::CVarFlags;
+    let reg = engine_registry();
     match reg.get(name) {
+        Some(c) if c.flags.contains(CVarFlags::PRIVILEGED) => "CVAR is privileged".to_string(),
         Some(c) if c.flags.contains(CVarFlags::SERVER) => {
             if c.name.starts_with("sv_") {
                 "CVAR is server-only".to_string()

@@ -76,6 +76,55 @@ fn gap_034_setinfo_local_persistence_serialize_config_differences_reset_and_priv
     let _ = cvars.execute_console_line("setinfo");
     assert!(cvars.log_lines().iter().any(|l| l.text.contains("_pw")));
 
+    // 2b) Registered USERINFO CVars (`name`, `_vgui_menus`) stay out of `self.setinfo` so direct
+    //     CVar updates never go stale and `serialize_config()` mirrors retail `hw.dll:0x101d3f7c`
+    //     `Info_WriteVars` (skipping registered CVars).
+    let _ = cvars.execute_console_line("setinfo name Bob");
+    assert_eq!(cvars.get_setinfo("name"), Some("Bob"));
+    assert!(
+        !cvars.setinfo().contains_key("name"),
+        "registered USERINFO cvar `name` must not be duplicated into setinfo map"
+    );
+    let _ = cvars.execute_console_line("name Alice");
+    assert_eq!(cvars.get_str("name"), "Alice");
+    assert_eq!(
+        cvars.get_setinfo("name"),
+        Some("Alice"),
+        "get_setinfo(name) must reflect updated CVar value, not stale Bob"
+    );
+    let cfg_alice = cvars.serialize_config();
+    assert!(
+        cfg_alice.contains("name \"Alice\"\n"),
+        "serialize_config must write `name \"Alice\"`: {cfg_alice}"
+    );
+    assert!(
+        !cfg_alice.contains("setinfo \"name\""),
+        "serialize_config must never write stale `setinfo \"name\"`: {cfg_alice}"
+    );
+
+    // Clearing `_vgui_menus` or `_pw` via empty value must NOT re-insert an empty setinfo entry.
+    let _ = cvars.execute_console_line("setinfo _vgui_menus \"\"");
+    assert!(!cvars.setinfo().contains_key("_vgui_menus"));
+    assert_eq!(cvars.get_setinfo("_vgui_menus"), None);
+    let cfg_cleared = cvars.serialize_config();
+    assert!(
+        !cfg_cleared.contains("setinfo \"_vgui_menus\""),
+        "cleared `_vgui_menus` must not serialize empty setinfo line: {cfg_cleared}"
+    );
+    let _ = cvars.execute_console_line("setinfo _vgui_menus 1");
+    assert_eq!(cvars.get_setinfo("_vgui_menus"), Some("1"));
+    assert_eq!(
+        cvars
+            .serialize_config()
+            .matches("setinfo \"_vgui_menus\" \"1\"\n")
+            .count(),
+        1
+    );
+
+    let _ = cvars.execute_console_line("setinfo _pw \"\"");
+    assert_eq!(cvars.get_setinfo("_pw"), None);
+    assert!(!cvars.serialize_config().contains("setinfo \"_pw\""));
+
     // 3) `differences` lists only modified cvars, and `reset <cvar>` restores its default.
     cvars.set("sv_gravity", "500");
     let before_diff = cvars.log_lines().len();

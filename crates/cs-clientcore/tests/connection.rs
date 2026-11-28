@@ -1101,3 +1101,101 @@ fn gap_175_vgui_menus_change_is_resent_live_as_setinfo() {
         "expected _vgui_menus setinfo, got {cmds:?}"
     );
 }
+
+#[test]
+fn gap_034_connected_setinfo_live_dedup_and_retail_stufftext_cvar_privileges() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    up_to_resource_request(&mut server, &mut conn, &mut now);
+
+    // 1) Non-cvar setinfo (`_pw`, `_ah`) emits exact `clc_stringcmd` once over a live connection,
+    //    deduplicating `execute_local("setinfo ...")` + `set_userinfo_live(...)`.
+    conn.execute_local("setinfo _pw secret");
+    conn.set_userinfo_live("_pw", "secret");
+    let reply = exchange(&mut server, &mut conn, &mut now, &msg(|_| {}));
+    let cmds = string_cmds(&reply);
+    let pw_sends = cmds
+        .iter()
+        .filter(|c| c.trim() == "setinfo \"_pw\" \"secret\"")
+        .count();
+    assert_eq!(
+        pw_sends, 1,
+        "setinfo _pw must emit exactly once (no duplicate wire send), got {cmds:?}"
+    );
+    assert_eq!(conn.userinfo().get("_pw"), Some("secret"));
+
+    // 2) Retail `FCVAR_PRIVILEGED` (5 CVars) are blocked from `svc_stufftext` even at filter=0
+    //    and are NOT forwarded to the server.
+    let priv_stuff = "rcon_address 1.2.3.4; rcon_password pwned; rcon_port 1234; sv_logsecret 99\n";
+    let reply_priv = exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, priv_stuff)),
+    );
+    assert!(
+        string_cmds(&reply_priv).is_empty(),
+        "privileged cvars must never forward to server: {:?}",
+        string_cmds(&reply_priv)
+    );
+    assert_eq!(conn.cvars().string("rcon_address"), "");
+    assert_eq!(conn.cvars().string("rcon_password"), "");
+    assert_eq!(conn.cvars().string("rcon_port"), "27015");
+    assert_eq!(conn.cvars().string("sv_logsecret"), "0");
+    for name in ["rcon_address", "rcon_password", "rcon_port", "sv_logsecret"] {
+        assert!(
+            conn.console_log()
+                .iter()
+                .any(|l| l == &format!("{name} is a privileged variable")),
+            "expected retail privileged variable refusal for {name}"
+        );
+    }
+
+    // 3) At `cl_filterstuffcmd 0`, retail `FCVAR_FILTERABLE` CVars are settable and surfaced via
+    //    `take_stuffed_cvars()` for host shell `CVarRegistry::set_from_stufftext` mirroring.
+    let _ = conn.take_stuffed_cvars();
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "fps_max 72; volume 0.5; speak_enabled 0\n")),
+    );
+    assert_eq!(conn.cvars().string("fps_max"), "72");
+    assert_eq!(conn.cvars().string("volume"), "0.5");
+    assert_eq!(conn.cvars().string("speak_enabled"), "0");
+    let stuffed = conn.take_stuffed_cvars();
+    assert!(
+        stuffed.contains(&("fps_max".to_string(), "72".to_string()))
+            && stuffed.contains(&("volume".to_string(), "0.5".to_string()))
+            && stuffed.contains(&("speak_enabled".to_string(), "0".to_string())),
+        "expected allowed stuffed cvars for shell mirroring, got {stuffed:?}"
+    );
+
+    // 4) At `cl_filterstuffcmd 1`, ALL 9 retail `FCVAR_FILTERABLE` CVars + filtered engine prefixes
+    //    are blocked even when expanded via an alias (bypassing raw text deny list).
+    conn.set_cvar("cl_filterstuffcmd", "1");
+    conn.set_aliases([(
+        "sneaky",
+        "fps_max 20; developer 2; volume 0.0; mp3volume 0.0; voice_enable 0; sys_ticrate 10; speak_enabled 1; gl_polyoffset 4\n",
+    )]);
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "sneaky\n")),
+    );
+    assert_eq!(conn.cvars().string("fps_max"), "72");
+    assert_eq!(conn.cvars().string("developer"), "0");
+    assert_eq!(conn.cvars().string("volume"), "0.5");
+    assert_eq!(conn.cvars().string("mp3volume"), "0.8");
+    assert_eq!(conn.cvars().string("voice_enable"), "1");
+    assert_eq!(conn.cvars().string("sys_ticrate"), "100.0");
+    assert_eq!(conn.cvars().string("speak_enabled"), "0");
+    assert!(conn.take_stuffed_cvars().is_empty());
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l == "gl_polyoffset is a privileged variable"),
+        "engine cvar prefix gl_* must also be blocked via is_engine_cvar_privileged_for_stufftext"
+    );
+}

@@ -924,6 +924,7 @@ impl WebClientState {
             "cl_corpsestay",
             "max_shells",
             "cl_observercrosshair",
+            "cl_filterstuffcmd",
         ];
         let mirror_vals: Vec<(&str, String)> = mirror_names
             .iter()
@@ -945,7 +946,7 @@ impl WebClientState {
                 let conn = game.connection_mut();
                 conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
-                    conn.set_cvar(k, v);
+                    conn.set_userinfo_live(k, v);
                 }
                 for (name, desired) in &mirror_vals {
                     if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
@@ -956,7 +957,7 @@ impl WebClientState {
             SessionMode::Remote { conn, .. } => {
                 conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
-                    conn.set_cvar(k, v);
+                    conn.set_userinfo_live(k, v);
                 }
                 for (name, desired) in &mirror_vals {
                     if full || conn.cvars().find(name).map(|v| v.value.as_str()) != Some(desired) {
@@ -2285,6 +2286,19 @@ impl WebClientState {
                 }
                 *now += dt;
                 conn.pump(*now);
+            }
+        }
+
+        // Mirror allowed `svc_stufftext` cvar mutations into the shell CVarRegistry through
+        // `set_from_stufftext` so retail `PRIVILEGED` / `FILTERABLE` gates apply end-to-end.
+        let stuffed_cvars = match &mut self.session {
+            SessionMode::Idle => Vec::new(),
+            SessionMode::Local { game, .. } => game.connection_mut().take_stuffed_cvars(),
+            SessionMode::Remote { conn, .. } => conn.take_stuffed_cvars(),
+        };
+        for (name, value) in stuffed_cvars {
+            if let Err(msg) = self.cvars.set_from_stufftext(&name, &value) {
+                self.cvars.warn(msg);
             }
         }
 
@@ -5307,6 +5321,34 @@ mod tests {
 
         host.disconnect();
         assert!(!host.is_p2p_host());
+    }
+
+    #[test]
+    fn gap_034_web_sync_propagates_non_cvar_setinfo_live() {
+        let mut st = WebClientState::default();
+        let _ = st.start_instant_demo(0).expect("start instant demo");
+        assert_eq!(st.conn_state(), Some(ConnState::InGame));
+
+        // 1) Pure dirty-userinfo sync path (`sync_client_cvars_to_session` -> `set_userinfo_live`).
+        assert!(st.cvars.set_setinfo("_ah", "0"));
+        // 2) Full console path (`exec_console("setinfo _pw websecret")`).
+        st.exec_console("setinfo _pw websecret");
+        st.step(0.02);
+
+        let SessionMode::Local { game, .. } = &st.session else {
+            panic!("expected local session");
+        };
+        assert_eq!(
+            game.connection().userinfo().get("_ah"),
+            Some("0"),
+            "cs-web dirty userinfo sync must propagate non-cvar setinfo via set_userinfo_live"
+        );
+        assert_eq!(
+            game.connection().userinfo().get("_pw"),
+            Some("websecret"),
+            "cs-web exec_console must propagate non-cvar setinfo keys via set_userinfo_live"
+        );
+        assert_eq!(st.cvars.get_setinfo("_pw"), Some("websecret"));
     }
 
     #[test]

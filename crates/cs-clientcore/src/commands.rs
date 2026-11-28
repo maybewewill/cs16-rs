@@ -106,8 +106,6 @@ impl CommandRegistry {
             "quit",
             "exit",
             "rcon",
-            "rcon_password",
-            "rcon_address",
             "bind",
             "unbind",
             "unbindall",

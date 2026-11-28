@@ -1285,6 +1285,7 @@ impl Cs16App {
             "cl_corpsestay",
             "max_shells",
             "cl_observercrosshair",
+            "cl_filterstuffcmd",
         ] {
             let desired = self.cvars.get_str(name).to_string();
             if full || self.session.client_cvar(name).as_deref() != Some(desired.as_str()) {
@@ -2967,6 +2968,11 @@ impl Cs16App {
                 Some(ShellStuffAction::StopSound) => self.audio.stop_all(),
                 Some(ShellStuffAction::Echo(text)) => self.cvars.info(text),
                 None => {}
+            }
+        }
+        for (name, value) in self.session.take_stuffed_cvars() {
+            if let Err(msg) = self.cvars.set_from_stufftext(&name, &value) {
+                self.cvars.warn(msg);
             }
         }
         self.cvars.set_forward_unknown(self.session.is_active());
