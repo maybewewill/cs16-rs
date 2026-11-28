@@ -145,7 +145,8 @@ pub fn build_beam_pieces(spec: &BeamGeomSpec) -> Vec<BeamPiece> {
             return base;
         }
         if spec.flags & BEAM_FSINE != 0 {
-            base + perp_a * ((frac * std::f32::consts::TAU * (length / 64.0).max(1.0)).sin() * scale)
+            base + perp_a
+                * ((frac * std::f32::consts::TAU * (length / 64.0).max(1.0)).sin() * scale)
         } else {
             base + (perp_a * noise_a[i] + perp_b * noise_b[i]) * scale
         }
