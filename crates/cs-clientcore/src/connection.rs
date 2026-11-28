@@ -558,6 +558,22 @@ impl<T: PacketTransport> Connection<T> {
         self.userinfo.set(key, value);
     }
 
+    /// Updates a userinfo key (`_ah`, `_pw`, `_vgui_menus`, ...) locally and, if already
+    /// connected, notifies the server with `setinfo "<key>" "<value>"` (`Setinfo_f`).
+    pub fn set_userinfo_live(&mut self, key: &str, value: &str) {
+        if key.is_empty() || key.starts_with('*') || key.contains(['\\', '"']) || value.contains(['\\', '"']) {
+            return;
+        }
+        if value.is_empty() {
+            self.userinfo.remove(key);
+        } else {
+            self.userinfo.set(key, value);
+        }
+        if self.chan.is_some() {
+            self.send_stringcmd(&format!("setinfo \"{key}\" \"{value}\"\n"));
+        }
+    }
+
     pub fn queue_cmd(&mut self, cmd: GoldSrcUserCmd) {
         // The prediction runs the command before it is sent.
         self.predict.push_cmd(cmd.clone());
@@ -2711,5 +2727,14 @@ mod gap_107_tests {
         // Engine `sv_*` cvars are `FCVAR_SERVER`; game-DLL `mp_*` cvars do not exist client-side.
         assert_eq!(c.cvar_report("sv_gravity"), "CVAR is server-only");
         assert_eq!(c.cvar_report("mp_timelimit"), "Bad CVAR request");
+    }
+
+    #[test]
+    fn gap_034_set_userinfo_live_propagates_non_cvar_setinfo_keys() {
+        let mut c = connection();
+        c.set_userinfo_live("_pw", "secret");
+        c.set_userinfo_live("_ah", "0");
+        assert_eq!(c.userinfo().get("_pw"), Some("secret"));
+        assert_eq!(c.userinfo().get("_ah"), Some("0"));
     }
 }

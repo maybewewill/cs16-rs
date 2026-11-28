@@ -650,7 +650,13 @@ impl Session {
     }
 
     pub fn set_client_cvar(&mut self, name: &str, value: &str) {
-        with_conn_mut!(self, c => c.set_cvar(name, value), else ());
+        with_conn_mut!(self, c => {
+            if c.cvars().find(name).is_some() {
+                c.set_cvar(name, value);
+            } else {
+                c.set_userinfo_live(name, value);
+            }
+        }, else ());
     }
 
     pub fn request_full_update(&mut self) {
