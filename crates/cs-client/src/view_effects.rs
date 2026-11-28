@@ -301,24 +301,27 @@ impl StairSmoothState {
     }
 }
 
-/// Compute underwater screen tint (`rgba`) and FOV warp multiplier based on BSP eye `watertype`
+/// Compute the underwater screen tint (`rgba`) for the BSP eye `watertype`
 /// (`CONTENTS_WATER` / `CONTENTS_SLIME` / `CONTENTS_LAVA`).
+///
+/// The second value is the FOV delta, always `0.0`: retail `hw.dll` has no underwater FOV warp
+/// (`R_SetupGL` derives the frustum from `fov` alone, there is no `r_waterwarp` cvar in the
+/// hardware renderer; only the software renderer in `swds.dll` has one).
 pub fn underwater_tint_and_fov(
     watertype: i32,
     waterlevel: u8,
-    time_sec: f32,
+    _time_sec: f32,
 ) -> (Option<[f32; 4]>, f32) {
     if waterlevel < 3 {
         return (None, 0.0);
     }
-    let fov_delta = (time_sec * 3.0).sin() * 2.5;
     let tint = match watertype {
         CONTENTS_LAVA => Some([0.95, 0.28, 0.05, 0.42]),
         CONTENTS_SLIME => Some([0.16, 0.65, 0.14, 0.36]),
         CONTENTS_WATER => Some([0.12, 0.42, 0.68, 0.34]),
         _ => None,
     };
-    (tint, if tint.is_some() { fov_delta } else { 0.0 })
+    (tint, 0.0)
 }
 
 #[cfg(test)]
@@ -388,7 +391,11 @@ mod tests {
         assert!((stayout.rgba[3] - 1.0).abs() < 1e-3);
 
         let (tint, dfov) = underwater_tint_and_fov(CONTENTS_WATER, 3, 0.5);
-        assert!(tint.is_some() && dfov.abs() > 0.0);
+        // Retail hw.dll has no underwater FOV warp: the delta stays 0 at every time.
+        assert!(tint.is_some());
+        for t in [0.0, 0.2, 0.5, 1.7, 9.3] {
+            assert_eq!(underwater_tint_and_fov(CONTENTS_WATER, 3, t).1, 0.0, "t={t} dfov={dfov}");
+        }
         assert_eq!(underwater_tint_and_fov(CONTENTS_WATER, 1, 0.5), (None, 0.0));
     }
 

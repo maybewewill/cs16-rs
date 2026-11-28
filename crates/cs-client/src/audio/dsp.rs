@@ -1,6 +1,10 @@
-//! GoldSrc 29-preset room reverb/echo DSP (`room_type 0..=28`) + underwater muffling.
+//! GoldSrc 29-preset room reverb/echo DSP (`room_type 0..=28`). Underwater the engine switches to
+//! the `waterroom_type` preset (retail default 14, a low-passed room) instead of `room_type`.
 
 pub const NUM_ROOM_TYPES: usize = 29;
+
+/// Retail `waterroom_type` default (`hw.dll` cvar registration).
+pub const DEFAULT_WATERROOM_TYPE: usize = 14;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RoomPreset {
@@ -92,55 +96,19 @@ impl DelayLine {
 }
 
 #[derive(Debug, Clone)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: [f32; 2],
-    z2: [f32; 2],
-}
-
-impl Biquad {
-    fn lowpass(sample_rate: f32, cutoff_hz: f32, q: f32) -> Self {
-        let omega = 2.0 * std::f32::consts::PI * (cutoff_hz / sample_rate).clamp(0.001, 0.45);
-        let sn = omega.sin();
-        let cs = omega.cos();
-        let alpha = sn / (2.0 * q.max(0.1));
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: ((1.0 - cs) * 0.5) / a0,
-            b1: (1.0 - cs) / a0,
-            b2: ((1.0 - cs) * 0.5) / a0,
-            a1: (-2.0 * cs) / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: [0.0; 2],
-            z2: [0.0; 2],
-        }
-    }
-
-    fn process(&mut self, ch: usize, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1[ch];
-        self.z1[ch] = self.b1 * x - self.a1 * y + self.z2[ch];
-        self.z2[ch] = self.b2 * x - self.a2 * y;
-        y
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct RoomDsp {
     sample_rate: u32,
     room_type: usize,
     room_off: bool,
     underwater: bool,
+    /// `waterroom_type`: preset used while the listener is underwater (retail default 14).
+    water_room_type: usize,
     wet_ramp: f32,
     lfo_phase: f32,
     input_lp: [f32; 2],
     early: [DelayLine; 2],
     combs: [[DelayLine; 4]; 2],
     echo: [DelayLine; 2],
-    underwater_lp: Biquad,
 }
 
 impl RoomDsp {
@@ -152,6 +120,7 @@ impl RoomDsp {
             room_type: 0,
             room_off: false,
             underwater: false,
+            water_room_type: DEFAULT_WATERROOM_TYPE,
             wet_ramp: 0.0,
             lfo_phase: 0.0,
             input_lp: [0.0; 2],
@@ -171,7 +140,6 @@ impl RoomDsp {
                 ],
             ],
             echo: [DelayLine::new(s(44_100)), DelayLine::new(s(44_100))],
-            underwater_lp: Biquad::lowpass(sample_rate as f32, 550.0, 0.707),
         }
     }
 
@@ -199,8 +167,31 @@ impl RoomDsp {
         self.underwater = underwater;
     }
 
+    /// `waterroom_type`: out-of-range values fall back to preset 0 like `room_type`.
+    pub fn set_water_room_type(&mut self, room_type: i32) {
+        self.water_room_type = usize::try_from(room_type)
+            .ok()
+            .filter(|&i| i < NUM_ROOM_TYPES)
+            .unwrap_or(0);
+    }
+
+    pub fn water_room_type(&self) -> usize {
+        self.water_room_type
+    }
+
+    /// Preset in effect right now (`room_off` bypass, `waterroom_type` underwater, else `room_type`).
+    pub fn active_room_type(&self) -> usize {
+        if self.room_off {
+            0
+        } else if self.underwater {
+            self.water_room_type
+        } else {
+            self.room_type
+        }
+    }
+
     pub fn process_frame(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let active_room = if self.room_off { 0 } else { self.room_type };
+        let active_room = self.active_room_type();
         let preset = ROOM_PRESETS[active_room];
         if self.room_off {
             self.wet_ramp = 0.0;
@@ -224,6 +215,9 @@ impl RoomDsp {
                 self.input_lp[0] += (in_pair[0] - self.input_lp[0]) * 0.25;
                 self.input_lp[1] += (in_pair[1] - self.input_lp[1]) * 0.25;
                 in_pair = self.input_lp;
+                // The low-passed signal replaces the dry one (this is the underwater muffle).
+                l += (in_pair[0] - l) * self.wet_ramp;
+                r += (in_pair[1] - r) * self.wet_ramp;
             }
 
             let left_d = ((preset.room_left * sr + mod_off).round().max(1.0)) as usize;
@@ -293,11 +287,6 @@ impl RoomDsp {
             r += wet_r * self.wet_ramp;
         }
 
-        if self.underwater {
-            l = self.underwater_lp.process(0, l) * 0.85;
-            r = self.underwater_lp.process(1, r) * 0.85;
-        }
-
         (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
     }
 }
@@ -325,15 +314,15 @@ mod tests {
             );
         }
 
-        // Underwater filter attenuates 4 kHz tone much more strongly than 200 Hz tone.
+        // Underwater (`waterroom_type` 14, a low-passed room) attenuates 4 kHz far more than 200 Hz.
         let measure = |freq_hz: f32| -> f32 {
             let mut dsp = RoomDsp::new(44_100);
             dsp.set_underwater(true);
             let mut energy = 0.0f32;
-            for i in 0..4410 {
+            for i in 0..8820 {
                 let s = (2.0 * std::f32::consts::PI * freq_hz * (i as f32) / 44_100.0).sin();
                 let (l, _) = dsp.process_frame(s, s);
-                if i > 1000 {
+                if i > 4410 {
                     energy += l * l;
                 }
             }
@@ -342,7 +331,7 @@ mod tests {
         let low = measure(200.0);
         let high = measure(4000.0);
         assert!(
-            low > high * 20.0,
+            low > high * 3.0,
             "low={low} must vastly exceed high={high}"
         );
     }

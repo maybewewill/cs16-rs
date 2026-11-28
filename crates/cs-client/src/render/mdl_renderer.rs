@@ -4029,3 +4029,97 @@ mod gap_146_elight_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gap_149_bonemerge_tests {
+    use super::*;
+    use cs_assets::demo_pack::mdl_builder::{
+        CT_PALETTE, WeaponStyle, build_player_mdl, build_world_or_player_weapon_mdl,
+    };
+
+    /// Turns a one-submodel weapon MDL into a two-submodel one whose second submodel is empty
+    /// (selecting it draws nothing), by appending a fresh model array and re-pointing the body part.
+    fn with_empty_second_submodel(mut mdl: Vec<u8>) -> Vec<u8> {
+        let rd = |b: &[u8], o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let bodypart = rd(&mdl, 208) as usize;
+        let model_index = rd(&mdl, bodypart + 72) as usize;
+        let rec: Vec<u8> = mdl[model_index..model_index + 112].to_vec();
+        while mdl.len() % 4 != 0 {
+            mdl.push(0);
+        }
+        let new_index = mdl.len() as i32;
+        mdl.extend_from_slice(&rec);
+        let mut empty = rec;
+        empty[72..80].fill(0); // nummeshes, meshindex
+        mdl.extend_from_slice(&empty);
+        mdl[bodypart + 64..bodypart + 68].copy_from_slice(&2i32.to_le_bytes());
+        mdl[bodypart + 72..bodypart + 76].copy_from_slice(&new_index.to_le_bytes());
+        let len = mdl.len() as i32;
+        mdl[72..76].copy_from_slice(&len.to_le_bytes());
+        mdl
+    }
+
+    #[test]
+    fn gap_149_bonemerge_attachment_is_drawn_with_body_zero_not_the_parents_body() {
+        let player = build_player_mdl("models/player/urban/urban.mdl", CT_PALETTE);
+        let weapon = with_empty_second_submodel(build_world_or_player_weapon_mdl(
+            "models/p_test.mdl",
+            WeaponStyle::Ak47,
+            true,
+        ));
+        let vfs = Vfs::from_memory([
+            ("models/player/urban/urban.mdl".to_string(), player),
+            ("models/p_test.mdl".to_string(), weapon),
+        ]);
+        let parsed = StudioModel::load(&vfs, "models/p_test.mdl").expect("patched weapon parses");
+        assert_eq!(parsed.bodyparts[0].submodels.len(), 2);
+        assert!(!parsed.bodyparts[0].submodels[0].meshes.is_empty());
+        assert!(parsed.bodyparts[0].submodels[1].meshes.is_empty());
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            eprintln!("no wgpu adapter: skipping gap_149 bonemerge draw test");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("gap149"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+        let mut renderer = MdlRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let params = MdlPassParams::default();
+        let draws = |renderer: &mut MdlRenderer, parent_body: i32, attached: Option<&'static str>| {
+            let inst = StudioInstance {
+                model_path: "models/player/urban/urban.mdl",
+                body: parent_body,
+                attached_model: attached,
+                ..StudioInstance::default()
+            };
+            renderer
+                .prepare_studio(&device, &queue, &vfs, &[inst], &params)
+                .total_draws()
+        };
+        let alone = draws(&mut renderer, 1, None);
+        let merged_body0 = draws(&mut renderer, 0, Some("models/p_test.mdl"));
+        let merged_body1 = draws(&mut renderer, 1, Some("models/p_test.mdl"));
+        assert!(merged_body0 > alone, "the attachment draws: {merged_body0} vs {alone}");
+        // If the attachment inherited body 1 it would select the empty submodel and vanish.
+        assert_eq!(
+            merged_body1, merged_body0,
+            "attachment ignores the parent's body value"
+        );
+    }
+}

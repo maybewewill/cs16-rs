@@ -422,7 +422,14 @@ pub struct Renderer {
     offscreen_tex: Option<wgpu::Texture>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Render configuration: `format` is the format every pipeline renders in (never sRGB).
     pub config: wgpu::SurfaceConfiguration,
+    /// Format the surface itself is configured with (differs from `config.format` only on
+    /// sRGB-only surfaces, see [`choose_surface_formats`]).
+    surface_format: wgpu::TextureFormat,
+    /// sRGB-only surface: frames render into `present_tex` and are copied (raw bytes) to it.
+    present_via_copy: bool,
+    present_tex: Option<wgpu::Texture>,
     supported_present_modes: Vec<wgpu::PresentMode>,
     depth_view: wgpu::TextureView,
     msaa_samples: u32,
@@ -442,6 +449,8 @@ pub struct Renderer {
     loaded_map: Option<BspMap>,
     world_collision: Option<WorldCollision>,
     map_wave_height: f32,
+    /// World projection far plane (`gl_zmax` / `movevars.zmax`).
+    z_far: f32,
     sky_vec: Vec3,
     sky_color: Option<[f32; 3]>,
     /// `r_glowshellfreq`.
@@ -549,12 +558,13 @@ impl Renderer {
             .map_err(|e| format!("create wgpu device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| !f.is_srgb())
-            .ok_or_else(|| "surface reported no supported texture formats".to_string())?;
+        let (surface_format, format) = choose_surface_formats(&caps.formats)?;
+        let present_via_copy = surface_format != format;
+        if present_via_copy && !caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            return Err(
+                "the surface only offers sRGB formats and cannot be copied into".to_string(),
+            );
+        }
 
         let supported_present_modes = caps.present_modes;
         let present_mode = select_present_mode(&supported_present_modes, false);
@@ -565,9 +575,9 @@ impl Renderer {
             wgpu::TextureUsages::RENDER_ATTACHMENT
         };
 
-        let config = wgpu::SurfaceConfiguration {
+        let mut config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
-            format,
+            format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: width.max(1),
             height: height.max(1),
@@ -577,8 +587,11 @@ impl Renderer {
             desired_maximum_frame_latency: desired_frame_latency(true),
         };
         surface.configure(&device, &config);
+        // Every pipeline renders in the linear-named format; an sRGB-only surface is fed by a
+        // raw copy from `present_tex` so the already gamma-encoded bytes are shown unchanged.
+        config.format = format;
 
-        Self::finish_init(
+        let mut renderer = Self::finish_init(
             Some(surface),
             None,
             device,
@@ -588,7 +601,17 @@ impl Renderer {
             adapter_info.name,
             backend_name,
             adapter_info.backend,
-        )
+        )?;
+        renderer.surface_format = surface_format;
+        renderer.present_via_copy = present_via_copy;
+        Ok(renderer)
+    }
+
+    /// The configuration the surface itself is (re)configured with.
+    fn surface_configuration(&self) -> wgpu::SurfaceConfiguration {
+        let mut cfg = self.config.clone();
+        cfg.format = self.surface_format;
+        cfg
     }
 
     /// Initializes a windowless offscreen wgpu renderer for `--headless` captures and tests.
@@ -662,6 +685,7 @@ impl Renderer {
         backend: wgpu::Backend,
     ) -> Result<Self, String> {
         let format = config.format;
+        let config_format = config.format;
         let msaa_samples = 1;
         let depth_view = create_depth_view(&device, config.width, config.height, msaa_samples);
         let bsp = BspRenderer::new(&device, format);
@@ -703,9 +727,13 @@ impl Renderer {
             models: ModelRegistry::default(),
             entity_scene: None,
             fx_fade_tracker: FxFadeTracker::default(),
+            surface_format: config_format,
+            present_via_copy: false,
+            present_tex: None,
             loaded_map: None,
             world_collision: None,
             map_wave_height: 0.0,
+            z_far: crate::world_range::DEFAULT_Z_FAR,
             sky_vec: DEFAULT_SKY_VEC,
             sky_color: None,
             glow_shell_freq: 2.2,
@@ -854,7 +882,7 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         if let Some(surface) = &self.surface {
-            surface.configure(&self.device, &self.config);
+            surface.configure(&self.device, &self.surface_configuration());
         } else {
             self.offscreen_tex = Some(create_offscreen_color(
                 &self.device,
@@ -888,7 +916,7 @@ impl Renderer {
         self.config.present_mode = target_mode;
         self.config.desired_maximum_frame_latency = target_latency;
         if let Some(surface) = &self.surface {
-            surface.configure(&self.device, &self.config);
+            surface.configure(&self.device, &self.surface_configuration());
             info!(
                 present_mode = ?target_mode,
                 desired_maximum_frame_latency = target_latency,
@@ -1122,6 +1150,16 @@ impl Renderer {
         } else {
             0.0
         };
+    }
+
+    /// Sets the world projection far plane (retail `movevars.zmax`, mirrored in `gl_zmax`).
+    pub fn set_z_far(&mut self, z_far: f32) {
+        self.z_far = crate::world_range::z_far_from_cvar(z_far);
+    }
+
+    /// Current world projection far plane.
+    pub fn z_far(&self) -> f32 {
+        self.z_far
     }
 
     /// Map-level `WaveHeight` parsed from `worldspawn` (or overridden via [`Self::set_wave_height`]).
@@ -1381,7 +1419,7 @@ impl Renderer {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => Some(tex),
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, &self.config);
+                    surface.configure(&self.device, &self.surface_configuration());
                     for id in &textures_to_free {
                         self.egui_renderer.free_texture(id);
                     }
@@ -1400,7 +1438,23 @@ impl Renderer {
             None
         };
 
-        let capture_tex = if cfg!(not(target_arch = "wasm32")) && output.is_some() {
+        let capture_tex = if self.present_via_copy && output.is_some() {
+            // sRGB-only surface: render into a persistent linear-format texture, copied below.
+            let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+            let stale = self
+                .present_tex
+                .as_ref()
+                .is_none_or(|t| t.width() != w || t.height() != h);
+            if stale {
+                self.present_tex = Some(create_offscreen_color(
+                    &self.device,
+                    self.config.format,
+                    w,
+                    h,
+                ));
+            }
+            self.present_tex.clone()
+        } else if cfg!(not(target_arch = "wasm32")) && output.is_some() {
             screenshot_path.map(|_| {
                 create_offscreen_color(
                     &self.device,
@@ -1599,12 +1653,14 @@ impl Renderer {
             );
             self.bsp
                 .prepare_world_pvs(&self.device, &self.queue, camera.position, settings.r_vis);
-            let proj = camera.proj_matrix_yfov(
+            let proj = camera.proj_matrix_ex_yfov(
                 vw,
                 vh,
                 settings.fov_deg,
                 settings.aspect_mode,
                 settings.gl_widescreen_yfov,
+                crate::world_range::Z_NEAR,
+                self.z_far,
             );
             let view_mat = camera.view_matrix();
             let view_proj = proj * view_mat;
@@ -1843,6 +1899,7 @@ impl Renderer {
                         brightness: settings.brightness,
                         software_mode: settings.software_mode,
                         fog: settings.fog,
+                        time_sec: settings.time_sec,
                     };
                     let brush_colliders =
                         if lists.sprites.iter().any(|d| d.mode == EntRenderMode::Glow) {
@@ -1892,12 +1949,14 @@ impl Renderer {
         };
         let mut frame_stats = RenderFrameStats::default();
         let mut sky_upload_bytes = 0u64;
-        let world_proj = camera.proj_matrix_yfov(
+        let world_proj = camera.proj_matrix_ex_yfov(
             vw,
             vh,
             settings.fov_deg,
             settings.aspect_mode,
             settings.gl_widescreen_yfov,
+            crate::world_range::Z_NEAR,
+            self.z_far,
         );
         let world_view_proj = world_proj * camera.view_matrix();
         let world_sky_view_proj = world_proj * camera.sky_view_matrix();
@@ -1970,11 +2029,9 @@ impl Renderer {
                     software_mode: settings.software_mode,
                     time_sec: settings.time_sec,
                     debug_mode: settings.debug_mode,
-                    wave_height: if settings.wave_height > 0.0 {
-                        settings.wave_height
-                    } else {
-                        self.map_wave_height
-                    },
+                    // `settings.wave_height` is final: the caller already folded in `gl_wateramp`
+                    // (kept in step with `movevars.wateramp`) and, offline, the map's `WaveHeight`.
+                    wave_height: settings.wave_height,
                     fog: settings.fog,
                     r_vis: settings.r_vis,
                     lights: scene.lights,
@@ -2121,6 +2178,7 @@ impl Renderer {
                 lights: &scene.lights,
                 hidden_models,
                 config: self.rtx_config,
+                z_far: self.z_far,
             };
             self.rtx
                 .execute(&self.queue, &mut encoder, rtx_dst_view, &rtx_params);
@@ -2216,6 +2274,31 @@ impl Renderer {
                 .render(&mut pass_static, egui_jobs, &screen_desc);
         }
 
+        // sRGB-only surface: copy the finished frame's raw bytes into the surface texture.
+        if self.present_via_copy
+            && let (Some(tex), Some(out)) = (capture_tex.as_ref(), output.as_ref())
+        {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &out.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: self.config.width.max(1),
+                    height: self.config.height.max(1),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
         // Optional GPU readback for `screenshot` / `--screenshot` (native only)
         #[cfg(not(target_arch = "wasm32"))]
         let readback_src = capture_tex.as_ref().or(self.offscreen_tex.as_ref());
@@ -2224,6 +2307,7 @@ impl Renderer {
             let w = self.config.width.max(1);
             let h = self.config.height.max(1);
             if let Some(ref out) = output
+                && !self.present_via_copy
                 && self.config.usage.contains(wgpu::TextureUsages::COPY_DST)
             {
                 encoder.copy_texture_to_texture(
@@ -2342,6 +2426,28 @@ impl Renderer {
 
         Some(stats)
     }
+}
+
+/// Picks `(surface_format, render_format)` from what the surface offers.
+///
+/// Every pipeline applies GoldSrc's own gamma and so renders into a non-sRGB format. A surface
+/// that offers one uses it for both. An sRGB-only surface (some WebGL2 / GLES canvases) is
+/// configured with its sRGB format while the frame is rendered in the matching linear-named format
+/// and copied across byte for byte, so the displayed colours are the ones the shaders wrote.
+pub fn choose_surface_formats(
+    formats: &[wgpu::TextureFormat],
+) -> Result<(wgpu::TextureFormat, wgpu::TextureFormat), String> {
+    if let Some(f) = formats.iter().copied().find(|f| !f.is_srgb()) {
+        return Ok((f, f));
+    }
+    formats
+        .iter()
+        .copied()
+        .find_map(|srgb| {
+            let linear = srgb.remove_srgb_suffix();
+            (linear != srgb).then_some((srgb, linear))
+        })
+        .ok_or_else(|| "surface reported no supported texture formats".to_string())
 }
 
 fn create_offscreen_color(
@@ -2912,5 +3018,26 @@ mod tests {
             assert_eq!(renderer.sprites.cached_sprite_count(), 2);
             assert!(renderer.decals.cached_texture_count() >= DEFAULT_PREWARM_DECALS.len());
         }
+    }
+
+    #[test]
+    fn gap_251_srgb_only_surface_renders_linear_and_presents_by_copy() {
+        use wgpu::TextureFormat as F;
+        // A normal surface keeps working exactly as before (first non-sRGB format wins).
+        assert_eq!(
+            choose_surface_formats(&[F::Bgra8UnormSrgb, F::Bgra8Unorm]),
+            Ok((F::Bgra8Unorm, F::Bgra8Unorm))
+        );
+        // An sRGB-only canvas no longer fails: configured sRGB, rendered in the linear twin.
+        assert_eq!(
+            choose_surface_formats(&[F::Rgba8UnormSrgb]),
+            Ok((F::Rgba8UnormSrgb, F::Rgba8Unorm))
+        );
+        assert_eq!(
+            choose_surface_formats(&[F::Bgra8UnormSrgb, F::Rgba8UnormSrgb]),
+            Ok((F::Bgra8UnormSrgb, F::Bgra8Unorm))
+        );
+        // Nothing to choose from is an error.
+        assert!(choose_surface_formats(&[]).is_err());
     }
 }

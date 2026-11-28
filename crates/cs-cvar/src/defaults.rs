@@ -2257,11 +2257,26 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "[compat] VBO dynamic light mode",
     );
     reg.register("gl_vsync", "0", arch, "Vertical synchronization");
+    // hw.dll sound registration: `waterroom_type` "14", `nosound` "0" (both flags 0).
+    reg.register(
+        "waterroom_type",
+        "14",
+        CVarFlags::NONE,
+        "DSP room preset used while underwater",
+    );
+    reg.register("nosound", "0", CVarFlags::NONE, "Disable sound playback");
     reg.register(
         "gl_wateramp",
         "0.3",
+        arch,
+        "Client water surface wave amplitude (mirrors movevars.wateramp)",
+    );
+    // hw.dll: default "4096", flags 0; overwritten from `movevars.zmax` on svc_newmovevars.
+    reg.register(
+        "gl_zmax",
+        "4096",
         CVarFlags::NONE,
-        "Client water surface wave amplitude",
+        "World projection far plane (mirrors movevars.zmax)",
     );
     reg.register(
         "gl_widescreen_yfov",
@@ -2276,30 +2291,8 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         arch,
         "Maximum custom.hpk cache size (MB)",
     );
-    reg.register(
-        "http_autoremove",
-        "1",
-        CVarFlags::NONE,
-        "Auto-remove completed HTTP FastDL jobs",
-    );
-    reg.register(
-        "http_maxconnections",
-        "4",
-        CVarFlags::NONE,
-        "Max concurrent HTTP FastDL connections",
-    );
-    reg.register(
-        "http_timeout",
-        "45",
-        CVarFlags::NONE,
-        "HTTP FastDL request timeout (seconds)",
-    );
-    reg.register(
-        "http_useragent",
-        "cs16-rs",
-        CVarFlags::NONE,
-        "HTTP FastDL User-Agent header",
-    );
+    // Retail Build 10210 has no `http_*` cvars (hw.dll only knows the `httpstop` command), so none
+    // are registered; HTTP FastDL tuning is not user-visible.
     reg.register("hud_capturemouse", "1", arch, "Capture mouse for HUD");
     reg.register(
         "hud_classautokill",

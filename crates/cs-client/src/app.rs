@@ -314,6 +314,7 @@ pub struct Cs16App {
     vfs: Option<Vfs>,
     available_maps: Vec<String>,
     cvars: CVarRegistry,
+    movevars_cvar_sync: cs_client::world_range::MovevarsCvarSync,
     fog_sync: cs_client::render::fog::FogSync,
     palette: VguiPalette,
     loc: Option<LocalizationTable>,
@@ -581,6 +582,7 @@ impl Cs16App {
             vfs,
             available_maps,
             cvars,
+            movevars_cvar_sync: Default::default(),
             fog_sync: cs_client::render::fog::FogSync::default(),
             palette,
             loc,
@@ -1855,6 +1857,7 @@ impl Cs16App {
                     EngineAction::BotKick => self.server_console("bot_kick"),
                     EngineAction::Mp3Command(args) => self.audio.handle_mp3_command(&args),
                     EngineAction::CdCommand(args) => self.audio.handle_cd_command(&args),
+                    EngineAction::HttpStop => self.session.http_stop(),
                     EngineAction::PlaySound { sample, volume } => {
                         let master = finite_or(self.cvars.get_f32("volume"), 1.0).clamp(0.0, 1.0);
                         self.audio
@@ -2983,6 +2986,9 @@ impl Cs16App {
         );
         self.audio
             .set_snd_occlusion(self.cvars.get_bool("snd_occlusion"));
+        self.audio
+            .set_water_room_type(self.cvars.get_i32("waterroom_type"));
+        self.audio.set_nosound(self.cvars.get_bool("nosound"));
         let want_menu_music = !self.session.is_active()
             && self.launch.auto_screenshot.is_none()
             && self.launch.record_dir.is_none();
@@ -4747,7 +4753,9 @@ impl Cs16App {
         // 4. The 3D frame: sync swapchain latency controls (`gl_vsync` / `gl_lowlatency`).
         let gl_vsync = self.cvars.get_bool("gl_vsync");
         let gl_lowlatency = self.cvars.get_bool("gl_lowlatency");
-        let movevars_wave_height = self.session.movevars_wave_height();
+        let movevars_world = self.session.movevars_world_range();
+        self.movevars_cvar_sync
+            .apply(&mut self.cvars, movevars_world);
         let movevars_sky = self.session.movevars_sky_lighting();
         let scene_for_frame = has_view.then(|| self.frame_view.take_scene());
         let Some(rt) = &mut self.runtime else {
@@ -4922,10 +4930,15 @@ impl Cs16App {
             .get_i32("mp_decals")
             .min(self.cvars.get_i32("r_decals"))
             .max(0) as usize;
-        let gl_wateramp = finite_or(self.cvars.get_f32("gl_wateramp"), 0.0).max(0.0);
-        let wave_height = movevars_wave_height
-            .max(rt.renderer.map_wave_height())
-            .max(gl_wateramp);
+        let wave_height = cs_client::world_range::effective_wave_height(
+            self.cvars.get_f32("gl_wateramp"),
+            rt.renderer.map_wave_height(),
+            movevars_world.is_some(),
+        );
+        rt.renderer.set_z_far(cs_client::world_range::effective_z_far(
+            movevars_world,
+            self.cvars.get_f32("gl_zmax"),
+        ));
         rt.renderer.set_detail_textures_enabled(
             self.cvars.get_bool("r_detailtextures")
                 && self.cvars.get_bool("r_detailtexturessupported"),
