@@ -109,8 +109,12 @@ pub struct GameState {
     pub rules: rules::Rules,
     /// `g_pMapInfo`: what the map's `info_map_parameters` says, if it has one ([`zones`]).
     pub map_info: Option<zones::MapInfo>,
-    /// `mapcycle.txt`: the maps the match goes through. Outlives the map ([`CsGame::load_map_cycle`]).
+    /// `mapcycle.txt` (or `mapcyclefile` cvar): the maps the match goes through. Outlives the map
+    /// ([`CsGame::load_map_cycle`]).
     pub map_cycle: mapcycle::MapCycle,
+    /// Filename last loaded into [`Self::map_cycle`], mirrored from retail `szLastMapCycleFile`
+    /// (`mp.dll 0x10131478`) so `ChangeLevel` reloads when `mapcyclefile` changes.
+    pub(crate) map_cycle_file: String,
     /// How many players have entered the server since the game started (the user id the team
     /// balance orders by).
     pub(crate) join_counter: u32,
@@ -201,6 +205,7 @@ impl GameState {
             rules: rules::Rules::default(),
             map_info: None,
             map_cycle: mapcycle::MapCycle::default(),
+            map_cycle_file: String::new(),
             join_counter: 0,
             init_hud_global: true,
             briefings: std::collections::BTreeSet::new(),
@@ -334,6 +339,12 @@ impl CsGame {
 
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
+    pub fn bot_hurry_until(&self, slot: u8) -> Option<f32> {
+        bots::bot_hurry_until(&self.state, slot)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn test_set_nav_mesh(&mut self, mesh: cs_bot::nav_mesh::NavMesh) {
         self.state.bots.nav_mesh = Some(mesh);
     }
@@ -383,7 +394,11 @@ impl CsGame {
     /// Reads the map cycle, `mapcycle.txt`, through `vfs` (see [`mapcycle::MapCycle::load`]); the
     /// match asks for the next map of it when it ends.
     pub fn load_map_cycle(&mut self, vfs: &cs_vfs::Vfs) {
+        if self.state.vfs.is_none() {
+            self.state.vfs = Some(vfs.clone());
+        }
         self.state.map_cycle = mapcycle::MapCycle::load(vfs);
+        self.state.map_cycle_file = "mapcycle.txt".to_string();
     }
 
     pub fn state(&self) -> &GameState {
@@ -1231,7 +1246,11 @@ impl GameDll for CsGame {
             if let Some(cycle) = eng.cvar_str("mapcyclefile")
                 && !cycle.trim().is_empty()
             {
-                self.state.map_cycle = mapcycle::MapCycle::load_from(&vfs, cycle.trim());
+                let trimmed = cycle.trim();
+                if !self.state.map_cycle_file.eq_ignore_ascii_case(trimmed) {
+                    self.state.map_cycle = mapcycle::MapCycle::load_from(&vfs, trimmed);
+                    self.state.map_cycle_file = trimmed.to_string();
+                }
             }
         }
         self.state.rules = rules::Rules::new(eng);

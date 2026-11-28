@@ -1571,13 +1571,25 @@ fn run_5v5_zbot_parity_assertions(
                 saw_kill = true;
                 continue;
             }
+            // Retail `IdleState::OnUpdate` (`mp.dll 0x10015dde..0x10015e0f`) calls
+            // `EquipGrenade(false)` (`0x1002e5f0`) before `EquipKnife()` (`0x1002e6c0`); both
+            // grenades and knife sprint at `250 u/s` during the safe rollout window.
+            let is_rollout_weapon = |w: WeaponId| {
+                matches!(
+                    w,
+                    WeaponId::Knife
+                        | WeaponId::HeGrenade
+                        | WeaponId::Flashbang
+                        | WeaponId::SmokeGrenade
+                )
+            };
             let spd = vel.truncate().length();
-            if active == Some(WeaponId::Knife) {
+            if active.is_some_and(is_rollout_weapon) {
                 knife_equipped_bots.insert(slot);
                 if spd >= 235.0 {
                     saw_knife_rollout_250 = true;
                 }
-            } else if active.is_some_and(|w| !matches!(w, WeaponId::Knife | WeaponId::C4))
+            } else if active.is_some_and(|w| !is_rollout_weapon(w) && w != WeaponId::C4)
                 && knife_equipped_bots.contains(&slot)
             {
                 saw_rifle_switch_from_knife = true;

@@ -21,9 +21,10 @@
 //! - A map cycle that cannot be used (no `mapcycle.txt`, no valid map in it) changes to the
 //!   current map again; vanilla asks for `hldm1`, which does not exist in Counter-Strike (the
 //!   change fails and is retried every frame). A failed change is retried once a second here.
-//! - `mapcyclefile` is not read: the file is always `mapcycle.txt` ([`crate::mapcycle::MapCycle::load`]), loaded
-//!   once when the server starts. The `minplayers`/`maxplayers` of a line are honoured; the
-//!   other rules of a line (commands run after the change) are not executed.
+//! - `mapcyclefile` is honoured at map start and reloaded dynamically in [`change_level`] whenever
+//!   the cvar changes (matching `mp.dll 0x10085d92..0x10085df3`). The `minplayers`/`maxplayers`
+//!   of a line are honoured; the other rules of a line (commands run after the change) are not
+//!   executed.
 //! - A player that leaves is `FL_DORMANT` before `ClientDisconnected`, so the counts of the check
 //!   made when it leaves do not include it ([`on_disconnect`]); nothing of this runs once the
 //!   match is over.
@@ -34,9 +35,9 @@
 //! - `votemap`/`vote` (map and kick votes, `mp_mapvoteratio`, `DisplayMaps` with a vote) are not
 //!   ported: phase 7 (votes). `listmaps` lists the cycle with 0 votes each.
 //! - `mp_fraglimit` has no effect: in vanilla `CheckFragLimit` is empty outside `REGAMEDLL_ADD`.
-//! - `CheckGameOver`'s "nobody may change the map" test is `!UTIL_HumansInGame()` in vanilla
-//!   (only bots: change at once); here it is an empty server (`players` all empty), which is the
-//!   same while there are no bots (assumption: `UTIL_HumansInGame` was not read).
+//! - `CheckGameOver` (`mp.dll 0x1008bb6a..0x1008bbc6`) waits `mp_chattime` then changes the map
+//!   once `!UTIL_HumansInGame(false)` (empty or bot-only server), a player presses an intermission
+//!   button, or [`MAX_INTERMISSION_TIME`] (120 s) elapses.
 //! - A map change the engine refuses is asked again once a second ([`CHANGE_LEVEL_RETRY`]) and
 //!   each retry advances the map cycle, where vanilla `ChangeLevel` checks each item with
 //!   `IS_MAP_VALID` before it takes it (assumption, the body of `ChangeLevel` was not read for
@@ -1160,16 +1161,15 @@ pub(crate) fn check_win_conditions(g: &mut GameState, eng: &mut EngineApi<'_>) {
     let _ = hostage_rescue_round_end_check(g, eng);
 }
 
-/// `CHalfLifeMultiplay::ClientDisconnected` (ReGameDLL `multiplay_gamerules.cpp:3580`, read
-/// 2026-11-22), called by `ClientDisconnect` after it made the player dormant: the player is
-/// `DEAD_DEAD` and `SetScoreboardAttributes()` tells everyone; then a carried C4 is dropped (the
-/// defuser is not: vanilla finds nothing to drop), the VIP slot is released
-/// ([`crate::vip::on_disconnect`]: only `m_pVIP = nullptr`; the votes are not ported), its
-/// scoreboard line is emptied (`ScoreInfo` with nothing,
-/// `TeamInfo` `UNASSIGNED`), the observers that followed it move on ([`observer::on_target_left`])
-/// and `CheckWinConditions` runs last. The player is dormant, so `InitializePlayerCounts` no longer
-/// counts it: here it is removed from [`GameState::players`] before the check. (The empty
-/// `Location` message and `game_playerleave` are not ported.)
+/// `CHalfLifeMultiplay::ClientDisconnected` (`mp.dll 0x10087160..0x10087240`), called by
+/// `ClientDisconnect` after it made the player dormant: the player is `DEAD_DEAD` and
+/// `SetScoreboardAttributes()` tells everyone; then a carried C4 is dropped (the defuser is not:
+/// vanilla finds nothing to drop), the VIP slot is released ([`crate::vip::on_disconnect`]: only
+/// `m_pVIP = nullptr`; the votes are not ported), its scoreboard line is emptied (`ScoreInfo`
+/// with nothing, `TeamInfo` `UNASSIGNED`), `"game_playerleave"` is fired (`mp.dll 0x100871ec`),
+/// the observers that followed it move on ([`observer::on_target_left`]) and `CheckWinConditions`
+/// runs last. The player is dormant, so `InitializePlayerCounts` no longer counts it: here it is
+/// removed from [`GameState::players`] before the check.
 pub(crate) fn on_disconnect(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let has_c4 = if let Some(p) = g
         .players
@@ -1202,6 +1202,16 @@ pub(crate) fn on_disconnect(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8
     g.kz.reset_player(slot);
     g.custom_weapons.clear_player(slot);
     teams::announce_departure(eng, slot);
+    // Retail `CHalfLifeMultiplay::ClientDisconnected` (`mp.dll 0x100871ec..0x10087201`).
+    crate::targets::fire_targets(
+        g,
+        eng,
+        "game_playerleave",
+        Some(id),
+        Some(id),
+        crate::entity::UseType::Toggle,
+        0.0,
+    );
     observer::on_target_left(g, eng, slot);
     check_win_conditions(g, eng);
 }
@@ -2051,19 +2061,34 @@ fn clamp_chat_time(eng: &mut EngineApi<'_>) -> i32 {
     }
 }
 
-/// `CheckGameOver`: while the scoreboard is up, waits out `mp_chattime` and a key press of a
-/// player (or [`MAX_INTERMISSION_TIME`]), then changes the map.
+/// `UTIL_HumansInGame(false)` (`mp.dll 0x10034870..0x1003494f`): count connected non-bot players
+/// with a non-empty netname (bots carry `FL_FAKECLIENT` and are excluded).
+fn humans_in_game(g: &GameState, eng: &EngineApi<'_>) -> usize {
+    g.players
+        .iter()
+        .enumerate()
+        .filter(|&(slot, p)| {
+            p.is_some()
+                && !eng.is_fake_client(slot as u8)
+                && !teams::player_name(eng, slot as u8).is_empty()
+        })
+        .count()
+}
+
+/// `CheckGameOver` (`mp.dll 0x1008bb07..0x1008bbdb`): while the scoreboard is up, waits out
+/// `mp_chattime`, then changes the map once there are no humans in game (`!UTIL_HumansInGame`),
+/// a player presses an intermission button, or [`MAX_INTERMISSION_TIME`] elapses.
 fn check_game_over(g: &mut GameState, eng: &mut EngineApi<'_>) -> bool {
     if !g.rules.game_over {
         return false;
     }
     let chat_time = clamp_chat_time(eng);
     let now = eng.time();
+    let no_humans = humans_in_game(g, eng) == 0;
     let r = &mut g.rules;
     r.intermission_end_time = r.intermission_start_time + f64::from(chat_time);
-    let nobody = g.players.iter().all(Option::is_none);
     if r.intermission_end_time < now
-        && (nobody
+        && (no_humans
             || r.end_intermission_button_hit
             || r.intermission_start_time + f64::from(MAX_INTERMISSION_TIME) < now)
     {
@@ -2372,15 +2397,30 @@ fn check_allow_spectators_change(g: &mut GameState, eng: &mut EngineApi<'_>) {
     messages::send_raw(eng, MsgDest::All, "AllowSpec", &[(value as i32) as u8]);
 }
 
-/// `CHalfLifeMultiplay::ChangeLevel`: asks the engine for the next map of the cycle. A cycle
-/// that cannot be used keeps the current map. Asked again after [`CHANGE_LEVEL_RETRY`] seconds
-/// if the map did not change.
+/// `CHalfLifeMultiplay::ChangeLevel` (`mp.dll 0x10085cf0..0x10085dff`): reloads `mapcyclefile`
+/// if the cvar changed since it was last loaded, then asks the engine for the next map of the
+/// cycle. A cycle that cannot be used keeps the current map. Asked again after
+/// [`CHANGE_LEVEL_RETRY`] seconds if the map did not change.
 fn change_level(g: &mut GameState, eng: &mut EngineApi<'_>) {
     let now = eng.time();
     if now - g.rules.change_level_asked_at < CHANGE_LEVEL_RETRY {
         return;
     }
     g.rules.change_level_asked_at = now;
+    if let Some(vfs) = g.vfs.clone()
+        && let Some(cycle) = eng.cvar_str("mapcyclefile")
+    {
+        let trimmed = cycle.trim();
+        let target = if trimmed.is_empty() {
+            "mapcycle.txt"
+        } else {
+            trimmed
+        };
+        if !g.map_cycle_file.eq_ignore_ascii_case(target) {
+            g.map_cycle = crate::mapcycle::MapCycle::load_from(&vfs, target);
+            g.map_cycle_file = target.to_string();
+        }
+    }
     let players = g.players.iter().flatten().count() as i32;
     let max_clients = i32::from(eng.max_clients());
     let map = g

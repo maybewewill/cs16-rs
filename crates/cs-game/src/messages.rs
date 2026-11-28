@@ -839,7 +839,29 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
             if let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) {
                 p.game_hud_initialized = true;
             }
+            // Retail `CBasePlayer::UpdateClientData` (`mp.dll 0x100a3cf3..0x100a3d18`).
+            let player_edict = eng.client_edict(slot);
+            crate::targets::fire_targets(
+                g,
+                eng,
+                "game_playerjoin",
+                Some(player_edict),
+                Some(player_edict),
+                crate::entity::UseType::Toggle,
+                0.0,
+            );
         }
+        // Retail `CBasePlayer::UpdateClientData` (`mp.dll 0x100a3d3d..0x100a3d53`).
+        let player_edict = eng.client_edict(slot);
+        crate::targets::fire_targets(
+            g,
+            eng,
+            "game_playerspawn",
+            Some(player_edict),
+            Some(player_edict),
+            crate::entity::UseType::Toggle,
+            0.0,
+        );
         let (account, has_defuser) = g.players[index]
             .as_ref()
             .map_or((0, false), |p| (p.money, p.has_defuser));

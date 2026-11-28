@@ -597,6 +597,9 @@ pub struct BotTacticalBrain {
     /// the first think, then `15 + 5 * skill`; seeing an enemy while it is still larger than the
     /// round's age pulls it back to `age - 2`. Like retail it survives round resets.
     pub safe_time: Option<f32>,
+    /// `m_hurryTimer.m_timestamp` (`mp.dll 0x10018fa0`, `0x100113e2`, `0x1001e08a`): server time
+    /// until which `CCSBot::IsHurrying` returns `true` (`-1.0` when invalidated).
+    pub hurry_until: f32,
     pub last_enemy_pos: Option<Vec3>,
     pub last_enemy_time: f32,
     /// Frozen last known enemy position captured *before* flashbang blindness began.
@@ -632,6 +635,7 @@ impl Default for BotTacticalBrain {
             noise_pos: None,
             noise_time: -100.0,
             safe_time: None,
+            hurry_until: -1.0,
             last_enemy_pos: None,
             last_enemy_time: -100.0,
             last_seen_pos_before_blind: None,
@@ -677,6 +681,51 @@ impl BotTacticalBrain {
     /// `CCSBot::IsWellPastSafe`: the round is older than `m_safeTime * 1.25`.
     pub fn is_well_past_safe(&self, ctx: &TacticalContext<'_>) -> bool {
         ctx.round_elapsed > self.safe_time_secs(ctx.profile) * WELL_PAST_SAFE_FACTOR
+    }
+
+    /// `CCSBot::Hurry(float duration)` (`mp.dll 0x100113d0`, `0x1001e073`): starts `m_hurryTimer`
+    /// so [`Self::is_hurrying`] returns `true` through `now + duration`.
+    pub fn hurry(&mut self, now: f32, duration: f32) {
+        self.hurry_until = now + duration;
+    }
+
+    /// `CCSBot::OnEvent` teammate-killed handler (`mp.dll 0x1001dfe6..0x1001e08e`): when a
+    /// teammate is killed by an enemy within sight, hurry for `RANDOM_FLOAT(10.0, 15.0)` seconds.
+    pub fn on_teammate_killed_by_enemy(&mut self, now: f32, rng_seed: u64) {
+        let frac = ((mix64(rng_seed ^ 0x4855_5252) >> 40) as f32) / ((1u32 << 24) as f32);
+        self.hurry(now, 10.0 + frac * 5.0);
+    }
+
+    /// `CCSBot::IsHurrying` (`mp.dll 0x10018fa0..0x10018fea`):
+    /// - `m_hurryTimer` active (`now <= hurry_until`);
+    /// - bomb defusal scenario with bomb planted (`ctx.planted_bomb_pos.is_some()`);
+    /// - hostage rescue scenario on the Terrorist team when all remaining live hostages are being
+    ///   escorted (`CCSBotGameState::AreAllHostagesBeingRescued`, `mp.dll 0x10030040`).
+    pub fn is_hurrying(&self, ctx: &TacticalContext<'_>) -> bool {
+        if ctx.now <= self.hurry_until {
+            return true;
+        }
+        if ctx.planted_bomb_pos.is_some() {
+            return true;
+        }
+        if ctx.team == BotTeam::Terrorist && !ctx.hostages.is_empty() {
+            let mut any_active = false;
+            let mut any_unescorted = false;
+            for h in ctx.hostages {
+                if h.rescued {
+                    continue;
+                }
+                any_active = true;
+                if h.follower_id.is_none() {
+                    any_unescorted = true;
+                    break;
+                }
+            }
+            if any_active && !any_unescorted {
+                return true;
+            }
+        }
+        false
     }
 
     /// Seeing an enemy while the window still runs cuts it to two seconds before now.
@@ -1121,6 +1170,13 @@ impl BotTacticalBrain {
             &mut want_c4,
         );
 
+        // Retail `AttackState::OnUpdate` (`mp.dll 0x1001136c..0x100113e6`): pursuing a visible
+        // enemy with the knife starts a 10 s hurry timer.
+        if !visible.is_empty() && ctx.inventory.active_weapon == Some(BotWeapon::Knife) {
+            self.hurry(ctx.now, 10.0);
+        }
+
+        let hurrying = self.is_hurrying(ctx);
         let walk = !ctx.knife_only_arena
             && (ctx.settings.bot_walk
                 || ctx.profile.walk
@@ -1129,20 +1185,24 @@ impl BotTacticalBrain {
                         self.state,
                         BotTacticalState::EscapeFromBomb | BotTacticalState::FetchGroundWeapon
                     )
-                || (self.state == BotTacticalState::InvestigateNoise && ctx.profile.skill >= 0.5))
+                || (self.state == BotTacticalState::InvestigateNoise
+                    && ctx.profile.skill >= 0.5
+                    && !hurrying))
             || ctx.settings.bot_walk;
-        // Retail `MoveTo` enter: a bot holding the knife walks once the round is well past its
-        // safe time, unless it is hurrying (bomb planted).
+        // Retail `MoveTo`/`Hunt`/`Idle` enter (`mp.dll 0x10014a30`, `0x10015d34`, `0x100173e0`):
+        // a bot holding the knife walks once the round is well past its safe time, unless
+        // `IsHurrying()` (`mp.dll 0x10018fa0`) is true.
         let walk = walk
             || (!ctx.knife_only_arena
                 && visible.is_empty()
                 && ctx.inventory.active_weapon == Some(BotWeapon::Knife)
                 && self.is_well_past_safe(ctx)
-                && ctx.planted_bomb_pos.is_none());
+                && !hurrying);
 
-        // 6. Authentic CS 1.6 knife-out spawn rollout (`250 u/s`), strictly wallhack-free
-        // (uses only `visible`, heard sounds, and remembered sightings — never `enemy_candidates`).
-        if should_use_knife_rollout(
+        // 6. Authentic CS 1.6 safe-window rollout (`mp.dll 0x10015dde..0x10015e0f`):
+        // `if (IsSafe()) { if (!EquipGrenade(false) && skill > 0.33f) EquipKnife(); }`, strictly
+        // wallhack-free (uses only `visible`, heard sounds, and remembered sightings).
+        if let Some(rollout_weapon) = safe_rollout_weapon(
             ctx,
             self.state,
             self.move_goal,
@@ -1156,7 +1216,7 @@ impl BotTacticalBrain {
             self.last_enemy_time,
             self.is_safe(ctx),
         ) {
-            combat_out.desired_weapon = Some(BotWeapon::Knife);
+            combat_out.desired_weapon = Some(rollout_weapon);
         }
 
         let outgoing_radio = self.pending_radio_reply.take();
@@ -1756,11 +1816,41 @@ impl BotTacticalBrain {
     }
 }
 
-/// True when it is safe and beneficial to run with the Knife (`250 u/s`) during spawn rollout or
-/// long rotations, switching back to the primary rifle from legitimate visual/acoustic perception
-/// and objective proximity (NEVER wallhacking `ctx.enemy_candidates` through walls).
+/// `CCSBot::EquipGrenade(bool noSmoke)` (`mp.dll 0x1002e5f0..0x1002e69c`):
+/// - Returns `None` if carrying any sniper rifle (`Scout`, `Sg550`, `Awp`, `G3sg1`);
+/// - Returns the active weapon if already holding a grenade (`HeGrenade`, `Flashbang`, `SmokeGrenade`);
+/// - Otherwise selects a carried grenade (skipping smoke when `no_smoke` is true);
+/// - Returns `None` when no eligible grenade is carried.
+pub fn equip_grenade(inv: &CombatInventory, no_smoke: bool) -> Option<BotWeapon> {
+    if matches!(
+        inv.primary,
+        Some(BotWeapon::Scout | BotWeapon::Sg550 | BotWeapon::Awp | BotWeapon::G3sg1)
+    ) {
+        return None;
+    }
+    if let Some(w @ (BotWeapon::HeGrenade | BotWeapon::Flashbang | BotWeapon::SmokeGrenade)) =
+        inv.active_weapon
+    {
+        return Some(w);
+    }
+    if inv.he_count > 0 {
+        return Some(BotWeapon::HeGrenade);
+    }
+    if inv.flash_count > 0 {
+        return Some(BotWeapon::Flashbang);
+    }
+    if !no_smoke && inv.smoke_count > 0 {
+        return Some(BotWeapon::SmokeGrenade);
+    }
+    None
+}
+
+/// Retail `IdleState::OnUpdate` safe rollout weapon selection (`mp.dll 0x10015dde..0x10015e0f`):
+/// while `IsSafe()` holds during rollout, first attempts `EquipGrenade(false)` (`0x1002e5f0`);
+/// if that does not equip a grenade and `profile.skill > 0.33`, equips the Knife (`250 u/s`).
+/// Strictly wallhack-free (uses only `visible`, heard sounds, and remembered sightings).
 #[allow(clippy::too_many_arguments)]
-fn should_use_knife_rollout(
+fn safe_rollout_weapon(
     ctx: &TacticalContext<'_>,
     state: BotTacticalState,
     move_goal: Option<Vec3>,
@@ -1773,9 +1863,8 @@ fn should_use_knife_rollout(
     last_enemy_pos: Option<Vec3>,
     last_enemy_time: f32,
     is_safe: bool,
-) -> bool {
-    if !ctx.inventory.has_knife
-        || ctx.knife_only_arena
+) -> Option<BotWeapon> {
+    if ctx.knife_only_arena
         || !visible.is_empty()
         || heard.is_some()
         || walk
@@ -1785,9 +1874,8 @@ fn should_use_knife_rollout(
         || combat_out.primary_attack
         || combat_out.secondary_attack
         || !is_safe
-        || ctx.profile.skill <= KNIFE_ROLLOUT_MIN_SKILL
     {
-        return false;
+        return None;
     }
 
     let rolling_state = matches!(
@@ -1801,15 +1889,13 @@ fn should_use_knife_rollout(
             | BotTacticalState::EscortVip
     );
     if !rolling_state {
-        return false;
+        return None;
     }
 
-    let Some(goal) = move_goal else {
-        return false;
-    };
+    let goal = move_goal?;
     let dist_to_goal = ctx.pos.distance(goal);
     if dist_to_goal <= 720.0 {
-        return false;
+        return None;
     }
 
     // Check audible enemy gunfire / footsteps / reloads within genuine hearing radius (no wallhack).
@@ -1829,7 +1915,7 @@ fn should_use_knife_rollout(
                 }
     });
     if audible_enemy_threat {
-        return false;
+        return None;
     }
 
     // Pull rifle when closing in on a recently remembered enemy sighting.
@@ -1837,20 +1923,20 @@ fn should_use_knife_rollout(
         && (ctx.now - last_enemy_time) <= 10.0
         && ctx.pos.distance(ep) <= 950.0
     {
-        return false;
+        return None;
     }
 
     // Switch back to rifle before stepping into an active bombsite or hostage cluster
     // (unless fleeing imminent C4 blast).
     if state != BotTacticalState::EscapeFromBomb {
         if ctx.bomb_sites.iter().any(|s| ctx.pos.distance(*s) <= 350.0) {
-            return false;
+            return None;
         }
         if ctx
             .planted_bomb_pos
             .is_some_and(|b| ctx.pos.distance(b) <= 550.0)
         {
-            return false;
+            return None;
         }
         if ctx.team == BotTeam::CounterTerrorist
             && ctx
@@ -1858,11 +1944,17 @@ fn should_use_knife_rollout(
                 .iter()
                 .any(|h| !h.rescued && h.follower_id.is_none() && ctx.pos.distance(h.pos) <= 350.0)
         {
-            return false;
+            return None;
         }
     }
 
-    true
+    if let Some(grenade) = equip_grenade(&ctx.inventory, false) {
+        return Some(grenade);
+    }
+    if ctx.inventory.has_knife && ctx.profile.skill > KNIFE_ROLLOUT_MIN_SKILL {
+        return Some(BotWeapon::Knife);
+    }
+    None
 }
 
 /// Filters enemy candidates through flashblindness, FOV cone, LOS, and smoke occlusion.
@@ -2979,6 +3071,209 @@ mod tests {
         ctx.planted_bomb_pos = None;
         ctx.inventory.active_weapon = Some(BotWeapon::Usp);
         assert!(!BotTacticalBrain::default().step(&ctx).walk);
+    }
+
+    /// Retail `CCSBot::IsHurrying` (`mp.dll 0x10018fa0..0x10018fb0`), `AttackState::OnUpdate`
+    /// (`0x100113d0`), `CCSBot::OnEvent` teammate death (`0x1001e073`), and `Reset` (`0x1001f6c9`).
+    #[test]
+    fn zbot_hurry_timer_prevents_knife_walk_and_triggers_on_knife_attack_and_teammate_death() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.5; // safe 17.5 s, well past at 21.875 s
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let mut ctx = rollout_ctx(&prof, &settings, &waypoints);
+        ctx.inventory.active_weapon = Some(BotWeapon::Knife);
+        ctx.round_elapsed = 25.0;
+        ctx.now = 100.0;
+
+        let mut brain = BotTacticalBrain::default();
+        assert!(!brain.is_hurrying(&ctx));
+        assert!(brain.step(&ctx).walk, "well past safe with knife walks when not hurrying");
+
+        // Explicit Hurry(10.0): runs through now + 10.0, then walks again.
+        brain.hurry(100.0, 10.0);
+        assert!(brain.is_hurrying(&ctx));
+        assert!(!brain.step(&ctx).walk, "hurrying timer keeps bot running");
+        ctx.now = 110.0;
+        assert!(brain.is_hurrying(&ctx), "m_hurryTimer inclusive at timestamp (jbe)");
+        assert!(!brain.step(&ctx).walk);
+        ctx.now = 110.05;
+        assert!(!brain.is_hurrying(&ctx));
+        assert!(brain.step(&ctx).walk, "expired hurry timer resumes knife walk");
+
+        // Attacking a visible enemy with the knife starts a 10 s hurry timer (`0x100113d0`).
+        let enemy = [PerceivedEnemyCandidate {
+            id: 7,
+            pos: Vec3::new(200.0, 0.0, 0.0),
+            eye: Vec3::new(200.0, 0.0, 64.0),
+            vel: Vec3::ZERO,
+            has_los: true,
+            has_primary: true,
+            is_vip: false,
+        }];
+        ctx.enemy_candidates = &enemy;
+        let _ = brain.step(&ctx);
+        assert!((brain.hurry_until - (ctx.now + 10.0)).abs() < 1e-4);
+        ctx.enemy_candidates = &[];
+        ctx.now += 5.0;
+        assert!(brain.is_hurrying(&ctx));
+        assert!(!brain.step(&ctx).walk);
+
+        // Teammate killed by enemy arms a 10..=15 s hurry timer (`0x1001e04f..0x1001e08e`).
+        let mut mate_brain = BotTacticalBrain::default();
+        mate_brain.on_teammate_killed_by_enemy(200.0, 42);
+        assert!(
+            (210.0..=215.0).contains(&mate_brain.hurry_until),
+            "expected hurry_until in 210..=215, got {}",
+            mate_brain.hurry_until
+        );
+        ctx.now = 205.0;
+        assert!(mate_brain.is_hurrying(&ctx));
+
+        // Round reset invalidates `m_hurryTimer` (`0x1001f6c9`: -1.0).
+        mate_brain.on_round_reset(&prof, &settings, 1);
+        assert_eq!(mate_brain.hurry_until, -1.0);
+        assert!(!mate_brain.is_hurrying(&ctx));
+    }
+
+    /// Retail `CCSBot::IsHurrying` hostage-T branch (`mp.dll 0x10018fcb..0x10018fe6` -> `0x10030040`).
+    #[test]
+    fn zbot_hostage_terrorist_hurries_only_when_all_live_hostages_are_escorted() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.5;
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+        let mut ctx = rollout_ctx(&prof, &settings, &waypoints);
+        ctx.team = BotTeam::Terrorist;
+        ctx.inventory.active_weapon = Some(BotWeapon::Knife);
+        ctx.round_elapsed = 25.0;
+        ctx.now = 50.0;
+
+        let brain = BotTacticalBrain::default();
+
+        // Both unescorted -> not hurrying -> walks.
+        let both_idle = [
+            TacticalHostage {
+                id: 1,
+                pos: Vec3::new(500.0, 0.0, 0.0),
+                follower_id: None,
+                rescued: false,
+            },
+            TacticalHostage {
+                id: 2,
+                pos: Vec3::new(540.0, 0.0, 0.0),
+                follower_id: None,
+                rescued: false,
+            },
+        ];
+        ctx.hostages = &both_idle;
+        assert!(!brain.is_hurrying(&ctx));
+        assert!(BotTacticalBrain::default().step(&ctx).walk);
+
+        // One escorted, one still unescorted -> not hurrying.
+        let one_escorted = [
+            TacticalHostage {
+                id: 1,
+                pos: Vec3::new(500.0, 0.0, 0.0),
+                follower_id: Some(3),
+                rescued: false,
+            },
+            both_idle[1],
+        ];
+        ctx.hostages = &one_escorted;
+        assert!(!brain.is_hurrying(&ctx));
+
+        // All live hostages escorted -> Terrorist hurries and runs.
+        let all_escorted = [
+            one_escorted[0],
+            TacticalHostage {
+                id: 2,
+                pos: Vec3::new(540.0, 0.0, 0.0),
+                follower_id: Some(4),
+                rescued: false,
+            },
+        ];
+        ctx.hostages = &all_escorted;
+        assert!(brain.is_hurrying(&ctx));
+        assert!(!BotTacticalBrain::default().step(&ctx).walk);
+
+        // One already rescued + remaining live one escorted -> still hurries.
+        let one_rescued_one_escorted = [
+            TacticalHostage {
+                id: 1,
+                pos: Vec3::new(500.0, 0.0, 0.0),
+                follower_id: None,
+                rescued: true,
+            },
+            all_escorted[1],
+        ];
+        ctx.hostages = &one_rescued_one_escorted;
+        assert!(brain.is_hurrying(&ctx));
+
+        // All rescued -> returns false (`0x10030049`).
+        let all_rescued = [
+            one_rescued_one_escorted[0],
+            TacticalHostage {
+                id: 2,
+                pos: Vec3::new(540.0, 0.0, 0.0),
+                follower_id: None,
+                rescued: true,
+            },
+        ];
+        ctx.hostages = &all_rescued;
+        assert!(!brain.is_hurrying(&ctx));
+
+        // Counter-Terrorist team does NOT take the Terrorist hostage hurry branch (`0x10018fd0`).
+        ctx.hostages = &all_escorted;
+        ctx.team = BotTeam::CounterTerrorist;
+        assert!(!brain.is_hurrying(&ctx));
+    }
+
+    /// Retail `IdleState::OnUpdate` (`mp.dll 0x10015dde..0x10015e0f`) + `CCSBot::EquipGrenade`
+    /// (`0x1002e5f0..0x1002e69c`): during safe rollout, non-snipers carrying a grenade equip the
+    /// grenade instead of the knife, while snipers (AWP/Scout/SG550/G3SG1) skip grenades and equip
+    /// the knife when `skill > 0.33`.
+    #[test]
+    fn zbot_safe_rollout_equips_grenade_unless_sniper_before_knife() {
+        let mut prof = BotProfile::fallback("Viper", BotDifficulty::Hard);
+        prof.skill = 0.6;
+        let settings = BotSettings::default();
+        let waypoints = [Vec3::new(1800.0, 0.0, 0.0)];
+
+        // Rifle + HE grenade -> equips HE grenade, NOT knife.
+        let mut ctx = rollout_ctx(&prof, &settings, &waypoints);
+        ctx.inventory.he_count = 1;
+        let d = BotTacticalBrain::default().step(&ctx);
+        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::HeGrenade));
+
+        // Rifle + Smoke only -> equips Smoke (`noSmoke = false`), while `no_smoke = true` skips it.
+        ctx.inventory.he_count = 0;
+        ctx.inventory.smoke_count = 1;
+        assert_eq!(equip_grenade(&ctx.inventory, false), Some(BotWeapon::SmokeGrenade));
+        assert_eq!(equip_grenade(&ctx.inventory, true), None);
+        let d = BotTacticalBrain::default().step(&ctx);
+        assert_eq!(d.combat.desired_weapon, Some(BotWeapon::SmokeGrenade));
+
+        // Sniper rifle (AWP/Scout/SG550/G3SG1) + HE grenade -> `EquipGrenade` returns None,
+        // so rollout falls through to Knife!
+        for sniper in [
+            BotWeapon::Awp,
+            BotWeapon::Scout,
+            BotWeapon::Sg550,
+            BotWeapon::G3sg1,
+        ] {
+            let mut sniper_ctx = rollout_ctx(&prof, &settings, &waypoints);
+            sniper_ctx.inventory.primary = Some(sniper);
+            sniper_ctx.inventory.active_weapon = Some(sniper);
+            sniper_ctx.inventory.he_count = 1;
+            assert_eq!(equip_grenade(&sniper_ctx.inventory, false), None);
+            let d = BotTacticalBrain::default().step(&sniper_ctx);
+            assert_eq!(
+                d.combat.desired_weapon,
+                Some(BotWeapon::Knife),
+                "sniper {sniper:?} must skip EquipGrenade and roll out with Knife"
+            );
+        }
     }
 
     fn sphere(x: f32, y: f32, z: f32) -> SmokeCloud {
