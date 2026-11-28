@@ -133,7 +133,7 @@ fn cl_lw_1_predicts_shot_recoil_clip_event_and_sound_before_server_reply() {
     assert!(nolw_events.is_empty());
     assert!(nolw_sounds.is_empty());
 
-    // 4. Empty clip rising edge emits pistol/rifle dryfire sound once.
+    // 4. Empty clip rising edge predicts no sound (retail client.dll has no dryfire playback).
     let (mut empty_pistol, mut empty_p_ex) = setup_weapon_state(weapon_id::USP, 0);
     let (e_ev, e_snd) = step(&mut empty_pistol, &mut empty_p_ex, IN_ATTACK, 0, 1, 10, true, true);
     assert!(e_ev.is_empty());

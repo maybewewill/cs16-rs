@@ -608,6 +608,61 @@ mod tests {
     }
 
     #[test]
+    fn gap_244_server_weapon_sounds_on_local_entity_play_once_with_prediction_active() {
+        // Retail predicts footsteps only; zoom / dryfire / reload1 / reload3 come solely from the
+        // server, so exactly one command must reach the mixer per svc_sound (no suppression,
+        // no duplicate local copy).
+        let mut precache = PrecacheTables::default();
+        let names = [
+            "weapons/zoom.wav",
+            "weapons/dryfire_pistol.wav",
+            "weapons/dryfire_rifle.wav",
+            "weapons/reload1.wav",
+            "weapons/reload3.wav",
+        ];
+        let entries: Vec<ResourceEntry> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ResourceEntry {
+                res_type: crate::resources::res_type::SOUND,
+                filename: n.to_string(),
+                index: (i + 1) as u16,
+                download_size: 0,
+                flags: 0,
+                md5: None,
+                reserved: None,
+            })
+            .collect();
+        precache.add(&entries);
+        let mut q = SoundQueue::default();
+        q.set_local_prediction(Some(3), true);
+        for idx in 1..=names.len() as u16 {
+            q.handle(
+                &SvcMessage::Sound(SoundMsg {
+                    flags: 0,
+                    volume: 255,
+                    attenuation: ATTN_NORM,
+                    channel: chan::ITEM,
+                    entity: 3,
+                    sound_index: idx,
+                    origin: Vec3::ZERO,
+                    pitch: PITCH_NORM,
+                }),
+                &precache,
+            );
+        }
+        let cmds = q.drain();
+        assert_eq!(cmds.len(), names.len());
+        assert_eq!(q.suppressed_local_steps, 0);
+        for (cmd, want) in cmds.iter().zip(names) {
+            match cmd {
+                SoundCommand::Start(s) => assert_eq!(s.name.as_deref(), Some(want)),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn suppresses_remote_local_footsteps_when_prediction_active_with_zero_leaks() {
         let mut precache = PrecacheTables::default();
         let step_samples = [
