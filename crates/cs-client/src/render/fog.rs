@@ -1,16 +1,20 @@
 //! Retail fog policy (GAP-143).
 //!
-//! Retail Build 10210 uses one global `GL_EXP2` fog (`hw.dll` fog-on routine: mode `GL_EXP2`,
-//! density from `FogParams`, colour from `Fog`). The translucent-entity loop switches `GL_FOG`
-//! off for every entity and switches it back on only for brush models whose render mode is not
-//! `kRenderGlow` / `kRenderTransAdd`; sprites, the client's transparent triangles (beams, tracers,
-//! particles) and the sky box draw with fog off (the client passes `FogParams(density, 0)`, so the
-//! sky is not fogged either). Additive meshes of an otherwise opaque studio model keep fog on and
-//! are attenuated towards black so they never become a glowing grey box.
+//! Retail Build 10210 uses one global `GL_EXP2` fog (`hw.dll` `GL_SetFog` `0x101fb390`: mode
+//! `GL_EXP2`, density from `FogParams`, colour from `Fog`; `glFogfv(GL_FOG_COLOR)` exists only at
+//! `0x101fb3da` map fog and `0x10244268` underwater fog — never black fog).
+//! `R_DrawTEntitiesOnList` (`0x101fa8b8`) switches `GL_FOG` off for every translucent entity and
+//! switches it back on (`0x101fa957..0x101fa986`) only for brush models whose render mode is not
+//! `kRenderGlow` (3) or `kRenderTransAdd` (5). Opaque studio entities (`kRenderNormal`, including
+//! `STUDIO_NF_ADDITIVE` meshes and `kRenderFxGlowShell` passes, since `R_StudioDrawPoints`
+//! `0x101f567f` never modifies `GL_FOG` or `GL_FOG_COLOR`) keep map fog on (`Mix`), while ALL
+//! translucent studio entities (`mode != Normal`, including glowshells), sprites, client
+//! transparent triangles (`HUD_DrawTransparentTriangles` `0x101facaf`), and the sky box
+//! (`R_DrawSkyBox` `0x10251503`) draw with fog off (`None`).
 //!
 //! The decision is made on the CPU and encoded into the per-draw fog uniform, so the shaders only
 //! ever evaluate `mix(fog_colour, rgb, exp(-(d * density)^2))`:
-//! `None` -> density 0, `Mix` -> the map fog, `Attenuate` -> fog colour black (`rgb *= f`).
+//! `None` -> density 0, `Mix` -> the map fog colour and density.
 
 use crate::render::scene::EntRenderMode;
 
@@ -19,10 +23,8 @@ use crate::render::scene::EntRenderMode;
 pub enum FogApplication {
     /// Fog disabled for this draw.
     None,
-    /// `GL_EXP2` blend towards the fog colour.
+    /// `GL_EXP2` blend towards the active map fog colour.
     Mix,
-    /// Additive content inside fog: scale the colour by the fog factor (black fog colour).
-    Attenuate,
 }
 
 /// The draw classes the retail loop distinguishes.
@@ -55,14 +57,8 @@ pub fn fog_application(class: FogDrawClass) -> FogApplication {
         FogDrawClass::BrushEntity(_) => FogApplication::Mix,
         FogDrawClass::Studio {
             mode: EntRenderMode::Normal,
-            additive_mesh,
-        } => {
-            if additive_mesh {
-                FogApplication::Attenuate
-            } else {
-                FogApplication::Mix
-            }
-        }
+            ..
+        } => FogApplication::Mix,
         FogDrawClass::Studio { .. } => FogApplication::None,
         FogDrawClass::Sprite | FogDrawClass::Fx | FogDrawClass::Sky => FogApplication::None,
     }
@@ -73,9 +69,6 @@ pub fn fog_uniform(fog: Option<([f32; 3], f32)>, app: FogApplication) -> [f32; 4
     match (fog, app) {
         (Some((rgb, density)), FogApplication::Mix) if density > 0.0 => {
             [rgb[0], rgb[1], rgb[2], density]
-        }
-        (Some((_, density)), FogApplication::Attenuate) if density > 0.0 => {
-            [0.0, 0.0, 0.0, density]
         }
         _ => [0.0, 0.0, 0.0, 0.0],
     }
@@ -178,28 +171,39 @@ mod tests {
     }
 
     #[test]
-    fn gap_143_additive_studio_mesh_attenuates_towards_black_not_fog_colour() {
-        let app = fog_application(FogDrawClass::Studio {
-            mode: EntRenderMode::Normal,
-            additive_mesh: true,
-        });
-        assert_eq!(app, FogApplication::Attenuate);
-        assert_eq!(fog_uniform(FOG, app), [0.0, 0.0, 0.0, 0.002]);
-        let mix = fog_uniform(
-            FOG,
-            fog_application(FogDrawClass::Studio {
+    fn gap_143_opaque_studio_keeps_map_fog_and_all_translucent_studio_disable_fog() {
+        // Retail `hw.dll` never sets a black `GL_FOG_COLOR` (`0x101fb3da` / `0x10244268` only)
+        // and `R_StudioDrawPoints` (`0x101f567f`) leaves `GL_FOG` untouched for `STUDIO_NF_ADDITIVE`.
+        for additive_mesh in [false, true] {
+            let app = fog_application(FogDrawClass::Studio {
                 mode: EntRenderMode::Normal,
-                additive_mesh: false,
-            }),
-        );
-        assert_eq!(mix, [0.5, 0.4, 0.3, 0.002]);
-        assert_eq!(
-            fog_application(FogDrawClass::Studio {
-                mode: EntRenderMode::TransAdd,
-                additive_mesh: true
-            }),
-            FogApplication::None
-        );
+                additive_mesh,
+            });
+            assert_eq!(app, FogApplication::Mix);
+            assert_eq!(fog_uniform(FOG, app), [0.5, 0.4, 0.3, 0.002]);
+        }
+        // Retail `R_DrawTEntitiesOnList` (`hw.dll:0x101fa8b8`) disables `GL_FOG` for every
+        // translucent studio entity (`mode != Normal`), whether additive or not.
+        for mode in [
+            EntRenderMode::TransColor,
+            EntRenderMode::TransTexture,
+            EntRenderMode::Glow,
+            EntRenderMode::TransAlpha,
+            EntRenderMode::TransAdd,
+        ] {
+            for additive_mesh in [false, true] {
+                let app = fog_application(FogDrawClass::Studio {
+                    mode,
+                    additive_mesh,
+                });
+                assert_eq!(
+                    app,
+                    FogApplication::None,
+                    "{mode:?} additive={additive_mesh}"
+                );
+                assert_eq!(fog_uniform(FOG, app), [0.0, 0.0, 0.0, 0.0]);
+            }
+        }
     }
 
     #[test]

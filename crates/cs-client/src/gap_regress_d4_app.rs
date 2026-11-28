@@ -275,6 +275,7 @@ where
 
 #[test]
 fn gap_157_mouse_filter_single_pass_usercmd_sync_and_customaccel_mode2_exp() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     // Drive the REAL `render_and_step` loop and assert the PRODUCED usercmd viewangles
     // received by the server (`edict.v.v_angle`), not only `camera.yaw_deg`.
     let mut app = new_headless_demo_app(320, 240);
@@ -561,6 +562,7 @@ fn gap_221_window_icon_prefers_retail_game_tga_and_fallback() {
 
 #[test]
 fn gap_222_backend_switch_rebuilds_egui_context_and_clears_texture_caches() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     // Drive the PRODUCTION live backend-switch path (`Options -> Video Apply` ->
     // `options_ui.video_apply_requested` -> `Cs16App::apply_video_request`) on a real windowed
     // `Cs16App` created via `Cs16App::resumed`, without rebuilding the renderer by hand.
@@ -660,6 +662,7 @@ fn gap_222_backend_switch_rebuilds_egui_context_and_clears_texture_caches() {
 
 #[test]
 fn gap_225_dynamic_crosshair_shots_fired_decays_after_firing_stops() {
+    let _gpu = cs_client::render::headless_gpu_test_lock();
     let mut app = new_headless_demo_app(320, 240);
     spawn_on_team(&mut app, "jointeam 2");
     app.cvars.set("cl_dynamiccrosshair", "1");

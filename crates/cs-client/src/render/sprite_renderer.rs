@@ -826,6 +826,7 @@ mod tests {
         if !vfs.exists("sprites/gas_puff_01.spr") {
             return;
         }
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -1011,6 +1012,7 @@ mod gap_143_tests {
     fn gap_251_spr_group_frames_are_selected_by_time_and_entry_index() {
         use crate::render::scene::ModelHandle;
         use glam::Vec3;
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -1113,6 +1115,7 @@ mod gap_143_tests {
                     return;
                 }
             };
+            let _gpu = crate::render::headless_gpu_test_lock();
             let instance =
                 wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
             let Ok(adapter) =

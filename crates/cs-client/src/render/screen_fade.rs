@@ -212,6 +212,7 @@ mod tests {
     /// alpha kept: checked against a real device when one exists (skipped otherwise).
     #[test]
     fn gap_155_multiply_pipeline_builds_on_a_device_with_zero_src_color_blend() {
+        let _gpu = crate::render::headless_gpu_test_lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

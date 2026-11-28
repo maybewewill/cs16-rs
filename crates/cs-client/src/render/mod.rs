@@ -19,6 +19,15 @@ pub mod scene;
 pub mod skybox;
 pub mod sprite_renderer;
 
+/// Process-wide serializer for headless wgpu/Vulkan/DX12 device creation and teardown in tests.
+/// Windows Vulkan/DX12 ICD drivers can fault (`0xc0000005`) when multiple test threads concurrently
+/// create and destroy independent `wgpu::Instance`/`wgpu::Device` handles in the same process.
+#[doc(hidden)]
+pub fn headless_gpu_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 use std::collections::HashMap;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2996,6 +3005,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn scene_renderers_build_on_a_headless_device() {
+        let _gpu = headless_gpu_test_lock();
         let Some((device, queue)) = headless_device() else {
             return;
         };
@@ -3029,6 +3039,7 @@ mod tests {
             );
             assert!(sky_col.is_some(), "de_dust2 should extract _light color");
         }
+        let _gpu = headless_gpu_test_lock();
         if let Ok(mut renderer) = SceneRenderer::new_headless(128, 128) {
             let report = renderer.prewarm_assets(
                 &vfs,

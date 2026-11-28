@@ -284,8 +284,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         final_rgb = clamp(floor(final_rgb * steps + vec3<f32>(d)) / steps, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    // Whether and how this draw is fogged is decided on the CPU (`render::fog`): density 0 = off,
-    // fog colour black = additive attenuation (`rgb *= f`).
+    // Whether this draw is fogged is decided on the CPU (`render::fog`): density 0 = off
+    // (`R_DrawTEntitiesOnList` `0x101fa8b8` disables fog on all translucent studio entities),
+    // positive density = active map `GL_EXP2` fog colour (`R_DrawEntitiesOnList`).
     if u.fog_color_density.w > 0.0 {
         let cam_dist = length(in.world_pos - u.camera_pos.xyz);
         let fd = cam_dist * u.fog_color_density.w;

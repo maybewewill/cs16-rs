@@ -341,9 +341,11 @@ impl VguiFontAtlas {
         let resolved = resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files)
             .and_then(|(bytes, src)| {
                 let mut ttf = VguiTrueTypeFont::from_bytes(bytes)?;
-                if !cs_assets::vgui_font::is_exact_font_source(&lower_name, bold, italic, &src)
-                    && let Some(tm) = cs_assets::vgui_font::retail_font_metrics(&lower_name, bold)
-                {
+                // Always attach the retail Windows TrueType cell metrics (`head`/`hhea`) when
+                // known so `gdi_px_scale(tall)` converts Windows GDI positive cell height `+tall`
+                // to em-size `ppem` (`tall / ((ascent - descent) / upem)`), matching `vgui2.dll`
+                // `CreateFontW(+tall)` instead of `ab_glyph`'s cell-normalized `PxScale` no-op.
+                if let Some(tm) = cs_assets::vgui_font::retail_font_metrics(&lower_name, bold) {
                     ttf = ttf.with_target_metrics(tm);
                 }
                 Ok((ttf, src))

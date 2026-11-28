@@ -1225,7 +1225,7 @@ fn step6_zbot_combat_and_crimson_blood_dust2_and_inferno() {
 
         // Give bots 2.5s to join, buy rifles in freeze time, and start rolling out.
         let mut saw_bot_bought_rifle = false;
-        let mut saw_bot_knife_rollout = false;
+        let mut saw_bot_rollout_weapon = false;
         let mut saw_smooth_non_cardinal_velocity = false;
 
         for _ in 0..380 {
@@ -1277,8 +1277,20 @@ fn step6_zbot_combat_and_crimson_blood_dust2_and_inferno() {
                 if holding_primary {
                     saw_bot_bought_rifle = true;
                 }
-                if spent_on_loadout && active == Some(WeaponId::Knife) {
-                    saw_bot_knife_rollout = true;
+                // Retail `IdleState::OnUpdate` (`mp.dll:0x10015dde..0x10015e0f`) calls
+                // `EquipGrenade(false)` (`0x1002e5f0`) before `EquipKnife()` (`0x1002e6c0`);
+                // both grenades and Knife run at 250 u/s during the safe spawn rollout.
+                let holding_rollout_weapon = matches!(
+                    active,
+                    Some(
+                        WeaponId::Knife
+                            | WeaponId::HeGrenade
+                            | WeaponId::Flashbang
+                            | WeaponId::SmokeGrenade
+                    )
+                );
+                if spent_on_loadout && holding_rollout_weapon {
+                    saw_bot_rollout_weapon = true;
                 }
                 let id = game.server().edicts().client(slot as u8);
                 if let Some(e) = game.server().edicts().get(id) {
@@ -1298,8 +1310,8 @@ fn step6_zbot_combat_and_crimson_blood_dust2_and_inferno() {
             "{map}: ZBots must buy primary rifles during freeze time"
         );
         assert!(
-            saw_bot_knife_rollout,
-            "{map}: ZBots with primary rifles must pull out Knife for spawn rollout"
+            saw_bot_rollout_weapon,
+            "{map}: ZBots with primary rifles must pull out a 250 u/s grenade or Knife for safe spawn rollout"
         );
         assert!(
             saw_smooth_non_cardinal_velocity,
