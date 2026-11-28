@@ -2048,11 +2048,12 @@ fn predict_weapon_step_inner(
         && no_fire_underwater(wid)
     {
         w.m_fl_next_primary_attack = 0.15;
-        if emit_fx && extra.play_empty_sound {
-            if matches!(spec.kind, WeaponKind::Shotgun { .. }) {
-                // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
-                extra.play_empty_sound = false;
-            }
+        // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
+        if emit_fx
+            && extra.play_empty_sound
+            && matches!(spec.kind, WeaponKind::Shotgun { .. })
+        {
+            extra.play_empty_sound = false;
         }
         return;
     }
@@ -2234,8 +2235,6 @@ fn predict_weapon_step_inner(
                 extra.time_since_fire = 0.0;
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                    }
                     return;
                 }
                 let coeffs = if is_silenced || is_burst {
@@ -2401,8 +2400,6 @@ fn predict_weapon_step_inner(
 
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                    }
                     return;
                 }
 
@@ -2555,8 +2552,6 @@ fn predict_weapon_step_inner(
                 }
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                    }
                     return;
                 }
                 w.m_i_clip -= 1;

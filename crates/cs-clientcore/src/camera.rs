@@ -127,7 +127,7 @@ impl CameraState {
     /// `CAM_ToThirdPerson`: refused with more than one client slot; otherwise the offset
     /// starts at the view angles and [`CAM_START_DIST`]. Returns whether `cam_command` is
     /// cleared (the original leaves it set when it refuses).
-    fn to_third_person(&mut self, max_clients: u32, view_angles: [f32; 3]) -> bool {
+    fn enter_third_person(&mut self, max_clients: u32, view_angles: [f32; 3]) -> bool {
         if max_clients > 1 {
             return false;
         }
@@ -149,7 +149,7 @@ impl CameraState {
         let mut command = cv.command;
         match command {
             1 => {
-                if self.to_third_person(max_clients, view_angles) {
+                if self.enter_third_person(max_clients, view_angles) {
                     command = 0;
                 }
             }
