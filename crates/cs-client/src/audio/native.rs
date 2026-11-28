@@ -559,15 +559,8 @@ impl AudioEngine {
         // are both available.
         let mut table = SentenceTable::default();
         let mut loaded_any = false;
-        for layer in vfs.layers().iter().rev() {
-            let candidate = layer.join("sound").join("sentences.txt");
-            if let Ok(bytes) = std::fs::read(&candidate) {
-                let text = String::from_utf8_lossy(&bytes);
-                table.parse_append(&text);
-                loaded_any = true;
-            }
-        }
-        if !loaded_any && let Ok(text) = vfs.read_string_lossy("sound/sentences.txt") {
+        for bytes in vfs.read_all_layers("sound/sentences.txt") {
+            let text = String::from_utf8_lossy(&bytes);
             table.parse_append(&text);
             loaded_any = true;
         }
@@ -1497,6 +1490,32 @@ mod tests {
         assert!(vfs.store_download("sound/ambience/junk.wav", b"definitely not a wav"));
         assert!(engine.load_or_decode_wav(Some(&vfs), "ambience/junk.wav").is_none());
         assert!(!engine.is_wav_cached("ambience/junk.wav"));
+    }
+
+    #[test]
+    fn gap_128_load_sentences_merges_layered_vfs_without_disk_root() {
+        let vfs = Vfs::from_layered_memory(
+            [
+                (
+                    "valve/sound/sentences.txt".to_string(),
+                    b"C0A0_BASE vox/hello\nSHARED_SENT vox/from_valve\n".to_vec(),
+                ),
+                (
+                    "cstrike/sound/sentences.txt".to_string(),
+                    b"SHARED_SENT radio/from_cstrike\nCS_ONLY radio/go\n".to_vec(),
+                ),
+            ],
+            cs_vfs::VfsConfig::default(),
+        );
+
+        let (mut engine, _offline) = AudioEngine::new_offline();
+        engine.load_sentences(&vfs);
+        assert_eq!(engine.sentences.get_body("C0A0_BASE"), Some("vox/hello"));
+        assert_eq!(engine.sentences.get_body("CS_ONLY"), Some("radio/go"));
+        assert_eq!(
+            engine.sentences.get_body("SHARED_SENT"),
+            Some("radio/from_cstrike")
+        );
     }
 }
 

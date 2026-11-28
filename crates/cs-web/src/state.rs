@@ -528,8 +528,12 @@ impl WebClientState {
     }
 
     fn load_vfs_resources(&mut self, vfs: &Vfs) {
-        if let Ok(text) = vfs.read_string_lossy("sound/sentences.txt") {
-            self.sentences = SentenceTable::parse(&text);
+        let mut sentences = SentenceTable::default();
+        for bytes in vfs.read_all_layers("sound/sentences.txt") {
+            sentences.parse_append(&String::from_utf8_lossy(&bytes));
+        }
+        if !sentences.is_empty() {
+            self.sentences = sentences;
         }
         let lang = self.cvars.get_str("cl_language").to_string();
         self.loc = Some(LocalizationTable::load_language(vfs, &lang));

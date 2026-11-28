@@ -150,8 +150,12 @@ pub struct Vfs {
     config: VfsConfig,
     /// Mounted subdirectories from highest to lowest priority.
     layers: Vec<PathBuf>,
-    /// Normalized lowercase relative path -> file source.
+    /// Normalized lowercase relative path -> winning (highest-priority) file source.
     index: HashMap<String, Source>,
+    /// Lower-priority sources shadowed by `index` (stored lowest-to-highest priority) so
+    /// [`Vfs::read_all_layers`] can layer `valve/` + `cstrike/` text tables identically on native
+    /// and `wasm32`.
+    shadowed: HashMap<String, Vec<Source>>,
     /// Mod asset overlay layers above base GoldSrc directories (highest priority last).
     mod_overlays: Vec<(String, HashMap<String, Source>)>,
     /// Optional backend for lazy lookups outside static `index` enumeration.
@@ -209,6 +213,7 @@ impl Vfs {
             config,
             layers: Vec::new(),
             index: HashMap::new(),
+            shadowed: HashMap::new(),
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: false,
@@ -233,6 +238,7 @@ impl Vfs {
             config: VfsConfig::default(),
             layers: Vec::new(),
             index,
+            shadowed: HashMap::new(),
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: true,
@@ -249,27 +255,38 @@ impl Vfs {
         entries: impl IntoIterator<Item = (String, Vec<u8>)>,
         config: VfsConfig,
     ) -> Self {
-        let mut best: HashMap<String, (u8, Vec<u8>)> = HashMap::new();
+        let mut by_path: HashMap<String, Vec<(u8, Vec<u8>)>> = HashMap::new();
         for (raw_path, bytes) in entries {
             let Some((rank, rel)) = split_goldsrc_layer(&raw_path, &config) else {
                 continue;
             };
-            match best.get(&rel) {
-                Some((cur_rank, _)) if *cur_rank > rank => {}
-                _ => {
-                    best.insert(rel, (rank, bytes));
+            let list = by_path.entry(rel).or_default();
+            if let Some(slot) = list.iter_mut().find(|(r, _)| *r == rank) {
+                slot.1 = bytes;
+            } else {
+                list.push((rank, bytes));
+            }
+        }
+        let mut index = HashMap::with_capacity(by_path.len());
+        let mut shadowed = HashMap::new();
+        for (path, mut list) in by_path {
+            list.sort_by_key(|(rank, _)| *rank);
+            if let Some((_, top)) = list.pop() {
+                index.insert(path.clone(), Source::Memory(top));
+                if !list.is_empty() {
+                    shadowed.insert(
+                        path,
+                        list.into_iter().map(|(_, b)| Source::Memory(b)).collect(),
+                    );
                 }
             }
         }
-        let index = best
-            .into_iter()
-            .map(|(path, (_, bytes))| (path, Source::Memory(bytes)))
-            .collect();
         Self {
             root: PathBuf::new(),
             config,
             layers: Vec::new(),
             index,
+            shadowed,
             mod_overlays: Vec::new(),
             backend: None,
             in_memory: true,
@@ -291,6 +308,7 @@ impl Vfs {
             config: VfsConfig::default(),
             layers: Vec::new(),
             index,
+            shadowed: HashMap::new(),
             mod_overlays: Vec::new(),
             backend: Some(backend),
             in_memory: true,
@@ -395,6 +413,7 @@ impl Vfs {
         }
         self.layers.clear();
         self.index.clear();
+        self.shadowed.clear();
 
         let game = self.game.clone();
         let mut layer_names: Vec<String> = Vec::new();
@@ -425,9 +444,10 @@ impl Vfs {
             }
         }
 
-        // Index from lowest priority to highest so higher priority layers overwrite lower ones.
+        // Index from lowest priority to highest so higher priority layers overwrite lower ones,
+        // preserving shadowed lower-priority sources for layered text files (`read_all_layers`).
         for layer in self.layers.iter().rev() {
-            walk_layer(layer, layer, &mut self.index);
+            walk_layer_inner(layer, layer, &mut self.index, Some(&mut self.shadowed));
         }
 
         // Layer any on-disk `<root>/mods/<id>` asset packs above base GoldSrc layers.
@@ -448,7 +468,7 @@ impl Vfs {
                 } else {
                     &dir
                 };
-                walk_layer(scan_root, scan_root, &mut self.index);
+                walk_layer_inner(scan_root, scan_root, &mut self.index, Some(&mut self.shadowed));
             }
         }
 
@@ -692,6 +712,58 @@ impl Vfs {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Reads every copy of `rel_path` across all mounted layers in **lowest-to-highest** priority
+    /// order (e.g. `platform` -> `valve` -> `cstrike` -> `cstrike_hd` -> `cstrike_downloads` ->
+    /// mod overlays). Works identically on disk-backed VFS and `wasm32` / in-memory layered VFS.
+    pub fn read_all_layers(&self, rel_path: &str) -> Vec<Vec<u8>> {
+        let key = Self::normalize(rel_path);
+        let read_src = |src: &Source| -> Option<Vec<u8>> {
+            match src {
+                Source::Memory(bytes) => Some(bytes.clone()),
+                Source::Disk(real_path) => fs::read(real_path).ok(),
+                Source::Backend(backend) => backend.read_bytes(&key).ok(),
+            }
+        };
+        let mut out = Vec::new();
+        if let Some(lower) = self.shadowed.get(&key) {
+            for src in lower {
+                if let Some(bytes) = read_src(src) {
+                    out.push(bytes);
+                }
+            }
+        }
+        if let Some(src) = self.index.get(&key) {
+            if let Some(bytes) = read_src(src) {
+                out.push(bytes);
+            }
+        } else if let Some(backend) = &self.backend
+            && backend.contains(&key)
+            && let Ok(bytes) = backend.read_bytes(&key)
+        {
+            out.push(bytes);
+        }
+        for (_, overlay) in &self.mod_overlays {
+            if let Some(src) = overlay.get(&key)
+                && let Some(bytes) = read_src(src)
+            {
+                out.push(bytes);
+            }
+        }
+        if out.is_empty()
+            && let Some(dl) = self.download_entry(&key)
+        {
+            match dl {
+                DownloadEntry::Memory(bytes) => out.push(bytes.to_vec()),
+                DownloadEntry::Disk(real_path) => {
+                    if let Ok(bytes) = fs::read(real_path) {
+                        out.push(bytes);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// List unique file stems or normalized relative paths directly inside `dir` with extension `ext`
     /// (without leading dot, case-insensitive). Returns sorted filenames (e.g. `"de_dust2.bsp"`).
     pub fn list_dir(&self, dir: &str, ext: Option<&str>) -> Vec<String> {
@@ -807,6 +879,15 @@ fn split_goldsrc_layer(raw_path: &str, config: &VfsConfig) -> Option<(u8, String
 }
 
 fn walk_layer(base: &Path, current: &Path, index: &mut HashMap<String, Source>) {
+    walk_layer_inner(base, current, index, None);
+}
+
+fn walk_layer_inner(
+    base: &Path,
+    current: &Path,
+    index: &mut HashMap<String, Source>,
+    mut shadowed: Option<&mut HashMap<String, Vec<Source>>>,
+) {
     let Ok(entries) = fs::read_dir(current) else {
         return;
     };
@@ -816,13 +897,17 @@ fn walk_layer(base: &Path, current: &Path, index: &mut HashMap<String, Source>) 
             continue;
         };
         if ft.is_dir() {
-            walk_layer(base, &path, index);
+            walk_layer_inner(base, &path, index, shadowed.as_deref_mut());
         } else if ft.is_file()
             && let Ok(rel) = path.strip_prefix(base)
         {
             let rel_str = rel.to_string_lossy();
             let key = Vfs::normalize(&rel_str);
-            index.insert(key, Source::Disk(path));
+            if let Some(prev) = index.insert(key.clone(), Source::Disk(path))
+                && let Some(shadow_map) = shadowed.as_deref_mut()
+            {
+                shadow_map.entry(key).or_default().push(prev);
+            }
         }
     }
 }
@@ -1140,6 +1225,47 @@ mod tests {
         vfs.set_addons_folder(false);
         assert!(!vfs.exists("sound/extra.wav"));
         assert_eq!(vfs.read_bytes("sound/shared.wav").unwrap(), b"stock");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gap_128_read_all_layers_returns_lowest_to_highest_on_disk_and_memory() {
+        // 1. In-memory layered VFS (wasm32 path): arrival order inverted vs priority.
+        let mem = Vfs::from_layered_memory(
+            [
+                ("cstrike/titles.txt".to_string(), b"cstrike".to_vec()),
+                ("valve/titles.txt".to_string(), b"valve".to_vec()),
+                ("platform/titles.txt".to_string(), b"platform".to_vec()),
+            ],
+            VfsConfig::default(),
+        );
+        assert_eq!(
+            mem.read_all_layers("titles.txt"),
+            vec![b"platform".to_vec(), b"valve".to_vec(), b"cstrike".to_vec()]
+        );
+        assert_eq!(mem.read_bytes("titles.txt").unwrap(), b"cstrike");
+
+        // 2. Disk-backed VFS.
+        let root = std::env::temp_dir().join(format!("cs16_gap128_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (dir, body) in [
+            ("valve", "valve-layer"),
+            ("cstrike", "cstrike-layer"),
+            ("cstrike_downloads", "dl-layer"),
+        ] {
+            let p = root.join(dir).join("sound/materials.txt");
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let disk = Vfs::open(&root, VfsConfig::default()).unwrap();
+        assert_eq!(
+            disk.read_all_layers("sound/materials.txt"),
+            vec![
+                b"valve-layer".to_vec(),
+                b"cstrike-layer".to_vec(),
+                b"dl-layer".to_vec()
+            ]
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

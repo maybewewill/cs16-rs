@@ -29,8 +29,8 @@ use cs_clientcore::{
 };
 use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, Hull, WorldCollision};
 use cs_pm::pm::consts::{
-    CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_GRATE, CHAR_TEX_METAL,
-    CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
+    CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_FLESH, CHAR_TEX_GRATE,
+    CHAR_TEX_METAL, CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
 };
 use cs_transport::PacketTransport;
 use cs_vfs::Vfs;
@@ -4251,6 +4251,7 @@ fn surface_material_to_char(mat: SurfaceMaterial) -> u8 {
         SurfaceMaterial::Computer => CHAR_TEX_COMPUTER,
         SurfaceMaterial::Glass => b'Y',
         SurfaceMaterial::Snow => CHAR_TEX_SNOW,
+        SurfaceMaterial::Flesh => CHAR_TEX_FLESH,
         SurfaceMaterial::Concrete => CHAR_TEX_CONCRETE,
     }
 }
