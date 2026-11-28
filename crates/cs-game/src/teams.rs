@@ -518,7 +518,11 @@ pub(crate) fn handle_menu_choose_team(
         }
         MENU_SLOT_TEAM_RANDOM => match select_default_team(g, eng) {
             Some(team) => team,
-            None => return false,
+            None => {
+                // Retail `HandleMenu_ChooseTeam` (`mp.dll 0x10065ebe..0x10065ecb`).
+                menus::print_center(eng, slot, "#All_Teams_Full");
+                return false;
+            }
         },
         MENU_SLOT_TEAM_SPECT => return choose_spectator(g, eng, slot),
         _ => return false,
