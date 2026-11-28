@@ -694,32 +694,50 @@ pub(crate) fn update_status_bar(g: &mut GameState, eng: &mut EngineApi<'_>, slot
     let Some(v) = eng.ent(id) else {
         return;
     };
-    let (src, view) = (v.origin + v.view_ofs, v.v_angle + v.punchangle);
-    let range = if v.flags & FL_SPECTATOR != 0 {
+    let (own_origin, iuser1, iuser2) = (v.origin, v.iuser1, v.iuser2);
+    let observing = iuser1 != OBS_NONE;
+    let spectator = v.flags & FL_SPECTATOR != 0;
+    // In `OBS_IN_EYE`, the observer's eye sits inside the followed player's hull (`iuser2`), so
+    // ignore the followed target's edict on the crosshair trace (and read their view if valid).
+    let followed_id = (iuser1 == OBS_IN_EYE && iuser2 > 0)
+        .then(|| usize::try_from(iuser2 - 1).ok())
+        .flatten()
+        .filter(|&s| s < usize::from(eng.max_clients()))
+        .map(|s| eng.client_edict(s as u8));
+    let view_ent = followed_id.and_then(|fid| eng.ent(fid)).unwrap_or(v);
+    let (src, view) = (
+        view_ent.origin + view_ent.view_ofs,
+        view_ent.v_angle + view_ent.punchangle,
+    );
+    let trace_ignore = followed_id.unwrap_or(id);
+    let range = if spectator {
         MAX_SPEC_ID_RANGE
     } else {
         MAX_ID_RANGE
     };
-    let observing = v.iuser1 != OBS_NONE;
-    let spectator = v.flags & FL_SPECTATOR != 0;
     let mut state = [0i32; SBAR_END];
     let mut text = old_string.clone();
 
     // Find an ID target.
     let end = src + forward_vector(view) * range;
-    let tr = eng.trace_line(src, end, MoveFilter::Normal, Some(id));
+    let tr = eng.trace_line(src, end, MoveFilter::Normal, Some(trace_ignore));
     if tr.trace.fraction != 1.0 {
         // `FNullEnt(tr.pHit)`: the world counts as none.
-        let target = tr
+        let hit_player = tr
             .ent
             .filter(|&hit| hit != eng.world() && !blind)
             .and_then(|hit| player_slot(g, eng, hit))
             .and_then(|t| {
                 let tp = g.players[t].as_ref()?;
-                let health = eng.ent(eng.client_edict(t as u8))?.health;
-                Some((t, tp.team == team, health))
+                let tv = eng.ent(eng.client_edict(t as u8))?;
+                Some((t, tp.team == team, tv.health, tv.origin))
             });
-        if let Some((t, same_team, health)) = target {
+        // `mp.dll` `0x100a509e..0x100a50c3`: `TheBots->IsLineBlockedBySmoke(&pev->origin, &target->pev->origin)`
+        // suppresses player identification through active smoke grenade clouds.
+        let target = hit_player.filter(|&(_, _, _, target_origin)| {
+            !crate::bots::is_line_blocked_by_smoke(g, eng, own_origin, target_origin)
+        });
+        if let Some((t, same_team, health, _)) = target {
             let playerid = eng.cvar_f32("mp_playerid");
             state[SBAR_ID_TARGETNAME] = (t + 1) as i32;
             state[SBAR_ID_TARGETTYPE] = if same_team {
@@ -756,6 +774,8 @@ pub(crate) fn update_status_bar(g: &mut GameState, eng: &mut EngineApi<'_>, slot
             && let Some(hit) = tr.ent.filter(|&hit| hit != eng.world())
             && crate::hostage::entity_is_hostage(eng, hit)
             && let Some(hv) = eng.ent(hit)
+            && hv.deadflag == DEAD_NO
+            && hv.health > 0.0
         {
             let playerid = eng.cvar_f32("mp_playerid");
             text = if playerid != PLAYERID_MODE_OFF || observing {
