@@ -9,7 +9,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
+fn try_new_headless_demo_app(width: u32, height: u32) -> Option<Cs16App> {
+    let renderer = match Renderer::new_headless(width, height) {
+        Ok(r) => r,
+        Err(err) => {
+            if std::env::var("CS16_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("CS16_REQUIRE_GPU=1 but headless wgpu renderer failed: {err}");
+            }
+            eprintln!("skipping headless GPU app test: {err}");
+            return None;
+        }
+    };
     let launch = LaunchConfig {
         width,
         height,
@@ -28,7 +38,6 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.cvars.set("cl_bobcycle", "0.8");
     app.cvars.set("cl_bobup", "0.5");
 
-    let renderer = Renderer::new_headless(width, height).expect("headless wgpu renderer");
     let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context();
     app.runtime = Some(WindowRuntime {
         window: None,
@@ -48,7 +57,7 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.session.server_console("mp_freezetime 0");
     app.session.server_console("mp_buy_anywhere 1");
     app.session.server_console("mp_startmoney 16000");
-    app
+    Some(app)
 }
 
 fn spawn_on_team(app: &mut Cs16App, team: &str) {
@@ -150,8 +159,12 @@ fn gap_216_app_render_cam_ignores_bob_while_viewmodel_moves_with_bob() {
     // Run two identical deterministic headless Cs16App instances:
     // - `app_zero`: `cl_bob 0` -> `frame_view.bob == 0.0`
     // - `app_bob`:  `cl_bob 0.08` -> large non-zero `frame_view.bob` while walking
-    let mut app_zero = new_headless_demo_app(w, h);
-    let mut app_bob = new_headless_demo_app(w, h);
+    let Some(mut app_zero) = try_new_headless_demo_app(w, h) else {
+        return;
+    };
+    let Some(mut app_bob) = try_new_headless_demo_app(w, h) else {
+        return;
+    };
     app_zero.cvars.set("cl_bob", "0");
     app_bob.cvars.set("cl_bob", "0.08");
 
@@ -194,9 +207,18 @@ fn gap_216_app_render_cam_ignores_bob_while_viewmodel_moves_with_bob() {
 
     // 1. World-only render (`r_drawviewmodel 0`) uses `render_cam` directly.
     //    If `render_cam.position.z` received `v.bob`, the world image would shift vertically.
+    //    Also verify wall-clock jitter (100 ms sleep between captures) does not perturb frozen
+    //    headless captures (`headless_time_sec` stays deterministic).
     app_zero.cvars.set("r_drawviewmodel", "0");
     app_bob.cvars.set("r_drawviewmodel", "0");
     let world_zero = capture_frame_rgba(&mut app_zero);
+    std::thread::sleep(Duration::from_millis(100));
+    let world_zero_delayed = capture_frame_rgba(&mut app_zero);
+    let wallclock_diff = diff_pixel_count(&world_zero, &world_zero_delayed);
+    assert_eq!(
+        wallclock_diff, 0,
+        "headless fixed-dt capture must be invariant to wall-clock sleep (diff = {wallclock_diff} px)"
+    );
     let world_bob = capture_frame_rgba(&mut app_bob);
     let world_diff = diff_pixel_count(&world_zero, &world_bob);
     assert_eq!(
@@ -277,7 +299,9 @@ fn gap_223_app_aug_and_sg552_55_deg_zoom_narrows_viewmodel_fov_per_retail() {
     let (w, h) = (256u32, 192u32);
 
     // --- 1. AUG (CT) ---
-    let mut app_aug = new_headless_demo_app(w, h);
+    let Some(mut app_aug) = try_new_headless_demo_app(w, h) else {
+        return;
+    };
     app_aug.cvars.set("cl_bob", "0");
     app_aug.cvars.set("default_fov", "90");
     app_aug.cvars.set("viewmodel_fov", "90");
@@ -346,7 +370,9 @@ fn gap_223_app_aug_and_sg552_55_deg_zoom_narrows_viewmodel_fov_per_retail() {
     );
 
     // --- 2. SG552 (T) ---
-    let mut app_sg = new_headless_demo_app(w, h);
+    let Some(mut app_sg) = try_new_headless_demo_app(w, h) else {
+        return;
+    };
     app_sg.cvars.set("cl_bob", "0");
     app_sg.cvars.set("default_fov", "90");
     app_sg.cvars.set("viewmodel_fov", "90");

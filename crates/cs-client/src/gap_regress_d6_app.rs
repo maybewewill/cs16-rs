@@ -2,7 +2,7 @@
 //! - GAP-185: weapon selector confirm on any `+attack` key, cancel on `+attack2`.
 //! - GAP-158: sequential `snapshot` file names and `hud_takesshots`.
 
-use super::gap_regress_d4_app::{new_headless_demo_app, spawn_on_team};
+use super::gap_regress_d4_app::{spawn_on_team, try_new_headless_demo_app};
 use super::*;
 
 fn open_pistol_selector(app: &mut Cs16App) {
@@ -18,7 +18,9 @@ fn open_pistol_selector(app: &mut Cs16App) {
 #[test]
 fn gap_185_any_attack_key_confirms_and_attack2_cancels_the_weapon_selector() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     spawn_on_team(&mut app, "jointeam 2");
 
     // Enter is bound to `+attack` by default: it confirms (does not fire).
@@ -54,7 +56,9 @@ fn gap_185_any_attack_key_confirms_and_attack2_cancels_the_weapon_selector() {
 #[test]
 fn gap_187_pickup_history_life_follows_hud_drawhistory_time() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     app.cvars.set("hud_drawhistory_time", "2");
     app.session.with_hud_mut(|h| {
         h.ammo_pickups.push_back((4, 30));
@@ -111,7 +115,9 @@ fn gap_158_snapshot_names_are_sequential_map_prefixed_bmp() {
 
     // The F5 key issues `snapshot`, which queues a sequential `.bmp` capture.
     let _gpu = cs_client::render::headless_gpu_test_lock();
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     assert_eq!(app.cvars.bind_for_key("f5"), Some("snapshot"));
     app.queue_snapshot(None);
     let queued = app.pending_screenshot.clone().expect("queued");
@@ -150,7 +156,9 @@ fn gap_158_hud_takesshots_takes_one_snapshot_one_second_into_the_intermission() 
 #[test]
 fn gap_158_hud_takesshots_reads_intermission_from_the_session_hud() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     app.cvars.set("hud_takesshots", "1");
     app.pending_screenshot = None;
     app.session.with_hud_mut(|h| h.intermission = true);

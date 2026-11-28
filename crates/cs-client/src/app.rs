@@ -392,6 +392,7 @@ pub struct Cs16App {
     exit_after_screenshot: bool,
     recorded_frames: u32,
     headless_fixed_dt: Option<f32>,
+    headless_time_sec: f32,
     headless_camera_override: Option<Camera>,
     config_path: PathBuf,
     recording_demo: Option<String>,
@@ -424,7 +425,9 @@ impl Cs16App {
         let mut cvars = CVarRegistry::new_with_defaults();
         let config_path = PathBuf::from("config.cfg");
 
+        let mut local_config_is_v1_modern = false;
         if let Ok(cfg_text) = std::fs::read_to_string(&config_path) {
+            local_config_is_v1_modern = cfg_text.contains("r_fsr");
             let _ = cvars.execute_script(&cfg_text);
             cvars.clear_dirty();
         }
@@ -544,6 +547,7 @@ impl Cs16App {
         // `autoexec.cfg` -> `userconfig.cfg`) from VFS + user config path, recursively
         // processing `EngineAction::ExecFile`.
         exec_startup_config_chain(&mut cvars, vfs.as_ref(), &config_path);
+        migrate_legacy_r_refdll(&mut cvars, local_config_is_v1_modern);
         // Retail command-line flags override what `config.cfg` restored.
         if let Some(fullscreen) = launch.fullscreen {
             cvars.set("fullscreen", if fullscreen { "1" } else { "0" });
@@ -658,6 +662,7 @@ impl Cs16App {
             exit_after_screenshot,
             recorded_frames: 0,
             headless_fixed_dt: None,
+            headless_time_sec: 0.0,
             headless_camera_override: None,
             config_path,
             recording_demo: None,
@@ -1093,6 +1098,7 @@ impl Cs16App {
         Ok(())
     }
 
+    #[inline(never)]
     fn start_local_map(&mut self, map_name: &str) {
         self.cvars
             .info(format!("Starting local game on \"{map_name}\"..."));
@@ -2852,9 +2858,15 @@ impl Cs16App {
         };
         self.last_frame = now;
 
-        let inst_fps = 1.0 / raw_dt.max(0.0001);
+        let timing_dt = if self.headless_fixed_dt.is_some() {
+            self.headless_time_sec += dt;
+            dt
+        } else {
+            raw_dt
+        };
+        let inst_fps = 1.0 / timing_dt.max(0.0001);
         self.fps_smooth = self.fps_smooth * 0.9 + inst_fps * 0.1;
-        self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + (raw_dt * 1000.0) * 0.1;
+        self.frame_ms_smooth = self.frame_ms_smooth * 0.9 + (timing_dt * 1000.0) * 0.1;
         self.poll_rcon();
         // `FCVAR_SPONLY` locks apply while the running game has more than one client slot.
         // Cheats are on for a server this process hosts when its own `sv_cheats` is set; for a
@@ -3021,7 +3033,11 @@ impl Cs16App {
             self.cvars.info(line);
         }
 
-        let time_sec = self.start_time.elapsed().as_secs_f32();
+        let time_sec = if self.headless_fixed_dt.is_some() {
+            self.headless_time_sec
+        } else {
+            self.start_time.elapsed().as_secs_f32()
+        };
         let total_logs = self.cvars.log_lines().len();
         if total_logs > self.last_log_seen {
             let new_lines: Vec<String> = self
@@ -4017,7 +4033,11 @@ impl Cs16App {
                     egui::Pos2::ZERO,
                     egui::vec2(self.launch.width as f32, self.launch.height as f32),
                 )),
-                time: Some(self.start_time.elapsed().as_secs_f64()),
+                time: Some(if self.headless_fixed_dt.is_some() {
+                    f64::from(self.headless_time_sec)
+                } else {
+                    self.start_time.elapsed().as_secs_f64()
+                }),
                 predicted_dt: dt,
                 viewports: std::iter::once((
                     egui::ViewportId::ROOT,
@@ -5914,8 +5934,6 @@ fn mouse_button_to_goldsrc(button: MouseButton) -> Option<&'static str> {
     }
 }
 
-/// Map `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) to `wgpu::Backends` and construct a
-/// surface-backed [`Renderer`] without touching `render/mod.rs`.
 /// First `<dir>/<prefix>NNNN.bmp` (`NNNN` = `0000..=9999`) that does not exist yet; after
 /// `9999` the last name is reused (retail refuses to take more).
 fn next_snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
@@ -5986,27 +6004,24 @@ fn open_external_url(url: &str) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// Legacy pre-v1.0 `cs16-rs` and Xash3D/GoldSrc configs archived `r_refdll "gl"` as the default
+/// hardware renderer (before `r_refdll` became the wgpu backend selector with default `"auto"`).
+/// Migrate those legacy configs to `"auto"` so desktop GPUs prefer Vulkan/DX12/Metal, while
+/// preserving an explicit `r_refdll "gl"` saved by v1.0+ Video Options.
+fn migrate_legacy_r_refdll(cvars: &mut CVarRegistry, local_config_is_v1_modern: bool) {
+    if cvars.get_str("r_refdll").eq_ignore_ascii_case("gl") && !local_config_is_v1_modern {
+        info!(
+            "Migrating legacy r_refdll \"gl\" from pre-v1.0/GoldSrc config to \"auto\" (Vulkan/DX12 preferred)"
+        );
+        cvars.set("r_refdll", "auto");
+    }
+}
+
+/// Map `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) to a primary-first
+/// surface-backed [`Renderer`].
+#[inline(never)]
 fn create_window_renderer(window: Arc<Window>, backend_cvar: &str) -> Result<Renderer, String> {
-    let backends = match backend_cvar.trim().to_ascii_lowercase().as_str() {
-        "vulkan" | "vk" => wgpu::Backends::VULKAN,
-        "dx12" | "d3d12" | "direct3d12" => wgpu::Backends::DX12,
-        "metal" => wgpu::Backends::METAL,
-        "gl" | "opengl" | "gles" => wgpu::Backends::GL,
-        _ => wgpu::Backends::PRIMARY | wgpu::Backends::GL,
-    };
-    let size = window.inner_size();
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = backends;
-    let instance = wgpu::Instance::new(desc);
-    let surface = instance
-        .create_surface(window)
-        .map_err(|e| format!("create wgpu surface: {e}"))?;
-    pollster::block_on(Renderer::new_from_surface(
-        &instance,
-        surface,
-        size.width.max(1),
-        size.height.max(1),
-    ))
+    Renderer::new_for_window(window, backend_cvar).map(|r| *r)
 }
 
 /// Lock `egui::RawInput` to an exact `1.0` `pixels_per_point` physical pixel grid (`phys_w x phys_h`)
@@ -7205,6 +7220,30 @@ mod tests {
         );
         assert!(!app.vfs.as_ref().unwrap().exists("sprites/srv_b.txt"));
         app.end_session();
+    }
+
+    #[test]
+    fn legacy_r_refdll_gl_migrates_to_auto_unless_v1_config() {
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("r_refdll", "gl");
+        migrate_legacy_r_refdll(&mut cvars, false);
+        assert_eq!(
+            cvars.get_str("r_refdll"),
+            "auto",
+            "legacy pre-v1.0/GoldSrc r_refdll \"gl\" must migrate to \"auto\""
+        );
+
+        cvars.set("r_refdll", "gl");
+        migrate_legacy_r_refdll(&mut cvars, true);
+        assert_eq!(
+            cvars.get_str("r_refdll"),
+            "gl",
+            "explicit v1.0+ r_refdll \"gl\" saved alongside r_fsr must be preserved"
+        );
+
+        cvars.set("r_refdll", "vulkan");
+        migrate_legacy_r_refdll(&mut cvars, false);
+        assert_eq!(cvars.get_str("r_refdll"), "vulkan");
     }
 }
 

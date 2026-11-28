@@ -25,7 +25,17 @@ fn open_retail_vfs() -> Option<Vfs> {
     None
 }
 
-pub(super) fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
+pub(super) fn try_new_headless_demo_app(width: u32, height: u32) -> Option<Cs16App> {
+    let renderer = match Renderer::new_headless(width, height) {
+        Ok(r) => r,
+        Err(err) => {
+            if std::env::var("CS16_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("CS16_REQUIRE_GPU=1 but headless wgpu renderer failed: {err}");
+            }
+            eprintln!("skipping headless GPU app test: {err}");
+            return None;
+        }
+    };
     let launch = LaunchConfig {
         width,
         height,
@@ -39,7 +49,6 @@ pub(super) fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.cvars.set("mp_startmoney", "16000");
     app.cvars.set("mp_buy_anywhere", "1");
 
-    let renderer = Renderer::new_headless(width, height).expect("headless wgpu renderer");
     let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = app.init_egui_context();
     app.runtime = Some(WindowRuntime {
         window: None,
@@ -59,7 +68,7 @@ pub(super) fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app.session.server_console("mp_freezetime 0");
     app.session.server_console("mp_buy_anywhere 1");
     app.session.server_console("mp_startmoney 16000");
-    app
+    Some(app)
 }
 
 pub(super) fn spawn_on_team(app: &mut Cs16App, team: &str) {
@@ -278,7 +287,9 @@ fn gap_157_mouse_filter_single_pass_usercmd_sync_and_customaccel_mode2_exp() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
     // Drive the REAL `render_and_step` loop and assert the PRODUCED usercmd viewangles
     // received by the server (`edict.v.v_angle`), not only `camera.yaw_deg`.
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     spawn_on_team(&mut app, "jointeam 2");
     app.cvars.set("cl_cmdrate", "100");
     app.cvars.set("sensitivity", "3.0");
@@ -663,7 +674,9 @@ fn gap_222_backend_switch_rebuilds_egui_context_and_clears_texture_caches() {
 #[test]
 fn gap_225_dynamic_crosshair_shots_fired_decays_after_firing_stops() {
     let _gpu = cs_client::render::headless_gpu_test_lock();
-    let mut app = new_headless_demo_app(320, 240);
+    let Some(mut app) = try_new_headless_demo_app(320, 240) else {
+        return;
+    };
     spawn_on_team(&mut app, "jointeam 2");
     app.cvars.set("cl_dynamiccrosshair", "1");
 

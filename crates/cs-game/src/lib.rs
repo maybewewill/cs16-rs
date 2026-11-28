@@ -97,7 +97,7 @@ pub struct GameState {
     /// The spawn point the last terrorist spawned at (`g_pLastTerroristSpawn`).
     pub last_t_spawn: Option<EdictId>,
     /// The players, by slot, from `client_put_in_server` to `client_disconnect`.
-    pub players: [Option<Player>; MAX_PLAYERS],
+    pub players: Box<[Option<Player>; MAX_PLAYERS]>,
     /// The message of the day, the bytes of `motd.txt` (`motdfile`): empty for none. See
     /// [`CsGame::load_motd`].
     pub motd: Vec<u8>,
@@ -130,7 +130,7 @@ pub struct GameState {
     rng: u32,
     /// The statics of `pm_shared` (the stuck table, the texture materials, the wade-step skip
     /// counter), built by `PM_Init` ([`CsGame::load_motd`] reads `sound/materials.txt` for it).
-    pm_shared: PmShared,
+    pm_shared: Box<PmShared>,
     /// The `delay` and `killtarget` keys of the map entities that have them
     /// (`CBaseDelay::m_flDelay`, `m_iszKillTarget`), by edict: what [`targets::use_targets`]
     /// reads for the entity that is being used up, which is out of its edict at the time.
@@ -140,7 +140,7 @@ pub struct GameState {
     /// `g_iHostageNumber`: 1-based counter incremented as each hostage spawns on the map.
     pub(crate) next_hostage_number: u8,
     /// Server-side engine bots (`BotManager`).
-    pub(crate) bots: bots::BotManager,
+    pub(crate) bots: Box<bots::BotManager>,
     /// Optional VFS handle for loading map `.nav` meshes and `BotProfile.db`.
     pub(crate) vfs: Option<cs_vfs::Vfs>,
     /// Named global states controlled by `env_global` (`0=Off, 1=On, 2=Dead`).
@@ -174,7 +174,7 @@ pub struct GameState {
     /// Whether `sv_damage_print` already sent this round's summary to `slot` (e.g. on death).
     pub damage_printed: [bool; MAX_PLAYERS],
     /// Built-in KZ checkpoints, map timer leaderboard, and server-side JumpStats.
-    pub kz: kz::KzState,
+    pub kz: Box<kz::KzState>,
     /// `CVoiceGameMgr`: bans and voice masks.
     pub(crate) voice: voice::VoiceMgr,
     /// Optional ABI v2 ReAPI hook receiver installed by a mod host (`None` in vanilla).
@@ -192,13 +192,44 @@ pub struct GameState {
     pub dispatch_log: Vec<entity::DispatchEvent>,
 }
 
+#[inline(never)]
+fn boxed_empty_players() -> Box<[Option<Player>; MAX_PLAYERS]> {
+    let mut v = Vec::with_capacity(MAX_PLAYERS);
+    v.resize_with(MAX_PLAYERS, || None);
+    v.into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("players vec always has MAX_PLAYERS entries"))
+}
+
+#[inline(never)]
+fn boxed_pm_shared(materials: Option<&[u8]>) -> Box<PmShared> {
+    Box::new(pm_init(materials))
+}
+
+#[inline(never)]
+fn boxed_bot_manager() -> Box<bots::BotManager> {
+    Box::new(bots::BotManager::default())
+}
+
+#[inline(never)]
+fn boxed_kz_state() -> Box<kz::KzState> {
+    Box::new(kz::KzState::default())
+}
+
 impl GameState {
+    #[cfg(test)]
+    #[inline(never)]
     fn new() -> Self {
-        Self {
+        *Self::new_boxed()
+    }
+
+    #[inline(never)]
+    fn new_boxed() -> Box<Self> {
+        Box::new(Self {
             is_czero: false,
             last_ct_spawn: None,
             last_t_spawn: None,
-            players: std::array::from_fn(|_| None),
+            players: boxed_empty_players(),
             motd: Vec::new(),
             num_terrorist_wins: 0,
             num_ct_wins: 0,
@@ -210,11 +241,11 @@ impl GameState {
             init_hud_global: true,
             briefings: std::collections::BTreeSet::new(),
             rng: 0x2545_f491,
-            pm_shared: pm_init(None),
+            pm_shared: boxed_pm_shared(None),
             delay_keys: std::collections::HashMap::new(),
             hostage_nav: hostage_localnav::LocalNavManager::default(),
             next_hostage_number: 0,
-            bots: bots::BotManager::default(),
+            bots: boxed_bot_manager(),
             vfs: None,
             global_states: std::collections::BTreeMap::new(),
             map_fog: None,
@@ -230,14 +261,14 @@ impl GameState {
             practice_impacts: std::collections::VecDeque::new(),
             round_damage: [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS],
             damage_printed: [false; MAX_PLAYERS],
-            kz: kz::KzState::default(),
+            kz: boxed_kz_state(),
             voice: voice::VoiceMgr::default(),
             hook_sink: None,
             custom_weapons: mod_hooks::CustomWeaponRegistry::default(),
             vehicle_drivers: std::collections::HashMap::new(),
             #[cfg(feature = "test-hooks")]
             dispatch_log: Vec::new(),
-        }
+        })
     }
 
     /// A random number in `lo..=hi` (xorshift32: the engine offers the game no generator).
@@ -268,7 +299,9 @@ impl GameState {
         self.kick_votes = [0; MAX_PLAYERS];
         self.map_vote_counts = [0; vote::MAX_MAP_VOTES + 1];
         self.practice_impacts.clear();
-        self.round_damage = [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS];
+        for row in &mut self.round_damage {
+            row.fill(RoundDamageEntry::default());
+        }
         self.damage_printed = [false; MAX_PLAYERS];
         self.kz.reset_map();
         self.custom_weapons.clear_all_players();
@@ -288,7 +321,7 @@ pub(crate) fn random_in(state: &mut u32, lo: i32, hi: i32) -> i32 {
 /// The game: [`GameState`] (with the players) and the entities (in the private data of their
 /// edicts).
 pub struct CsGame {
-    state: GameState,
+    state: Box<GameState>,
     /// `g_PVSStatus`: when each client last saw each entity ([`fullpack`]).
     pvs_history: fullpack::PvsHistory,
 }
@@ -302,11 +335,19 @@ impl Default for CsGame {
 impl CsGame {
     /// A game with no map: the entities arrive through `spawn_entity` as the engine activates a
     /// map.
+    #[inline(never)]
     pub fn new() -> Self {
         Self {
-            state: GameState::new(),
+            state: GameState::new_boxed(),
             pvs_history: fullpack::PvsHistory::default(),
         }
+    }
+
+    /// Heap-allocated variant of [`Self::new`] so callers on tight stacks (e.g. 1 MiB Windows
+    /// default threads) never materialize game state on their own frame.
+    #[inline(never)]
+    pub fn new_boxed() -> Box<Self> {
+        Box::new(Self::new())
     }
 
     /// Enables automatic `bot_quota` maintenance (used by `--proto48` dedicated servers; disabled
@@ -374,7 +415,8 @@ impl CsGame {
         } else {
             motdfile.trim()
         };
-        self.state.pm_shared = pm_init(vfs.read_bytes("sound/materials.txt").ok().as_deref());
+        self.state.pm_shared =
+            boxed_pm_shared(vfs.read_bytes("sound/materials.txt").ok().as_deref());
         self.state.briefings = vfs
             .list_dir("maps", Some("txt"))
             .into_iter()
@@ -1272,7 +1314,9 @@ impl GameDll for CsGame {
     }
 
     fn server_deactivate(&mut self, _eng: &mut EngineApi<'_>) {
-        self.state.players = std::array::from_fn(|_| None);
+        for slot in self.state.players.iter_mut() {
+            *slot = None;
+        }
         self.state.reset_map();
         self.pvs_history.clear();
     }
