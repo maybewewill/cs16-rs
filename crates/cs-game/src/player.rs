@@ -3344,24 +3344,32 @@ pub(crate) fn kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool
     true
 }
 
-/// `ClientKill` (ReGameDLL `client.cpp`) behind the engine's `kill` command: refused while the
-/// player is dead (the engine's `SV_Kill_f` says "Can't suicide -- allready dead!") and for a
-/// second after the last suicide.
+/// `ClientKill` (retail `hw.dll 0x101cd880` / `swds.dll 0x101cb4f0` + `mp.dll 0x10063430`)
+/// behind the engine's `kill` command: refused while the player's edict health is `<= 0`
+/// (`"Can't suicide -- already dead!\n"`), while observing (`iuser1 != OBS_NONE`), while not in
+/// play, and for a second after the last suicide.
 pub(crate) fn client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
-    let Some(p) = g.players.get(usize::from(slot)).and_then(Option::as_ref) else {
+    if g.players.get(usize::from(slot)).is_none_or(Option::is_none) {
         return;
-    };
-    if p.health <= 0.0 {
-        eng.client_print(slot, "Can't suicide -- allready dead!\n");
+    }
+    let health = eng
+        .ent(eng.client_edict(slot))
+        .map_or(0.0, |v| v.health);
+    if health <= 0.0 {
+        eng.client_print(slot, "Can't suicide -- already dead!\n");
         return;
     }
     game_client_kill(g, eng, slot);
 }
 
-/// The game's own `ClientKill` (what a module's `MDLL_ClientKill` calls, without the engine's
-/// `kill` command checks): refused for a second after the last suicide, otherwise the player
-/// kills itself. `false` when nothing happened.
+/// The game's own `ClientKill` (`mp.dll 0x10063430`, what a module's `MDLL_ClientKill` calls,
+/// without the engine's `kill` command checks): refuses observers (`pev->iuser1 != OBS_NONE`)
+/// and joining players (`!in_play()`) before checking or arming the 1 s suicide lockout.
 pub(crate) fn game_client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) -> bool {
+    let id = eng.client_edict(slot);
+    if eng.ent(id).is_none_or(|v| v.iuser1 != observer::OBS_NONE) {
+        return false;
+    }
     let now = eng.time();
     let Some(p) = g
         .players
@@ -3370,6 +3378,9 @@ pub(crate) fn game_client_kill(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
     else {
         return false;
     };
+    if !p.in_play() {
+        return false;
+    }
     // Prevent suiciding too often.
     if p.next_suicide_time > now {
         return false;
@@ -3424,16 +3435,12 @@ pub(crate) fn disappear(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     // `SendFOV(0)`.
     messages::set_fov(eng, slot, 0);
     rules::check_win_conditions(g, eng);
-    let (has_c4, has_defuser, owns_shield) =
-        g.players[index]
-            .as_mut()
-            .map_or((false, false, false), |p| {
-                p.not_killed = false;
-                (p.has_c4, p.has_defuser, p.owns_shield)
-            });
-    if owns_shield {
-        crate::inventory::drop_shield(g, eng, slot, false);
-    }
+    let (has_c4, has_defuser) = g.players[index]
+        .as_mut()
+        .map_or((false, false), |p| {
+            p.not_killed = false;
+            (p.has_c4, p.has_defuser)
+        });
     if has_c4 {
         crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
         // Vanilla (`!REGAMEDLL_FIXES`): clears progress bar a second time.
@@ -3580,16 +3587,12 @@ fn killed(
     messages::set_fov(eng, slot, 0);
     // A team may be out of players now (`CheckWinConditions` of `Killed`).
     rules::check_win_conditions(g, eng);
-    let (has_c4, has_defuser, owns_shield) =
-        g.players[index]
-            .as_mut()
-            .map_or((false, false, false), |p| {
-                p.not_killed = false;
-                (p.has_c4, p.has_defuser, p.owns_shield)
-            });
-    if owns_shield {
-        crate::inventory::drop_shield(g, eng, slot, false);
-    }
+    let (has_c4, has_defuser) = g.players[index]
+        .as_mut()
+        .map_or((false, false), |p| {
+            p.not_killed = false;
+            (p.has_c4, p.has_defuser)
+        });
     if has_c4 {
         crate::inventory::drop_player_item(g, eng, slot, Some("weapon_c4"));
         // Vanilla (`!REGAMEDLL_FIXES`): clears progress bar a second time.

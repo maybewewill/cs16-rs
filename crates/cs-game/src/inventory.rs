@@ -20,7 +20,9 @@
 //! `ITEM_FLAG_CUSTOM` handling aside) and the VIP's limits (neither exists), the C4 (phase 2E), the
 //! `game_player_equip` entity of `OnSpawnEquip`, bots, the tutor, and the cheat impulses (101, 102, ...).
 
-use cs_engine::consts::{FL_ONGROUND, MOVETYPE_TOSS, SOLID_BBOX, SOLID_NOT, SOLID_TRIGGER};
+use cs_engine::consts::{
+    FL_ONGROUND, MOVETYPE_NONE, MOVETYPE_TOSS, SOLID_BBOX, SOLID_NOT, SOLID_TRIGGER,
+};
 use cs_engine::event_flags::{FEV_GLOBAL, FEV_RELIABLE};
 use cs_engine::{EdictId, EngineApi, MsgDest};
 use cs_proto48::usermsg::CsUserMsg;
@@ -1499,24 +1501,30 @@ fn pack_player_item(
     );
 }
 
-/// `CBasePlayer::PackDeadPlayerItems` (`player.cpp` 1529, vanilla): `DeadPlayerWeapons` is
-/// `GR_PLR_DROP_GUN_ACTIVE` and `DeadPlayerAmmo` is `GR_PLR_DROP_AMMO_ACTIVE`, so the player's
-/// best weapon of the primary and pistol slots (the heaviest; the first of equal weight) goes into
-/// a box with the ammo of its type; the grenades are not dropped (`nadedrops` is a
-/// `REGAMEDLL_ADD` cvar). Then everything is taken away, the suit too.
+/// `CBasePlayer::PackDeadPlayerItems` (`mp.dll 0x1009b4c3..0x1009b5d6`, vanilla): if the dying
+/// player owns a Tactical Shield, `DropShield(true)` drops the shield and primary/pistol weapon
+/// packing is skipped (`!bHasShield`) so a shield carrier drops ONLY the shield, never both the
+/// shield and their pistol. Otherwise the heaviest weapon across the primary and pistol slots
+/// goes into a `weaponbox` with its ammo. Then `RemoveAllItems(true)` strips everything.
 pub(crate) fn pack_dead_player_items(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    let has_shield = player_ref(g, slot).is_some_and(|p| p.owns_shield);
+    if has_shield {
+        drop_shield(g, eng, slot, true);
+    }
     let Some(p) = player_ref(g, slot) else {
         return;
     };
     let mut best_weight = 0;
     let mut best = None;
-    for list in p.items.iter().take(KNIFE_SLOT) {
-        for item in list {
-            if let Some(info) = item_info(item.weapon.id)
-                && info.weight > best_weight
-            {
-                best_weight = info.weight;
-                best = Some(item.weapon.id);
+    if !has_shield {
+        for list in p.items.iter().take(KNIFE_SLOT) {
+            for item in list {
+                if let Some(info) = item_info(item.weapon.id)
+                    && info.weight > best_weight
+                {
+                    best_weight = info.weight;
+                    best = Some(item.weapon.id);
+                }
             }
         }
     }
@@ -2344,6 +2352,15 @@ pub(crate) struct WorldWeapon {
     item: Option<WeaponSlotItem>,
     /// The touch function is set (`Materialize` clears it for a weapon that cannot be dropped).
     touchable: bool,
+    /// Map-placed `weapon_c4` with a `targetname` (`CC4::Spawn` `mp.dll 0x10003a46..0x10003a6c`):
+    /// hidden (`EF_NODRAW`), dropped to floor, non-pickable, waiting to be planted by `CC4::Use`.
+    scripted_c4: bool,
+    /// `detonatedelay` (`pev->speed`, `CC4::KeyValue` `mp.dll 0x1000335b..0x100033b8`).
+    detonate_delay: f32,
+    /// `detonatetarget` (`pev->noise1`, `CC4::KeyValue` `mp.dll 0x100033bb..0x1000340b`).
+    detonate_target: String,
+    /// `defusetarget` (`pev->target`, `CC4::KeyValue` `mp.dll 0x1000340e..0x1000345c`).
+    defuse_target: String,
 }
 
 impl WorldWeapon {
@@ -2356,6 +2373,10 @@ impl WorldWeapon {
             id: info.id,
             item: None,
             touchable: true,
+            scripted_c4: false,
+            detonate_delay: 0.0,
+            detonate_target: String::new(),
+            defuse_target: String::new(),
         })
     }
 }
@@ -2366,17 +2387,62 @@ impl GameEntity for WorldWeapon {
     }
 
     fn is_dropped_bomb(&self) -> bool {
-        self.id == WeaponId::C4
+        self.id == WeaponId::C4 && !self.scripted_c4
     }
 
     /// `FallInit`: the weapon is a point that falls (`SOLID_BBOX`, `MOVETYPE_TOSS`) and looks at
-    /// itself every tenth of a second. (The weapon's own `Spawn` and `Precache` are the
-    /// weapons' ports.)
-    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, _keys: &[(String, String)]) -> bool {
+    /// itself every tenth of a second. Map-placed `weapon_c4` parses `detonatedelay`,
+    /// `detonatetarget`, and `defusetarget` (`CC4::KeyValue` `mp.dll 0x10003350`), and when it
+    /// carries a `targetname` spawns hidden (`EF_NODRAW`) and dropped to floor (`CC4::Spawn`
+    /// `mp.dll 0x100039d0..0x10003a6c`) until `CC4::Use` plants it.
+    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         self.item = new_item(eng, self.id);
         let model = cs_model_name(self.id);
         if let Some(model) = model {
             precache_model(eng, model);
+        }
+        if self.id == WeaponId::C4 {
+            let _ = eng.precache_sound("weapons/c4_plant.wav");
+            let _ = eng.precache_sound("weapons/c4_click.wav");
+            for (k, val) in keys {
+                if k == "detonatedelay" {
+                    self.detonate_delay = crate::world::atof(val);
+                } else if k == "detonatetarget" {
+                    self.detonate_target = val.clone();
+                } else if k == "defusetarget" {
+                    self.defuse_target = val.clone();
+                }
+            }
+            if let Some(v) = eng.ent_mut(id) {
+                v.frame = 0.0;
+                v.body = 3;
+                v.sequence = 0;
+                v.framerate = 0.0;
+                if self.detonate_delay != 0.0 {
+                    v.speed = self.detonate_delay;
+                }
+                if !self.defuse_target.is_empty() {
+                    v.target = self.defuse_target.clone();
+                }
+            }
+            if let Some(item) = self.item.as_mut() {
+                item.weapon.speed = self.detonate_delay;
+            }
+            if let Some(model) = model {
+                eng.set_model(id, model);
+            }
+            if eng.ent(id).is_some_and(|v| !v.targetname.is_empty()) {
+                self.scripted_c4 = true;
+                self.touchable = false;
+                if let Some(v) = eng.ent_mut(id) {
+                    v.effects |= EF_NODRAW;
+                    v.solid = SOLID_NOT;
+                    v.movetype = MOVETYPE_NONE;
+                    v.nextthink = 0.0;
+                }
+                eng.drop_to_floor(id);
+                return true;
+            }
         }
         let now = eng.time();
         if let Some(v) = eng.ent_mut(id) {
@@ -2391,6 +2457,75 @@ impl GameEntity for WorldWeapon {
         let origin = eng.ent(id).map_or(Vec3::ZERO, |v| v.origin);
         eng.set_origin(id, origin);
         true
+    }
+
+    /// `CC4::Use` (`mp.dll 0x10003a90..0x10003bea`): a triggered map-placed `weapon_c4` plants
+    /// itself at its origin as player 1's bomb, honours `detonatedelay` (`pev->speed`), copies
+    /// `defusetarget` (`pev->target`) and `detonatetarget` (`pev->noise1`) onto the planted bomb
+    /// while preserving player 1's `cur_bomb_target`, and removes itself.
+    fn use_(
+        &mut self,
+        g: &mut GameState,
+        eng: &mut EngineApi<'_>,
+        id: EdictId,
+        _activator: Option<EdictId>,
+        _caller: Option<EdictId>,
+        _use_type: crate::entity::UseType,
+        _value: f32,
+    ) {
+        if self.id != WeaponId::C4 {
+            return;
+        }
+        // `UTIL_PlayerByIndex(1)`: slot 0 must be connected.
+        if g.players.first().is_none_or(Option::is_none) {
+            return;
+        }
+        let old_bomb_target = g.players[0]
+            .as_mut()
+            .and_then(|p| p.cur_bomb_target.take());
+        let (origin, speed, target) = eng.ent(id).map_or(
+            (Vec3::ZERO, self.detonate_delay, self.defuse_target.clone()),
+            |v| {
+                let spd = if v.speed != 0.0 {
+                    v.speed
+                } else {
+                    self.detonate_delay
+                };
+                let tgt = if !v.target.is_empty() {
+                    v.target.clone()
+                } else {
+                    self.defuse_target.clone()
+                };
+                (v.origin, spd, tgt)
+            },
+        );
+        if speed != 0.0 {
+            g.rules.c4_timer = speed as i32;
+        }
+        eng.emit_sound(
+            id,
+            crate::weapons::core::CHAN_WEAPON,
+            "weapons/c4_plant.wav",
+            1.0,
+            ATTN_NORM,
+            PITCH_NORM,
+        );
+        let p0 = eng.client_edict(0);
+        let defuse_tgt = (!target.is_empty()).then_some(target);
+        let detonate_tgt = (!self.detonate_target.is_empty()).then(|| self.detonate_target.clone());
+        let _ = crate::grenade::shoot_satchel_charge_with_targets(
+            g,
+            eng,
+            p0,
+            origin,
+            Vec3::ZERO,
+            defuse_tgt,
+            detonate_tgt,
+        );
+        if let Some(p) = g.players[0].as_mut() {
+            p.cur_bomb_target = old_bomb_target;
+        }
+        eng.remove_entity(id);
     }
 
     /// `FallThink` and, once the weapon is on the ground, `Materialize`: it lies flat, becomes a

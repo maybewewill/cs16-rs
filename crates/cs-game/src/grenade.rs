@@ -169,6 +169,8 @@ pub struct Grenade {
     bomb_defuser: Option<u8>,
     /// `m_pentCurBombTarget`: `func_bomb_target` under the bomb when planted.
     cur_bomb_target: Option<EdictId>,
+    /// `pev->noise1` copied by scripted `CC4::Use` (`mp.dll 0x10003bce..0x10003bd4`, `detonatetarget`).
+    detonate_target: String,
     /// Which grenade weapon spawned this entity (`HeGrenade`, `Flashbang`, `SmokeGrenade`).
     weapon_kind: Option<WeaponId>,
     /// Previous recorded position for `sv_grenade_trajectory` 3D trail lines.
@@ -204,6 +206,7 @@ impl Default for Grenade {
             next_defuse: 0.0,
             bomb_defuser: None,
             cur_bomb_target: None,
+            detonate_target: String::new(),
             weapon_kind: None,
             prev_trail_pos: None,
         }
@@ -1255,6 +1258,10 @@ impl GameEntity for Grenade {
         (self.c4_defuser().is_some()).then_some(self.defuse_countdown)
     }
 
+    fn c4_detonate_target(&self) -> Option<&str> {
+        (!self.detonate_target.is_empty()).then_some(self.detonate_target.as_str())
+    }
+
     fn smoke_cloud_center(&self) -> Option<Vec3> {
         (self.detonated && self.smoke_detonate != Vec3::ZERO).then_some(self.smoke_detonate)
     }
@@ -1559,6 +1566,20 @@ pub(crate) fn shoot_satchel_charge(
     start: Vec3,
     angles: Vec3,
 ) -> Option<EdictId> {
+    shoot_satchel_charge_with_targets(g, eng, owner, start, angles, None, None)
+}
+
+/// Variant of [`shoot_satchel_charge`] used by scripted `CC4::Use` (`mp.dll 0x10003a90..0x10003bea`)
+/// to copy `defusetarget` (`pev->target`) and `detonatetarget` (`pev->noise1`) onto the planted C4.
+pub(crate) fn shoot_satchel_charge_with_targets(
+    g: &mut GameState,
+    eng: &mut EngineApi<'_>,
+    owner: EdictId,
+    start: Vec3,
+    angles: Vec3,
+    defuse_target: Option<String>,
+    detonate_target: Option<String>,
+) -> Option<EdictId> {
     let id = eng.create_entity("grenade")?;
     let c4_timer = g.rules.c4_timer;
     let now = now_f32(eng);
@@ -1574,6 +1595,9 @@ pub(crate) fn shoot_satchel_charge(
         v.owner = Some(owner);
         v.spawnflags = SF_DETONATE;
         v.friction = 0.9;
+        if let Some(target) = defuse_target {
+            v.target = target;
+        }
     }
     eng.set_model(id, "models/w_c4.mdl");
     eng.set_size(id, Vec3::new(-3.0, -6.0, 0.0), Vec3::new(3.0, 6.0, 8.0));
@@ -1598,6 +1622,7 @@ pub(crate) fn shoot_satchel_charge(
             next_blink: now + 2.0,
             just_blew: false,
             cur_bomb_target,
+            detonate_target: detonate_target.unwrap_or_default(),
             ..Grenade::default()
         }),
     );

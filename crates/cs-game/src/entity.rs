@@ -213,6 +213,12 @@ pub trait GameEntity: Send + 'static {
         None
     }
 
+    /// `pev->noise1` (`detonatetarget`) copied onto a planted C4 by scripted `CC4::Use`
+    /// (`mp.dll 0x10003bce..0x10003bd4`), if set.
+    fn c4_detonate_target(&self) -> Option<&str> {
+        None
+    }
+
     /// Center of an active smoke grenade cloud, if applicable.
     fn smoke_cloud_center(&self) -> Option<glam::Vec3> {
         None

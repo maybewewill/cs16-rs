@@ -113,6 +113,8 @@ pub struct Weapon {
     pub swing: i32,
     /// `pev->body` of the weapon entity, the body group `SendWeaponAnim` sends.
     pub body: i32,
+    /// `pev->speed` of a map-placed weapon entity (e.g. `weapon_c4`'s `detonatedelay`, `mp.dll 0x100033a5`).
+    pub speed: f32,
     /// The events the weapon plays itself.
     pub events: WeaponEvents,
     /// The world entity of the weapon while it lies in the world (dropped or armoury); `None`
@@ -165,6 +167,7 @@ impl Weapon {
             release_throw: 0.0,
             swing: 0,
             body: 0,
+            speed: 0.0,
             events: WeaponEvents::default(),
             ent: None,
         }
