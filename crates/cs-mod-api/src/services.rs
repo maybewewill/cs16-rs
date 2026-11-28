@@ -1375,6 +1375,11 @@ pub struct NVaultStore {
     next_handle: i32,
     by_name: BTreeMap<String, i32>,
     vaults: BTreeMap<i32, (String, BTreeMap<String, NVaultEntry>)>,
+    /// Persisted/closed vaults retained by canonical lowercase name so `nvault_close` +
+    /// subsequent `nvault_open` (or server restart hydration via [`load_json`](Self::load_json))
+    /// never discards stored entries.
+    closed_vaults: BTreeMap<String, BTreeMap<String, NVaultEntry>>,
+    revision: u64,
 }
 
 impl NVaultStore {
@@ -1383,7 +1388,15 @@ impl NVaultStore {
             next_handle: 1,
             by_name: BTreeMap::new(),
             vaults: BTreeMap::new(),
+            closed_vaults: BTreeMap::new(),
+            revision: 0,
         }
+    }
+
+    /// Monotonic mutation counter incremented on every write/remove/prune so hosts can flush
+    /// only when dirty.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn open(&mut self, name: &str) -> i32 {
@@ -1396,8 +1409,9 @@ impl NVaultStore {
         }
         let handle = self.next_handle.max(1);
         self.next_handle = handle.wrapping_add(1).max(1);
+        let existing = self.closed_vaults.remove(&key).unwrap_or_default();
         self.by_name.insert(key.clone(), handle);
-        self.vaults.insert(handle, (key, BTreeMap::new()));
+        self.vaults.insert(handle, (key, existing));
         handle
     }
 
@@ -1426,6 +1440,7 @@ impl NVaultStore {
                 timestamp: now_ts.max(1),
             },
         );
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -1440,13 +1455,19 @@ impl NVaultStore {
                 timestamp: 0,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
     pub fn remove(&mut self, handle: i32, key: &str) -> bool {
-        self.vaults
+        let removed = self
+            .vaults
             .get_mut(&handle)
-            .is_some_and(|(_, map)| map.remove(key).is_some())
+            .is_some_and(|(_, map)| map.remove(key).is_some());
+        if removed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
     }
 
     /// Removes non-permanent entries (`timestamp > 0`) with `start <= timestamp <= end` (if `end == 0`,
@@ -1464,12 +1485,19 @@ impl NVaultStore {
             let before_end = end <= 0 || e.timestamp <= end;
             !(after_start && before_end)
         });
-        before - map.len()
+        let removed = before - map.len();
+        if removed > 0 {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
     }
 
     pub fn close(&mut self, handle: i32) -> bool {
-        if let Some((name, _)) = self.vaults.remove(&handle) {
+        if let Some((name, map)) = self.vaults.remove(&handle) {
             self.by_name.remove(&name);
+            if !map.is_empty() {
+                self.closed_vaults.insert(name, map);
+            }
             true
         } else {
             false
@@ -1478,6 +1506,107 @@ impl NVaultStore {
 
     pub fn vault_entries(&self, handle: i32) -> Option<&BTreeMap<String, NVaultEntry>> {
         self.vaults.get(&handle).map(|(_, map)| map)
+    }
+
+    /// Serializes all open and closed vaults deterministically as UTF-8 JSON for host storage.
+    pub fn to_json(&self) -> String {
+        let mut all: BTreeMap<&str, &BTreeMap<String, NVaultEntry>> = BTreeMap::new();
+        for (name, map) in &self.closed_vaults {
+            if !map.is_empty() {
+                all.insert(name.as_str(), map);
+            }
+        }
+        for (name, map) in self.vaults.values() {
+            if !map.is_empty() {
+                all.insert(name.as_str(), map);
+            }
+        }
+        let mut out = String::from("{\"version\":1,\"vaults\":{");
+        for (vi, (vname, entries)) in all.iter().enumerate() {
+            if vi > 0 {
+                out.push(',');
+            }
+            svc_json::push_quoted(&mut out, vname);
+            out.push_str(":{");
+            for (ei, (k, entry)) in entries.iter().enumerate() {
+                if ei > 0 {
+                    out.push(',');
+                }
+                svc_json::push_quoted(&mut out, k);
+                out.push_str(":{\"v\":");
+                svc_json::push_quoted(&mut out, &entry.value);
+                out.push_str(",\"t\":");
+                out.push_str(&entry.timestamp.to_string());
+                out.push('}');
+            }
+            out.push('}');
+        }
+        out.push_str("}}");
+        out
+    }
+
+    /// Hydrates vaults from JSON emitted by [`to_json`](Self::to_json) without disturbing
+    /// revision tracking (returns number of entries loaded).
+    pub fn load_json(&mut self, raw: &str) -> Result<usize, String> {
+        let root = svc_json::parse(raw)?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| "nvault JSON root must be an object".to_string())?;
+        let Some(vaults_val) = obj.get("vaults") else {
+            return Ok(0);
+        };
+        let vaults_obj = vaults_val
+            .as_object()
+            .ok_or_else(|| "nvault JSON `vaults` must be an object".to_string())?;
+        let mut loaded = 0usize;
+        for (vault_name, entries_val) in vaults_obj {
+            let key_name = vault_name.trim().to_ascii_lowercase();
+            if key_name.is_empty() {
+                continue;
+            }
+            let entries_obj = entries_val
+                .as_object()
+                .ok_or_else(|| format!("nvault `{vault_name}` entries must be an object"))?;
+            let mut parsed_entries = BTreeMap::new();
+            for (entry_key, entry_val) in entries_obj {
+                let eobj = entry_val.as_object().ok_or_else(|| {
+                    format!("nvault `{vault_name}`.`{entry_key}` must be an object")
+                })?;
+                let value = eobj
+                    .get("v")
+                    .or_else(|| eobj.get("value"))
+                    .and_then(svc_json::JVal::as_str)
+                    .ok_or_else(|| {
+                        format!("nvault `{vault_name}`.`{entry_key}` missing string value")
+                    })?
+                    .to_string();
+                let timestamp = eobj
+                    .get("t")
+                    .or_else(|| eobj.get("timestamp"))
+                    .and_then(svc_json::JVal::as_i64)
+                    .unwrap_or(0);
+                parsed_entries.insert(entry_key.clone(), NVaultEntry { value, timestamp });
+                loaded += 1;
+            }
+            if let Some(&handle) = self.by_name.get(&key_name) {
+                if let Some((_, map)) = self.vaults.get_mut(&handle) {
+                    map.extend(parsed_entries);
+                }
+            } else {
+                self.closed_vaults
+                    .entry(key_name)
+                    .or_default()
+                    .extend(parsed_entries);
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Parses a fresh [`NVaultStore`] from JSON emitted by [`to_json`](Self::to_json).
+    pub fn from_json(raw: &str) -> Result<Self, String> {
+        let mut store = Self::new();
+        store.load_json(raw)?;
+        Ok(store)
     }
 }
 
@@ -1780,11 +1909,18 @@ impl LeaderboardTable {
 #[derive(Debug, Default)]
 pub struct LeaderboardStore {
     tables: BTreeMap<String, LeaderboardTable>,
+    revision: u64,
 }
 
 impl LeaderboardStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Monotonic mutation counter incremented on every upsert/remove so hosts can flush only
+    /// when dirty.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn upsert(
@@ -1798,12 +1934,18 @@ impl LeaderboardStore {
             .entry(table.to_string())
             .or_default()
             .upsert(key.into(), score, payload_json.into());
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn remove(&mut self, table: &str, key: &str) -> bool {
-        self.tables
+        let removed = self
+            .tables
             .get_mut(table)
-            .is_some_and(|t| t.remove(key))
+            .is_some_and(|t| t.remove(key));
+        if removed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
     }
 
     pub fn count(&self, table: &str) -> usize {
@@ -1827,6 +1969,449 @@ impl LeaderboardStore {
     /// Selects one entry by 1-based rank in $O(\log N)$.
     pub fn get_by_rank(&self, table: &str, rank_1based: usize) -> Option<LeaderboardEntry> {
         self.tables.get(table)?.get_by_rank(rank_1based)
+    }
+
+    /// Serializes all leaderboard tables deterministically as UTF-8 JSON for host storage.
+    pub fn to_json(&self) -> String {
+        let mut out = String::from("{\"version\":1,\"tables\":{");
+        let mut first_table = true;
+        for (table_name, table) in &self.tables {
+            if table.len() == 0 {
+                continue;
+            }
+            if !first_table {
+                out.push(',');
+            }
+            first_table = false;
+            svc_json::push_quoted(&mut out, table_name);
+            out.push_str(":[");
+            let entries = table.top(0, table.len());
+            for (i, entry) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"k\":");
+                svc_json::push_quoted(&mut out, &entry.key);
+                out.push_str(",\"s\":");
+                let score = if entry.score.is_finite() {
+                    entry.score
+                } else {
+                    0.0
+                };
+                out.push_str(&score.to_string());
+                out.push_str(",\"p\":");
+                svc_json::push_quoted(&mut out, &entry.payload_json);
+                out.push('}');
+            }
+            out.push(']');
+        }
+        out.push_str("}}");
+        out
+    }
+
+    /// Hydrates leaderboard tables from JSON emitted by [`to_json`](Self::to_json) without
+    /// bumping [`revision`](Self::revision) (returns total entries loaded).
+    pub fn load_json(&mut self, raw: &str) -> Result<usize, String> {
+        let root = svc_json::parse(raw)?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| "leaderboard JSON root must be an object".to_string())?;
+        let Some(tables_val) = obj.get("tables") else {
+            return Ok(0);
+        };
+        let tables_obj = tables_val
+            .as_object()
+            .ok_or_else(|| "leaderboard JSON `tables` must be an object".to_string())?;
+        let mut loaded = 0usize;
+        for (table_name, rows_val) in tables_obj {
+            let rows = rows_val
+                .as_array()
+                .ok_or_else(|| format!("leaderboard table `{table_name}` must be an array"))?;
+            let tbl = self.tables.entry(table_name.clone()).or_default();
+            for row_val in rows {
+                let robj = row_val.as_object().ok_or_else(|| {
+                    format!("leaderboard row in `{table_name}` must be an object")
+                })?;
+                let key = robj
+                    .get("k")
+                    .or_else(|| robj.get("key"))
+                    .and_then(svc_json::JVal::as_str)
+                    .ok_or_else(|| format!("leaderboard row in `{table_name}` missing key"))?
+                    .to_string();
+                let score = robj
+                    .get("s")
+                    .or_else(|| robj.get("score"))
+                    .and_then(svc_json::JVal::as_f64)
+                    .unwrap_or(0.0);
+                let payload = robj
+                    .get("p")
+                    .or_else(|| robj.get("payload"))
+                    .and_then(svc_json::JVal::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                tbl.upsert(key, score, payload);
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Parses a fresh [`LeaderboardStore`] from JSON emitted by [`to_json`](Self::to_json).
+    pub fn from_json(raw: &str) -> Result<Self, String> {
+        let mut store = Self::new();
+        store.load_json(raw)?;
+        Ok(store)
+    }
+}
+
+/// Minimal zero-dependency RFC 8259 JSON encoder/decoder for `NVaultStore` and `LeaderboardStore`
+/// persistence (`#![forbid(unsafe_code)]`, `wasm32`-clean).
+mod svc_json {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+
+    const MAX_DEPTH: usize = 16;
+    const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+    pub(super) enum JVal {
+        Null,
+        Bool,
+        Num(String),
+        Str(String),
+        Arr(Vec<JVal>),
+        Obj(BTreeMap<String, JVal>),
+    }
+
+    impl JVal {
+        pub(super) fn as_str(&self) -> Option<&str> {
+            match self {
+                Self::Str(s) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_i64(&self) -> Option<i64> {
+            match self {
+                Self::Num(n) => n.parse::<i64>().ok().or_else(|| {
+                    n.parse::<f64>()
+                        .ok()
+                        .filter(|f| f.is_finite())
+                        .map(|f| f as i64)
+                }),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_f64(&self) -> Option<f64> {
+            match self {
+                Self::Num(n) => n.parse::<f64>().ok().filter(|f| f.is_finite()),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_array(&self) -> Option<&[JVal]> {
+            match self {
+                Self::Arr(a) => Some(a.as_slice()),
+                _ => None,
+            }
+        }
+
+        pub(super) fn as_object(&self) -> Option<&BTreeMap<String, JVal>> {
+            match self {
+                Self::Obj(o) => Some(o),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn push_quoted(out: &mut String, s: &str) {
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\x08' => out.push_str("\\b"),
+                '\x0c' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    struct Parser<'a> {
+        src: &'a [u8],
+        pos: usize,
+        depth: usize,
+    }
+
+    pub(super) fn parse(raw: &str) -> Result<JVal, String> {
+        if raw.len() > MAX_JSON_BYTES {
+            return Err(format!("JSON exceeds {MAX_JSON_BYTES} bytes"));
+        }
+        let mut p = Parser {
+            src: raw.as_bytes(),
+            pos: 0,
+            depth: 0,
+        };
+        let val = p.parse_val()?;
+        p.skip_ws();
+        if p.pos != p.src.len() {
+            return Err(format!("trailing JSON bytes at offset {}", p.pos));
+        }
+        Ok(val)
+    }
+
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while let Some(&b) = self.src.get(self.pos) {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        fn parse_val(&mut self) -> Result<JVal, String> {
+            self.skip_ws();
+            let Some(&b) = self.src.get(self.pos) else {
+                return Err("unexpected end of JSON".to_string());
+            };
+            match b {
+                b'"' => self.parse_str().map(JVal::Str),
+                b'{' => self.parse_obj(),
+                b'[' => self.parse_arr(),
+                b't' => self.expect_lit(b"true", JVal::Bool),
+                b'f' => self.expect_lit(b"false", JVal::Bool),
+                b'n' => self.expect_lit(b"null", JVal::Null),
+                b'-' | b'0'..=b'9' => self.parse_num(),
+                _ => Err(format!("unexpected JSON byte 0x{b:02x} at {}", self.pos)),
+            }
+        }
+
+        fn expect_lit(&mut self, lit: &[u8], val: JVal) -> Result<JVal, String> {
+            if self.src.get(self.pos..self.pos + lit.len()) == Some(lit) {
+                self.pos += lit.len();
+                Ok(val)
+            } else {
+                Err(format!("invalid JSON literal at {}", self.pos))
+            }
+        }
+
+        fn parse_num(&mut self) -> Result<JVal, String> {
+            let start = self.pos;
+            if self.src.get(self.pos) == Some(&b'-') {
+                self.pos += 1;
+            }
+            let mut has_digit = false;
+            while let Some(&b) = self.src.get(self.pos) {
+                if b.is_ascii_digit() {
+                    has_digit = true;
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if !has_digit {
+                return Err(format!("invalid JSON number at {start}"));
+            }
+            if self.src.get(self.pos) == Some(&b'.') {
+                self.pos += 1;
+                let mut frac_digit = false;
+                while let Some(&b) = self.src.get(self.pos) {
+                    if b.is_ascii_digit() {
+                        frac_digit = true;
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !frac_digit {
+                    return Err(format!("invalid JSON fractional number at {start}"));
+                }
+            }
+            if matches!(self.src.get(self.pos), Some(b'e' | b'E')) {
+                self.pos += 1;
+                if matches!(self.src.get(self.pos), Some(b'+' | b'-')) {
+                    self.pos += 1;
+                }
+                let mut exp_digit = false;
+                while let Some(&b) = self.src.get(self.pos) {
+                    if b.is_ascii_digit() {
+                        exp_digit = true;
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !exp_digit {
+                    return Err(format!("invalid JSON exponent at {start}"));
+                }
+            }
+            let text = std::str::from_utf8(&self.src[start..self.pos])
+                .map_err(|_| "non-UTF8 JSON number".to_string())?;
+            Ok(JVal::Num(text.to_string()))
+        }
+
+        fn parse_hex4(&mut self) -> Result<u16, String> {
+            let slice = self
+                .src
+                .get(self.pos..self.pos + 4)
+                .ok_or_else(|| "truncated \\uXXXX escape".to_string())?;
+            let s = std::str::from_utf8(slice).map_err(|_| "invalid \\uXXXX escape".to_string())?;
+            let v = u16::from_str_radix(s, 16)
+                .map_err(|_| format!("invalid hex escape \\u{s}"))?;
+            self.pos += 4;
+            Ok(v)
+        }
+
+        fn parse_str(&mut self) -> Result<String, String> {
+            if self.src.get(self.pos) != Some(&b'"') {
+                return Err(format!("expected '\"' at {}", self.pos));
+            }
+            self.pos += 1;
+            let mut out = String::new();
+            let mut chunk_start = self.pos;
+            while let Some(&b) = self.src.get(self.pos) {
+                match b {
+                    b'"' => {
+                        let tail = std::str::from_utf8(&self.src[chunk_start..self.pos])
+                            .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                        out.push_str(tail);
+                        self.pos += 1;
+                        return Ok(out);
+                    }
+                    b'\\' => {
+                        let chunk = std::str::from_utf8(&self.src[chunk_start..self.pos])
+                            .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                        out.push_str(chunk);
+                        self.pos += 1;
+                        let Some(&esc) = self.src.get(self.pos) else {
+                            return Err("unterminated escape sequence".to_string());
+                        };
+                        self.pos += 1;
+                        match esc {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'b' => out.push('\x08'),
+                            b'f' => out.push('\x0c'),
+                            b'n' => out.push('\n'),
+                            b'r' => out.push('\r'),
+                            b't' => out.push('\t'),
+                            b'u' => {
+                                let code = self.parse_hex4()?;
+                                if (0xD800..=0xDBFF).contains(&code) {
+                                    if self.src.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                        return Err("unpaired high surrogate in JSON".to_string());
+                                    }
+                                    self.pos += 2;
+                                    let low = self.parse_hex4()?;
+                                    if !(0xDC00..=0xDFFF).contains(&low) {
+                                        return Err("invalid low surrogate in JSON".to_string());
+                                    }
+                                    let combined = 0x10000
+                                        + (((u32::from(code) - 0xD800) << 10)
+                                            | (u32::from(low) - 0xDC00));
+                                    let ch = char::from_u32(combined)
+                                        .ok_or_else(|| "invalid Unicode scalar".to_string())?;
+                                    out.push(ch);
+                                } else if (0xDC00..=0xDFFF).contains(&code) {
+                                    return Err("unpaired low surrogate in JSON".to_string());
+                                } else {
+                                    let ch = char::from_u32(u32::from(code))
+                                        .ok_or_else(|| "invalid Unicode escape".to_string())?;
+                                    out.push(ch);
+                                }
+                            }
+                            _ => return Err(format!("invalid escape \\{}", esc as char)),
+                        }
+                        chunk_start = self.pos;
+                    }
+                    0x00..=0x1F => {
+                        return Err(format!("unescaped control byte 0x{b:02x} in JSON string"));
+                    }
+                    _ => {
+                        self.pos += 1;
+                    }
+                }
+            }
+            Err("unterminated JSON string".to_string())
+        }
+
+        fn parse_arr(&mut self) -> Result<JVal, String> {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return Err("JSON nesting depth exceeded".to_string());
+            }
+            self.pos += 1; // '['
+            let mut items = Vec::new();
+            self.skip_ws();
+            if self.src.get(self.pos) == Some(&b']') {
+                self.pos += 1;
+                self.depth -= 1;
+                return Ok(JVal::Arr(items));
+            }
+            loop {
+                items.push(self.parse_val()?);
+                self.skip_ws();
+                match self.src.get(self.pos) {
+                    Some(b',') => {
+                        self.pos += 1;
+                    }
+                    Some(b']') => {
+                        self.pos += 1;
+                        self.depth -= 1;
+                        return Ok(JVal::Arr(items));
+                    }
+                    _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
+                }
+            }
+        }
+
+        fn parse_obj(&mut self) -> Result<JVal, String> {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return Err("JSON nesting depth exceeded".to_string());
+            }
+            self.pos += 1; // '{'
+            let mut map = BTreeMap::new();
+            self.skip_ws();
+            if self.src.get(self.pos) == Some(&b'}') {
+                self.pos += 1;
+                self.depth -= 1;
+                return Ok(JVal::Obj(map));
+            }
+            loop {
+                self.skip_ws();
+                let key = self.parse_str()?;
+                self.skip_ws();
+                if self.src.get(self.pos) != Some(&b':') {
+                    return Err(format!("expected ':' at {}", self.pos));
+                }
+                self.pos += 1;
+                let val = self.parse_val()?;
+                map.insert(key, val);
+                self.skip_ws();
+                match self.src.get(self.pos) {
+                    Some(b',') => {
+                        self.pos += 1;
+                    }
+                    Some(b'}') => {
+                        self.pos += 1;
+                        self.depth -= 1;
+                        return Ok(JVal::Obj(map));
+                    }
+                    _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
+                }
+            }
+        }
     }
 }
 
@@ -2222,5 +2807,54 @@ mod tests {
         assert_eq!(nv.prune(h, 0, 150), 1);
         assert_eq!(nv.get(h, "temp"), None);
         assert_eq!(nv.get(h, "perm"), Some("99"));
+    }
+
+    #[test]
+    fn gap_209_nvault_and_leaderboard_json_roundtrip() {
+        let mut nv = NVaultStore::new();
+        let rev0 = nv.revision();
+        let h1 = nv.open("vip_vault");
+        assert!(nv.set(h1, "STEAM_0:1:42", "tier=\"gold\"\npts=500", 1_700_000_000));
+        assert!(nv.pset(h1, "perm_key", "emoji:\u{1F3C6}\\slash"));
+        let h2 = nv.open("closed_vault");
+        assert!(nv.set(h2, "k1", "v1", 999));
+        assert!(nv.close(h2));
+        assert_eq!(nv.get(h2, "k1"), None, "closed handle must be invalid");
+        assert!(nv.revision() > rev0);
+
+        let nv_json = nv.to_json();
+        let mut nv2 = NVaultStore::from_json(&nv_json).expect("nvault json parse");
+        assert_eq!(nv2.revision(), 0, "hydration must not mark dirty");
+        let nh1 = nv2.open("vip_vault");
+        assert_eq!(
+            nv2.lookup(nh1, "STEAM_0:1:42"),
+            Some(("tier=\"gold\"\npts=500", 1_700_000_000))
+        );
+        assert_eq!(nv2.lookup(nh1, "perm_key"), Some(("emoji:\u{1F3C6}\\slash", 0)));
+        let nh2 = nv2.open("closed_vault");
+        assert_eq!(nv2.lookup(nh2, "k1"), Some(("v1", 999)));
+
+        let mut lb = LeaderboardStore::new();
+        let lrev0 = lb.revision();
+        lb.upsert("statsx", "STEAM_0:1:1", 1425.5, "{\"name\":\"Alice\",\"k\":12}");
+        lb.upsert("statsx", "STEAM_0:1:2", 980.25, "{\"name\":\"Bob\",\"k\":4}");
+        lb.upsert("elo", "STEAM_0:1:1", 1600.0, "{\"rank\":\"Global\"}");
+        assert!(lb.revision() > lrev0);
+
+        let lb_json = lb.to_json();
+        let lb2 = LeaderboardStore::from_json(&lb_json).expect("leaderboard json parse");
+        assert_eq!(lb2.revision(), 0, "hydration must not mark dirty");
+        assert_eq!(lb2.count("statsx"), 2);
+        assert_eq!(lb2.count("elo"), 1);
+        let top = lb2.top("statsx", 0, 5);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].key, "STEAM_0:1:1");
+        assert_eq!(top[0].rank, 1);
+        assert!((top[0].score - 1425.5).abs() < 1e-6);
+        assert_eq!(top[0].payload_json, "{\"name\":\"Alice\",\"k\":12}");
+        let (elo_entry, total) = lb2.rank("elo", "STEAM_0:1:1").unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(elo_entry.rank, 1);
+        assert!((elo_entry.score - 1600.0).abs() < 1e-6);
     }
 }

@@ -667,6 +667,7 @@ fn webhook_client_enforces_host_allowlist_and_posts_json_nonblocking() {
     );
 
     let mut host = ServerModHost::new();
+    host.allow_private_webhook_host("127.0.0.1");
     host.load_package(make_v2_pkg(
         "discord_relay",
         "permissions = [\"http:127.0.0.1\", \"cvars\"]\n",

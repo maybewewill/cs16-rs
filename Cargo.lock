@@ -825,10 +825,13 @@ dependencies = [
  "cs-transport",
  "cs-vfs",
  "glam",
+ "rcgen",
+ "rustls",
  "thiserror 2.0.21",
  "tracing",
  "wasmi",
  "wat",
+ "webpki-roots",
 ]
 
 [[package]]

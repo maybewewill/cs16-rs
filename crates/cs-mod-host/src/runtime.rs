@@ -153,6 +153,13 @@ pub trait ModInstance: Send {
         ctx: &ModExecContext<'_>,
     ) -> Result<ModCallOutcome, RuntimeError>;
     fn memory_bytes(&self) -> usize;
+    /// Seeds this guest instance's deterministic PRNG before the next invocation (used for
+    /// per-call live seeding and exact offline fault-dump replay).
+    fn set_rng_seed(&mut self, _seed: u64) {}
+    /// Returns this guest instance's current deterministic PRNG state.
+    fn rng_seed(&self) -> u64 {
+        crate::crash_dump::DEFAULT_RNG_SEED
+    }
 }
 
 /// Pluggable execution runtime seam (`wasmi` interpreter in v1/v2, Python VM, future JIT later).
@@ -538,6 +545,18 @@ impl ModInstance for WasmiInstance {
         self.instance
             .get_memory(&self.store, "memory")
             .map_or(0, |m| m.data_size(&self.store))
+    }
+
+    fn set_rng_seed(&mut self, seed: u64) {
+        self.store.data_mut().wasi_rng = if seed == 0 {
+            crate::crash_dump::DEFAULT_RNG_SEED
+        } else {
+            seed
+        };
+    }
+
+    fn rng_seed(&self) -> u64 {
+        self.store.data().wasi_rng
     }
 }
 
