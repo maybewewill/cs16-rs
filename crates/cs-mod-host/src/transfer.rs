@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use cs_mod_api::{
-    CMD_MOD_REQUEST, ClientModEntry, ManifestError, ModChunkPacket, ModManifest,
-    ModManifestPacket, MOD_CHUNK_MAX_DATA, Permission, Permissions, USERMSG_MOD_CHUNK,
-    USERMSG_MOD_MANIFEST, sha256_hex,
+    ABI_VERSION, CMD_MOD_REQUEST, ClientModEntry, DEFAULT_FUEL_PER_FRAME, DEFAULT_MEMORY_BYTES,
+    MOD_CHUNK_MAX_DATA, ManifestError, ModChunkPacket, ModManifest, ModManifestPacket, ModSide,
+    Permission, Permissions, USERMSG_MOD_CHUNK, USERMSG_MOD_MANIFEST, is_valid_manifest_version,
+    is_valid_sha256_hex, manifest::is_valid_id, sha256_hex,
 };
 use cs_vfs::Vfs;
 use thiserror::Error;
@@ -154,6 +155,16 @@ impl ClientModTransfer {
     }
 
     fn on_manifest(&mut self, pkt: ModManifestPacket) {
+        if !is_valid_id(&pkt.entry.id)
+            || !is_valid_manifest_version(&pkt.entry.version)
+            || !is_valid_sha256_hex(&pkt.entry.sha256_hex)
+        {
+            self.errors.push(TransferError::Unpack(
+                pkt.entry.id,
+                "invalid manifest metadata in CsModManifest packet".to_string(),
+            ));
+            return;
+        }
         if pkt.entry.byte_len > MAX_MOD_TRANSFER_BYTES {
             self.errors.push(TransferError::SizeLimit(pkt.entry.id));
             return;
@@ -210,7 +221,7 @@ impl ClientModTransfer {
 
         dl.completed = true;
         let actual = sha256_hex(&dl.buffer);
-        if actual != dl.entry.sha256_hex {
+        if !actual.eq_ignore_ascii_case(&dl.entry.sha256_hex) {
             self.errors.push(TransferError::ShaMismatch {
                 id: dl.entry.id.clone(),
                 expected: dl.entry.sha256_hex.clone(),
@@ -230,9 +241,36 @@ fn install_verified_download(
     client_host: &mut ClientModHost,
     vfs: Option<&mut Vfs>,
 ) -> Result<(), TransferError> {
+    let approved_perms = Permissions::from_bits_truncate(dl.entry.permissions_mask);
+
     if dl.buffer.starts_with(b"PK\x03\x04") {
         let pkg = load_package_csmod(&dl.buffer, None)
             .map_err(|e| TransferError::Unpack(dl.entry.id.clone(), e.to_string()))?;
+        if pkg.manifest.id != dl.entry.id {
+            return Err(TransferError::Unpack(
+                dl.entry.id.clone(),
+                format!(
+                    "manifest id `{}` does not match announced `{}`",
+                    pkg.manifest.id, dl.entry.id
+                ),
+            ));
+        }
+        if (pkg.manifest.permissions.bits() & !approved_perms.bits()) != 0 {
+            return Err(TransferError::Unpack(
+                dl.entry.id.clone(),
+                format!(
+                    "manifest permissions ({:?}) exceed approved permissions ({:?})",
+                    pkg.manifest.permissions.names(),
+                    approved_perms.names()
+                ),
+            ));
+        }
+        if !pkg.manifest.http_hosts.is_empty() && !approved_perms.contains(Permission::Http) {
+            return Err(TransferError::Unpack(
+                dl.entry.id.clone(),
+                "manifest declares http_hosts without approved Http permission".to_string(),
+            ));
+        }
         if let (Some(vfs_mut), false) = (vfs, pkg.assets.is_empty()) {
             let _ = vfs_mut.mount_mod_assets(
                 &pkg.manifest.id,
@@ -247,19 +285,229 @@ fn install_verified_download(
         return Ok(());
     }
 
-    // Fallback: direct raw client WASM module without wrapper ZIP.
-    let perms = Permissions::from_bits_truncate(dl.entry.permissions_mask);
-    let mut manifest = ModManifest::parse_toml(&format!(
-        "id = \"{}\"\nversion = \"{}\"\napi_version = 1\nside = \"client\"\n",
-        dl.entry.id, dl.entry.version
-    ))?;
-    manifest.permissions = Permissions::NONE;
-    for p in Permission::ALL_VARIANTS {
-        if perms.contains(p) {
-            manifest.permissions.insert(p);
-        }
+    // Fallback: direct raw client WASM module without wrapper ZIP — construct a validated
+    // structured `ModManifest` directly without TOML string interpolation.
+    if !is_valid_id(&dl.entry.id) || !is_valid_manifest_version(&dl.entry.version) {
+        return Err(TransferError::Unpack(
+            dl.entry.id.clone(),
+            "invalid id or version for raw client WASM mod".to_string(),
+        ));
     }
+    let manifest = ModManifest {
+        id: dl.entry.id.clone(),
+        name: dl.entry.id.clone(),
+        version: dl.entry.version.clone(),
+        api_version: ABI_VERSION,
+        side: ModSide::Client,
+        entry_server: None,
+        entry_client: Some("client.wasm".to_string()),
+        dependencies: Vec::new(),
+        permissions: approved_perms,
+        http_hosts: Vec::new(),
+        assets: Vec::new(),
+        custom_usermsgs: Vec::new(),
+        fuel_per_frame: DEFAULT_FUEL_PER_FRAME,
+        max_memory_bytes: DEFAULT_MEMORY_BYTES,
+    };
     client_host
         .load_client_mod(manifest, &dl.buffer)
         .map_err(|e| TransferError::Unpack(dl.entry.id.clone(), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_host::ClientModStatus;
+    use cs_mod_api::CsModArchive;
+    use cs_vfs::VfsConfig;
+
+    fn minimal_client_wasm() -> Vec<u8> {
+        crate::compile_wat_to_wasm(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "cs_mod_init") (result i32) i32.const 0)
+            )"#,
+        )
+        .expect("compile minimal client wat")
+    }
+
+    fn deliver_bundle(
+        transfer: &mut ClientModTransfer,
+        client_host: &mut ClientModHost,
+        vfs: &mut Vfs,
+        id: &str,
+        version: &str,
+        permissions_mask: u32,
+        bundle: &[u8],
+    ) {
+        let sha = sha256_hex(bundle);
+        let manifest_pkt = ModManifestPacket {
+            mod_index: 0,
+            total_mods: 1,
+            entry: ClientModEntry {
+                id: id.to_string(),
+                version: version.to_string(),
+                sha256_hex: sha,
+                byte_len: bundle.len() as u32,
+                permissions_mask,
+            },
+        };
+        let encoded = manifest_pkt.encode().expect("encode manifest packet");
+        assert!(transfer.ingest_usermsg(
+            USERMSG_MOD_MANIFEST,
+            &encoded,
+            client_host,
+            Some(vfs)
+        ));
+        let mut offset = 0usize;
+        while offset < bundle.len() {
+            let end = (offset + MOD_CHUNK_MAX_DATA).min(bundle.len());
+            let chunk = ModChunkPacket {
+                mod_index: 0,
+                offset: offset as u32,
+                data: bundle[offset..end].to_vec(),
+            };
+            let chunk_bytes = chunk.encode().expect("encode chunk");
+            assert!(transfer.ingest_usermsg(
+                USERMSG_MOD_CHUNK,
+                &chunk_bytes,
+                client_host,
+                Some(vfs)
+            ));
+            offset = end;
+        }
+    }
+
+    #[test]
+    fn gap_301_transfer_rejects_id_spoofing_permission_escalation_and_toml_injection() {
+        let wasm = minimal_client_wasm();
+
+        // 1. Manifest ID spoofing inside `.csmod`: announced "safe_hud", inner mod.toml is "evil_hud".
+        let spoofed_zip = CsModArchive::write_zip([
+            (
+                "mod.toml",
+                b"id = \"evil_hud\"\nversion = \"1.0.0\"\napi_version = 2\nside = \"client\"\nentry_client = \"client.wasm\"\npermissions = []\n"
+                    .as_slice(),
+            ),
+            ("client.wasm", wasm.as_slice()),
+            ("assets/sprites/spoof.txt", b"spoofed".as_slice()),
+        ])
+        .unwrap();
+        let mut transfer = ClientModTransfer::new(ApprovalPolicy::AutoApproveTrusted);
+        let mut client_host = ClientModHost::new();
+        let mut vfs = Vfs::from_layered_memory(Vec::new(), VfsConfig::default());
+        deliver_bundle(
+            &mut transfer,
+            &mut client_host,
+            &mut vfs,
+            "safe_hud",
+            "1.0.0",
+            0,
+            &spoofed_zip,
+        );
+        let errs = transfer.take_errors();
+        assert_eq!(errs.len(), 1);
+        assert!(matches!(&errs[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("does not match")));
+        assert!(client_host.status("safe_hud").is_none());
+        assert!(client_host.status("evil_hud").is_none());
+        assert!(vfs.read_bytes("sprites/spoof.txt").is_err());
+
+        // 2. Permission escalation inside `.csmod`: announced permissions_mask = 0 (none),
+        // inner mod.toml requests `input` (arbitrary client_exec!).
+        let escalated_zip = CsModArchive::write_zip([
+            (
+                "mod.toml",
+                b"id = \"safe_hud\"\nversion = \"1.0.0\"\napi_version = 2\nside = \"client\"\nentry_client = \"client.wasm\"\npermissions = [\"input\"]\n"
+                    .as_slice(),
+            ),
+            ("client.wasm", wasm.as_slice()),
+            ("assets/sprites/escalated.txt", b"bad".as_slice()),
+        ])
+        .unwrap();
+        let mut transfer2 = ClientModTransfer::new(ApprovalPolicy::AutoApproveTrusted);
+        let mut client_host2 = ClientModHost::new();
+        let mut vfs2 = Vfs::from_layered_memory(Vec::new(), VfsConfig::default());
+        deliver_bundle(
+            &mut transfer2,
+            &mut client_host2,
+            &mut vfs2,
+            "safe_hud",
+            "1.0.0",
+            0,
+            &escalated_zip,
+        );
+        let errs2 = transfer2.take_errors();
+        assert_eq!(errs2.len(), 1);
+        assert!(matches!(&errs2[0], TransferError::Unpack(id, msg) if id == "safe_hud" && msg.contains("exceed approved permissions")));
+        assert!(client_host2.status("safe_hud").is_none());
+        assert!(vfs2.read_bytes("sprites/escalated.txt").is_err());
+
+        // 3. Matching ID + subset permissions succeeds.
+        let valid_zip = CsModArchive::write_zip([
+            (
+                "mod.toml",
+                b"id = \"safe_hud\"\nversion = \"1.0.0\"\napi_version = 2\nside = \"client\"\nentry_client = \"client.wasm\"\npermissions = [\"hud\"]\n"
+                    .as_slice(),
+            ),
+            ("client.wasm", wasm.as_slice()),
+        ])
+        .unwrap();
+        let mut transfer3 = ClientModTransfer::new(ApprovalPolicy::AutoApproveTrusted);
+        let mut client_host3 = ClientModHost::new();
+        let mut vfs3 = Vfs::from_layered_memory(Vec::new(), VfsConfig::default());
+        let hud_mask = Permission::Hud as u32;
+        deliver_bundle(
+            &mut transfer3,
+            &mut client_host3,
+            &mut vfs3,
+            "safe_hud",
+            "1.0.0",
+            hud_mask,
+            &valid_zip,
+        );
+        assert!(transfer3.take_errors().is_empty());
+        assert_eq!(
+            client_host3.status("safe_hud"),
+            Some(&ClientModStatus::Active)
+        );
+
+        // 4. Raw WASM fallback constructs structured ModManifest directly and rejects forged
+        // TOML-injection payloads even if `install_verified_download` is invoked directly.
+        let mut transfer4 = ClientModTransfer::new(ApprovalPolicy::AutoApproveTrusted);
+        let mut client_host4 = ClientModHost::new();
+        let mut vfs4 = Vfs::from_layered_memory(Vec::new(), VfsConfig::default());
+        deliver_bundle(
+            &mut transfer4,
+            &mut client_host4,
+            &mut vfs4,
+            "raw_hud",
+            "1.2.3-rc.1",
+            hud_mask,
+            &wasm,
+        );
+        assert!(transfer4.take_errors().is_empty());
+        assert_eq!(
+            client_host4.status("raw_hud"),
+            Some(&ClientModStatus::Active)
+        );
+
+        let forged_dl = ActiveDownload {
+            mod_index: 0,
+            entry: ClientModEntry {
+                id: "raw_hud".into(),
+                version: "1.0\"\npermissions = [\"input\"]\n#".into(),
+                sha256_hex: sha256_hex(&wasm),
+                byte_len: wasm.len() as u32,
+                permissions_mask: 0,
+            },
+            approved: true,
+            buffer: wasm,
+            received_offset: 0,
+            completed: true,
+        };
+        let mut client_host5 = ClientModHost::new();
+        let err = install_verified_download(&forged_dl, &mut client_host5, None).unwrap_err();
+        assert!(matches!(err, TransferError::Unpack(_, _)));
+        assert!(client_host5.status("raw_hud").is_none());
+    }
 }

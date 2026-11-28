@@ -528,14 +528,32 @@ pub struct ModManifestPacket {
     pub entry: ClientModEntry,
 }
 
+/// Validates a manifest version string carried over the wire (ASCII semver-safe charset,
+/// rejecting TOML/control metacharacters such as newlines, quotes, `=`, `[`, `]`).
+pub fn is_valid_manifest_version(ver: &str) -> bool {
+    !ver.is_empty()
+        && ver.len() <= 24
+        && ver
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
+/// Validates a 64-character ASCII hexadecimal SHA-256 digest string.
+pub fn is_valid_sha256_hex(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl ModManifestPacket {
     pub fn encode(&self) -> Option<Vec<u8>> {
+        if !crate::manifest::is_valid_id(&self.entry.id)
+            || !is_valid_manifest_version(&self.entry.version)
+            || !is_valid_sha256_hex(&self.entry.sha256_hex)
+        {
+            return None;
+        }
         let id = self.entry.id.as_bytes();
         let ver = self.entry.version.as_bytes();
         let sha = self.entry.sha256_hex.as_bytes();
-        if id.len() > 48 || ver.len() > 24 || sha.len() != 64 {
-            return None;
-        }
         let mut out = Vec::with_capacity(2 + 1 + id.len() + 1 + ver.len() + 64 + 8);
         out.push(self.mod_index);
         out.push(self.total_mods);
@@ -559,20 +577,39 @@ impl ModManifestPacket {
 
         let id_len = usize::from(*bytes.get(pos)?);
         pos += 1;
-        let id = std::str::from_utf8(bytes.get(pos..pos + id_len)?).ok()?.to_string();
+        let id = std::str::from_utf8(bytes.get(pos..pos + id_len)?)
+            .ok()?
+            .to_string();
+        if !crate::manifest::is_valid_id(&id) {
+            return None;
+        }
         pos += id_len;
 
         let ver_len = usize::from(*bytes.get(pos)?);
         pos += 1;
-        let version = std::str::from_utf8(bytes.get(pos..pos + ver_len)?).ok()?.to_string();
+        let version = std::str::from_utf8(bytes.get(pos..pos + ver_len)?)
+            .ok()?
+            .to_string();
+        if !is_valid_manifest_version(&version) {
+            return None;
+        }
         pos += ver_len;
 
-        let sha256_hex = std::str::from_utf8(bytes.get(pos..pos + 64)?).ok()?.to_string();
+        let sha256_hex = std::str::from_utf8(bytes.get(pos..pos + 64)?)
+            .ok()?
+            .to_string();
+        if !is_valid_sha256_hex(&sha256_hex) {
+            return None;
+        }
         pos += 64;
 
         let byte_len = u32::from_le_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?);
         pos += 4;
         let permissions_mask = u32::from_le_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?);
+        pos += 4;
+        if pos != bytes.len() {
+            return None;
+        }
 
         Some(Self {
             mod_index,
@@ -670,5 +707,145 @@ mod tests {
         };
         let enc_c = chunk.encode().expect("chunk fits");
         assert_eq!(ModChunkPacket::decode(&enc_c), Some(chunk));
+    }
+
+    #[test]
+    fn gap_301_manifest_packet_validates_id_version_sha256() {
+        let build_raw = |id: &str, version: &str, sha: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.push(0u8);
+            out.push(1u8);
+            out.push(id.len() as u8);
+            out.extend_from_slice(id.as_bytes());
+            out.push(version.len() as u8);
+            out.extend_from_slice(version.as_bytes());
+            out.extend_from_slice(sha);
+            out.extend_from_slice(&128u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out
+        };
+
+        let valid_sha = "0123456789abcdef".repeat(4);
+
+        // Multi-byte UTF-8 64-byte sha256 that would panic byte-slicing `&sha[..16]`.
+        let multibyte_sha = "é".repeat(32);
+        assert_eq!(multibyte_sha.len(), 64);
+        assert!(
+            ModManifestPacket::decode(&build_raw("hud_mod", "1.0.0", multibyte_sha.as_bytes()))
+                .is_none()
+        );
+        assert!(
+            ModManifestPacket {
+                mod_index: 0,
+                total_mods: 1,
+                entry: ClientModEntry {
+                    id: "hud_mod".into(),
+                    version: "1.0.0".into(),
+                    sha256_hex: multibyte_sha,
+                    byte_len: 128,
+                    permissions_mask: 0,
+                },
+            }
+            .encode()
+            .is_none()
+        );
+
+        // Non-hex ASCII sha256 rejected in both encode and decode.
+        let non_hex_sha = "g".repeat(64);
+        assert!(
+            ModManifestPacket::decode(&build_raw("hud_mod", "1.0.0", non_hex_sha.as_bytes()))
+                .is_none()
+        );
+        assert!(
+            ModManifestPacket {
+                mod_index: 0,
+                total_mods: 1,
+                entry: ClientModEntry {
+                    id: "hud_mod".into(),
+                    version: "1.0.0".into(),
+                    sha256_hex: non_hex_sha,
+                    byte_len: 128,
+                    permissions_mask: 0,
+                },
+            }
+            .encode()
+            .is_none()
+        );
+
+        // TOML injection / metacharacters in version or id rejected in encode and decode.
+        for bad_ver in [
+            "1.0\"\npermissions=[\"input\"]",
+            "1.0[mod]",
+            "1.0=2",
+            "1.0\r\n",
+            "",
+        ] {
+            assert!(
+                ModManifestPacket::decode(&build_raw("hud_mod", bad_ver, valid_sha.as_bytes()))
+                    .is_none(),
+                "decode should reject bad version `{bad_ver}`"
+            );
+            assert!(
+                ModManifestPacket {
+                    mod_index: 0,
+                    total_mods: 1,
+                    entry: ClientModEntry {
+                        id: "hud_mod".into(),
+                        version: bad_ver.into(),
+                        sha256_hex: valid_sha.clone(),
+                        byte_len: 128,
+                        permissions_mask: 0,
+                    },
+                }
+                .encode()
+                .is_none(),
+                "encode should reject bad version `{bad_ver}`"
+            );
+        }
+
+        for bad_id in ["bad\"id", "../escape", "UPPER", ""] {
+            assert!(
+                ModManifestPacket::decode(&build_raw(bad_id, "1.0.0", valid_sha.as_bytes()))
+                    .is_none(),
+                "decode should reject bad id `{bad_id}`"
+            );
+            assert!(
+                ModManifestPacket {
+                    mod_index: 0,
+                    total_mods: 1,
+                    entry: ClientModEntry {
+                        id: bad_id.into(),
+                        version: "1.0.0".into(),
+                        sha256_hex: valid_sha.clone(),
+                        byte_len: 128,
+                        permissions_mask: 0,
+                    },
+                }
+                .encode()
+                .is_none(),
+                "encode should reject bad id `{bad_id}`"
+            );
+        }
+
+        // Trailing garbage bytes rejected.
+        let mut with_trailing = build_raw("my_hud-2", "1.0.0-rc.1+build42", valid_sha.as_bytes());
+        with_trailing.push(0xFF);
+        assert!(ModManifestPacket::decode(&with_trailing).is_none());
+
+        // Valid packet succeeds in encode & decode.
+        let valid = ModManifestPacket {
+            mod_index: 0,
+            total_mods: 1,
+            entry: ClientModEntry {
+                id: "my_hud-2".into(),
+                version: "1.0.0-rc.1+build42".into(),
+                sha256_hex: "0123456789ABCDEFabcdef01234567890123456789ABCDEFabcdef0123456789"
+                    .into(),
+                byte_len: 512,
+                permissions_mask: 0,
+            },
+        };
+        let encoded = valid.encode().expect("valid manifest encodes");
+        assert_eq!(ModManifestPacket::decode(&encoded), Some(valid));
     }
 }
