@@ -1372,12 +1372,11 @@ fn draw_cs16_hud_impl(
     if let Some(ev) = evaluate_screen_fade(state.screen_fade.as_ref(), hud.now) {
         let [r, g, b, a] = ev.rgba;
         let col = if ev.modulate {
-            Color32::from_rgba_unmultiplied(
-                (r * 160.0) as u8,
-                (g * 160.0) as u8,
-                (b * 160.0) as u8,
-                (a * 220.0) as u8,
-            )
+            // `glBlendFunc(GL_ZERO, GL_SRC_COLOR)`: dest *= (r, g, b). egui can only draw
+            // premultiplied-over (`src + dest * (1 - a)`), which multiplies every channel by the
+            // same factor: black with `a = 1 - mean(r, g, b)` (exact for grey multipliers).
+            let mean = (r + g + b) / 3.0;
+            Color32::from_rgba_premultiplied(0, 0, 0, ((1.0 - mean).clamp(0.0, 1.0) * 255.0) as u8)
         } else {
             Color32::from_rgba_unmultiplied(
                 (r * 255.0) as u8,

@@ -4810,15 +4810,17 @@ impl Cs16App {
                 render_cam.yaw_deg = finite_or(ang.y, 0.0).rem_euclid(360.0);
                 render_cam.roll_deg = finite_or(ang.z, 0.0).clamp(-90.0, 90.0);
             } else {
-                render_cam.position.z += finite_or(v.shake_z, 0.0);
+                render_cam.position += Vec3::new(
+                    finite_or(v.shake_origin.x, 0.0),
+                    finite_or(v.shake_origin.y, 0.0),
+                    finite_or(v.shake_origin.z, 0.0),
+                );
                 render_cam.pitch_deg = (finite_or(render_cam.pitch_deg, 0.0)
                     + punch_x
-                    + finite_or(v.shake_angles.x, 0.0)
                     + idle.pitch)
                     .clamp(-89.0, 89.0);
                 render_cam.yaw_deg = (finite_or(render_cam.yaw_deg, 0.0)
                     + punch_y
-                    + finite_or(v.shake_angles.y, 0.0)
                     + idle.yaw)
                     .rem_euclid(360.0);
                 let death_roll = if !alive
@@ -4834,7 +4836,7 @@ impl Cs16App {
                 render_cam.roll_deg = (punch_z
                     + finite_or(v.roll_deg, 0.0)
                     + death_roll
-                    + finite_or(v.shake_angles.z, 0.0)
+                    + finite_or(v.shake_roll, 0.0)
                     + idle.roll)
                     .clamp(-90.0, 90.0);
             }

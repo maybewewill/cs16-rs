@@ -308,8 +308,10 @@ pub struct FrameView {
     pub fov: f32,
     pub bob: f32,
     pub roll_deg: f32,
-    pub shake_angles: Vec3,
-    pub shake_z: f32,
+    /// `pfnApplyShake`: added to the view origin.
+    pub shake_origin: Vec3,
+    /// `pfnApplyShake`: added to the view roll (degrees).
+    pub shake_roll: f32,
     pub viewmodel_lag: Vec3,
     pub underwater_tint: Option<[f32; 4]>,
     pub underwater_fov_delta: f32,
@@ -368,8 +370,8 @@ impl Default for FrameView {
             fov: 90.0,
             bob: 0.0,
             roll_deg: 0.0,
-            shake_angles: Vec3::ZERO,
-            shake_z: 0.0,
+            shake_origin: Vec3::ZERO,
+            shake_roll: 0.0,
             viewmodel_lag: Vec3::ZERO,
             underwater_tint: None,
             underwater_fov_delta: 0.0,
@@ -2567,7 +2569,7 @@ impl ViewBuilder {
                 inputs.cl_rollspeed,
             )
         };
-        let (shake_angles, shake_z) = calc_screen_shake(fx.hud.screen_shake.as_ref(), now);
+        let (shake_origin, shake_roll) = calc_screen_shake(&fx.hud.screen_shake);
         let viewmodel_lag = if using_view_entity {
             Vec3::ZERO
         } else {
@@ -2582,8 +2584,8 @@ impl ViewBuilder {
         out.fov = fov;
         out.bob = bob;
         out.roll_deg = roll_deg;
-        out.shake_angles = shake_angles;
-        out.shake_z = shake_z;
+        out.shake_origin = shake_origin;
+        out.shake_roll = shake_roll;
         out.viewmodel_lag = viewmodel_lag;
         out.underwater_tint = underwater_tint;
         out.underwater_fov_delta = underwater_fov_delta;

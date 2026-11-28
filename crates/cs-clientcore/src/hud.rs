@@ -34,7 +34,8 @@ pub const FFADE_IN: u16 = 0x0000;
 pub const FFADE_OUT: u16 = 0x0001;
 pub const FFADE_MODULATE: u16 = 0x0002;
 pub const FFADE_STAYOUT: u16 = 0x0004;
-pub const FFADE_PURGE: u16 = 0x0010;
+/// 8.8 instead of 4.12 fixed point for `duration` / `hold_time` (hw.dll `0x10232160`).
+pub const FFADE_LONGFADE: u16 = 0x0008;
 
 /// The entries each log of the HUD keeps (oldest dropped).
 pub const LOG_CAPACITY: usize = 64;
@@ -186,13 +187,81 @@ pub struct ScreenFade {
     pub started_at: f64,
 }
 
-/// A screen shake (`ScreenShake`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The engine's screen shake (`ScreenShake` message, hw.dll `0x102322c0`; per-frame update
+/// `0x10231250`; `pfnApplyShake` `0x102311e0`).
+///
+/// The message carries `amplitude` and `duration` in 4.12 fixed point (`/ 4096`) and `frequency`
+/// in 8.8 (`/ 256`). A new message restarts the clock (`end = now + duration`) but only ever
+/// raises the amplitude; the shake ends when the clock, the (decaying) amplitude, the duration
+/// or the frequency run out. Every `duration / frequency` seconds a new random offset
+/// (`RandomFloat(-amplitude, amplitude)` per axis, a quarter of that for the roll) is drawn and
+/// scaled by `sin(frequency^2 / fraction * now) * fraction^2`, `fraction = (now - end) /
+/// duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScreenShake {
-    pub amplitude: u16,
-    pub duration: u16,
-    pub frequency: u16,
-    pub started_at: f64,
+    pub amplitude: f32,
+    pub duration: f32,
+    pub frequency: f32,
+    /// Absolute time the shake ends; `0.0` while idle.
+    pub end: f64,
+    next_shake: f64,
+    offset: [f32; 3],
+    angle: f32,
+    /// The offset `pfnApplyShake` adds to the view origin (`vieworg += factor * offset`).
+    pub applied_offset: [f32; 3],
+    /// The roll `pfnApplyShake` adds to the view angles (`viewangles[ROLL] += factor * roll`).
+    pub applied_roll: f32,
+}
+
+impl ScreenShake {
+    /// The `ScreenShake` user message (`sub_102322C0`).
+    pub fn message(&mut self, amplitude: u16, duration: u16, frequency: u16, now: f64) {
+        self.duration = f32::from(duration) / 4096.0;
+        self.end = f64::from(self.duration) + now;
+        let amp = f32::from(amplitude) / 4096.0;
+        if amp > self.amplitude {
+            self.amplitude = amp;
+        }
+        self.next_shake = 0.0;
+        self.frequency = f32::from(frequency) / 256.0;
+    }
+
+    /// Whether a shake is running.
+    pub fn is_active(&self) -> bool {
+        self.end != 0.0
+    }
+
+    /// The per-frame update (`sub_10231250`): `now` is the client time, `frametime` the time
+    /// since the previous frame.
+    pub fn update(&mut self, now: f64, frametime: f64, rng: &mut crate::tempents::FxRandom) {
+        if now > self.end || self.duration <= 0.0 || self.amplitude <= 0.0 || self.frequency <= 0.0
+        {
+            if self.end != 0.0 {
+                self.end = 0.0;
+                self.applied_offset = [0.0; 3];
+                self.applied_roll = 0.0;
+            }
+            return;
+        }
+        if now > self.next_shake {
+            self.next_shake = f64::from(self.duration / self.frequency) + now;
+            for o in &mut self.offset {
+                *o = rng.float(-self.amplitude, self.amplitude);
+            }
+            self.angle = rng.float(-self.amplitude * 0.25, self.amplitude * 0.25);
+        }
+        let fraction = ((now - self.end) / f64::from(self.duration)) as f32;
+        let phase = if fraction != 0.0 {
+            (self.frequency / fraction) * self.frequency
+        } else {
+            0.0
+        };
+        let scale = (f64::from(phase) * now).sin() as f32 * (fraction * fraction);
+        self.applied_offset = self.offset.map(|o| o * scale);
+        self.applied_roll = self.angle * scale;
+        self.amplitude -=
+            (frametime as f32 / (self.frequency * self.duration)) * self.amplitude;
+    }
 }
 
 /// The objective icon (`Scenario`).
@@ -386,7 +455,7 @@ pub struct HudState {
     /// Count of `ReqState` messages received.
     pub req_state_count: u32,
     pub screen_fade: Option<ScreenFade>,
-    pub screen_shake: Option<ScreenShake>,
+    pub screen_shake: ScreenShake,
     pub scenario: Option<ScenarioIcon>,
     /// Monotonic counter incremented on every `Scenario` user message.
     pub scenario_seq: u32,
@@ -485,7 +554,7 @@ impl Default for HudState {
             force_cam: None,
             req_state_count: 0,
             screen_fade: None,
-            screen_shake: None,
+            screen_shake: ScreenShake::default(),
             scenario: None,
             scenario_seq: 0,
             scenario_received_at: 0.0,
@@ -1066,12 +1135,8 @@ impl HudState {
                 duration,
                 frequency,
             } => {
-                self.screen_shake = Some(ScreenShake {
-                    amplitude: *amplitude,
-                    duration: *duration,
-                    frequency: *frequency,
-                    started_at: now,
-                });
+                self.screen_shake
+                    .message(*amplitude, *duration, *frequency, now);
             }
             CsUserMsg::Scenario {
                 active,
@@ -1148,7 +1213,7 @@ impl HudState {
                 self.radio_flashes.clear();
                 self.center_print = None;
                 self.screen_fade = None;
-                self.screen_shake = None;
+                self.screen_shake = ScreenShake::default();
                 self.status_icons.clear();
                 self.geiger_range = 0;
                 // `CHudTrain::Reset` is an empty slot and `VidInit` only drops the sprite
@@ -1215,6 +1280,8 @@ pub struct ClientEffects {
     pub voice: VoiceQueue,
     pub hud: HudState,
     pub rng: FxRandom,
+    /// The time of the last shake update (the engine's `oldtime`).
+    shake_last: f64,
     /// `max_smokepuffs` CVar value (default `120`).
     pub max_smokepuffs: usize,
     /// `fastsprites` CVar value (default `0`).
@@ -1236,6 +1303,7 @@ impl Default for ClientEffects {
             voice: VoiceQueue::default(),
             hud: HudState::default(),
             rng: FxRandom::default(),
+            shake_last: 0.0,
             max_smokepuffs: 120,
             fastsprites: 0,
             corpse_stay: 600.0,
@@ -1408,6 +1476,17 @@ impl ClientEffects {
     /// Returns the events that fired, for the shell to play the view-model animation, the muzzle
     /// flash and the bullets' impacts.
     pub fn update(&mut self, env: &FxEnv, gravity: f32) -> Vec<FiredEvent> {
+        // Engine screen shake (`sub_10231250`), once per frame.
+        let shake_frametime = if self.shake_last > 0.0 {
+            (env.time - self.shake_last).max(0.0)
+        } else {
+            0.0
+        };
+        self.shake_last = env.time;
+        self.hud
+            .screen_shake
+            .update(env.time, shake_frametime, &mut self.rng);
+
         let fired = self.events.fire_due(env, &mut self.rng);
         for ev in &fired {
             match &ev.fx {
@@ -2566,5 +2645,71 @@ mod tests {
         assert_eq!(h.te_text_messages.len(), 1);
         h.prune_te_text_messages(2.4);
         assert!(h.te_text_messages.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod gap_155_tests {
+    use super::*;
+    use crate::tempents::FxRandom;
+
+    #[test]
+    fn gap_155_shake_message_uses_4_12_amplitude_duration_and_8_8_frequency() {
+        let mut s = ScreenShake::default();
+        // amplitude 5.0, duration 2.0 s, frequency 40 Hz (8.8) at t = 10.
+        s.message(5 * 4096, 2 * 4096, 40 * 256, 10.0);
+        assert_eq!(s.amplitude, 5.0);
+        assert_eq!(s.duration, 2.0);
+        assert_eq!(s.frequency, 40.0);
+        assert_eq!(s.end, 12.0);
+        // A later, weaker message restarts the clock but never lowers the amplitude; a zero
+        // amplitude does not stop the shake (retail only ever raises it).
+        s.message(0, 4096, 256, 11.0);
+        assert_eq!(s.amplitude, 5.0);
+        assert_eq!(s.end, 12.0);
+        assert!(s.is_active());
+    }
+
+    #[test]
+    fn gap_155_shake_moves_the_view_origin_on_all_axes_and_rolls_then_ends() {
+        let mut rng = FxRandom::new(11);
+        let mut s = ScreenShake::default();
+        s.message(8 * 4096, 4096, 20 * 256, 100.0);
+        let mut seen = [false; 3];
+        let mut roll_seen = false;
+        let mut t = 100.0;
+        for _ in 0..60 {
+            t += 1.0 / 60.0;
+            s.update(t, 1.0 / 60.0, &mut rng);
+            for (i, o) in s.applied_offset.iter().enumerate() {
+                seen[i] |= o.abs() > 1e-4;
+            }
+            roll_seen |= s.applied_roll.abs() > 1e-4;
+            // |offset| <= amplitude (the draw range) and the roll is a quarter of it.
+            assert!(s.applied_offset.iter().all(|o| o.abs() <= 8.0 + 1e-3));
+            assert!(s.applied_roll.abs() <= 2.0 + 1e-3);
+        }
+        assert_eq!(seen, [true; 3], "X, Y and Z all shake");
+        assert!(roll_seen);
+        // Past the end time everything is cleared and the shake is idle again.
+        s.update(102.0, 0.5, &mut rng);
+        assert!(!s.is_active());
+        assert_eq!(s.applied_offset, [0.0; 3]);
+        assert_eq!(s.applied_roll, 0.0);
+    }
+
+    #[test]
+    fn gap_155_shake_amplitude_decays_each_frame_and_ends_the_shake() {
+        let mut rng = FxRandom::new(2);
+        let mut s = ScreenShake::default();
+        s.message(4096, 4096, 256, 0.0);
+        s.update(0.1, 0.1, &mut rng);
+        // amplitude -= amplitude * frametime / (frequency * duration) = 1 - 0.1.
+        assert!((s.amplitude - 0.9).abs() < 1e-5, "{}", s.amplitude);
+        // A frame as long as frequency * duration zeroes the amplitude: the next update ends it.
+        s.update(0.2, 1.0, &mut rng);
+        assert!(s.amplitude.abs() < 1e-5);
+        s.update(0.3, 0.1, &mut rng);
+        assert!(!s.is_active());
     }
 }

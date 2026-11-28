@@ -975,16 +975,16 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             cam.yaw_deg = ang.y.rem_euclid(360.0);
             cam.roll_deg = ang.z.clamp(-90.0, 90.0);
         } else {
-            cam.position.z += v.shake_z;
+            cam.position += v.shake_origin;
             cam.pitch_deg =
-                (cam.pitch_deg + v.punch.x + v.shake_angles.x + idle.pitch).clamp(-89.0, 89.0);
-            cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y + idle.yaw).rem_euclid(360.0);
+                (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
+            cam.yaw_deg = (cam.yaw_deg + v.punch.y + idle.yaw).rem_euclid(360.0);
             let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
                 80.0
             } else {
                 0.0
             };
-            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_angles.z + idle.roll)
+            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll)
                 .clamp(-90.0, 90.0);
         }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
