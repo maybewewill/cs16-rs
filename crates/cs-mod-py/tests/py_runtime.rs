@@ -1431,6 +1431,22 @@ def on_init():
         "def on_init():\n    '1'.ljust(10000000, 'x')\n",
         // format spec precision / width bomb
         "def on_init():\n    f'{1.0:.10000000f}'\n",
+        // Tuple * n 16 GiB off-heap string-element bomb in < 120 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 65536\n",
+        // Tuple + Tuple 16 GiB off-heap string-element doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,)\n    for _ in range(16):\n        t = t + t\n",
+        // List * n 16 GiB pre-alloc bomb in < 120 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s] * 65536\n",
+        // List + List 16 GiB pre-alloc doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x = x + x\n",
+        // In-place list.extend 16 GiB heap-bypass bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x.extend(x)\n",
+        // In-place list.append & list.insert > 4 MiB bombs in < 200 fuel (1 MiB tuple per push)
+        "def on_init():\n    s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n    for _ in range(13):\n        s = s + s\n    t = (s, s, s, s)\n    x = []\n    for _ in range(6):\n        x.append(t)\n",
+        "def on_init():\n    s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n    for _ in range(13):\n        s = s + s\n    t = (s, s, s, s)\n    x = []\n    for _ in range(6):\n        x.insert(0, t)\n",
+        // Starred tuple/list unpack doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,)\n    for _ in range(16):\n        t = (*t, *t)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x = [*x, *x]\n",
     ];
     for (idx, src) in oom_cases.iter().enumerate() {
         let mut inst = PyModInstance::from_source(
@@ -1451,6 +1467,13 @@ def on_init():
             msg.contains("MemoryError") || msg.contains("fuel") || msg.contains("Fuel"),
             "case {idx}: expected MemoryError/OutOfFuel, got: {msg}"
         );
+        // The 8 new byte-size OOM bombs (cases 9..=16) MUST trip MemoryError specifically (well before fuel runs out).
+        if idx >= 9 {
+            assert!(
+                msg.contains("MemoryError"),
+                "case {idx}: byte-size OOM guard must fire MemoryError before allocation, got: {msg}"
+            );
+        }
     }
 }
 

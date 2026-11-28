@@ -6094,9 +6094,24 @@ pub(crate) const PORTAL_CSS: &str = r##":root,
 :root[data-theme="dark"] {
   --bg: #1d211a;
   --inset: #2c3327;
+  --surface-alt: #232820;
+  --sticky-bg: rgba(31, 36, 28, 0.96);
   --terminal: #141812;
   --terminal-text: #e6eedd;
   --code-inline: #f0df78;
+  --code-head-bg: #1b2118;
+  --code-head-border: #2c3528;
+  --code-badge-bg: #273123;
+  --code-badge-border: #59664e;
+  --code-gutter-bg: #10140e;
+  --code-gutter-border: #232a1f;
+  --code-gutter-text: #6b7865;
+  --nav-active-bg: #4e5938;
+  --on-accent: #161a14;
+  --table-row-hover: #343d2e;
+  --badge-ok-bg: #2b4728;
+  --pill-pre-bg: #3d3319;
+  --pill-post-bg: #1d3528;
   --link-hover: #f0df78;
   --panel: #3e4637;
   --panel-alt: #4c5844;
@@ -6126,9 +6141,24 @@ pub(crate) const PORTAL_CSS: &str = r##":root,
   :root:not([data-theme="dark"]) {
     --bg: #f4f5f0;
     --inset: #e8ebe3;
+    --surface-alt: #edf0e8;
+    --sticky-bg: rgba(232, 235, 227, 0.96);
     --terminal: #fafbf8;
     --terminal-text: #1c2419;
     --code-inline: #6d4c00;
+    --code-head-bg: #e4e9de;
+    --code-head-border: #b8c3ae;
+    --code-badge-bg: #d9e0d2;
+    --code-badge-border: #8e9b84;
+    --code-gutter-bg: #edf0e8;
+    --code-gutter-border: #c6d0bd;
+    --code-gutter-text: #556150;
+    --nav-active-bg: #c7d3bc;
+    --on-accent: #ffffff;
+    --table-row-hover: #dde3d6;
+    --badge-ok-bg: #daf2dc;
+    --pill-pre-bg: #f7ebd0;
+    --pill-post-bg: #daf2dc;
     --link-hover: #4e3900;
     --panel: #dde2d6;
     --panel-alt: #cfd7c6;
@@ -6158,9 +6188,24 @@ pub(crate) const PORTAL_CSS: &str = r##":root,
 :root[data-theme="light"] {
   --bg: #f4f5f0;
   --inset: #e8ebe3;
+  --surface-alt: #edf0e8;
+  --sticky-bg: rgba(232, 235, 227, 0.96);
   --terminal: #fafbf8;
   --terminal-text: #1c2419;
   --code-inline: #6d4c00;
+  --code-head-bg: #e4e9de;
+  --code-head-border: #b8c3ae;
+  --code-badge-bg: #d9e0d2;
+  --code-badge-border: #8e9b84;
+  --code-gutter-bg: #edf0e8;
+  --code-gutter-border: #c6d0bd;
+  --code-gutter-text: #556150;
+  --nav-active-bg: #c7d3bc;
+  --on-accent: #ffffff;
+  --table-row-hover: #dde3d6;
+  --badge-ok-bg: #daf2dc;
+  --pill-pre-bg: #f7ebd0;
+  --pill-post-bg: #daf2dc;
   --link-hover: #4e3900;
   --panel: #dde2d6;
   --panel-alt: #cfd7c6;
@@ -6272,7 +6317,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
 }
 
 .vgui-nav-link.active, .vgui-btn.accent {
-  background: #4e5938;
+  background: var(--nav-active-bg);
   color: var(--amber);
   font-weight: bold;
   border-top: 1px solid var(--amber);
@@ -6337,7 +6382,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
   text-decoration: none !important;
 }
 
-.side-link:hover { background: #364030; }
+.side-link:hover { background: var(--panel-hover); }
 .side-link.active {
   background: var(--panel-alt);
   border-left: 3px solid var(--amber);
@@ -6364,7 +6409,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
   font-size: 11px;
   cursor: pointer;
 }
-.lang-pill.active { background: var(--amber); color: #161a14; font-weight: bold; }
+.lang-pill.active { background: var(--amber); color: var(--on-accent); font-weight: bold; }
 
 /* Main Content */
 .portal-main {
@@ -6431,7 +6476,7 @@ p { margin-bottom: 10px; }
   overflow-x: auto;
   font-size: 12px;
   line-height: 1.4;
-  color: #cfe0c2;
+  color: var(--terminal-text);
 }
 
 .vgui-list { margin: 8px 0 10px 20px; }
@@ -6465,7 +6510,7 @@ p { margin-bottom: 10px; }
   top: 44px;
   height: calc(100vh - 44px);
   overflow-y: auto;
-  background: #232820;
+  background: var(--surface-alt);
   border-left: 1px solid var(--border-dark);
   padding: 12px 10px;
 }
@@ -6494,7 +6539,7 @@ p { margin-bottom: 10px; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: rgba(31, 36, 28, 0.96);
+  background: var(--sticky-bg);
   border-top: 1px solid var(--border-light);
   border-left: 1px solid var(--border-light);
   border-right: 1px solid var(--border-dark);
@@ -6510,7 +6555,7 @@ p { margin-bottom: 10px; }
   letter-spacing: 0.4px;
 }
 
-/* Mintlify / VitePress / Rustdoc Dark IDE Code Theme & Synchronized Tabs */
+/* Mintlify / VitePress / Rustdoc Theme-Aware IDE Code Theme & Synchronized Tabs */
 .code-tabs, .code-box {
   background: var(--terminal);
   border-top: 1px solid var(--border-dark);
@@ -6526,8 +6571,8 @@ p { margin-bottom: 10px; }
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  background: #1b2118;
-  border-bottom: 1px solid #2c3528;
+  background: var(--code-head-bg);
+  border-bottom: 1px solid var(--code-head-border);
   padding: 5px 8px;
 }
 
@@ -6548,9 +6593,9 @@ p { margin-bottom: 10px; }
 
 .code-lang-badge {
   display: inline-block;
-  background: #273123;
+  background: var(--code-badge-bg);
   color: var(--amber);
-  border: 1px solid #59664e;
+  border: 1px solid var(--code-badge-border);
   padding: 1px 6px;
   font-size: 10px;
   font-weight: bold;
@@ -6596,9 +6641,9 @@ p { margin-bottom: 10px; }
   display: flex;
   flex-direction: column;
   padding: 12px 8px 12px 10px;
-  background: #10140e;
-  border-right: 1px solid #232a1f;
-  color: #6b7865;
+  background: var(--code-gutter-bg);
+  border-right: 1px solid var(--code-gutter-border);
+  color: var(--code-gutter-text);
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -6646,9 +6691,9 @@ p { margin-bottom: 10px; }
 }
 .copy-btn:hover { background: var(--panel-hover); color: var(--amber); }
 .copy-btn.copied {
-  background: #2b4728;
-  color: #9ece6a;
-  border-color: #74d474;
+  background: var(--badge-ok-bg);
+  color: var(--green);
+  border-color: var(--green);
   font-weight: bold;
 }
 
@@ -6678,7 +6723,7 @@ p { margin-bottom: 10px; }
   z-index: 2;
 }
 .vgui-table.compact td, .vgui-table.compact th { padding: 4px 7px; }
-.vgui-table tbody tr:hover { background: #343d2e; }
+.vgui-table tbody tr:hover { background: var(--table-row-hover); }
 .cell-sub { margin-top: 4px; }
 
 /* Pills & Badges */
@@ -6695,9 +6740,9 @@ p { margin-bottom: 10px; }
 .pill-id { background: var(--panel-alt); color: var(--amber); font-weight: bold; }
 .pill-cap { border-color: var(--green); color: var(--green); }
 .pill-flag { border-color: var(--ct); color: var(--ct); font-size: 10px; }
-.pill-layer { border-color: #c099ff; color: #c099ff; }
-.pill-phase-pre { background: #3d3319; border-color: #ffbe5c; color: #ffbe5c; font-weight: bold; }
-.pill-phase-post { background: #1d3528; border-color: #74d474; color: #74d474; font-weight: bold; }
+.pill-layer { border-color: var(--tok-mac); color: var(--tok-mac); }
+.pill-phase-pre { background: var(--pill-pre-bg); border-color: var(--tok-kw); color: var(--tok-kw); font-weight: bold; }
+.pill-phase-post { background: var(--pill-post-bg); border-color: var(--green); color: var(--green); font-weight: bold; }
 
 /* Filter Bars & Inputs */
 .filter-bar { display: flex; flex-direction: column; gap: 8px; }
@@ -6771,7 +6816,7 @@ p { margin-bottom: 10px; }
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
   font-size: 13px;
   font-weight: bold;
-  color: #f0df78;
+  color: var(--code-inline);
   background: var(--terminal);
   border: 1px solid var(--border-dark);
   padding: 3px 8px;
@@ -7057,9 +7102,24 @@ p { margin-bottom: 10px; }
   :root[data-theme="light"] {
     --bg: #ffffff;
     --inset: #f5f5f5;
+    --surface-alt: #ffffff;
+    --sticky-bg: #ffffff;
     --terminal: #fafafa;
     --terminal-text: #000000;
     --code-inline: #111111;
+    --code-head-bg: #f0f0f0;
+    --code-head-border: #888888;
+    --code-badge-bg: #eeeeee;
+    --code-badge-border: #888888;
+    --code-gutter-bg: #f5f5f5;
+    --code-gutter-border: #cccccc;
+    --code-gutter-text: #555555;
+    --nav-active-bg: #eeeeee;
+    --on-accent: #ffffff;
+    --table-row-hover: #f5f5f5;
+    --badge-ok-bg: #eeeeee;
+    --pill-pre-bg: #f5f5f5;
+    --pill-post-bg: #f5f5f5;
     --link-hover: #000000;
     --panel: #ffffff;
     --panel-alt: #eeeeee;

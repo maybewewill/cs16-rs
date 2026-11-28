@@ -303,6 +303,7 @@ pub fn call_native_fn(
             let items = if args.is_empty() {
                 Vec::new()
             } else {
+                vm.check_iterable_budget(&args[0], MAX_SEQ_LEN, vm.remaining_memory_bytes())?;
                 vm.to_vec(&args[0])?
             };
             let id = vm.alloc(HeapObj::List(items))?;
@@ -312,6 +313,9 @@ pub fn call_native_fn(
             let items = if args.is_empty() {
                 Vec::new()
             } else {
+                let (_, bytes) =
+                    vm.check_iterable_budget(&args[0], MAX_SEQ_LEN, vm.remaining_memory_bytes())?;
+                vm.check_memory_budget(24usize.saturating_add(bytes))?;
                 vm.to_vec(&args[0])?
             };
             Ok(PyVal::Tuple(items))
@@ -1035,19 +1039,35 @@ fn call_list_method(
     match method {
         "append" => {
             check_argc(vm, "list.append", &args, 1, 1)?;
+            let cur_len = match vm.heap.get(id) {
+                Some(HeapObj::List(items)) => items.len(),
+                _ => return Ok(PyVal::None),
+            };
+            if cur_len >= MAX_SEQ_LEN {
+                return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
+            }
+            let (_, add_bytes) =
+                crate::vm::approx_val_budget(&args[0], MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                    .ok_or_else(|| vm.memory_limit_err())?;
+            vm.account_in_place_growth(add_bytes)?;
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
-                if items.len() >= MAX_SEQ_LEN {
-                    return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
-                }
                 items.push(args[0].clone());
             }
             Ok(PyVal::None)
         }
         "extend" => {
             check_argc(vm, "list.extend", &args, 1, 1)?;
+            let cur_len = match vm.heap.get(id) {
+                Some(HeapObj::List(items)) => items.len(),
+                _ => return Ok(PyVal::None),
+            };
+            let rem_nodes = MAX_SEQ_LEN.saturating_sub(cur_len);
+            let (_, add_bytes) =
+                vm.check_iterable_budget(&args[0], rem_nodes, vm.remaining_memory_bytes())?;
+            vm.account_in_place_growth(add_bytes)?;
             let extra = vm.to_vec(&args[0])?;
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
-                if items.len() + extra.len() > MAX_SEQ_LEN {
+                if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
                     return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
                 }
                 items.extend(extra);
@@ -1057,10 +1077,18 @@ fn call_list_method(
         "insert" => {
             check_argc(vm, "list.insert", &args, 2, 2)?;
             let idx = require_int(vm, &args[0], "insert")?;
+            let cur_len = match vm.heap.get(id) {
+                Some(HeapObj::List(items)) => items.len(),
+                _ => return Ok(PyVal::None),
+            };
+            if cur_len >= MAX_SEQ_LEN {
+                return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
+            }
+            let (_, add_bytes) =
+                crate::vm::approx_val_budget(&args[1], MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                    .ok_or_else(|| vm.memory_limit_err())?;
+            vm.account_in_place_growth(add_bytes)?;
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
-                if items.len() >= MAX_SEQ_LEN {
-                    return Err(vm.runtime_err("MemoryError", "list length limit exceeded"));
-                }
                 let len = items.len() as i64;
                 let pos = if idx < 0 {
                     (len + idx).max(0) as usize
@@ -1108,9 +1136,19 @@ fn call_list_method(
             Ok(PyVal::None)
         }
         "clear" => {
+            let freed = match vm.heap.get(id) {
+                Some(HeapObj::List(items)) => crate::vm::approx_slice_budget(
+                    items,
+                    MAX_SEQ_LEN,
+                    vm.heap.max_bytes(),
+                )
+                .map_or(0, |(_, b)| b),
+                _ => 0,
+            };
             if let Some(HeapObj::List(items)) = vm.heap.get_mut(id) {
                 items.clear();
             }
+            vm.release_in_place_growth(freed);
             Ok(PyVal::None)
         }
         "index" => {
@@ -1141,6 +1179,15 @@ fn call_list_method(
             Ok(PyVal::None)
         }
         "copy" => {
+            if let Some(HeapObj::List(it)) = vm.heap.get(id) {
+                let (_, bytes) = crate::vm::approx_slice_budget(
+                    it,
+                    MAX_SEQ_LEN,
+                    vm.remaining_memory_bytes(),
+                )
+                .ok_or_else(|| vm.memory_limit_err())?;
+                vm.check_memory_budget(48usize.saturating_add(bytes))?;
+            }
             let items = match vm.heap.get(id) {
                 Some(HeapObj::List(it)) => it.clone(),
                 _ => Vec::new(),
@@ -1234,34 +1281,99 @@ fn call_dict_method(
             let default = args.get(1).cloned().unwrap_or(PyVal::None);
             let k = PyKey::from_val(&args[0])
                 .ok_or_else(|| vm.runtime_err("TypeError", "unhashable dict key"))?;
-            if let Some(HeapObj::Dict(entries)) = vm.heap.get_mut(id) {
+            if let Some(HeapObj::Dict(entries)) = vm.heap.get(id) {
                 if let Some((_, v)) = entries.iter().find(|(ek, _)| ek == &k) {
                     return Ok(v.clone());
                 }
+                if entries.len() >= MAX_SEQ_LEN {
+                    return Err(vm.runtime_err("MemoryError", "dict size limit exceeded"));
+                }
+            }
+            let key_bytes = match &k {
+                PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                _ => 24,
+            };
+            let (_, val_bytes) =
+                crate::vm::approx_val_budget(&default, MAX_SEQ_LEN, vm.remaining_memory_bytes())
+                    .ok_or_else(|| vm.memory_limit_err())?;
+            vm.account_in_place_growth(key_bytes.saturating_add(val_bytes))?;
+            if let Some(HeapObj::Dict(entries)) = vm.heap.get_mut(id) {
                 entries.push((k, default.clone()));
             }
             Ok(default)
         }
         "update" => {
             let mut incoming: Vec<(PyKey, PyVal)> = Vec::new();
+            let mut add_bytes = 0usize;
             if let Some(arg) = args.first() {
-                if let PyVal::Handle(oid) = arg
+                let dict_add_bytes = if let PyVal::Handle(oid) = arg
                     && let Some(HeapObj::Dict(other)) = vm.heap.get(*oid)
                 {
-                    incoming.extend(other.clone());
+                    if other.len() > MAX_SEQ_LEN {
+                        return Err(vm.runtime_err("MemoryError", "dict size limit exceeded"));
+                    }
+                    let rem = vm.remaining_memory_bytes();
+                    for (k, v) in other {
+                        let kb = match k {
+                            PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                            _ => 24,
+                        };
+                        let (_, vb) = crate::vm::approx_val_budget(
+                            v,
+                            MAX_SEQ_LEN,
+                            rem.saturating_sub(add_bytes).saturating_sub(kb),
+                        )
+                        .ok_or_else(|| vm.memory_limit_err())?;
+                        add_bytes = add_bytes.saturating_add(kb).saturating_add(vb);
+                    }
+                    Some((*oid, add_bytes))
+                } else {
+                    None
+                };
+                if let Some((oid, bytes)) = dict_add_bytes {
+                    vm.account_in_place_growth(bytes)?;
+                    if let Some(HeapObj::Dict(other)) = vm.heap.get(oid) {
+                        incoming.extend(other.clone());
+                    }
                 } else {
                     for pair in vm.to_vec(arg)? {
                         let kv = vm.to_vec(&pair)?;
                         if kv.len() == 2
                             && let Some(k) = PyKey::from_val(&kv[0])
                         {
+                            let kb = match &k {
+                                PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                                _ => 24,
+                            };
+                            let (_, vb) = crate::vm::approx_val_budget(
+                                &kv[1],
+                                MAX_SEQ_LEN,
+                                vm.remaining_memory_bytes().saturating_sub(kb),
+                            )
+                            .ok_or_else(|| vm.memory_limit_err())?;
+                            vm.account_in_place_growth(kb.saturating_add(vb))?;
                             incoming.push((k, kv[1].clone()));
                         }
                     }
                 }
             }
             for (k, v) in kwargs {
+                let kb = 24usize.saturating_add(k.len());
+                let (_, vb) = crate::vm::approx_val_budget(
+                    &v,
+                    MAX_SEQ_LEN,
+                    vm.remaining_memory_bytes().saturating_sub(kb),
+                )
+                .ok_or_else(|| vm.memory_limit_err())?;
+                vm.account_in_place_growth(kb.saturating_add(vb))?;
                 incoming.push((PyKey::Str(k), v));
+            }
+            let cur_len = match vm.heap.get(id) {
+                Some(HeapObj::Dict(entries)) => entries.len(),
+                _ => 0,
+            };
+            if cur_len.saturating_add(incoming.len()) > MAX_SEQ_LEN {
+                return Err(vm.runtime_err("MemoryError", "dict size limit exceeded"));
             }
             if let Some(HeapObj::Dict(entries)) = vm.heap.get_mut(id) {
                 for (k, v) in incoming {
@@ -1281,6 +1393,24 @@ fn call_dict_method(
             Ok(PyVal::None)
         }
         "copy" => {
+            if let Some(HeapObj::Dict(e)) = vm.heap.get(id) {
+                let mut bytes = 64usize;
+                let rem = vm.remaining_memory_bytes();
+                for (k, v) in e {
+                    let kb = match k {
+                        PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                        _ => 24,
+                    };
+                    let (_, vb) = crate::vm::approx_val_budget(
+                        v,
+                        MAX_SEQ_LEN,
+                        rem.saturating_sub(bytes).saturating_sub(kb),
+                    )
+                    .ok_or_else(|| vm.memory_limit_err())?;
+                    bytes = bytes.saturating_add(kb).saturating_add(vb);
+                }
+                vm.check_memory_budget(bytes)?;
+            }
             let entries = match vm.heap.get(id) {
                 Some(HeapObj::Dict(e)) => e.clone(),
                 _ => Vec::new(),

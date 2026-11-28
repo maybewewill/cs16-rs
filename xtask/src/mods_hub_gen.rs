@@ -1003,7 +1003,7 @@ const MODS_EXTRA_CSS: &str = r##"
   flex: 1;
   overflow: auto;
   background: var(--terminal);
-  color: #e4ecd9;
+  color: var(--terminal-text);
   padding: 14px 16px;
   font-size: 12px;
   line-height: 1.5;

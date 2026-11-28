@@ -761,6 +761,79 @@ fn gap_211_docs_and_mods_portals_emit_light_dark_print_themes_and_toggle() {
                 "{label} must define {tok_var} across dark, prefers-color-scheme light, [data-theme=light], and print"
             );
         }
+        // Regression guard against hardcoded dark-only hex colors in light/print rules.
+        for (selector, forbidden_dark_literal, expected_var) in [
+            (".sig-mono {", "color: #f0df78", "var(--code-inline)"),
+            (
+                ".code-tab-bar, .code-box-head, .code-panel-meta {",
+                "background: #1b2118",
+                "var(--code-head-bg)",
+            ),
+            (
+                ".arch-diagram pre {",
+                "color: #cfe0c2",
+                "var(--terminal-text)",
+            ),
+            (".portal-toc {", "background: #232820", "var(--surface-alt)"),
+            (".sticky-lang-bar {", "rgba(31, 36, 28", "var(--sticky-bg)"),
+            (
+                ".code-gutter {",
+                "background: #10140e",
+                "var(--code-gutter-bg)",
+            ),
+            (
+                ".vgui-table tbody tr:hover {",
+                "#343d2e",
+                "var(--table-row-hover)",
+            ),
+            (
+                ".vgui-nav-link.active, .vgui-btn.accent {",
+                "background: #4e5938",
+                "var(--nav-active-bg)",
+            ),
+            (
+                ".pill-phase-pre {",
+                "background: #3d3319",
+                "var(--pill-pre-bg)",
+            ),
+            (
+                ".pill-phase-post {",
+                "background: #1d3528",
+                "var(--pill-post-bg)",
+            ),
+        ] {
+            let start = css
+                .find(selector)
+                .unwrap_or_else(|| panic!("{label} missing selector `{selector}`"));
+            let end = css[start..]
+                .find('}')
+                .map(|o| start + o + 1)
+                .expect("closing brace");
+            let rule = &css[start..end];
+            assert!(
+                !rule.contains(forbidden_dark_literal),
+                "{label} rule `{selector}` still hardcodes dark literal `{forbidden_dark_literal}`:\n{rule}"
+            );
+            assert!(
+                rule.contains(expected_var),
+                "{label} rule `{selector}` must use theme variable `{expected_var}`:\n{rule}"
+            );
+        }
+    }
+    // Also verify /mods/ source modal code viewer uses var(--terminal-text), never dark-only #e4ecd9.
+    {
+        let start = mods_css
+            .find(".source-modal-code {")
+            .expect("mods.css missing .source-modal-code");
+        let end = mods_css[start..]
+            .find('}')
+            .map(|o| start + o + 1)
+            .expect("closing brace");
+        let rule = &mods_css[start..end];
+        assert!(
+            !rule.contains("#e4ecd9") && rule.contains("var(--terminal-text)"),
+            "mods.css .source-modal-code must use var(--terminal-text):\n{rule}"
+        );
     }
 
     assert!(

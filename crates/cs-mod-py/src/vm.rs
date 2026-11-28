@@ -22,25 +22,48 @@ pub const MAX_CALL_DEPTH: usize = 64;
 pub const MAX_STR_LEN: usize = 256 * 1024;
 pub const MAX_SEQ_LEN: usize = 65_536;
 
-fn consume_tuple_budget(items: &[PyVal], budget: &mut usize) -> bool {
+/// Iteratively computes `(node_count, approx_bytes)` for a slice of [`PyVal`]s (including nested
+/// tuples and string payload bytes), returning `None` immediately if either `max_nodes` or
+/// `max_bytes` would be exceeded.
+pub fn approx_slice_budget(
+    items: &[PyVal],
+    max_nodes: usize,
+    max_bytes: usize,
+) -> Option<(usize, usize)> {
+    let mut nodes = 0usize;
+    let mut bytes = 0usize;
     let mut stack: Vec<&[PyVal]> = vec![items];
     while let Some(slice) = stack.pop() {
-        if slice.len() > *budget {
-            return false;
+        nodes = nodes.checked_add(slice.len())?;
+        if nodes > max_nodes {
+            return None;
         }
-        *budget -= slice.len();
         for item in slice {
-            if let PyVal::Tuple(inner) = item {
-                stack.push(inner);
+            let elem_bytes = match item {
+                PyVal::Str(s) => 24usize.saturating_add(s.len()),
+                PyVal::Tuple(inner) => {
+                    stack.push(inner);
+                    24
+                }
+                _ => 24,
+            };
+            bytes = bytes.checked_add(elem_bytes)?;
+            if bytes > max_bytes {
+                return None;
             }
         }
     }
-    true
+    Some((nodes, bytes))
 }
 
-fn check_tuple_budget(items: &[PyVal], max_nodes: usize) -> bool {
-    let mut budget = max_nodes;
-    consume_tuple_budget(items, &mut budget)
+/// Iteratively computes `(node_count, approx_bytes)` for a single [`PyVal`], returning `None` if
+/// either `max_nodes` or `max_bytes` would be exceeded.
+pub fn approx_val_budget(
+    val: &PyVal,
+    max_nodes: usize,
+    max_bytes: usize,
+) -> Option<(usize, usize)> {
+    approx_slice_budget(std::slice::from_ref(val), max_nodes, max_bytes)
 }
 
 /// Registered `@mod.hook(...)` callback.
@@ -164,6 +187,7 @@ pub struct PyVm {
     pub file_name: String,
     pub mod_id: String,
     pub heap: Heap,
+    pub tracked_growth_bytes: usize,
     pub globals: BTreeMap<String, PyVal>,
     pub builtins: BTreeMap<String, PyVal>,
     pub modules: BTreeMap<String, PyVal>,
@@ -199,6 +223,7 @@ impl PyVm {
             file_name: file_name.to_string(),
             mod_id: mod_id.to_string(),
             heap: Heap::new(max_memory_bytes),
+            tracked_growth_bytes: 0,
             globals: BTreeMap::new(),
             builtins: BTreeMap::new(),
             modules: BTreeMap::new(),
@@ -236,7 +261,112 @@ impl PyVm {
         Ok(vm)
     }
 
+    pub fn memory_limit_err(&self) -> PyError {
+        PyError::MemoryLimit {
+            limit: self.heap.max_bytes(),
+            frames: self.frames.clone(),
+        }
+    }
+
+    pub fn used_memory_bytes(&self) -> usize {
+        self.heap
+            .approx_bytes()
+            .saturating_add(self.tracked_growth_bytes)
+    }
+
+    pub fn remaining_memory_bytes(&self) -> usize {
+        self.heap
+            .max_bytes()
+            .saturating_sub(self.used_memory_bytes())
+    }
+
+    pub fn check_memory_budget(&self, needed_bytes: usize) -> Result<(), PyError> {
+        if self.used_memory_bytes().saturating_add(needed_bytes) > self.heap.max_bytes() {
+            return Err(self.memory_limit_err());
+        }
+        Ok(())
+    }
+
+    pub fn account_in_place_growth(&mut self, added_bytes: usize) -> Result<(), PyError> {
+        self.check_memory_budget(added_bytes)?;
+        self.tracked_growth_bytes = self.tracked_growth_bytes.saturating_add(added_bytes);
+        Ok(())
+    }
+
+    pub fn release_in_place_growth(&mut self, freed_bytes: usize) {
+        self.tracked_growth_bytes = self.tracked_growth_bytes.saturating_sub(freed_bytes);
+    }
+
+    /// Pre-checks node count and approximate byte size of an iterable before cloning its items.
+    pub fn check_iterable_budget(
+        &self,
+        val: &PyVal,
+        max_nodes: usize,
+        max_bytes: usize,
+    ) -> Result<(usize, usize), PyError> {
+        match val {
+            PyVal::Tuple(items) => {
+                approx_slice_budget(items, max_nodes, max_bytes).ok_or_else(|| self.memory_limit_err())
+            }
+            PyVal::Str(s) => {
+                let count = s.chars().count();
+                if count > max_nodes {
+                    return Err(self.memory_limit_err());
+                }
+                let bytes = count.saturating_mul(24).saturating_add(s.len());
+                if bytes > max_bytes {
+                    return Err(self.memory_limit_err());
+                }
+                Ok((count, bytes))
+            }
+            PyVal::Handle(id) => match self.heap.get(*id) {
+                Some(HeapObj::List(items)) => approx_slice_budget(items, max_nodes, max_bytes)
+                    .ok_or_else(|| self.memory_limit_err()),
+                Some(HeapObj::Dict(entries)) => {
+                    let count = entries.len();
+                    if count > max_nodes {
+                        return Err(self.memory_limit_err());
+                    }
+                    let mut bytes = 0usize;
+                    for (k, _) in entries {
+                        let kb = match k {
+                            PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                            _ => 24,
+                        };
+                        bytes = bytes.saturating_add(kb);
+                        if bytes > max_bytes {
+                            return Err(self.memory_limit_err());
+                        }
+                    }
+                    Ok((count, bytes))
+                }
+                Some(HeapObj::Set(items)) => {
+                    let count = items.len();
+                    if count > max_nodes {
+                        return Err(self.memory_limit_err());
+                    }
+                    let mut bytes = 0usize;
+                    for k in items {
+                        let kb = match k {
+                            PyKey::Str(s) => 24usize.saturating_add(s.len()),
+                            _ => 24,
+                        };
+                        bytes = bytes.saturating_add(kb);
+                        if bytes > max_bytes {
+                            return Err(self.memory_limit_err());
+                        }
+                    }
+                    Ok((count, bytes))
+                }
+                _ => Ok((0, 0)),
+            },
+            _ => Ok((0, 0)),
+        }
+    }
+
     pub fn alloc(&mut self, obj: HeapObj) -> Result<ObjId, PyError> {
+        let sz = obj.approx_size();
+        self.check_memory_budget(sz)?;
         self.heap
             .alloc(obj)
             .map_err(|limit| PyError::MemoryLimit {
@@ -299,7 +429,7 @@ impl PyVm {
 
     /// Runs between-call GC if heap has grown significantly.
     pub fn maybe_gc(&mut self) {
-        if self.heap.live_count() < 1024 {
+        if self.heap.live_count() < 1024 && self.tracked_growth_bytes < self.heap.max_bytes() / 2 {
             return;
         }
         let mut roots = Vec::with_capacity(
@@ -327,6 +457,7 @@ impl PyVm {
         }
         roots.extend(self.webhook_callbacks.values().cloned());
         self.heap.gc_collect(&roots);
+        self.tracked_growth_bytes = 0;
     }
 
     /// Executes top-level module code.
@@ -820,16 +951,29 @@ impl PyVm {
             }
             ExprKind::List(elts) => {
                 let mut items = Vec::with_capacity(elts.len());
+                let mut running_nodes = 0usize;
+                let mut running_bytes = 48usize;
+                self.check_memory_budget(running_bytes)?;
                 for e in elts {
+                    let rem_nodes = MAX_SEQ_LEN.saturating_sub(running_nodes);
+                    let rem_bytes = self.remaining_memory_bytes().saturating_sub(running_bytes);
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
+                        let (add_n, add_b) = self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
                         let extra = self.to_vec(&v)?;
                         if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
                             return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
                         }
+                        running_nodes = running_nodes.saturating_add(add_n);
+                        running_bytes = running_bytes.saturating_add(add_b);
                         items.extend(extra);
                     } else {
-                        items.push(self.eval_expr(e, host.as_deref_mut())?);
+                        let v = self.eval_expr(e, host.as_deref_mut())?;
+                        let (add_n, add_b) = approx_val_budget(&v, rem_nodes, rem_bytes)
+                            .ok_or_else(|| self.memory_limit_err())?;
+                        running_nodes = running_nodes.saturating_add(add_n);
+                        running_bytes = running_bytes.saturating_add(add_b);
+                        items.push(v);
                     }
                     if items.len() > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
@@ -840,24 +984,35 @@ impl PyVm {
             }
             ExprKind::Tuple(elts) => {
                 let mut items = Vec::with_capacity(elts.len());
+                let mut running_nodes = 0usize;
+                let mut running_bytes = 24usize;
+                self.check_memory_budget(running_bytes)?;
                 for e in elts {
+                    let rem_nodes = MAX_SEQ_LEN.saturating_sub(running_nodes);
+                    let rem_bytes = self.remaining_memory_bytes().saturating_sub(running_bytes);
                     if let ExprKind::Starred(inner) = &e.kind {
                         let v = self.eval_expr(inner, host.as_deref_mut())?;
+                        let (add_n, add_b) = self.check_iterable_budget(&v, rem_nodes, rem_bytes)?;
                         let extra = self.to_vec(&v)?;
                         if items.len().saturating_add(extra.len()) > MAX_SEQ_LEN {
                             return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
                         }
+                        running_nodes = running_nodes.saturating_add(add_n);
+                        running_bytes = running_bytes.saturating_add(add_b);
                         items.extend(extra);
                     } else {
-                        items.push(self.eval_expr(e, host.as_deref_mut())?);
+                        let v = self.eval_expr(e, host.as_deref_mut())?;
+                        let (add_n, add_b) = approx_val_budget(&v, rem_nodes, rem_bytes)
+                            .ok_or_else(|| self.memory_limit_err())?;
+                        running_nodes = running_nodes.saturating_add(add_n);
+                        running_bytes = running_bytes.saturating_add(add_b);
+                        items.push(v);
                     }
                     if items.len() > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
                     }
                 }
-                if !check_tuple_budget(&items, MAX_SEQ_LEN) {
-                    return Err(self.runtime_err("MemoryError", "tuple size limit exceeded"));
-                }
+                self.check_memory_budget(running_bytes)?;
                 Ok(PyVal::Tuple(items))
             }
             ExprKind::Set(elts) => {
@@ -900,6 +1055,7 @@ impl PyVm {
                     globals_declared: BTreeSet::new(),
                     nonlocals_declared: BTreeSet::new(),
                 });
+                let mut comp_bytes = 48usize;
                 let res = self.eval_comp_generators(
                     generators,
                     0,
@@ -909,6 +1065,10 @@ impl PyVm {
                         if out.len() >= MAX_SEQ_LEN {
                             return Err(vm.runtime_err("MemoryError", "list comprehension too large"));
                         }
+                        let rem_bytes = vm.remaining_memory_bytes().saturating_sub(comp_bytes);
+                        let (_, add_b) = approx_val_budget(&v, MAX_SEQ_LEN, rem_bytes)
+                            .ok_or_else(|| vm.memory_limit_err())?;
+                        comp_bytes = comp_bytes.saturating_add(add_b);
                         out.push(v);
                         Ok(())
                     },
@@ -963,6 +1123,7 @@ impl PyVm {
                     globals_declared: BTreeSet::new(),
                     nonlocals_declared: BTreeSet::new(),
                 });
+                let mut comp_bytes = 64usize;
                 let res = self.eval_comp_generators(
                     generators,
                     0,
@@ -972,6 +1133,16 @@ impl PyVm {
                         let vv = vm.eval_expr(value, h)?;
                         let k = PyKey::from_val(&kv)
                             .ok_or_else(|| vm.runtime_err("TypeError", "unhashable dict key"))?;
+                        if out.len() >= MAX_SEQ_LEN {
+                            return Err(vm.runtime_err("MemoryError", "dict comprehension too large"));
+                        }
+                        let rem_bytes = vm.remaining_memory_bytes().saturating_sub(comp_bytes);
+                        let (_, kb) = approx_val_budget(&kv, MAX_SEQ_LEN, rem_bytes)
+                            .ok_or_else(|| vm.memory_limit_err())?;
+                        let (_, vb) =
+                            approx_val_budget(&vv, MAX_SEQ_LEN, rem_bytes.saturating_sub(kb))
+                                .ok_or_else(|| vm.memory_limit_err())?;
+                        comp_bytes = comp_bytes.saturating_add(kb).saturating_add(vb);
                         if let Some(pos) = out.iter().position(|(ek, _)| ek == &k) {
                             out[pos].1 = vv;
                         } else {
@@ -1874,6 +2045,56 @@ impl PyVm {
         let idx_int = idx.as_int();
         let idx_key = PyKey::from_val(&idx);
         let obj_type = self.type_name(obj);
+        let max_bytes = self.heap.max_bytes();
+        let (_, new_val_bytes) =
+            approx_val_budget(&val, MAX_SEQ_LEN, max_bytes).ok_or_else(|| self.memory_limit_err())?;
+        let key_bytes = match &idx_key {
+            Some(PyKey::Str(s)) => 24usize.saturating_add(s.len()),
+            _ => 24,
+        };
+        let delta_grow: isize = match self.heap.get(*id) {
+            Some(HeapObj::List(items)) => {
+                let len = items.len();
+                let i = idx_int.ok_or_else(|| {
+                    self.runtime_err("TypeError", "list indices must be integers")
+                })?;
+                let pos = normalize_index(i, len).ok_or_else(|| {
+                    self.runtime_err("IndexError", "list assignment index out of range")
+                })?;
+                let old_bytes = approx_val_budget(&items[pos], MAX_SEQ_LEN, max_bytes)
+                    .map_or(0, |(_, b)| b);
+                if new_val_bytes >= old_bytes {
+                    (new_val_bytes - old_bytes) as isize
+                } else {
+                    -((old_bytes - new_val_bytes) as isize)
+                }
+            }
+            Some(HeapObj::Dict(entries)) => {
+                let k = idx_key
+                    .as_ref()
+                    .ok_or_else(|| self.runtime_err("TypeError", "unhashable dict key"))?;
+                if let Some((_, existing)) = entries.iter().find(|(ek, _)| ek == k) {
+                    let old_bytes = approx_val_budget(existing, MAX_SEQ_LEN, max_bytes)
+                        .map_or(0, |(_, b)| b);
+                    if new_val_bytes >= old_bytes {
+                        (new_val_bytes - old_bytes) as isize
+                    } else {
+                        -((old_bytes - new_val_bytes) as isize)
+                    }
+                } else {
+                    if entries.len() >= MAX_SEQ_LEN {
+                        return Err(self.runtime_err("MemoryError", "dict size limit exceeded"));
+                    }
+                    key_bytes.saturating_add(new_val_bytes) as isize
+                }
+            }
+            _ => 0,
+        };
+        if delta_grow > 0 {
+            self.account_in_place_growth(delta_grow as usize)?;
+        } else if delta_grow < 0 {
+            self.release_in_place_growth((-delta_grow) as usize);
+        }
         let frames = &self.frames;
         match self.heap.get_mut(*id) {
             Some(HeapObj::List(items)) => {
@@ -1898,13 +2119,6 @@ impl PyVm {
                 if let Some(pos) = entries.iter().position(|(ek, _)| ek == &k) {
                     entries[pos].1 = val;
                 } else {
-                    if entries.len() >= MAX_SEQ_LEN {
-                        return Err(PyError::runtime(
-                            "MemoryError",
-                            "dict size limit exceeded",
-                            frames.clone(),
-                        ));
-                    }
                     entries.push((k, val));
                 }
                 Ok(())
@@ -2055,26 +2269,65 @@ impl PyVm {
                     if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "tuple length limit exceeded"));
                     }
-                    let mut budget = MAX_SEQ_LEN;
-                    if !consume_tuple_budget(&a, &mut budget) || !consume_tuple_budget(&b, &mut budget)
-                    {
+                    let rem_bytes = self.remaining_memory_bytes();
+                    let (na, ba) = approx_slice_budget(&a, MAX_SEQ_LEN, rem_bytes)
+                        .ok_or_else(|| self.memory_limit_err())?;
+                    let (nb, bb) = approx_slice_budget(
+                        &b,
+                        MAX_SEQ_LEN.saturating_sub(na),
+                        rem_bytes.saturating_sub(ba),
+                    )
+                    .ok_or_else(|| self.memory_limit_err())?;
+                    if na.saturating_add(nb) > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "tuple size limit exceeded"));
                     }
+                    self.check_memory_budget(24usize.saturating_add(ba).saturating_add(bb))?;
                     a.extend(b);
                     Ok(PyVal::Tuple(a))
                 }
                 (PyVal::Handle(aid), PyVal::Handle(bid)) => {
-                    match (self.heap.get(aid).cloned(), self.heap.get(bid).cloned()) {
-                        (Some(HeapObj::List(mut a)), Some(HeapObj::List(b))) => {
-                            if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
-                                return Err(self.runtime_err("MemoryError", "list length limit exceeded"));
+                    // Pre-check combined length and byte size BEFORE cloning either list.
+                    let (len_a, len_b, needed_bytes) =
+                        match (self.heap.get(aid), self.heap.get(bid)) {
+                            (Some(HeapObj::List(a)), Some(HeapObj::List(b))) => {
+                                if a.len().saturating_add(b.len()) > MAX_SEQ_LEN {
+                                    return Err(self.runtime_err(
+                                        "MemoryError",
+                                        "list length limit exceeded",
+                                    ));
+                                }
+                                let rem = self.remaining_memory_bytes();
+                                let (na, ba) = approx_slice_budget(a, MAX_SEQ_LEN, rem)
+                                    .ok_or_else(|| self.memory_limit_err())?;
+                                let (_, bb) = approx_slice_budget(
+                                    b,
+                                    MAX_SEQ_LEN.saturating_sub(na),
+                                    rem.saturating_sub(ba),
+                                )
+                                .ok_or_else(|| self.memory_limit_err())?;
+                                (
+                                    a.len(),
+                                    b.len(),
+                                    48usize.saturating_add(ba).saturating_add(bb),
+                                )
                             }
-                            a.extend(b);
-                            let nid = self.alloc(HeapObj::List(a))?;
-                            Ok(PyVal::Handle(nid))
-                        }
-                        _ => Err(self.runtime_err("TypeError", "unsupported operand types for +")),
+                            _ => {
+                                return Err(self.runtime_err(
+                                    "TypeError",
+                                    "unsupported operand types for +",
+                                ));
+                            }
+                        };
+                    self.check_memory_budget(needed_bytes)?;
+                    let mut combined = Vec::with_capacity(len_a + len_b);
+                    if let Some(HeapObj::List(a)) = self.heap.get(aid) {
+                        combined.extend(a.iter().cloned());
                     }
+                    if let Some(HeapObj::List(b)) = self.heap.get(bid) {
+                        combined.extend(b.iter().cloned());
+                    }
+                    let nid = self.alloc(HeapObj::List(combined))?;
+                    Ok(PyVal::Handle(nid))
                 }
                 _ => Err(self.runtime_err("TypeError", "unsupported operand types for +")),
             },
@@ -2107,13 +2360,19 @@ impl PyVm {
                     if items.len().saturating_mul(n) > MAX_SEQ_LEN {
                         return Err(self.runtime_err("MemoryError", "tuple repetition exceeds limit"));
                     }
-                    if let Some(per_copy_budget) = MAX_SEQ_LEN.checked_div(n)
-                        && (per_copy_budget == 0 || !check_tuple_budget(&items, per_copy_budget))
-                    {
-                        return Err(
-                            self.runtime_err("MemoryError", "tuple repetition exceeds limit")
-                        );
+                    if n > 0 && !items.is_empty() {
+                        let rem = self.remaining_memory_bytes();
+                        let (per_nodes, per_bytes) = approx_slice_budget(&items, MAX_SEQ_LEN, rem)
+                            .ok_or_else(|| self.memory_limit_err())?;
+                        if per_nodes.saturating_mul(n) > MAX_SEQ_LEN {
+                            return Err(
+                                self.runtime_err("MemoryError", "tuple repetition exceeds limit")
+                            );
+                        }
+                        let total_bytes = 24usize.saturating_add(per_bytes.saturating_mul(n));
+                        self.check_memory_budget(total_bytes)?;
                     }
+                    self.consume_fuel((n as u64).min(1000))?;
                     let mut out = Vec::with_capacity(items.len() * n);
                     for _ in 0..n {
                         out.extend(items.iter().cloned());
@@ -2123,19 +2382,52 @@ impl PyVm {
                 (PyVal::Handle(lid), n_val) | (n_val, PyVal::Handle(lid))
                     if n_val.as_int().is_some() =>
                 {
-                    if let Some(HeapObj::List(items)) = self.heap.get(lid).cloned() {
-                        let n = n_val.as_int().unwrap().max(0) as usize;
-                        if items.len().saturating_mul(n) > MAX_SEQ_LEN {
-                            return Err(self.runtime_err("MemoryError", "list repetition exceeds limit"));
+                    let n = n_val.as_int().unwrap().max(0) as usize;
+                    // Pre-check length and byte size BEFORE cloning the source list or elements.
+                    let item_len = match self.heap.get(lid) {
+                        Some(HeapObj::List(items)) => {
+                            if items.len().saturating_mul(n) > MAX_SEQ_LEN {
+                                return Err(self.runtime_err(
+                                    "MemoryError",
+                                    "list repetition exceeds limit",
+                                ));
+                            }
+                            if n > 0 && !items.is_empty() {
+                                let rem = self.remaining_memory_bytes();
+                                let (per_nodes, per_bytes) =
+                                    approx_slice_budget(items, MAX_SEQ_LEN, rem)
+                                        .ok_or_else(|| self.memory_limit_err())?;
+                                if per_nodes.saturating_mul(n) > MAX_SEQ_LEN {
+                                    return Err(self.runtime_err(
+                                        "MemoryError",
+                                        "list repetition exceeds limit",
+                                    ));
+                                }
+                                let total_bytes =
+                                    48usize.saturating_add(per_bytes.saturating_mul(n));
+                                self.check_memory_budget(total_bytes)?;
+                            }
+                            items.len()
                         }
-                        let mut out = Vec::with_capacity(items.len() * n);
+                        _ => {
+                            return Err(self.runtime_err(
+                                "TypeError",
+                                "unsupported operand types for *",
+                            ));
+                        }
+                    };
+                    self.consume_fuel((n as u64).min(1000))?;
+                    let mut out = Vec::with_capacity(item_len * n);
+                    if n > 0
+                        && item_len > 0
+                        && let Some(HeapObj::List(items)) = self.heap.get(lid)
+                    {
                         for _ in 0..n {
                             out.extend(items.iter().cloned());
                         }
-                        let nid = self.alloc(HeapObj::List(out))?;
-                        return Ok(PyVal::Handle(nid));
                     }
-                    Err(self.runtime_err("TypeError", "unsupported operand types for *"))
+                    let nid = self.alloc(HeapObj::List(out))?;
+                    Ok(PyVal::Handle(nid))
                 }
                 (l, r) => self.numeric_binop(l, r, |a, b| Ok(a.wrapping_mul(b)), |a, b| Ok(a * b)),
             },
