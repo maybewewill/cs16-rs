@@ -386,9 +386,7 @@ impl WeaponBucketState {
     /// `cancelselect` / `+attack2` while the selector is open: dismisses it and returns the
     /// `wpn_hudoff.wav` cue; `None` (nothing to cancel) when it was not open.
     pub fn cancel(&mut self) -> Option<WeaponBucketSound> {
-        if self.active_slot.is_none() {
-            return None;
-        }
+        self.active_slot?;
         self.close();
         Some(WeaponBucketSound::HudOff)
     }

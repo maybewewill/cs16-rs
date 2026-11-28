@@ -190,8 +190,10 @@ mod tests {
 
     #[test]
     fn gap_189_prompt_text_matches_retail_say_prompt() {
+        // Audit-specified prompt; retail hw.dll/client.dll/GameUI.dll contain no prompt literal
+        // (the engine draws it), so the team variant is an unverified assumption.
         assert_eq!(opened(false).prompt(), "Say: ");
-        assert!(opened(true).prompt().ends_with(": "));
+        assert_eq!(opened(true).prompt(), "Say_Team: ");
     }
 
     #[test]

@@ -24,7 +24,10 @@ fn gap_185_any_attack_key_confirms_and_attack2_cancels_the_weapon_selector() {
     open_pistol_selector(&mut app);
     assert_eq!(app.cvars.bind_for_key("enter"), Some("+attack"));
     assert!(app.handle_bound_key("enter", true, None));
-    assert_eq!(app.weapon_buckets.active_slot, None, "Enter confirmed the selection");
+    assert_eq!(
+        app.weapon_buckets.active_slot, None,
+        "Enter confirmed the selection"
+    );
     assert!(
         !app.input_state.active_actions.contains("attack"),
         "the confirming press must not also fire"
@@ -34,7 +37,10 @@ fn gap_185_any_attack_key_confirms_and_attack2_cancels_the_weapon_selector() {
     // mouse2 (+attack2) cancels instead of zooming/secondary attacking.
     open_pistol_selector(&mut app);
     assert!(app.handle_bound_key("mouse2", true, None));
-    assert_eq!(app.weapon_buckets.active_slot, None, "+attack2 cancelled the selector");
+    assert_eq!(
+        app.weapon_buckets.active_slot, None,
+        "+attack2 cancelled the selector"
+    );
     assert!(!app.input_state.active_actions.contains("attack2"));
     app.handle_bound_key("mouse2", false, None);
 
@@ -59,7 +65,8 @@ fn gap_187_pickup_history_life_follows_hud_drawhistory_time() {
     }
     // Default retail value is 5 seconds.
     app.cvars.set("hud_drawhistory_time", "5");
-    app.session.with_hud_mut(|h| h.ammo_pickups.push_back((7, 10)));
+    app.session
+        .with_hud_mut(|h| h.ammo_pickups.push_back((7, 10)));
     app.collect_hud_feeds(200.0);
     let fresh = app
         .feeds
@@ -70,7 +77,8 @@ fn gap_187_pickup_history_life_follows_hud_drawhistory_time() {
     assert_eq!(fresh.end_time, 205.0);
     // 0 hides new cards immediately.
     app.cvars.set("hud_drawhistory_time", "0");
-    app.session.with_hud_mut(|h| h.ammo_pickups.push_back((9, 1)));
+    app.session
+        .with_hud_mut(|h| h.ammo_pickups.push_back((9, 1)));
     app.collect_hud_feeds(300.0);
     assert!(
         !app.feeds
@@ -105,7 +113,10 @@ fn gap_158_snapshot_names_are_sequential_map_prefixed_bmp() {
     app.queue_snapshot(None);
     let queued = app.pending_screenshot.clone().expect("queued");
     let name = queued.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.ends_with("0000.bmp") || name.ends_with(".bmp"), "{name}");
+    assert!(
+        name.ends_with("0000.bmp") || name.ends_with(".bmp"),
+        "{name}"
+    );
     app.queue_snapshot(Some("custom.png".to_string()));
     assert_eq!(app.pending_screenshot, Some(PathBuf::from("custom.png")));
 }
@@ -119,7 +130,10 @@ fn gap_158_hud_takesshots_takes_one_snapshot_one_second_into_the_intermission() 
     assert!(!f.intermission_shot_due(true, true, 20.0));
     assert!(!f.intermission_shot_due(true, true, 20.5));
     assert!(f.intermission_shot_due(true, true, 21.0));
-    assert!(!f.intermission_shot_due(true, true, 22.0), "only one shot per intermission");
+    assert!(
+        !f.intermission_shot_due(true, true, 22.0),
+        "only one shot per intermission"
+    );
     // The next map re-arms.
     assert!(!f.intermission_shot_due(false, true, 30.0));
     assert!(!f.intermission_shot_due(true, true, 40.0));
@@ -139,7 +153,10 @@ fn gap_158_hud_takesshots_reads_intermission_from_the_session_hud() {
     app.collect_hud_feeds(50.0);
     assert!(app.pending_screenshot.is_none(), "armed, not yet due");
     app.collect_hud_feeds(51.5);
-    assert!(app.pending_screenshot.is_some(), "snapshot queued one second after intermission");
+    assert!(
+        app.pending_screenshot.is_some(),
+        "snapshot queued one second after intermission"
+    );
 }
 
 #[test]
@@ -160,5 +177,9 @@ fn gap_158_video_mode_pick_matches_size_and_closest_refresh() {
 fn gap_158_nosound_engine_has_no_device_and_accepts_commands() {
     let mut audio = cs_client::audio::AudioEngine::new_muted();
     audio.set_snd_occlusion(true);
-    assert_eq!(audio.dropped_commands(), 0, "muted engine still accepts commands");
+    assert_eq!(
+        audio.dropped_commands(),
+        0,
+        "muted engine still accepts commands"
+    );
 }

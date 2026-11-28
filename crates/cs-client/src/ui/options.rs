@@ -309,7 +309,9 @@ const SPRAY_COLOR_PRESETS: &[(&str, Color32)] = &[
     ("Ltblue", Color32::from_rgb(100, 225, 255)),
     ("Green", Color32::from_rgb(64, 225, 96)),
     ("Red", Color32::from_rgb(235, 64, 56)),
-    ("White", Color32::from_rgb(240, 240, 240)),
+    ("Brown", Color32::from_rgb(150, 100, 56)),
+    ("Ltgray", Color32::from_rgb(200, 200, 200)),
+    ("Dkgray", Color32::from_rgb(110, 110, 110)),
 ];
 
 /// Retail GameUI stores the spray colour as the localisation token `#Valve_<Name>` (for example
@@ -3821,6 +3823,12 @@ mod tests {
         assert_eq!(idx, Some(0), "retail default `#Valve_Orange` selects Orange");
         assert_eq!(spray_color_preset_name("#Valve_Ltblue"), "Ltblue");
         assert_eq!(spray_color_preset_name(" green "), "green");
+        // Every preset is a retail GameUI `#Valve_<Name>` token (GameUI.dll strings).
+        let names: Vec<&str> = SPRAY_COLOR_PRESETS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            ["Orange", "Yellow", "Blue", "Ltblue", "Green", "Red", "Brown", "Ltgray", "Dkgray"]
+        );
     }
 
     #[test]

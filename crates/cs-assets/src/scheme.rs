@@ -166,11 +166,6 @@ pub struct RgbaImageData {
     pub rgba: Vec<u8>,
 }
 
-/// Window aspect ratio from which retail GameUI uses `resource/HD_BackgroundLayout.txt`
-/// (`21_9_*` tiles) instead of the classic 4:3 `BackgroundLayout.txt`. 16:9 (1.78) keeps the
-/// 800x600 composite, which retail crops top and bottom there; only ultrawide windows switch.
-pub const HD_BACKGROUND_MIN_ASPECT: f32 = 2.0;
-
 /// One parsed `*BackgroundLayout.txt`: canvas size and `(tile path, x, y)` placements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackgroundLayout {
@@ -224,27 +219,19 @@ pub fn load_menu_background(vfs: &Vfs) -> Result<RgbaImageData, SchemeError> {
 /// (`fit`) so the 3840x1600 ultrawide layout does not upload a 24 MB texture.
 const HD_BACKGROUND_MAX_WIDTH: u32 = 1920;
 
-/// Retail layout choice: `resource/HD_BackgroundLayout.txt` (3840x1600 `21_9_*` tiles, `fit`)
-/// for ultrawide windows (`width / height >=` [`HD_BACKGROUND_MIN_ASPECT`]) when its tiles are
-/// installed, the classic 800x600 layout otherwise.
-pub fn load_menu_background_for_window(
-    vfs: &Vfs,
-    window_w: u32,
-    window_h: u32,
-) -> Result<RgbaImageData, SchemeError> {
-    let aspect = window_w as f32 / window_h.max(1) as f32;
-    if aspect >= HD_BACKGROUND_MIN_ASPECT
+/// Retail layout choice (GameUI.dll `CBasePanel` 0x10007D10 / 0x1002F1D0): the `ModData` key
+/// `hd_background` (default `"0"`) equal to `"1"` selects `resource/HD_BackgroundLayout.txt`
+/// (3840x1600 `21_9_*` tiles, `fit`), anything else the classic 800x600
+/// `resource/BackgroundLayout.txt`. Window size plays no part in retail. The HD composite is
+/// scaled down to <= 1920 wide here purely to bound the texture upload (not a retail step).
+pub fn load_menu_background_hd(vfs: &Vfs, hd_background: bool) -> Result<RgbaImageData, SchemeError> {
+    if hd_background
         && vfs.exists("resource/HD_BackgroundLayout.txt")
         && let Ok(img) = stitch_menu_background(vfs, "resource/HD_BackgroundLayout.txt", (3840, 1600))
     {
         return Ok(fit_background(img, HD_BACKGROUND_MAX_WIDTH));
     }
     load_menu_background(vfs)
-}
-
-/// Whether the HD layout would be selected for this window size.
-pub fn menu_background_is_hd(window_w: u32, window_h: u32) -> bool {
-    window_w as f32 / window_h.max(1) as f32 >= HD_BACKGROUND_MIN_ASPECT
 }
 
 fn fit_background(img: RgbaImageData, max_width: u32) -> RgbaImageData {
@@ -1421,7 +1408,7 @@ resource/background/b.tga 7 9 // c
     }
 
     #[test]
-    fn gap_165_widescreen_window_uses_hd_layout_and_scales_to_fit() {
+    fn gap_165_hd_background_key_selects_hd_layout_and_scales_to_fit() {
         let classic = "resolution 800 600
 resource/background/c.tga fit 0 0
 ";
@@ -1435,20 +1422,20 @@ resource/background/h.tga fit 3584 1344
             ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
             ("resource/background/h.tga".to_string(), tga_tile([0, 0, 255])),
         ]);
-        // 16:9 keeps the classic 4:3 composite (retail crops it).
-        let wide = load_menu_background_for_window(&vfs, 1920, 1080).unwrap();
+        // `hd_background` 0 (the retail default) keeps the classic 4:3 composite at any size.
+        let wide = load_menu_background_hd(&vfs, false).unwrap();
         assert_eq!((wide.width, wide.height), (800, 600));
         assert_eq!(&wide.rgba[..3], &[255, 0, 0]);
-        // 21:9 uses the HD layout, scaled so the canvas is at most 1920 wide with 2.4:1 aspect.
-        let uw = load_menu_background_for_window(&vfs, 3440, 1440).unwrap();
+        // `hd_background 1` uses the HD layout, scaled to at most 1920 wide (2.4:1).
+        let uw = load_menu_background_hd(&vfs, true).unwrap();
         assert_eq!((uw.width, uw.height), (1920, 800));
         assert!(uw.rgba[2] > 200 && uw.rgba[0] < 40, "first HD tile is blue: {:?}", &uw.rgba[..4]);
-        // No HD file installed: ultrawide falls back to classic.
+        // No HD file installed: falls back to classic.
         let only_classic = Vfs::from_memory(vec![
             ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
             ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
         ]);
-        let fb = load_menu_background_for_window(&only_classic, 3440, 1440).unwrap();
+        let fb = load_menu_background_hd(&only_classic, true).unwrap();
         assert_eq!((fb.width, fb.height), (800, 600));
     }
 

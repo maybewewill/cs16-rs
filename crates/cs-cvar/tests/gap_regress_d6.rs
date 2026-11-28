@@ -17,6 +17,7 @@ fn gap_033_retail_build_10210_default_values() {
         ("mp_freezetime", "6"),
         ("hud_takesshots", "0"),
         ("hud_drawhistory_time", "5"),
+        ("hd_background", "0"),
     ] {
         assert_eq!(reg.get_str(name), want, "GAP-033: default of `{name}`");
     }

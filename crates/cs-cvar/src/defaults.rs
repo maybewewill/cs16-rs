@@ -142,6 +142,14 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Duration death notice entries stay visible (seconds)",
     );
+    // GameUI.dll `CBasePanel` (0x1002F1D0): ModData key `hd_background` (default "0"); "1" selects
+    // `resource/HD_BackgroundLayout.txt`.
+    reg.register(
+        "hd_background",
+        "0",
+        arch,
+        "Use the HD (21:9) main-menu background layout (0 or 1)",
+    );
     // Retail `client.dll`: `hud_drawhistory_time` "5", no flags (seconds a pickup-history entry stays).
     reg.register(
         "hud_drawhistory_time",
