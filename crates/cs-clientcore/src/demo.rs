@@ -18,6 +18,7 @@ use cs_proto48::messages::{
 use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 
+use crate::connection::ViewAngleUpdate;
 use crate::events::{FiredEvent, FxEnv};
 use crate::frames::ClientFrames;
 use crate::hud::{ClientEffects, HudState};
@@ -40,6 +41,80 @@ pub struct DemoRecorder {
     playback_frames: Vec<DemoFrame>,
     signon_complete: bool,
     frame_counter: i32,
+    /// A mid-game `record`: nothing but the signon section is written until the first
+    /// uncompressed (non-delta) entity update arrives, so playback never starts on a delta
+    /// against a frame the demo does not hold.
+    waiting_full_update: bool,
+}
+
+/// The signon messages (`svc_serverinfo` .. the first full update) of the current connection
+/// as `DEMO_STARTUP` frames. The retail engine spools them into `demoheader.dmf` for every
+/// connection (`CL_ParseServerInfo` reopens the file) so that `record` typed in game can still
+/// write the `LOADING` section of the `.dem`.
+#[derive(Debug, Clone, Default)]
+pub struct SignonSpool {
+    frames: Vec<DemoFrame>,
+    start_time: Option<f64>,
+    frame_counter: i32,
+}
+
+impl SignonSpool {
+    /// `CL_ParseServerInfo`: the header file is reopened empty.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Appends one raw `svc_*` stream (type 0, time, frame, netmsg info, sequence block, data).
+    pub fn record(&mut self, now: f64, raw_svc_bytes: &[u8], info: DemoNetMsgInfo, seq: [i32; 7]) {
+        if raw_svc_bytes.is_empty() {
+            return;
+        }
+        let base = *self.start_time.get_or_insert(now);
+        let frame = self.frame_counter;
+        self.frame_counter = self.frame_counter.saturating_add(1);
+        self.frames.push(netmsg_frame(
+            0,
+            (now - base).max(0.0) as f32,
+            frame,
+            raw_svc_bytes,
+            info,
+            seq,
+        ));
+    }
+}
+
+fn netmsg_frame(
+    frame_type_raw: u8,
+    time: f32,
+    frame: i32,
+    raw_svc_bytes: &[u8],
+    info: DemoNetMsgInfo,
+    sequences: [i32; 7],
+) -> DemoFrame {
+    DemoFrame {
+        frame_type_raw,
+        time,
+        frame,
+        data: DemoFrameData::NetMsg(Box::new(DemoNetMsgFrame {
+            info,
+            incoming_sequence: sequences[0],
+            incoming_acknowledged: sequences[1],
+            incoming_reliable_acknowledged: sequences[2],
+            incoming_reliable_sequence: sequences[3],
+            outgoing_sequence: sequences[4],
+            reliable_sequence: sequences[5],
+            last_reliable_sequence: sequences[6],
+            msg: raw_svc_bytes.to_vec(),
+        })),
+    }
 }
 
 impl DemoRecorder {
@@ -59,7 +134,52 @@ impl DemoRecorder {
             playback_frames: Vec::new(),
             signon_complete: false,
             frame_counter: 0,
+            waiting_full_update: false,
         }
+    }
+
+    /// `CL_Record_f` typed in game: the `LOADING` section is the spooled signon followed by a
+    /// `DEMO_NEXT_SECTION` frame, and the `Playback` section opens with a `DEMO_START` frame
+    /// (`type 2, time, frame`). Playback frames wait for the first full entity update
+    /// (see [`Self::release_full_update_wait`]) so the demo never opens on a delta.
+    pub fn from_spool(
+        map_name: impl Into<String>,
+        game_dir: impl Into<String>,
+        map_crc: u32,
+        net_protocol: i32,
+        spool: &SignonSpool,
+        now: f64,
+    ) -> Self {
+        let mut rec = Self::new(map_name, game_dir, map_crc, net_protocol);
+        rec.signon_frames = spool.frames.clone();
+        rec.frame_counter = spool.frame_counter;
+        let end = rec.signon_frames.last().map_or(0.0, |f| f.time);
+        rec.signon_frames.push(DemoFrame {
+            frame_type_raw: 5,
+            time: end,
+            frame: rec.frame_counter,
+            data: DemoFrameData::NextSection,
+        });
+        rec.signon_complete = true;
+        rec.start_time = Some(now);
+        rec.playback_frames.push(DemoFrame {
+            frame_type_raw: 2,
+            time: 0.0,
+            frame: rec.frame_counter,
+            data: DemoFrameData::DemoStart,
+        });
+        rec.waiting_full_update = true;
+        rec
+    }
+
+    /// True while a mid-game recording still waits for its first full entity update.
+    pub fn is_waiting_full_update(&self) -> bool {
+        self.waiting_full_update
+    }
+
+    /// The first uncompressed entity update arrived: packets are recorded from now on.
+    pub fn release_full_update_wait(&mut self) {
+        self.waiting_full_update = false;
     }
 
     pub fn set_map_info(&mut self, map_name: &str, game_dir: &str, map_crc: u32) {
@@ -103,7 +223,7 @@ impl DemoRecorder {
         info: DemoNetMsgInfo,
         sequences: [i32; 7],
     ) {
-        if raw_svc_bytes.is_empty() {
+        if raw_svc_bytes.is_empty() || self.waiting_full_update {
             return;
         }
         let time = self.rel_time(now);
@@ -114,22 +234,14 @@ impl DemoRecorder {
         } else {
             1
         };
-        let frame = DemoFrame {
+        let frame = netmsg_frame(
             frame_type_raw,
             time,
-            frame: frame_num,
-            data: DemoFrameData::NetMsg(Box::new(DemoNetMsgFrame {
-                info,
-                incoming_sequence: sequences[0],
-                incoming_acknowledged: sequences[1],
-                incoming_reliable_acknowledged: sequences[2],
-                incoming_reliable_sequence: sequences[3],
-                outgoing_sequence: sequences[4],
-                reliable_sequence: sequences[5],
-                last_reliable_sequence: sequences[6],
-                msg: raw_svc_bytes.to_vec(),
-            })),
-        };
+            frame_num,
+            raw_svc_bytes,
+            info,
+            sequences,
+        );
         if is_signon && !self.signon_complete {
             self.signon_frames.push(frame);
         } else {
@@ -394,10 +506,11 @@ pub struct DemoPlayer {
     speed: f32,
     total_duration: f64,
     console_lines: VecDeque<String>,
-    pending_view_angles: Vec<Vec3>,
+    pending_view_angles: Vec<ViewAngleUpdate>,
     timedemo_mode: bool,
     timedemo_frames: u64,
     timedemo_elapsed: f64,
+    force_hltv: bool,
 }
 
 fn make_fx_env<'a>(
@@ -473,6 +586,7 @@ impl DemoPlayer {
             timedemo_mode: false,
             timedemo_frames: 0,
             timedemo_elapsed: 0.0,
+            force_hltv: false,
         };
 
         for f in &signon_frames {
@@ -499,6 +613,20 @@ impl DemoPlayer {
         } else {
             &self.demo.header.map_name
         }
+    }
+
+    /// `dem_forcehltv`: the demo is shown as an HLTV demo whatever its header says.
+    pub fn force_hltv(&self) -> bool {
+        self.force_hltv
+    }
+
+    pub fn set_force_hltv(&mut self, force: bool) {
+        self.force_hltv = force;
+    }
+
+    /// `dem_save`: the demo as `HLDEMO` bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        write_demo(&self.demo)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -872,8 +1000,28 @@ impl DemoPlayer {
             SvcMessage::SetAngle(ang) => {
                 self.state.view_angles = Some(ang);
                 if record_lines {
-                    self.pending_view_angles.push(ang);
+                    self.pending_view_angles.push(ViewAngleUpdate::Set(ang));
                 }
+            }
+            // `svc_addangle` turns the view by a yaw (`CL_ParseAddAngle`).
+            SvcMessage::AddAngle(yaw) if yaw.is_finite() => {
+                if let Some(angles) = self.state.view_angles.as_mut() {
+                    angles.y += yaw;
+                }
+                if record_lines {
+                    self.pending_view_angles.push(ViewAngleUpdate::AddYaw(yaw));
+                }
+            }
+            // `svc_decalname`: the decal table entry the `Decal` messages refer to.
+            SvcMessage::DecalName { index, name } => {
+                self.state.precache.decals.insert(
+                    u16::from(index),
+                    crate::precache::PrecacheEntry {
+                        name,
+                        download_size: 0,
+                        flags: 0,
+                    },
+                );
             }
             SvcMessage::Print(text) if record_lines => {
                 self.push_console_line(text);
@@ -957,8 +1105,20 @@ impl DemoPlayer {
         self.state.fx.sounds.drain()
     }
 
-    pub fn take_view_angles(&mut self) -> Vec<Vec3> {
+    /// Server-forced view changes (`svc_setangle`, `svc_addangle`) since the last call.
+    pub fn take_view_angle_updates(&mut self) -> Vec<ViewAngleUpdate> {
         std::mem::take(&mut self.pending_view_angles)
+    }
+
+    /// The absolute angles of [`Self::take_view_angle_updates`] only.
+    pub fn take_view_angles(&mut self) -> Vec<Vec3> {
+        self.take_view_angle_updates()
+            .into_iter()
+            .filter_map(|u| match u {
+                ViewAngleUpdate::Set(a) => Some(a),
+                ViewAngleUpdate::AddYaw(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -1026,5 +1186,87 @@ mod tests {
         assert!(report.frames >= 4);
         assert!(report.avg_fps > 10.0);
         assert!(player.is_finished());
+    }
+
+    #[test]
+    fn gap_121_playback_applies_addangle_and_decalname() {
+        let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 16,
+                player_slot: 0,
+                is_deathmatch: true,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_setangle(&mut pw, Vec3::new(0.0, 10.0, 0.0));
+        cs_proto48::messages::write_svc_addangle(&mut pw, 30.0);
+        let mut decal = vec![cs_proto48::messages::svc::DECALNAME, 7];
+        decal.extend_from_slice(b"{shot1\0");
+        pw.write_bytes(&decal);
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
+        player.advance(1.0);
+        assert!((player.view_angles().unwrap().y - 40.0).abs() < 0.1);
+        let updates = player.take_view_angle_updates();
+        assert_eq!(updates.len(), 2);
+        assert!(matches!(updates[0], ViewAngleUpdate::Set(_)));
+        let ViewAngleUpdate::AddYaw(yaw) = updates[1] else {
+            panic!("second update is the additive yaw");
+        };
+        assert!((yaw - 30.0).abs() < 0.01);
+        assert_eq!(
+            player.precache().decals.get(&7).map(|e| e.name.as_str()),
+            Some("{shot1")
+        );
+    }
+
+    #[test]
+    fn gap_121_dem_save_roundtrips_and_dem_forcehltv_is_held_by_the_player() {
+        let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 16,
+                player_slot: 0,
+                is_deathmatch: true,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_print(&mut pw, "hello\n");
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
+        assert!(!player.force_hltv());
+        player.set_force_hltv(true);
+        assert!(player.force_hltv());
+        let saved = player.to_bytes().expect("dem_save bytes");
+        let again = DemoPlayer::from_bytes(&saved).expect("the saved demo plays");
+        assert_eq!(again.map_name(), "maps/de_dust2.bsp");
+        assert!((again.total_duration() - player.total_duration()).abs() < 1e-6);
     }
 }
