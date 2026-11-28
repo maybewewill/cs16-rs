@@ -599,11 +599,7 @@ impl Session {
     /// Drains server-forced view angle updates (`svc_setangle`, `svc_addangle`) since the last call.
     pub fn take_view_angle_updates(&mut self) -> Vec<ViewAngleUpdate> {
         match &mut self.kind {
-            Kind::Demo { player, .. } => player
-                .take_view_angles()
-                .into_iter()
-                .map(ViewAngleUpdate::Set)
-                .collect(),
+            Kind::Demo { player, .. } => player.take_view_angle_updates(),
             _ => with_conn_mut!(self, c => c.take_view_angle_updates(), else Vec::new()),
         }
     }
