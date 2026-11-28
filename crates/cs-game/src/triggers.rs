@@ -792,12 +792,15 @@ impl GameEntity for TriggerRelay {
     }
 }
 
-/// `trigger_counter` (`CTriggerCounter`): decrements `count` on each `use_`, firing `target` at zero.
+/// `trigger_counter` (`CTriggerCounter`, `mp.dll 0x100b4e70` / `CounterUse` `0x100b2690`):
+/// decrements `count` on each `use_`, logging via `at_aiconsole` (never `center_print`), and
+/// runs `ActivateMultiTrigger` (`0x100b1de0`, checking `master`) when reaching zero.
 #[derive(Default)]
 pub(crate) struct TriggerCounter {
     initial_count: i32,
     remaining: i32,
     master: String,
+    remove_on_think: bool,
 }
 
 impl GameEntity for TriggerCounter {
@@ -811,10 +814,19 @@ impl GameEntity for TriggerCounter {
 
     fn spawn(&mut self, _eng: &mut EngineApi<'_>, _id: EdictId, keys: &[(String, String)]) -> bool {
         self.master = key_str(keys, "master").unwrap_or("").to_string();
-        let count = key_str(keys, "count").map_or(2, atoi).max(1);
+        // Retail `CTriggerCounter::Spawn` (`mp.dll 0x100b4e70`): `if (m_cTriggersLeft == 0) m_cTriggersLeft = 2;`.
+        let raw = key_str(keys, "count").map_or(0, atoi);
+        let count = if raw == 0 { 2 } else { raw };
         self.initial_count = count;
         self.remaining = count;
+        self.remove_on_think = false;
         true
+    }
+
+    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.remove_on_think {
+            eng.remove_entity(id);
+        }
     }
 
     fn use_(
@@ -827,33 +839,54 @@ impl GameEntity for TriggerCounter {
         _use_type: UseType,
         _value: f32,
     ) {
-        if self.remaining <= 0 || !is_master_triggered(g, eng, &self.master, activator) {
+        // Retail `CBaseTrigger::CounterUse` (`mp.dll 0x100b2690..0x100b27c8`):
+        // decrement FIRST before master check; abort if `< 0`.
+        self.remaining -= 1;
+        if self.remaining < 0 {
             return;
         }
-        self.remaining -= 1;
         let sf = eng.ent(id).map_or(0, |v| v.spawnflags);
-        if self.remaining > 0 {
-            if sf & SF_COUNT_NOMESSAGE == 0
-                && let Some(slot) = activator.and_then(|a| player_slot(g, eng, a))
-            {
-                eng.center_print(slot as u8, &format!("{} more to go...", self.remaining));
+        let tell = (sf & SF_COUNT_NOMESSAGE) == 0
+            && activator.is_some_and(|a| player_slot(g, eng, a).is_some());
+        if self.remaining != 0 {
+            if tell {
+                let msg = match self.remaining {
+                    1 => "Only 1 more to go...",
+                    2 => "Only 2 more to go...",
+                    3 => "Only 3 more to go...",
+                    _ => "There are more to go...",
+                };
+                tracing::debug!(target: "aiconsole", "{msg}");
             }
             return;
         }
-        if sf & SF_COUNT_NOMESSAGE == 0
-            && let Some(slot) = activator.and_then(|a| player_slot(g, eng, a))
-        {
-            eng.center_print(slot as u8, "Sequence completed!");
+        if tell {
+            tracing::debug!(target: "aiconsole", "Sequence completed!");
+        }
+        // `ActivateMultiTrigger` (`mp.dll 0x100b1de0`): checks `nextthink` and `master` lock
+        // only when the counter reaches zero, then fires targets and schedules `SUB_Remove` in 0.1 s.
+        if eng.ent(id).is_some_and(|v| v.nextthink > eng.time()) {
+            return;
+        }
+        if !is_master_triggered(g, eng, &self.master, activator) {
+            return;
         }
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
+        self.remove_on_think = true;
+        let due = f64::from(eng.time() as f32 + 0.1);
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = due;
+        }
     }
 
     fn restart(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {
         self.remaining = self.initial_count;
+        self.remove_on_think = false;
     }
 }
 
-/// `trigger_changetarget` (`CTriggerChangeTarget`): rewrites `v.target` on entities matching `target`.
+/// `trigger_changetarget` (`CChangeTarget`, `mp.dll 0x100b5f60..0x100b5fad`): rewrites `v.target`
+/// on the first entity matching `target`.
 #[derive(Default)]
 pub(crate) struct TriggerChangeTarget {
     new_target: String,
@@ -884,15 +917,15 @@ impl GameEntity for TriggerChangeTarget {
         let Some(target) = eng.ent(id).map(|v| v.target.clone()) else {
             return;
         };
-        let mut after = None;
-        while let Some(e) = find_by_targetname(eng, after, &target) {
-            after = Some(e);
-            if let Some(ev) = eng.ent_mut(e) {
-                if !self.initial_targets.iter().any(|(saved, _)| *saved == e) {
-                    self.initial_targets.push((e, ev.target.clone()));
-                }
-                ev.target.clone_from(&self.new_target);
+        // Retail `CChangeTarget::Use` (`mp.dll 0x100b5f7d`): single `UTIL_FindEntityByString(NULL, ...)`,
+        // mutating only the first matching entity.
+        if let Some(e) = find_by_targetname(eng, None, &target)
+            && let Some(ev) = eng.ent_mut(e)
+        {
+            if !self.initial_targets.iter().any(|(saved, _)| *saved == e) {
+                self.initial_targets.push((e, ev.target.clone()));
             }
+            ev.target.clone_from(&self.new_target);
         }
     }
 
@@ -973,11 +1006,14 @@ impl GameEntity for TriggerAuto {
     }
 }
 
-/// `trigger_cdaudio` (`CTriggerCDAudio`) and `target_cdaudio` (`CTargetCDAudio`): plays a CD audio track.
+/// `trigger_cdaudio` (`CTriggerCDAudio`, `mp.dll 0x100b5540`/`0x100b58e0`) and `target_cdaudio`
+/// (`CTargetCDAudio`, `mp.dll 0x100b4d90`/`0x100b53e0`/`0x100b58b0`): plays a CD audio track via
+/// `PlayCDTrack` (`mp.dll 0x100b41a0`, bounds `-1..=30`, client 1).
 #[derive(Default)]
 pub(crate) struct TriggerCdAudio {
     class: &'static str,
     track: i32,
+    radius: f32,
     played: bool,
 }
 
@@ -986,38 +1022,28 @@ impl TriggerCdAudio {
         Self {
             class,
             track: -1,
+            radius: 0.0,
             played: false,
         }
     }
 
-    fn play(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        activator: Option<EdictId>,
-    ) {
+    fn play(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
         if self.played {
             return;
         }
         self.played = true;
-        let cmd = if self.track < 0 {
-            "cd stop\n".to_string()
-        } else {
-            format!("cd play {}\n", self.track)
-        };
-        if let Some(slot) = activator.and_then(|a| player_slot(g, eng, a)) {
-            eng.stufftext(slot as u8, &cmd);
-        } else {
-            for slot in 0..eng.max_clients() {
-                if g.players[usize::from(slot)].is_some() {
-                    eng.stufftext(slot, &cmd);
-                }
+        // Retail `PlayCDTrack` (`mp.dll 0x100b41a0..0x100b423a`): targets `INDEXENT(1)` (slot 0),
+        // enforces `-1..=30`, sends `"cd stop\n"` for `-1` or `"cd play %3d\n"` for `0..=30`.
+        if g.players.first().is_some_and(Option::is_some) {
+            if !(-1..=30).contains(&self.track) {
+                tracing::warn!("TriggerCDAudio - Track {} out of range", self.track);
+            } else if self.track == -1 {
+                eng.stufftext(0, "cd stop\n");
+            } else {
+                eng.stufftext(0, &format!("cd play {:3}\n", self.track));
             }
         }
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = SOLID_NOT;
-        }
+        eng.remove_entity(id);
     }
 }
 
@@ -1028,17 +1054,57 @@ impl GameEntity for TriggerCdAudio {
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         self.track = key_str(keys, "health").map_or(-1, atoi);
+        self.radius = key_str(keys, "radius").map_or(0.0, atof);
         self.played = false;
         if self.class == "trigger_cdaudio" {
             spawn_brush_trigger(eng, id)
         } else {
+            // Retail `CTargetCDAudio::Spawn` (`mp.dll 0x100b4d90..0x100b4dde`):
+            // `SOLID_NOT`, `MOVETYPE_NONE`, and if `radius > 0` schedule `Think` in 1.0 s.
+            let next = eng.time() + 1.0;
+            if let Some(v) = eng.ent_mut(id) {
+                v.solid = SOLID_NOT;
+                v.movetype = MOVETYPE_NONE;
+                v.scale = self.radius;
+                if self.radius > 0.0 {
+                    v.nextthink = next;
+                }
+            }
             true
+        }
+    }
+
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.class != "target_cdaudio" || self.played {
+            return;
+        }
+        // Retail `CTargetCDAudio::Think` (`mp.dll 0x100b53e0..0x100b54a8`): checks `INDEXENT(1)`
+        // every 0.5 s and triggers when Euclidean distance `<= radius`.
+        if eng.max_clients() == 0 {
+            return;
+        }
+        let next = eng.time() + 0.5;
+        if let Some(v) = eng.ent_mut(id) {
+            v.nextthink = next;
+        }
+        if g.players.first().is_none_or(Option::is_none) {
+            return;
+        }
+        let p0 = eng.client_edict(0);
+        let (Some(p_origin), Some(my_origin)) = (
+            eng.ent(p0).map(|v| v.origin),
+            eng.ent(id).map(|v| v.origin),
+        ) else {
+            return;
+        };
+        if (p_origin - my_origin).length() <= self.radius {
+            self.play(g, eng, id);
         }
     }
 
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
         if self.class == "trigger_cdaudio" && player_slot(g, eng, other).is_some() {
-            self.play(g, eng, id, Some(other));
+            self.play(g, eng, id);
         }
     }
 
@@ -1047,12 +1113,12 @@ impl GameEntity for TriggerCdAudio {
         g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        activator: Option<EdictId>,
+        _activator: Option<EdictId>,
         _caller: Option<EdictId>,
         _use_type: UseType,
         _value: f32,
     ) {
-        self.play(g, eng, id, activator);
+        self.play(g, eng, id);
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
