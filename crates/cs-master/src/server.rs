@@ -794,7 +794,7 @@ mod tests {
 
         // Register 3 cstrike/de_dust2 servers (will span 2 pages with max_per_page = 2)
         // plus 1 czero server.
-        let (sock1, addr1, ch1) = register_udp_server(udp_addr, "cstrike", "de_dust2", "10", &[]);
+        let (sock1, addr1, _) = register_udp_server(udp_addr, "cstrike", "de_dust2", "10", &[]);
         let (_sock2, addr2, _) = register_udp_server(udp_addr, "cstrike", "de_dust2", "5", &[]);
         let (_sock3, addr3, _) = register_udp_server(udp_addr, "cstrike", "de_dust2", "1", &[]);
         let (_sock4, addr4, _) = register_udp_server(udp_addr, "czero", "de_inferno", "2", &[]);
@@ -848,20 +848,21 @@ mod tests {
         let resp_413 = http_get(http_addr, &huge_req);
         assert!(resp_413.starts_with("HTTP/1.1 413 Payload Too Large\r\n"));
 
-        // GAP-045: a bare `b\n` is ignored; only `b\n<challenge>` removes the entry.
-        sock1
-            .send_to(&encode_heartbeat_shutdown(None), udp_addr)
+        // GAP-045: `b\n` from a stranger's address is ignored.
+        let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+        stranger
+            .send_to(&encode_heartbeat_shutdown(), udp_addr)
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert!(
             query_master_servers(udp_addr, REGION_ALL, "", Duration::from_secs(1))
                 .unwrap()
                 .contains(&addr1),
-            "an unauthenticated shutdown must not remove the server"
+            "a shutdown from another address must not remove the server"
         );
-        // Shutdown server 1 via `b\n<challenge>`.
+        // Shutdown server 1 via `b\n` from its own address.
         sock1
-            .send_to(&encode_heartbeat_shutdown(Some(ch1)), udp_addr)
+            .send_to(&encode_heartbeat_shutdown(), udp_addr)
             .unwrap();
         wait_until(|| {
             query_master_servers(udp_addr, REGION_ALL, "", Duration::from_secs(1))

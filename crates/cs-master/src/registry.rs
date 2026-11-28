@@ -53,9 +53,6 @@ pub struct MasterEntry {
     pub app_id: u32,
     pub gametype: Vec<String>,
     pub last_heartbeat: f64,
-    /// The challenge of the last accepted update: the proof a later `b\n<challenge>`
-    /// shutdown must carry (0 when the update carried none).
-    pub shutdown_token: u32,
 }
 
 impl MasterEntry {
@@ -111,7 +108,6 @@ impl MasterEntry {
             app_id,
             gametype,
             last_heartbeat: now_secs,
-            shutdown_token: info.challenge.unwrap_or(0),
         }
     }
 }
@@ -605,15 +601,12 @@ impl MasterRegistry {
                 self.entries.insert(addr, entry);
                 Ok(None)
             }
-            HeartbeatPacket::Shutdown { challenge } => {
-                // A UDP source address can be forged, so a shutdown is honoured only with
-                // the token the server's last accepted update carried; anything else is
-                // dropped (the entry then simply expires with its TTL).
-                let authentic = challenge.is_some_and(|c| {
-                    c != 0 && self.entries.get(&addr).is_some_and(|e| e.shutdown_token == c)
-                });
-                if authentic {
-                    self.entries.remove(&addr);
+            HeartbeatPacket::Shutdown => {
+                // Retail master semantics: `b\n` is address-bound. It removes the entry of
+                // exactly the IP:port it came from and only if that server is registered;
+                // a datagram from any other address (or an unknown one) changes nothing,
+                // not even the outstanding challenge of someone else.
+                if self.entries.remove(&addr).is_some() {
                     self.challenges.remove(&addr);
                     Ok(None)
                 } else {
@@ -815,40 +808,37 @@ mod tests {
         ));
 
         // Shutdown removes the entry.
-        assert!(reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(None), 12.0).is_err());
-        assert_eq!(reg.len(), 1, "a bare b\n cannot remove an entry");
-        let token = reg.get(&s1).unwrap().shutdown_token;
-        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(Some(token)), 12.0)
+        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(), 12.0)
             .unwrap();
         assert!(reg.is_empty());
     }
 
     #[test]
-    fn gap_045_unauthenticated_or_forged_shutdown_never_removes_an_entry() {
+    fn gap_045_shutdown_is_bound_to_the_registered_servers_exact_address() {
         let mut reg = MasterRegistry::default();
         let s1 = addr(1, 27015);
+        let s2 = addr(2, 27015);
         register_server(&mut reg, s1, 10.0, &[]);
-        let token = reg.get(&s1).unwrap().shutdown_token;
-        assert_ne!(token, 0);
-        // Bare b\n, a wrong token and token 0 from the right address: all refused.
-        for bad in [None, Some(token.wrapping_add(1)), Some(0)] {
+        register_server(&mut reg, s2, 10.0, &[]);
+        // Another IP, the same IP on another port, or an unregistered address: nothing changes.
+        for other in [addr(3, 27015), addr(1, 27016), addr(2, 27014)] {
             assert!(
-                reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(bad), 11.0)
+                reg.handle_heartbeat(other, &encode_heartbeat_shutdown(), 11.0)
                     .is_err()
             );
-            assert!(reg.get(&s1).is_some(), "{bad:?} must not deregister");
+            assert_eq!(reg.len(), 2, "{other} must not deregister anyone");
         }
-        // The right token from another source address does not either.
-        let other = addr(2, 27015);
-        assert!(
-            reg.handle_heartbeat(other, &encode_heartbeat_shutdown(Some(token)), 11.0)
-                .is_err()
-        );
-        assert!(reg.get(&s1).is_some());
-        // The token of the server itself works exactly once.
-        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(Some(token)), 12.0)
+        // An outstanding challenge of a third party survives a stranger's `b\n`.
+        let third = addr(4, 27015);
+        let ch = reg.issue_challenge(third, 11.0);
+        let _ = reg.handle_heartbeat(addr(5, 27015), &encode_heartbeat_shutdown(), 11.5);
+        assert!(reg.get(&s1).is_some() && reg.get(&s2).is_some());
+        let upd = encode_heartbeat_update(&[("protocol", "48"), ("challenge", &ch.to_string())]);
+        assert!(reg.handle_heartbeat(third, &upd, 12.0).is_ok());
+        // The server itself, from its own address, leaves; the other stays.
+        reg.handle_heartbeat(s1, &encode_heartbeat_shutdown(), 12.0)
             .unwrap();
-        assert!(reg.get(&s1).is_none());
+        assert!(reg.get(&s1).is_none() && reg.get(&s2).is_some());
     }
 
     #[test]
