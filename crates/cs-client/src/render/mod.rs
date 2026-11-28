@@ -50,8 +50,8 @@ use crate::render::lighting::{GpuLightsUniform, TextureFilterMode, TextureUpload
 use crate::render::mdl_renderer::{DEFAULT_SKY_VEC, MdlPassParams, MdlRenderer, StudioInstance};
 use crate::render::rtx::{RtxConfig, RtxFrameParams, RtxRenderer};
 use crate::render::scene::{
-    DrawLists, EntRenderMode, FxFadeTracker, ModelKind, ModelRegistry, SceneFrame, StudioDraw,
-    build_draw_lists_tracked, collect_opaque_brush_colliders,
+    DrawLists, FxFadeTracker, ModelKind, ModelRegistry, SceneFrame, StudioDraw,
+    build_draw_lists_tracked,
 };
 use crate::render::skybox::SkyboxRenderer;
 use crate::render::sprite_renderer::{SpritePassParams, SpriteRenderer};
@@ -1915,12 +1915,6 @@ impl Renderer {
                         fog: settings.fog,
                         time_sec: settings.time_sec,
                     };
-                    let brush_colliders =
-                        if lists.sprites.iter().any(|d| d.mode == EntRenderMode::Glow) {
-                            collect_opaque_brush_colliders(&frame.entities, &self.models)
-                        } else {
-                            Vec::new()
-                        };
                     prepared_sprites = Some(self.sprites.prepare_from_registry(
                         &self.device,
                         &self.queue,
@@ -1929,8 +1923,6 @@ impl Renderer {
                         &self.models,
                         &frame.view,
                         &spr_params,
-                        self.world_collision.as_ref(),
-                        &brush_colliders,
                     ));
                 }
             }

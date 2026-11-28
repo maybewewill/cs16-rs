@@ -22,6 +22,7 @@
 
 use std::collections::VecDeque;
 
+use cs_proto48::event::EventArgs;
 use cs_proto48::tempent::TempEffect;
 use glam::Vec3;
 
@@ -105,6 +106,8 @@ pub enum RenderMode {
 /// `kRenderFx*` values the recipes use.
 pub mod renderfx {
     pub const NONE: u8 = 0;
+    /// `kRenderFxFadeSlow`.
+    pub const FADE_SLOW: u8 = 5;
     pub const NO_DISSIPATION: u8 = 7;
     pub const CLAMP_MIN_SCALE: u8 = 21;
 }
@@ -265,6 +268,76 @@ pub struct TempEnt {
     /// A ParticleMan smoke grenade puff (`CPartSmokeGrenade`): moved and faded by its own
     /// retail think instead of the generic temp entity motion.
     pub smoke: Option<SmokePuff>,
+    /// A smoke sprite made by client.dll `sub_100017D0`: grows or drifts by its own retail
+    /// callback (`0x10003240`, `0x10002FB0`, `0x10003030`) and turns on a world hit
+    /// (`0x10002DC0`).
+    pub retail_puff: Option<RetailPuff>,
+}
+
+/// The `a8` kinds of client.dll `sub_100017D0` (the smoke sprite maker the `createsmoke` and
+/// the bullet smoke effects share).
+pub mod puff_kind {
+    /// `black_smoke1..4.spr` (also the `createsmoke` follow-up when `a8 == 0`).
+    pub const BLACK_SMOKE_SLOW: u8 = 0;
+    /// `black_smoke1..4.spr` capped at scale 1 (the `createsmoke` ticks).
+    pub const BLACK_SMOKE: u8 = 1;
+    /// `wall_puff1..4.spr`.
+    pub const WALL_PUFF: u8 = 2;
+    /// `pistol_smoke1..2.spr`.
+    pub const PISTOL_SMOKE: u8 = 3;
+    /// `rifle_smoke1..3.spr`.
+    pub const RIFLE_SMOKE: u8 = 4;
+}
+
+/// The arguments of client.dll `sub_100017D0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetailSmoke {
+    /// `a1`.
+    pub origin: Vec3,
+    /// `a2`: the direction the velocity is taken from.
+    pub direction: Vec3,
+    /// `a3`: the speed multiplier (a random `0..=5` is added when it is not zero).
+    pub speed: i32,
+    /// `a4`: the scale before the random `0..0.5` share is added.
+    pub scale: f32,
+    /// `a5..a7`: the grey.
+    pub grey: u8,
+    /// `a8`: a [`puff_kind`].
+    pub kind: u8,
+    /// `a9`: a velocity the sprite inherits (0.9 of x and y, 0.5 of z).
+    pub base_velocity: Option<Vec3>,
+    /// `a10`: the wobbling callback.
+    pub wobble: bool,
+    /// `a11`: the animation rate.
+    pub framerate: f32,
+}
+
+/// What the per-frame callback and the hit callback of a [`puff_kind`] sprite need.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetailPuff {
+    /// The `a8` kind.
+    pub kind: u8,
+    /// `+352`: the scale a black smoke sprite grows towards.
+    pub max_scale: f32,
+    /// `a10`: the callback `0x10003030` (sideways wobble) instead of `0x10002FB0`.
+    pub wobble: bool,
+}
+
+/// The globals `0x10003030` keeps between frames: `dword_10109A40/44` (how fast the sprite is
+/// pushed sideways) and `dword_100EB000/04` (which way, `1` or `0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PuffWobble {
+    amount: [f32; 2],
+    dir: [i32; 2],
+}
+
+impl Default for PuffWobble {
+    fn default() -> Self {
+        Self {
+            amount: [0.0; 2],
+            dir: [1, 1],
+        }
+    }
 }
 
 /// The state of one `CPartSmokeGrenade` puff (client.dll `0x1006a0c0` creates it, `0x1006a540`
@@ -324,6 +397,7 @@ impl TempEnt {
             late_fade: None,
             round_scoped: false,
             smoke: None,
+            retail_puff: None,
             bounces: 0,
             last_hit_sound: f64::NEG_INFINITY,
             client_entity: 0,
@@ -594,6 +668,8 @@ pub struct TempEnts {
     pub missing_models: u32,
     /// The smoke settings of the last burst, for the second ring a puff spawns later.
     smoke_cfg: SmokeCloudConfig,
+    /// The wobble globals of client.dll `0x10003030`.
+    puff_wobble: PuffWobble,
 }
 
 impl Default for TempEnts {
@@ -617,6 +693,7 @@ impl TempEnts {
             active: Vec::new(),
             capacity,
             smoke_cfg: SmokeCloudConfig::default(),
+            puff_wobble: PuffWobble::default(),
             effects: VecDeque::new(),
             overflows: 0,
             missing_models: 0,
@@ -736,8 +813,8 @@ impl TempEnts {
                 t.hit_sound = bounce::SHELL;
                 t.angular_velocity = Vec3::new(
                     rng.float(-512.0, 511.0),
-                    rng.float(-255.0, 255.0),
-                    rng.float(-255.0, 255.0),
+                    rng.float(-256.0, 255.0),
+                    rng.float(-256.0, 255.0),
                 );
                 t.flags |= ftent::ROTATE;
             }
@@ -745,8 +822,8 @@ impl TempEnts {
                 t.hit_sound = bounce::SHOTSHELL;
                 t.angular_velocity = Vec3::new(
                     rng.float(-512.0, 511.0),
-                    rng.float(-255.0, 255.0),
-                    rng.float(-255.0, 255.0),
+                    rng.float(-256.0, 255.0),
+                    rng.float(-256.0, 255.0),
                 );
                 t.flags |= ftent::ROTATE | ftent::SLOWGRAVITY;
             }
@@ -1053,94 +1130,203 @@ impl TempEnts {
         }
     }
 
-    /// Sustains a smoke grenade cloud on follow-up `SG_Smoke` ticks (`EventFx::CreateSmoke {
-    /// first: false }`, emitted at 1 Hz for 21s by `CGrenade::SG_Smoke`).
+    /// `events/createsmoke.sc` for every event whose `iparam2 != 1` (the 1 Hz `SG_Smoke` ticks
+    /// send `iparam2 = 4`): client.dll `0x100032A0` from `0x100032C6` on. With the hardware
+    /// renderer (`dword_1012EA18()` true, which gates the burst too) it makes two black smoke
+    /// sprites through `sub_100017D0`:
     ///
-    /// Anchors supplemental `gas_puff_01.spr` billboards around the detonation center (`angles`
-    /// when non-zero, otherwise `origin`), drifting along `(drift_x, drift_y)` within the ~130u
-    /// cloud volume while strictly honoring `max_smokepuffs` and `fastsprites`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_smoke_puff_tick(
+    /// 1. at the event origin, drifting along `(fparam1, fparam2, iparam1 / 100)`, speed
+    ///    `(int)RANDOM_FLOAT(5, 10)`, scale 1.0, kind 1, animated at 25 fps;
+    /// 2. the same origin, the drift turned by 15 degrees and scaled by 0.75, speed
+    ///    `(int)RANDOM_FLOAT(2, 5)`, scale 1.2, kind 1, animated at 20 fps.
+    ///
+    /// Both use one grey, `RANDOM_LONG(155, 175)`.
+    pub fn spawn_smoke_follow_up(
         &mut self,
-        origin: Vec3,
-        detonate_origin: Vec3,
-        drift_xy: [f32; 2],
+        args: &EventArgs,
         cfg: SmokeCloudConfig,
         world: &dyn FxWorld,
         rng: &mut FxRandom,
         now: f64,
     ) {
-        let active_puffs = self.active_smoke_puff_count();
-        let budget = cfg.max_smokepuffs.saturating_sub(active_puffs);
-        let desired = match cfg.fastsprites {
-            0 => 2usize,
-            1 => 1usize,
-            _ => 1usize,
-        };
-        let spawn_count = desired.min(budget);
-        if spawn_count == 0 {
-            return;
+        self.smoke_cfg = cfg;
+        let origin = args.origin;
+        let drift = Vec3::new(args.fparam1, args.fparam2, args.iparam1 as f32 / 100.0);
+        let grey = rng.long(155, 175) as u8;
+        let speed = rng.float(5.0, 10.0) as i32;
+        self.spawn_retail_smoke(
+            RetailSmoke {
+                origin,
+                direction: drift,
+                speed,
+                scale: 1.0,
+                grey,
+                kind: puff_kind::BLACK_SMOKE,
+                base_velocity: None,
+                wobble: true,
+                framerate: 25.0,
+            },
+            cfg,
+            world,
+            rng,
+            now,
+        );
+        // `qword_100BFC70` = 0.2618 rad (15 degrees), `qword_100BFCA8` = 0.75.
+        let (sin, cos) = (15.0f64.to_radians()).sin_cos();
+        let (fx, fy) = (f64::from(drift.x), f64::from(drift.y));
+        let turned = Vec3::new(
+            ((fx * cos - fy * sin) * 0.75) as f32,
+            ((fx * sin + fy * cos) * 0.75) as f32,
+            drift.z * 0.75,
+        );
+        let speed = rng.float(2.0, 5.0) as i32;
+        self.spawn_retail_smoke(
+            RetailSmoke {
+                origin,
+                direction: turned,
+                speed,
+                scale: 1.2,
+                grey,
+                kind: puff_kind::BLACK_SMOKE,
+                base_velocity: None,
+                wobble: true,
+                framerate: 20.0,
+            },
+            cfg,
+            world,
+            rng,
+            now,
+        );
+    }
+
+    /// The live smoke sprites `sub_100017D0` tracks (`dword_10106538`).
+    pub fn active_retail_smoke_count(&self) -> usize {
+        self.active
+            .iter()
+            .filter(|t| t.retail_puff.is_some())
+            .count()
+    }
+
+    /// client.dll `sub_100017D0`: one smoke sprite. `max_smokepuffs` stands for the cap
+    /// `dword_1010653C` the retail list is checked against; the only kind that ignores a full
+    /// list is `0`. Returns whether a sprite was made.
+    pub fn spawn_retail_smoke(
+        &mut self,
+        spec: RetailSmoke,
+        cfg: SmokeCloudConfig,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+        now: f64,
+    ) -> bool {
+        if spec.kind != puff_kind::BLACK_SMOKE_SLOW
+            && self.active_retail_smoke_count() >= cfg.max_smokepuffs
+        {
+            return false;
         }
-        let center = if detonate_origin != Vec3::ZERO {
-            detonate_origin
-        } else {
-            origin
-        };
-        let base_scale = match cfg.fastsprites {
-            0 => 2.9,
-            1 => 3.6,
-            _ => 4.4,
-        };
-        let (grey_lo, grey_hi) = if cfg.light_smoke {
-            (160, 195)
-        } else {
-            (100, 145)
-        };
-        let dir = Vec3::new(drift_xy[0], drift_xy[1], 0.0);
-        for _ in 0..spawn_count {
-            let angle = rng.float(0.0, std::f32::consts::TAU);
-            let dist = rng.float(10.0, 78.0);
-            let org = Vec3::new(
-                center.x + angle.cos() * dist + dir.x * 4.0,
-                center.y + angle.sin() * dist + dir.y * 4.0,
-                center.z + rng.float(16.0, 56.0),
-            );
-            let c = rng.long(grey_lo, grey_hi) as u8;
-            let grey = [c, c, c];
-            let velocity = Vec3::new(
-                dir.x.clamp(-12.0, 12.0) + rng.float(-4.0, 4.0),
-                dir.y.clamp(-12.0, 12.0) + rng.float(-4.0, 4.0),
-                rng.float(0.0, 3.0),
-            );
-            let Some(t) = self.alloc(org, ModelRef::Client(GAS_PUFF_SPRITE), world, now) else {
-                return;
-            };
-            if cfg.fastsprites >= 2 {
-                t.flags |= ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
-                t.frame = 0.0;
-                t.framerate = 0.0;
-            } else {
-                t.flags |= ftent::SPRANIMATELOOP | ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
-                t.frame = rng.long(0, t.frame_max as i32) as f32;
-                t.framerate = if cfg.fastsprites == 0 { 2.0 } else { 0.0 };
-            }
-            t.flags &= !ftent::NOMODEL;
-            // Sustain thick cloud across the 25s lifetime without outliving the grenade long after.
-            t.die = now + 18.0;
-            t.late_fade = Some((now + 13.0, 51.0));
-            t.render_amt = 255.0;
-            t.base_render_amt = 255.0;
-            t.render_mode = RenderMode::TransAlpha;
-            t.render_color = grey;
-            t.scale = base_scale
-                + if cfg.fastsprites == 0 {
-                    rng.float(-0.25, 0.3)
+        const WALL_PUFFS: [&str; 4] = [
+            "sprites/wall_puff1.spr",
+            "sprites/wall_puff2.spr",
+            "sprites/wall_puff3.spr",
+            "sprites/wall_puff4.spr",
+        ];
+        const BLACK_SMOKES: [&str; 4] = [
+            "sprites/black_smoke1.spr",
+            "sprites/black_smoke2.spr",
+            "sprites/black_smoke3.spr",
+            "sprites/black_smoke4.spr",
+        ];
+        const RIFLE_SMOKES: [&str; 3] = [
+            "sprites/rifle_smoke1.spr",
+            "sprites/rifle_smoke2.spr",
+            "sprites/rifle_smoke3.spr",
+        ];
+        let sprite: &'static str = match spec.kind {
+            puff_kind::WALL_PUFF => WALL_PUFFS[rng.long(0, 3) as usize],
+            puff_kind::BLACK_SMOKE_SLOW | puff_kind::BLACK_SMOKE => {
+                let pick = BLACK_SMOKES[rng.long(0, 3) as usize];
+                if cfg.fastsprites > 1 {
+                    "sprites/fast_wallpuff1.spr"
                 } else {
-                    0.0
-                };
-            t.velocity = velocity;
-            t.round_scoped = true;
+                    pick
+                }
+            }
+            puff_kind::PISTOL_SMOKE => {
+                if rng.long(0, 1) == 0 {
+                    "sprites/pistol_smoke2.spr"
+                } else {
+                    "sprites/pistol_smoke1.spr"
+                }
+            }
+            puff_kind::RIFLE_SMOKE => RIFLE_SMOKES[rng.long(0, 2) as usize],
+            _ => return false,
+        };
+        let Some(t) = self.alloc(spec.origin, ModelRef::Client(sprite), world, now) else {
+            return false;
+        };
+        // `R_DefaultSprite( origin, sprite, framerate )`, then `flags |= 0x80020`.
+        t.flags &= !ftent::NOMODEL;
+        t.flags |= ftent::SPRANIMATE | ftent::CLIENTCUSTOM | ftent::COLLIDEWORLD;
+        let framerate = if spec.framerate == 0.0 {
+            10.0
+        } else {
+            spec.framerate
+        };
+        t.framerate = framerate;
+        t.die = now + f64::from(t.frame_max as f32 / framerate);
+        t.frame = 0.0;
+        t.scale = spec.scale + rng.float(0.0, spec.scale * 0.5);
+        let mut max_scale = 0.0;
+        if spec.kind < puff_kind::WALL_PUFF {
+            match cfg.fastsprites {
+                0 => {
+                    t.render_mode = RenderMode::TransAlpha;
+                    t.render_amt = 200.0;
+                }
+                1 => {
+                    t.render_mode = RenderMode::TransAdd;
+                    t.render_amt = 200.0;
+                }
+                _ => t.render_mode = RenderMode::Normal,
+            }
+            max_scale = if spec.kind == puff_kind::BLACK_SMOKE {
+                1.0
+            } else {
+                8.5
+            };
+            if cfg.fastsprites > 1 {
+                max_scale -= 3.0;
+            }
+        } else {
+            t.render_mode = RenderMode::TransAdd;
+            t.render_amt = 150.0;
+            t.render_fx = renderfx::FADE_SLOW;
         }
+        t.base_render_amt = t.render_amt;
+        t.render_color = [spec.grey; 3];
+        t.round_scoped = true;
+        t.retail_puff = Some(RetailPuff {
+            kind: spec.kind,
+            max_scale,
+            wobble: spec.wobble,
+        });
+        let speed = if spec.speed != 0 {
+            spec.speed + rng.long(0, 5)
+        } else {
+            spec.speed
+        };
+        // The velocity is only set when every component of the direction differs from the
+        // origin's (three nested compares in the original).
+        let (o, d) = (spec.origin, spec.direction);
+        if o.x != d.x && o.y != d.y && o.z != d.z {
+            let mut velocity = d * speed as f32;
+            if let Some(base) = spec.base_velocity {
+                velocity.x += base.x * 0.9;
+                velocity.y += base.y * 0.9;
+                velocity.z += base.z * 0.5;
+            }
+            t.velocity = velocity;
+        }
+        true
     }
 
     /// `R_DefaultSprite`: an animated sprite that dies at the end of its animation.
@@ -1275,6 +1461,8 @@ impl TempEnts {
                     s.rng.float(-96.0, 95.0),
                     s.rng.float(-32.0, 95.0),
                 );
+                // hw.dll `R_BloodSprite` (`0x101b13b0`) really calls `RandomFloat(-256, -255)`
+                // for the three avelocity components (GAP-120: not a typo of ours).
                 let avelocity = Vec3::new(
                     s.rng.float(-256.0, -255.0),
                     s.rng.float(-256.0, -255.0),
@@ -1557,7 +1745,9 @@ impl TempEnts {
                     color: *color,
                     count: *count,
                 }));
-                // The light of the original sets no colour (assumption: it stays black).
+                // hw.dll `0x101afaa0` (TE_EXPLOSION2): `R_AllocDlight(0)` zeroes the 0x28 byte
+                // struct (`0x101a0fc0`) and the case writes only origin, radius 350, die
+                // `time + 0.5` and decay 300: the light is black in retail too (GAP-120).
                 self.push_effect(RenderEffect::Light(DynamicLight {
                     key: 0,
                     entity_light: false,
@@ -2387,6 +2577,7 @@ impl TempEnts {
         let gravity = if gravity.is_finite() { gravity } else { 800.0 };
         let mut emitted: Vec<RenderEffect> = Vec::new();
         let mut second_rings: Vec<Vec3> = Vec::new();
+        let wobble = &mut self.puff_wobble;
         self.active.retain_mut(|t| {
             if t.smoke.is_some() {
                 return smoke_think(t, time, dt, world, &mut second_rings);
@@ -2404,6 +2595,9 @@ impl TempEnts {
                         return false;
                     }
                 }
+            }
+            if let Some(puff) = t.retail_puff {
+                puff_callback(t, puff, wobble, rng);
             }
             if t.has(ftent::ROTATE) {
                 t.angles += t.angular_velocity * dt;
@@ -2494,6 +2688,70 @@ fn smoke_think(
     true
 }
 
+/// The per-frame callbacks of a `sub_100017D0` sprite: `0x10003240` (black smoke) and
+/// `0x10002FB0` / `0x10003030` (the other kinds).
+fn puff_callback(t: &mut TempEnt, puff: RetailPuff, wobble: &mut PuffWobble, rng: &mut FxRandom) {
+    if puff.kind < puff_kind::WALL_PUFF {
+        // `0x10003240`: a sprite at 75 or more loses one point one frame in ten; the scale
+        // grows by 1/40 until it reaches `+352`.
+        if t.render_amt >= 75.0 && rng.long(0, 9) == 0 {
+            t.render_amt -= 1.0;
+        }
+        if puff.max_scale > t.scale {
+            t.scale += t.scale / 40.0;
+        }
+        return;
+    }
+    let frame = t.frame;
+    if frame > 7.0 {
+        t.velocity.x *= 0.97;
+        t.velocity.y *= 0.97;
+        t.velocity.z = (t.velocity.z * 0.97 + 0.7).min(70.0);
+    }
+    if !puff.wobble || frame <= 6.0 {
+        return;
+    }
+    for axis in 0..2 {
+        let step = |amount: &mut f32| {
+            *amount += 0.075;
+            if *amount > 5.0 {
+                *amount = 5.0;
+            }
+            *amount
+        };
+        let push = match wobble.dir[axis] {
+            1 => step(&mut wobble.amount[axis]),
+            0 => -step(&mut wobble.amount[axis]),
+            _ => continue,
+        };
+        if axis == 0 {
+            t.velocity.x += push;
+        } else {
+            t.velocity.y += push;
+        }
+    }
+    // The y axis is rolled first, then x.
+    for axis in [1usize, 0] {
+        if rng.long(0, 9) == 0 && wobble.amount[axis] > 3.0 {
+            wobble.amount[axis] = 0.0;
+            wobble.dir[axis] = 1 - wobble.dir[axis];
+        }
+    }
+}
+
+/// client.dll `0x10002DC0`, the hit callback of a `sub_100017D0` sprite: the speed (at most
+/// 2000, times 1.5) goes along `(u x N) x N`, that is minus the part of the direction that runs
+/// along the surface.
+fn puff_hit_velocity(velocity: Vec3, normal: Vec3) -> Vec3 {
+    let speed = velocity.length();
+    if speed == 0.0 {
+        return Vec3::ZERO;
+    }
+    let u = velocity / speed;
+    let c = u.cross(normal);
+    c.cross(normal) * (speed.min(2000.0) * 1.5)
+}
+
 /// Seconds before `die` over which `FTENT_FADEOUT` ramps the opacity to 0 (ours).
 pub const FADE_WINDOW: f64 = 0.5;
 /// The share of speed a shell keeps in a bounce (ours).
@@ -2574,9 +2832,13 @@ fn step_motion(
         t.die = time;
         return;
     }
+    let before_hit = t.velocity;
     let into = t.velocity.dot(normal);
     let reflected = t.velocity - normal * (2.0 * into);
     t.velocity = reflected * t.bounce_factor.max(0.0);
+    if t.retail_puff.is_some() {
+        t.velocity = puff_hit_velocity(before_hit, hit.normal);
+    }
     t.angular_velocity *= t.bounce_factor.clamp(0.0, 1.0);
     t.bounces += 1;
     play_hit_sound(t, impact_speed, time, rng, sounds);
@@ -3406,6 +3668,342 @@ mod tests {
             gap_118_step(&mut ents, &mut rng, t, 0.05);
         }
         assert_eq!(ents.active_smoke_puff_count(), 0);
+    }
+
+    fn follow_up_args() -> EventArgs {
+        EventArgs {
+            origin: Vec3::new(100.0, 200.0, 50.0),
+            fparam1: 3.0,
+            fparam2: 4.0,
+            iparam1: 250,
+            iparam2: 4,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gap_118_follow_up_tick_makes_two_black_smoke_sprites_like_sub_100017d0() {
+        let world = Floor { frames: 30 };
+        let mut ents = TempEnts::default();
+        let mut rng = FxRandom::new(11);
+        ents.spawn_smoke_follow_up(
+            &follow_up_args(),
+            SmokeCloudConfig::default(),
+            &world,
+            &mut rng,
+            5.0,
+        );
+        let puffs = ents.active();
+        assert_eq!(puffs.len(), 2);
+        let (a, b) = (&puffs[0], &puffs[1]);
+        for p in puffs {
+            let ModelRef::Client(name) = p.model else {
+                panic!("a client sprite");
+            };
+            assert!(name.starts_with("sprites/black_smoke"), "{name}");
+            // `0x100032a0`: one grey in 155..=175 for all channels and both sprites.
+            assert!((155..=175).contains(&p.render_color[0]));
+            assert_eq!(p.render_color, [p.render_color[0]; 3]);
+            assert_eq!(p.render_mode, RenderMode::TransAlpha);
+            assert_eq!(p.render_amt, 200.0);
+            assert!(p.has(ftent::SPRANIMATE | ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM));
+            assert_eq!(p.origin, Vec3::new(100.0, 200.0, 50.0));
+            assert_eq!(p.retail_puff.unwrap().kind, puff_kind::BLACK_SMOKE);
+        }
+        assert_eq!(a.render_color, b.render_color);
+        // Scales: `a4 + RANDOM_FLOAT(0, a4 / 2)`.
+        assert!((1.0..=1.5).contains(&a.scale), "{}", a.scale);
+        assert!((1.2..=1.8).contains(&b.scale), "{}", b.scale);
+        // Animation rates 25 and 20.
+        assert_eq!(a.framerate, 25.0);
+        assert_eq!(b.framerate, 20.0);
+        // First velocity: (3, 4, 2.5) * ((int)RANDOM_FLOAT(5, 10) + RANDOM_LONG(0, 5)).
+        let k = a.velocity.x / 3.0;
+        assert!((5.0..=15.0).contains(&k) && (k - k.round()).abs() < 1e-3, "{k}");
+        assert!((a.velocity.y - 4.0 * k).abs() < 1e-3 && (a.velocity.z - 2.5 * k).abs() < 1e-3);
+        // Second: the drift turned 15 degrees, times 0.75, times (int)RANDOM_FLOAT(2, 5) + 0..5.
+        let (s, c) = 15f32.to_radians().sin_cos();
+        let turned = Vec3::new(
+            (3.0 * c - 4.0 * s) * 0.75,
+            (3.0 * s + 4.0 * c) * 0.75,
+            2.5 * 0.75,
+        );
+        let k = b.velocity.x / turned.x;
+        assert!((2.0..=10.0).contains(&k) && (k - k.round()).abs() < 1e-3, "{k}");
+        assert!((b.velocity.y - turned.y * k).abs() < 1e-2);
+        assert!((b.velocity.z - turned.z * k).abs() < 1e-2);
+    }
+
+    #[test]
+    fn gap_118_kind_one_never_outgrows_its_limit_but_fades_in_steps() {
+        let world = Floor { frames: 200 };
+        let mut ents = TempEnts::default();
+        let mut rng = FxRandom::new(3);
+        ents.spawn_smoke_follow_up(
+            &follow_up_args(),
+            SmokeCloudConfig::default(),
+            &world,
+            &mut rng,
+            0.0,
+        );
+        let first = ents.active()[0].scale;
+        let mut t = 0.0;
+        for _ in 0..30 {
+            t += 0.02;
+            gap_118_step(&mut ents, &mut rng, t, 0.02);
+        }
+        let p = &ents.active()[0];
+        // The limit of a kind 1 sprite is 1.0 and the scale starts at 1.0 or more: no growth.
+        assert_eq!(p.scale, first);
+        // One point at most per frame, one frame in ten.
+        assert!(p.render_amt <= 200.0 && p.render_amt >= 200.0 - 30.0);
+    }
+
+    #[test]
+    fn gap_118_kind_zero_grows_to_8_5_and_ignores_the_list_cap() {
+        let world = Floor { frames: 200 };
+        let mut ents = TempEnts::default();
+        let mut rng = FxRandom::new(8);
+        let cfg = SmokeCloudConfig {
+            max_smokepuffs: 1,
+            ..SmokeCloudConfig::default()
+        };
+        let spec = |kind| RetailSmoke {
+            origin: Vec3::ZERO,
+            direction: Vec3::ZERO,
+            speed: 0,
+            scale: 2.0,
+            grey: 160,
+            kind,
+            base_velocity: None,
+            wobble: false,
+            framerate: 4.0,
+        };
+        assert!(ents.spawn_retail_smoke(spec(puff_kind::BLACK_SMOKE), cfg, &world, &mut rng, 0.0));
+        // The list is full: every kind but 0 is refused (`0x100017ff`).
+        assert!(!ents.spawn_retail_smoke(spec(puff_kind::BLACK_SMOKE), cfg, &world, &mut rng, 0.0));
+        assert!(!ents.spawn_retail_smoke(spec(puff_kind::WALL_PUFF), cfg, &world, &mut rng, 0.0));
+        assert!(ents.spawn_retail_smoke(
+            spec(puff_kind::BLACK_SMOKE_SLOW),
+            cfg,
+            &world,
+            &mut rng,
+            0.0
+        ));
+        let slow = ents.active()[1].clone();
+        assert_eq!(slow.retail_puff.unwrap().max_scale, 8.5);
+        let start = slow.scale;
+        gap_118_step(&mut ents, &mut rng, 0.02, 0.02);
+        let grown = ents.active()[1].scale;
+        assert!((grown - start * (1.0 + 1.0 / 40.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gap_118_other_kinds_pick_their_sprites_and_the_hit_callback_turns_the_velocity() {
+        let world = Floor { frames: 50 };
+        let mut ents = TempEnts::default();
+        let mut rng = FxRandom::new(21);
+        let cfg = SmokeCloudConfig {
+            max_smokepuffs: 500,
+            ..SmokeCloudConfig::default()
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for kind in [
+            puff_kind::WALL_PUFF,
+            puff_kind::PISTOL_SMOKE,
+            puff_kind::RIFLE_SMOKE,
+        ] {
+            for _ in 0..40 {
+                assert!(ents.spawn_retail_smoke(
+                    RetailSmoke {
+                        origin: Vec3::new(0.0, 0.0, 10.0),
+                        direction: Vec3::new(1.0, 2.0, 3.0),
+                        speed: 10,
+                        scale: 1.0,
+                        grey: 200,
+                        kind,
+                        base_velocity: Some(Vec3::new(10.0, 20.0, 30.0)),
+                        wobble: false,
+                        framerate: 35.0,
+                    },
+                    cfg,
+                    &world,
+                    &mut rng,
+                    0.0,
+                ));
+            }
+        }
+        for p in ents.active() {
+            assert_eq!(p.render_mode, RenderMode::TransAdd);
+            assert_eq!(p.render_amt, 150.0);
+            assert_eq!(p.render_fx, renderfx::FADE_SLOW);
+            let ModelRef::Client(n) = p.model else {
+                panic!()
+            };
+            names.insert(n);
+            // direction * (10 + 0..5) + base * (0.9, 0.9, 0.5)
+            let k = p.velocity.x - 9.0;
+            assert!((10.0..=15.0).contains(&k), "{k}");
+            assert!((p.velocity.y - (2.0 * k + 18.0)).abs() < 1e-3);
+            assert!((p.velocity.z - (3.0 * k + 15.0)).abs() < 1e-3);
+        }
+        let expect: std::collections::BTreeSet<&str> = [
+            "sprites/wall_puff1.spr",
+            "sprites/wall_puff2.spr",
+            "sprites/wall_puff3.spr",
+            "sprites/wall_puff4.spr",
+            "sprites/pistol_smoke1.spr",
+            "sprites/pistol_smoke2.spr",
+            "sprites/rifle_smoke1.spr",
+            "sprites/rifle_smoke2.spr",
+            "sprites/rifle_smoke3.spr",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(names, expect);
+        // `0x10002DC0`: speed * 1.5 times (u x N) x N (not normalised: sin of the angle to N).
+        let v = puff_hit_velocity(Vec3::new(100.0, 0.0, -100.0), Vec3::Z);
+        assert!((v - Vec3::new(-150.0, 0.0, 0.0)).length() < 0.01, "{v:?}");
+        assert_eq!(puff_hit_velocity(Vec3::ZERO, Vec3::Z), Vec3::ZERO);
+        // The speed is capped at 2000 before the 1.5.
+        let fast = puff_hit_velocity(Vec3::new(5000.0, 0.0, -5000.0), Vec3::Z);
+        assert!((fast.length() - 3000.0 / 2f32.sqrt()).abs() < 1.0, "{fast:?}");
+    }
+
+    #[test]
+    fn gap_118_wall_puff_callbacks_damp_after_frame_7_and_wobble_after_frame_6() {
+        let mut t = TempEnt::prepared(ModelRef::Client("sprites/wall_puff1.spr"), 30, 0.0);
+        t.frame = 8.0;
+        t.velocity = Vec3::new(100.0, 50.0, 80.0);
+        let mut wobble = PuffWobble::default();
+        let mut rng = FxRandom::new(2);
+        let plain = RetailPuff {
+            kind: puff_kind::WALL_PUFF,
+            max_scale: 0.0,
+            wobble: false,
+        };
+        puff_callback(&mut t, plain, &mut wobble, &mut rng);
+        assert!((t.velocity.x - 97.0).abs() < 1e-3 && (t.velocity.y - 48.5).abs() < 1e-3);
+        assert_eq!(t.velocity.z, 70.0);
+        t.frame = 6.5;
+        let v = t.velocity;
+        let wobbling = RetailPuff {
+            wobble: true,
+            ..plain
+        };
+        puff_callback(&mut t, wobbling, &mut wobble, &mut rng);
+        // Between frames 6 and 7 only the wobble acts: +0.075 on both axes (direction 1).
+        assert!((t.velocity.x - (v.x + 0.075)).abs() < 1e-4);
+        assert!((t.velocity.y - (v.y + 0.075)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_120_blood_sprite_drops_spin_by_the_retail_minus_256_to_minus_255() {
+        // hw.dll `R_BloodSprite` (`0x101b13b0`): `RandomFloat( -256, -255 )` for x, y and z.
+        let precache = precache_with_models(&[10, 11]);
+        let world = Floor { frames: 8 };
+        let mut sounds = SoundQueue::default();
+        let mut rng = FxRandom::new(7);
+        let mut ents = TempEnts::default();
+        for _ in 0..20 {
+            ents.spawn_effect(
+                &TempEffect::BloodSprite {
+                    position: Vec3::new(0.0, 0.0, 32.0),
+                    spray: 10,
+                    drop: 11,
+                    color: 247,
+                    scale: 12,
+                },
+                1.0,
+                &precache,
+                &world,
+                &mut rng,
+                &mut sounds,
+            );
+        }
+        let spinning: Vec<_> = ents
+            .active()
+            .iter()
+            .filter(|t| t.angular_velocity != Vec3::ZERO)
+            .collect();
+        assert!(spinning.len() > 20, "the drops carry an avelocity");
+        for t in spinning {
+            for c in [
+                t.angular_velocity.x,
+                t.angular_velocity.y,
+                t.angular_velocity.z,
+            ] {
+                assert!((-256.0..=-255.0).contains(&c), "{c}");
+            }
+        }
+    }
+
+    #[test]
+    fn gap_120_shells_spin_by_minus_256_to_255_on_y_and_z() {
+        // hw.dll `R_TempModel` (`0x101b4660`): x `RandomFloat( -512, 511 )`, y and z
+        // `RandomFloat( -256, 255 )`.
+        let world = Floor { frames: 1 };
+        let mut rng = FxRandom::new(9);
+        let mut ents = TempEnts::default();
+        for _ in 0..200 {
+            assert!(ents.spawn_temp_model(
+                Vec3::new(0.0, 0.0, 100.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                2.5,
+                ModelRef::Client("models/rshell.mdl"),
+                te_bounce::SHELL,
+                &world,
+                &mut rng,
+                0.0,
+            ));
+        }
+        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+        for t in ents.active() {
+            let a = t.angular_velocity;
+            assert!((-512.0..=511.0).contains(&a.x), "{a:?}");
+            assert!((-256.0..=255.0).contains(&a.y) && (-256.0..=255.0).contains(&a.z));
+            min_y = min_y.min(a.y);
+            max_y = max_y.max(a.y);
+        }
+        assert!(min_y < -240.0 && max_y > 240.0, "the whole range is used");
+    }
+
+    #[test]
+    fn gap_120_explosion2_light_is_the_retail_black_350_unit_light() {
+        // hw.dll case 12 of the temp entity switch (`0x101afaa0`): `R_AllocDlight( 0 )` has
+        // zeroed the colour and the case leaves it alone.
+        let precache = PrecacheTables::default();
+        let mut sounds = SoundQueue::default();
+        let mut rng = FxRandom::new(1);
+        let mut ents = TempEnts::default();
+        ents.spawn_effect(
+            &TempEffect::Explosion2 {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                color: 3,
+                count: 4,
+            },
+            10.0,
+            &precache,
+            &NoWorld,
+            &mut rng,
+            &mut sounds,
+        );
+        let lights: Vec<_> = ents
+            .take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                RenderEffect::Light(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lights.len(), 1);
+        let l = &lights[0];
+        assert_eq!(l.color, [0, 0, 0]);
+        assert_eq!(l.radius, 350.0);
+        assert_eq!(l.decay, 300.0);
+        assert!((l.die - 10.5).abs() < 1e-9);
+        assert_eq!(l.origin, Vec3::new(1.0, 2.0, 3.0));
     }
 
     #[test]

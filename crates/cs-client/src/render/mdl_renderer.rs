@@ -2415,7 +2415,7 @@ impl MdlRenderer {
             return;
         }
         self.scratch_shadow_verts.clear();
-        for s in shadows {
+        for s in shadows.iter().filter(|s| s.sprite.is_none()) {
             push_shadow_disc_vertices(s, &mut self.scratch_shadow_verts);
         }
         self.shadow_vertex_count = self.scratch_shadow_verts.len() as u32;
@@ -2946,6 +2946,8 @@ mod tests {
             normal: Vec3::Z,
             radius: 18.0,
             alpha: 0.45,
+            sprite: None,
+            quad: [Vec3::ZERO; 4],
         };
         let verts = build_shadow_disc_vertices(&shadow);
         assert_eq!(verts.len(), 24);
@@ -4044,7 +4046,7 @@ mod gap_149_bonemerge_tests {
         let bodypart = rd(&mdl, 208) as usize;
         let model_index = rd(&mdl, bodypart + 72) as usize;
         let rec: Vec<u8> = mdl[model_index..model_index + 112].to_vec();
-        while mdl.len() % 4 != 0 {
+        while !mdl.len().is_multiple_of(4) {
             mdl.push(0);
         }
         let new_index = mdl.len() as i32;

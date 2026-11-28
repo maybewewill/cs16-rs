@@ -194,6 +194,8 @@ pub struct Connection<T: PacketTransport> {
     state: ConnState,
     signon_num: u8,
     chan: Option<NetChan>,
+    /// `connect` ran at least once (`cls.servername` is set: `retry` has somewhere to go).
+    has_connected: bool,
     ctx: SvcParseContext,
     splits: SplitPacketAssembler,
     challenge: u32,
@@ -302,6 +304,7 @@ impl<T: PacketTransport> Connection<T> {
             state: ConnState::Idle,
             signon_num: 0,
             chan: None,
+            has_connected: false,
             ctx: SvcParseContext::new(),
             splits: SplitPacketAssembler::default(),
             challenge: 0,
@@ -369,11 +372,30 @@ impl<T: PacketTransport> Connection<T> {
         userinfo
     }
 
-    /// Sets up a connectionless `getchallenge` on the next [`pump`](Self::pump); only resets
-    /// the handshake state, not a previously active session.
+    /// Sets up a connectionless `getchallenge` on the next [`pump`](Self::pump). Like the
+    /// engine's `connect` (`CL_Disconnect` first) it drops whatever an earlier session left
+    /// behind: the netchannel, the other players' userinfos and the map state.
     pub fn connect(&mut self) {
+        self.has_connected = true;
+        self.chan = None;
+        self.splits = SplitPacketAssembler::default();
+        self.userinfos.clear();
+        self.forget_map();
+        self.challenge = 0;
+        self.next_send_at = f64::NEG_INFINITY;
         self.state = ConnState::AwaitChallenge;
         self.handshake_sent_at = None;
+    }
+
+    /// hw.dll `CL_Retry_f` (`0x101a5100`): `retry` runs `connect <server>` again, or says
+    /// there is nothing to retry.
+    fn retry(&mut self) {
+        if !self.has_connected {
+            self.print("Can't retry, no previous connection");
+            return;
+        }
+        self.print(format!("Commencing connection retry to {}", self.server));
+        self.connect();
     }
 
     /// Receives everything waiting, advances the state, then sends: a connectionless handshake
@@ -814,6 +836,7 @@ impl<T: PacketTransport> Connection<T> {
                     self.send_stringcmd("new");
                 }
             }
+            "retry" => self.retry(),
             "disconnect" => {
                 if !self.state.is_terminal() {
                     self.state = ConnState::Disconnected("disconnected".to_string());

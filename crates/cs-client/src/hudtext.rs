@@ -429,6 +429,22 @@ mod tests {
     }
 
     #[test]
+    fn gap_160_empty_parameters_keep_the_leading_colour_code_and_the_slot_order() {
+        // A `\x02` template whose first parameter is empty keeps its colour prefix and does not
+        // shift the later parameters into the empty slot.
+        let mut loc = LocalizationTable::default();
+        loc.insert_text("\"Tokens\"\n{\n\"Cstrike_Chat_All\" \"\x02%s1 :  %s2\"\n}");
+        assert_eq!(
+            format_saytext_with_titles("#Cstrike_Chat_All", &p(&["", "hi"]), Some(&loc), None),
+            "\x02 :  hi"
+        );
+        assert_eq!(
+            format_saytext_with_titles("\x02plain", &[], None, None),
+            "\x02plain"
+        );
+    }
+
+    #[test]
     fn resolves_game_radio_location_and_round_tokens_without_raw_placeholders() {
         let radio_loc = format_saytext_with_titles(
             "#Game_radio_location",

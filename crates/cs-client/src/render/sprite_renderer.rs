@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use cs_assets::spr::{GoldSrcSprite, SpriteType};
-use cs_pm::collision::WorldCollision;
 use cs_vfs::Vfs;
 use glam::Mat4;
 use tracing::warn;
@@ -15,8 +14,8 @@ use wgpu::util::DeviceExt;
 
 use crate::render::lighting::{TextureFilterMode, create_sampler, upload_rgba_texture_mipmapped};
 use crate::render::scene::{
-    BrushCollider, EntRenderMode, ModelRegistry, SpriteDraw, ViewBasis, glow_blend, sprite_axes,
-    sprite_quad, trace_glow_occlusion,
+    EntRenderMode, ModelRegistry, SpriteAxes, SpriteDraw, ViewBasis, glow_blend, sprite_axes,
+    sprite_quad,
 };
 
 #[repr(C)]
@@ -86,6 +85,17 @@ pub fn frame_extents(
     let left = origin_x as f32;
     let up = origin_y as f32;
     (left, left + width as f32, up, up - height as f32)
+}
+
+/// Texture coordinates for an explicit world-space quad (ground shadows), matching retail
+/// `hw.dll:0x101f4087..0x101f4102` (`TRI_QUADS`: `(0,0), (0,1), (1,1), (1,0)`).
+pub(crate) fn explicit_quad_vertices(corners: [glam::Vec3; 4]) -> [(glam::Vec3, [f32; 2]); 4] {
+    [
+        (corners[0], [0.0, 0.0]),
+        (corners[1], [0.0, 1.0]),
+        (corners[2], [1.0, 1.0]),
+        (corners[3], [1.0, 0.0]),
+    ]
 }
 
 struct GpuFrame {
@@ -545,8 +555,6 @@ impl SpriteRenderer {
         paths: &[Option<&str>],
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.prepare_iter(
             device,
@@ -555,8 +563,6 @@ impl SpriteRenderer {
             draws.iter().zip(paths.iter().copied()),
             view,
             params,
-            collision,
-            brush_colliders,
         )
     }
 
@@ -570,8 +576,6 @@ impl SpriteRenderer {
         models: &ModelRegistry,
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.prepare_iter(
             device,
@@ -582,8 +586,6 @@ impl SpriteRenderer {
                 .map(|d| (d, models.get(d.model).map(|e| e.name.as_str()))),
             view,
             params,
-            collision,
-            brush_colliders,
         )
     }
 
@@ -596,8 +598,6 @@ impl SpriteRenderer {
         items: impl Iterator<Item = (&'a SpriteDraw, Option<&'a str>)>,
         view: &ViewBasis,
         params: &SpritePassParams,
-        collision: Option<&WorldCollision>,
-        brush_colliders: &[BrushCollider],
     ) -> PreparedSprites {
         self.scratch_verts.clear();
         self.prepared_batches.clear();
@@ -605,12 +605,6 @@ impl SpriteRenderer {
 
         for (d, path) in items {
             let Some(path) = path else { continue };
-            if d.mode == EntRenderMode::Glow
-                && let Some(world) = collision
-                && trace_glow_occlusion(world, brush_colliders, view.origin, d.origin)
-            {
-                continue;
-            }
             let Some(sprite_idx) = self.ensure_loaded(device, queue, vfs, path) else {
                 continue;
             };
@@ -626,22 +620,39 @@ impl SpriteRenderer {
                 continue;
             };
             let frame = &spr.frames[frame_idx];
-            let Some(axes) = sprite_axes(spr.sprite_type, d.origin, d.angles, view) else {
-                continue;
+            let axes = if d.quad.is_some() {
+                SpriteAxes {
+                    origin: d.origin,
+                    right: glam::Vec3::X,
+                    up: glam::Vec3::Z,
+                }
+            } else {
+                let Some(axes) = sprite_axes(spr.sprite_type, d.origin, d.angles, view) else {
+                    continue;
+                };
+                axes
             };
             let mut scale = d.scale;
             let mut alpha = d.blend;
             if d.mode == EntRenderMode::Glow {
-                let (brightness_mul, scale_mul) =
-                    glow_blend((d.origin - view.origin).length(), d.renderfx);
-                alpha *= brightness_mul;
-                scale *= scale_mul;
+                // The line-of-sight trace ran once already, when the scene was built
+                // (`ViewBuilder::apply_glow_occlusion`): occluded glows never get here.
+                let glow = glow_blend((d.origin - view.origin).length(), d.renderfx, d.blend);
+                alpha *= glow.brightness;
+                if let Some(glow_scale) = glow.scale {
+                    // `R_DrawSpriteModel` (hw.dll `0x10242cb0`) takes `scale <= 0` as 1.
+                    scale = if glow_scale > 0.0 { glow_scale } else { 1.0 };
+                }
                 if alpha <= 0.01 {
                     continue;
                 }
             }
             let color = [d.color[0], d.color[1], d.color[2], alpha];
-            let quad = sprite_quad(&axes, frame.left, frame.right, frame.up, frame.down, scale);
+            let quad = match d.quad {
+                // Explicit ground shadow quad (`hw.dll:0x101f4087..0x101f4102`).
+                Some(c) => explicit_quad_vertices(c),
+                None => sprite_quad(&axes, frame.left, frame.right, frame.up, frame.down, scale),
+            };
             let first_vertex = self.scratch_verts.len() as u32;
             for i in [0usize, 1, 2, 0, 2, 3] {
                 self.scratch_verts.push(SpriteVertex {
@@ -854,6 +865,7 @@ mod tests {
                 distance_sq: 10_000.0 - (i as f32),
                 rank: 0,
                 attachment_anchor: None,
+                quad: None,
             })
             .collect();
         let paths: Vec<Option<&str>> = vec![Some("sprites/gas_puff_01.spr"); 45];
@@ -875,8 +887,6 @@ mod tests {
             &paths,
             &view,
             &params,
-            None,
-            &[],
         );
         assert_eq!(prep.sprite_count(), 45);
         assert_eq!(
@@ -1040,6 +1050,7 @@ mod gap_143_tests {
             distance_sq: 1.0,
             rank: 0,
             attachment_anchor: None,
+            quad: None,
         };
         let mut shown = |frame: f32, time: f32| {
             let params = SpritePassParams {
@@ -1060,8 +1071,6 @@ mod gap_143_tests {
                 &paths,
                 &view,
                 &params,
-                None,
-                &[],
             );
             assert_eq!(prep.sprite_count(), 1);
             renderer.prepared_batches[0].frame
@@ -1072,5 +1081,254 @@ mod gap_143_tests {
         assert_eq!(shown(1.0, 0.2), 2);
         assert_eq!(shown(1.0, 0.45), 3);
         assert_eq!(shown(1.0, 0.65), 1, "the group wraps at its full interval");
+    }
+
+    #[test]
+    fn gap_150_shadow_quad_uvs_match_retail_triapi_and_tint_black() {
+        use crate::render::scene::{ModelHandle, ModelRegistry, SceneFrame, StudioShadow, build_draw_lists};
+        use glam::Vec3;
+
+        let corners = [
+            Vec3::new(-10.0, 10.0, 1.0),
+            Vec3::new(10.0, 10.0, 1.0),
+            Vec3::new(10.0, -10.0, 1.0),
+            Vec3::new(-10.0, -10.0, 1.0),
+        ];
+        // Retail `hw.dll:0x101f4087..0x101f4102` emits UVs (0,0), (0,1), (1,1), (1,0).
+        let q = explicit_quad_vertices(corners);
+        assert_eq!(
+            [q[0].1, q[1].1, q[2].1, q[3].1],
+            [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
+        );
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let vfs = match Vfs::discover(None, cs_vfs::VfsConfig::default()) {
+                Ok(v) => v,
+                Err(err) => {
+                    if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
+                        panic!("CS16_REQUIRE_RETAIL=1 set but retail assets missing: {err}");
+                    }
+                    eprintln!("skipping retail shadow_circle.spr prepare check: {err}");
+                    return;
+                }
+            };
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let Ok(adapter) =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                }))
+            else {
+                eprintln!("no wgpu adapter: skipping GPU vertex check in gap_150");
+                return;
+            };
+            let Ok((device, queue)) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("gap150"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                        .using_resolution(adapter.limits()),
+                    ..Default::default()
+                }))
+            else {
+                return;
+            };
+
+            let reg = ModelRegistry::from_precache(&[
+                "",
+                "maps/test.bsp",
+                "sprites/shadow_circle.spr",
+            ]);
+            let sprite_h = reg.resolve(2).unwrap_or(ModelHandle(2));
+            let view = ViewBasis::from_angles(Vec3::new(0.0, 0.0, 64.0), Vec3::ZERO);
+            let lists = build_draw_lists(
+                &SceneFrame {
+                    time: 0.0,
+                    view,
+                    entities: Vec::new(),
+                    shadows: vec![StudioShadow {
+                        origin: Vec3::new(0.0, 0.0, 1.0),
+                        normal: Vec3::Z,
+                        radius: 10.0,
+                        alpha: 1.0,
+                        sprite: Some(sprite_h),
+                        quad: corners,
+                    }],
+                },
+                &reg,
+            );
+            assert_eq!(lists.sprites.len(), 1);
+            assert_eq!(lists.sprites[0].color, [0.0; 3]);
+
+            let mut renderer = SpriteRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+            let params = SpritePassParams {
+                view_proj: Mat4::IDENTITY,
+                gamma: 2.5,
+                texgamma: 2.0,
+                brightness: 0.0,
+                software_mode: false,
+                fog: None,
+                time_sec: 0.0,
+            };
+            let prep = renderer.prepare_from_registry(
+                &device,
+                &queue,
+                &vfs,
+                &lists.sprites,
+                &reg,
+                &view,
+                &params,
+            );
+            assert_eq!(prep.sprite_count(), 1);
+            assert_eq!(renderer.prepared_batches.len(), 1);
+            assert_eq!(
+                renderer.prepared_batches[0].blend,
+                SpriteBlend::AlphaNoDepthWrite
+            );
+            assert_eq!(renderer.scratch_verts.len(), 6);
+            let expected_uvs = [
+                [0.0, 0.0],
+                [0.0, 1.0],
+                [1.0, 1.0],
+                [0.0, 0.0],
+                [1.0, 1.0],
+                [1.0, 0.0],
+            ];
+            for (v, want_uv) in renderer.scratch_verts.iter().zip(expected_uvs) {
+                assert_eq!(v.color, [0.0, 0.0, 0.0, 1.0], "shadow vertex must be black");
+                assert_eq!(v.uv, want_uv, "shadow quad UV must match hw.dll:0x101f4087");
+            }
+
+            // Render the shadow quad over a white-cleared 16x16 surface through `sprite.wgsl`
+            // and verify the center pixel darkens (black shadow) rather than staying white.
+            let ndc_quad = [
+                Vec3::new(-1.0, 1.0, 0.5),
+                Vec3::new(-1.0, -1.0, 0.5),
+                Vec3::new(1.0, -1.0, 0.5),
+                Vec3::new(1.0, 1.0, 0.5),
+            ];
+            let ndc_lists = build_draw_lists(
+                &SceneFrame {
+                    time: 0.0,
+                    view,
+                    entities: Vec::new(),
+                    shadows: vec![StudioShadow {
+                        origin: Vec3::new(0.0, 0.0, 0.5),
+                        normal: Vec3::Z,
+                        radius: 1.0,
+                        alpha: 1.0,
+                        sprite: Some(sprite_h),
+                        quad: ndc_quad,
+                    }],
+                },
+                &reg,
+            );
+            let ndc_prep = renderer.prepare_from_registry(
+                &device,
+                &queue,
+                &vfs,
+                &ndc_lists.sprites,
+                &reg,
+                &view,
+                &params,
+            );
+            let size = wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            };
+            let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("gap150_color"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("gap150_depth"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("gap150_readback"),
+                size: 256 * 16,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let cview = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let dview = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("gap150_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &cview,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &dview,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                renderer.draw(&mut pass, &ndc_prep);
+            }
+            enc.copy_texture_to_buffer(
+                color_tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(16),
+                    },
+                },
+                size,
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = readback.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().expect("map shadow readback");
+            let corner = &mapped[0..4];
+            let center_off = 8 * 256 + 8 * 4;
+            let center = &mapped[center_off..center_off + 4];
+            assert_eq!(&corner[..3], &[255, 255, 255], "corner stays white (transparent)");
+            assert!(
+                center[0] < 180 && center[1] < 180 && center[2] < 180,
+                "retail shadow_circle.spr must darken white floor, got center RGB={:?}",
+                &center[..3]
+            );
+            drop(mapped);
+            readback.unmap();
+        }
     }
 }

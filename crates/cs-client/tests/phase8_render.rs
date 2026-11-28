@@ -477,8 +477,10 @@ fn sprites_all_orientations_and_glow_occlusion() {
     assert_eq!(lists.studio.len(), 0);
     assert_eq!(lists.sprites.len(), 1);
 
-    let (_, clamp_scale) = glow_blend(50.0, RENDERFX_CLAMP_MIN_SCALE);
-    assert!(clamp_scale >= 1.0);
+    // Retail has no minimum glow scale: `kRenderFxClampMinScale` falls to the plain
+    // `dist * 0.005` of hw.dll's glow block.
+    let clamp_scale = glow_blend(50.0, RENDERFX_CLAMP_MIN_SCALE, 1.0).scale;
+    assert_eq!(clamp_scale, Some(0.25));
 
     let orientations = [
         SpriteType::ParallelUpright,
