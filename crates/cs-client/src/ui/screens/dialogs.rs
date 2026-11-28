@@ -192,6 +192,78 @@ impl LoadingDialogUi {
                     );
                     draw_vgui_progress_bar(ui.painter(), bar2_r, frac, d.palette);
                 }
+                // `LoadingDialogVAC.res` / `LoadingDialogDualProgressVAC.res` (`GameUI.dll`
+                // `0x1002de06`, `0x1002ded8`): render `Divider1`, `VACImage` (`resource/icon_vac`),
+                // and `VACInfoLabel` (`#VAC_ConnectingToSecureServer`).
+                if self.vac_secure {
+                    let (fb_div, fb_img, fb_vac_lbl) = if dual {
+                        (
+                            [20.0, 168.0, 340.0, 2.0],
+                            [30.0, 190.0, 64.0, 64.0],
+                            [90.0, 180.0, 260.0, 60.0],
+                        )
+                    } else {
+                        (
+                            [20.0, 104.0, 340.0, 2.0],
+                            [30.0, 130.0, 64.0, 64.0],
+                            [90.0, 120.0, 260.0, 74.0],
+                        )
+                    };
+                    let div_r = place(rt, "Divider1", fb_div);
+                    ui.painter()
+                        .rect_filled(div_r, CornerRadius::ZERO, d.palette.control_dark_bg);
+                    paint_vgui_bevel(ui.painter(), div_r, false, d.palette);
+
+                    let vac_img_r = place(rt, "VACImage", fb_img);
+                    let raw_img = rt
+                        .doc(res_path)
+                        .and_then(|doc| doc.find("VACImage"))
+                        .map(|s| s.image.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "resource/icon_vac".to_string());
+                    let img_lower = raw_img.to_ascii_lowercase();
+                    let vac_img_path = if img_lower.ends_with(".tga")
+                        || img_lower.ends_with(".bmp")
+                        || img_lower.ends_with(".png")
+                    {
+                        raw_img
+                    } else {
+                        format!("{raw_img}.tga")
+                    };
+                    if let Some(tex) = rt.ensure_texture(ctx, d.vfs, &vac_img_path) {
+                        ui.painter().image(
+                            tex.id(),
+                            vac_img_r,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    let vac_lbl_r = place(rt, "VACInfoLabel", fb_vac_lbl);
+                    let vac_text = rt
+                        .doc_label(res_path, "VACInfoLabel", d.loc)
+                        .or_else(|| {
+                            d.loc
+                                .map(|l| l.resolve("#VAC_ConnectingToSecureServer").to_string())
+                                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                        })
+                        .unwrap_or_else(|| {
+                            "Note: This server is VAC-secured.\n\nCheating will result in a permanent ban."
+                                .to_string()
+                        });
+                    paint_tracker_label_rect(
+                        ui.painter(),
+                        rt,
+                        &tc,
+                        vac_lbl_r,
+                        &vac_text,
+                        "Default",
+                        TextAlignment::West,
+                        d.palette.base_text,
+                        true,
+                        true,
+                    );
+                }
             },
         );
         if !open || cancel_clicked {
@@ -714,10 +786,9 @@ impl DemoPlayerUi {
             runtime.load_res(v, DEMO_PLAYER_RES);
             runtime.load_res(v, "resource/DemoPlayerFileDialog.res");
         }
-        // `CDemoPlayerDialog` ctor (`0x10025720`): 464 wide; the retail dialog is 96 or 128 tall.
-        // The extra row below the transport row hosts the demo path entry (the port's
-        // stand-in for the file dialog the retail `LoadButton` opens).
-        let frame = [464.0_f32, 128.0];
+        // `CDemoPlayerDialog` ctor (`GameUI.dll` `0x100259c3..0x100259f8`): `464x96` (`0x1d0 x 0x60`)
+        // normally (`464x128` only when `IsMasterMode()` is active).
+        let frame = [464.0_f32, 96.0];
         let mut still_open = self.open;
         show_tracker_window(
             ctx,
@@ -841,24 +912,9 @@ impl DemoPlayerUi {
                     false,
                     true,
                 );
-                // `LoadButton` (12,64,24x24): uses `resource/icon_load.tga` when available; loads
-                // typed path or opens `DemoPlayerFileDialog.res` (`GameUI.dll` `0x100270da`).
+                // `LoadButton` (12,64,24x24): uses `resource/icon_load.tga` when available and
+                // unconditionally opens `DemoPlayerFileDialog.res` (`GameUI.dll` `0x100270da`).
                 let load_r = place(rt, "LoadButton", [12.0, 64.0, 24.0, 24.0]);
-                let entry_r = Rect::from_min_size(
-                    Pos2::new(origin.x + 12.0, origin.y + 96.0),
-                    Vec2::new(440.0, 24.0),
-                );
-                draw_tracker_text_entry_rect(
-                    ui,
-                    rt,
-                    &tc,
-                    "dlg_demo_path",
-                    entry_r,
-                    &mut self.selected_demo,
-                    false,
-                    false,
-                    true,
-                );
                 let load_tex = rt.ensure_texture(ctx, d.vfs, "resource/icon_load.tga");
                 let load_clicked = if let Some(t) = load_tex {
                     let resp = ui.interact(
@@ -899,17 +955,11 @@ impl DemoPlayerUi {
                     .clicked()
                 };
                 if load_clicked {
-                    let trimmed = self.selected_demo.trim().to_string();
-                    if trimmed.is_empty() {
-                        self.file_dialog_open = true;
-                        if self.available_demos.is_empty()
-                            && let Some(v) = d.vfs
-                        {
-                            self.available_demos = v.list_dir("", Some("dem"));
-                        }
-                    } else {
-                        self.load_demo(&trimmed);
-                        actions.push(DemoUiAction::Load(trimmed));
+                    self.file_dialog_open = true;
+                    if self.available_demos.is_empty()
+                        && let Some(v) = d.vfs
+                    {
+                        self.available_demos = v.list_dir("", Some("dem"));
                     }
                 }
             },
@@ -1288,6 +1338,14 @@ impl DisconnectErrorDialog {
         self.open = true;
     }
 
+    /// `CLoadingDialog::SetupControlSettingsForErrorDisplay` (`GameUI.dll` `0x1002e085`):
+    /// overrides `LoadingDialogError.res`'s `CancelButton` `"#GameUI_Cancel"` to `"#GameUI_Close"`.
+    pub fn close_button_label(loc: Option<&LocalizationTable>) -> String {
+        loc.map(|l| l.resolve("#GameUI_Close"))
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+            .map_or_else(|| "Close".to_string(), str::to_string)
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -1301,9 +1359,7 @@ impl DisconnectErrorDialog {
             runtime.load_res(v, LOADING_ERROR_RES);
         }
         let frame = runtime.doc_window_size(LOADING_ERROR_RES, [380.0, 136.0]);
-        let cancel_lbl = runtime
-            .doc_label(LOADING_ERROR_RES, "CancelButton", d.loc)
-            .unwrap_or_else(|| "Cancel".to_string());
+        let close_lbl = Self::close_button_label(d.loc);
         let mut still_open = self.open;
         let mut close = ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape));
         show_tracker_window(
@@ -1359,7 +1415,7 @@ impl DisconnectErrorDialog {
                     &tc,
                     "dlg_err_ok",
                     btn_r,
-                    &cancel_lbl,
+                    &close_lbl,
                     TextAlignment::West,
                     false,
                     true,
@@ -1665,16 +1721,51 @@ mod tests {
         let close2 = r2.iter().find(|r| (r.width(), r.height()) == (90.0, 24.0)).unwrap();
         assert_eq!(close2.min.y - mute2.min.y, 372.0 - 330.0);
 
-        // 2. LoadingDialogError.res drives DisconnectErrorDialog CancelButton size and position.
-        let err_res = r#""Resource/LoadingDialogError.res"
+        // 2. LoadingDialogError.res drives DisconnectErrorDialog CancelButton size and position,
+        //    and `SetupControlSettingsForErrorDisplay` (`GameUI.dll 0x1002e085`) overrides retail
+        //    `"#GameUI_Cancel"` to `"#GameUI_Close"` ("Close").
+        let err_res = r##""Resource/LoadingDialogError.res"
 {
     "LoadingDialog" { "ControlName" "Frame" "wide" "380" "tall" "136" }
     "InfoLabel" { "ControlName" "Label" "fieldName" "InfoLabel" "xpos" "20" "ypos" "32" "wide" "340" "tall" "62" }
-    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "280" "ypos" "96" "wide" "76" "tall" "26" "labelText" "Close" }
-}"#;
-        let run_err = |res: &str, escape: bool| -> (bool, Vec<Rect>) {
+    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "280" "ypos" "96" "wide" "76" "tall" "26" "labelText" "#GameUI_Cancel" }
+}"##;
+        let mut err_loc = LocalizationTable::default();
+        err_loc.insert_text(
+            "\"lang\"\n{\n\"Tokens\"\n{\n\"GameUI_Cancel\" \"Cancel\"\n\"GameUI_Close\" \"Close\"\n}\n}\n",
+        );
+        let d_err = DialogRenderCtx {
+            vfs: None,
+            loc: Some(&err_loc),
+            palette: d.palette,
+            steam_icon: None,
+        };
+        let collect_texts = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+                match s {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for cs in shapes {
+                walk(&cs.shape, &mut out);
+            }
+            out
+        };
+        let run_err = |res: &str, escape: bool| -> (bool, Vec<Rect>, Vec<String>) {
             let ctx = egui::Context::default();
             let mut rt = VguiRuntime::default();
+            // Force missing font so `VguiFontAtlas` emits inspectable `Shape::Text` with exact strings.
+            rt.tracker_scheme.fonts.fonts.insert(
+                "default".into(),
+                vec![cs_assets::vgui_font::SchemeFontVariant {
+                    name: "NonExistentTestFont".into(),
+                    tall: 14.0,
+                    ..Default::default()
+                }],
+            );
             rt.insert_res(LOADING_ERROR_RES, res);
             let mut dlg = DisconnectErrorDialog::default();
             dlg.trigger("Error", "Server disconnected");
@@ -1696,7 +1787,7 @@ mod tests {
                     events: if pass == 1 { ev.clone() } else { Vec::new() },
                     ..Default::default()
                 });
-                dlg.show(&ctx, &mut rt, &d);
+                dlg.show(&ctx, &mut rt, &d_err);
                 out = ctx.end_pass();
                 out.textures_delta.clear();
             }
@@ -1704,15 +1795,24 @@ mod tests {
             for cs in &out.shapes {
                 collect_rects(&cs.shape, &mut rects);
             }
-            (dlg.open, rects)
+            let texts = collect_texts(&out.shapes);
+            (dlg.open, rects, texts)
         };
-        let (still_open, er) = run_err(err_res, false);
+        let (still_open, er, err_texts) = run_err(err_res, false);
         assert!(still_open);
         assert!(
             er.iter().any(|r| (r.width(), r.height()) == (76.0, 26.0)),
             "DisconnectErrorDialog CancelButton must follow LoadingDialogError.res dimensions"
         );
-        let (after_esc, _) = run_err(err_res, true);
+        assert!(
+            err_texts.iter().any(|t| t == "Close"),
+            "DisconnectErrorDialog must override retail #GameUI_Cancel to #GameUI_Close ('Close'); got {err_texts:?}"
+        );
+        assert!(
+            !err_texts.iter().any(|t| t == "Cancel"),
+            "DisconnectErrorDialog must not display raw 'Cancel'; got {err_texts:?}"
+        );
+        let (after_esc, _, _) = run_err(err_res, true);
         assert!(!after_esc, "Escape must dismiss DisconnectErrorDialog");
 
         // 3. DemoPlayerFileDialog.res drives DemoList/LoadButton/CancelButton geometry + Escape closes.
@@ -1772,5 +1872,317 @@ mod tests {
         out2.textures_delta.clear();
         assert!(!demo.file_dialog_open, "Escape must close DemoPlayerFileDialog");
         assert!(demo.open);
+    }
+
+    /// Minimal uncompressed 4x4 32bpp TGA for headless `.res` `ImagePanel` tests.
+    fn tiny_tga_4x4() -> Vec<u8> {
+        let mut tga = vec![0u8; 18 + 4 * 4 * 4];
+        tga[2] = 2; // uncompressed true-color
+        tga[12] = 4; // width = 4
+        tga[14] = 4; // height = 4
+        tga[16] = 32; // bpp = 32
+        tga[17] = 0x28; // top-left origin + 8 alpha bits
+        for px in tga[18..].chunks_exact_mut(4) {
+            px.copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+        }
+        tga
+    }
+
+    #[test]
+    fn gap_171_vac_loading_dialog_renders_divider_vac_image_and_info_label() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
+        let vac_res = r##""Resource/LoadingDialog.res"
+{
+    "LoadingDialog" { "ControlName" "Frame" "wide" "380" "tall" "215" }
+    "InfoLabel" { "ControlName" "Label" "fieldName" "InfoLabel" "xpos" "20" "ypos" "34" "wide" "340" "tall" "24" }
+    "progress" { "ControlName" "ProgressBar" "fieldName" "Progress" "xpos" "20" "ypos" "64" "wide" "260" "tall" "24" }
+    "CancelButton" { "ControlName" "Button" "fieldName" "CancelButton" "xpos" "288" "ypos" "64" "wide" "72" "tall" "24" "labelText" "Cancel" }
+    "Divider1" { "ControlName" "Divider" "fieldName" "Divider1" "xpos" "20" "ypos" "104" "wide" "340" "tall" "2" "visible" "1" }
+    "VACInfoLabel" { "ControlName" "Label" "fieldName" "VACInfoLabel" "xpos" "90" "ypos" "120" "wide" "260" "tall" "74" "visible" "1" "labelText" "#VAC_ConnectingToSecureServer" }
+    "VACImage" { "ControlName" "ImagePanel" "fieldName" "VACImage" "xpos" "30" "ypos" "130" "wide" "64" "tall" "64" "visible" "1" "image" "resource/icon_vac" }
+}"##;
+        let vfs_mem = Vfs::from_memory([("resource/icon_vac.tga".to_string(), tiny_tga_4x4())]);
+        let mut loc = LocalizationTable::default();
+        loc.insert_text(
+            "\"lang\"\n{\n\"Tokens\"\n{\n\"VAC_ConnectingToSecureServer\" \"VAC-secured server.\"\n}\n}\n",
+        );
+
+        let run_vac = |res_src: &str, vfs: &Vfs, dual: bool, missing_font: bool| {
+            let ctx = egui::Context::default();
+            let mut rt = VguiRuntime::default();
+            if missing_font {
+                rt.tracker_scheme.fonts.fonts.insert(
+                    "default".into(),
+                    vec![cs_assets::vgui_font::SchemeFontVariant {
+                        name: "NonExistentTestFont".into(),
+                        tall: 14.0,
+                        ..Default::default()
+                    }],
+                );
+            }
+            if !res_src.is_empty() {
+                let key = if dual {
+                    "resource/LoadingDialogDualProgressVAC.res"
+                } else {
+                    "resource/LoadingDialogVAC.res"
+                };
+                rt.insert_res(key, res_src);
+            }
+            let d = DialogRenderCtx {
+                vfs: Some(vfs),
+                loc: Some(&loc),
+                palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+                steam_icon: None,
+            };
+            let mut loading = LoadingDialogUi {
+                visible: true,
+                status_text: "Connecting...".into(),
+                progress: 0.4,
+                secondary_progress: dual.then(|| ("maps/de_dust2.bsp".into(), 0.25)),
+                vac_secure: true,
+            };
+            let mut out = egui::FullOutput::default();
+            for _ in 0..2 {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                });
+                let _ = loading.show(&ctx, &mut rt, &d);
+                out = ctx.end_pass();
+                out.textures_delta.clear();
+            }
+            let mut rects = Vec::new();
+            let mut meshes = Vec::new();
+            let mut texts = Vec::new();
+            fn walk(
+                s: &egui::Shape,
+                rects: &mut Vec<Rect>,
+                meshes: &mut Vec<Rect>,
+                texts: &mut Vec<String>,
+            ) {
+                match s {
+                    egui::Shape::Rect(r) => rects.push(r.rect),
+                    egui::Shape::Mesh(m) => meshes.push(m.calc_bounds()),
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, rects, meshes, texts)),
+                    _ => {}
+                }
+            }
+            for cs in &out.shapes {
+                walk(&cs.shape, &mut rects, &mut meshes, &mut texts);
+            }
+            (rects, meshes, texts)
+        };
+
+        let (rects1, meshes1, texts1) = run_vac(vac_res, &vfs_mem, false, true);
+        let div1 = rects1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (340.0, 2.0))
+            .expect("LoadingDialogVAC must paint Divider1 (340x2)");
+        let img1 = meshes1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (64.0, 64.0))
+            .expect("LoadingDialogVAC must paint VACImage (64x64)");
+        assert_eq!(img1.min.x - div1.min.x, 30.0 - 20.0);
+        assert_eq!(img1.min.y - div1.min.y, 130.0 - 104.0);
+        assert!(
+            texts1.iter().any(|t| t.contains("VAC-secured")),
+            "LoadingDialogVAC must paint VACInfoLabel; got {texts1:?}"
+        );
+
+        // Moving VACImage in the .res moves the painted texture quad by the exact delta.
+        let moved_vac = vac_res.replace("\"ypos\" \"130\"", "\"ypos\" \"142\"");
+        let (rects2, meshes2, _) = run_vac(&moved_vac, &vfs_mem, false, true);
+        let div2 = rects2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (340.0, 2.0))
+            .unwrap();
+        let img2 = meshes2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (64.0, 64.0))
+            .unwrap();
+        assert_eq!(img2.min.y - div2.min.y, 142.0 - 104.0);
+
+        // Retail VFS verification: both LoadingDialogVAC.res and LoadingDialogDualProgressVAC.res
+        // load real valve/resource/icon_vac.tga and paint Divider1 + VACImage.
+        let Ok(retail_vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        for dual in [false, true] {
+            let (r_rects, r_meshes, _) = run_vac("", &retail_vfs, dual, false);
+            assert!(
+                r_rects.iter().any(|r| (r.width(), r.height()) == (340.0, 2.0)),
+                "retail VAC loading dialog (dual={dual}) must paint Divider1"
+            );
+            assert!(
+                r_meshes.iter().any(|r| (r.width(), r.height()) == (64.0, 64.0)),
+                "retail VAC loading dialog (dual={dual}) must paint valve/resource/icon_vac.tga"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_171_demo_player_dialog_uses_464x96_res_geometry_and_load_button_always_opens_file_dialog() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
+        let demo_res = r#""DemoPlayer/DemoMainPanel.res"
+{
+    "TimeSlider" { "ControlName" "Slider" "fieldName" "TimeSlider" "xpos" "4" "ypos" "32" "wide" "456" "tall" "32" }
+    "LoadButton" { "ControlName" "Button" "fieldName" "LoadButton" "xpos" "12" "ypos" "64" "wide" "26" "tall" "24" }
+    "PlayButton" { "ControlName" "Button" "fieldName" "PlayButton" "xpos" "168" "ypos" "64" "wide" "28" "tall" "24" }
+    "TimeLabel" { "ControlName" "Label" "fieldName" "TimeLabel" "xpos" "284" "ypos" "64" "wide" "142" "tall" "24" }
+    "StopButton" { "ControlName" "Button" "fieldName" "StopButton" "xpos" "426" "ypos" "64" "wide" "24" "tall" "24" }
+}"#;
+        let d = DialogRenderCtx {
+            vfs: None,
+            loc: None,
+            palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+            steam_icon: None,
+        };
+        let run_demo = |res: &str| -> (Vec<Rect>, Vec<(String, Pos2)>) {
+            let ctx = egui::Context::default();
+            let mut rt = VguiRuntime::default();
+            rt.tracker_scheme.fonts.fonts.insert(
+                "default".into(),
+                vec![cs_assets::vgui_font::SchemeFontVariant {
+                    name: "NonExistentTestFont".into(),
+                    tall: 14.0,
+                    ..Default::default()
+                }],
+            );
+            rt.insert_res(DEMO_PLAYER_RES, res);
+            let mut demo = DemoPlayerUi {
+                open: true,
+                state: DemoTransportState::Playing,
+                speed: 1.0,
+                current_secs: 75.4,
+                duration_secs: 120.0,
+                ..Default::default()
+            };
+            let mut out = egui::FullOutput::default();
+            for _ in 0..2 {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                });
+                let _ = demo.show(&ctx, &mut rt, &d);
+                out = ctx.end_pass();
+                out.textures_delta.clear();
+            }
+            let mut rects = Vec::new();
+            let mut texts = Vec::new();
+            fn walk(s: &egui::Shape, rects: &mut Vec<Rect>, texts: &mut Vec<(String, Pos2)>) {
+                match s {
+                    egui::Shape::Rect(r) => rects.push(r.rect),
+                    egui::Shape::Text(t) => texts.push((t.galley.text().to_string(), t.pos)),
+                    egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, rects, texts)),
+                    _ => {}
+                }
+            }
+            for cs in &out.shapes {
+                walk(&cs.shape, &mut rects, &mut texts);
+            }
+            (rects, texts)
+        };
+
+        let (rects1, texts1) = run_demo(demo_res);
+        // Retail normal-mode DemoPlayerDialog is 464x96 with NO non-retail 440x24 text entry.
+        assert!(
+            !rects1.iter().any(|r| (r.width(), r.height()) == (440.0, 24.0)),
+            "DemoPlayerDialog must not render a non-retail 440x24 path text entry"
+        );
+        let load1 = rects1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (26.0, 24.0))
+            .expect("LoadButton painted at .res size (26x24)");
+        let play1 = rects1
+            .iter()
+            .find(|r| (r.width(), r.height()) == (28.0, 24.0))
+            .expect("PlayButton painted at .res size (28x24)");
+        assert_eq!(play1.min.x - load1.min.x, 168.0 - 12.0);
+        let time1 = texts1
+            .iter()
+            .find(|(t, _)| t == "01:15:40  x1  Playing")
+            .expect("DemoPlayerDialog TimeLabel must paint MM:SS:CC status line");
+
+        // Moving PlayButton and TimeLabel in DemoPlayerDialog.res shifts them by exact delta.
+        let moved_res = demo_res
+            .replace("\"xpos\" \"168\"", "\"xpos\" \"180\"")
+            .replace("\"xpos\" \"284\"", "\"xpos\" \"296\"");
+        let (rects2, texts2) = run_demo(&moved_res);
+        let load2 = rects2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (26.0, 24.0))
+            .unwrap();
+        let play2 = rects2
+            .iter()
+            .find(|r| (r.width(), r.height()) == (28.0, 24.0))
+            .unwrap();
+        let time2 = texts2
+            .iter()
+            .find(|(t, _)| t == "01:15:40  x1  Playing")
+            .unwrap();
+        assert_eq!(play2.min.x - load2.min.x, 180.0 - 12.0);
+        assert_eq!(time2.1.x - load2.min.x - (time1.1.x - load1.min.x), 12.0);
+
+        // Clicking LoadButton MUST open DemoPlayerFileDialog even when a demo is already loaded.
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::default();
+        rt.insert_res(DEMO_PLAYER_RES, demo_res);
+        let mut demo = DemoPlayerUi {
+            open: true,
+            available_demos: vec!["match.dem".into(), "other.dem".into()],
+            ..Default::default()
+        };
+        demo.load_demo("match.dem");
+        assert!(!demo.selected_demo.is_empty());
+        assert!(!demo.file_dialog_open);
+
+        let mut load_center = Pos2::ZERO;
+        for _ in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            });
+            let _ = demo.show(&ctx, &mut rt, &d);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let mut rects = Vec::new();
+            for cs in &out.shapes {
+                collect_rects(&cs.shape, &mut rects);
+            }
+            if let Some(r) = rects.iter().find(|r| (r.width(), r.height()) == (26.0, 24.0)) {
+                load_center = r.center();
+            }
+        }
+        assert_ne!(load_center, Pos2::ZERO);
+
+        // Press and release primary mouse button over LoadButton.
+        for pressed in [true, false] {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(load_center),
+                    egui::Event::PointerButton {
+                        pos: load_center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            });
+            let _ = demo.show(&ctx, &mut rt, &d);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+        }
+        assert!(
+            demo.file_dialog_open,
+            "clicking LoadButton must open DemoPlayerFileDialog even when selected_demo is non-empty"
+        );
     }
 }
