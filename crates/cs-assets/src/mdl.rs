@@ -552,8 +552,10 @@ impl StudioModel {
             if !budget.take_events(present_events) {
                 return Err(MdlError::TooLarge("sequence event total"));
             }
-            let mut events = Vec::with_capacity(bounds::capacity(len, num_events, 76));
-            for e in 0..num_events {
+            // MDL-1: reserve only `present_events` (already charged to `budget`), never
+            // `bounds::capacity(len, num_events, 76)` which ignores `event_index` and can OOM.
+            let mut events = Vec::with_capacity(present_events);
+            for e in 0..present_events {
                 let eb = event_index + e * 76;
                 if eb + 76 > data.len() {
                     break;
@@ -1600,7 +1602,11 @@ impl RawBone {
     /// Whether the bone's name is exactly `label` (C's `strcmp(name, label) == 0`: the name
     /// ends at its first NUL).
     pub fn is_named(&self, label: &str) -> bool {
-        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
         &self.name[..len] == label.as_bytes()
     }
 }
@@ -1914,10 +1920,7 @@ impl StudioPoseData {
         if group == 0 || group >= self.seq_groups.len() || group >= MAX_SEQ_GROUPS {
             return Err(MdlError::InvalidHeader);
         }
-        if bytes.len() < 8
-            || &bytes[0..4] != IDSQ_MAGIC
-            || read_i32(bytes, 4)? != MDL_VERSION
-        {
+        if bytes.len() < 8 || &bytes[0..4] != IDSQ_MAGIC || read_i32(bytes, 4)? != MDL_VERSION {
             return Err(MdlError::InvalidHeader);
         }
         self.group_data[group] = Some(std::sync::Arc::from(bytes));
@@ -1948,7 +1951,12 @@ impl StudioPoseData {
 
 /// The value of position channel `chan` of the bone whose `mstudioanim_t` is at `anim_off`, for
 /// each of `num_frames` frames (see [`anim_channel_values`]; this walk allows 4096 runs).
-fn studio_anim_pos_values(data: &[u8], anim_off: usize, chan: usize, num_frames: usize) -> Vec<f32> {
+fn studio_anim_pos_values(
+    data: &[u8],
+    anim_off: usize,
+    chan: usize,
+    num_frames: usize,
+) -> Vec<f32> {
     match read_u16(data, anim_off + chan * 2) {
         Ok(rel) if rel != 0 => {
             anim_channel_values(data, anim_off + usize::from(rel), num_frames, 4096)
@@ -3073,11 +3081,25 @@ mod gap_148_controller_tests {
             ],
         );
         let adj = mdl.compute_controller_adj(&[255, 0, 255, 0], 0);
-        assert!((adj[0] - 45.0f32.to_radians()).abs() < 1e-5, "slot 0: {adj:?}");
-        assert!((adj[1] - 90.0f32.to_radians()).abs() < 1e-5, "slot 1: {adj:?}");
+        assert!(
+            (adj[0] - 45.0f32.to_radians()).abs() < 1e-5,
+            "slot 0: {adj:?}"
+        );
+        assert!(
+            (adj[1] - 90.0f32.to_radians()).abs() < 1e-5,
+            "slot 1: {adj:?}"
+        );
         let m = eval(&mdl, [255, 0, 255, 0], 0);
-        assert!((yaw_deg(&m[0]) - 90.0).abs() < 1e-3, "bone a follows slot 1: {}", yaw_deg(&m[0]));
-        assert!((yaw_deg(&m[1]) - 45.0).abs() < 1e-3, "bone b follows slot 0: {}", yaw_deg(&m[1]));
+        assert!(
+            (yaw_deg(&m[0]) - 90.0).abs() < 1e-3,
+            "bone a follows slot 1: {}",
+            yaw_deg(&m[0])
+        );
+        assert!(
+            (yaw_deg(&m[1]) - 45.0).abs() < 1e-3,
+            "bone b follows slot 0: {}",
+            yaw_deg(&m[1])
+        );
     }
 
     #[test]
@@ -3187,7 +3209,10 @@ mod gap_148_controller_tests {
         data[bp_off + 72..bp_off + 76].copy_from_slice(&(model_off as i32).to_le_bytes());
         data[model_off + 80..model_off + 84].copy_from_slice(&2i32.to_le_bytes());
         data[model_off + 88..model_off + 92].copy_from_slice(&(vert_off as i32).to_le_bytes());
-        for (k, v) in [[-1.0f32, -1.0, -1.0], [1.0, 1.0, 1.0]].into_iter().enumerate() {
+        for (k, v) in [[-1.0f32, -1.0, -1.0], [1.0, 1.0, 1.0]]
+            .into_iter()
+            .enumerate()
+        {
             let vo = vert_off + k * 12;
             data[vo..vo + 4].copy_from_slice(&v[0].to_le_bytes());
             data[vo + 4..vo + 8].copy_from_slice(&v[1].to_le_bytes());
@@ -3230,13 +3255,59 @@ mod gap_148_controller_tests {
             return;
         };
         for path in ["models/player/gign/gign.mdl", "models/w_ak47.mdl"] {
-            let bytes = vfs.read_bytes(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            let bytes = vfs
+                .read_bytes(path)
+                .unwrap_or_else(|e| panic!("read {path}: {e}"));
             let (mins, maxs) = studio_bounds(&bytes)
                 .unwrap_or_else(|| panic!("studio_bounds returned None for retail {path}"));
             for axis in 0..3 {
                 assert!(mins[axis].is_finite() && maxs[axis].is_finite());
-                assert!(mins[axis] < maxs[axis], "{path} axis {axis}: {mins:?}..{maxs:?}");
+                assert!(
+                    mins[axis] < maxs[axis],
+                    "{path} axis {axis}: {mins:?}..{maxs:?}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn sec_mdl_1_sequence_event_index_at_eof_does_not_overallocate() {
+        // Construct a minimal valid MDL v10 file with 256 sequences each claiming
+        // `num_events = i32::MAX` at `event_index = len` (`present_events == 0`).
+        // Before MDL-1, each sequence reserved `len / 76` entries bypassing `DecodeBudget`.
+        let num_seqs = 256usize;
+        let header_size = 244usize;
+        let seq_table_off = header_size;
+        let file_len = seq_table_off + num_seqs * 176;
+        let mut data = vec![0u8; file_len];
+        data[0..4].copy_from_slice(b"IDST");
+        data[4..8].copy_from_slice(&10i32.to_le_bytes());
+        data[72..76].copy_from_slice(&(file_len as i32).to_le_bytes());
+        // numseq @ 164, seqindex @ 168
+        data[164..168].copy_from_slice(&(num_seqs as i32).to_le_bytes());
+        data[168..172].copy_from_slice(&(seq_table_off as i32).to_le_bytes());
+        for s in 0..num_seqs {
+            let base = seq_table_off + s * 176;
+            // fps @ +32
+            data[base + 32..base + 36].copy_from_slice(&30.0f32.to_le_bytes());
+            // numevents @ +48, eventindex @ +52
+            data[base + 48..base + 52].copy_from_slice(&i32::MAX.to_le_bytes());
+            data[base + 52..base + 56].copy_from_slice(&(file_len as i32).to_le_bytes());
+            // numframes @ +56
+            data[base + 56..base + 60].copy_from_slice(&1i32.to_le_bytes());
+            // numblends @ +120
+            data[base + 120..base + 124].copy_from_slice(&1i32.to_le_bytes());
+        }
+
+        let mdl = StudioModel::parse(&data).expect("parse should succeed with 0 present events");
+        assert_eq!(mdl.sequences.len(), num_seqs);
+        for seq in &mdl.sequences {
+            assert_eq!(seq.events.len(), 0);
+            assert_eq!(
+                seq.events.capacity(),
+                0,
+                "events Vec must not over-allocate from full file len when present_events == 0"
+            );
         }
     }
 }

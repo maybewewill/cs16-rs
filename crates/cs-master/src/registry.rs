@@ -18,8 +18,14 @@ pub const DEFAULT_TTL_SECS: f64 = 300.0;
 /// Default maximum number of registered servers kept in memory.
 pub const DEFAULT_MAX_ENTRIES: usize = 4096;
 
+/// Default maximum registered servers allowed per source IPv4 address (`SEC-18`).
+pub const DEFAULT_MAX_ENTRIES_PER_IP: usize = 16;
+
 /// Default maximum number of outstanding heartbeat challenges.
 pub const DEFAULT_MAX_CHALLENGES: usize = 8192;
+
+/// Default maximum outstanding heartbeat challenges per source IPv4 address (`SEC-18`).
+pub const DEFAULT_MAX_CHALLENGES_PER_IP: usize = 32;
 
 /// Default lifetime of an issued heartbeat challenge in seconds.
 pub const DEFAULT_CHALLENGE_TTL_SECS: f64 = 30.0;
@@ -28,6 +34,17 @@ pub const DEFAULT_CHALLENGE_TTL_SECS: f64 = 30.0;
 pub const DEFAULT_MAX_PER_PAGE: usize = 200;
 
 const MAX_FILTER_DEPTH: usize = 16;
+const MAX_GAMEDIR_CHARS: usize = 32;
+const MAX_MAP_CHARS: usize = 64;
+const MAX_VERSION_CHARS: usize = 32;
+const MAX_PRODUCT_CHARS: usize = 32;
+const MAX_SHORT_FIELD_CHARS: usize = 8;
+const MAX_GAMETYPE_TAGS: usize = 16;
+const MAX_GAMETYPE_TAG_CHARS: usize = 32;
+
+fn clamp_field(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
 
 /// A registered game server in the master server directory.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,14 +74,22 @@ pub struct MasterEntry {
 
 impl MasterEntry {
     /// Construct a [`MasterEntry`] from a validated heartbeat update.
+    ///
+    /// String metadata fields are clamped (`SEC-19`) so untrusted heartbeats cannot inflate
+    /// `GET /servers` JSON responses into multi-megabyte payloads.
     pub fn from_heartbeat(addr: SocketAddrV4, info: &HeartbeatInfo, now_secs: f64) -> Self {
-        let gamedir = info
-            .gamedir
-            .clone()
-            .or_else(|| info.product.clone())
-            .unwrap_or_default();
-        let server_type = info.server_type.clone().unwrap_or_else(|| "d".to_string());
-        let os = info.os.clone().unwrap_or_else(|| "l".to_string());
+        let gamedir = clamp_field(
+            info.gamedir
+                .as_deref()
+                .or(info.product.as_deref())
+                .unwrap_or(""),
+            MAX_GAMEDIR_CHARS,
+        );
+        let server_type = clamp_field(
+            info.server_type.as_deref().unwrap_or("d"),
+            MAX_SHORT_FIELD_CHARS,
+        );
+        let os = clamp_field(info.os.as_deref().unwrap_or("l"), MAX_SHORT_FIELD_CHARS);
         let dedicated = server_type.eq_ignore_ascii_case("d");
         let proxy = server_type.eq_ignore_ascii_case("p")
             || info
@@ -80,8 +105,9 @@ impl MasterEntry {
             .as_deref()
             .map(|raw| {
                 raw.split(',')
-                    .map(|t| t.trim().to_ascii_lowercase())
+                    .map(|t| clamp_field(&t.trim().to_ascii_lowercase(), MAX_GAMETYPE_TAG_CHARS))
                     .filter(|t| !t.is_empty())
+                    .take(MAX_GAMETYPE_TAGS)
                     .collect()
             })
             .unwrap_or_default();
@@ -90,7 +116,7 @@ impl MasterEntry {
             addr,
             protocol: info.protocol.unwrap_or(48),
             gamedir,
-            map: info.map.clone().unwrap_or_default(),
+            map: clamp_field(info.map.as_deref().unwrap_or(""), MAX_MAP_CHARS),
             players: info.players.unwrap_or(0),
             max_players: info.max_players.unwrap_or(0),
             bots: info.bots.unwrap_or(0),
@@ -102,9 +128,9 @@ impl MasterEntry {
             lan: info.lan.unwrap_or(false),
             os,
             server_type,
-            version: info.version.clone().unwrap_or_default(),
+            version: clamp_field(info.version.as_deref().unwrap_or(""), MAX_VERSION_CHARS),
             region: info.region.unwrap_or(REGION_ALL),
-            product: info.product.clone().unwrap_or_default(),
+            product: clamp_field(info.product.as_deref().unwrap_or(""), MAX_PRODUCT_CHARS),
             app_id,
             gametype,
             last_heartbeat: now_secs,
@@ -375,13 +401,16 @@ fn parse_filter_expr(
         }
         "region" => {
             let r = parse_filter_u32(key, val)?;
-            let r_u8 = u8::try_from(r).map_err(|_| {
-                MasterError::InvalidFilter(format!("region out of range: {r}"))
-            })?;
+            let r_u8 = u8::try_from(r)
+                .map_err(|_| MasterError::InvalidFilter(format!("region out of range: {r}")))?;
             Ok(FilterExpr::Pred(FilterPredicate::Region(r_u8)))
         }
         other => {
-            debug!(filter_key = other, filter_val = val, "ignoring unknown master filter key");
+            debug!(
+                filter_key = other,
+                filter_val = val,
+                "ignoring unknown master filter key"
+            );
             Ok(FilterExpr::Pred(FilterPredicate::AlwaysTrue))
         }
     }
@@ -404,7 +433,11 @@ fn entropy_seed() -> u64 {
         .map_or(0, |d| d.as_nanos() as u64);
     h.write_u64(nanos);
     let seed = h.finish();
-    if seed == 0 { 0x6A09_E667_F3BC_C909 } else { seed }
+    if seed == 0 {
+        0x6A09_E667_F3BC_C909
+    } else {
+        seed
+    }
 }
 
 /// Bounded table of issued heartbeat challenges keyed by server IPv4 socket address.
@@ -412,6 +445,7 @@ fn entropy_seed() -> u64 {
 pub struct ChallengeTable {
     records: BTreeMap<SocketAddrV4, ChallengeRecord>,
     max_challenges: usize,
+    max_per_ip: usize,
     ttl_secs: f64,
     prng_state: u64,
     counter: u64,
@@ -429,6 +463,7 @@ impl ChallengeTable {
         Self {
             records: BTreeMap::new(),
             max_challenges: max_challenges.max(1),
+            max_per_ip: DEFAULT_MAX_CHALLENGES_PER_IP,
             ttl_secs: ttl_secs.max(0.0),
             prng_state: entropy_seed(),
             counter: 0,
@@ -444,17 +479,39 @@ impl ChallengeTable {
     }
 
     /// Issue and store a non-zero challenge for `addr` at `now_secs`.
+    ///
+    /// Enforces a per-IPv4 cap (`SEC-18`): when one IPv4 already holds `max_per_ip` challenges,
+    /// only that IP's own oldest entry is replaced so one host using thousands of ephemeral ports
+    /// can never evict challenges belonging to other servers.
     pub fn issue(&mut self, addr: SocketAddrV4, now_secs: f64) -> u32 {
-        if !self.records.contains_key(&addr) && self.records.len() >= self.max_challenges {
-            self.expire_stale(now_secs);
-            if self.records.len() >= self.max_challenges
-                && let Some(oldest_addr) = self
-                    .records
-                    .iter()
-                    .min_by(|a, b| a.1.issued_at.total_cmp(&b.1.issued_at))
-                    .map(|(k, _)| *k)
-            {
-                self.records.remove(&oldest_addr);
+        if !self.records.contains_key(&addr) {
+            let ip = *addr.ip();
+            let same_ip_count = self.records.keys().filter(|k| *k.ip() == ip).count();
+            if same_ip_count >= self.max_per_ip {
+                self.expire_stale(now_secs);
+                let same_ip_count = self.records.keys().filter(|k| *k.ip() == ip).count();
+                if same_ip_count >= self.max_per_ip
+                    && let Some(oldest_same_ip) = self
+                        .records
+                        .iter()
+                        .filter(|(k, _)| *k.ip() == ip)
+                        .min_by(|a, b| a.1.issued_at.total_cmp(&b.1.issued_at))
+                        .map(|(k, _)| *k)
+                {
+                    self.records.remove(&oldest_same_ip);
+                }
+            }
+            if self.records.len() >= self.max_challenges {
+                self.expire_stale(now_secs);
+                if self.records.len() >= self.max_challenges
+                    && let Some(oldest_addr) = self
+                        .records
+                        .iter()
+                        .min_by(|a, b| a.1.issued_at.total_cmp(&b.1.issued_at))
+                        .map(|(k, _)| *k)
+                {
+                    self.records.remove(&oldest_addr);
+                }
             }
         }
 
@@ -491,8 +548,9 @@ impl ChallengeTable {
     /// Purge expired challenges and return the number removed.
     pub fn expire_stale(&mut self, now_secs: f64) -> usize {
         let before = self.records.len();
-        self.records
-            .retain(|_, rec| (now_secs - rec.issued_at) <= self.ttl_secs && now_secs >= rec.issued_at);
+        self.records.retain(|_, rec| {
+            (now_secs - rec.issued_at) <= self.ttl_secs && now_secs >= rec.issued_at
+        });
         before - self.records.len()
     }
 
@@ -532,6 +590,7 @@ pub struct MasterRegistry {
     challenges: ChallengeTable,
     ttl_secs: f64,
     max_entries: usize,
+    max_entries_per_ip: usize,
 }
 
 impl Default for MasterRegistry {
@@ -552,6 +611,7 @@ impl MasterRegistry {
             challenges: ChallengeTable::new(max_challenges, DEFAULT_CHALLENGE_TTL_SECS),
             ttl_secs: ttl_secs.max(0.0),
             max_entries: max_entries.max(1),
+            max_entries_per_ip: DEFAULT_MAX_ENTRIES_PER_IP,
         }
     }
 
@@ -583,19 +643,30 @@ impl MasterRegistry {
             }
             HeartbeatPacket::Update(info) => {
                 let challenge = info.challenge.ok_or(MasterError::InvalidChallenge)?;
-                if !self.challenges.verify_and_consume(addr, challenge, now_secs) {
+                if !self
+                    .challenges
+                    .verify_and_consume(addr, challenge, now_secs)
+                {
                     return Err(MasterError::InvalidChallenge);
                 }
                 self.expire_stale(now_secs);
-                if !self.entries.contains_key(&addr)
-                    && self.entries.len() >= self.max_entries
-                    && let Some(oldest) = self
-                        .entries
-                        .iter()
-                        .min_by(|a, b| a.1.last_heartbeat.total_cmp(&b.1.last_heartbeat))
-                        .map(|(k, _)| *k)
-                {
-                    self.entries.remove(&oldest);
+                if !self.entries.contains_key(&addr) {
+                    // SEC-18: enforce a strict per-IPv4 cap so one attacker using thousands of
+                    // local UDP ports cannot fill `max_entries` and evict legitimate servers.
+                    let ip = *addr.ip();
+                    let same_ip_count = self.entries.keys().filter(|k| *k.ip() == ip).count();
+                    if same_ip_count >= self.max_entries_per_ip {
+                        return Err(MasterError::RateLimited);
+                    }
+                    if self.entries.len() >= self.max_entries
+                        && let Some(oldest) = self
+                            .entries
+                            .iter()
+                            .min_by(|a, b| a.1.last_heartbeat.total_cmp(&b.1.last_heartbeat))
+                            .map(|(k, _)| *k)
+                    {
+                        self.entries.remove(&oldest);
+                    }
                 }
                 let entry = MasterEntry::from_heartbeat(addr, &info, now_secs);
                 self.entries.insert(addr, entry);
@@ -953,14 +1024,16 @@ mod tests {
         .unwrap();
         assert_eq!(reg.query(&f1, None, 100, 10.0).0, vec![active]);
 
-        let f_empty_only = MasterFilter::parse(REGION_ALL, "\\noplayers\\1\\nor\\1\\proxy\\1").unwrap();
+        let f_empty_only =
+            MasterFilter::parse(REGION_ALL, "\\noplayers\\1\\nor\\1\\proxy\\1").unwrap();
         assert_eq!(reg.query(&f_empty_only, None, 100, 10.0).0, vec![empty]);
 
         let f_proxy = MasterFilter::parse(REGION_ALL, "\\proxy\\1").unwrap();
         assert_eq!(reg.query(&f_proxy, None, 100, 10.0).0, vec![proxy]);
 
         // Exclude servers that are BOTH gamedir=czero AND password=1 using \nand\2.
-        let f_nand = MasterFilter::parse(REGION_ALL, "\\nand\\2\\gamedir\\czero\\password\\1").unwrap();
+        let f_nand =
+            MasterFilter::parse(REGION_ALL, "\\nand\\2\\gamedir\\czero\\password\\1").unwrap();
         let res_nand = reg.query(&f_nand, None, 100, 10.0).0;
         assert!(!res_nand.contains(&win_cz));
         assert_eq!(res_nand.len(), 4);
@@ -1004,5 +1077,51 @@ mod tests {
             json,
             "[{\"addr\":\"192.0.2.10:27015\",\"gamedir\":\"cstrike\",\"map\":\"de_dust2\\\"test\\\\map\",\"players\":8,\"max\":32,\"bots\":2,\"proxy\":false,\"secure\":true,\"dedicated\":true,\"password\":false,\"region\":3}]"
         );
+    }
+
+    #[test]
+    fn sec_18_19_per_ip_caps_prevent_eviction_dos_and_metadata_is_clamped() {
+        let mut reg = MasterRegistry::new(300.0, 64, 64);
+        let legit = addr(1, 27015);
+        register_server(&mut reg, legit, 10.0, &[]);
+        let legit_pending = addr(2, 27015);
+        let legit_ch = reg.issue_challenge(legit_pending, 10.0);
+
+        // SEC-18: one attacker IP flooding 100 ports cannot evict legit servers or challenges.
+        for port in 20000..20100u16 {
+            let attacker = addr(99, port);
+            let ch = reg.issue_challenge(attacker, 20.0 + f64::from(port - 20000) * 0.01);
+            let ch_s = ch.to_string();
+            let pkt = encode_heartbeat_update(&[
+                ("protocol", "48"),
+                ("challenge", ch_s.as_str()),
+                ("gamedir", &"g".repeat(500)),
+                ("map", &"m".repeat(500)),
+                ("version", &"v".repeat(500)),
+            ]);
+            let res = reg.handle_heartbeat(attacker, &pkt, 20.0 + f64::from(port - 20000) * 0.01);
+            if usize::from(port - 20000) < DEFAULT_MAX_ENTRIES_PER_IP {
+                assert!(res.is_ok());
+            } else {
+                assert!(matches!(res, Err(MasterError::RateLimited)));
+            }
+        }
+        assert!(
+            reg.get(&legit).is_some(),
+            "legitimate server must not be evicted"
+        );
+        let legit_upd =
+            encode_heartbeat_update(&[("protocol", "48"), ("challenge", &legit_ch.to_string())]);
+        assert!(
+            reg.handle_heartbeat(legit_pending, &legit_upd, 25.0)
+                .is_ok(),
+            "legitimate pending challenge must survive single-IP port flood"
+        );
+
+        // SEC-19: metadata strings are clamped on ingress.
+        let first_attacker = reg.get(&addr(99, 20000)).unwrap();
+        assert_eq!(first_attacker.gamedir.len(), MAX_GAMEDIR_CHARS);
+        assert_eq!(first_attacker.map.len(), MAX_MAP_CHARS);
+        assert_eq!(first_attacker.version.len(), MAX_VERSION_CHARS);
     }
 }

@@ -31,14 +31,14 @@ use cs_proto48::messages::{
     write_svc_filetxferfailed, write_svc_finale, write_svc_foundsecret, write_svc_hltv,
     write_svc_intermission, write_svc_killedmonster, write_svc_lightstyle, write_svc_newmovevars,
     write_svc_nop, write_svc_packetentities_delta, write_svc_packetentities_full,
-    write_svc_particle, write_svc_pings, write_svc_print,
-    write_svc_resourcelist_with_consistency, write_svc_resourcelocation, write_svc_resourcerequest,
-    write_svc_restore, write_svc_roomtype, write_svc_sendcvarvalue, write_svc_sendcvarvalue2,
-    write_svc_sendextrainfo, write_svc_serverinfo, write_svc_setangle, write_svc_setpause,
-    write_svc_setview, write_svc_signonnum, write_svc_sound, write_svc_soundfade,
-    write_svc_spawnstatic, write_svc_spawnstaticsound, write_svc_stufftext, write_svc_temp_entity,
-    write_svc_time, write_svc_timescale, write_svc_updateuserinfo, write_svc_usermsg,
-    write_svc_version, write_svc_voiceinit, write_svc_voicedata,
+    write_svc_particle, write_svc_pings, write_svc_print, write_svc_resourcelist_with_consistency,
+    write_svc_resourcelocation, write_svc_resourcerequest, write_svc_restore, write_svc_roomtype,
+    write_svc_sendcvarvalue, write_svc_sendcvarvalue2, write_svc_sendextrainfo,
+    write_svc_serverinfo, write_svc_setangle, write_svc_setpause, write_svc_setview,
+    write_svc_signonnum, write_svc_sound, write_svc_soundfade, write_svc_spawnstatic,
+    write_svc_spawnstaticsound, write_svc_stufftext, write_svc_temp_entity, write_svc_time,
+    write_svc_timescale, write_svc_updateuserinfo, write_svc_usermsg, write_svc_version,
+    write_svc_voicedata, write_svc_voiceinit,
 };
 use cs_proto48::netchan::{
     FRAGMENT_C2S_SIZE, FRAGMENT_S2C_MAX_SIZE, NetChan, SplitPacketAssembler,
@@ -377,11 +377,7 @@ impl SpectatorSlot {
         self.chan.incoming_sequence
     }
 
-    fn record_sent_entities(
-        &mut self,
-        seq: u32,
-        entities: DeltaFrameEntities,
-    ) {
+    fn record_sent_entities(&mut self, seq: u32, entities: DeltaFrameEntities) {
         let key = (seq & 0xFF) as u8;
         self.sent_frames.insert(key, (seq, entities));
         while self.sent_frames.len() > MAX_SPECTATOR_DELTA_HISTORY {
@@ -743,10 +739,11 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
     /// Builds the `A2S_INFO` payload advertising this proxy (`server_type = b'p'`).
     pub fn query_info(&self) -> ServerQueryInfo {
         let snap = self.delay.delayed_snapshot();
-        let info = snap
+        let info = snap.server_info.as_ref().or(self
+            .delay
+            .latest_captured_snapshot()
             .server_info
-            .as_ref()
-            .or(self.delay.latest_captured_snapshot().server_info.as_ref());
+            .as_ref());
         let (map, folder) = match info {
             Some(si) => (clean_map_name(&si.map_path), si.game_dir.clone()),
             None => ("lobby".to_string(), "cstrike".to_string()),
@@ -803,9 +800,10 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
         self.spectators.clear();
         self.spectator_by_addr.clear();
 
-        if let (Some(master), Some(chan)) =
-            (self.upstream_client.master, self.upstream_client.chan.as_mut())
-        {
+        if let (Some(master), Some(chan)) = (
+            self.upstream_client.master,
+            self.upstream_client.chan.as_mut(),
+        ) {
             let mut cw = MsgWriter::new();
             write_clc_stringcmd(&mut cw, "disconnect");
             chan.write_reliable(cw.as_slice());
@@ -867,9 +865,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                     self.upstream_client.next_keepalive_at = now + UPSTREAM_KEEPALIVE_SECS;
                 }
             }
-            UpstreamState::Idle
-            | UpstreamState::Rejected(_)
-            | UpstreamState::Disconnected(_) => {}
+            UpstreamState::Idle | UpstreamState::Rejected(_) | UpstreamState::Disconnected(_) => {}
         }
     }
 
@@ -925,12 +921,12 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
             Ok(OobPacket::S2cConnReject(text))
                 if self.upstream_client.state == UpstreamState::AwaitConnection =>
             {
-                let reason = if text.trim_end_matches('\n') == cs_proto48::handshake::BAD_PASSWORD_TEXT
-                {
-                    "Invalid server password.".to_string()
-                } else {
-                    text.trim_end_matches('\n').to_string()
-                };
+                let reason =
+                    if text.trim_end_matches('\n') == cs_proto48::handshake::BAD_PASSWORD_TEXT {
+                        "Invalid server password.".to_string()
+                    } else {
+                        text.trim_end_matches('\n').to_string()
+                    };
                 self.upstream_client.state = UpstreamState::Rejected(reason);
             }
             Ok(OobPacket::S2cRedirect(address))
@@ -943,13 +939,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
         }
     }
 
-    fn ingest_svc_stream(
-        &mut self,
-        now: f64,
-        is_signon: bool,
-        raw_svc: &[u8],
-        seq_u8: Option<u8>,
-    ) {
+    fn ingest_svc_stream(&mut self, now: f64, is_signon: bool, raw_svc: &[u8], seq_u8: Option<u8>) {
         if raw_svc.is_empty() {
             return;
         }
@@ -965,7 +955,8 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
             rec.record_svc_packet(now, is_signon, raw_svc, DemoNetMsgInfo::default(), seqs);
         }
 
-        self.delay.push_frame_with_seq(now, is_signon, raw_svc, seq_u8);
+        self.delay
+            .push_frame_with_seq(now, is_signon, raw_svc, seq_u8);
 
         let (msgs, _) = parse_svc_stream_partial(raw_svc, &mut self.upstream_client.ctx);
         for msg in msgs {
@@ -1089,9 +1080,10 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
     }
 
     fn send_upstream_netchan(&mut self, _now: f64) {
-        let (Some(master), Some(chan)) =
-            (self.upstream_client.master, self.upstream_client.chan.as_mut())
-        else {
+        let (Some(master), Some(chan)) = (
+            self.upstream_client.master,
+            self.upstream_client.chan.as_mut(),
+        ) else {
             return;
         };
         let mut unreliable = MsgWriter::new();
@@ -1329,9 +1321,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 write_svc_hltv(&mut w, drc::HLTV_ACTIVE);
                 write_svc_print(
                     &mut w,
-                    &format!(
-                        "HLTV Status: {num_spectators} spectators, delay {delay_secs:.1}s\n"
-                    ),
+                    &format!("HLTV Status: {num_spectators} spectators, delay {delay_secs:.1}s\n"),
                 );
                 spec.chan.write_reliable(w.as_slice());
             }
@@ -1360,9 +1350,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 spec.sent_frames.clear();
                 spec.delta_seq = None;
                 let snap = self.delay.snapshot_at(now);
-                if let Some(bytes) =
-                    snap.encode_new_stage(None, Some(&self.config.hostname))
-                {
+                if let Some(bytes) = snap.encode_new_stage(None, Some(&self.config.hostname)) {
                     spec.chan.write_reliable(&bytes);
                     spec.stage = SpectatorStage::AwaitSendRes;
                     spec.pending_new = false;
@@ -1447,8 +1435,7 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
         for spec in &mut self.spectators {
             if spec.pending_new
                 && spec.stage == SpectatorStage::AwaitNew
-                && let Some(bytes) =
-                    snap.encode_new_stage(None, Some(&self.config.hostname))
+                && let Some(bytes) = snap.encode_new_stage(None, Some(&self.config.hostname))
             {
                 spec.chan.write_reliable(&bytes);
                 spec.stage = SpectatorStage::AwaitSendRes;
@@ -1510,9 +1497,11 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                         .iter()
                         .filter_map(|(&number, (ent_type, rec))| {
                             let wire_type = wire_entity_type(*ent_type);
-                            let schema = snap
-                                .deltas
-                                .get(entity_schema_name(number, wire_type, max_clients))?;
+                            let schema = snap.deltas.get(entity_schema_name(
+                                number,
+                                wire_type,
+                                max_clients,
+                            ))?;
                             Some(GoldSrcEntityState::from_delta(
                                 number, wire_type, rec, schema,
                             ))
@@ -1582,8 +1571,8 @@ impl<U: PacketTransport, D: PacketTransport> HltvProxy<U, D> {
                 }
 
                 let payload = unreliable.into_bytes();
-                let budget = MAX_UNRELIABLE_DATAGRAM
-                    .saturating_sub(spec.chan.next_packet_reliable_len());
+                let budget =
+                    MAX_UNRELIABLE_DATAGRAM.saturating_sub(spec.chan.next_packet_reliable_len());
                 let send_unreliable = if payload.len() <= budget {
                     if let Some((seq, map)) = sent_map {
                         spec.record_sent_entities(seq, map);
@@ -1666,8 +1655,9 @@ fn entity_record_map(
 /// Engine build the proxy reports in its connection reply (retail Steam Build 10210).
 const HLTV_ENGINE_BUILD: i32 = 10210;
 
-/// `OBS_ROAMING`: the spectator mode every spectator of the proxy starts in.
-const OBS_ROAMING: i32 = 4;
+/// `OBS_ROAMING` (`client.dll:0x100d0080`, `mp.dll:0x1008d572`): `3` (not `4`, which is
+/// `OBS_IN_EYE`); the spectator mode every spectator of the proxy starts in.
+const OBS_ROAMING: i32 = 3;
 
 /// The colour field of `drc::CMD_MESSAGE`: the client reads the 4 bytes as one little-endian
 /// long, `B | G << 8 | R << 16`, so the bytes go out as `[B, G, R, 0]`.
@@ -1721,7 +1711,14 @@ fn write_svc_message(
                     from: &empty_map,
                     to: &weapons_map,
                 });
-                write_svc_clientdata_with_weapons(w, cd_schema, None, parsed, weapon_delta, server_time);
+                write_svc_clientdata_with_weapons(
+                    w,
+                    cd_schema,
+                    None,
+                    parsed,
+                    weapon_delta,
+                    server_time,
+                );
             }
         }
         SvcMessage::StopSound(raw) => {
@@ -1821,8 +1818,9 @@ fn write_svc_message(
         SvcMessage::Hltv(sub) => write_svc_hltv(w, *sub),
         SvcMessage::Director(payload) => write_svc_director(w, payload),
         SvcMessage::Exec(cmd) => write_svc_exec(w, cmd),
-        SvcMessage::SpawnBaseline { .. } | SvcMessage::PacketEntities(_) | SvcMessage::Ignored(_) => {
-        }
+        SvcMessage::SpawnBaseline { .. }
+        | SvcMessage::PacketEntities(_)
+        | SvcMessage::Ignored(_) => {}
     }
 }
 
@@ -1837,7 +1835,8 @@ mod tests {
 
     #[test]
     fn gap_043_banner_colour_is_bgr0_and_build_is_10210() {
-        let msg = AutoDirector::encode_director_message("x", 0.0, 0.0, 1.0, director_color(255, 180, 50));
+        let msg =
+            AutoDirector::encode_director_message("x", 0.0, 0.0, 1.0, director_color(255, 180, 50));
         // [CMD_MESSAGE, effect, B, G, R, 0, ...]
         assert_eq!(&msg[2..6], &[50, 180, 255, 0]);
         assert_eq!(HLTV_ENGINE_BUILD, 10210);
@@ -1877,6 +1876,7 @@ mod tests {
                 _ => None,
             })
             .expect("clientdata forwarded");
+        assert_eq!(cd.iuser1, 3, "retail OBS_ROAMING is 3 (4 is OBS_IN_EYE)");
         assert_eq!(cd.iuser1, OBS_ROAMING);
         assert!((cd.health - 77.0).abs() < 0.5, "other fields pass through");
     }
@@ -1941,7 +1941,12 @@ mod tests {
                                 self.connect_userinfo = Some(userinfo);
                                 self.client_addr = Some(from);
                                 self.chan = Some(NetChan::new(FRAGMENT_S2C_MAX_SIZE));
-                                let reply = encode_s2c_connection(1, &from.to_string(), false, HLTV_ENGINE_BUILD);
+                                let reply = encode_s2c_connection(
+                                    1,
+                                    &from.to_string(),
+                                    false,
+                                    HLTV_ENGINE_BUILD,
+                                );
                                 let _ = self.hub.send(from, &reply);
                             }
                             _ => {}
@@ -2143,7 +2148,9 @@ mod tests {
             now += 0.05;
             proxy.step(now);
             upstream_srv.step();
-            if *proxy.upstream_state() == UpstreamState::InGame && !upstream_srv.clc_hltv_received.is_empty() {
+            if *proxy.upstream_state() == UpstreamState::InGame
+                && !upstream_srv.clc_hltv_received.is_empty()
+            {
                 break;
             }
         }
@@ -2222,7 +2229,9 @@ mod tests {
             .unwrap();
         proxy.step(now);
         let (_, a2s_bytes2) = query_ep.recv().expect("A2S_INFO reply");
-        let A2sInfoReply::Info(info2) = decode_a2s_info_reply(&a2s_bytes2, "127.0.0.1:27020", 1).unwrap() else {
+        let A2sInfoReply::Info(info2) =
+            decode_a2s_info_reply(&a2s_bytes2, "127.0.0.1:27020", 1).unwrap()
+        else {
             panic!("expected Info");
         };
         assert_eq!(info2.players, 1);
@@ -2362,12 +2371,11 @@ mod tests {
         let parsed_demo = parse_demo(&dem_bytes).expect("valid HLDEMO v5 bytes");
         assert_eq!(parsed_demo.header.map_name, "maps/de_dust2.bsp");
         assert!(!parsed_demo.directory.is_empty());
-        let total_frames: usize = parsed_demo
-            .directory
-            .iter()
-            .map(|d| d.frames.len())
-            .sum();
-        assert!(total_frames >= 3, "expected recorded demo frames, got {total_frames}");
+        let total_frames: usize = parsed_demo.directory.iter().map(|d| d.frames.len()).sum();
+        assert!(
+            total_frames >= 3,
+            "expected recorded demo frames, got {total_frames}"
+        );
     }
 
     #[test]
@@ -2403,7 +2411,10 @@ mod tests {
         ep.send(PeerAddr::Loopback(0), &bad_conn).unwrap();
         proxy.step(now);
         let (_, rej) = ep.recv().unwrap();
-        assert!(matches!(parse_oob_packet(&rej).unwrap(), OobPacket::S2cReject(_)));
+        assert!(matches!(
+            parse_oob_packet(&rej).unwrap(),
+            OobPacket::S2cReject(_)
+        ));
 
         // Right password accepted.
         let mut ok_user = default_cs16_userinfo("GoodSpec");

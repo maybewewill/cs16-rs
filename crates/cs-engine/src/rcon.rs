@@ -4,7 +4,9 @@
 //! Ported from ReHLDS `rehlds/engine/sv_main.cpp` (`SV_Rcon`, `SV_GetChallenge`,
 //! `SV_FlushRedirect`, read 2026-11-25).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasher;
 
 use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::handshake::{encode_a2a_print, encode_s2c_challenge_rcon};
@@ -107,10 +109,7 @@ pub fn parse_rcon_datagram(raw: &[u8]) -> Option<RconDatagram> {
     let end = body.iter().position(|&b| b == 0).unwrap_or(body.len());
     let text = std::str::from_utf8(&body[..end]).ok()?.trim();
     if text.eq_ignore_ascii_case("challenge rcon")
-        || text
-            .split_whitespace()
-            .take(2)
-            .eq(["challenge", "rcon"])
+        || text.split_whitespace().take(2).eq(["challenge", "rcon"])
             && text.split_whitespace().count() == 2
     {
         return Some(RconDatagram::ChallengeRequest);
@@ -155,13 +154,27 @@ pub enum RconDecision {
     Execute(String),
 }
 
+/// Constant-time byte slice equality (`SEC-11`) to avoid timing side-channels on `rcon_password`.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let ab = *a.get(i).unwrap_or(&0);
+        let bb = *b.get(i).unwrap_or(&0);
+        diff |= usize::from(ab ^ bb);
+    }
+    diff == 0
+}
+
 /// Per-server RCON challenge + brute-force state.
 #[derive(Debug)]
 pub struct RconState {
     challenges: HashMap<PeerAddr, ChallengeEntry>,
     by_touch: BTreeMap<u64, PeerAddr>,
     next_touch: u64,
-    next_challenge: u32,
+    /// Per-server OS-entropy-seeded SipHash key for unpredictable RCON challenges (`SEC-07`).
+    challenge_key: RandomState,
+    challenge_seq: u64,
     failures: HashMap<PeerAddr, FailureState>,
     next_failure_touch: u64,
 }
@@ -178,7 +191,8 @@ impl RconState {
             challenges: HashMap::new(),
             by_touch: BTreeMap::new(),
             next_touch: 1,
-            next_challenge: 0x5243_4F4E,
+            challenge_key: RandomState::new(),
+            challenge_seq: 1,
             failures: HashMap::new(),
             next_failure_touch: 1,
         }
@@ -219,8 +233,13 @@ impl RconState {
     }
 
     fn issue_challenge(&mut self, addr: PeerAddr, now: f64) -> u32 {
-        self.next_challenge = self.next_challenge.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let challenge = self.next_challenge.max(1);
+        let seq = self.challenge_seq;
+        self.challenge_seq = self.challenge_seq.wrapping_add(1);
+        // Keyed SipHash seeded from OS entropy per server (`SEC-07`): observing one challenge
+        // reveals neither the secret key nor any other peer's next challenge.
+        let raw = self.challenge_key.hash_one((addr, seq, now.to_bits()));
+        let mixed = (raw ^ (raw >> 32)) as u32 & 0x7FFF_FFFF;
+        let challenge = if mixed == 0 { 1 } else { mixed };
         let touch = self.next_touch;
         self.next_touch += 1;
 
@@ -245,28 +264,41 @@ impl RconState {
         challenge
     }
 
+    fn invalidate_challenge(&mut self, addr: &PeerAddr) {
+        if let Some(prev) = self.challenges.remove(addr) {
+            self.by_touch.remove(&prev.touch);
+        }
+    }
+
     fn validate_challenge(&self, addr: &PeerAddr, challenge: u32, now: f64) -> bool {
-        self.challenges
-            .get(addr)
-            .is_some_and(|e| e.challenge == challenge && now >= e.issued_at && now - e.issued_at <= CHALLENGE_TTL_SECS)
+        self.challenges.get(addr).is_some_and(|e| {
+            e.challenge == challenge
+                && now >= e.issued_at
+                && now - e.issued_at <= CHALLENGE_TTL_SECS
+        })
     }
 
     fn record_failure(&mut self, addr: PeerAddr, now: f64, policy: RconPolicy) -> bool {
         let policy = policy.clamped();
         // Retail `swds.dll:0x10204200..0x10204260` (`SV_AddFailedRcon`): bound failed-RCON IP
-        // tracking to 32 entries, evicting the oldest entry when full so spoofed source IPs
-        // cannot grow `failures` without bound.
+        // tracking to 32 entries, preferring unbanned/expired entries before evicting active
+        // bans so spoofed peers cannot flush a banned attacker (`SEC-10`).
         if !self.failures.contains_key(&addr) && self.failures.len() >= MAX_RCON_FAILURE_ENTRIES {
-            let oldest = self
+            let is_active_ban = |s: &FailureState| {
+                s.banned_until
+                    .is_some_and(|until| until.is_infinite() || now < until)
+            };
+            let evict = self
                 .failures
                 .iter()
                 .min_by(|(_, a), (_, b)| {
-                    a.last_failure_at
-                        .total_cmp(&b.last_failure_at)
+                    is_active_ban(a)
+                        .cmp(&is_active_ban(b))
+                        .then_with(|| a.last_failure_at.total_cmp(&b.last_failure_at))
                         .then_with(|| a.touch.cmp(&b.touch))
                 })
                 .map(|(k, _)| *k);
-            if let Some(evict) = oldest {
+            if let Some(evict) = evict {
                 self.failures.remove(&evict);
             }
         }
@@ -338,7 +370,9 @@ impl RconState {
                         "Bad rcon_password.\nNo password set for this server.\n",
                     )]);
                 }
-                if password != rcon_password {
+                if !constant_time_eq(password.as_bytes(), rcon_password.as_bytes()) {
+                    // Consume the challenge on failed auth so it cannot be replayed (`SEC-07`).
+                    self.invalidate_challenge(&from);
                     let banned = self.record_failure(from, now, policy);
                     let msg = if banned {
                         "Bad rcon_password.\nYou have been banned from this server.\n"
@@ -437,8 +471,7 @@ mod tests {
             panic!();
         };
         let parsed = parse_rcon_datagram(&encode_rcon(ch, "any", "status")).unwrap();
-        let RconDecision::Reply(r) =
-            rcon.evaluate(peer(2), 1.1, parsed, "", RconPolicy::default())
+        let RconDecision::Reply(r) = rcon.evaluate(peer(2), 1.1, parsed, "", RconPolicy::default())
         else {
             panic!("empty rcon_password must fail");
         };
@@ -452,10 +485,15 @@ mod tests {
             ban_penalty_mins: 5.0,
         };
         for attempt in 0..5 {
-            let p = parse_rcon_datagram(&encode_rcon(ch.wrapping_add(1), "wrong", "status")).unwrap();
-            let RconDecision::Reply(rep) =
-                rcon.evaluate(peer(2), 1.5 + f64::from(attempt) * 0.01, p, "secret", policy)
-            else {
+            let p =
+                parse_rcon_datagram(&encode_rcon(ch.wrapping_add(1), "wrong", "status")).unwrap();
+            let RconDecision::Reply(rep) = rcon.evaluate(
+                peer(2),
+                1.5 + f64::from(attempt) * 0.01,
+                p,
+                "secret",
+                policy,
+            ) else {
                 panic!("bad challenge must reply");
             };
             assert!(String::from_utf8_lossy(&rep[0]).contains("Bad challenge."));
@@ -463,8 +501,18 @@ mod tests {
         assert!(!rcon.is_ip_banned(&peer(2), 1.8));
 
         for attempt in 0..3 {
-            let p = parse_rcon_datagram(&encode_rcon(ch, "wrong", "status")).unwrap();
-            let _ = rcon.evaluate(peer(2), 2.0 + f64::from(attempt), p, "secret", policy);
+            let t = 2.0 + f64::from(attempt);
+            let req = parse_rcon_datagram(&encode_challenge_rcon()).unwrap();
+            let RconDecision::Reply(ch_pkt) = rcon.evaluate(peer(2), t, req, "secret", policy)
+            else {
+                panic!("expected fresh challenge before attempt {attempt}");
+            };
+            let OobPacket::S2cChallengeRcon(fresh_ch) = parse_oob_packet(&ch_pkt[0]).unwrap()
+            else {
+                panic!();
+            };
+            let p = parse_rcon_datagram(&encode_rcon(fresh_ch, "wrong", "status")).unwrap();
+            let _ = rcon.evaluate(peer(2), t + 0.1, p, "secret", policy);
         }
         assert!(rcon.is_ip_banned(&peer(2), 5.0));
         // Even correct password is rejected while banned.
@@ -494,5 +542,74 @@ mod tests {
         assert_eq!(clamped.max_failures, 20);
         assert_eq!(clamped.min_failure_time, 1.0);
         assert_eq!(clamped.ban_penalty_mins, 0.0);
+    }
+
+    #[test]
+    fn sec_07_10_11_rcon_challenges_are_unpredictable_consumed_on_failure_and_bans_resist_eviction()
+    {
+        // SEC-07: two fresh RconState instances must not emit the same deterministic LCG sequence.
+        let mut r1 = RconState::new();
+        let mut r2 = RconState::new();
+        let get_ch = |r: &mut RconState, p: PeerAddr, t: f64| -> u32 {
+            let req = parse_rcon_datagram(&encode_challenge_rcon()).unwrap();
+            let RconDecision::Reply(pkt) = r.evaluate(p, t, req, "secret", RconPolicy::default())
+            else {
+                panic!();
+            };
+            let OobPacket::S2cChallengeRcon(c) = parse_oob_packet(&pkt[0]).unwrap() else {
+                panic!();
+            };
+            c
+        };
+        let seq1: Vec<u32> = (0..4).map(|i| get_ch(&mut r1, peer(i), 10.0)).collect();
+        let seq2: Vec<u32> = (0..4).map(|i| get_ch(&mut r2, peer(i), 10.0)).collect();
+        assert_ne!(seq1, seq2, "RCON challenges must be seeded from OS entropy");
+
+        // SEC-07: failed auth invalidates the challenge so it cannot be replayed.
+        let ch = get_ch(&mut r1, peer(99), 20.0);
+        let bad = parse_rcon_datagram(&encode_rcon(ch, "wrong", "status")).unwrap();
+        let RconDecision::Reply(rep1) =
+            r1.evaluate(peer(99), 20.1, bad, "secret", RconPolicy::default())
+        else {
+            panic!();
+        };
+        assert!(String::from_utf8_lossy(&rep1[0]).contains("Bad rcon_password."));
+        let replay = parse_rcon_datagram(&encode_rcon(ch, "wrong", "status")).unwrap();
+        let RconDecision::Reply(rep2) =
+            r1.evaluate(peer(99), 20.2, replay, "secret", RconPolicy::default())
+        else {
+            panic!();
+        };
+        assert!(
+            String::from_utf8_lossy(&rep2[0]).contains("Bad challenge."),
+            "replaying a challenge after failed auth must fail with Bad challenge"
+        );
+
+        // SEC-10: actively banned entry must not be evicted by unbanned single-failure peers.
+        let mut r3 = RconState::new();
+        let policy = RconPolicy {
+            max_failures: 2,
+            min_failures: 2,
+            min_failure_time: 30.0,
+            ban_penalty_mins: 0.0,
+        };
+        let banned_peer = peer(1000);
+        for attempt in 0..2 {
+            let c = get_ch(&mut r3, banned_peer, 1.0 + f64::from(attempt));
+            let p = parse_rcon_datagram(&encode_rcon(c, "wrong", "status")).unwrap();
+            let _ = r3.evaluate(banned_peer, 1.1 + f64::from(attempt), p, "secret", policy);
+        }
+        assert!(r3.is_ip_banned(&banned_peer, 3.0));
+        for i in 1..=(MAX_RCON_FAILURE_ENTRIES as u32 + 20) {
+            let p_other = peer(i);
+            let t = 5.0 + f64::from(i);
+            let c = get_ch(&mut r3, p_other, t);
+            let bad = parse_rcon_datagram(&encode_rcon(c, "wrong", "status")).unwrap();
+            let _ = r3.evaluate(p_other, t + 0.1, bad, "secret", policy);
+        }
+        assert!(
+            r3.is_ip_banned(&banned_peer, 100.0),
+            "unbanned peers must be evicted before an actively banned entry"
+        );
     }
 }

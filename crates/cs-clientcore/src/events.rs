@@ -715,19 +715,23 @@ static WEAPONS: &[Weapon] = &[
         name: "elite_left",
         sounds: &["weapons/elite_fire.wav"],
         anim: Anim::Elite,
-        shell: shell(PSHELL, [35.0, -11.0, 16.0], [35.0, -11.0, 16.0]),
+        // Retail `client.dll:0x100054f8` (`EV_FireEliteLeft`): eject left (`-16.0`),
+        // `0x100056a0`/`0x10005813`: penetration power `60` (`0x3c`) and distance `1000.0` (`Ae50`).
+        shell: shell(PSHELL, [35.0, -11.0, -16.0], [35.0, -11.0, -16.0]),
         spread: Spread::Elite,
         aim_div: 0.0,
-        ..weapon!("elite_left", &[], Anim::Elite, None, BulletType::Nine, 2)
+        ..weapon!("elite_left", &[], Anim::Elite, None, BulletType::Ae50, 2)
     },
     Weapon {
         name: "elite_right",
         sounds: &["weapons/elite_fire.wav"],
         anim: Anim::Elite,
-        shell: shell(PSHELL, [35.0, -11.0, -16.0], [35.0, -11.0, -16.0]),
+        // Retail `client.dll:0x10005d68` (`EV_FireEliteRight`): eject right (`+16.0`),
+        // penetration power `60` (`0x3c`) and distance `1000.0` (`Ae50`).
+        shell: shell(PSHELL, [35.0, -11.0, 16.0], [35.0, -11.0, 16.0]),
         spread: Spread::Elite,
         aim_div: 0.0,
-        ..weapon!("elite_right", &[], Anim::Elite, None, BulletType::Nine, 2)
+        ..weapon!("elite_right", &[], Anim::Elite, None, BulletType::Ae50, 2)
     },
     Weapon {
         aim_div: 1.0e7,
@@ -786,14 +790,7 @@ static WEAPONS: &[Weapon] = &[
     },
     Weapon {
         aim_div: 0.0,
-        ..weapon!(
-            "knife",
-            &[],
-            Anim::Knife,
-            None,
-            BulletType::Nine,
-            0
-        )
+        ..weapon!("knife", &[], Anim::Knife, None, BulletType::Nine, 0)
     },
     weapon!(
         "m249",
@@ -893,7 +890,8 @@ static WEAPONS: &[Weapon] = &[
     ),
     weapon!(
         "tmp",
-        &["weapons/tmp-1.wav", "weapons/tmp-2.wav"],
+        // Retail `client.dll:0x10010634` (`EV_FireTMP`): unconditionally plays `tmp-1.wav`.
+        &["weapons/tmp-1.wav"],
         Anim::Random(3, 5),
         std_shell(PSHELL, 32.0, -6.0, 11.0),
         BulletType::Nine,
@@ -1489,10 +1487,7 @@ mod tests {
         env.local_player = 3;
         let fire = |rng_seed: u64| {
             let mut q = EventQueue::default();
-            q.handle(
-                &wire(1, Some(1), Some(EventArgs::default()), None),
-                &env,
-            );
+            q.handle(&wire(1, Some(1), Some(EventArgs::default()), None), &env);
             let mut rng = FxRandom::new(rng_seed);
             let fired = q.fire_due(&env, &mut rng);
             let EventFx::Weapon(fx) = &fired[0].fx else {
@@ -1500,7 +1495,11 @@ mod tests {
             };
             fx.bullets.as_ref().unwrap().random_seed
         };
-        assert_eq!(fire(2), fire(2), "the same event stream gives the same seed");
+        assert_eq!(
+            fire(2),
+            fire(2),
+            "the same event stream gives the same seed"
+        );
         assert_ne!(fire(2), fire(3), "another stream, another seed");
 
         // `EV_HLDM_FireBullets`: power is twice the server's, the distance the same.
@@ -2033,7 +2032,13 @@ mod tests {
             panic!("knife.sc is a knife swing");
         };
         assert!(local);
-        assert_eq!(view_anim, Some(ViewAnim { sequence: 7, body: 2 }));
+        assert_eq!(
+            view_anim,
+            Some(ViewAnim {
+                sequence: 7,
+                body: 2
+            })
+        );
         // Someone else's swing: nothing at all (no view animation, no sound).
         let EventFx::Knife { local, view_anim } = fire(2, &env, &mut rng) else {
             panic!("knife.sc is a knife swing");
@@ -2115,12 +2120,9 @@ mod tests {
                 // The local weapon state leaks into remote glocks and must not matter.
                 env.weapon_state = weapon_state;
                 let mut rng = FxRandom::new(5);
-                for (empty, shield, want) in [
-                    (0, false, 5),
-                    (0, true, 1),
-                    (1, false, 6),
-                    (1, true, 3),
-                ] {
+                for (empty, shield, want) in
+                    [(0, false, 5), (0, true, 1), (1, false, 6), (1, true, 3)]
+                {
                     env.holding_shield = shield;
                     let ev = QueuedEvent {
                         index: 1,
@@ -2139,7 +2141,11 @@ mod tests {
                     };
                     seen.insert(fx.sound.unwrap().name.unwrap());
                     if entity == 1 {
-                        assert_eq!(fx.view_anim.unwrap().sequence, want, "empty={empty} shield={shield} state={weapon_state}");
+                        assert_eq!(
+                            fx.view_anim.unwrap().sequence,
+                            want,
+                            "empty={empty} shield={shield} state={weapon_state}"
+                        );
                     }
                 }
             }
@@ -2188,6 +2194,38 @@ mod tests {
         assert!(
             (o.x - 20.0).abs() < 1e-3 && (o.y + 4.0).abs() < 1e-3,
             "{o:?}"
+        );
+    }
+
+    #[test]
+    fn gap_116_tmp_sound_and_elite_penetration_and_shell_sides_match_client_dll() {
+        // `client.dll:0x10010634`: TMP plays only `weapons/tmp-1.wav`.
+        for seed in 0..40 {
+            let fx = gap_116_fire("tmp", 1, 1, false, seed);
+            assert_eq!(fx.sound.unwrap().name.as_deref(), Some("weapons/tmp-1.wav"));
+        }
+        // `client.dll:0x100056a0`/`0x100054f8`/`0x10005d68`: Elite penetration power is 60
+        // (distance 1000.0), left ejects at r=-16.0 (+Y for yaw=0), right ejects at r=+16.0 (-Y).
+        let left = gap_116_fire("elite_left", 1, 1, false, 1);
+        let right = gap_116_fire("elite_right", 1, 1, false, 1);
+        assert_eq!(
+            left.bullets.as_ref().unwrap().bullet.client_penetration(),
+            (60, 1000.0)
+        );
+        assert_eq!(
+            right.bullets.as_ref().unwrap().bullet.client_penetration(),
+            (60, 1000.0)
+        );
+        let lo = left.shell.unwrap().origin;
+        let ro = right.shell.unwrap().origin;
+        // `angles = 0` -> `forward = (1,0,0)`, `right = (0,-1,0)`.
+        assert!(
+            (lo.x - 35.0).abs() < 1e-3 && (lo.y - 16.0).abs() < 1e-3,
+            "elite_left shell must eject left (-16 along right = +16 Y): {lo:?}"
+        );
+        assert!(
+            (ro.x - 35.0).abs() < 1e-3 && (ro.y + 16.0).abs() < 1e-3,
+            "elite_right shell must eject right (+16 along right = -16 Y): {ro:?}"
         );
     }
 

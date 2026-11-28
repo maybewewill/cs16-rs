@@ -574,7 +574,11 @@ fn gap_106_cl_filterstuffcmd_0_runs_every_command_but_the_retail_deny_list() {
     for want in ["chooseteam", "menuselect 1", "jointeam 2", "joinclass 3"] {
         assert!(cmds.contains(&want.to_string()), "{want}: {cmds:?}");
     }
-    assert!(!cmds.iter().any(|c| c.starts_with("spk") || c.starts_with("speak")));
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c.starts_with("spk") || c.starts_with("speak"))
+    );
     // Cvars of every family are the server's to set at filter 0 ...
     exchange(
         &mut server,
@@ -585,7 +589,13 @@ fn gap_106_cl_filterstuffcmd_0_runs_every_command_but_the_retail_deny_list() {
     assert_eq!(conn.cvars().string("cl_lw"), "0");
     assert_eq!(conn.cvars().string("name"), "renamed");
     // ... but the deny list refuses the whole text.
-    for bad in ["quit", "unbindall", "bind k kill", "motd_write x", "connect 1.2.3.4"] {
+    for bad in [
+        "quit",
+        "unbindall",
+        "bind k kill",
+        "motd_write x",
+        "connect 1.2.3.4",
+    ] {
         exchange(
             &mut server,
             &mut conn,
@@ -593,7 +603,9 @@ fn gap_106_cl_filterstuffcmd_0_runs_every_command_but_the_retail_deny_list() {
             &msg(|w| write_svc_stufftext(w, &format!("echo before; {bad}\n"))),
         );
         assert!(
-            conn.console_log().iter().any(|l| l.contains(&format!("invalid command:\"echo before; {bad}"))),
+            conn.console_log()
+                .iter()
+                .any(|l| l.contains(&format!("invalid command:\"echo before; {bad}"))),
             "{bad}"
         );
     }
@@ -627,10 +639,18 @@ fn gap_106_filter_above_zero_refuses_filtered_prefixes_and_words() {
 }
 
 #[test]
-fn gap_106_stuffed_alias_runs_before_commands_and_wait_defers_the_rest() {
+fn gap_106_builtin_commands_run_before_aliases_and_wait_defers_the_rest() {
     let (mut server, mut conn) = new_pair(config());
     let mut now = handshake(&mut server, &mut conn);
-    conn.set_aliases([("greet", "echo one; wait; echo two\n"), ("+duckjump", "echo down\n")]);
+    // Retail `hw.dll:0x101b5f54..0x101b5fc6` (`Cmd_ExecuteString`): `cmd_functions` (incl. `wait`)
+    // are dispatched BEFORE `cmd_alias`, so aliases shadowing `echo` or `wait` must not hijack
+    // built-in commands.
+    conn.set_aliases([
+        ("echo", "echo hijacked_echo\n"),
+        ("wait", "echo hijacked_wait\n"),
+        ("greet", "echo one; wait; echo two\n"),
+        ("+duckjump", "echo down\n"),
+    ]);
     exchange(
         &mut server,
         &mut conn,
@@ -640,18 +660,33 @@ fn gap_106_stuffed_alias_runs_before_commands_and_wait_defers_the_rest() {
     let seen = |conn: &Connection<LoopbackEndpoint>| -> Vec<String> {
         conn.console_log()
             .iter()
-            .filter(|l| ["one", "two", "three", "down"].contains(&l.as_str()))
+            .filter(|l| {
+                [
+                    "one",
+                    "two",
+                    "three",
+                    "down",
+                    "hijacked_echo",
+                    "hijacked_wait",
+                ]
+                .contains(&l.as_str())
+            })
             .cloned()
             .collect()
     };
-    // `wait` ends this frame's buffer: everything after it runs on the next pump.
+    // Built-in `wait` ends this frame's buffer (the `wait` alias is ignored) and `echo` runs
+    // directly rather than expanding the `echo` alias.
     assert_eq!(seen(&conn), ["one"]);
     exchange(&mut server, &mut conn, &mut now, &msg(|_| {}));
     assert_eq!(seen(&conn), ["one", "two", "three", "down"]);
     // An alias that calls itself stops at the depth guard instead of looping forever.
     conn.set_aliases([("loop", "echo again; loop\n")]);
     conn.execute_local("loop");
-    assert!(conn.console_log().iter().any(|l| l.contains("nests too deeply")));
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("nests too deeply"))
+    );
 }
 
 #[test]
@@ -1045,7 +1080,10 @@ fn slowhack_defense_blocks_exec_director_and_restricted_cmds() {
     assert_eq!(conn.cvars().string("rate"), "30000");
     // The deny list drops both texts whole: nothing of them ran, not even the harmless echo.
     assert!(!conn.console_log().iter().any(|l| l == "safe_ok"));
-    for text in ["unbindall; rate 1000; echo safe_ok", "bind k kill; motd_write pwn"] {
+    for text in [
+        "unbindall; rate 1000; echo safe_ok",
+        "bind k kill; motd_write pwn",
+    ] {
         assert!(
             conn.console_log()
                 .iter()

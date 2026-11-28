@@ -28,11 +28,11 @@ use cs_proto48::usermsg::CsUserMsg;
 use cs_relay::{RelayHandle, RelayPolicy, TargetAllowlist};
 use cs_sim::pmove::MoveParams;
 use cs_sim::walk_game::WalkGame;
+use cs_transport::ws_proto::HttpRequest;
 use cs_transport::{
     HttpHook, MultiTransport, PacketTransport, PeerAddr, PeerKind, TransportError, UdpTransport,
     UpgradeHook, WsServerConfig, WsServerTransport, WtServerConfig, WtServerTransport,
 };
-use cs_transport::ws_proto::HttpRequest;
 use cs_vfs::{Vfs, VfsConfig};
 use tracing::info;
 
@@ -41,13 +41,13 @@ use crate::admin_http::{
     MAX_API_BODY_BYTES, ModStudioSandbox, PlayerSnapshot, ServerStatusSnapshot, encode_mods_json,
     handle_lobby_request, is_lobby_path, max_body_bytes_for_path, read_http_body,
 };
-use cs_master::lobbies::LobbyRegistry;
 use crate::console_io;
 use crate::replays::{
-    DEFAULT_MAX_REPLAY_ROUNDS, MapOverviewBundle, MatchStatsTracker, RoundReplayStore,
-    RoundWinner, TeamSide, TimelineBombState, TimelineGrenadeKind, TimelinePlayerSample,
-    escape_json_str, load_map_overview_from_vfs, valid_map_overview_name,
+    DEFAULT_MAX_REPLAY_ROUNDS, MapOverviewBundle, MatchStatsTracker, RoundReplayStore, RoundWinner,
+    TeamSide, TimelineBombState, TimelineGrenadeKind, TimelinePlayerSample, escape_json_str,
+    load_map_overview_from_vfs, valid_map_overview_name,
 };
+use cs_master::lobbies::LobbyRegistry;
 
 /// The port a Half-Life server listens on by default.
 const DEFAULT_PORT: u16 = 27015;
@@ -110,7 +110,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         replay_rounds: DEFAULT_MAX_REPLAY_ROUNDS,
         embed_web: false,
         relay_allow: Vec::new(),
-        relay_allow_rcon: true,
+        relay_allow_rcon: false,
         mods_dir: None,
         amxx_dir: None,
         plugins_toml: None,
@@ -132,6 +132,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--walk-game" => opts.walk_game = true,
             "--admin" => opts.admin = true,
             "--embed-web" => opts.embed_web = true,
+            "--relay-allow-rcon" => opts.relay_allow_rcon = true,
             "--relay-no-rcon" => opts.relay_allow_rcon = false,
             "-insecure" => opts.insecure = true,
             "-nomaster" => opts.nomaster = true,
@@ -200,17 +201,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--web-port" => {
                 let v = value()?;
-                let p: u16 = v
-                    .parse()
-                    .map_err(|_| format!("{arg}: not a port: {v}"))?;
+                let p: u16 = v.parse().map_err(|_| format!("{arg}: not a port: {v}"))?;
                 opts.web_port = Some(p);
             }
             "--web-dir" => opts.web_dir = Some(PathBuf::from(value()?)),
             "--webtransport-port" => {
                 let v = value()?;
-                let p: u16 = v
-                    .parse()
-                    .map_err(|_| format!("{arg}: not a port: {v}"))?;
+                let p: u16 = v.parse().map_err(|_| format!("{arg}: not a port: {v}"))?;
                 opts.webtransport_port = Some(p);
             }
             "--wt-cert" => opts.wt_cert = Some(PathBuf::from(value()?)),
@@ -245,9 +242,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             other if let Some(cvar) = other.strip_prefix('+') => {
                 let valid = !cvar.is_empty()
-                    && cvar
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                    && cvar.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
                 if !valid {
                     return Err(format!("unknown argument `{other}`"));
                 }
@@ -364,7 +359,11 @@ fn discover_plugins_toml(explicit: Option<&Path>, vfs: &Vfs) -> Option<PathBuf> 
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let cstrike = vfs.root().join("cstrike").join("configs").join("plugins.toml");
+    let cstrike = vfs
+        .root()
+        .join("cstrike")
+        .join("configs")
+        .join("plugins.toml");
     if cstrike.is_file() {
         return Some(cstrike);
     }
@@ -373,7 +372,10 @@ fn discover_plugins_toml(explicit: Option<&Path>, vfs: &Vfs) -> Option<PathBuf> 
 }
 
 #[cfg(test)]
-fn load_mods_into_vfs(mods_dir: &Path, vfs: &mut Vfs) -> Result<cs_mod_host::ServerModHost, String> {
+fn load_mods_into_vfs(
+    mods_dir: &Path,
+    vfs: &mut Vfs,
+) -> Result<cs_mod_host::ServerModHost, String> {
     build_unified_mod_host(Some(mods_dir), None, None, vfs)?
         .ok_or_else(|| "expected unified mod host".to_string())
 }
@@ -421,9 +423,10 @@ fn build_unified_mod_host(
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
-                vfs.mount_mod_assets(&pkg.manifest.id, entries).map_err(|e| {
-                    format!("failed to mount assets for mod `{}`: {e}", pkg.manifest.id)
-                })?;
+                vfs.mount_mod_assets(&pkg.manifest.id, entries)
+                    .map_err(|e| {
+                        format!("failed to mount assets for mod `{}`: {e}", pkg.manifest.id)
+                    })?;
             }
             let id = pkg.manifest.id.clone();
             host.load_package(pkg)
@@ -451,10 +454,7 @@ fn build_unified_mod_host(
 fn start(args: &[String]) -> Result<(), String> {
     let opts = parse(args)?;
     if let Some(ref src) = opts.import_amxx {
-        let out_dir = opts
-            .out_dir
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
+        let out_dir = opts.out_dir.clone().unwrap_or_else(|| PathBuf::from("."));
         let report = cs_mod_host::amxx_import::import_amxx_dir(src, &out_dir)
             .map_err(|e| format!("AMXX migration failed: {e}"))?;
         print!("{}", report.summary());
@@ -527,7 +527,13 @@ fn start(args: &[String]) -> Result<(), String> {
                     (true, true) => "CsGame + Unified (AMXX)",
                     _ => "CsGame + Unified (Mods)",
                 };
-                serve(&opts, &vfs, map, cs_mod_host::ModdedGame::new(game, h), label)
+                serve(
+                    &opts,
+                    &vfs,
+                    map,
+                    cs_mod_host::ModdedGame::new(game, h),
+                    label,
+                )
             }
             None => serve(&opts, &vfs, map, game, "CsGame"),
         }
@@ -551,6 +557,13 @@ impl PacketTransport for ServerTransport {
         match self {
             Self::Udp(t) => t.send(to, data),
             Self::Multi(m) => m.send(to, data),
+        }
+    }
+
+    fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Udp(t) => t.peer_ip(addr),
+            Self::Multi(m) => m.peer_ip(addr),
         }
     }
 }
@@ -591,7 +604,10 @@ fn embedded_web_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/input.js" => Some(("text/javascript; charset=utf-8", EMBEDDED_INPUT_JS)),
         "/audio.js" => Some(("text/javascript; charset=utf-8", EMBEDDED_AUDIO_JS)),
         "/sw.js" => Some(("text/javascript; charset=utf-8", EMBEDDED_SW_JS)),
-        "/manifest.webmanifest" => Some(("application/manifest+json; charset=utf-8", EMBEDDED_MANIFEST)),
+        "/manifest.webmanifest" => Some((
+            "application/manifest+json; charset=utf-8",
+            EMBEDDED_MANIFEST,
+        )),
         "/admin" | "/admin.html" => Some(("text/html; charset=utf-8", EMBEDDED_ADMIN_HTML)),
         "/admin.js" => Some(("text/javascript; charset=utf-8", EMBEDDED_ADMIN_JS)),
         "/playground/" | "/playground/index.html" => {
@@ -794,21 +810,26 @@ impl Phase13Runtime {
             .and_then(|c| c.model_bounds(0))
             .map(|(mn, mx)| ([mn.x, mn.y, mn.z], [mx.x, mx.y, mx.z]))
             .or(Some(([-2048.0, -2048.0, -512.0], [2048.0, 2048.0, 512.0])));
-        self.current_map_overview = self.vfs.as_ref().and_then(|v| {
-            load_map_overview_from_vfs(v, map_name, fallback_bounds)
-        }).or_else(|| {
-            let (mins, maxs) = fallback_bounds?;
-            valid_map_overview_name(map_name).then(|| MapOverviewBundle {
-                map: map_name.strip_suffix(".bsp").unwrap_or(map_name).to_string(),
-                has_overview: false,
-                zoom: 1.0,
-                origin: [0.0; 3],
-                rotated: false,
-                mins,
-                maxs,
-                png_bytes: None,
-            })
-        });
+        self.current_map_overview = self
+            .vfs
+            .as_ref()
+            .and_then(|v| load_map_overview_from_vfs(v, map_name, fallback_bounds))
+            .or_else(|| {
+                let (mins, maxs) = fallback_bounds?;
+                valid_map_overview_name(map_name).then(|| MapOverviewBundle {
+                    map: map_name
+                        .strip_suffix(".bsp")
+                        .unwrap_or(map_name)
+                        .to_string(),
+                    has_overview: false,
+                    zoom: 1.0,
+                    origin: [0.0; 3],
+                    rotated: false,
+                    mins,
+                    maxs,
+                    png_bytes: None,
+                })
+            });
     }
 
     fn resolve_map_overview(&self, map_name: &str) -> Option<MapOverviewBundle> {
@@ -997,11 +1018,7 @@ impl Phase13Runtime {
                                 deathmsgs_seen.push((killer_id, victim_id));
                                 let killer = (killer_id > 0).then_some(killer_id);
                                 self.replays.record_timeline_kill(
-                                    now,
-                                    killer,
-                                    victim_id,
-                                    &weapon,
-                                    headshot,
+                                    now, killer, victim_id, &weapon, headshot,
                                 );
                             }
                             CsUserMsg::BombDrop { origin, planted } => {
@@ -1028,8 +1045,8 @@ impl Phase13Runtime {
                             let player_schema = self.svc_ctx.deltas.get("entity_state_player_t");
                             for (&ent_num, (_, rec)) in &pe.entities {
                                 if ent_num >= 1 && ent_num <= u16::from(max_clients) {
-                                    let effects = player_schema
-                                        .map_or(0, |s| rec.get_i32(s, "effects"));
+                                    let effects =
+                                        player_schema.map_or(0, |s| rec.get_i32(s, "effects"));
                                     if (effects & 2) != 0 {
                                         let slot = (ent_num - 1) as usize;
                                         if slot < 32
@@ -1222,10 +1239,7 @@ impl Phase13Runtime {
         if self.replays_enabled && self.replays.is_recording() {
             // Track active grenades and planted C4 edicts.
             let mut seen_grenades: Vec<EdictId> = Vec::new();
-            for (eid, edict) in server
-                .edicts()
-                .iter_live_from(usize::from(max_clients) + 1)
-            {
+            for (eid, edict) in server.edicts().iter_live_from(usize::from(max_clients) + 1) {
                 if edict.vars.classname != "grenade" {
                     continue;
                 }
@@ -1245,7 +1259,8 @@ impl Phase13Runtime {
                 let nodraw = (edict.vars.effects & cs_engine::consts::EF_NODRAW) != 0;
                 if let Some((gid, _, last_pos, detonated)) = self.active_grenades.get_mut(&eid) {
                     *last_pos = pos;
-                    self.replays.record_timeline_grenade_pos(now, *gid, kind, pos);
+                    self.replays
+                        .record_timeline_grenade_pos(now, *gid, kind, pos);
                     if kind == TimelineGrenadeKind::Smoke && nodraw && !*detonated {
                         *detonated = true;
                         self.replays.detonate_timeline_grenade(now, *gid, Some(pos));
@@ -1253,9 +1268,9 @@ impl Phase13Runtime {
                 } else {
                     let gid = self.next_grenade_key;
                     self.next_grenade_key = self.next_grenade_key.saturating_add(1);
-                    self.replays.record_timeline_grenade_pos(now, gid, kind, pos);
-                    self.active_grenades
-                        .insert(eid, (gid, kind, pos, false));
+                    self.replays
+                        .record_timeline_grenade_pos(now, gid, kind, pos);
+                    self.active_grenades.insert(eid, (gid, kind, pos, false));
                 }
             }
 
@@ -1348,7 +1363,11 @@ impl Phase13Runtime {
         }
     }
 
-    fn servers_list_json<G: GameDll>(&self, server: &Server<G>, host_header: Option<&str>) -> String {
+    fn servers_list_json<G: GameDll>(
+        &self,
+        server: &Server<G>,
+        host_header: Option<&str>,
+    ) -> String {
         let host = extract_host_from_header(host_header);
         let addr = format!("{host}:{}", self.game_port);
         let infos = server.client_infos();
@@ -1370,7 +1389,11 @@ impl Phase13Runtime {
         )
     }
 
-    fn server_info_json<G: GameDll>(&self, server: &Server<G>, host_header: Option<&str>) -> String {
+    fn server_info_json<G: GameDll>(
+        &self,
+        server: &Server<G>,
+        host_header: Option<&str>,
+    ) -> String {
         let host = extract_host_from_header(host_header);
         let web_port_json = match self.web_port {
             Some(p) => p.to_string(),
@@ -1545,9 +1568,7 @@ impl<G: GameDll + 'static> AdminBackend for ServerAdminBridge<'_, G> {
     }
 
     fn map_overview_json(&self, map: &str) -> Option<String> {
-        self.runtime
-            .resolve_map_overview(map)
-            .map(|b| b.to_json())
+        self.runtime.resolve_map_overview(map).map(|b| b.to_json())
     }
 
     fn map_overview_png(&self, map: &str) -> Option<Vec<u8>> {
@@ -1558,20 +1579,20 @@ impl<G: GameDll + 'static> AdminBackend for ServerAdminBridge<'_, G> {
 
     fn execute_rcon(&mut self, command: &str) -> Result<String, String> {
         if self.runtime.replays_enabled {
-            self.runtime.replays.record_console_command(self.now, command);
+            self.runtime
+                .replays
+                .record_console_command(self.now, command);
         }
         match self.server.console_command(command) {
             ConsoleOutcome::Output(text) => Ok(text),
-            ConsoleOutcome::ChangeLevel(name) => {
-                apply_level_change(
-                    self.load_map,
-                    self.server,
-                    Some(self.runtime),
-                    self.now,
-                    &name,
-                )
-                .map(|()| format!("changing level to {name}\n"))
-            }
+            ConsoleOutcome::ChangeLevel(name) => apply_level_change(
+                self.load_map,
+                self.server,
+                Some(self.runtime),
+                self.now,
+                &name,
+            )
+            .map(|()| format!("changing level to {name}\n")),
             ConsoleOutcome::Quit => {
                 *self.quit_requested = true;
                 Ok("Server shutting down\n".to_string())
@@ -1597,10 +1618,7 @@ impl<G: GameDll + 'static> AdminBackend for ServerAdminBridge<'_, G> {
             .mod_host()
             .map(cs_mod_host::ServerModHost::resmon_snapshot)
             .unwrap_or_default();
-        let root_str = self
-            .studio_root
-            .to_string_lossy()
-            .replace('\\', "/");
+        let root_str = self.studio_root.to_string_lossy().replace('\\', "/");
         let prefix = format!("{}/", root_str.trim_end_matches('/'));
         for row in &mut rows {
             if let Some(ref mut sp) = row.source_path {
@@ -1713,235 +1731,242 @@ fn make_http_hook(
     static_dir: Option<PathBuf>,
     embed_web: bool,
 ) -> HttpHook {
-    Arc::new(move |req: &HttpRequest, leftover: &[u8], stream, _peer_ip| {
-        if req.path == "/servers" {
-            if req.method != "GET" && req.method != "HEAD" {
-                write_cors_json_response(
-                    stream,
-                    "405 Method Not Allowed",
-                    "{\"error\":\"method not allowed\"}",
-                    false,
-                );
-                return true;
-            }
-            let (reply_tx, reply_rx) = mpsc::channel();
-            if tx
-                .send(PendingHttpRequest::ServersJson {
-                    host: req.header("host").map(str::to_string),
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                write_cors_json_response(
-                    stream,
-                    "503 Service Unavailable",
-                    "{\"error\":\"server unavailable\"}",
-                    false,
-                );
-                return true;
-            }
-            match reply_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(json) => {
-                    write_cors_json_response(stream, "200 OK", &json, req.method == "HEAD");
+    Arc::new(
+        move |req: &HttpRequest, leftover: &[u8], stream, _peer_ip| {
+            if req.path == "/servers" {
+                if req.method != "GET" && req.method != "HEAD" {
+                    write_cors_json_response(
+                        stream,
+                        "405 Method Not Allowed",
+                        "{\"error\":\"method not allowed\"}",
+                        false,
+                    );
+                    return true;
                 }
-                Err(_) => {
+                let (reply_tx, reply_rx) = mpsc::channel();
+                if tx
+                    .send(PendingHttpRequest::ServersJson {
+                        host: req.header("host").map(str::to_string),
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
                     write_cors_json_response(
                         stream,
                         "503 Service Unavailable",
-                        "{\"error\":\"server timeout\"}",
+                        "{\"error\":\"server unavailable\"}",
                         false,
                     );
+                    return true;
                 }
+                match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(json) => {
+                        write_cors_json_response(stream, "200 OK", &json, req.method == "HEAD");
+                    }
+                    Err(_) => {
+                        write_cors_json_response(
+                            stream,
+                            "503 Service Unavailable",
+                            "{\"error\":\"server timeout\"}",
+                            false,
+                        );
+                    }
+                }
+                return true;
             }
-            return true;
-        }
 
-        if req.path == "/api/server-info" {
-            if req.method == "OPTIONS" {
-                let _ = AdminHttpResponse::cors_no_content().write_to(stream, false);
-                return true;
-            }
-            if req.method != "GET" && req.method != "HEAD" {
-                write_cors_json_response(
-                    stream,
-                    "405 Method Not Allowed",
-                    "{\"error\":\"method not allowed\"}",
-                    false,
-                );
-                return true;
-            }
-            let (reply_tx, reply_rx) = mpsc::channel();
-            if tx
-                .send(PendingHttpRequest::ServerInfoJson {
-                    host: req.header("host").map(str::to_string),
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                write_cors_json_response(
-                    stream,
-                    "503 Service Unavailable",
-                    "{\"error\":\"server unavailable\"}",
-                    false,
-                );
-                return true;
-            }
-            match reply_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(json) => {
-                    write_cors_json_response(stream, "200 OK", &json, req.method == "HEAD");
+            if req.path == "/api/server-info" {
+                if req.method == "OPTIONS" {
+                    let _ = AdminHttpResponse::cors_no_content().write_to(stream, false);
+                    return true;
                 }
-                Err(_) => {
+                if req.method != "GET" && req.method != "HEAD" {
+                    write_cors_json_response(
+                        stream,
+                        "405 Method Not Allowed",
+                        "{\"error\":\"method not allowed\"}",
+                        false,
+                    );
+                    return true;
+                }
+                let (reply_tx, reply_rx) = mpsc::channel();
+                if tx
+                    .send(PendingHttpRequest::ServerInfoJson {
+                        host: req.header("host").map(str::to_string),
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
                     write_cors_json_response(
                         stream,
                         "503 Service Unavailable",
-                        "{\"error\":\"server timeout\"}",
+                        "{\"error\":\"server unavailable\"}",
                         false,
                     );
-                }
-            }
-            return true;
-        }
-
-        if is_lobby_path(&req.path) {
-            let body = match read_http_body(req, leftover, stream, MAX_API_BODY_BYTES) {
-                Ok(b) => b,
-                Err(crate::admin_http::HttpReadError::PayloadTooLarge) => {
-                    let _ = AdminHttpResponse::cors_json_error(
-                        413,
-                        "Payload Too Large",
-                        "request body too large",
-                    )
-                    .write_to(stream, false);
                     return true;
                 }
-                Err(_) => {
-                    let _ = AdminHttpResponse::cors_json_error(
-                        400,
-                        "Bad Request",
-                        "invalid HTTP request",
-                    )
-                    .write_to(stream, false);
-                    return true;
+                match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(json) => {
+                        write_cors_json_response(stream, "200 OK", &json, req.method == "HEAD");
+                    }
+                    Err(_) => {
+                        write_cors_json_response(
+                            stream,
+                            "503 Service Unavailable",
+                            "{\"error\":\"server timeout\"}",
+                            false,
+                        );
+                    }
                 }
-            };
-            let (reply_tx, reply_rx) = mpsc::channel();
-            let pending = PendingHttpRequest::Lobby {
-                head: req.clone(),
-                body,
-                reply: reply_tx,
-            };
-            if tx.send(pending).is_err() {
-                let _ = AdminHttpResponse::cors_json_error(
-                    503,
-                    "Service Unavailable",
-                    "server unavailable",
-                )
-                .write_to(stream, false);
                 return true;
             }
-            match reply_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(resp) => {
-                    let _ = resp.write_to(stream, req.method == "HEAD");
-                }
-                Err(_) => {
+
+            if is_lobby_path(&req.path) {
+                let body = match read_http_body(req, leftover, stream, MAX_API_BODY_BYTES) {
+                    Ok(b) => b,
+                    Err(crate::admin_http::HttpReadError::PayloadTooLarge) => {
+                        let _ = AdminHttpResponse::cors_json_error(
+                            413,
+                            "Payload Too Large",
+                            "request body too large",
+                        )
+                        .write_to(stream, false);
+                        return true;
+                    }
+                    Err(_) => {
+                        let _ = AdminHttpResponse::cors_json_error(
+                            400,
+                            "Bad Request",
+                            "invalid HTTP request",
+                        )
+                        .write_to(stream, false);
+                        return true;
+                    }
+                };
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let pending = PendingHttpRequest::Lobby {
+                    head: req.clone(),
+                    body,
+                    reply: reply_tx,
+                };
+                if tx.send(pending).is_err() {
                     let _ = AdminHttpResponse::cors_json_error(
                         503,
                         "Service Unavailable",
-                        "server timeout",
-                    )
-                    .write_to(stream, false);
-                }
-            }
-            return true;
-        }
-
-        if AdminRouter::handles_path(&req.path) {
-            let body_limit = max_body_bytes_for_path(&req.path);
-            let body = match read_http_body(req, leftover, stream, body_limit) {
-                Ok(b) => b,
-                Err(crate::admin_http::HttpReadError::PayloadTooLarge) => {
-                    let _ = AdminHttpResponse::json_error(
-                        413,
-                        "Payload Too Large",
-                        "request body too large",
+                        "server unavailable",
                     )
                     .write_to(stream, false);
                     return true;
                 }
-                Err(_) => {
-                    let _ =
-                        AdminHttpResponse::json_error(400, "Bad Request", "invalid HTTP request")
-                            .write_to(stream, false);
-                    return true;
+                match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(resp) => {
+                        let _ = resp.write_to(stream, req.method == "HEAD");
+                    }
+                    Err(_) => {
+                        let _ = AdminHttpResponse::cors_json_error(
+                            503,
+                            "Service Unavailable",
+                            "server timeout",
+                        )
+                        .write_to(stream, false);
+                    }
                 }
-            };
-            let (reply_tx, reply_rx) = mpsc::channel();
-            let pending = PendingHttpRequest::Admin {
-                head: req.clone(),
-                body,
-                reply: reply_tx,
-            };
-            if tx.send(pending).is_err() {
-                let _ = AdminHttpResponse::json_error(
-                    503,
-                    "Service Unavailable",
-                    "server unavailable",
-                )
-                .write_to(stream, false);
                 return true;
             }
-            match reply_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(resp) => {
-                    let _ = resp.write_to(stream, req.method == "HEAD");
-                }
-                Err(_) => {
+
+            if AdminRouter::handles_path(&req.path) {
+                let body_limit = max_body_bytes_for_path(&req.path);
+                let body = match read_http_body(req, leftover, stream, body_limit) {
+                    Ok(b) => b,
+                    Err(crate::admin_http::HttpReadError::PayloadTooLarge) => {
+                        let _ = AdminHttpResponse::json_error(
+                            413,
+                            "Payload Too Large",
+                            "request body too large",
+                        )
+                        .write_to(stream, false);
+                        return true;
+                    }
+                    Err(_) => {
+                        let _ = AdminHttpResponse::json_error(
+                            400,
+                            "Bad Request",
+                            "invalid HTTP request",
+                        )
+                        .write_to(stream, false);
+                        return true;
+                    }
+                };
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let pending = PendingHttpRequest::Admin {
+                    head: req.clone(),
+                    body,
+                    reply: reply_tx,
+                };
+                if tx.send(pending).is_err() {
                     let _ = AdminHttpResponse::json_error(
                         503,
                         "Service Unavailable",
-                        "server timeout",
+                        "server unavailable",
                     )
                     .write_to(stream, false);
+                    return true;
                 }
+                match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(resp) => {
+                        let _ = resp.write_to(stream, req.method == "HEAD");
+                    }
+                    Err(_) => {
+                        let _ = AdminHttpResponse::json_error(
+                            503,
+                            "Service Unavailable",
+                            "server timeout",
+                        )
+                        .write_to(stream, false);
+                    }
+                }
+                return true;
             }
-            return true;
-        }
 
-        if (req.method == "GET" || req.method == "HEAD") && req.path == "/playground" {
-            let location = match req.query.as_deref().filter(|q| !q.is_empty()) {
-                Some(q) => format!("/playground/?{q}"),
-                None => "/playground/".to_string(),
-            };
-            let _ = cs_transport::ws_native::send_http_redirect(
-                stream,
-                "308 Permanent Redirect",
-                &location,
-                req.method == "HEAD",
-            );
-            return true;
-        }
-
-        if (req.method == "GET" || req.method == "HEAD")
-            && let Some((mime, bytes)) = embedded_web_asset(&req.path)
-        {
-            let disk_exists = !embed_web
-                && static_dir
-                    .as_deref()
-                    .and_then(|root| cs_transport::ws_proto::resolve_static_path(root, &req.path))
-                    .is_some_and(|p| p.is_file());
-            if !disk_exists {
-                let _ = cs_transport::ws_native::send_http_response(
+            if (req.method == "GET" || req.method == "HEAD") && req.path == "/playground" {
+                let location = match req.query.as_deref().filter(|q| !q.is_empty()) {
+                    Some(q) => format!("/playground/?{q}"),
+                    None => "/playground/".to_string(),
+                };
+                let _ = cs_transport::ws_native::send_http_redirect(
                     stream,
-                    "200 OK",
-                    mime,
-                    bytes,
+                    "308 Permanent Redirect",
+                    &location,
                     req.method == "HEAD",
                 );
                 return true;
             }
-        }
 
-        false
-    })
+            if (req.method == "GET" || req.method == "HEAD")
+                && let Some((mime, bytes)) = embedded_web_asset(&req.path)
+            {
+                let disk_exists = !embed_web
+                    && static_dir
+                        .as_deref()
+                        .and_then(|root| {
+                            cs_transport::ws_proto::resolve_static_path(root, &req.path)
+                        })
+                        .is_some_and(|p| p.is_file());
+                if !disk_exists {
+                    let _ = cs_transport::ws_native::send_http_response(
+                        stream,
+                        "200 OK",
+                        mime,
+                        bytes,
+                        req.method == "HEAD",
+                    );
+                    return true;
+                }
+            }
+
+            false
+        },
+    )
 }
 
 fn process_pending_http<G: GameDll + 'static>(
@@ -1963,11 +1988,7 @@ fn process_pending_http<G: GameDll + 'static>(
                 let json = runtime.server_info_json(server, host.as_deref());
                 let _ = reply.send(json);
             }
-            PendingHttpRequest::Admin {
-                head,
-                body,
-                reply,
-            } => {
+            PendingHttpRequest::Admin { head, body, reply } => {
                 let view = AdminHttpRequest::from_http_request(&head, &body);
                 let mut bridge = ServerAdminBridge {
                     server,
@@ -2292,13 +2313,8 @@ fn serve<G: GameDll + 'static>(
         // A change leaves the console lines to the next frame, as a console `changelevel` does.
         let changed = match server.take_pending_change_level() {
             Some(name) => {
-                let _ = apply_level_change(
-                    &mut load_map,
-                    &mut server,
-                    Some(&mut runtime),
-                    now,
-                    &name,
-                );
+                let _ =
+                    apply_level_change(&mut load_map, &mut server, Some(&mut runtime), now, &name);
                 true
             }
             None => false,
@@ -2402,7 +2418,11 @@ mod tests {
 
     #[test]
     fn walk_game_flag_selects_the_old_game() {
-        assert!(parse(&args(&["--proto48", "--walk-game"])).unwrap().walk_game);
+        assert!(
+            parse(&args(&["--proto48", "--walk-game"]))
+                .unwrap()
+                .walk_game
+        );
     }
 
     #[test]
@@ -2649,7 +2669,13 @@ mod tests {
 
     #[test]
     fn parses_import_amxx_flags() {
-        let o = parse(&args(&["--import-amxx", "legacy/cstrike", "--out-dir", "migrated"])).unwrap();
+        let o = parse(&args(&[
+            "--import-amxx",
+            "legacy/cstrike",
+            "--out-dir",
+            "migrated",
+        ]))
+        .unwrap();
         assert_eq!(o.import_amxx, Some(PathBuf::from("legacy/cstrike")));
         assert_eq!(o.out_dir, Some(PathBuf::from("migrated")));
     }
@@ -2732,7 +2758,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(conn.state(), &ConnState::InGame);
-        assert!(saw_manifest, "mod-capable client should receive CsModManifest");
+        assert!(
+            saw_manifest,
+            "mod-capable client should receive CsModManifest"
+        );
     }
 
     #[test]
@@ -2774,9 +2803,13 @@ mod tests {
             "/icons/apple-touch-icon.png",
             "/icons/favicon-32.png",
         ] {
-            let (mime, bytes) = embedded_web_asset(path).unwrap_or_else(|| panic!("missing {path}"));
+            let (mime, bytes) =
+                embedded_web_asset(path).unwrap_or_else(|| panic!("missing {path}"));
             assert_eq!(mime, "image/png", "{path}");
-            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{path} must be valid PNG");
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{path} must be valid PNG"
+            );
         }
 
         let (pg_html_mime, pg_html) = embedded_web_asset("/playground/").expect("/playground/");
@@ -2862,11 +2895,7 @@ mod tests {
             vec!["de_dust2".into(), "de_inferno".into()],
             None,
         );
-        runtime.set_map_context(
-            Vfs::from_memory([]),
-            None,
-            "de_dust2",
-        );
+        runtime.set_map_context(Vfs::from_memory([]), None, "de_dust2");
         runtime.begin_round_recording(&mut server, 0.0);
         runtime.replays.sample_timeline_if_due(
             0.1,
@@ -2902,9 +2931,10 @@ mod tests {
         runtime
             .stats
             .record_kill(Some("slot:0"), "slot:1", None, true, false);
-        let summary = runtime
-            .stats
-            .end_round(RoundWinner::CounterTerrorist, "#CTs_Win", 24.0, None);
+        let summary =
+            runtime
+                .stats
+                .end_round(RoundWinner::CounterTerrorist, "#CTs_Win", 24.0, None);
         let meta = runtime
             .replays
             .finish_round(
@@ -3039,10 +3069,30 @@ mod tests {
         assert!(lobby_resp.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(lobby_resp.contains("Access-Control-Allow-Origin: *\r\n"));
         assert!(lobby_resp.contains("\"room\":\"p2p-1\""));
+        let sig_tok_prefix = "\"signal_token\":\"";
+        let sig_tok_start = lobby_resp
+            .find(sig_tok_prefix)
+            .expect("POST /lobbies must return capability signal_token")
+            + sig_tok_prefix.len();
+        let sig_tok_end = lobby_resp[sig_tok_start..].find('"').unwrap() + sig_tok_start;
+        let sig_token = &lobby_resp[sig_tok_start..sig_tok_end];
+        assert!(sig_token.len() >= 16);
 
         let sig_body = r#"{"from":"host","to":"guest1","kind":"offer","payload":"v=0"}"#;
-        let sig_req = format!(
+        let unauth_sig_req = format!(
             "POST /lobbies/p2p-1/signal HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            sig_body.len(),
+            sig_body
+        );
+        let unauth_sig_resp =
+            String::from_utf8(tcp_http_request(http_addr, &unauth_sig_req)).unwrap();
+        assert!(
+            unauth_sig_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "unauthenticated signal must be rejected: {unauth_sig_resp}"
+        );
+
+        let sig_req = format!(
+            "POST /lobbies/p2p-1/signal HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {sig_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             sig_body.len(),
             sig_body
         );
@@ -3051,7 +3101,9 @@ mod tests {
 
         let poll_resp = String::from_utf8(tcp_http_request(
             http_addr,
-            "GET /lobbies/p2p-1/signal?since=0&to=guest1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            &format!(
+                "GET /lobbies/p2p-1/signal?since=0&to=guest1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {sig_token}\r\n\r\n"
+            ),
         ))
         .unwrap();
         assert!(poll_resp.starts_with("HTTP/1.1 200 OK\r\n"));
@@ -3086,10 +3138,7 @@ mod tests {
             .to_path_buf();
 
         // Prepare a temporary sandbox root for live Plugin Studio editing & fault dumps.
-        let tmp = std::env::temp_dir().join(format!(
-            "cs16_phase15_e2e_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("cs16_phase15_e2e_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("mods/community")).unwrap();
         std::fs::create_dir_all(tmp.join("configs/lang")).unwrap();
@@ -3128,7 +3177,11 @@ def on_probe(player, args):
         let _ = host.load_configs_dir(&tmp);
 
         // (a) Rust -> WASM showcase mods
-        for rel in ["mods/std/admin", "mods/std/statsx", "mods/gamemodes/zombie_plague"] {
+        for rel in [
+            "mods/std/admin",
+            "mods/std/statsx",
+            "mods/gamemodes/zombie_plague",
+        ] {
             let pkg = cs_mod_host::load_package_dir(&repo_root.join(rel))
                 .unwrap_or_else(|e| panic!("failed to load Rust mod `{rel}`: {e}"));
             host.load_package(pkg)
@@ -3186,14 +3239,21 @@ def on_hang(player, args):
         let ver_addr = add_str(&mut amx_data, "1.0.0");
         let auth_addr = add_str(&mut amx_data, "cs16-rs");
         let amx_code: Vec<u32> = vec![
-            OP_HALT, 0,
+            OP_HALT,
+            0,
             OP_PROC,
-            OP_PUSH_C, auth_addr,
-            OP_PUSH_C, ver_addr,
-            OP_PUSH_C, title_addr,
-            OP_PUSH_C, 12,
-            OP_SYSREQ_C, 0,
-            OP_STACK, 16,
+            OP_PUSH_C,
+            auth_addr,
+            OP_PUSH_C,
+            ver_addr,
+            OP_PUSH_C,
+            title_addr,
+            OP_PUSH_C,
+            12,
+            OP_SYSREQ_C,
+            0,
+            OP_STACK,
+            16,
             OP_ZERO_PRI,
             OP_RETN,
         ];
@@ -3320,7 +3380,10 @@ def on_hang(player, args):
         c0.send_stringcmd("buy sg550");
         step(&mut server, &mut hub, &mut c0, &mut c1, &mut now, 15);
         assert_eq!(
-            server.game().inner.state().players[0].as_ref().unwrap().money,
+            server.game().inner.state().players[0]
+                .as_ref()
+                .unwrap()
+                .money,
             16000,
             "C++20 std_restmenu must supercede restricted sg550 purchase"
         );
@@ -3341,20 +3404,8 @@ def on_hang(player, args):
         c0.send_stringcmd("say /probe");
         step(&mut server, &mut hub, &mut c0, &mut c1, &mut now, 85);
 
-        let chat0: Vec<String> = c0
-            .fx()
-            .hud
-            .chat
-            .iter()
-            .map(|m| m.text.clone())
-            .collect();
-        let chat1: Vec<String> = c1
-            .fx()
-            .hud
-            .chat
-            .iter()
-            .map(|m| m.text.clone())
-            .collect();
+        let chat0: Vec<String> = c0.fx().hud.chat.iter().map(|m| m.text.clone()).collect();
+        let chat1: Vec<String> = c1.fx().hud.chat.iter().map(|m| m.text.clone()).collect();
         assert!(
             chat0.iter().any(|t| t.contains("PROBE_V1")),
             "live_probe.py v1 should reply: {chat0:?}"
@@ -3364,7 +3415,10 @@ def on_hang(player, args):
             "English player should receive [RS] confirmation: {chat0:?}"
         );
         assert!(
-            chat1.iter().any(|t| t.contains("[RS]") && t.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))),
+            chat1
+                .iter()
+                .any(|t| t.contains("[RS]")
+                    && t.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))),
             "Russian player should receive localized Cyrillic [RS] confirmation: {chat1:?}"
         );
         assert!(
@@ -3385,7 +3439,15 @@ def on_hang(player, args):
             other => panic!("unexpected amx_plugins outcome: {other:?}"),
         };
         assert_eq!(list_out, amx_out);
-        for expected in ["Rust/WASM", "C++/WASM", "Go/WASM", "Python", "AMXX", "std_mapmanager", "legacy_compat.amxx"] {
+        for expected in [
+            "Rust/WASM",
+            "C++/WASM",
+            "Go/WASM",
+            "Python",
+            "AMXX",
+            "std_mapmanager",
+            "legacy_compat.amxx",
+        ] {
             assert!(
                 list_out.contains(expected),
                 "mod_list missing `{expected}`:\n{list_out}"
@@ -3446,8 +3508,8 @@ def on_hang(player, args):
                 quit_requested: &mut quit_flag,
                 studio_root: tmp.clone(),
             };
-            let auth_req = |method: &'static str, path: &'static str, body: &'static [u8]| {
-                AdminHttpRequest {
+            let auth_req =
+                |method: &'static str, path: &'static str, body: &'static [u8]| AdminHttpRequest {
                     method,
                     path,
                     query: None,
@@ -3455,8 +3517,7 @@ def on_hang(player, args):
                     x_admin_token: None,
                     host: Some("127.0.0.1:27016"),
                     body,
-                }
-            };
+                };
 
             let mods_resp = AdminRouter::handle(&auth_req("GET", "/api/mods", b""), &mut bridge);
             assert_eq!(mods_resp.status_code, 200);
@@ -3469,12 +3530,20 @@ def on_hang(player, args):
             assert!(mods_json.contains("mods/community/live_probe.py"));
 
             let pause_resp = AdminRouter::handle(
-                &auth_req("POST", "/api/mods/resetscore/toggle", br#"{"action":"pause"}"#),
+                &auth_req(
+                    "POST",
+                    "/api/mods/resetscore/toggle",
+                    br#"{"action":"pause"}"#,
+                ),
                 &mut bridge,
             );
             assert_eq!(pause_resp.status_code, 200);
             let resume_resp = AdminRouter::handle(
-                &auth_req("POST", "/api/mods/resetscore/toggle", br#"{"action":"unpause"}"#),
+                &auth_req(
+                    "POST",
+                    "/api/mods/resetscore/toggle",
+                    br#"{"action":"unpause"}"#,
+                ),
                 &mut bridge,
             );
             assert_eq!(resume_resp.status_code, 200);
@@ -3482,7 +3551,11 @@ def on_hang(player, args):
             let faults_resp =
                 AdminRouter::handle(&auth_req("GET", "/api/mods/faults", b""), &mut bridge);
             assert_eq!(faults_resp.status_code, 200);
-            assert!(String::from_utf8(faults_resp.body).unwrap().contains(&dump_id));
+            assert!(
+                String::from_utf8(faults_resp.body)
+                    .unwrap()
+                    .contains(&dump_id)
+            );
 
             let dl_path = format!("/api/mods/faults/{dump_id}.json");
             let dl_resp = AdminRouter::handle(
@@ -3498,7 +3571,11 @@ def on_hang(player, args):
                 &mut bridge,
             );
             assert_eq!(dl_resp.status_code, 200);
-            assert!(String::from_utf8(dl_resp.body).unwrap().contains("py_looper"));
+            assert!(
+                String::from_utf8(dl_resp.body)
+                    .unwrap()
+                    .contains("py_looper")
+            );
 
             // Live edit & instant hot-reload of Python script via PUT /api/mods/source/...
             let v2_src = "from cs16 import mod, HookAction\n\n@mod.info(id=\"live_probe\", version=\"2.0.0\", permissions=[\"messages\", \"commands\", \"rpc\"])\ndef _meta():\n    pass\n\n@mod.chat_command(\"/probe\")\ndef on_probe(player, args):\n    player.chat(\"PROBE_V2_RELOADED\")\n    return HookAction.SUPERCEDE\n";
@@ -3526,13 +3603,7 @@ def on_hang(player, args):
         // Verify hot-reloaded Python v2 executes immediately without restarting server!
         c0.send_stringcmd("say /probe");
         step(&mut server, &mut hub, &mut c0, &mut c1, &mut now, 15);
-        let chat_after: Vec<String> = c0
-            .fx()
-            .hud
-            .chat
-            .iter()
-            .map(|m| m.text.clone())
-            .collect();
+        let chat_after: Vec<String> = c0.fx().hud.chat.iter().map(|m| m.text.clone()).collect();
         assert!(
             chat_after.iter().any(|t| t.contains("PROBE_V2_RELOADED")),
             "PUT /api/mods/source hot-reload must take effect live: {chat_after:?}"
@@ -3556,8 +3627,24 @@ def on_hang(player, args):
         assert_eq!(o.wt_cert, Some(PathBuf::from("certs/server.pem")));
         assert_eq!(o.wt_key, Some(PathBuf::from("certs/server.key")));
 
-        assert!(parse(&args(&["--webtransport-port", "27017", "--wt-cert", "only.pem"])).is_err());
-        assert!(parse(&args(&["--webtransport-port", "27017", "--wt-key", "only.key"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--webtransport-port",
+                "27017",
+                "--wt-cert",
+                "only.pem"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(&args(&[
+                "--webtransport-port",
+                "27017",
+                "--wt-key",
+                "only.key"
+            ]))
+            .is_err()
+        );
         assert!(parse(&args(&["--wt-cert", "c.pem", "--wt-key", "k.pem"])).is_err());
     }
 
@@ -3636,7 +3723,10 @@ def on_hang(player, args):
 
         let raw_resp = tcp_http_request(
             http_addr,
-            &format!("GET /api/server-info HTTP/1.1\r\nHost: localhost:{}\r\n\r\n", http_addr.port()),
+            &format!(
+                "GET /api/server-info HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+                http_addr.port()
+            ),
         );
         running.store(false, Ordering::Relaxed);
         handle.join().unwrap();
@@ -3644,7 +3734,10 @@ def on_hang(player, args):
         let text = String::from_utf8(raw_resp).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
         assert!(text.contains("Access-Control-Allow-Origin: *"), "{text}");
-        assert!(text.contains("\"hostname\":\"WT Discovery Server\""), "{text}");
+        assert!(
+            text.contains("\"hostname\":\"WT Discovery Server\""),
+            "{text}"
+        );
         assert!(text.contains(&format!("\"port\":{wt_port}")), "{text}");
         assert!(
             text.contains(&format!("\"url\":\"https://localhost:{wt_port}/wt\"")),
@@ -3846,7 +3939,10 @@ def on_hang(player, args):
             "GET /playground HTTP/1.1\r\nHost: localhost\r\n\r\n",
         ))
         .unwrap();
-        assert!(redir.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{redir}");
+        assert!(
+            redir.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"),
+            "{redir}"
+        );
         assert!(redir.contains("Location: /playground/\r\n"), "{redir}");
 
         let redir_q = String::from_utf8(tcp_http_request(
@@ -3854,8 +3950,14 @@ def on_hang(player, args):
             "HEAD /playground?demo=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
         ))
         .unwrap();
-        assert!(redir_q.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "{redir_q}");
-        assert!(redir_q.contains("Location: /playground/?demo=1\r\n"), "{redir_q}");
+        assert!(
+            redir_q.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"),
+            "{redir_q}"
+        );
+        assert!(
+            redir_q.contains("Location: /playground/?demo=1\r\n"),
+            "{redir_q}"
+        );
 
         let ok = String::from_utf8(tcp_http_request(
             addr,
@@ -3905,9 +4007,21 @@ def on_hang(player, args):
         assert!(o.insecure);
         assert!(o.nomaster);
         assert_eq!(o.pingboost, Some(2));
-        assert!(o.initial_cvars.iter().any(|(k, v)| k == "rcon_password" && v == "hlds-pw"));
-        assert!(o.initial_cvars.iter().any(|(k, v)| k == "sv_lan" && v == "1"));
-        assert!(o.initial_cvars.iter().any(|(k, v)| k == "mp_timelimit" && v == "30"));
+        assert!(
+            o.initial_cvars
+                .iter()
+                .any(|(k, v)| k == "rcon_password" && v == "hlds-pw")
+        );
+        assert!(
+            o.initial_cvars
+                .iter()
+                .any(|(k, v)| k == "sv_lan" && v == "1")
+        );
+        assert!(
+            o.initial_cvars
+                .iter()
+                .any(|(k, v)| k == "mp_timelimit" && v == "30")
+        );
 
         // Invalid HLDS flag values fail cleanly.
         for bad in [
@@ -3929,7 +4043,10 @@ def on_hang(player, args):
         assert_eq!(server.cvar_str("sv_lan"), "1");
         assert_eq!(server.cvar_str("mp_timelimit"), "30");
         assert_eq!(server.cvar_str("hostname"), "HLDS Match");
-        assert!(!server.masters().enabled, "-nomaster must disable master heartbeats");
+        assert!(
+            !server.masters().enabled,
+            "-nomaster must disable master heartbeats"
+        );
     }
 
     #[test]
@@ -3970,7 +4087,10 @@ def on_hang(player, args):
         server.set_cvar("sys_ticrate", "1000");
         real_now += 0.002;
         let t2 = tick_clock.advance(real_now);
-        assert!(t2 > t1, "tick clock must stay strictly monotonic ({t2} vs {t1})");
+        assert!(
+            t2 > t1,
+            "tick clock must stay strictly monotonic ({t2} vs {t1})"
+        );
         server.frame(&mut net, t2);
         assert_eq!(
             server.net_stats().frames_skipped,
@@ -4040,5 +4160,173 @@ def on_hang(player, args):
             "stdin changelevel must refresh map overview"
         );
         assert_eq!(runtime.round_started_at, 42.0);
+    }
+
+    #[test]
+    fn sec_01_04_ws_and_wt_banid_and_addip_persist_across_reconnects() {
+        use cs_clientcore::{ConnState, Connection, ConnectionConfig};
+        use cs_proto48::crypto::md5_hex;
+        use cs_transport::{WsClientTransport, WtClientTransport};
+
+        let udp = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let ws_srv = WsServerTransport::bind(WsServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            static_dir: None,
+            ws_path: "/ws".into(),
+            max_clients: 8,
+            upgrade_hook: None,
+            http_hook: None,
+        })
+        .unwrap();
+        let ws_addr = ws_srv.local_addr();
+        let wt_srv = WtServerTransport::bind(WtServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            wt_path: "/wt".into(),
+            max_clients: 8,
+            ..WtServerConfig::default()
+        })
+        .unwrap();
+        let wt_addr = wt_srv.local_addr();
+        let wt_digest = wt_srv.cert_sha256();
+        let wt_url = format!("https://127.0.0.1:{}/wt", wt_addr.port());
+
+        let mut multi = MultiTransport::new();
+        multi.add(PeerKind::Udp, udp);
+        multi.add(PeerKind::Web, ws_srv);
+        multi.add(PeerKind::WebTransport, wt_srv);
+        let mut net = ServerTransport::Multi(multi);
+
+        let mut server = Server::new(
+            ServerConfig {
+                hostname: "SEC-01/04 Transport Ban Test".into(),
+                max_clients: 8,
+                ..ServerConfig::default()
+            },
+            ServerMap::stub("de_dust2"),
+            WalkGame::new(MoveParams::default()),
+            DeltaRegistry::cs16_default(),
+            CVarRegistry::new_with_defaults(),
+        );
+        // Disable sv_lan so IP-derived auth IDs are distinct from VALVE_ID_LAN.
+        server.console_command("sv_lan 0");
+
+        fn drive_in_game<T: PacketTransport>(
+            server: &mut Server<WalkGame>,
+            net: &mut ServerTransport,
+            conn: &mut Connection<T>,
+            now: &mut f64,
+        ) -> bool {
+            conn.connect();
+            for _ in 0..800 {
+                *now += 0.01;
+                conn.pump(*now);
+                server.frame(net, *now);
+                if conn.state() == &ConnState::InGame {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            false
+        }
+
+        let mut now = 0.0;
+
+        // 1. Connect WebSocket client -> ban by `#1` userid and kick -> verify `listid` recorded
+        // a stable IP-derived `VALVE_0:*` auth_id (NOT ephemeral `web-session:*`).
+        let mut ws1 = Connection::new(
+            WsClientTransport::connect(&format!("ws://{ws_addr}/ws")).unwrap(),
+            PeerAddr::Web(0),
+            ConnectionConfig::new("ws-ban-test", 76_561_197_960_265_901, &md5_hex(b"ws1")),
+        );
+        assert!(drive_in_game(&mut server, &mut net, &mut ws1, &mut now));
+        server.console_command("banid 0 #1 kick");
+        let ConsoleOutcome::Output(listid_out) = server.console_command("listid") else {
+            panic!("expected listid output");
+        };
+        let ws_auth = listid_out
+            .split_whitespace()
+            .find(|tok| tok.starts_with("VALVE_0:"))
+            .unwrap_or_else(|| {
+                panic!("WebSocket peer must get stable IP-derived VALVE_0:* auth_id in listid:\n{listid_out}")
+            })
+            .to_string();
+        drop(ws1);
+
+        // Reconnect as a brand-new WebSocket session (PeerAddr::Web(2)) from same IP -> refused!
+        let mut ws2 = Connection::new(
+            WsClientTransport::connect(&format!("ws://{ws_addr}/ws")).unwrap(),
+            PeerAddr::Web(0),
+            ConnectionConfig::new("ws-ban-evader", 76_561_197_960_265_902, &md5_hex(b"ws2")),
+        );
+        ws2.connect();
+        let mut ws_rejected = false;
+        for _ in 0..300 {
+            now += 0.01;
+            ws2.pump(now);
+            server.frame(&mut net, now);
+            if matches!(ws2.state(), ConnState::Rejected(r) if r.contains("banned")) {
+                ws_rejected = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            ws_rejected,
+            "banid must persist across WebSocket reconnects: {:?}",
+            ws2.state()
+        );
+        drop(ws2);
+
+        // 2. WebTransport client from the same IP is ALSO rejected by the same banid, and once
+        // removed, connects cleanly with a stable VALVE_0:* auth_id.
+        let mut wt_banned = Connection::new(
+            WtClientTransport::connect_with_cert_hash(&wt_url, wt_digest).unwrap(),
+            PeerAddr::WebTransport(0),
+            ConnectionConfig::new("wt-ban-evader", 76_561_197_960_265_903, &md5_hex(b"wt1")),
+        );
+        wt_banned.connect();
+        let mut wt_rejected = false;
+        for _ in 0..300 {
+            now += 0.01;
+            wt_banned.pump(now);
+            server.frame(&mut net, now);
+            if matches!(wt_banned.state(), ConnState::Rejected(r) if r.contains("banned")) {
+                wt_rejected = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            wt_rejected,
+            "banid must persist across WebTransport reconnects: {:?}",
+            wt_banned.state()
+        );
+        drop(wt_banned);
+
+        // 3. Remove ID ban, add IP ban `addip 0 127.0.0.1` -> both WS and WT peers are filtered
+        // at SV_FilterPacket before signon!
+        server.console_command(&format!("removeid {ws_auth}"));
+        server.console_command("addip 0 127.0.0.1");
+
+        let mut ws3 = Connection::new(
+            WsClientTransport::connect(&format!("ws://{ws_addr}/ws")).unwrap(),
+            PeerAddr::Web(0),
+            ConnectionConfig::new("ws-ip-banned", 76_561_197_960_265_904, &md5_hex(b"ws3")),
+        );
+        assert!(
+            !drive_in_game(&mut server, &mut net, &mut ws3, &mut now),
+            "addip 127.0.0.1 must block WebSocket client at SV_FilterPacket"
+        );
+        drop(ws3);
+
+        let mut wt2 = Connection::new(
+            WtClientTransport::connect_with_cert_hash(&wt_url, wt_digest).unwrap(),
+            PeerAddr::WebTransport(0),
+            ConnectionConfig::new("wt-ip-banned", 76_561_197_960_265_905, &md5_hex(b"wt2")),
+        );
+        assert!(
+            !drive_in_game(&mut server, &mut net, &mut wt2, &mut now),
+            "addip 127.0.0.1 must block WebTransport client at SV_FilterPacket"
+        );
     }
 }

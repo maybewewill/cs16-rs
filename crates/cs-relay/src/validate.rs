@@ -15,28 +15,44 @@ const ALLOWED_C2S_OOB: &[&[u8]] = &[
     b"rules",
     b"ping",
     b"details",
-    b"challenge ",
-    b"V",
-    b"U",
-    b"W",
 ];
 
-/// Returns `true` if `data` is a GoldSrc connectionless `rcon ` OOB datagram.
+fn is_challenge_rcon_body(body: &[u8]) -> bool {
+    let trimmed = body
+        .iter()
+        .position(|&b| b == 0)
+        .map_or(body, |end| &body[..end]);
+    let Ok(text) = std::str::from_utf8(trimmed) else {
+        return false;
+    };
+    let mut words = text.split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(a), Some(b), None)
+            if a.eq_ignore_ascii_case("challenge") && b.eq_ignore_ascii_case("rcon")
+    )
+}
+
+/// Returns `true` if `data` is a GoldSrc connectionless RCON OOB datagram (`rcon ...` or
+/// `challenge rcon`, `SEC-15`).
 pub fn is_rcon_oob(data: &[u8]) -> bool {
-    data.len() <= MAX_UDP_PACKET
-        && data.starts_with(&OOB_PREFIX)
-        && data[4..].starts_with(b"rcon ")
+    if data.len() > MAX_UDP_PACKET || !data.starts_with(&OOB_PREFIX) {
+        return false;
+    }
+    let body = &data[4..];
+    body.starts_with(b"rcon ") || is_challenge_rcon_body(body)
 }
 
 /// Returns `true` only if `data` matches a valid GoldSrc Protocol 48 client datagram.
 ///
-/// Permits `rcon ` OOB pass-through by default (matching `RelayPolicy::default().allow_rcon`);
-/// use [`is_valid_c2s_protocol48_with_rcon`] when enforcing a configurable policy.
+/// Denies RCON OOB pass-through by default (matching `RelayPolicy::default().allow_rcon == false`,
+/// `SEC-14`); use [`is_valid_c2s_protocol48_with_rcon`] when enforcing a configurable policy.
 pub fn is_valid_c2s_protocol48(data: &[u8]) -> bool {
-    is_valid_c2s_protocol48_with_rcon(data, true)
+    is_valid_c2s_protocol48_with_rcon(data, false)
 }
 
-/// Like [`is_valid_c2s_protocol48`], gating `rcon ` OOB datagrams on `allow_rcon`.
+/// Like [`is_valid_c2s_protocol48`], gating `rcon ` and `challenge rcon` OOB datagrams on
+/// `allow_rcon`.
 pub fn is_valid_c2s_protocol48_with_rcon(data: &[u8], allow_rcon: bool) -> bool {
     if data.is_empty() || data.len() > MAX_UDP_PACKET {
         return false;
@@ -50,8 +66,14 @@ pub fn is_valid_c2s_protocol48_with_rcon(data: &[u8], allow_rcon: bool) -> bool 
         if body == b"i" || body == b"i\0" {
             return true;
         }
-        if body.starts_with(b"rcon ") {
+        // SEC-15: gate both `rcon ` and `challenge rcon` on `allow_rcon`.
+        if body.starts_with(b"rcon ") || is_challenge_rcon_body(body) {
             return allow_rcon;
+        }
+        // SEC-15: enforce exact A2S query lengths (5 bytes bare or 9 bytes with 4-byte challenge)
+        // for single-byte A2S_PLAYER ('U'), A2S_RULES ('V'), and A2S_SERVERQUERY_GETCHALLENGE ('W').
+        if matches!(body[0], b'U' | b'V' | b'W') {
+            return matches!(data.len(), 5 | 9);
         }
         return ALLOWED_C2S_OOB
             .iter()
@@ -84,18 +106,28 @@ mod tests {
 
     #[test]
     fn validates_goldsrc_packets_and_rejects_arbitrary_udp_payloads() {
-        assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffgetchallenge steam\n"));
-        assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffconnect 48 1234 \"\\name\\p\""));
-        assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffTSource Engine Query\0"));
+        assert!(is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffgetchallenge steam\n"
+        ));
+        assert!(is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffconnect 48 1234 \"\\name\\p\""
+        ));
+        assert!(is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffTSource Engine Query\0"
+        ));
         assert!(is_valid_c2s_protocol48(&[1, 0, 0, 0, 0, 0, 0, 0, 99]));
 
         // Reject arbitrary DNS/NTP/SSDP/empty/short payloads.
         assert!(!is_valid_c2s_protocol48(b""));
-        assert!(!is_valid_c2s_protocol48(b"\xff\xff\xff\xffM-SEARCH * HTTP/1.1"));
+        assert!(!is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffM-SEARCH * HTTP/1.1"
+        ));
         assert!(!is_valid_c2s_protocol48(&[0x17, 0x00, 0x03, 0x2a])); // monlist < 8 bytes
         assert!(!is_valid_c2s_protocol48(&vec![0xAA; MAX_UDP_PACKET + 1]));
 
-        assert!(is_valid_s2c_protocol48(b"\xff\xff\xff\xffA00000000 123 3 1"));
+        assert!(is_valid_s2c_protocol48(
+            b"\xff\xff\xff\xffA00000000 123 3 1"
+        ));
         assert!(!is_valid_s2c_protocol48(&[1, 2, 3]));
     }
 
@@ -104,15 +136,40 @@ mod tests {
         // A2A_PING (`i` and `i\0`) allowed; arbitrary `i...` rejected to prevent UDP reflection.
         assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffi"));
         assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffi\0"));
-        assert!(!is_valid_c2s_protocol48(b"\xff\xff\xff\xffinjected-payload"));
+        assert!(!is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffinjected-payload"
+        ));
 
-        // `rcon ` allowed by default (server still enforces rcon_password) and gated by allow_rcon.
+        // SEC-14/15: `rcon ` and `challenge rcon` are denied by default and gated by allow_rcon.
         let rcon = b"\xff\xff\xff\xffrcon 12345 \"secret\" status";
+        let ch_rcon = b"\xff\xff\xff\xffchallenge rcon\n";
         assert!(is_rcon_oob(rcon));
-        assert!(is_valid_c2s_protocol48(rcon));
+        assert!(is_rcon_oob(ch_rcon));
+        assert!(!is_valid_c2s_protocol48(rcon));
+        assert!(!is_valid_c2s_protocol48(ch_rcon));
         assert!(is_valid_c2s_protocol48_with_rcon(rcon, true));
+        assert!(is_valid_c2s_protocol48_with_rcon(ch_rcon, true));
         assert!(!is_valid_c2s_protocol48_with_rcon(rcon, false));
+        assert!(!is_valid_c2s_protocol48_with_rcon(ch_rcon, false));
         assert!(!is_rcon_oob(b"\xff\xff\xff\xffrcon"));
         assert!(!is_valid_c2s_protocol48(b"\xff\xff\xff\xffrcon"));
+        assert!(!is_valid_c2s_protocol48_with_rcon(
+            b"\xff\xff\xff\xffchallenge arbitrary",
+            true
+        ));
+
+        // SEC-15: A2S single-byte queries ('U', 'V', 'W') must have exact length 5 or 9.
+        assert!(is_valid_c2s_protocol48(b"\xff\xff\xff\xffW"));
+        assert!(is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffU\xff\xff\xff\xff"
+        ));
+        assert!(is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffV\x01\x02\x03\x04"
+        ));
+        assert!(!is_valid_c2s_protocol48(
+            b"\xff\xff\xff\xffV_arbitrary_payload_reflection"
+        ));
+        assert!(!is_valid_c2s_protocol48(b"\xff\xff\xff\xffU12"));
+        assert!(!is_valid_c2s_protocol48(b"\xff\xff\xff\xffW123456"));
     }
 }

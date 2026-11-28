@@ -47,8 +47,9 @@ pub struct RelayPolicy {
     pub burst_packets: f64,
     pub max_bytes_per_sec: f64,
     pub idle_timeout_secs: f64,
-    /// Whether `rcon ` OOB datagrams may pass through the relay (default `true`; target
-    /// server still enforces `rcon_password`). Set to `false` to block RCON pass-through.
+    /// Whether `rcon ` / `challenge rcon` OOB datagrams may pass through the relay (default
+    /// `false`, `SEC-14`: requires explicit opt-in because all relay clients share one egress IP
+    /// on target servers).
     pub allow_rcon: bool,
     /// Per-IP sustained RCON OOB rate limit in packets/sec.
     pub rcon_max_packets_per_sec: f64,
@@ -66,7 +67,7 @@ impl Default for RelayPolicy {
             burst_packets: 120.0,
             max_bytes_per_sec: 262_144.0,
             idle_timeout_secs: 60.0,
-            allow_rcon: true,
+            allow_rcon: false,
             rcon_max_packets_per_sec: 4.0,
             rcon_burst_packets: 8.0,
         }
@@ -205,7 +206,10 @@ impl SessionTracker {
         ip: IpAddr,
         policy: &RelayPolicy,
     ) -> Result<SessionGuard, RelayReject> {
-        let mut g = tracker.inner.lock().map_err(|_| RelayReject::TooManyTotal)?;
+        let mut g = tracker
+            .inner
+            .lock()
+            .map_err(|_| RelayReject::TooManyTotal)?;
         if g.total >= policy.max_total_sessions {
             return Err(RelayReject::TooManyTotal);
         }
@@ -344,11 +348,20 @@ mod tests {
         assert!(limiter.allow(ip1, &policy, 0.0));
         assert!(limiter.allow(ip1, &policy, 0.0));
         assert!(!limiter.allow(ip1, &policy, 0.0), "burst exhausted for ip1");
-        assert!(limiter.allow(ip2, &policy, 0.0), "ip2 has independent bucket");
-        assert!(limiter.allow(ip1, &policy, 0.6), "refilled after 0.6s at 2 pps");
+        assert!(
+            limiter.allow(ip2, &policy, 0.0),
+            "ip2 has independent bucket"
+        );
+        assert!(
+            limiter.allow(ip1, &policy, 0.6),
+            "refilled after 0.6s at 2 pps"
+        );
 
         policy.allow_rcon = false;
-        assert!(!limiter.allow(ip2, &policy, 10.0), "disabled policy rejects all RCON");
+        assert!(
+            !limiter.allow(ip2, &policy, 10.0),
+            "disabled policy rejects all RCON"
+        );
     }
 
     #[test]

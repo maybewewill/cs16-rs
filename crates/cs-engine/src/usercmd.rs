@@ -309,7 +309,8 @@ impl<G: GameDll> Server<G> {
             .map(|e| (e.vars.v_angle, e.vars.flags & FL_FROZEN != 0));
         let cleared;
         let (cmds_newest_first, dropped) = if let Some((v_angle, is_frozen)) = frozen {
-            let new = cmds_newest_first.len() - usize::from(num_backup).min(cmds_newest_first.len());
+            let new =
+                cmds_newest_first.len() - usize::from(num_backup).min(cmds_newest_first.len());
             cleared = clear_move_cmds(cmds_newest_first, new, v_angle, is_frozen);
             (&cleared[..], 0)
         } else {
@@ -510,7 +511,10 @@ impl<G: GameDll> Server<G> {
     fn finish_player_cmd(&mut self, slot: u8, time: f64) {
         let player = self.edicts.client(slot);
         let touched = std::mem::take(&mut self.world.player_impacts);
-        let solid = self.edicts.get(player).is_some_and(|e| e.vars.solid != SOLID_NOT);
+        let solid = self
+            .edicts
+            .get(player)
+            .is_some_and(|e| e.vars.solid != SOLID_NOT);
         self.world.touch_time = Some(time);
         if solid {
             self.with_engine(|eng| eng.link_entity(player, true));
@@ -518,26 +522,27 @@ impl<G: GameDll> Server<G> {
             // with (as `SV_LinkEdict` touches them before `SV_ProcessImpacts` reads the
             // touch list).
             self.dispatch_touches();
-            // The velocity the command ended with, put back after the impacts that ran under
-            // their own `deltavelocity` (when no touch changed it since).
+            // Retail `swds.dll:0x1021c8aa..0x1021ca88` (`SV_RunCmd` / `SV_ProcessImpacts`):
+            // save post-relink `sv_player->v.velocity`, dispatch every touch in exact
+            // `0..numtouch` order under its `deltavelocity` (or the saved velocity when none
+            // was recorded), and unconditionally restore the saved post-relink velocity after
+            // the loop.
             let final_velocity = self.edicts.get(player).map(|e| e.vars.velocity);
-            let mut impact_velocity = None;
             for (_, other, delta) in touched.into_iter().filter(|&(p, _, _)| p == player) {
-                if let Some(dv) = delta {
-                    if let Some(e) = self.edicts.get_mut(player) {
+                if let Some(e) = self.edicts.get_mut(player) {
+                    if let Some(dv) = delta {
                         e.vars.velocity = dv;
-                        impact_velocity = Some(dv);
+                    } else if let Some(back) = final_velocity {
+                        e.vars.velocity = back;
                     }
-                    self.impact(other, player);
-                    // Delivered now, while the player has the impact's velocity.
-                    self.dispatch_touches();
-                } else {
-                    self.impact(other, player);
                 }
+                self.impact(other, player);
+                // Delivered immediately in `0..numtouch` order so earlier `None` touches are
+                // never delayed and flushed under a later impact's `deltavelocity`.
+                self.dispatch_touches();
             }
-            if let (Some(set), Some(back)) = (impact_velocity, final_velocity)
+            if let Some(back) = final_velocity
                 && let Some(e) = self.edicts.get_mut(player)
-                && e.vars.velocity == set
             {
                 e.vars.velocity = back;
             }
@@ -585,8 +590,7 @@ impl<G: GameDll> Server<G> {
         let is_name = key.eq_ignore_ascii_case("name");
         let value = if is_name {
             let last = self.clients[usize::from(slot)].last_name_change;
-            let too_soon =
-                last.is_some_and(|t| self.real_time - t < NAME_CHANGE_MIN_INTERVAL_SECS);
+            let too_soon = last.is_some_and(|t| self.real_time - t < NAME_CHANGE_MIN_INTERVAL_SECS);
             if value.is_empty() || too_soon {
                 return;
             }

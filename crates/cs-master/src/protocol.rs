@@ -60,6 +60,9 @@ pub enum MasterError {
     #[error("missing or invalid heartbeat challenge")]
     InvalidChallenge,
 
+    #[error("rate limit or per-IP quota exceeded")]
+    RateLimited,
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -153,13 +156,12 @@ pub fn parse_query_request(data: &[u8]) -> Result<QueryRequest, MasterError> {
         return Err(MasterError::Truncated);
     };
     let cursor_str = std::str::from_utf8(&rest[..cursor_end])?;
-    let cursor = if cursor_str.is_empty() {
-        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)
-    } else {
-        cursor_str
-            .parse::<SocketAddrV4>()
-            .map_err(|_| MasterError::InvalidAddress(cursor_str.to_string()))?
-    };
+    if cursor_str.is_empty() {
+        return Err(MasterError::InvalidAddress(String::new()));
+    }
+    let cursor = cursor_str
+        .parse::<SocketAddrV4>()
+        .map_err(|_| MasterError::InvalidAddress(cursor_str.to_string()))?;
 
     let after_cursor = &rest[cursor_end + 1..];
     let Some(filter_end) = after_cursor.iter().position(|&b| b == 0) else {
@@ -320,7 +322,9 @@ pub fn parse_heartbeat_update(kv_str: &str) -> HeartbeatInfo {
     let fields = parse_kv_pairs(kv_str);
     HeartbeatInfo {
         protocol: fields.get("protocol").and_then(|v| v.parse().ok()),
-        challenge: fields.get("challenge").and_then(|v| parse_challenge_value(v)),
+        challenge: fields
+            .get("challenge")
+            .and_then(|v| parse_challenge_value(v)),
         players: fields.get("players").and_then(|v| v.parse().ok()),
         max_players: fields.get("max").and_then(|v| v.parse().ok()),
         bots: fields.get("bots").and_then(|v| v.parse().ok()),
@@ -354,7 +358,10 @@ pub fn parse_heartbeat_packet(data: &[u8]) -> Result<HeartbeatPacket, MasterErro
     match body[0] {
         b'q' => {
             let rest = &body[1..];
-            if rest.iter().all(|&b| matches!(b, b'\0' | b'\r' | b'\n' | b' ')) {
+            if rest
+                .iter()
+                .all(|&b| matches!(b, b'\0' | b'\r' | b'\n' | b' '))
+            {
                 Ok(HeartbeatPacket::ChallengeRequest)
             } else {
                 Err(MasterError::InvalidPacket(
@@ -364,7 +371,10 @@ pub fn parse_heartbeat_packet(data: &[u8]) -> Result<HeartbeatPacket, MasterErro
         }
         b'b' => {
             let rest = &body[1..];
-            if rest.iter().all(|&b| matches!(b, b'\0' | b'\r' | b'\n' | b' ')) {
+            if rest
+                .iter()
+                .all(|&b| matches!(b, b'\0' | b'\r' | b'\n' | b' '))
+            {
                 Ok(HeartbeatPacket::Shutdown)
             } else {
                 Err(MasterError::InvalidPacket(
@@ -375,7 +385,9 @@ pub fn parse_heartbeat_packet(data: &[u8]) -> Result<HeartbeatPacket, MasterErro
         b'0' => {
             let rest = &body[1..];
             let kv_raw = std::str::from_utf8(rest)?;
-            Ok(HeartbeatPacket::Update(Box::new(parse_heartbeat_update(kv_raw))))
+            Ok(HeartbeatPacket::Update(Box::new(parse_heartbeat_update(
+                kv_raw,
+            ))))
         }
         op => Err(MasterError::InvalidOpcode(op)),
     }
@@ -423,7 +435,10 @@ mod tests {
 
     #[test]
     fn query_request_rejects_invalid_packets() {
-        assert!(matches!(parse_query_request(&[]), Err(MasterError::Truncated)));
+        assert!(matches!(
+            parse_query_request(&[]),
+            Err(MasterError::Truncated)
+        ));
         assert!(matches!(
             parse_query_request(&[0x32, 0xFF]),
             Err(MasterError::InvalidOpcode(0x32))
@@ -490,7 +505,10 @@ mod tests {
     fn heartbeat_challenge_roundtrip() {
         let ch = 0xDEAD_BEEF;
         let pkt = encode_heartbeat_challenge(ch);
-        assert_eq!(pkt, [0xFF, 0xFF, 0xFF, 0xFF, b's', 0x0A, 0xEF, 0xBE, 0xAD, 0xDE]);
+        assert_eq!(
+            pkt,
+            [0xFF, 0xFF, 0xFF, 0xFF, b's', 0x0A, 0xEF, 0xBE, 0xAD, 0xDE]
+        );
         assert_eq!(parse_heartbeat_challenge(&pkt).unwrap(), ch);
     }
 

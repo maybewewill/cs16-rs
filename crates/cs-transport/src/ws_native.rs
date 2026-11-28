@@ -113,6 +113,7 @@ pub fn send_http_redirect(
 }
 
 type PeerSenderMap = Arc<Mutex<HashMap<PeerAddr, mpsc::Sender<Vec<u8>>>>>;
+type PeerIpMap = Arc<Mutex<HashMap<PeerAddr, std::net::IpAddr>>>;
 type PacketQueue = Arc<Mutex<VecDeque<(PeerAddr, Vec<u8>)>>>;
 
 /// Native HTTP + WebSocket transport emitting `PeerAddr::Web(id)` peers.
@@ -121,6 +122,7 @@ pub struct WsServerTransport {
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
     acceptor: Option<JoinHandle<()>>,
 }
 
@@ -133,12 +135,14 @@ impl WsServerTransport {
         let running = Arc::new(AtomicBool::new(true));
         let inbound: PacketQueue = Arc::new(Mutex::new(VecDeque::new()));
         let peers: PeerSenderMap = Arc::new(Mutex::new(HashMap::new()));
+        let peer_ips: PeerIpMap = Arc::new(Mutex::new(HashMap::new()));
         let next_id = Arc::new(AtomicU32::new(1));
         let active_clients = Arc::new(AtomicUsize::new(0));
 
         let r_flag = Arc::clone(&running);
         let q = Arc::clone(&inbound);
         let p_map = Arc::clone(&peers);
+        let ip_map = Arc::clone(&peer_ips);
         let acceptor = std::thread::spawn(move || {
             while r_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -147,10 +151,13 @@ impl WsServerTransport {
                         let r_flag = Arc::clone(&r_flag);
                         let q = Arc::clone(&q);
                         let p_map = Arc::clone(&p_map);
+                        let ip_map = Arc::clone(&ip_map);
                         let next_id = Arc::clone(&next_id);
                         let active = Arc::clone(&active_clients);
                         std::thread::spawn(move || {
-                            handle_incoming_tcp(stream, addr, cfg, r_flag, q, p_map, next_id, active);
+                            handle_incoming_tcp(
+                                stream, addr, cfg, r_flag, q, p_map, ip_map, next_id, active,
+                            );
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -166,6 +173,7 @@ impl WsServerTransport {
             running,
             inbound,
             peers,
+            peer_ips,
             acceptor: Some(acceptor),
         })
     }
@@ -173,12 +181,20 @@ impl WsServerTransport {
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
+
+    /// Returns the remote socket IP of a connected `PeerAddr::Web` client (`SEC-01`/`SEC-04`).
+    pub fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        self.peer_ips.lock().ok()?.get(addr).copied()
+    }
 }
 
 impl Drop for WsServerTransport {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Ok(mut map) = self.peers.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.peer_ips.lock() {
             map.clear();
         }
         if let Some(h) = self.acceptor.take() {
@@ -213,9 +229,16 @@ impl PacketTransport for WsServerTransport {
             if let Ok(mut map) = self.peers.lock() {
                 map.remove(&to);
             }
+            if let Ok(mut map) = self.peer_ips.lock() {
+                map.remove(&to);
+            }
             return Err(TransportError::Closed);
         }
         Ok(())
+    }
+
+    fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        WsServerTransport::peer_ip(self, addr)
     }
 }
 
@@ -227,6 +250,7 @@ fn handle_incoming_tcp(
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
     next_id: Arc<AtomicU32>,
     active_clients: Arc<AtomicUsize>,
 ) {
@@ -258,7 +282,15 @@ fn handle_incoming_tcp(
             let id = next_id.fetch_add(1, Ordering::Relaxed);
             let peer = PeerAddr::Web(id);
             active_clients.fetch_add(1, Ordering::Relaxed);
-            pump_ws_peer(stream, peer, running, inbound, peers);
+            pump_ws_peer(
+                stream,
+                peer,
+                peer_ip.ip(),
+                running,
+                inbound,
+                peers,
+                peer_ips,
+            );
             active_clients.fetch_sub(1, Ordering::Relaxed);
         } else if let Some(hook) = &cfg.upgrade_hook {
             (hook)(&req, stream, peer_ip);
@@ -366,15 +398,20 @@ fn serve_static(
 fn pump_ws_peer(
     stream: TcpStream,
     peer: PeerAddr,
+    remote_ip: std::net::IpAddr,
     running: Arc<AtomicBool>,
     inbound: PacketQueue,
     peers: PeerSenderMap,
+    peer_ips: PeerIpMap,
 ) {
     let Ok(mut write_stream) = stream.try_clone() else {
         return;
     };
     let _ = stream.set_read_timeout(Some(WS_READ_TIMEOUT));
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    if let Ok(mut map) = peer_ips.lock() {
+        map.insert(peer, remote_ip);
+    }
     if let Ok(mut map) = peers.lock() {
         map.insert(peer, tx.clone());
     }
@@ -452,6 +489,9 @@ fn pump_ws_peer(
     if let Ok(mut map) = peers.lock() {
         map.remove(&peer);
     }
+    if let Ok(mut map) = peer_ips.lock() {
+        map.remove(&peer);
+    }
     drop(tx);
     let _ = writer.join();
 }
@@ -508,7 +548,9 @@ impl WsClientTransport {
              Sec-WebSocket-Key: {key}\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
-        stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| e.to_string())?;
         stream.flush().map_err(|e| e.to_string())?;
 
         // Read HTTP response header before any trailing WebSocket frames.
@@ -530,8 +572,9 @@ impl WsClientTransport {
             return Err(format!("WebSocket upgrade rejected: {first_line}"));
         }
         let has_accept = head_str.lines().any(|line| {
-            line.split_once(':')
-                .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept)
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept
+            })
         });
         if !has_accept {
             return Err("missing or mismatched Sec-WebSocket-Accept".into());
@@ -549,7 +592,8 @@ impl WsClientTransport {
             while w_run.load(Ordering::Relaxed) {
                 match rx.recv_timeout(WS_READ_TIMEOUT) {
                     Ok(bytes) => {
-                        if write_stream.write_all(&bytes).is_err() || write_stream.flush().is_err() {
+                        if write_stream.write_all(&bytes).is_err() || write_stream.flush().is_err()
+                        {
                             break;
                         }
                     }
@@ -692,8 +736,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cs16-ws-static-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), b"<html><canvas id=\"cs16-canvas\"></canvas></html>")
-            .unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            b"<html><canvas id=\"cs16-canvas\"></canvas></html>",
+        )
+        .unwrap();
 
         let mut srv = WsServerTransport::bind(WsServerConfig {
             bind_addr: "127.0.0.1:0".into(),
@@ -736,10 +783,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(
-            from_srv,
-            Some((PeerAddr::Web(0), b"pong-proto48".to_vec()))
-        );
+        assert_eq!(from_srv, Some((PeerAddr::Web(0), b"pong-proto48".to_vec())));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -789,7 +833,10 @@ mod tests {
         multi.send(ep_peer, b"lb-reply").unwrap();
         multi.send(ws_peer, b"ws-reply").unwrap();
 
-        assert_eq!(ep.recv(), Some((PeerAddr::Loopback(0), b"lb-reply".to_vec())));
+        assert_eq!(
+            ep.recv(),
+            Some((PeerAddr::Loopback(0), b"lb-reply".to_vec()))
+        );
         let mut ws_got = None;
         for _ in 0..100 {
             if let Some(pkt) = ws_client.recv() {
@@ -829,8 +876,14 @@ mod tests {
         let addr = srv.local_addr();
 
         let redir = http_get(addr, "/playground?tpl=bhop");
-        assert!(redir.starts_with("HTTP/1.1 308 Permanent Redirect"), "{redir}");
-        assert!(redir.contains("Location: /playground/?tpl=bhop\r\n"), "{redir}");
+        assert!(
+            redir.starts_with("HTTP/1.1 308 Permanent Redirect"),
+            "{redir}"
+        );
+        assert!(
+            redir.contains("Location: /playground/?tpl=bhop\r\n"),
+            "{redir}"
+        );
 
         let index = http_get(addr, "/playground/");
         assert!(index.starts_with("HTTP/1.1 200 OK"), "{index}");
@@ -878,10 +931,26 @@ mod tests {
         assert!(hdr_str.contains(&ws_accept_key(&key)), "{hdr_str}");
 
         for frame in [
-            WsFrame { fin: false, opcode: WsOpcode::Binary, payload: b"part1-".to_vec() },
-            WsFrame { fin: true, opcode: WsOpcode::Ping, payload: b"hb".to_vec() },
-            WsFrame { fin: false, opcode: WsOpcode::Continuation, payload: b"part2-".to_vec() },
-            WsFrame { fin: true, opcode: WsOpcode::Continuation, payload: b"part3".to_vec() },
+            WsFrame {
+                fin: false,
+                opcode: WsOpcode::Binary,
+                payload: b"part1-".to_vec(),
+            },
+            WsFrame {
+                fin: true,
+                opcode: WsOpcode::Ping,
+                payload: b"hb".to_vec(),
+            },
+            WsFrame {
+                fin: false,
+                opcode: WsOpcode::Continuation,
+                payload: b"part2-".to_vec(),
+            },
+            WsFrame {
+                fin: true,
+                opcode: WsOpcode::Continuation,
+                payload: b"part3".to_vec(),
+            },
         ] {
             raw.write_all(&encode_frame(&frame, Some(random_mask_key())))
                 .unwrap();
@@ -926,9 +995,21 @@ mod tests {
                 s.flush().unwrap();
                 if i == 0 {
                     for f in [
-                        WsFrame { fin: false, opcode: WsOpcode::Binary, payload: b"srv-a-".to_vec() },
-                        WsFrame { fin: true, opcode: WsOpcode::Ping, payload: b"ck".to_vec() },
-                        WsFrame { fin: true, opcode: WsOpcode::Continuation, payload: b"srv-b".to_vec() },
+                        WsFrame {
+                            fin: false,
+                            opcode: WsOpcode::Binary,
+                            payload: b"srv-a-".to_vec(),
+                        },
+                        WsFrame {
+                            fin: true,
+                            opcode: WsOpcode::Ping,
+                            payload: b"ck".to_vec(),
+                        },
+                        WsFrame {
+                            fin: true,
+                            opcode: WsOpcode::Continuation,
+                            payload: b"srv-b".to_vec(),
+                        },
                     ] {
                         s.write_all(&encode_frame(&f, None)).unwrap();
                     }
@@ -958,7 +1039,10 @@ mod tests {
 
         // Third connection receives mismatched Sec-WebSocket-Accept and must fail.
         let bad_accept = WsClientTransport::connect(&format!("ws://{mock_addr}/ws"));
-        assert!(bad_accept.is_err(), "mismatched Sec-WebSocket-Accept must be rejected");
+        assert!(
+            bad_accept.is_err(),
+            "mismatched Sec-WebSocket-Accept must be rejected"
+        );
 
         let keys = server_thread.join().unwrap();
         assert_eq!(keys.len(), 3);
@@ -966,6 +1050,9 @@ mod tests {
             assert_eq!(k.len(), 24, "Sec-WebSocket-Key must be 16B base64: {k}");
             assert_ne!(k, "dGhlIHNhbXBsZSBub25jZQ==", "must not use RFC sample key");
         }
-        assert_ne!(keys[0], keys[1], "each connection must generate a fresh random key");
+        assert_ne!(
+            keys[0], keys[1],
+            "each connection must generate a fresh random key"
+        );
     }
 }

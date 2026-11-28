@@ -101,7 +101,14 @@ impl PlatSounds {
     /// move.
     fn start_moving(&self, eng: &mut EngineApi<'_>, id: EdictId) {
         if let Some(s) = self.movement {
-            eng.emit_sound(id, CHAN_STATIC, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+            eng.emit_sound(
+                id,
+                CHAN_STATIC,
+                s,
+                self.volume,
+                player::ATTN_NORM,
+                player::PITCH_NORM,
+            );
         }
     }
 
@@ -115,14 +122,28 @@ impl PlatSounds {
     /// `EMIT_SOUND(ENT(pev), CHAN_WEAPON, pev->noise1, m_volume, ATTN_NORM)` (a plat arriving).
     fn arrived(&self, eng: &mut EngineApi<'_>, id: EdictId) {
         if let Some(s) = self.stop {
-            eng.emit_sound(id, CHAN_WEAPON, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+            eng.emit_sound(
+                id,
+                CHAN_WEAPON,
+                s,
+                self.volume,
+                player::ATTN_NORM,
+                player::PITCH_NORM,
+            );
         }
     }
 
     /// `EMIT_SOUND(ENT(pev), CHAN_VOICE, pev->noise1, m_volume, ATTN_NORM)` (a train stopping).
     fn train_stopped(&self, eng: &mut EngineApi<'_>, id: EdictId) {
         if let Some(s) = self.stop {
-            eng.emit_sound(id, player::CHAN_VOICE, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+            eng.emit_sound(
+                id,
+                player::CHAN_VOICE,
+                s,
+                self.volume,
+                player::ATTN_NORM,
+                player::PITCH_NORM,
+            );
         }
     }
 }
@@ -391,12 +412,15 @@ impl GameEntity for FuncPushable {
         if self.broken {
             return;
         }
-        let Some(act) = activator else {
+        // Retail `mp.dll:0x100782b0..0x1007838e` (`CPushable::Use`): non-player (or null)
+        // activator breaks a `SF_PUSH_BREAKABLE` pushable via `CBreakable::Use` unless it is
+        // `matUnbreakableGlass` (`material == 7`).
+        let Some(act) = activator.filter(|&a| player_slot(g, eng, a).is_some()) else {
+            if self.breakable && self.material != 7 {
+                self.shatter(g, eng, id, activator);
+            }
             return;
         };
-        if player_slot(g, eng, act).is_none() {
-            return;
-        }
         let Some((act_org, act_vel, act_angles, act_btn)) = eng
             .ent(act)
             .map(|v| (v.origin, v.velocity, v.v_angle, v.button))
@@ -581,6 +605,7 @@ pub(crate) struct FuncPlat {
     state: PlatState,
     toggle_mode: bool,
     start_at_top: bool,
+    use_disabled: bool,
     sounds: PlatSounds,
 }
 
@@ -594,6 +619,7 @@ impl Default for FuncPlat {
             state: PlatState::AtBottom,
             toggle_mode: false,
             start_at_top: false,
+            use_disabled: false,
             sounds: PlatSounds::default(),
         }
     }
@@ -651,6 +677,7 @@ impl GameEntity for FuncPlat {
         self.pos2 = origin - Vec3::new(0.0, 0.0, height);
         self.toggle_mode = (spawnflags & SF_PLAT_TOGGLE) != 0;
         self.start_at_top = !targetname.is_empty() && !self.toggle_mode;
+        self.use_disabled = false;
         if self.start_at_top {
             self.state = PlatState::AtTop;
             eng.set_origin(id, self.pos1);
@@ -684,12 +711,38 @@ impl GameEntity for FuncPlat {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        _use_type: UseType,
+        use_type: UseType,
         _value: f32,
     ) {
-        match self.state {
-            PlatState::AtBottom | PlatState::GoingDown => self.go_up(eng, id),
-            PlatState::AtTop | PlatState::GoingUp => self.go_down(eng, id),
+        // Retail `mp.dll:0x10091960..0x100919bc` (`CFuncPlat::PlatUse`):
+        // - Toggle plats (`SF_PLAT_TOGGLE`): gate with `ShouldToggle(useType, state == AT_BOTTOM)`,
+        //   then move only from `AT_TOP`/`AT_BOTTOM` (never reverse mid-flight).
+        // - Named non-toggle plats (`start_at_top`): one-shot `SetUse(NULL)` from `AT_TOP` -> `GoDown`.
+        // - Unnamed non-toggle plats (no separate `CPlatTrigger` child brush in cs-game): allow
+        //   `AT_BOTTOM` -> `GoUp` while never reversing mid-flight.
+        if self.toggle_mode {
+            if !should_toggle(use_type, self.state == PlatState::AtBottom) {
+                return;
+            }
+            match self.state {
+                PlatState::AtBottom => self.go_up(eng, id),
+                PlatState::AtTop => self.go_down(eng, id),
+                PlatState::GoingUp | PlatState::GoingDown => {}
+            }
+        } else if self.start_at_top {
+            if self.use_disabled {
+                return;
+            }
+            self.use_disabled = true;
+            if self.state == PlatState::AtTop {
+                self.go_down(eng, id);
+            }
+        } else {
+            match self.state {
+                PlatState::AtBottom => self.go_up(eng, id),
+                PlatState::AtTop => self.go_down(eng, id),
+                PlatState::GoingUp | PlatState::GoingDown => {}
+            }
         }
     }
 
@@ -730,13 +783,7 @@ impl GameEntity for FuncPlat {
         }
     }
 
-    fn blocked(
-        &mut self,
-        g: &mut GameState,
-        eng: &mut EngineApi<'_>,
-        id: EdictId,
-        other: EdictId,
-    ) {
+    fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
         // `CFuncPlat::Blocked` (`mp.dll` `0x1008ea50`): "Hurt the blocker a little", then
         // reverse.
         crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), 1.0, dmg::CRUSH);
@@ -748,6 +795,7 @@ impl GameEntity for FuncPlat {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.use_disabled = false;
         if let Some(v) = eng.ent_mut(id) {
             v.velocity = Vec3::ZERO;
             v.nextthink = 0.0;
@@ -1070,12 +1118,11 @@ impl GameEntity for FuncTrain {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        use_type: UseType,
+        _use_type: UseType,
         _value: f32,
     ) {
-        if !should_toggle(use_type, self.retrigger) {
-            return;
-        }
+        // Retail `mp.dll:0x10093690..0x10093743` (`CFuncTrain::Use`): ignores `useType` and
+        // unconditionally toggles `SF_TRAIN_WAIT_RETRIGGER` (`self.retrigger`).
         if self.retrigger {
             // "Move toward my target"
             self.retrigger = false;
@@ -1109,9 +1156,7 @@ impl GameEntity for FuncTrain {
         match self.state {
             TrainState::Moving => {
                 // `LinearMoveDone`: on the spot, then `Wait`.
-                let dest = self
-                    .current
-                    .and_then(|c| Self::corner_origin(eng, id, c));
+                let dest = self.current.and_then(|c| Self::corner_origin(eng, id, c));
                 if let Some(v) = eng.ent_mut(id) {
                     v.velocity = Vec3::ZERO;
                     v.nextthink = 0.0;
@@ -1326,8 +1371,10 @@ impl GameEntity for PathTrack {
 }
 
 const SF_TRACK_NOPITCH: u32 = 1 << 0;
-/// `SF_TRACKTRAIN_NOCONTROL`: a player cannot take the controls.
+/// `SF_TRACKTRAIN_NOCONTROL`: a player cannot take the controls (`OnControls` only).
 const SF_TRACKTRAIN_NOCONTROL: u32 = 1 << 1;
+/// `SF_TRACKTRAIN_FORWARDONLY`: `USE_SET` clamps speed to `[0, max_speed]`.
+const SF_TRACK_FORWARD_ONLY: u32 = 1 << 2;
 const SF_TRACK_PASSABLE: u32 = 1 << 3;
 const SF_TRACK_FIXED_ORIENTATION: u32 = 1 << 4;
 const GEAR_SPEEDS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -1368,7 +1415,8 @@ pub(crate) struct FuncTrackTrain {
     height: f32,
     damage: f32,
     gear: u8,
-    driver_slot: Option<u8>,
+    control_mins: Vec3,
+    control_maxs: Vec3,
     initialized: bool,
     spawn_origin: Vec3,
     spawn_angles: Vec3,
@@ -1385,7 +1433,8 @@ impl Default for FuncTrackTrain {
             height: 0.0,
             damage: 0.0,
             gear: 0,
-            driver_slot: None,
+            control_mins: Vec3::ZERO,
+            control_maxs: Vec3::ZERO,
             initialized: false,
             spawn_origin: Vec3::ZERO,
             spawn_angles: Vec3::ZERO,
@@ -1517,6 +1566,37 @@ impl GameEntity for FuncTrackTrain {
         FCAP_DIRECTIONAL_USE
     }
 
+    /// Retail `mp.dll:0x10091510..0x1009162b` (`CFuncTrackTrain::OnControls`): returns `false`
+    /// whenever `SF_TRACKTRAIN_NOCONTROL` is set; otherwise tests `tester`'s origin transformed
+    /// into the train's local axes against `[control_mins, control_maxs]`.
+    /// Note `mp.dll:0x100915d7` (`xorps xmm2, [0x100d3bd0]`): GoldSrc's `AngleVectors` yields
+    /// `right = (0, -1, 0)` at zero angles, so local Y is **`-offset.dot(right)`**.
+    fn on_controls(&self, eng: &EngineApi<'_>, id: EdictId, tester: EdictId) -> bool {
+        let Some(train) = eng.ent(id) else {
+            return false;
+        };
+        if train.spawnflags & SF_TRACKTRAIN_NOCONTROL != 0 {
+            return false;
+        }
+        let Some(test) = eng.ent(tester) else {
+            return false;
+        };
+        let offset = test.origin - train.origin;
+        let (forward, right, up) = cs_sim::pm::math::angle_vectors(train.angles);
+        let local = Vec3::new(offset.dot(forward), -offset.dot(right), offset.dot(up));
+        let (cmins, cmaxs) = if self.control_mins == Vec3::ZERO && self.control_maxs == Vec3::ZERO {
+            (train.mins, train.maxs)
+        } else {
+            (self.control_mins, self.control_maxs)
+        };
+        local.x >= cmins.x
+            && local.x <= cmaxs.x
+            && local.y >= cmins.y
+            && local.y <= cmaxs.y
+            && local.z >= cmins.z
+            && local.z <= cmaxs.z
+    }
+
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
         let Some(base_solid) = mover_solid_kind(eng, id) else {
             return false;
@@ -1531,12 +1611,13 @@ impl GameEntity for FuncTrackTrain {
         self.gear = 0;
         self.initial_target = key_str(keys, "target").unwrap_or("").to_string();
         self.current_target = self.initial_target.clone();
-        self.driver_slot = None;
         self.initialized = false;
 
         let Some(v) = eng.ent_mut(id) else {
             return false;
         };
+        self.control_mins = v.mins;
+        self.control_maxs = v.maxs;
         self.spawn_origin = v.origin;
         self.spawn_angles = v.angles;
         v.movetype = MOVETYPE_PUSH;
@@ -1555,10 +1636,10 @@ impl GameEntity for FuncTrackTrain {
 
     fn use_(
         &mut self,
-        g: &mut GameState,
+        _g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
-        activator: Option<EdictId>,
+        _activator: Option<EdictId>,
         _caller: Option<EdictId>,
         use_type: UseType,
         value: f32,
@@ -1566,39 +1647,42 @@ impl GameEntity for FuncTrackTrain {
         if !self.initialized {
             self.snap_to_initial_track(eng, id);
         }
-        if let Some(act) = activator
-            && let Some(slot) = player_slot(g, eng, act)
-        {
-            // `CFuncTrackTrain::OnControls`: "if (pev->spawnflags & SF_TRACKTRAIN_NOCONTROL)
-            // return FALSE": a player cannot take the controls of such a train.
-            if eng.ent(id).is_some_and(|v| v.spawnflags & SF_TRACKTRAIN_NOCONTROL != 0) {
+        // Retail `mp.dll:0x10093500..0x10093686` (`CFuncTrackTrain::Use`): never checks
+        // `SF_TRACKTRAIN_NOCONTROL` and never branches on whether `activator` is a player.
+        if use_type != UseType::Set {
+            if !should_toggle(use_type, self.speed != 0.0) {
                 return;
             }
-            self.driver_slot = Some(slot as u8);
-            let next_gear = if use_type == UseType::Set && (0.0..=5.0).contains(&value) {
-                value as u8
-            } else if self.gear >= 4 {
-                1
+            if self.speed == 0.0 {
+                self.speed = self.max_speed;
+                self.step_along_track(eng, id);
             } else {
-                (self.gear + 1).max(2)
-            };
-            self.gear = next_gear;
-            let idx = usize::from(self.gear.saturating_sub(1)).min(4);
-            self.speed = self.max_speed * GEAR_SPEEDS[idx];
-            messages::train(eng, slot as u8, self.gear);
-            self.step_along_track(eng, id);
-            return;
-        }
-        // Triggered from map logic (e.g. a button): toggle start/stop.
-        if self.speed.abs() > 0.0 {
-            self.speed = 0.0;
-            if let Some(v) = eng.ent_mut(id) {
-                v.velocity = Vec3::ZERO;
-                v.nextthink = 0.0;
+                self.speed = 0.0;
+                if let Some(v) = eng.ent_mut(id) {
+                    v.velocity = Vec3::ZERO;
+                    v.avelocity = Vec3::ZERO;
+                    v.nextthink = 0.0;
+                }
             }
         } else {
-            self.speed = self.max_speed * 0.5;
-            self.step_along_track(eng, id);
+            let max_i = (self.max_speed as i32).max(1);
+            let cur_step = ((self.speed * 4.0) as i32 / max_i) as f32 * 0.25;
+            let forward_only = eng
+                .ent(id)
+                .is_some_and(|v| v.spawnflags & SF_TRACK_FORWARD_ONLY != 0);
+            let min_scale = if forward_only { 0.0 } else { -1.0 };
+            let delta = (cur_step + 0.25 * value).clamp(min_scale, 1.0);
+            self.speed = self.max_speed * delta;
+            if self.speed.abs() < 1.0 {
+                self.speed = 0.0;
+                if let Some(v) = eng.ent_mut(id) {
+                    v.velocity = Vec3::ZERO;
+                    v.avelocity = Vec3::ZERO;
+                    v.nextthink = 0.0;
+                }
+            } else {
+                self.step_along_track(eng, id);
+            }
         }
     }
 
@@ -1623,9 +1707,6 @@ impl GameEntity for FuncTrackTrain {
     }
 
     fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        if let Some(slot) = self.driver_slot.take() {
-            messages::train(eng, slot, 0);
-        }
         self.speed = self.start_speed;
         self.gear = 0;
         self.current_target = self.initial_target.clone();
@@ -1655,8 +1736,9 @@ impl GameEntity for FuncTrainControls {
         "func_traincontrols"
     }
 
+    /// Retail `mp.dll:0x10001af0` (`CFuncTrainControls::ObjectCaps`): returns `0`.
     fn object_caps(&self) -> i32 {
-        FCAP_ACROSS_TRANSITION | FCAP_IMPULSE_USE
+        0
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
@@ -1956,9 +2038,8 @@ impl GameEntity for FuncVehicle {
         else {
             return;
         };
-        let Some((o_origin, o_flags, o_ground)) = eng
-            .ent(other)
-            .map(|o| (o.origin, o.flags, o.groundentity))
+        let Some((o_origin, o_flags, o_ground)) =
+            eng.ent(other).map(|o| (o.origin, o.flags, o.groundentity))
         else {
             return;
         };

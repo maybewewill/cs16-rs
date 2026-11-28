@@ -24,13 +24,9 @@ pub use multi::{MultiTransport, PeerKind};
 #[cfg(not(target_arch = "wasm32"))]
 pub use udp::UdpTransport;
 #[cfg(not(target_arch = "wasm32"))]
-pub use ws_native::{
-    HttpHook, UpgradeHook, WsClientTransport, WsServerConfig, WsServerTransport,
-};
+pub use ws_native::{HttpHook, UpgradeHook, WsClientTransport, WsServerConfig, WsServerTransport};
 #[cfg(not(target_arch = "wasm32"))]
-pub use wt_native::{
-    WtCertDigest, WtClientTransport, WtServerConfig, WtServerTransport,
-};
+pub use wt_native::{WtCertDigest, WtClientTransport, WtServerConfig, WtServerTransport};
 
 /// Largest datagram a transport accepts for sending (`ReHLDS rehlds/engine/net.h:117`).
 pub const MAX_UDP_PACKET: usize = 4010;
@@ -85,6 +81,14 @@ pub trait PacketTransport {
     /// Next waiting datagram and its sender, or `None` if nothing is waiting.
     fn recv(&mut self) -> Option<(PeerAddr, Vec<u8>)>;
     fn send(&mut self, to: PeerAddr, data: &[u8]) -> Result<(), TransportError>;
+
+    /// Remote IP address associated with `addr`, if known to this transport (`SEC-01`/`SEC-04`).
+    fn peer_ip(&self, addr: &PeerAddr) -> Option<std::net::IpAddr> {
+        match addr {
+            PeerAddr::Udp(sa) => Some(sa.ip()),
+            _ => None,
+        }
+    }
 }
 
 /// Rejects datagrams longer than [`MAX_UDP_PACKET`].

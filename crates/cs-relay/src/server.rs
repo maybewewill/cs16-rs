@@ -2,7 +2,7 @@
 
 use std::io::{self, BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -19,11 +19,42 @@ use cs_transport::ws_proto::{
 use crate::policy::{
     RconRateLimiter, RelayPolicy, RelayReject, SessionTracker, TokenBucket, parse_relay_target,
 };
-use crate::validate::{
-    is_rcon_oob, is_valid_c2s_protocol48_with_rcon, is_valid_s2c_protocol48,
-};
+use crate::validate::{is_rcon_oob, is_valid_c2s_protocol48_with_rcon, is_valid_s2c_protocol48};
 
 const POLL_TIMEOUT: Duration = Duration::from_millis(25);
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bounded outbound WebSocket frame queue per session (`SEC-13`); prevents OOM if a client stops
+/// reading its TCP socket.
+const WS_TX_QUEUE_CAP: usize = 64;
+
+struct WorkerPermit {
+    counter: Arc<AtomicUsize>,
+}
+
+impl WorkerPermit {
+    fn try_acquire(counter: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Acquire);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    return Some(Self {
+                        counter: Arc::clone(counter),
+                    });
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Reusable relay handler that can be mounted inside `cs-server --web-port` or [`RelayServer`].
 #[derive(Clone)]
@@ -172,6 +203,8 @@ impl RelayServer {
         let listener = TcpListener::bind(listen_addr)?;
         listener.set_nonblocking(true)?;
         let local_addr = listener.local_addr()?;
+        let max_workers = policy.max_total_sessions.saturating_mul(2).clamp(16, 256);
+        let active_workers = Arc::new(AtomicUsize::new(0));
         let handle = RelayHandle::new(policy);
 
         let h = handle.clone();
@@ -179,11 +212,28 @@ impl RelayServer {
             while h.running.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, peer_addr)) => {
+                        // SEC-12: cap pre-upgrade concurrent connection threads BEFORE spawning
+                        // so rapid/idle TCP connects cannot exhaust OS thread/memory limits.
+                        let Some(permit) = WorkerPermit::try_acquire(&active_workers, max_workers)
+                        else {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+                            let _ = send_http_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain; charset=utf-8",
+                                b"relay busy",
+                                false,
+                            );
+                            continue;
+                        };
                         let h2 = h.clone();
                         std::thread::spawn(move || {
+                            let _permit = permit;
                             let _ = stream.set_nonblocking(false);
                             let _ = stream.set_nodelay(true);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                             let Ok(req) = read_http_request(&mut stream) else {
                                 return;
                             };
@@ -249,22 +299,29 @@ fn bridge_ws_udp(
         return;
     };
     let _ = ws_stream.set_read_timeout(Some(POLL_TIMEOUT));
+    let _ = ws_write.set_write_timeout(Some(WS_WRITE_TIMEOUT));
     let _ = udp_rx.set_read_timeout(Some(POLL_TIMEOUT));
 
     let session_alive = Arc::new(AtomicBool::new(true));
     let start = Instant::now();
+    // SEC-13: track C2S/write progress separately from raw S2C UDP arrival so a client that
+    // stops reading its TCP socket is still evicted by idle_timeout_secs and write timeout.
     let last_activity = Arc::new(std::sync::Mutex::new(start));
-    let (tx_ws, rx_ws) = mpsc::channel::<Vec<u8>>();
+    let (tx_ws, rx_ws) = mpsc::sync_channel::<Vec<u8>>(WS_TX_QUEUE_CAP);
 
     // WS writer thread (takes pre-encoded RFC 6455 frames).
     let w_alive = Arc::clone(&session_alive);
     let w_run = Arc::clone(running);
+    let w_act = Arc::clone(&last_activity);
     let ws_writer = std::thread::spawn(move || {
         while w_run.load(Ordering::Relaxed) && w_alive.load(Ordering::Relaxed) {
             match rx_ws.recv_timeout(POLL_TIMEOUT) {
                 Ok(frame) => {
                     if ws_write.write_all(&frame).is_err() || ws_write.flush().is_err() {
                         break;
+                    }
+                    if let Ok(mut t) = w_act.lock() {
+                        *t = Instant::now();
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -278,7 +335,6 @@ fn bridge_ws_udp(
     let u_alive = Arc::clone(&session_alive);
     let u_run = Arc::clone(running);
     let u_tx = tx_ws.clone();
-    let u_act = Arc::clone(&last_activity);
     let mut s2c_bucket = TokenBucket::from_policy(policy, 0.0);
     let udp_reader = std::thread::spawn(move || {
         let mut buf = [0u8; MAX_UDP_PACKET + 1];
@@ -288,9 +344,6 @@ fn bridge_ws_udp(
                     let pkt = &buf[..n];
                     let now = start.elapsed().as_secs_f64();
                     if is_valid_s2c_protocol48(pkt) && s2c_bucket.allow(n, now) {
-                        if let Ok(mut t) = u_act.lock() {
-                            *t = Instant::now();
-                        }
                         let frame = encode_frame(
                             &WsFrame {
                                 fin: true,
@@ -299,12 +352,16 @@ fn bridge_ws_udp(
                             },
                             None,
                         );
-                        if u_tx.send(frame).is_err() {
+                        // SEC-13: close stalled session rather than growing memory unboundedly.
+                        if u_tx.try_send(frame).is_err() {
                             break;
                         }
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
                     continue;
                 }
                 Err(_) => break,
@@ -343,16 +400,20 @@ fn bridge_ws_udp(
                 }
                 Ok(WsMessageEvent::Control(ctrl)) => match ctrl.opcode {
                     WsOpcode::Ping => {
-                        let pong = encode_frame(
-                            &WsFrame {
-                                fin: true,
-                                opcode: WsOpcode::Pong,
-                                payload: ctrl.payload,
-                            },
-                            None,
-                        );
-                        if tx_ws.send(pong).is_err() {
-                            break;
+                        let now = start.elapsed().as_secs_f64();
+                        // SEC-13: rate-limit Ping control frames and enqueue with bounded try_send.
+                        if c2s_bucket.allow(ctrl.payload.len().max(1), now) {
+                            let pong = encode_frame(
+                                &WsFrame {
+                                    fin: true,
+                                    opcode: WsOpcode::Pong,
+                                    payload: ctrl.payload,
+                                },
+                                None,
+                            );
+                            if tx_ws.try_send(pong).is_err() {
+                                break;
+                            }
                         }
                     }
                     WsOpcode::Close => break,

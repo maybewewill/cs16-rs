@@ -336,13 +336,14 @@ THE SOFTWARE.
 Both codecs are consumed as unmodified, registry-published, pure-Rust crates (no C code, no
 vendored source); `crates/cs-client/src/audio/{speex_codec,opus_pure}.rs` are thin wrappers.
 
-- **`oxideav-speex` 0.0.12** (https://crates.io/crates/oxideav-speex, MIT) - Speex narrowband
-  decoder/encoder used for classic `voice_speex`. It also pulls `oxideav-core` 0.1.43 (MIT),
-  `serde_json`, `thiserror` and `bytemuck`. Its output was validated against the Xiph
-  reference implementation (libspeex 1.2.1, BSD-3-Clause, floating-point build), which was
-  compiled outside the repository only to generate the test fixtures under
-  `crates/cs-client/tests/fixtures/voice_speex/` (fixture bytes only; no libspeex code is in
-  this repository).
+- **`oxideav-speex` 0.0.12** (https://crates.io/crates/oxideav-speex, MIT; narrowband codebook
+  tables derived from Xiph.Org `libspeex`, BSD-3-Clause) - Speex narrowband decoder/encoder used
+  for classic `voice_speex`. It also pulls `oxideav-core` 0.1.43 (MIT), `serde_json`, `thiserror`
+  and `bytemuck`. Its output was validated against the Xiph reference implementation (libspeex
+  1.2.1, BSD-3-Clause, floating-point build), which was compiled outside the repository only to
+  generate the test fixtures under `crates/cs-client/tests/fixtures/voice_speex/` (fixture bytes
+  only; no libspeex C code is in this repository). The Xiph.Org / `libspeex` BSD-3-Clause notice
+  for the Speex codebook tables used by `oxideav-speex` is reproduced below.
 - **`opus-pure` 0.2.5** (https://crates.io/crates/opus-pure, BSD-3-Clause, derived from libopus
   and Xiph/Skype/CSIRO sources) - Opus encoder/decoder used on `wasm32` (`cs-web`). The crate
   contains arch-specific `unsafe` SIMD (aarch64 NEON, x86_64 AVX2/SSE2); none of it is
@@ -379,6 +380,46 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+Xiph.Org `libspeex` licence (BSD-3-Clause; Speex narrowband codebook tables in `oxideav-speex`):
+
+```text
+Copyright 2002-2008 Xiph.org Foundation
+Copyright 2002-2008 Jean-Marc Valin
+Copyright 2005-2007 Analog Devices Inc.
+Copyright 2005-2008 Commonwealth Scientific and Industrial Research
+                    Organisation (CSIRO)
+Copyright 1993, 2002, 2006 David Rowe
+Copyright 2003 EpicGames
+Copyright 1992-1994 Jutta Degener, Carsten Bormann
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of the Xiph.org Foundation nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 `opus-pure` licence:

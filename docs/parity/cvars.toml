@@ -3952,3 +3952,8 @@ evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, 
 id = "v_dark"
 status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (screen fade-in from black on startdark maps, hw.dll)"
+
+[[item]]
+id = "sv_allow_legacy_queries"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-engine/tests/gap_253_291_identity.rs::sec_08_sv_allow_legacy_queries_cvar_toggles_via_console_and_rcon (SEC-08 opt-in for legacy unauthenticated OOB queries, default 0)"

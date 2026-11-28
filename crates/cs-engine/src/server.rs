@@ -1,7 +1,8 @@
 //! The server: client slots, one netchan per client and the sign-on sequence. Connectionless
 //! packets and connects are in `connect.rs`, per-client updates in `frame.rs`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 
 use cs_cvar::CVarRegistry;
 use cs_proto48::bitbuf::{MsgWriter, ProtoError};
@@ -170,6 +171,12 @@ pub struct Server<G: GameDll> {
     pub(crate) base_resource_list: Option<(u32, Vec<cs_proto48::messages::ResourceEntry>)>,
     pub(crate) rcon: crate::rcon::RconState,
     pub(crate) bans: crate::bans::BanList,
+    /// Optional remote IP attached to non-UDP peers (`PeerAddr::Web`, `PeerAddr::WebTransport`)
+    /// so `filter_packet`, `addip`, and `derive_auth_id` apply across transports (`SEC-01`/`SEC-04`).
+    /// Tracked with LRU ordering so active connected slots can never be evicted by stale peers.
+    pub(crate) peer_ips: HashMap<PeerAddr, (IpAddr, u64)>,
+    pub(crate) peer_ip_order: BTreeMap<u64, PeerAddr>,
+    pub(crate) peer_ip_seq: u64,
     pub(crate) logger: crate::logging::ServerLogger,
     pub(crate) paused: bool,
     pub(crate) last_userinfo_hash: Vec<(String, f64)>,
@@ -357,6 +364,14 @@ impl<G: GameDll> Server<G> {
         {
             cvars.set("sv_maxupdaterate", cfg.max_update_rate.to_string());
         }
+        if cvars.get("sv_allow_legacy_queries").is_none() {
+            cvars.register(
+                "sv_allow_legacy_queries",
+                "0",
+                cs_cvar::CVarFlags::NONE,
+                "Allow unauthenticated legacy GoldSrc OOB info/players/rules queries (0 or 1)",
+            );
+        }
         let cfg = crate::frame::effective_rate_config(&cvars, base_min_rate, base_max_rate, &cfg);
         let usermsgs = game.usermsgs();
         let edicts = EdictPool::new(cfg.max_clients, cfg.max_edicts);
@@ -419,6 +434,9 @@ impl<G: GameDll> Server<G> {
             base_resource_list: None,
             rcon: crate::rcon::RconState::new(),
             bans: crate::bans::BanList::default(),
+            peer_ips: HashMap::new(),
+            peer_ip_order: BTreeMap::new(),
+            peer_ip_seq: 0,
             logger: crate::logging::ServerLogger::default(),
             paused: false,
             last_userinfo_hash: vec![(String::new(), -100.0); slots],
@@ -448,6 +466,54 @@ impl<G: GameDll> Server<G> {
     /// Removes any installed server-side voice transcode bridge.
     pub fn clear_voice_bridge(&mut self) {
         self.voice_bridge = None;
+    }
+
+    /// Associates a remote client `IpAddr` with a non-UDP peer (`PeerAddr::Web` /
+    /// `PeerAddr::WebTransport`) so IP bans, `sv_filterban`, and stable `banid` auth IDs apply
+    /// across browser transports (`SEC-01`/`SEC-04`). Uses LRU eviction while protecting every
+    /// peer currently bound to an active client slot.
+    pub fn set_peer_ip(&mut self, addr: PeerAddr, ip: IpAddr) {
+        const MAX_PEER_IPS: usize = 4096;
+        let norm = crate::bans::normalize_ip(ip);
+        let seq = self.peer_ip_seq;
+        self.peer_ip_seq = self.peer_ip_seq.wrapping_add(1);
+        if let Some((stored_ip, old_seq)) = self.peer_ips.get_mut(&addr) {
+            self.peer_ip_order.remove(old_seq);
+            *stored_ip = norm;
+            *old_seq = seq;
+            self.peer_ip_order.insert(seq, addr);
+            return;
+        }
+        if self.peer_ips.len() >= MAX_PEER_IPS {
+            // Evict the oldest entry not attached to an active client slot.
+            let victim = self
+                .peer_ip_order
+                .iter()
+                .find_map(|(&k, &cand)| self.slot_of(&cand).is_none().then_some((k, cand)))
+                .or_else(|| self.peer_ip_order.iter().next().map(|(&k, &c)| (k, c)));
+            if let Some((evict_seq, evict_addr)) = victim {
+                self.peer_ip_order.remove(&evict_seq);
+                self.peer_ips.remove(&evict_addr);
+            }
+        }
+        self.peer_ips.insert(addr, (norm, seq));
+        self.peer_ip_order.insert(seq, addr);
+    }
+
+    /// Clears a previously recorded remote IP association for `addr`.
+    pub fn clear_peer_ip(&mut self, addr: &PeerAddr) {
+        if let Some((_, seq)) = self.peer_ips.remove(addr) {
+            self.peer_ip_order.remove(&seq);
+        }
+    }
+
+    /// Returns the normalized remote IP for `addr` (directly from `PeerAddr::Udp`, or from
+    /// [`set_peer_ip`](Self::set_peer_ip) for browser/WebTransport peers).
+    pub fn peer_ip(&self, addr: &PeerAddr) -> Option<IpAddr> {
+        match addr {
+            PeerAddr::Udp(sa) => Some(crate::bans::normalize_ip(sa.ip())),
+            _ => self.peer_ips.get(addr).map(|(ip, _)| *ip),
+        }
     }
 
     /// Sets the list of available map names returned by the `maps` console command.
@@ -498,13 +564,9 @@ impl<G: GameDll> Server<G> {
             let logsdir = self.cvars.get_str("logsdir").to_string();
             let game_dir = self.cfg.game_dir.clone();
             let build = self.cfg.build;
-            let _ = self.logger.open_log_file(
-                self.real_time,
-                &logsdir,
-                &game_dir,
-                build,
-                mp_logfile,
-            );
+            let _ =
+                self.logger
+                    .open_log_file(self.real_time, &logsdir, &game_dir, build, mp_logfile);
         }
         self.logger.log(
             self.real_time,
@@ -570,6 +632,11 @@ impl<G: GameDll> Server<G> {
             let Some((from, data)) = net.recv() else {
                 break;
             };
+            if !matches!(from, PeerAddr::Udp(_) | PeerAddr::Loopback(_))
+                && let Some(ip) = net.peer_ip(&from)
+            {
+                self.set_peer_ip(from, ip);
+            }
             self.handle_datagram(net, from, &data);
         }
         if !self.paused {
@@ -608,11 +675,12 @@ impl<G: GameDll> Server<G> {
         self.perf_stats.frames_in_window = self.perf_stats.frames_in_window.saturating_add(1);
         if real_dt > 0.0 && wall_secs.is_finite() {
             let inst_cpu = (wall_secs / real_dt * 100.0).clamp(0.0, 100.0);
-            self.perf_stats.cpu_percent = if self.perf_stats.frames_in_window == 1 && self.perf_stats.cpu_percent == 0.0 {
-                inst_cpu
-            } else {
-                self.perf_stats.cpu_percent * 0.8 + inst_cpu * 0.2
-            };
+            self.perf_stats.cpu_percent =
+                if self.perf_stats.frames_in_window == 1 && self.perf_stats.cpu_percent == 0.0 {
+                    inst_cpu
+                } else {
+                    self.perf_stats.cpu_percent * 0.8 + inst_cpu * 0.2
+                };
         }
         let elapsed = (now - self.perf_stats.window_start).max(real_dt);
         if elapsed >= 0.05 {
@@ -1108,7 +1176,11 @@ impl<G: GameDll> Server<G> {
         for (view, client) in self.views.iter_mut().zip(&self.clients) {
             view.state = client.state;
             // Identity and link quality, so the game and the mods read them from one place.
-            view.ping = if client.fake { 0 } else { client.pings.ping_ms() };
+            view.ping = if client.fake {
+                0
+            } else {
+                client.pings.ping_ms()
+            };
             view.loss = client.loss_percent();
         }
     }
@@ -1345,14 +1417,30 @@ impl<G: GameDll> Server<G> {
     }
 
     fn handle_datagram(&mut self, net: &mut dyn PacketTransport, from: PeerAddr, data: &[u8]) {
-        self.net_stats.bytes_received = self.net_stats.bytes_received.saturating_add(data.len() as u64);
+        self.net_stats.bytes_received = self
+            .net_stats
+            .bytes_received
+            .saturating_add(data.len() as u64);
         // `SV_ReadPackets` runs `SV_FilterPacket` on EVERY datagram (hw.dll 0x1020cd90): a
         // filtered address gets the ban text and nothing else is processed, so a banned IP can
         // neither query, send rcon, nor keep talking on an existing connection.
         let filterban = self.cvars.get_bool("sv_filterban");
-        if self.bans.filter_packet(&from, filterban, self.real_time) {
-            if self.oob_budget.try_take() {
-                let reply = cs_proto48::handshake::encode_a2a_print("You have been banned from this server.\n");
+        let remote_ip = self.peer_ip(&from);
+        if self
+            .bans
+            .filter_packet_with_remote(&from, remote_ip, filterban, self.real_time)
+        {
+            // SEC-05: silently drop non-OOB / short datagrams (prevents 1B -> 44B amplification)
+            // and gate ban notices behind per-IP `OobLimiter` + global `oob_budget` so banned
+            // floods cannot starve legitimate players.
+            if data.len() >= 5
+                && data.starts_with(&[0xFF; 4])
+                && self.limiter.allow(&from, self.real_time)
+                && self.oob_budget.try_take()
+            {
+                let reply = cs_proto48::handshake::encode_a2a_print(
+                    "You have been banned from this server.\n",
+                );
                 self.net_stats.send(net, from, &reply);
             }
             self.net_stats.oob_denied += 1;
@@ -1415,12 +1503,12 @@ impl<G: GameDll> Server<G> {
                     return;
                 }
                 Err(_) => {
-                self.net_stats.payloads_rejected += 1;
-                self.count_bad_move(slot);
-                if self.clients[index].is_free() {
-                    return;
-                }
-                continue;
+                    self.net_stats.payloads_rejected += 1;
+                    self.count_bad_move(slot);
+                    if self.clients[index].is_free() {
+                        return;
+                    }
+                    continue;
                 }
             };
             // At most one sign-on stage command is honoured per payload.
@@ -1619,8 +1707,11 @@ impl<G: GameDll> Server<G> {
     fn client_pause(&mut self, slot: u8) {
         if self.cvars.get_f32("pausable") == 0.0 {
             let mut w = MsgWriter::new();
-            cs_proto48::messages::write_svc_print(&mut w, "Pause not allowed.
-");
+            cs_proto48::messages::write_svc_print(
+                &mut w,
+                "Pause not allowed.
+",
+            );
             self.clients[usize::from(slot)]
                 .chan
                 .write_reliable(w.as_slice());
@@ -1633,11 +1724,15 @@ impl<G: GameDll> Server<G> {
             .unwrap_or("")
             .to_string();
         let text = if self.paused {
-            format!("{name} paused the game
-")
+            format!(
+                "{name} paused the game
+"
+            )
         } else {
-            format!("{name} unpaused the game
-")
+            format!(
+                "{name} unpaused the game
+"
+            )
         };
         let mut w = MsgWriter::new();
         cs_proto48::messages::write_svc_print(&mut w, &text);
@@ -1758,11 +1853,7 @@ impl<G: GameDll> Server<G> {
                         let mut w = MsgWriter::new();
                         for u in &entries {
                             cs_proto48::messages::write_svc_updateuserinfo(
-                                &mut w,
-                                u.slot,
-                                u.userid,
-                                &u.info,
-                                &[0; 16],
+                                &mut w, u.slot, u.userid, &u.info, &[0; 16],
                             );
                         }
                         if !w.is_empty() && !self.clients[idx].fake {
@@ -2426,7 +2517,13 @@ mod tests {
         let mut stats = NetStats::default();
         let mut net = SinkNet::default();
         stats.send(&mut net, udp, &big);
-        assert!(net.0.len() >= 3 && net.0.iter().all(|(to, p)| *to == udp && p.len() <= SPLIT_MAX_DATAGRAM));
+        assert!(
+            net.0.len() >= 3
+                && net
+                    .0
+                    .iter()
+                    .all(|(to, p)| *to == udp && p.len() <= SPLIT_MAX_DATAGRAM)
+        );
         assert_eq!(stats.datagrams_split, 1);
         let mut rx = SplitPacketAssembler::default();
         let mut whole = None;

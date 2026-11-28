@@ -47,7 +47,9 @@ fn c_atoi(s: &str) -> i32 {
     }
     let mut acc: i64 = 0;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        acc = acc.saturating_mul(10).saturating_add(i64::from(bytes[i] - b'0'));
+        acc = acc
+            .saturating_mul(10)
+            .saturating_add(i64::from(bytes[i] - b'0'));
         i += 1;
     }
     (acc.saturating_mul(sign)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
@@ -97,7 +99,13 @@ impl<G: GameDll> Server<G> {
                 .cvars
                 .get("sv_region")
                 .and_then(|c| c.value.trim().parse::<i32>().ok())
-                .map_or(255u8, |r| if (0..=255).contains(&r) { r as u8 } else { 255u8 });
+                .map_or(255u8, |r| {
+                    if (0..=255).contains(&r) {
+                        r as u8
+                    } else {
+                        255u8
+                    }
+                });
             let snap = crate::master::HeartbeatSnapshot {
                 players: self.client_count().min(255) as u8,
                 max_players,
@@ -126,16 +134,24 @@ impl<G: GameDll> Server<G> {
             match self.rcon.evaluate(from, self.real_time, dgram, &pw, policy) {
                 crate::rcon::RconDecision::Reply(pkts) => {
                     for pkt in pkts {
+                        // SEC-11: charge unauthenticated RCON replies to the global OOB budget.
+                        if !self.oob_budget.try_take() {
+                            self.net_stats.oob_denied += 1;
+                            break;
+                        }
                         self.net_stats.send(net, from, &pkt);
                     }
                     // Retail `swds.dll:0x10204270..0x10204384` (`SV_AddFailedRcon`): once an IP
                     // exceeds the RCON failure limit, add it to the IP filter table so
                     // `SV_FilterPacket` drops all subsequent packets from that base IP.
                     if !was_rcon_banned && self.rcon.is_ip_banned(&from, self.real_time) {
-                        let base = crate::bans::base_peer(&from);
-                        let ip_key = match base {
-                            PeerAddr::Udp(sa) => sa.ip().to_string(),
-                            other => other.to_string(),
+                        let ip_key = if let Some(ip) = self.peer_ip(&from) {
+                            ip.to_string()
+                        } else {
+                            match crate::bans::base_peer(&from) {
+                                PeerAddr::Udp(sa) => sa.ip().to_string(),
+                                other => other.to_string(),
+                            }
                         };
                         let _ = self
                             .bans
@@ -206,30 +222,30 @@ impl<G: GameDll> Server<G> {
         };
         let rules_owned: Vec<(String, String)> =
             if data.get(4) == Some(&A2S_RULES) || is_legacy_rules {
-            let mut rules: BTreeMap<String, String> = self
-                .cvars
-                .vars()
-                .values()
-                .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
-                .map(|c| (c.name.to_ascii_lowercase(), c.public_rules_value()))
-                .collect();
-            for (k, v) in &self.serverinfo {
-                let lower = k.to_ascii_lowercase();
-                if let Some(c) = self.cvars.get(&lower) {
-                    if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
-                        continue;
+                let mut rules: BTreeMap<String, String> = self
+                    .cvars
+                    .vars()
+                    .values()
+                    .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
+                    .map(|c| (c.name.to_ascii_lowercase(), c.public_rules_value()))
+                    .collect();
+                for (k, v) in &self.serverinfo {
+                    let lower = k.to_ascii_lowercase();
+                    if let Some(c) = self.cvars.get(&lower) {
+                        if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
+                            continue;
+                        }
+                        rules
+                            .entry(c.name.to_ascii_lowercase())
+                            .or_insert_with(|| c.public_rules_value());
+                    } else {
+                        rules.entry(lower).or_insert_with(|| v.clone());
                     }
-                    rules
-                        .entry(c.name.to_ascii_lowercase())
-                        .or_insert_with(|| c.public_rules_value());
-                } else {
-                    rules.entry(lower).or_insert_with(|| v.clone());
                 }
-            }
-            rules.into_iter().collect()
-        } else {
-            Vec::new()
-        };
+                rules.into_iter().collect()
+            } else {
+                Vec::new()
+            };
         let rule_refs: Vec<(&str, &str)> = rules_owned
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -241,6 +257,7 @@ impl<G: GameDll> Server<G> {
             rules: &rule_refs,
             is_full: self.free_slot_index().is_none() && self.slot_of(&from).is_none(),
             sv_contact: self.cvars.get_str("sv_contact"),
+            allow_legacy_queries: self.cvars.get_bool("sv_allow_legacy_queries"),
         };
         let (outcome, challenged) = handle_oob(data, &from, self.real_time, &ctx);
         let reply = match outcome {
@@ -297,7 +314,10 @@ impl<G: GameDll> Server<G> {
 
     /// Accepts a checked connect request and returns the reply for it.
     fn connect(&mut self, from: PeerAddr, request: ConnectRequest) -> Vec<u8> {
-        if self.bans.is_ip_banned(&from, self.real_time)
+        let remote_ip = self.peer_ip(&from);
+        if self
+            .bans
+            .is_ip_banned_with_remote(&from, remote_ip, self.real_time)
             || self.rcon.is_ip_banned(&from, self.real_time)
         {
             return encode_s2c_reject("You have been banned from this server.\n");
@@ -312,10 +332,15 @@ impl<G: GameDll> Server<G> {
             return cs_proto48::handshake::encode_s2c_badpassword();
         }
         // The id comes from the address the server observed, never from anything the client
-        // sent (see `derive_auth_id`). It is derived and ban-checked for EVERY connect, an HLTV
-        // proxy (`*hltv`) included: no userinfo key can pick a different id or skip a ban
+        // sent (see `derive_auth_id_with_ip`). It is derived and ban-checked for EVERY connect,
+        // an HLTV proxy (`*hltv`) included: no userinfo key can pick a different id or skip a ban
         // (the IP and `sv_filterban` checks above and in `handle_datagram` apply as well).
-        let auth_id = crate::bans::derive_auth_id(&from, self.next_userid, self.cvars.get_bool("sv_lan"));
+        let auth_id = crate::bans::derive_auth_id_with_ip(
+            &from,
+            remote_ip,
+            self.next_userid,
+            self.cvars.get_bool("sv_lan"),
+        );
         if self.bans.is_id_banned(&auth_id, self.real_time) {
             return encode_s2c_reject("STEAM UserID is banned.\n");
         }
@@ -413,7 +438,11 @@ impl<G: GameDll> Server<G> {
 
         let result = self.call_game(|game, eng| game.client_connect(eng, slot));
         // A kick of the connecting client is answered with the reject, not `svc_disconnect`.
-        let kick_at = self.outbox.kicks.iter().position(|(kicked, _)| *kicked == slot);
+        let kick_at = self
+            .outbox
+            .kicks
+            .iter()
+            .position(|(kicked, _)| *kicked == slot);
         let kick_reason = kick_at.map(|at| self.outbox.kicks.remove(at).1);
         self.drain_outbox();
         // Refused, kicked, or dropped by the reliable backlog cap during `client_connect`: no
@@ -445,6 +474,7 @@ impl<G: GameDll> Server<G> {
             rules: &[],
             is_full: self.free_slot_index().is_none() && self.slot_of(&from).is_none(),
             sv_contact: self.cvars.get_str("sv_contact"),
+            allow_legacy_queries: self.cvars.get_bool("sv_allow_legacy_queries"),
         };
         match handle_oob(data, &from, self.real_time, &ctx).0 {
             OobOutcome::Connect(req) => self.connect(from, req),
@@ -463,7 +493,9 @@ impl<G: GameDll> Server<G> {
 
 fn same_ip(a: &PeerAddr, b: &PeerAddr) -> bool {
     match (a, b) {
-        (PeerAddr::Udp(sa), PeerAddr::Udp(sb)) => sa.ip() == sb.ip(),
+        (PeerAddr::Udp(sa), PeerAddr::Udp(sb)) => {
+            crate::bans::normalize_ip(sa.ip()) == crate::bans::normalize_ip(sb.ip())
+        }
         _ => a == b,
     }
 }

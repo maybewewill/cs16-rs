@@ -64,14 +64,24 @@ fn gap_253_auth_id_ignores_client_supplied_identity_and_is_port_independent() {
     assert_eq!(a, b, "same IP, other port and userid: same id");
     assert_ne!(a, c, "another IP: another id");
     // Retail `VALVE_%u:%u:%u`: universe 0, low bit, account >> 1.
-    let parts: Vec<&str> = a.strip_prefix("VALVE_").expect("prefix").split(':').collect();
+    let parts: Vec<&str> = a
+        .strip_prefix("VALVE_")
+        .expect("prefix")
+        .split(':')
+        .collect();
     assert_eq!(parts.len(), 3, "{a}");
     assert_eq!(parts[0], "0");
     assert!(matches!(parts[1], "0" | "1"));
     assert!(parts[2].parse::<u32>().is_ok_and(|n| n < 1 << 31), "{a}");
     // In-process peer, LAN mode, HLTV: the fixed retail strings.
-    assert_eq!(id(PeerAddr::Loopback(3), 5, false, false), "VALVE_ID_LOOPBACK");
-    assert_eq!(id(PeerAddr::Loopback(3), 5, true, false), "VALVE_ID_LOOPBACK");
+    assert_eq!(
+        id(PeerAddr::Loopback(3), 5, false, false),
+        "VALVE_ID_LOOPBACK"
+    );
+    assert_eq!(
+        id(PeerAddr::Loopback(3), 5, true, false),
+        "VALVE_ID_LOOPBACK"
+    );
     assert_eq!(id(udp([203, 0, 113, 7], 1), 1, true, false), "VALVE_ID_LAN");
     // No client-chosen flag (such as an HLTV proxy connect) changes the derived id.
     assert_eq!(
@@ -142,7 +152,11 @@ fn gap_253_connect_string_identity_keys_are_replaced_by_the_server_value() {
     h.step(&mut [], 2);
     let (auth, sid, steamid, ip, userid, base_ip) = seen.lock().unwrap().take().expect("ran");
     assert_eq!(auth, "VALVE_ID_LOOPBACK");
-    assert_eq!(sid.as_deref(), Some("VALVE_ID_LOOPBACK"), "`*sid` is server-written");
+    assert_eq!(
+        sid.as_deref(),
+        Some("VALVE_ID_LOOPBACK"),
+        "`*sid` is server-written"
+    );
     assert_eq!(steamid, None, "client `steamid` dropped");
     assert_eq!(ip, None, "client `ip` dropped");
     assert!(userid > 0, "userid is part of the view");
@@ -192,7 +206,10 @@ fn gap_253_a_banned_uniqueid_is_refused_whatever_sid_the_client_claims() {
             break;
         }
     }
-    assert!(rejected, "claiming a different `*sid` does not evade an id ban");
+    assert!(
+        rejected,
+        "claiming a different `*sid` does not evade an id ban"
+    );
 }
 
 #[test]
@@ -241,7 +258,8 @@ fn gap_291_banid_and_addip_reject_injection_text() {
         panic!();
     };
     assert!(listing.contains("empty"), "nothing was stored: {listing:?}");
-    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 \"1.2.3.4\\nquit\"") else {
+    let ConsoleOutcome::Output(text) = h.server.console_command("addip 0 \"1.2.3.4\\nquit\"")
+    else {
         panic!();
     };
     assert!(text.contains("Invalid IP address"), "{text:?}");
@@ -310,7 +328,11 @@ fn gap_291_rcon_challenge_and_failures_are_keyed_by_ip_not_port() {
     h.server.console_command("sv_rcon_banpenalty 0");
 
     // A challenge fetched from one source port is valid from another port of the same IP.
-    let replies = net.run(&mut h, udp([198, 51, 100, 5], 1111), &encode_challenge_rcon());
+    let replies = net.run(
+        &mut h,
+        udp([198, 51, 100, 5], 1111),
+        &encode_challenge_rcon(),
+    );
     let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
         panic!("{replies:?}");
     };
@@ -324,22 +346,227 @@ fn gap_291_rcon_challenge_and_failures_are_keyed_by_ip_not_port() {
         "{replies:?}"
     );
 
-    // Wrong passwords from rotating ports still add up to a ban of the IP.
+    // Wrong passwords from rotating ports still add up to a ban of the IP (with a fresh
+    // challenge per attempt, since failed auth invalidates the challenge per SEC-07).
     let attacker = [198, 51, 100, 9];
-    let replies = net.run(&mut h, udp(attacker, 3000), &encode_challenge_rcon());
-    let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
-        panic!();
-    };
     let mut last = String::new();
     for port in [3001u16, 3002, 3003] {
-        let replies = net.run(&mut h, udp(attacker, port), &encode_rcon(ch, "guess", "status"));
+        let replies = net.run(&mut h, udp(attacker, port), &encode_challenge_rcon());
+        let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
+            panic!("expected challenge on port {port}: {replies:?}");
+        };
+        let replies = net.run(
+            &mut h,
+            udp(attacker, port + 100),
+            &encode_rcon(ch, "guess", "status"),
+        );
         last = print_text(&replies[0].1).unwrap_or_default();
     }
-    assert!(last.contains("banned"), "third failure bans the IP: {last:?}");
+    assert!(
+        last.contains("banned"),
+        "third failure bans the IP: {last:?}"
+    );
     // The correct password no longer helps from any port of that IP.
-    let replies = net.run(&mut h, udp(attacker, 3999), &encode_rcon(ch, "topsecret", "status"));
+    let replies = net.run(
+        &mut h,
+        udp(attacker, 3999),
+        &encode_rcon(ch, "topsecret", "status"),
+    );
     assert!(
         print_text(&replies[0].1).is_some_and(|t| t.contains("banned")),
         "{replies:?}"
+    );
+}
+
+#[test]
+fn sec_05_filter_packet_drops_short_datagrams_and_rate_limits_ban_replies() {
+    let mut h = Harness::new(4);
+    let mut net = Scripted::default();
+    h.server.console_command("addip 0 10.9.9.9");
+    let banned = udp([10, 9, 9, 9], 5000);
+
+    // 1-byte non-OOB datagram gets 0 reply bytes (no 44x amplification).
+    let replies = net.run(&mut h, banned, b"x");
+    assert!(
+        replies.is_empty(),
+        "non-OOB banned datagram must be dropped silently"
+    );
+
+    // Single-frame burst of 50 OOB datagrams from rotating ports on the banned IP is capped
+    // by the per-IP OobLimiter (burst = 20) without exhausting the global oob_budget.
+    net.sent.clear();
+    for port in 5000..5050u16 {
+        net.inbound
+            .push_back((udp([10, 9, 9, 9], port), encode_getchallenge(true)));
+    }
+    h.now += 0.01;
+    h.server.frame(&mut net, h.now);
+    assert_eq!(
+        net.sent.len(),
+        20,
+        "banned OOB replies must be capped by per-IP OobLimiter"
+    );
+
+    // Global oob_budget was not exhausted: a legitimate peer still receives a challenge.
+    let legit = net.run(
+        &mut h,
+        udp([10, 9, 9, 10], 5000),
+        &encode_getchallenge(true),
+    );
+    assert_eq!(legit.len(), 1);
+}
+
+#[test]
+fn sec_08_sv_allow_legacy_queries_cvar_toggles_via_console_and_rcon() {
+    let mut h = Harness::new(4);
+    let mut net = Scripted::default();
+    let querier = udp([198, 51, 100, 42], 27005);
+
+    // Registered by default as "0" — querying via console must NOT say "Unknown command".
+    let ConsoleOutcome::Output(out) = h.server.console_command("sv_allow_legacy_queries") else {
+        panic!("expected console output");
+    };
+    assert!(
+        !out.contains("Unknown command") && out.contains("\"0\""),
+        "sv_allow_legacy_queries must be registered with default 0: {out:?}"
+    );
+
+    // With default 0, legacy multi-KB OOB queries (players/rules/details) return a 9B challenge.
+    for pkt in [
+        b"\xFF\xFF\xFF\xFFplayers\0".as_slice(),
+        b"\xFF\xFF\xFF\xFFrules\0".as_slice(),
+        b"\xFF\xFF\xFF\xFFdetails\0".as_slice(),
+    ] {
+        let replies = net.run(&mut h, querier, pkt);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].1.len(),
+            9,
+            "legacy query must return 9-byte S2C_CHALLENGE when sv_allow_legacy_queries=0: {:?}",
+            replies[0].1
+        );
+        assert_eq!(replies[0].1[4], b'A');
+    }
+
+    // Enable via RCON (`rcon_password` + `sv_allow_legacy_queries 1`).
+    h.server.console_command("rcon_password secret");
+    let ch_replies = net.run(
+        &mut h,
+        udp([198, 51, 100, 1], 1234),
+        &encode_challenge_rcon(),
+    );
+    let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&ch_replies[0].1) else {
+        panic!("expected rcon challenge: {ch_replies:?}");
+    };
+    let rcon_out = net.run(
+        &mut h,
+        udp([198, 51, 100, 1], 1234),
+        &encode_rcon(ch, "secret", "sv_allow_legacy_queries 1"),
+    );
+    assert!(
+        !rcon_out
+            .first()
+            .and_then(|(_, pkt)| print_text(pkt))
+            .unwrap_or_default()
+            .contains("Unknown command"),
+        "RCON toggle must recognize sv_allow_legacy_queries: {rcon_out:?}"
+    );
+    assert_eq!(h.server.cvar_str("sv_allow_legacy_queries"), "1");
+
+    // Now legacy queries serve their full legacy responses (`D` players / `m` details).
+    let players_reply = net.run(&mut h, querier, b"\xFF\xFF\xFF\xFFplayers\0");
+    assert_eq!(players_reply.len(), 1);
+    assert_eq!(players_reply[0].1[4], b'D');
+
+    let details_reply = net.run(&mut h, querier, b"\xFF\xFF\xFF\xFFdetails\0");
+    assert_eq!(details_reply.len(), 1);
+    assert_eq!(details_reply[0].1[4], b'm');
+
+    // Toggle back to 0 via console -> returns 9-byte challenge again.
+    h.server.console_command("sv_allow_legacy_queries 0");
+    let blocked = net.run(&mut h, querier, b"\xFF\xFF\xFF\xFFdetails\0");
+    assert_eq!(blocked[0].1.len(), 9);
+    assert_eq!(blocked[0].1[4], b'A');
+}
+
+#[test]
+fn sec_01_04_peer_ip_lru_protects_active_slots_and_clears_on_disconnect() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    struct IpAwareScripted {
+        inner: Scripted,
+        ips: std::collections::HashMap<PeerAddr, IpAddr>,
+    }
+
+    impl PacketTransport for IpAwareScripted {
+        fn recv(&mut self) -> Option<(PeerAddr, Vec<u8>)> {
+            self.inner.recv()
+        }
+        fn send(&mut self, to: PeerAddr, data: &[u8]) -> Result<(), TransportError> {
+            self.inner.send(to, data)
+        }
+        fn peer_ip(&self, addr: &PeerAddr) -> Option<IpAddr> {
+            self.ips
+                .get(addr)
+                .copied()
+                .or_else(|| self.inner.peer_ip(addr))
+        }
+    }
+
+    let mut h = Harness::new(4);
+    let mut net = IpAwareScripted {
+        inner: Scripted::default(),
+        ips: std::collections::HashMap::new(),
+    };
+    let active_peer = PeerAddr::Web(1);
+    let active_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 55));
+    net.ips.insert(active_peer, active_ip);
+
+    // Drive Web(1) through connect so it occupies an active client slot.
+    net.inner
+        .inbound
+        .push_back((active_peer, encode_getchallenge(true)));
+    h.now += 0.01;
+    h.server.frame(&mut net, h.now);
+    let ch = match parse_oob_packet(&net.inner.sent[0].1) {
+        Ok(OobPacket::S2cChallenge { challenge, .. }) => challenge,
+        other => panic!("expected challenge: {other:?}"),
+    };
+    net.inner.sent.clear();
+    let connect = encode_connect_48(
+        ch,
+        &default_cs16_protinfo("0123456789abcdef0123456789abcdef"),
+        &default_cs16_userinfo("WebActive"),
+        &lan_steam_auth_ticket(76_561_197_960_265_800),
+    );
+    net.inner.inbound.push_back((active_peer, connect));
+    h.now += 0.01;
+    h.server.frame(&mut net, h.now);
+    assert_eq!(h.server.peer_ip(&active_peer), Some(active_ip));
+
+    // Flood 4200 stale non-connected Web peers: active slot Web(1)'s IP MUST NOT be evicted.
+    for i in 10..4210u32 {
+        h.server.set_peer_ip(
+            PeerAddr::Web(i),
+            IpAddr::V4(Ipv4Addr::new(
+                198,
+                51,
+                ((i >> 8) & 0xFF) as u8,
+                (i & 0xFF) as u8,
+            )),
+        );
+    }
+    assert_eq!(
+        h.server.peer_ip(&active_peer),
+        Some(active_ip),
+        "active client slot must never be evicted from peer_ips LRU"
+    );
+
+    // Kicking/disconnecting the client clears its stale peer_ip entry.
+    h.server.console_command("kick WebActive");
+    assert_eq!(
+        h.server.peer_ip(&active_peer),
+        None,
+        "free_slot/release_slot must clear peer_ip on disconnect"
     );
 }

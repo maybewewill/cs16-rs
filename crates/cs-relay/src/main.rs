@@ -3,8 +3,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use tracing::{error, info};
@@ -39,6 +39,9 @@ fn main() {
             }
             "--max-sessions" => {
                 policy.max_total_sessions = val().parse().expect("valid --max-sessions");
+            }
+            "--allow-rcon" => {
+                policy.allow_rcon = true;
             }
             "--no-rcon" => {
                 policy.allow_rcon = false;

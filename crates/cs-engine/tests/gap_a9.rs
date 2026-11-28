@@ -797,14 +797,14 @@ fn gap_254_rcon_base_ip_bounded_failures_filterban_and_empty_reply_ignored() {
     out(&mut h, "sv_rcon_banpenalty 0");
 
     let attacker = [203, 0, 113, 7];
-    let replies = net.run(&mut h, udp(attacker, 4000), &encode_challenge_rcon());
-    let OobPacket::S2cChallengeRcon(ch) = parse_oob_packet(&replies[0].1).unwrap() else {
-        panic!("expected challenge");
-    };
     for port in [4001u16, 4002, 4003] {
+        let replies = net.run(&mut h, udp(attacker, port), &encode_challenge_rcon());
+        let OobPacket::S2cChallengeRcon(ch) = parse_oob_packet(&replies[0].1).unwrap() else {
+            panic!("expected challenge");
+        };
         let _ = net.run(
             &mut h,
-            udp(attacker, port),
+            udp(attacker, port + 100),
             &encode_rcon(ch, "wrong", "status"),
         );
     }

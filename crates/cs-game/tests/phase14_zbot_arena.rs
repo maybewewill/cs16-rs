@@ -157,6 +157,75 @@ fn bot_slots(eng: &cs_engine::EngineApi<'_>) -> Vec<u8> {
         .collect()
 }
 
+fn nav_cache_entities() -> Vec<Entity> {
+    vec![
+        entity(&[("classname", "worldspawn")]),
+        spawn_at("info_player_start", "240 0 36"),
+        spawn_at("info_player_deathmatch", "-240 0 36"),
+        entity(&[
+            ("classname", "armoury_entity"),
+            ("origin", "0 0 36"),
+            ("item", "4"),
+            ("count", "1"),
+        ]),
+    ]
+}
+
+/// Runs one isolated nav-cache probe on its own stack frame so multiple `Bench` instances never
+/// stack concurrently on Windows' default 2 MiB test thread stack.
+#[inline(never)]
+fn run_nav_cache_probe(
+    raw: &[u8],
+    cache_dir: Option<&std::path::Path>,
+    use_memory_storage: bool,
+) -> (bool, bool, usize, bool) {
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/maps/fy_pool_day.bsp".to_string(), raw.to_vec())],
+        VfsConfig::default(),
+    );
+    let mut game = CsGame::new();
+    game.load_bot_assets(&vfs);
+    if let Some(dir) = cache_dir {
+        cs_game::bots::set_nav_cache_dir(game.state_mut(), Some(dir.to_path_buf()));
+    }
+    if use_memory_storage {
+        cs_game::bots::set_nav_cache_storage(
+            game.state_mut(),
+            Some(Box::new(MemoryStorage::default())),
+        );
+    }
+    let mut b = Box::new(Bench::with_game(
+        named_floor_bsp("fy_pool_day", raw, nav_cache_entities()),
+        ServerConfig {
+            max_clients: 4,
+            max_edicts: 256,
+            ..Default::default()
+        },
+        &[],
+        true,
+        &[],
+        game,
+    ));
+    let _ = b.server.console_command("bot_add_t");
+    b.step(5);
+
+    let (built, from_cache, areas) = b.run(|g, _| {
+        (
+            g.bot_nav_built(),
+            cs_game::bots::nav_loaded_from_cache(g.state()),
+            g.bot_nav_mesh().map_or(0, |m| m.areas().len()),
+        )
+    });
+    let reloaded_from_storage = if use_memory_storage {
+        b.run(|g, _| cs_game::bots::clear_nav_cache_mesh(g.state_mut()));
+        b.step(5);
+        b.run(|g, _| cs_game::bots::nav_loaded_from_cache(g.state()))
+    } else {
+        false
+    };
+    (built, from_cache, areas, reloaded_from_storage)
+}
+
 #[test]
 fn nav_cache_roundtrip_keyed_by_bsp_crc32() {
     let raw_a = synthetic_bsp_raw(0x11);
@@ -165,152 +234,47 @@ fn nav_cache_roundtrip_keyed_by_bsp_crc32() {
     let crc_b = crc_map_bsp(&raw_b).expect("crc_b");
     assert_ne!(crc_a, crc_b);
 
-    let cache_dir = std::env::temp_dir().join(format!(
-        "cs16_rs_phase14_nav_cache_{}",
-        std::process::id()
-    ));
+    let cache_dir =
+        std::env::temp_dir().join(format!("cs16_rs_phase14_nav_cache_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache_dir);
 
-    let make_entities = || {
-        vec![
-            entity(&[("classname", "worldspawn")]),
-            spawn_at("info_player_start", "240 0 36"),
-            spawn_at("info_player_deathmatch", "-240 0 36"),
-            entity(&[
-                ("classname", "armoury_entity"),
-                ("origin", "0 0 36"),
-                ("item", "4"),
-                ("count", "1"),
-            ]),
-        ]
-    };
-
     // 1. First load: no .nav in VFS and no cache file -> auto-generates v5 .nav and writes cache.
-    let vfs_a1 = Vfs::from_layered_memory(
-        vec![("cstrike/maps/fy_pool_day.bsp".to_string(), raw_a.clone())],
-        VfsConfig::default(),
-    );
-    let mut game1 = CsGame::new();
-    game1.load_bot_assets(&vfs_a1);
-    cs_game::bots::set_nav_cache_dir(game1.state_mut(), Some(cache_dir.clone()));
-
-    let mut b1 = Bench::with_game(
-        named_floor_bsp("fy_pool_day", &raw_a, make_entities()),
-        ServerConfig {
-            max_clients: 4,
-            max_edicts: 256,
-            ..Default::default()
-        },
-        &[],
-        true,
-        &[],
-        game1,
-    );
-    let _ = b1.server.console_command("bot_add_t");
-    b1.step(5);
-
-    let (built1, from_cache1, areas1) = b1.run(|g, _| {
-        (
-            g.bot_nav_built(),
-            cs_game::bots::nav_loaded_from_cache(g.state()),
-            g.bot_nav_mesh().map_or(0, |m| m.areas().len()),
-        )
-    });
+    let (built1, from_cache1, areas1, _) = run_nav_cache_probe(&raw_a, Some(&cache_dir), false);
     assert!(built1);
     assert!(!from_cache1);
     assert!(areas1 > 0);
 
     let cached_file_a = cache_dir.join(format!("fy_pool_day_{crc_a:08x}.nav"));
-    assert!(cached_file_a.is_file(), "expected cached file {}", cached_file_a.display());
+    assert!(
+        cached_file_a.is_file(),
+        "expected cached file {}",
+        cached_file_a.display()
+    );
     let parsed_a = NavFile::parse(&std::fs::read(&cached_file_a).unwrap()).unwrap();
     assert_eq!(parsed_a.version, NAV_VERSION);
     assert_eq!(parsed_a.areas.len(), areas1);
 
     // 2. Second load with matching bsp_crc32 -> mounts directly from nav_cache.
-    let vfs_a2 = Vfs::from_layered_memory(
-        vec![("cstrike/maps/fy_pool_day.bsp".to_string(), raw_a.clone())],
-        VfsConfig::default(),
-    );
-    let mut game2 = CsGame::new();
-    game2.load_bot_assets(&vfs_a2);
-    cs_game::bots::set_nav_cache_dir(game2.state_mut(), Some(cache_dir.clone()));
-
-    let mut b2 = Bench::with_game(
-        named_floor_bsp("fy_pool_day", &raw_a, make_entities()),
-        ServerConfig {
-            max_clients: 4,
-            max_edicts: 256,
-            ..Default::default()
-        },
-        &[],
-        true,
-        &[],
-        game2,
-    );
-    let _ = b2.server.console_command("bot_add_t");
-    b2.step(5);
-    let (built2, from_cache2, areas2) = b2.run(|g, _| {
-        (
-            g.bot_nav_built(),
-            cs_game::bots::nav_loaded_from_cache(g.state()),
-            g.bot_nav_mesh().map_or(0, |m| m.areas().len()),
-        )
-    });
+    let (built2, from_cache2, areas2, _) = run_nav_cache_probe(&raw_a, Some(&cache_dir), false);
     assert!(built2);
     assert!(from_cache2, "matching bsp_crc32 must hit nav_cache");
     assert_eq!(areas2, areas1);
 
     // 3. Different bsp_crc32 -> cache miss, regenerates and writes new <map>_<crc_b>.nav.
-    let vfs_b = Vfs::from_layered_memory(
-        vec![("cstrike/maps/fy_pool_day.bsp".to_string(), raw_b.clone())],
-        VfsConfig::default(),
-    );
-    let mut game3 = CsGame::new();
-    game3.load_bot_assets(&vfs_b);
-    cs_game::bots::set_nav_cache_dir(game3.state_mut(), Some(cache_dir.clone()));
-
-    let mut b3 = Bench::with_game(
-        named_floor_bsp("fy_pool_day", &raw_b, make_entities()),
-        ServerConfig {
-            max_clients: 4,
-            max_edicts: 256,
-            ..Default::default()
-        },
-        &[],
-        true,
-        &[],
-        game3,
-    );
-    let _ = b3.server.console_command("bot_add_t");
-    b3.step(5);
-    assert!(!b3.run(|g, _| cs_game::bots::nav_loaded_from_cache(g.state())));
+    let (_built3, from_cache3, _areas3, _) = run_nav_cache_probe(&raw_b, Some(&cache_dir), false);
+    assert!(!from_cache3);
     let cached_file_b = cache_dir.join(format!("fy_pool_day_{crc_b:08x}.nav"));
-    assert!(cached_file_b.is_file(), "expected new cache file {}", cached_file_b.display());
+    assert!(
+        cached_file_b.is_file(),
+        "expected new cache file {}",
+        cached_file_b.display()
+    );
 
     // 4. ConfigStorage backend (wasm32 path) roundtrip.
-    let mut game4 = CsGame::new();
-    game4.load_bot_assets(&vfs_a1);
-    cs_game::bots::set_nav_cache_storage(game4.state_mut(), Some(Box::new(MemoryStorage::default())));
-    let mut b4 = Bench::with_game(
-        named_floor_bsp("fy_pool_day", &raw_a, make_entities()),
-        ServerConfig {
-            max_clients: 4,
-            max_edicts: 256,
-            ..Default::default()
-        },
-        &[],
-        true,
-        &[],
-        game4,
-    );
-    let _ = b4.server.console_command("bot_add_t");
-    b4.step(5);
-    assert!(b4.run(|g, _| g.bot_nav_built()));
-    // Clearing mounted mesh while keeping `ConfigStorage` reloads directly from storage cache.
-    b4.run(|g, _| cs_game::bots::clear_nav_cache_mesh(g.state_mut()));
-    b4.step(5);
+    let (built4, _, _, reloaded_from_storage) = run_nav_cache_probe(&raw_a, None, true);
+    assert!(built4);
     assert!(
-        b4.run(|g, _| cs_game::bots::nav_loaded_from_cache(g.state())),
+        reloaded_from_storage,
         "ConfigStorage nav_cache should serve subsequent reload"
     );
     let _ = std::fs::remove_dir_all(&cache_dir);
@@ -392,8 +356,14 @@ fn fy_pool_day_floor_rifle_scavenging_and_combat() {
         }
         s
     });
-    assert!(saw_rifle_pickup, "bots on fy_pool_day must scavenge floor rifles\n{summary}");
-    assert!(saw_kill, "bots must fight and eliminate opponent after scavenging floor rifles\n{summary}");
+    assert!(
+        saw_rifle_pickup,
+        "bots on fy_pool_day must scavenge floor rifles\n{summary}"
+    );
+    assert!(
+        saw_kill,
+        "bots must fight and eliminate opponent after scavenging floor rifles\n{summary}"
+    );
 }
 
 #[test]
@@ -434,11 +404,9 @@ fn knife_arena_35hp_bots_close_in_and_kill() {
         b.step(5);
         let (has_gun, any_dead) = b.run(|g, eng| {
             let slots = bot_slots(eng);
-            let has_gun = slots.iter().any(|&s| {
-                g.carried_weapons(s)
-                    .iter()
-                    .any(|&w| w != WeaponId::Knife)
-            });
+            let has_gun = slots
+                .iter()
+                .any(|&s| g.carried_weapons(s).iter().any(|&w| w != WeaponId::Knife));
             let any_dead = slots.iter().any(|&s| {
                 g.state().players[usize::from(s)]
                     .as_ref()
@@ -453,8 +421,14 @@ fn knife_arena_35hp_bots_close_in_and_kill() {
         }
     }
 
-    assert!(!bought_any_gun, "35hp_2 bots must skip buying guns and carry only knife");
-    assert!(saw_knife_kill, "35hp_2 knife bots must close distance and score a knife kill");
+    assert!(
+        !bought_any_gun,
+        "35hp_2 bots must skip buying guns and carry only knife"
+    );
+    assert!(
+        saw_knife_kill,
+        "35hp_2 knife bots must close distance and score a knife kill"
+    );
 }
 
 #[test]
@@ -489,7 +463,9 @@ fn awp_india_game_player_equip_skips_buy_and_keeps_awp() {
                 .map_or(0, |p| p.money);
             weapons.contains(&WeaponId::Awp)
                 && weapons.contains(&WeaponId::Knife)
-                && !weapons.iter().any(|w| !matches!(w, WeaponId::Awp | WeaponId::Knife))
+                && !weapons
+                    .iter()
+                    .any(|w| !matches!(w, WeaponId::Awp | WeaponId::Knife))
                 && money == 16000
         })
     });

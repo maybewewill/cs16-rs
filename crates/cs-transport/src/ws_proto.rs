@@ -73,9 +73,7 @@ impl WsFragmentAssembler {
         max_payload: usize,
     ) -> Result<WsMessageEvent, WsProtoError> {
         match frame.opcode {
-            WsOpcode::Ping | WsOpcode::Pong | WsOpcode::Close => {
-                Ok(WsMessageEvent::Control(frame))
-            }
+            WsOpcode::Ping | WsOpcode::Pong | WsOpcode::Close => Ok(WsMessageEvent::Control(frame)),
             WsOpcode::Binary => {
                 if self.pending.is_some() {
                     return Err(WsProtoError::InvalidFrame(
@@ -309,7 +307,9 @@ pub struct HttpRequest {
 
 impl HttpRequest {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     pub fn is_websocket_upgrade(&self) -> bool {
@@ -391,7 +391,9 @@ pub fn read_http_request_with_leftover(
         }
         let n = stream.read(&mut tmp)?;
         if n == 0 {
-            return Err(WsProtoError::InvalidHttp("connection closed before header end"));
+            return Err(WsProtoError::InvalidHttp(
+                "connection closed before header end",
+            ));
         }
         let room = MAX_HTTP_HEAD.saturating_sub(buf.len());
         if n > room {
@@ -468,7 +470,13 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
 
 /// Pure-Rust SHA-1 digest (RFC 3174), used strictly for RFC 6455 Sec-WebSocket-Accept derivation.
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
     let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     padded.extend_from_slice(data);
@@ -482,7 +490,8 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
         let mut w = [0u32; 80];
         for (i, slot) in w[..16].iter_mut().enumerate() {
             let off = i * 4;
-            *slot = u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+            *slot =
+                u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -603,7 +612,10 @@ mod tests {
         assert!(req.is_websocket_upgrade());
 
         let root = Path::new("web");
-        assert_eq!(resolve_static_path(root, "/"), Some(root.join("index.html")));
+        assert_eq!(
+            resolve_static_path(root, "/"),
+            Some(root.join("index.html"))
+        );
         assert_eq!(
             resolve_static_path(root, "/pkg/cs_web.wasm"),
             Some(root.join("pkg").join("cs_web.wasm"))
@@ -612,7 +624,14 @@ mod tests {
             mime_type_for_path(Path::new("pkg/cs_web.wasm")),
             "application/wasm"
         );
-        for bad in ["../secret", "/../etc/passwd", "/a\\b", "/.hidden", "/C:/x", "//evil.com"] {
+        for bad in [
+            "../secret",
+            "/../etc/passwd",
+            "/a\\b",
+            "/.hidden",
+            "/C:/x",
+            "//evil.com",
+        ] {
             assert!(resolve_static_path(root, bad).is_none(), "{bad}");
         }
     }

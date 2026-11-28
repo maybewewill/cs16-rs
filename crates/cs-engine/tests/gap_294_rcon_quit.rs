@@ -46,10 +46,14 @@ fn rcon_quit(word: &str) {
     let Ok(OobPacket::S2cChallengeRcon(ch)) = parse_oob_packet(&replies[0].1) else {
         panic!("{replies:?}");
     };
-    // A wrong password never shuts anything down.
+    // A wrong password never shuts anything down (and invalidates the challenge per SEC-07).
     net.run(&mut h, admin, &encode_rcon(ch, "wrong", word));
     assert!(!h.server.is_shutting_down(), "bad password must not quit");
-    net.run(&mut h, admin, &encode_rcon(ch, "topsecret", word));
+    let replies = net.run(&mut h, admin, &encode_challenge_rcon());
+    let Ok(OobPacket::S2cChallengeRcon(ch2)) = parse_oob_packet(&replies[0].1) else {
+        panic!("{replies:?}");
+    };
+    net.run(&mut h, admin, &encode_rcon(ch2, "topsecret", word));
     assert!(
         h.server.is_shutting_down(),
         "rcon {word} must flag shutdown"
