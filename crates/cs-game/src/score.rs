@@ -136,9 +136,9 @@ pub(crate) fn player_killed(
 ) {
     let index = usize::from(slot);
     let victim_edict = eng.client_edict(slot);
-    // The killer is the attacker when that is a player; an attacker that is anything else is the
-    // world as far as the scores are concerned.
-    let killer = attacker.and_then(|a| player_slot(g, eng, a));
+    // `DeathNotice` (`mp.dll` `0x10087350`) runs first (`0x100897a9`) using raw `pevKiller`:
+    // non-client killers (including `func_vehicle`) send `killer_index = 0` with weapon `"vehicle"`.
+    let raw_killer = attacker.and_then(|a| player_slot(g, eng, a));
     let weapon = killer_weapon_name(eng, inflictor, attacker, attacker_weapon);
     let Some(victim) = g.players[index].as_ref() else {
         return;
@@ -147,8 +147,20 @@ pub(crate) fn player_killed(
     let victim_team = victim.team;
 
     // DeathNotice -> SendDeathMessage: `(pKiller && pKiller->IsPlayer()) ? entindex : 0`.
-    let killer_index = killer.map_or(0, |k| k as u16 + 1);
+    let killer_index = raw_killer.map_or(0, |k| k as u16 + 1);
     messages::death_msg(eng, killer_index, victim_edict.index, headshot, &weapon);
+
+    // `CHalfLifeMultiplay::PlayerKilled` (`mp.dll` `0x10089820..0x1008983e`): after `DeathNotice`,
+    // if `pKiller->Classify() == CLASS_VEHICLE (14)` and `m_pDriver != NULL`, attribute frags,
+    // money (`+$300` / `-$3300`), and `ScoreInfo` to `m_pDriver`.
+    let killer = raw_killer.or_else(|| {
+        attacker
+            .and_then(|a| crate::entity::entity_vehicle_driver(g, eng, a))
+            .map(usize::from)
+    });
+    let killer_edict = killer
+        .map(|k| eng.client_edict(k as u8))
+        .or(attacker);
 
     let friendly_fire = killer.is_some_and(|k| {
         k != index && g.players[k].as_ref().map(|p| p.team) == Some(victim_team)
@@ -187,7 +199,7 @@ pub(crate) fn player_killed(
         }
     }
     // The money and the team kills (`AddAccount`, `m_iTeamKills`, `mp_autokick`).
-    money::killed_by(g, eng, slot, attacker);
+    money::killed_by(g, eng, slot, killer_edict);
 
     // The scoreboard: the victim's line (`MSG_BROADCAST`, unreliable, in vanilla; `MSG_ALL` with
     // `REGAMEDLL_FIXES`), then the killer's if it is a player (`MSG_ALL`, reliable, always).
