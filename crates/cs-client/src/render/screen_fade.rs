@@ -212,11 +212,15 @@ mod tests {
     /// alpha kept: checked against a real device when one exists (skipped otherwise).
     #[test]
     fn gap_155_multiply_pipeline_builds_on_a_device_with_zero_src_color_blend() {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            force_fallback_adapter: false,
-            ..Default::default()
-        })) else {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
             eprintln!("no wgpu adapter: pipeline construction not exercised");
             return;
         };
