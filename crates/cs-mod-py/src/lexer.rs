@@ -2,6 +2,9 @@
 
 use crate::error::PyError;
 
+/// Maximum nesting depth for parentheses/brackets/braces, f-string braces, indentation, and AST recursion.
+pub const MAX_NESTING_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Structure
@@ -343,6 +346,9 @@ impl Lexer {
                     self.at_line_start = false;
                     let top = *self.indent_stack.last().unwrap_or(&0);
                     if indent > top {
+                        if self.indent_stack.len() > MAX_NESTING_DEPTH {
+                            return Err(self.err("maximum indentation depth exceeded"));
+                        }
                         self.indent_stack.push(indent);
                         self.tokens.push(Token {
                             kind: TokenKind::Indent,
@@ -501,6 +507,14 @@ impl Lexer {
                     }
                 }
                 if ch == '{' {
+                    if brace_depth >= MAX_NESTING_DEPTH {
+                        return Err(PyError::syntax(
+                            &self.file,
+                            self.line,
+                            self.col,
+                            "maximum f-string nesting depth exceeded",
+                        ));
+                    }
                     brace_depth += 1;
                     raw_buf.push(ch);
                     self.bump();
@@ -828,6 +842,14 @@ impl Lexer {
             ('^', _, _) => TokenKind::Caret,
             ('~', _, _) => TokenKind::Tilde,
             ('(', _, _) => {
+                if self.paren_depth >= MAX_NESTING_DEPTH {
+                    return Err(PyError::syntax(
+                        &self.file,
+                        line,
+                        col,
+                        "maximum nesting depth exceeded",
+                    ));
+                }
                 self.paren_depth += 1;
                 TokenKind::LParen
             }
@@ -839,6 +861,14 @@ impl Lexer {
                 TokenKind::RParen
             }
             ('[', _, _) => {
+                if self.paren_depth >= MAX_NESTING_DEPTH {
+                    return Err(PyError::syntax(
+                        &self.file,
+                        line,
+                        col,
+                        "maximum nesting depth exceeded",
+                    ));
+                }
                 self.paren_depth += 1;
                 TokenKind::LBracket
             }
@@ -850,6 +880,14 @@ impl Lexer {
                 TokenKind::RBracket
             }
             ('{', _, _) => {
+                if self.paren_depth >= MAX_NESTING_DEPTH {
+                    return Err(PyError::syntax(
+                        &self.file,
+                        line,
+                        col,
+                        "maximum nesting depth exceeded",
+                    ));
+                }
                 self.paren_depth += 1;
                 TokenKind::LBrace
             }

@@ -21,7 +21,7 @@ Executed cleanly with **0 failures / 0 warnings** on 2026-11-25:
 
 ## Part B — Manual Browser Checks (Chromium & Firefox)
 
-Prerequisite: install `wasm-bindgen-cli` matching workspace `wasm-bindgen` (`0.2.130`), build `cargo xtask web-build`, and serve `dist/web` (via `cs-server --web-port 27126 --web-dir dist/web --relay-allow 127.0.0.1:27015`; `cs-server` serves WebSocket only, while server-side WebTransport remains `missing` in `docs/parity/web.toml` unless fronted by an external HTTPS/HTTP3 proxy).
+Prerequisite: install `wasm-bindgen-cli` matching workspace `wasm-bindgen` (`0.2.130`), build `cargo xtask web-build`, and serve `dist/web` (via `cs-server --web-port 27126 --web-dir dist/web --relay-allow 127.0.0.1:27015`, optionally adding `--webtransport-port 27127` for HTTP/3 WebTransport datagrams as tested in `docs/parity/web.toml`).
 
 - [ ] **WebGPU primary backend (Chromium):** Open `http://localhost:27126/`, verify status pill reports WebGPU adapter, render `de_dust2` at smooth frame pacing without WGSL validation errors.
 - [ ] **WebGL2 fallback backend (Firefox / Chromium ANGLE GL / disabled WebGPU):** Disable WebGPU or test WebGL2 context, verify `2048x2048` lightmap atlas & all BSP/MDL/sprite/egui passes render cleanly without `LIMIT` panics.

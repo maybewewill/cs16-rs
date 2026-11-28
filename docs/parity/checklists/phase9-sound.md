@@ -4,7 +4,7 @@ Closed all **18/18** `docs/parity/sound.toml` items across native `cs-client` (`
 
 ## Part A — Automated Verification (re-verified 2026-11-25)
 
-See also the gameplay event mapping in [sound-events.md](file:///c:/Users/slash/cs16-rs/docs/parity/checklists/sound-events.md).
+See also the gameplay event mapping in [sound-events.md](./sound-events.md).
 
 | Check | Scope | Evidence |
 |---|---|---|
@@ -26,5 +26,5 @@ See also the gameplay event mapping in [sound-events.md](file:///c:/Users/slash/
 
 - [ ] Launch `cargo run -p cs-client -- --map de_dust2`, confirm gunfire stereo panning tracks horizontal look direction, tunnel `env_sound` triggers reverberation (`room_type`), and `waterlevel = 3` (e.g. `de_aztec` water) muffles gunfire/footsteps.
 - [ ] Hold `K` (`+voicerecord`) with `voice_loopback 1` on native `cs-client` and hear local voice echo + `[VOICE]` HUD indicator.
-- [ ] Run `mp3 play media/Half-Life01.mp3` and `mp3 stop` in console and verify smooth `mp3fadetime` fade-out.
+- [ ] Run `mp3 play media/gamestartup.mp3` (or `media/Half-Life01.mp3`) and `mp3 stop` in console and verify smooth `mp3fadetime` fade-out.
 - [ ] Open `cs-web` in Chromium, unlock audio via click/key, confirm weapon/ambient/music/VOX playback via WebAudio API.

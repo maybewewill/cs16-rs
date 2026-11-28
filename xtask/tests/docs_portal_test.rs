@@ -712,3 +712,333 @@ fn copy_web_subdirs_stages_playground_and_mods_hub_discovers_future_gamemodes() 
 
     let _ = fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn gap_211_docs_and_mods_portals_emit_light_dark_print_themes_and_toggle() {
+    let root = workspace_root();
+    let out = fresh_temp_dir("gap211_themes");
+
+    docs_gen::generate_docs_portal_with_root(&root, &out).expect("generate docs portal");
+    mods_hub_gen::generate_mods_hub_with_root(&root, &out).expect("generate mods hub");
+
+    let docs_css = fs::read_to_string(out.join("docs/docs.css")).expect("read docs.css");
+    let mods_css = fs::read_to_string(out.join("mods/mods.css")).expect("read mods.css");
+    let docs_js = fs::read_to_string(out.join("docs/docs.js")).expect("read docs.js");
+    let docs_html = fs::read_to_string(out.join("docs/index.html")).expect("read docs/index.html");
+    let mods_html = fs::read_to_string(out.join("mods/index.html")).expect("read mods/index.html");
+
+    for (label, css) in [("docs.css", &docs_css), ("mods.css", &mods_css)] {
+        assert!(
+            css.contains("@media (prefers-color-scheme: light)"),
+            "{label} missing @media (prefers-color-scheme: light)"
+        );
+        assert!(
+            css.contains(r#":root[data-theme="light"]"#)
+                && css.contains(r#":root[data-theme="dark"]"#),
+            "{label} missing explicit [data-theme] light/dark CSS blocks"
+        );
+        assert!(
+            css.contains("@media print"),
+            "{label} missing @media print stylesheet block"
+        );
+        for tok_var in [
+            "--tok-kw",
+            "--tok-ty",
+            "--tok-fn",
+            "--tok-str",
+            "--tok-num",
+            "--tok-cmt",
+            "--tok-mac",
+            "--tok-op",
+            "--tok-var",
+        ] {
+            assert!(
+                css.contains(&format!("var({tok_var})")),
+                "{label} must style syntax tokens via {tok_var}"
+            );
+            assert!(
+                css.matches(&format!("{tok_var}:")).count() >= 4,
+                "{label} must define {tok_var} across dark, prefers-color-scheme light, [data-theme=light], and print"
+            );
+        }
+        // Regression guard against hardcoded dark-only hex colors in light/print rules.
+        for (selector, forbidden_dark_literal, expected_var) in [
+            (".sig-mono {", "color: #f0df78", "var(--code-inline)"),
+            (
+                ".code-tab-bar, .code-box-head, .code-panel-meta {",
+                "background: #1b2118",
+                "var(--code-head-bg)",
+            ),
+            (
+                ".arch-diagram pre {",
+                "color: #cfe0c2",
+                "var(--terminal-text)",
+            ),
+            (".portal-toc {", "background: #232820", "var(--surface-alt)"),
+            (".sticky-lang-bar {", "rgba(31, 36, 28", "var(--sticky-bg)"),
+            (
+                ".code-gutter {",
+                "background: #10140e",
+                "var(--code-gutter-bg)",
+            ),
+            (
+                ".vgui-table tbody tr:hover {",
+                "#343d2e",
+                "var(--table-row-hover)",
+            ),
+            (
+                ".vgui-nav-link.active, .vgui-btn.accent {",
+                "background: #4e5938",
+                "var(--nav-active-bg)",
+            ),
+            (
+                ".pill-phase-pre {",
+                "background: #3d3319",
+                "var(--pill-pre-bg)",
+            ),
+            (
+                ".pill-phase-post {",
+                "background: #1d3528",
+                "var(--pill-post-bg)",
+            ),
+        ] {
+            let start = css
+                .find(selector)
+                .unwrap_or_else(|| panic!("{label} missing selector `{selector}`"));
+            let end = css[start..]
+                .find('}')
+                .map(|o| start + o + 1)
+                .expect("closing brace");
+            let rule = &css[start..end];
+            assert!(
+                !rule.contains(forbidden_dark_literal),
+                "{label} rule `{selector}` still hardcodes dark literal `{forbidden_dark_literal}`:\n{rule}"
+            );
+            assert!(
+                rule.contains(expected_var),
+                "{label} rule `{selector}` must use theme variable `{expected_var}`:\n{rule}"
+            );
+        }
+    }
+    // Also verify /mods/ source modal code viewer uses var(--terminal-text), never dark-only #e4ecd9.
+    {
+        let start = mods_css
+            .find(".source-modal-code {")
+            .expect("mods.css missing .source-modal-code");
+        let end = mods_css[start..]
+            .find('}')
+            .map(|o| start + o + 1)
+            .expect("closing brace");
+        let rule = &mods_css[start..end];
+        assert!(
+            !rule.contains("#e4ecd9") && rule.contains("var(--terminal-text)"),
+            "mods.css .source-modal-code must use var(--terminal-text):\n{rule}"
+        );
+    }
+
+    assert!(
+        docs_html.contains(r#"id="btn-toggle-theme""#)
+            && mods_html.contains(r#"id="btn-toggle-theme""#),
+        "both /docs/ and /mods/ navbars must render #btn-toggle-theme"
+    );
+
+    // Execute generated docs.js in Node.js with a minimal DOM mock to prove the theme toggle works.
+    let js_test = format!(
+        r#"
+const attrs = {{}};
+const store = {{}};
+const listeners = {{ doc: {{}}, btn: {{}} }};
+const themeBtn = {{
+  textContent: "",
+  attrs: {{}},
+  setAttribute(k, v) {{ this.attrs[k] = v; }},
+  addEventListener(ev, fn) {{ (listeners.btn[ev] ||= []).push(fn); }},
+  click() {{ (listeners.btn.click || []).forEach((fn) => fn({{}})); }},
+}};
+globalThis.localStorage = {{
+  getItem(k) {{ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; }},
+  setItem(k, v) {{ store[k] = String(v); }},
+}};
+globalThis.window = globalThis;
+globalThis.location = {{ origin: "http://localhost", pathname: "/docs/", hash: "" }};
+globalThis.matchMedia = () => ({{ matches: true }}); // simulate OS light preference
+globalThis.addEventListener = () => {{}};
+globalThis.document = {{
+  documentElement: {{
+    setAttribute(k, v) {{ attrs[k] = v; }},
+    getAttribute(k) {{ return attrs[k] || null; }},
+  }},
+  getElementById(id) {{ return id === "btn-toggle-theme" ? themeBtn : null; }},
+  querySelectorAll() {{ return []; }},
+  addEventListener(ev, fn) {{ (listeners.doc[ev] ||= []).push(fn); }},
+}};
+{docs_js}
+(listeners.doc.DOMContentLoaded || []).forEach((fn) => fn());
+if (attrs["data-theme"] !== "light") throw new Error("expected OS light initial theme, got " + attrs["data-theme"]);
+if (themeBtn.textContent !== "Theme: Light") throw new Error("unexpected button label: " + themeBtn.textContent);
+themeBtn.click();
+if (attrs["data-theme"] !== "dark") throw new Error("expected dark after click, got " + attrs["data-theme"]);
+if (store["cs16_portal_theme"] !== "dark") throw new Error("expected persisted dark theme");
+themeBtn.click();
+if (attrs["data-theme"] !== "light") throw new Error("expected light after second click, got " + attrs["data-theme"]);
+if (store["cs16_portal_theme"] !== "light") throw new Error("expected persisted light theme");
+console.log("GAP-211 NODE OK");
+"#
+    );
+    let script_path = out.join("gap_211_theme_test.mjs");
+    fs::write(&script_path, &js_test).expect("write gap_211 node test script");
+    let output = Command::new("node")
+        .arg(&script_path)
+        .output()
+        .expect("run node for GAP-211 theme toggle verification");
+    assert!(
+        output.status.success(),
+        "Node theme toggle verification failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("GAP-211 NODE OK"));
+
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn gap_215_hook_arg_str_docs_drawer_esc_and_deployment_flags_are_accurate() {
+    let root = workspace_root();
+    let out = fresh_temp_dir("gap215_docs");
+
+    docs_gen::generate_docs_portal_with_root(&root, &out).expect("generate docs portal");
+    let hooks_html = fs::read_to_string(out.join("docs/hooks.html")).expect("read hooks.html");
+    let docs_js = fs::read_to_string(out.join("docs/docs.js")).expect("read docs.js");
+
+    // 1. Hook cards must match cs-mod-host str_args = [cmd, argv[1], argv.join(" ")].
+    assert!(
+        hooks_html.contains("arg_str(1) / ev.arg1") && hooks_html.contains("arg_str(2) / ev.args"),
+        "hooks.html must document arg_str(1)/ev.arg1 (first arg) and arg_str(2)/ev.args (full line)"
+    );
+    assert!(
+        !hooks_html.contains("Trailing command arguments")
+            && !hooks_html.contains("Client name or IP address"),
+        "hooks.html still contains stale arg_str descriptions"
+    );
+    assert!(
+        hooks_html.contains("arg_str(0) / ev.name"),
+        "ClientConnect hook card must document arg_str(0) / ev.name"
+    );
+
+    // 2. Drawer Esc and outside-click handlers must close #portal-sidebar when executed in Node.js.
+    let js_test = format!(
+        r#"
+const docListeners = {{}};
+const makeClasses = () => {{
+  const set = new Set();
+  return {{
+    add(c) {{ set.add(c); }},
+    remove(c) {{ set.delete(c); }},
+    contains(c) {{ return set.has(c); }},
+    toggle(c, force) {{
+      if (force === undefined) {{ if (set.has(c)) {{ set.delete(c); return false; }} set.add(c); return true; }}
+      if (force) set.add(c); else set.delete(c);
+      return !!force;
+    }},
+  }};
+}};
+const btnListeners = {{}};
+const sidebarListeners = {{}};
+const outsideEl = {{ closest() {{ return null; }} }};
+const drawerBtn = {{
+  attrs: {{}},
+  focused: false,
+  setAttribute(k, v) {{ this.attrs[k] = v; }},
+  focus() {{ this.focused = true; }},
+  contains(t) {{ return t === drawerBtn; }},
+  addEventListener(ev, fn) {{ (btnListeners[ev] ||= []).push(fn); }},
+  click() {{ (btnListeners.click || []).forEach((fn) => fn({{ stopPropagation() {{}}, target: drawerBtn }})); }},
+}};
+const sidebar = {{
+  classList: makeClasses(),
+  contains(t) {{ return t === sidebar; }},
+  addEventListener(ev, fn) {{ (sidebarListeners[ev] ||= []).push(fn); }},
+}};
+globalThis.localStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+globalThis.window = globalThis;
+globalThis.location = {{ origin: "http://localhost", pathname: "/docs/", hash: "" }};
+globalThis.addEventListener = () => {{}};
+globalThis.document = {{
+  documentElement: {{ setAttribute() {{}}, getAttribute() {{ return "dark"; }} }},
+  getElementById(id) {{
+    if (id === "btn-toggle-drawer") return drawerBtn;
+    if (id === "portal-sidebar") return sidebar;
+    return null;
+  }},
+  querySelectorAll() {{ return []; }},
+  addEventListener(ev, fn) {{ (docListeners[ev] ||= []).push(fn); }},
+}};
+{docs_js}
+(docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+if (sidebar.classList.contains("open")) throw new Error("drawer should start closed");
+
+// Open drawer via button, then close via Escape key.
+drawerBtn.click();
+if (!sidebar.classList.contains("open") || drawerBtn.attrs["aria-expanded"] !== "true") {{
+  throw new Error("drawer failed to open");
+}}
+(docListeners.keydown || []).forEach((fn) => fn({{ key: "Escape", target: {{}} }}));
+if (sidebar.classList.contains("open") || drawerBtn.attrs["aria-expanded"] !== "false") {{
+  throw new Error("Escape did not close drawer");
+}}
+
+// Re-open drawer, then close via outside click.
+drawerBtn.click();
+if (!sidebar.classList.contains("open")) throw new Error("drawer failed to reopen");
+(docListeners.click || []).forEach((fn) => fn({{ target: outsideEl }}));
+if (sidebar.classList.contains("open")) throw new Error("outside click did not close drawer");
+console.log("GAP-215 DRAWER OK");
+"#
+    );
+    let script_path = out.join("gap_215_drawer_test.mjs");
+    fs::write(&script_path, &js_test).expect("write gap_215 node test script");
+    let output = Command::new("node")
+        .arg(&script_path)
+        .output()
+        .expect("run node for GAP-215 drawer verification");
+    assert!(
+        output.status.success(),
+        "Node drawer Esc/outside-click verification failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("GAP-215 DRAWER OK"));
+
+    // 3. docs/DEPLOYMENT.md must document all cs-server CLI & HTTP flags.
+    let deployment_md =
+        fs::read_to_string(root.join("docs/DEPLOYMENT.md")).expect("read docs/DEPLOYMENT.md");
+    for flag in [
+        "--admin",
+        "--plugins-toml",
+        "--webtransport-port",
+        "--wt-cert",
+        "--wt-key",
+        "--import-amxx",
+        "--out-dir",
+        "--embed-web",
+        "--sys-ticrate",
+        "--demo",
+        "--replay-rounds",
+        "--walk-game",
+        "--relay-no-rcon",
+        "-pingboost",
+        "-game",
+        "-nomaster",
+        "-insecure",
+        "/api/server-info",
+        "/api/mods",
+    ] {
+        assert!(
+            deployment_md.contains(flag),
+            "docs/DEPLOYMENT.md missing documented flag/endpoint `{flag}`"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&out);
+}

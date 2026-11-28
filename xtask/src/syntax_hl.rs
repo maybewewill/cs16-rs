@@ -1544,9 +1544,10 @@ pub(crate) const HIGHLIGHTER_JS: &str = r##"(function (global) {
       if (ch === "#") { out += span("tok-cmt", line.slice(i)); break; }
       if (ch === '"' || ch === "'") {
         let j = i + 1;
-        while (j < line.length && line[j] !== ch) { if (line[j] === "\\") j++; j++; }
-        out += span("tok-str", line.slice(i, Math.min(line.length, j + 1)));
-        i = j + 1; cmdPos = false; continue;
+        while (j < line.length && line[j] !== ch) { if (ch === '"' && line[j] === "\\") j++; j++; }
+        const end = j < line.length ? j + 1 : j;
+        out += span("tok-str", line.slice(i, end));
+        i = end; cmdPos = false; continue;
       }
       if (ch === "$") {
         let j = i + 1;
@@ -1634,7 +1635,9 @@ pub(crate) const HIGHLIGHTER_JS: &str = r##"(function (global) {
         if (dir === "#include") {
           while (i < src.length && (src[i] === " " || src[i] === "\t")) { out += src[i++]; }
           if (src[i] === "<") {
-            let e = src.indexOf(">", i); if (e < 0) e = src.length - 1;
+            let nl = src.indexOf("\n", i);
+            let e = src.indexOf(">", i);
+            if (e < 0 || (nl >= 0 && e > nl)) e = nl >= 0 ? nl - 1 : src.length - 1;
             out += span("tok-str", src.slice(i, e + 1)); i = e + 1;
           }
         }
@@ -1642,12 +1645,43 @@ pub(crate) const HIGHLIGHTER_JS: &str = r##"(function (global) {
       }
       lineStart = false;
 
-      // Strings
-      if (lang === "py" && /[fFrRbBuU]/.test(ch) && (src[i + 1] === '"' || src[i + 1] === "'")) {
-        const q = src[i + 1];
-        let j = i + 2;
-        while (j < src.length && src[j] !== q && src[j] !== "\n") { if (src[j] === "\\") j++; j++; }
-        out += span("tok-str", src.slice(i, Math.min(src.length, j + 1))); i = j + 1; continue;
+      // Python triple-quoted strings (optional f/r/b/u prefix)
+      if (lang === "py") {
+        let pLen = 0;
+        if (/[fFrRbBuU]/.test(ch)) {
+          pLen = 1;
+          if (/[fFrRbBuU]/.test(src[i + 1] || "")) pLen = 2;
+        }
+        const q0 = src[i + pLen];
+        if ((q0 === '"' || q0 === "'") && src[i + pLen + 1] === q0 && src[i + pLen + 2] === q0) {
+          const delim = q0 + q0 + q0;
+          let j = i + pLen + 3;
+          while (j < src.length) {
+            if (src[j] === "\\") { j += 2; continue; }
+            if (src.slice(j, j + 3) === delim) { j += 3; break; }
+            j++;
+          }
+          out += span("tok-str", src.slice(i, j));
+          i = j; continue;
+        }
+        if (pLen > 0 && (q0 === '"' || q0 === "'")) {
+          let j = i + pLen + 1;
+          while (j < src.length && src[j] !== q0 && src[j] !== "\n") { if (src[j] === "\\") j++; j++; }
+          const end = (j < src.length && src[j] === q0) ? j + 1 : j;
+          out += span("tok-str", src.slice(i, end)); i = end; continue;
+        }
+      }
+      // Rust lifetimes ('a, 'static) vs character literals ('x', '\n')
+      if (lang === "rust" && ch === "'") {
+        if (src[i + 1] === "\\" || src[i + 2] === "'") {
+          let j = i + 1;
+          while (j < src.length && src[j] !== "'" && src[j] !== "\n") { if (src[j] === "\\") j++; j++; }
+          const end = (j < src.length && src[j] === "'") ? j + 1 : j;
+          out += span("tok-str", src.slice(i, end)); i = end; continue;
+        }
+        let j = i + 1;
+        while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j++;
+        out += span("tok-ty", src.slice(i, j)); i = j; continue;
       }
       if (ch === '"' || (lang === "go" && ch === "`") || (ch === "'" && lang !== "json")) {
         let j = i + 1;
@@ -1655,7 +1689,7 @@ pub(crate) const HIGHLIGHTER_JS: &str = r##"(function (global) {
           if (src[j] === "\\" && ch !== "`") j++;
           j++;
         }
-        const end = Math.min(src.length, j + 1);
+        const end = (j < src.length && src[j] === ch) ? j + 1 : j;
         const lit = src.slice(i, end);
         if (lang === "json") {
           let k = end; while (k < src.length && (src[k] === " " || src[k] === "\t")) k++;

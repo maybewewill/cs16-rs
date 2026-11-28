@@ -291,6 +291,7 @@ pub(crate) fn render_top_navbar(active: &str, subtitle: &str, has_search: bool) 
   <nav class="navbar-links" aria-label="Primary portal navigation">{nav_links}</nav>
   <div class="navbar-right">
     {search_btn}
+    <button type="button" class="vgui-btn theme-toggle-btn" id="btn-toggle-theme" title="Toggle dark/light IDE theme" aria-label="Toggle dark/light IDE theme">Theme: Dark</button>
     <a class="vgui-btn" href="https://github.com/maybewewill/cs16-rs" target="_blank" rel="noopener">GitHub</a>
   </div>
 </header>"#,
@@ -724,7 +725,11 @@ fn describe_hook(hook: HookId) -> HookDoc {
             "Fired when a client initiates connection; Pre can reject with Supercede.",
             vec![
                 ("arg_i32(0) / ev.slot", "u8", "0-based player slot (0..31)"),
-                ("arg_str(0)", "str", "Client name or IP address"),
+                (
+                    "arg_str(0) / ev.name",
+                    "str",
+                    "Connecting client name from userinfo",
+                ),
             ],
             "Return Supercede in Pre to reject the connection (e.g. reserved slot / ban check).",
             "mod.log(f'Client connecting on slot {ev.slot}')",
@@ -790,8 +795,18 @@ fn describe_hook(hook: HookId) -> HookDoc {
                     "u8 / Player",
                     "Issuing player slot",
                 ),
-                ("arg_str(0) / ev.command", "str", "Command verb"),
-                ("arg_str(1) / ev.args", "str", "Trailing command arguments"),
+                ("arg_i32(1)", "usize", "Token count (`argv.len()`)"),
+                ("arg_str(0) / ev.command", "str", "Command verb (`argv[0]`)"),
+                (
+                    "arg_str(1) / ev.arg1",
+                    "str",
+                    "First command argument (`argv[1]`, empty if none)",
+                ),
+                (
+                    "arg_str(2) / ev.args",
+                    "str",
+                    "Full command line (`argv.join(\" \")`, including command verb)",
+                ),
             ],
             "Return Supercede in Pre to intercept and suppress vanilla command execution.",
             "if ev.command == 'drop':\n        return HookAction.SUPERCEDE",
@@ -809,10 +824,11 @@ fn describe_hook(hook: HookId) -> HookDoc {
             "ClientSlotArgs",
             "client_infochanged",
             "Fired when a client updates userinfo keys (name, model, rate, _pw, _lang).",
-            vec![
-                ("arg_i32(0) / ev.player", "u8 / Player", "Player slot"),
-                ("arg_str(0)", "str", "Updated userinfo infostring"),
-            ],
+            vec![(
+                "arg_i32(0) / ev.player",
+                "u8 / Player",
+                "Player slot whose userinfo changed (read updated keys from player/userinfo snapshot)",
+            )],
             "Return Supercede in Pre to reject disallowed name or userinfo changes.",
             "mod.log(f'Userinfo changed for {ev.player.name}')",
             "let _slot = host.hook_arg_i32(0) as u8;\n    HookAction::Continue",
@@ -983,8 +999,21 @@ fn describe_hook(hook: HookId) -> HookDoc {
             "register_srvcmd",
             "Fired when an operator or RCON executes a server console command.",
             vec![
-                ("arg_str(0) / ev.command", "str", "Console command name"),
-                ("arg_str(1) / ev.args", "str", "Full argument string"),
+                (
+                    "arg_str(0) / ev.command",
+                    "str",
+                    "Console command name (`argv[0]`)",
+                ),
+                (
+                    "arg_str(1) / ev.arg1",
+                    "str",
+                    "First command argument (`argv[1]`, empty if none)",
+                ),
+                (
+                    "arg_str(2) / ev.args",
+                    "str",
+                    "Full command line (`argv.join(\" \")`, including command name)",
+                ),
             ],
             "Return Supercede in Pre to handle custom server/RCON commands.",
             "if ev.command == 'my_status':\n        mod.log('OK')\n        return HookAction.SUPERCEDE",
@@ -3656,9 +3685,9 @@ fn classify_amxx_native(native: String) -> AmxxNativeDoc {
         ),
         "read_argc" | "read_argv" | "read_args" => (
             "amxmodx",
-            "args parameter in @mod.chat_command / ev.args",
-            "host.hook_arg_str(0)",
-            "Direct command argument string",
+            "args parameter in @mod.chat_command / ev.arg1 & ev.args",
+            "host.hook_arg_str(0..=2) / host.hook_arg_i32(1)",
+            "argv[0] verb, argv[1] first arg, argv[2] full line (argc in i32(1))",
         ),
         "menu_create" => (
             "newmenus",
@@ -6061,10 +6090,29 @@ fn render_cvars_deployment_page(cvars: &[CVarDoc]) -> String {
 // ===========================================================================
 
 /// Shared Steam-2003 Olive/Charcoal & Amber VGUI2 Developer Portal stylesheet reused by `/docs/` and `/mods/`.
-pub(crate) const PORTAL_CSS: &str = r##":root {
+pub(crate) const PORTAL_CSS: &str = r##":root,
+:root[data-theme="dark"] {
   --bg: #1d211a;
   --inset: #2c3327;
+  --surface-alt: #232820;
+  --sticky-bg: rgba(31, 36, 28, 0.96);
   --terminal: #141812;
+  --terminal-text: #e6eedd;
+  --code-inline: #f0df78;
+  --code-head-bg: #1b2118;
+  --code-head-border: #2c3528;
+  --code-badge-bg: #273123;
+  --code-badge-border: #59664e;
+  --code-gutter-bg: #10140e;
+  --code-gutter-border: #232a1f;
+  --code-gutter-text: #6b7865;
+  --nav-active-bg: #4e5938;
+  --on-accent: #161a14;
+  --table-row-hover: #343d2e;
+  --badge-ok-bg: #2b4728;
+  --pill-pre-bg: #3d3319;
+  --pill-post-bg: #1d3528;
+  --link-hover: #f0df78;
   --panel: #3e4637;
   --panel-alt: #4c5844;
   --panel-hover: #5a6a50;
@@ -6078,6 +6126,109 @@ pub(crate) const PORTAL_CSS: &str = r##":root {
   --green: #74d474;
   --red: #ff5b5b;
   --ct: #99ccff;
+  --tok-kw: #ffbe5c;
+  --tok-ty: #7dcfff;
+  --tok-fn: #82aaff;
+  --tok-str: #9ece6a;
+  --tok-num: #ff9e64;
+  --tok-cmt: #8b9a84;
+  --tok-mac: #c099ff;
+  --tok-op: #89ddff;
+  --tok-var: #e6eedd;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f4f5f0;
+    --inset: #e8ebe3;
+    --surface-alt: #edf0e8;
+    --sticky-bg: rgba(232, 235, 227, 0.96);
+    --terminal: #fafbf8;
+    --terminal-text: #1c2419;
+    --code-inline: #6d4c00;
+    --code-head-bg: #e4e9de;
+    --code-head-border: #b8c3ae;
+    --code-badge-bg: #d9e0d2;
+    --code-badge-border: #8e9b84;
+    --code-gutter-bg: #edf0e8;
+    --code-gutter-border: #c6d0bd;
+    --code-gutter-text: #556150;
+    --nav-active-bg: #c7d3bc;
+    --on-accent: #ffffff;
+    --table-row-hover: #dde3d6;
+    --badge-ok-bg: #daf2dc;
+    --pill-pre-bg: #f7ebd0;
+    --pill-post-bg: #daf2dc;
+    --link-hover: #4e3900;
+    --panel: #dde2d6;
+    --panel-alt: #cfd7c6;
+    --panel-hover: #c2ccb8;
+    --border-light: #ffffff;
+    --border-dark: #8e9985;
+    --text: #22291f;
+    --text-bright: #0f140d;
+    --muted: #556150;
+    --amber: #7a5c00;
+    --hud-amber: #9c6500;
+    --green: #1b6e24;
+    --red: #b51f1f;
+    --ct: #16558f;
+    --tok-kw: #9b3b00;
+    --tok-ty: #0550ae;
+    --tok-fn: #3949ab;
+    --tok-str: #116329;
+    --tok-num: #b35900;
+    --tok-cmt: #5c6b58;
+    --tok-mac: #6f42c1;
+    --tok-op: #0b6e84;
+    --tok-var: #1c2419;
+  }
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f5f0;
+  --inset: #e8ebe3;
+  --surface-alt: #edf0e8;
+  --sticky-bg: rgba(232, 235, 227, 0.96);
+  --terminal: #fafbf8;
+  --terminal-text: #1c2419;
+  --code-inline: #6d4c00;
+  --code-head-bg: #e4e9de;
+  --code-head-border: #b8c3ae;
+  --code-badge-bg: #d9e0d2;
+  --code-badge-border: #8e9b84;
+  --code-gutter-bg: #edf0e8;
+  --code-gutter-border: #c6d0bd;
+  --code-gutter-text: #556150;
+  --nav-active-bg: #c7d3bc;
+  --on-accent: #ffffff;
+  --table-row-hover: #dde3d6;
+  --badge-ok-bg: #daf2dc;
+  --pill-pre-bg: #f7ebd0;
+  --pill-post-bg: #daf2dc;
+  --link-hover: #4e3900;
+  --panel: #dde2d6;
+  --panel-alt: #cfd7c6;
+  --panel-hover: #c2ccb8;
+  --border-light: #ffffff;
+  --border-dark: #8e9985;
+  --text: #22291f;
+  --text-bright: #0f140d;
+  --muted: #556150;
+  --amber: #7a5c00;
+  --hud-amber: #9c6500;
+  --green: #1b6e24;
+  --red: #b51f1f;
+  --ct: #16558f;
+  --tok-kw: #9b3b00;
+  --tok-ty: #0550ae;
+  --tok-fn: #3949ab;
+  --tok-str: #116329;
+  --tok-num: #b35900;
+  --tok-cmt: #5c6b58;
+  --tok-mac: #6f42c1;
+  --tok-op: #0b6e84;
+  --tok-var: #1c2419;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0 !important; }
@@ -6094,7 +6245,7 @@ body {
 }
 
 a { color: var(--amber); text-decoration: none; }
-a:hover { text-decoration: underline; color: #f0df78; }
+a:hover { text-decoration: underline; color: var(--link-hover); }
 
 code, pre, textarea.code-editor {
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
@@ -6105,7 +6256,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
   border: 1px solid var(--border-dark);
   padding: 1px 4px;
   font-size: 12px;
-  color: #f0df78;
+  color: var(--code-inline);
 }
 
 /* Shared Steam-2003 Top Navbar */
@@ -6166,7 +6317,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
 }
 
 .vgui-nav-link.active, .vgui-btn.accent {
-  background: #4e5938;
+  background: var(--nav-active-bg);
   color: var(--amber);
   font-weight: bold;
   border-top: 1px solid var(--amber);
@@ -6231,7 +6382,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
   text-decoration: none !important;
 }
 
-.side-link:hover { background: #364030; }
+.side-link:hover { background: var(--panel-hover); }
 .side-link.active {
   background: var(--panel-alt);
   border-left: 3px solid var(--amber);
@@ -6258,7 +6409,7 @@ p code, li code, td code, h1 code, h2 code, h3 code {
   font-size: 11px;
   cursor: pointer;
 }
-.lang-pill.active { background: var(--amber); color: #161a14; font-weight: bold; }
+.lang-pill.active { background: var(--amber); color: var(--on-accent); font-weight: bold; }
 
 /* Main Content */
 .portal-main {
@@ -6325,7 +6476,7 @@ p { margin-bottom: 10px; }
   overflow-x: auto;
   font-size: 12px;
   line-height: 1.4;
-  color: #cfe0c2;
+  color: var(--terminal-text);
 }
 
 .vgui-list { margin: 8px 0 10px 20px; }
@@ -6359,7 +6510,7 @@ p { margin-bottom: 10px; }
   top: 44px;
   height: calc(100vh - 44px);
   overflow-y: auto;
-  background: #232820;
+  background: var(--surface-alt);
   border-left: 1px solid var(--border-dark);
   padding: 12px 10px;
 }
@@ -6388,7 +6539,7 @@ p { margin-bottom: 10px; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: rgba(31, 36, 28, 0.96);
+  background: var(--sticky-bg);
   border-top: 1px solid var(--border-light);
   border-left: 1px solid var(--border-light);
   border-right: 1px solid var(--border-dark);
@@ -6404,7 +6555,7 @@ p { margin-bottom: 10px; }
   letter-spacing: 0.4px;
 }
 
-/* Mintlify / VitePress / Rustdoc Dark IDE Code Theme & Synchronized Tabs */
+/* Mintlify / VitePress / Rustdoc Theme-Aware IDE Code Theme & Synchronized Tabs */
 .code-tabs, .code-box {
   background: var(--terminal);
   border-top: 1px solid var(--border-dark);
@@ -6420,8 +6571,8 @@ p { margin-bottom: 10px; }
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  background: #1b2118;
-  border-bottom: 1px solid #2c3528;
+  background: var(--code-head-bg);
+  border-bottom: 1px solid var(--code-head-border);
   padding: 5px 8px;
 }
 
@@ -6442,9 +6593,9 @@ p { margin-bottom: 10px; }
 
 .code-lang-badge {
   display: inline-block;
-  background: #273123;
+  background: var(--code-badge-bg);
   color: var(--amber);
-  border: 1px solid #59664e;
+  border: 1px solid var(--code-badge-border);
   padding: 1px 6px;
   font-size: 10px;
   font-weight: bold;
@@ -6490,9 +6641,9 @@ p { margin-bottom: 10px; }
   display: flex;
   flex-direction: column;
   padding: 12px 8px 12px 10px;
-  background: #10140e;
-  border-right: 1px solid #232a1f;
-  color: #6b7865;
+  background: var(--code-gutter-bg);
+  border-right: 1px solid var(--code-gutter-border);
+  color: var(--code-gutter-text);
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -6512,20 +6663,20 @@ p { margin-bottom: 10px; }
   overflow-x: auto;
   font-size: 12px;
   line-height: 1.5;
-  color: #e6eedd;
+  color: var(--terminal-text);
   background: var(--terminal);
 }
 
-/* Tokyo-Night / GoldSrc-Amber WCAG AA+ Syntax Token Palette on #141812 */
-.tok-kw  { color: #ffbe5c; font-weight: bold; }
-.tok-ty  { color: #7dcfff; }
-.tok-fn  { color: #82aaff; }
-.tok-str { color: #9ece6a; }
-.tok-num { color: #ff9e64; }
-.tok-cmt { color: #8b9a84; font-style: italic; }
-.tok-mac { color: #c099ff; }
-.tok-op  { color: #89ddff; }
-.tok-var { color: #e6eedd; }
+/* Theme-aware WCAG AA+ Syntax Token Palette (dark / light / print) */
+.tok-kw  { color: var(--tok-kw); font-weight: bold; }
+.tok-ty  { color: var(--tok-ty); }
+.tok-fn  { color: var(--tok-fn); }
+.tok-str { color: var(--tok-str); }
+.tok-num { color: var(--tok-num); }
+.tok-cmt { color: var(--tok-cmt); font-style: italic; }
+.tok-mac { color: var(--tok-mac); }
+.tok-op  { color: var(--tok-op); }
+.tok-var { color: var(--tok-var); }
 
 .copy-btn {
   background: var(--panel);
@@ -6540,9 +6691,9 @@ p { margin-bottom: 10px; }
 }
 .copy-btn:hover { background: var(--panel-hover); color: var(--amber); }
 .copy-btn.copied {
-  background: #2b4728;
-  color: #9ece6a;
-  border-color: #74d474;
+  background: var(--badge-ok-bg);
+  color: var(--green);
+  border-color: var(--green);
   font-weight: bold;
 }
 
@@ -6572,7 +6723,7 @@ p { margin-bottom: 10px; }
   z-index: 2;
 }
 .vgui-table.compact td, .vgui-table.compact th { padding: 4px 7px; }
-.vgui-table tbody tr:hover { background: #343d2e; }
+.vgui-table tbody tr:hover { background: var(--table-row-hover); }
 .cell-sub { margin-top: 4px; }
 
 /* Pills & Badges */
@@ -6589,9 +6740,9 @@ p { margin-bottom: 10px; }
 .pill-id { background: var(--panel-alt); color: var(--amber); font-weight: bold; }
 .pill-cap { border-color: var(--green); color: var(--green); }
 .pill-flag { border-color: var(--ct); color: var(--ct); font-size: 10px; }
-.pill-layer { border-color: #c099ff; color: #c099ff; }
-.pill-phase-pre { background: #3d3319; border-color: #ffbe5c; color: #ffbe5c; font-weight: bold; }
-.pill-phase-post { background: #1d3528; border-color: #74d474; color: #74d474; font-weight: bold; }
+.pill-layer { border-color: var(--tok-mac); color: var(--tok-mac); }
+.pill-phase-pre { background: var(--pill-pre-bg); border-color: var(--tok-kw); color: var(--tok-kw); font-weight: bold; }
+.pill-phase-post { background: var(--pill-post-bg); border-color: var(--green); color: var(--green); font-weight: bold; }
 
 /* Filter Bars & Inputs */
 .filter-bar { display: flex; flex-direction: column; gap: 8px; }
@@ -6665,7 +6816,7 @@ p { margin-bottom: 10px; }
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
   font-size: 13px;
   font-weight: bold;
-  color: #f0df78;
+  color: var(--code-inline);
   background: var(--terminal);
   border: 1px solid var(--border-dark);
   padding: 3px 8px;
@@ -6944,13 +7095,138 @@ p { margin-bottom: 10px; }
   .studio-grid, .converter-grid { grid-template-columns: minmax(0, 1fr); }
   .portal-main { padding: 12px; }
 }
+
+@media print {
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="light"] {
+    --bg: #ffffff;
+    --inset: #f5f5f5;
+    --surface-alt: #ffffff;
+    --sticky-bg: #ffffff;
+    --terminal: #fafafa;
+    --terminal-text: #000000;
+    --code-inline: #111111;
+    --code-head-bg: #f0f0f0;
+    --code-head-border: #888888;
+    --code-badge-bg: #eeeeee;
+    --code-badge-border: #888888;
+    --code-gutter-bg: #f5f5f5;
+    --code-gutter-border: #cccccc;
+    --code-gutter-text: #555555;
+    --nav-active-bg: #eeeeee;
+    --on-accent: #ffffff;
+    --table-row-hover: #f5f5f5;
+    --badge-ok-bg: #eeeeee;
+    --pill-pre-bg: #f5f5f5;
+    --pill-post-bg: #f5f5f5;
+    --link-hover: #000000;
+    --panel: #ffffff;
+    --panel-alt: #eeeeee;
+    --panel-hover: #eeeeee;
+    --border-light: #cccccc;
+    --border-dark: #444444;
+    --text: #000000;
+    --text-bright: #000000;
+    --muted: #444444;
+    --amber: #222222;
+    --hud-amber: #222222;
+    --green: #145214;
+    --red: #8b0000;
+    --ct: #1a3d7c;
+    --tok-kw: #000000;
+    --tok-ty: #1a3d7c;
+    --tok-fn: #1a3d7c;
+    --tok-str: #145214;
+    --tok-num: #7a2e00;
+    --tok-cmt: #555555;
+    --tok-mac: #4b1d7a;
+    --tok-op: #222222;
+    --tok-var: #000000;
+  }
+
+  body {
+    background: #ffffff;
+    color: #000000;
+    font-size: 11pt;
+  }
+
+  .portal-navbar,
+  .portal-sidebar,
+  .portal-toc,
+  .mobile-drawer-btn,
+  .theme-toggle-btn,
+  .copy-btn,
+  .search-modal,
+  .filter-bar {
+    display: none !important;
+  }
+
+  .portal-layout {
+    display: block !important;
+  }
+
+  .portal-main {
+    max-width: 100% !important;
+    padding: 0 !important;
+  }
+
+  .api-card,
+  .code-tabs,
+  .code-box {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .code-panel pre,
+  .code-box pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    border: 1px solid #888888;
+  }
+}
 "##;
 
 const DOCS_JS: &str = r##"(function () {
   "use strict";
 
   const LANG_STORAGE_KEY = "cs16_docs_lang";
+  const THEME_STORAGE_KEY = "cs16_portal_theme";
   const VALID_LANGS = ["py", "rust", "cpp", "go", "amxx"];
+
+  function resolveInitialTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {}
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      return "light";
+    }
+    return "dark";
+  }
+
+  function applyTheme(theme, persist) {
+    const t = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", t);
+    if (persist) {
+      try { localStorage.setItem(THEME_STORAGE_KEY, t); } catch (_) {}
+    }
+    const btn = document.getElementById("btn-toggle-theme");
+    if (btn) {
+      btn.textContent = t === "light" ? "Theme: Light" : "Theme: Dark";
+      btn.setAttribute("aria-pressed", t === "light" ? "true" : "false");
+    }
+  }
+
+  function initThemeToggle() {
+    applyTheme(resolveInitialTheme(), false);
+    const btn = document.getElementById("btn-toggle-theme");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      applyTheme(cur === "light" ? "dark" : "light", true);
+    });
+  }
 
   function getSavedLang() {
     try {
@@ -7054,7 +7330,35 @@ const DOCS_JS: &str = r##"(function () {
     const drawerBtn = document.getElementById("btn-toggle-drawer");
     const sidebar = document.getElementById("portal-sidebar");
     if (drawerBtn && sidebar) {
-      drawerBtn.addEventListener("click", () => sidebar.classList.toggle("open"));
+      const setOpen = (open) => {
+        sidebar.classList.toggle("open", open);
+        drawerBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      };
+      setOpen(false);
+      drawerBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setOpen(!sidebar.classList.contains("open"));
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && sidebar.classList.contains("open")) {
+          setOpen(false);
+          drawerBtn.focus();
+        }
+      });
+      document.addEventListener("click", (ev) => {
+        if (
+          sidebar.classList.contains("open") &&
+          !sidebar.contains(ev.target) &&
+          !drawerBtn.contains(ev.target)
+        ) {
+          setOpen(false);
+        }
+      });
+      sidebar.addEventListener("click", (ev) => {
+        if (ev.target && ev.target.closest("a") && sidebar.classList.contains("open")) {
+          setOpen(false);
+        }
+      });
     }
 
     const tocLinks = Array.from(document.querySelectorAll("#toc-nav .toc-link"));
@@ -7366,6 +7670,7 @@ const DOCS_JS: &str = r##"(function () {
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    initThemeToggle();
     initTabsAndCopy();
     initDrawerAndToc();
     initSearchModal();

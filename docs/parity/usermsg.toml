@@ -381,12 +381,12 @@ evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_userm
 [[item]]
 id = "Account"
 status = "tested"
-evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observer_state; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
 
 [[item]]
 id = "HealthInfo"
 status = "tested"
-evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
+evidence = "crates/cs-proto48/src/usermsg.rs::tests::phase11_all_remaining_usermsgs_roundtrip; crates/cs-game/tests/phase14_task11.rs::gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observer_state; crates/cs-client/tests/phase10_ui.rs::screen5_scoreboard_short_headers_local_highlight_and_spectators"
 
 [[item]]
 id = "CZCareer"
