@@ -3160,8 +3160,12 @@ impl Cs16App {
                     m.as_str(),
                     "hud" | "buy" | "buy:rifles" | "scoreboard" | "commandmenu" | "chat"
                 ) {
-                    if self.in_game_frames == 1 && m == "buy:rifles" {
-                        let _ = self.session.server_console("mp_startmoney 16000");
+                    if self.in_game_frames == 1 {
+                        self.cvars.set("hud_saytext_time", "0");
+                        self.session.send_stringcmd("setinfo _ah 0");
+                        if m == "buy:rifles" {
+                            let _ = self.session.server_console("mp_startmoney 16000");
+                        }
                     } else if self.in_game_frames == 2 {
                         self.session.send_stringcmd("jointeam 2");
                     } else if self.in_game_frames == 6 {
@@ -3183,14 +3187,22 @@ impl Cs16App {
                             }
                             "buy:rifles" => {
                                 self.cvars.set("_vgui_menus", "1");
+                                self.cvars.set("hud_saytext_time", "0");
                                 self.feeds.center = None;
                                 self.feeds.notify.clear();
+                                self.session.with_hud_mut(|h| h.hud_texts.clear());
                                 self.buy_team_class_ui
                                     .open_kind_fresh(VguiMenuKind::BuyRifles, true);
                                 self.buy_team_class_ui.focus_index = 2;
                                 self.buy_team_class_ui.hovered_class = Some("m4a1".to_string());
                             }
-                            "scoreboard" => self.scoreboard_toggled = true,
+                            "scoreboard" => {
+                                self.cvars.set("hud_saytext_time", "0");
+                                self.feeds.center = None;
+                                self.feeds.notify.clear();
+                                self.session.with_hud_mut(|h| h.hud_texts.clear());
+                                self.scoreboard_toggled = true;
+                            }
                             "commandmenu" => self.command_menu_ui.set_open(true),
                             "chat" => self.chat_ui.open_chat(false),
                             _ => {}
@@ -3244,7 +3256,9 @@ impl Cs16App {
                         }
                         self.sync_cursor_capture();
                     } else if m == "preview" {
-                        if self.in_game_frames == 96 {
+                        if self.in_game_frames == 220 {
+                            self.cvars.set("hud_saytext_time", "0");
+                            self.session.send_stringcmd("setinfo _ah 0");
                             self.motd_ui.open = false;
                             self.feeds.motd_open = false;
                             self.buy_team_class_ui.close();
@@ -3258,7 +3272,7 @@ impl Cs16App {
                             self.session.send_stringcmd("primammo");
                             self.session.send_stringcmd("vesthelm");
                             self.sync_cursor_capture();
-                        } else if self.in_game_frames == 124 {
+                        } else if self.in_game_frames == 246 {
                             let mut chosen_yaw = self.camera.yaw_deg;
                             let mut best_dist = 0.0f32;
                             let mut dir = Vec3::X;
@@ -3289,7 +3303,8 @@ impl Cs16App {
                                         }
                                     }
                                 }
-                                let target_pos = local_pos + dir * 130.0;
+                                let place_dist = (best_dist * 0.55).clamp(110.0, 220.0);
+                                let target_pos = local_pos + dir * place_dist;
                                 let local_team = local
                                     .cs_game()
                                     .state()
@@ -3335,11 +3350,11 @@ impl Cs16App {
                             });
                             self.camera.yaw_deg = chosen_yaw;
                             self.camera.pitch_deg = 1.5;
-                        } else if self.in_game_frames == 126 {
+                        } else if self.in_game_frames == 248 {
                             self.feeds.center = None;
                             self.session.with_hud_mut(|h| h.hud_texts.clear());
                             self.startup_ui_applied = true;
-                        } else if (127..=164).contains(&self.in_game_frames) {
+                        } else if (249..=288).contains(&self.in_game_frames) {
                             self.session.with_hud_mut(|h| h.hud_texts.clear());
                             // Track the nearest alive enemy bot within sightline so bursts land cleanly.
                             let mut aim: Option<(f32, f32)> = None;
@@ -3394,15 +3409,15 @@ impl Cs16App {
                                 self.camera.yaw_deg = yaw;
                                 self.camera.pitch_deg = pitch;
                             }
-                            if self.in_game_frames == 134 || self.in_game_frames == 149 {
+                            if self.in_game_frames == 256 || self.in_game_frames == 272 {
                                 self.input_state.apply_action_input("attack", aim.is_some());
-                            } else if self.in_game_frames == 140
-                                || self.in_game_frames == 156
+                            } else if self.in_game_frames == 263
+                                || self.in_game_frames == 279
                                 || aim.is_none()
                             {
                                 self.input_state.apply_action_input("attack", false);
                             }
-                        } else if (165..198).contains(&self.in_game_frames) {
+                        } else if (289..=325).contains(&self.in_game_frames) {
                             self.session.with_hud_mut(|h| h.hud_texts.clear());
                             self.input_state.apply_action_input("attack", false);
                             self.camera.yaw_deg += 0.35;

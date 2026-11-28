@@ -34,7 +34,7 @@
     <img src=".github/assets/gameplay-preview.gif" alt="cs16-rs real-time Vulkan gameplay preview on de_dust2 with backface-culled AK-47, ZBot combat, crimson blood, 1:1 GoldSrc HUD, and net_graph 1" width="100%">
   </picture>
   <br>
-  <sub><i>Live 800×450 22 FPS <code>--release</code> LTO <code>wgpu</code> Vulkan capture on <code>de_dust2</code> — live ZBot combat, crimson blood sprays &amp; decals, backface-culled AK-47 viewmodel with BSP lighting, 1:1 physical-pixel GoldSrc HUD, radar, and <code>net_graph 1</code>.</i></sub>
+  <sub><i>Live 1280×720 30 FPS (supersampled from 1920×1080) <code>--release</code> <code>wgpu</code> Vulkan capture on <code>de_dust2</code> — live ZBot combat, crimson blood sprays &amp; decals, backface-culled AK-47 viewmodel with BSP lighting, 1:1 physical-pixel GoldSrc HUD, radar, and <code>net_graph 1</code>.</i></sub>
 </div>
 
 <br>
@@ -43,7 +43,7 @@
 
 | | |
 |---|---|
-| <img src=".github/assets/shot-dust2-hud.jpg" alt="de_dust2 Vulkan 1280x720" width="100%"><br><sub><b>de_dust2 (1280×720)</b> — 1:1 physical-pixel HUD, backface-culled AK-47 with live BSP lighting &amp; <code>net_graph 1</code></sub> | <img src=".github/assets/shot-instant-demo.jpg" alt="dm_rusthouse Instant Demo" width="100%"><br><sub><b>▶ Instant Demo (<code>dm_rusthouse</code>)</b> — Zero Steam files, procedural clean-room 5v5 ZBots &amp; HUD</sub> |
+| <img src=".github/assets/shot-dust2-hud.jpg" alt="de_dust2 Vulkan 1920x1080" width="100%"><br><sub><b>de_dust2 (1920×1080 Full HD)</b> — 1:1 physical-pixel HUD, backface-culled AK-47 with live BSP lighting &amp; <code>net_graph 1</code></sub> | <img src=".github/assets/shot-instant-demo.jpg" alt="dm_rusthouse Instant Demo 1920x1080" width="100%"><br><sub><b>▶ Instant Demo (<code>dm_rusthouse</code>, 1920×1080)</b> — Zero Steam files, procedural clean-room 5v5 ZBots &amp; HUD</sub> |
 | <img src=".github/assets/shot-main-menu.jpg" alt="Main Menu" width="100%"><br><sub><b>Main Menu</b> — 1:1 <code>GameMenu.res</code> + transparent <code>cs16-rs</code> emblem</sub> | <img src=".github/assets/shot-buy-menu.jpg" alt="VGUI2 Buy Menu" width="100%"><br><sub><b>VGUI2 Buy Menu</b> — <code>BuyRifles_CT.res</code> with matching <code>.tga</code> preview &amp; <code>ItemInfo</code> stats</sub> |
 | <img src=".github/assets/shot-inferno-hud.jpg" alt="de_inferno gameplay" width="100%"><br><sub><b>de_inferno</b> — Silenced M4A1 viewmodel, BSP lightmaps, skybox &amp; 1:1 HUD</sub> | <img src=".github/assets/shot-nuke-hud.jpg" alt="de_nuke gameplay" width="100%"><br><sub><b>de_nuke</b> — Classic GoldSrc geometry, 3P ZBots &amp; 1:1 HUD rendering</sub> |
 | <img src=".github/assets/shot-scoreboard.jpg" alt="Scoreboard" width="100%"><br><sub><b>TAB Scoreboard &amp; 5v5 ZBots</b> — <code>ScoreBoard.res</code> live match state</sub> | <img src=".github/assets/shot-console.jpg" alt="Developer Console" width="100%"><br><sub><b>Developer Console</b> — Steam 2003 <code>TrackerScheme.res</code> chrome</sub> |
