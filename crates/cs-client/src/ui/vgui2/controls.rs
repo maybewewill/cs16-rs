@@ -599,12 +599,56 @@ pub fn paint_tracker_marlett_glyph(
     )
 }
 
-pub fn draw_tracker_close_button(
+/// Window frame titlebar button kinds backed by retail `Marlett` glyphs (`'0'`, `'1'`, `'2'`, `'r'`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameTitleButtonKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+impl FrameTitleButtonKind {
+    pub const fn marlett_glyph(self) -> char {
+        match self {
+            Self::Minimize => MarlettGlyph::MINIMIZE,
+            Self::Maximize => MarlettGlyph::MAXIMIZE,
+            Self::Restore => MarlettGlyph::RESTORE,
+            Self::Close => MarlettGlyph::CLOSE,
+        }
+    }
+}
+
+/// Scrollbar / directional button arrow backed by retail `Marlett` glyphs (`'3'`, `'4'`, `'5'`, `'6'`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollBarArrowDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl ScrollBarArrowDir {
+    pub const fn marlett_glyph(self) -> char {
+        match self {
+            Self::Left => MarlettGlyph::ARROW_LEFT,
+            Self::Right => MarlettGlyph::ARROW_RIGHT,
+            Self::Up => MarlettGlyph::ARROW_UP,
+            Self::Down => MarlettGlyph::ARROW_DOWN,
+        }
+    }
+}
+
+/// Draw a VGUI2 frame titlebar control button (`Minimize` `'0'`, `Maximize` `'1'`, `Restore` `'2'`,
+/// `Close` `'r'`) using `Marlett` symbol glyphs, falling back to lines only when `marlett.ttf` is
+/// absent from VFS.
+pub fn draw_tracker_frame_button(
     ui: &mut egui::Ui,
     rt: &mut VguiRuntime,
     tc: &TrackerCtx<'_>,
     id_salt: &str,
     rect: Rect,
+    kind: FrameTitleButtonKind,
 ) -> bool {
     let r = Rect::from_min_max(
         Pos2::new(rect.left().round(), rect.top().round()),
@@ -623,19 +667,96 @@ pub fn draw_tracker_close_button(
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::ZERO, bg);
     paint_tracker_bevel_rect(p, r, !down, tc.palette);
-    let x_col = if resp.hovered() {
+    let fg = if resp.hovered() {
         tc.palette.bright_text
     } else {
         Color32::from_rgb(200, 206, 195)
     };
-    if !paint_tracker_marlett_glyph(p, rt, tc, r, MarlettGlyph::CLOSE, x_col) {
+    if !paint_tracker_marlett_glyph(p, rt, tc, r, kind.marlett_glyph(), fg) {
         let c = r.center();
         let half = (3.5 * tc.scale).round().max(3.0);
-        let s = Stroke::new((1.5 * tc.scale).max(1.2), x_col);
-        p.line_segment([c + Vec2::new(-half, -half), c + Vec2::new(half, half)], s);
-        p.line_segment([c + Vec2::new(half, -half), c + Vec2::new(-half, half)], s);
+        let s = Stroke::new((1.5 * tc.scale).max(1.2), fg);
+        match kind {
+            FrameTitleButtonKind::Close => {
+                p.line_segment([c + Vec2::new(-half, -half), c + Vec2::new(half, half)], s);
+                p.line_segment([c + Vec2::new(half, -half), c + Vec2::new(-half, half)], s);
+            }
+            FrameTitleButtonKind::Minimize => {
+                p.line_segment([c + Vec2::new(-half, half), c + Vec2::new(half, half)], s);
+            }
+            FrameTitleButtonKind::Maximize | FrameTitleButtonKind::Restore => {
+                p.rect_stroke(
+                    Rect::from_center_size(c, Vec2::splat(half * 2.0)),
+                    0.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
     }
     resp.clicked()
+}
+
+/// Draw a directional VGUI2 scrollbar arrow button (`'3'`/`'4'`/`'5'`/`'6'`) using `Marlett`,
+/// falling back to a geometric triangle only when `marlett.ttf` is absent.
+pub fn draw_tracker_scrollbar_arrow(
+    ui: &mut egui::Ui,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    id_salt: &str,
+    rect: Rect,
+    dir: ScrollBarArrowDir,
+) -> bool {
+    let r = Rect::from_min_max(
+        Pos2::new(rect.left().round(), rect.top().round()),
+        Pos2::new(rect.right().round(), rect.bottom().round()),
+    );
+    let resp = ui.interact(r, ui.make_persistent_id(id_salt), Sense::click());
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::ZERO, tc.palette.control_bg);
+    paint_tracker_bevel_rect(p, r, !down, tc.palette);
+    let tri_col = tc.palette.base_text;
+    if !paint_tracker_marlett_glyph(p, rt, tc, r, dir.marlett_glyph(), tri_col) {
+        let s = tc.scale;
+        let tw = (3.5 * s).round().max(2.5);
+        let th = (2.5 * s).round().max(2.0);
+        let c = r.center();
+        let pts = match dir {
+            ScrollBarArrowDir::Up => vec![
+                Pos2::new(c.x, c.y - th * 0.6),
+                Pos2::new(c.x + tw, c.y + th * 0.6),
+                Pos2::new(c.x - tw, c.y + th * 0.6),
+            ],
+            ScrollBarArrowDir::Down => vec![
+                Pos2::new(c.x - tw, c.y - th * 0.6),
+                Pos2::new(c.x + tw, c.y - th * 0.6),
+                Pos2::new(c.x, c.y + th * 0.6),
+            ],
+            ScrollBarArrowDir::Left => vec![
+                Pos2::new(c.x - th * 0.6, c.y),
+                Pos2::new(c.x + th * 0.6, c.y - tw),
+                Pos2::new(c.x + th * 0.6, c.y + tw),
+            ],
+            ScrollBarArrowDir::Right => vec![
+                Pos2::new(c.x + th * 0.6, c.y),
+                Pos2::new(c.x - th * 0.6, c.y - tw),
+                Pos2::new(c.x - th * 0.6, c.y + tw),
+            ],
+        };
+        p.add(egui::Shape::convex_polygon(pts, tri_col, Stroke::NONE));
+    }
+    resp.clicked()
+}
+
+pub fn draw_tracker_close_button(
+    ui: &mut egui::Ui,
+    rt: &mut VguiRuntime,
+    tc: &TrackerCtx<'_>,
+    id_salt: &str,
+    rect: Rect,
+) -> bool {
+    draw_tracker_frame_button(ui, rt, tc, id_salt, rect, FrameTitleButtonKind::Close)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1463,43 +1584,26 @@ pub fn draw_tracker_list_panel_rect(
         Pos2::new(sb_rect.left(), sb_rect.bottom() - btn_h),
         Vec2::new(sb_w, btn_h),
     );
-    p.rect_filled(up_r, 0.0, tc.palette.control_bg);
-    paint_tracker_bevel_rect(p, up_r, true, tc.palette);
-    p.rect_filled(dn_r, 0.0, tc.palette.control_bg);
-    paint_tracker_bevel_rect(p, dn_r, true, tc.palette);
-    let tri_col = tc.palette.base_text;
-    let tw = (3.5 * s).round().max(2.5);
-    let th = (2.5 * s).round().max(2.0);
-    if !paint_tracker_marlett_glyph(p, rt, tc, up_r, MarlettGlyph::ARROW_UP, tri_col) {
-        let uc = up_r.center();
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(uc.x, uc.y - th * 0.6),
-                Pos2::new(uc.x + tw, uc.y + th * 0.6),
-                Pos2::new(uc.x - tw, uc.y + th * 0.6),
-            ],
-            tri_col,
-            Stroke::NONE,
-        ));
-    }
-    if !paint_tracker_marlett_glyph(p, rt, tc, dn_r, MarlettGlyph::ARROW_DOWN, tri_col) {
-        let dc = dn_r.center();
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(dc.x - tw, dc.y - th * 0.6),
-                Pos2::new(dc.x + tw, dc.y - th * 0.6),
-                Pos2::new(dc.x, dc.y + th * 0.6),
-            ],
-            tri_col,
-            Stroke::NONE,
-        ));
-    }
-    let up_hit = ui.interact(up_r, list_id.with("up"), Sense::click());
-    let dn_hit = ui.interact(dn_r, list_id.with("dn"), Sense::click());
-    if up_hit.clicked() {
+    let up_clicked = draw_tracker_scrollbar_arrow(
+        ui,
+        rt,
+        tc,
+        &format!("{id_salt}_sb_up"),
+        up_r,
+        ScrollBarArrowDir::Up,
+    );
+    let dn_clicked = draw_tracker_scrollbar_arrow(
+        ui,
+        rt,
+        tc,
+        &format!("{id_salt}_sb_dn"),
+        dn_r,
+        ScrollBarArrowDir::Down,
+    );
+    if up_clicked {
         scroll_off = scroll_off.saturating_sub(2);
     }
-    if dn_hit.clicked() {
+    if dn_clicked {
         scroll_off = (scroll_off + 2).min(max_off);
     }
     let track_h = (dn_r.top() - up_r.bottom()).max(8.0);
@@ -1516,8 +1620,9 @@ pub fn draw_tracker_list_panel_rect(
             Pos2::new(sb_rect.left(), ty.round()),
             Vec2::new(sb_w, thumb_h.round()),
         );
-        p.rect_filled(thumb_r, 0.0, tc.palette.control_bg);
-        paint_tracker_bevel_rect(p, thumb_r, true, tc.palette);
+        let thumb_p = ui.painter();
+        thumb_p.rect_filled(thumb_r, 0.0, tc.palette.control_bg);
+        paint_tracker_bevel_rect(thumb_p, thumb_r, true, tc.palette);
     }
     tc.ctx.data_mut(|d| d.insert_temp(scroll_id, scroll_off));
     double_clicked
@@ -1557,21 +1662,46 @@ pub fn draw_tracker_radio_button_rect(
     let s = tc.scale;
     let rad = (6.0 * s).round().max(5.0);
     let center = Pos2::new((r.left() + rad + 2.0 * s).round(), r.center().y.round());
+    let icon_rect = Rect::from_center_size(center, Vec2::splat((14.0 * s).round().max(12.0)));
+    // Retail `GameUI.dll` (`0x100783db`, `0x100783f3`) loads `resource/icon_radiosel` and
+    // `resource/icon_radiounsel` first; otherwise use `MarlettGlyph::BULLET` (`'h'`) for the dot.
+    let radio_icon_path = if selected {
+        "resource/icon_radiosel.tga"
+    } else {
+        "resource/icon_radiounsel.tga"
+    };
+    let radio_tex = rt.ensure_texture(tc.ctx, tc.vfs, radio_icon_path);
     let p = ui.painter();
-    p.circle_filled(center, rad, tc.palette.window_bg);
-    p.circle_stroke(center, rad, Stroke::new(1.0, tc.palette.border_dark));
-    p.circle_stroke(
-        center,
-        (rad - 1.0).max(2.0),
-        Stroke::new(1.0, tc.palette.border_bright),
-    );
-    if selected {
-        let dot_col = if enabled {
-            tc.palette.bright_control_text
+    if let Some(tex) = radio_tex {
+        let tint = if enabled {
+            Color32::WHITE
         } else {
             tc.palette.dim_text
         };
-        p.circle_filled(center, (rad * 0.48).round().max(2.0), dot_col);
+        p.image(
+            tex.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
+    } else {
+        p.circle_filled(center, rad, tc.palette.window_bg);
+        p.circle_stroke(center, rad, Stroke::new(1.0, tc.palette.border_dark));
+        p.circle_stroke(
+            center,
+            (rad - 1.0).max(2.0),
+            Stroke::new(1.0, tc.palette.border_bright),
+        );
+        if selected {
+            let dot_col = if enabled {
+                tc.palette.bright_control_text
+            } else {
+                tc.palette.dim_text
+            };
+            if !paint_tracker_marlett_glyph(p, rt, tc, icon_rect, MarlettGlyph::BULLET, dot_col) {
+                p.circle_filled(center, (rad * 0.48).round().max(2.0), dot_col);
+            }
+        }
     }
 
     let lbl_rect = Rect::from_min_max(
@@ -1720,7 +1850,10 @@ mod tests {
         rt.tracker_scheme =
             cs_assets::scheme::VguiScheme::load(&vfs, "resource/TrackerScheme.res")
                 .expect("retail TrackerScheme.res");
+        let palette = VguiPalette::from(cs_assets::scheme::VguiColors::load(&vfs));
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+
+        // 1. Every retail Marlett glyph renders as a textured quad (`Shape::Mesh`).
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
@@ -1730,15 +1863,22 @@ mod tests {
             egui::Id::unique("gap_163_marlett"),
         ));
         let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(18.0));
-        for ch in [
-            MarlettGlyph::CLOSE,
-            MarlettGlyph::CHECK,
+        let all_glyphs = [
+            MarlettGlyph::MINIMIZE,
+            MarlettGlyph::MAXIMIZE,
+            MarlettGlyph::RESTORE,
+            MarlettGlyph::ARROW_LEFT,
+            MarlettGlyph::ARROW_RIGHT,
             MarlettGlyph::ARROW_UP,
             MarlettGlyph::ARROW_DOWN,
-            MarlettGlyph::ARROW_RIGHT,
+            MarlettGlyph::CHECK,
+            MarlettGlyph::CHECK_ALT,
+            MarlettGlyph::BULLET,
+            MarlettGlyph::CLOSE,
             MarlettGlyph::SMALL_ARROW_UP,
             MarlettGlyph::SMALL_ARROW_DOWN,
-        ] {
+        ];
+        for ch in all_glyphs {
             assert!(
                 paint_marlett_symbol_in_rect(
                     &p,
@@ -1756,11 +1896,136 @@ mod tests {
         }
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
+        let mesh_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+            .count();
+        assert!(
+            mesh_count >= all_glyphs.len(),
+            "expected >= {} textured Marlett glyph meshes, got {mesh_count}",
+            all_glyphs.len()
+        );
         assert!(
             out.shapes
                 .iter()
                 .all(|s| !matches!(s.shape, egui::epaint::Shape::Path(_))),
             "Marlett glyphs must render as textured font quads, not geometric polygons"
+        );
+
+        // 2. Real production VGUI2 controls (frame buttons, scrollbar arrows, check, combo, list)
+        //    emit textured Marlett quads and ZERO geometric polygon fallbacks with retail VFS.
+        let tc = TrackerCtx {
+            ctx: &ctx,
+            vfs: Some(&vfs),
+            palette,
+            screen_h: 768,
+            scale: 1.0,
+        };
+        let mut checked = true;
+        let mut combo_sel = 0usize;
+        let mut list_sel = Some(0usize);
+        let list_rows = rows();
+        let combo_items = vec!["Option A".to_string(), "Option B".to_string()];
+        let mut out2 = egui::FullOutput::default();
+        for _pass in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            });
+            egui::Area::new(egui::Id::unique("gap_163_controls"))
+                .fixed_pos(Pos2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.allocate_exact_size(screen.size(), Sense::hover());
+                    for (i, kind) in [
+                        FrameTitleButtonKind::Minimize,
+                        FrameTitleButtonKind::Maximize,
+                        FrameTitleButtonKind::Restore,
+                        FrameTitleButtonKind::Close,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let _ = draw_tracker_frame_button(
+                            ui,
+                            &mut rt,
+                            &tc,
+                            &format!("t_fb_{i}"),
+                            Rect::from_min_size(Pos2::new(i as f32 * 22.0, 0.0), Vec2::splat(18.0)),
+                            kind,
+                        );
+                    }
+                    for (i, dir) in [
+                        ScrollBarArrowDir::Left,
+                        ScrollBarArrowDir::Right,
+                        ScrollBarArrowDir::Up,
+                        ScrollBarArrowDir::Down,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let _ = draw_tracker_scrollbar_arrow(
+                            ui,
+                            &mut rt,
+                            &tc,
+                            &format!("t_sb_{i}"),
+                            Rect::from_min_size(Pos2::new(i as f32 * 22.0, 24.0), Vec2::splat(18.0)),
+                            dir,
+                        );
+                    }
+                    let _ = draw_tracker_check_button_rect(
+                        ui,
+                        &mut rt,
+                        &tc,
+                        "t_chk",
+                        Rect::from_min_size(Pos2::new(0.0, 50.0), Vec2::new(140.0, 22.0)),
+                        &mut checked,
+                        "Enabled",
+                        true,
+                    );
+                    let _ = draw_tracker_combo_box_rect(
+                        ui,
+                        &mut rt,
+                        &tc,
+                        "t_cmb",
+                        Rect::from_min_size(Pos2::new(0.0, 80.0), Vec2::new(140.0, 22.0)),
+                        &combo_items,
+                        &mut combo_sel,
+                        true,
+                    );
+                    let _ = draw_tracker_list_panel_rect(
+                        ui,
+                        &mut rt,
+                        &tc,
+                        "t_lst",
+                        Rect::from_min_size(Pos2::new(0.0, 110.0), Vec2::new(220.0, 100.0)),
+                        &[("Name", 110.0), ("Val", 80.0)],
+                        &list_rows,
+                        &mut list_sel,
+                    );
+                });
+            out2 = ctx.end_pass();
+            out2.textures_delta.clear();
+        }
+        fn count_shapes(shape: &egui::Shape, meshes: &mut usize, polys: &mut usize) {
+            match shape {
+                egui::Shape::Mesh(_) => *meshes += 1,
+                egui::Shape::Path(_) => *polys += 1,
+                egui::Shape::Vec(v) => v.iter().for_each(|s| count_shapes(s, meshes, polys)),
+                _ => {}
+            }
+        }
+        let (mut ctrl_meshes, mut ctrl_polys) = (0usize, 0usize);
+        for cs in &out2.shapes {
+            count_shapes(&cs.shape, &mut ctrl_meshes, &mut ctrl_polys);
+        }
+        assert!(
+            ctrl_meshes > 0,
+            "production VGUI2 controls must emit textured Marlett glyph quads"
+        );
+        assert_eq!(
+            ctrl_polys, 0,
+            "production VGUI2 controls must not fall back to geometric polygons when retail marlett.ttf is present"
         );
     }
 }

@@ -293,29 +293,17 @@ impl ConsoleUi {
                 } else {
                     palette.base_text
                 };
-                let mut marlett_buf = [0u8; 4];
-                let marlett_ch = MarlettGlyph::CLOSE.encode_utf8(&mut marlett_buf);
-                let marlett_ok = c.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"))
-                    && tracker_fonts.resolve("Marlett", screen_h).is_some()
-                    && runtime
-                        .font_atlas
-                        .paint_text_with_scale(
-                            ui.painter(),
-                            ctx,
-                            c.vfs,
-                            &tracker_fonts,
-                            "tracker",
-                            "Marlett",
-                            screen_h,
-                            close_rect,
-                            marlett_ch,
-                            x_col,
-                            TextAlignment::Center,
-                            false,
-                            s,
-                        )
-                        .x
-                        > 0.0;
+                let marlett_ok = crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                    ui.painter(),
+                    ctx,
+                    runtime,
+                    c.vfs,
+                    screen_h,
+                    s,
+                    close_rect,
+                    MarlettGlyph::CLOSE,
+                    x_col,
+                );
                 if !marlett_ok {
                     let cc = close_rect.center();
                     let x_half = (3.5 * s).round().max(3.0);

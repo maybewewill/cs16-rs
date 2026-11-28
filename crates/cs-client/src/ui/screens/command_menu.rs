@@ -339,7 +339,19 @@ impl CommandMenuUi {
                                         Stroke::new(1.0, amber),
                                         egui::StrokeKind::Inside,
                                     );
-                                    if is_on {
+                                    if is_on
+                                        && !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                                            ui.painter(),
+                                            ctx,
+                                            runtime,
+                                            vfs,
+                                            screen_h,
+                                            sy,
+                                            box_r,
+                                            cs_assets::vgui_font::MarlettGlyph::CHECK_ALT,
+                                            amber,
+                                        )
+                                    {
                                         ui.painter().rect_filled(box_r.shrink(2.0), 0.0, amber);
                                     }
                                 }
