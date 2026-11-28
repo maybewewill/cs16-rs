@@ -3,6 +3,7 @@
 use cs_assets::scheme::LocalizationTable;
 use cs_assets::vgui_res::TextAlignment;
 use cs_assets::vgui_scripts::{CommandMenuAction, CommandMenuItem, CommandMenuTree};
+use cs_cvar::CVarRegistry;
 use cs_vfs::Vfs;
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -66,6 +67,37 @@ impl CommandMenuUi {
             .collect()
     }
 
+    /// Evaluate the current ON/OFF state of a `TOGGLE` command-menu item against `cvars`
+    /// (falling back to the item's `toggle_default` when the CVar is absent).
+    pub fn resolve_toggle_state(
+        item: &CommandMenuItem,
+        cvars: Option<&CVarRegistry>,
+    ) -> Option<bool> {
+        let default_on = item.toggle_default?;
+        if let CommandMenuAction::Command(cmd) = &item.action
+            && let Some(cvar_name) = cmd.split_whitespace().next()
+            && let Some(reg) = cvars
+            && reg.get(cvar_name).is_some()
+        {
+            return Some(reg.get_f32(cvar_name) != 0.0);
+        }
+        Some(default_on)
+    }
+
+    fn resolved_command(
+        item: &CommandMenuItem,
+        cmd: &str,
+        cvars: Option<&CVarRegistry>,
+    ) -> String {
+        if let Some(is_on) = Self::resolve_toggle_state(item, cvars) {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() && trimmed.split_whitespace().count() == 1 {
+                return format!("{trimmed} {}", i32::from(!is_on));
+            }
+        }
+        cmd.to_string()
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -73,6 +105,18 @@ impl CommandMenuUi {
         vfs: Option<&Vfs>,
         loc: Option<&LocalizationTable>,
         map_name: &str,
+    ) -> Option<String> {
+        self.show_with_cvars(ctx, runtime, vfs, loc, map_name, None)
+    }
+
+    pub fn show_with_cvars(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: &mut VguiRuntime,
+        vfs: Option<&Vfs>,
+        loc: Option<&LocalizationTable>,
+        map_name: &str,
+        cvars: Option<&CVarRegistry>,
     ) -> Option<String> {
         if !self.open {
             return None;
@@ -131,7 +175,7 @@ impl CommandMenuUi {
                         if cmd == "!MAPBRIEFING" {
                             self.pending_briefing = true;
                         } else {
-                            out_cmd = Some(cmd.clone());
+                            out_cmd = Some(Self::resolved_command(it, cmd, cvars));
                         }
                         close_now = true;
                     }
@@ -246,30 +290,76 @@ impl CommandMenuUi {
 
                         match &item.action {
                             CommandMenuAction::Submenu(_) => {
-                                let ax = row_r.right() - (8.0 * sy).round();
-                                let ay = row_r.center().y;
-                                let aw = (3.5 * sy).round().max(3.0);
-                                let ah = (3.5 * sy).round().max(3.0);
-                                ui.painter().add(egui::Shape::convex_polygon(
-                                    vec![
-                                        Pos2::new(ax - aw, ay - ah),
-                                        Pos2::new(ax + aw * 0.4, ay),
-                                        Pos2::new(ax - aw, ay + ah),
-                                    ],
+                                let arrow_r = Rect::from_min_max(
+                                    Pos2::new(row_r.right() - (16.0 * sy).round(), row_r.top()),
+                                    row_r.max,
+                                );
+                                if !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                                    ui.painter(),
+                                    ctx,
+                                    runtime,
+                                    vfs,
+                                    screen_h,
+                                    sy,
+                                    arrow_r,
+                                    cs_assets::vgui_font::MarlettGlyph::ARROW_RIGHT,
                                     amber,
-                                    Stroke::NONE,
-                                ));
+                                ) {
+                                    let ax = row_r.right() - (8.0 * sy).round();
+                                    let ay = row_r.center().y;
+                                    let aw = (3.5 * sy).round().max(3.0);
+                                    let ah = (3.5 * sy).round().max(3.0);
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            Pos2::new(ax - aw, ay - ah),
+                                            Pos2::new(ax + aw * 0.4, ay),
+                                            Pos2::new(ax - aw, ay + ah),
+                                        ],
+                                        amber,
+                                        Stroke::NONE,
+                                    ));
+                                }
                                 if resp.hovered() || resp.clicked() {
                                     update_depth = Some((depth, *orig_idx));
                                     base_y = Some(row_r.top());
                                 }
                             }
                             CommandMenuAction::Command(cmd) => {
+                                if let Some(is_on) = Self::resolve_toggle_state(item, cvars) {
+                                    let box_sz = (10.0 * sy).round().max(8.0);
+                                    let bx = row_r.right() - (14.0 * sy).round();
+                                    let by = (row_r.center().y - box_sz * 0.5).round();
+                                    let box_r = Rect::from_min_size(
+                                        Pos2::new(bx, by),
+                                        Vec2::new(box_sz, box_sz),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        box_r,
+                                        0.0,
+                                        Stroke::new(1.0, amber),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if is_on
+                                        && !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                                            ui.painter(),
+                                            ctx,
+                                            runtime,
+                                            vfs,
+                                            screen_h,
+                                            sy,
+                                            box_r,
+                                            cs_assets::vgui_font::MarlettGlyph::CHECK_ALT,
+                                            amber,
+                                        )
+                                    {
+                                        ui.painter().rect_filled(box_r.shrink(2.0), 0.0, amber);
+                                    }
+                                }
                                 if resp.clicked() {
                                     if cmd == "!MAPBRIEFING" {
                                         self.pending_briefing = true;
                                     } else {
-                                        out_cmd = Some(cmd.clone());
+                                        out_cmd = Some(Self::resolved_command(item, cmd, cvars));
                                     }
                                     close_now = true;
                                 }
@@ -292,5 +382,84 @@ impl CommandMenuUi {
             self.set_open(false);
         }
         out_cmd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::screens::motd::{MotdRenderCtx, MotdVguiUi};
+
+    #[test]
+    fn gap_178_command_menu_toggle_state_reflects_cvar_and_motd_space_closes() {
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("cl_righthand", "1");
+
+        let mut ui = CommandMenuUi {
+            tree: CommandMenuTree::parse(
+                r#"
+            TOGGLE 1 "1" "Right Hand" "cl_righthand"
+            TOGGLE 0 "2" "Custom Toggle" "nonexistent_cvar"
+            "#,
+            ),
+            ..Default::default()
+        };
+        ui.set_open(true);
+        assert_eq!(
+            CommandMenuUi::resolve_toggle_state(&ui.tree.items[0], Some(&cvars)),
+            Some(true)
+        );
+        cvars.set("cl_righthand", "0");
+        assert_eq!(
+            CommandMenuUi::resolve_toggle_state(&ui.tree.items[0], Some(&cvars)),
+            Some(false)
+        );
+
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+
+        // Pressing key 1 toggles `cl_righthand` from 0 -> "cl_righthand 1".
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: Key::Num1,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        let exec = ui.show_with_cvars(&ctx, &mut rt, None, None, "de_dust2", Some(&cvars));
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert_eq!(exec.as_deref(), Some("cl_righthand 1"));
+
+        // MOTD closes on Space key press.
+        let mut motd = MotdVguiUi::default();
+        motd.open = true;
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        let motd_ctx = MotdRenderCtx {
+            vfs: None,
+            loc: None,
+            hostname: "Server",
+            raw_motd: "Welcome",
+        };
+        let closed = motd.show(&ctx, &mut rt, &motd_ctx);
+        let mut out2 = ctx.end_pass();
+        out2.textures_delta.clear();
+        assert!(closed, "MOTD must dismiss when Space is pressed");
+        assert!(!motd.open);
     }
 }

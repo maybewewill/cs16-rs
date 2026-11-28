@@ -49,7 +49,7 @@ use cs_client::ui::chat::ChatInputUi;
 use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
 use cs_client::ui::hud::{
     HudAnimState, HudChatEntry, HudExtrasContext, HudSprites, HudView, PickupHistoryEntry,
-    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
+    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers_retail,
 };
 use cs_client::ui::hud_extras::{
     OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
@@ -76,7 +76,7 @@ use cs_client::ui::vgui2::{
 };
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
-    draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
+    draw_ljstats, draw_net_graph_with_telemetry_held, draw_r_speeds, draw_showkeys, draw_showpos,
     draw_showspeed, draw_top_left_console_overlays, should_draw_dynamic_crosshair,
 };
 use cs_client::view::{FrameView, ViewInputs, ViewStats};
@@ -4217,8 +4217,32 @@ impl Cs16App {
                     }
                 }
             });
+            let voice_teams: BTreeMap<u8, String> = self
+                .session
+                .with_hud(|h| {
+                    h.players
+                        .iter()
+                        .map(|(&slot, p)| (slot, p.team.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let voice_hud_font_h = rt
+                .hud_sprites
+                .as_ref()
+                .and_then(|sp| sp.font_height_for_width(rt.egui_ctx.content_rect().width()));
             let _ = hud_state;
-            draw_voice_speakers(&rt.egui_ctx, &names, &voice_speakers, voice_local_talking);
+            draw_voice_speakers_retail(
+                &rt.egui_ctx,
+                &names,
+                &voice_teams,
+                &voice_speakers,
+                voice_local_talking,
+                rt.vgui_bank.voice_local_icon.as_ref(),
+                rt.vgui_bank.voice_speaker_icon.as_ref(),
+                voice_hud_font_h,
+                Some(&mut self.vgui_rt),
+                self.vfs.as_ref(),
+            );
             draw_mod_hud(&rt.egui_ctx, &mod_hud_cmds);
             if let Some(styled) = &styled_menu_now {
                 let scale = (rt.egui_ctx.content_rect().height() / 768.0).clamp(0.85, 1.45);
@@ -4373,25 +4397,28 @@ impl Cs16App {
                     self.lj_tracker.invalidate();
                 }
             }
+            let graph_held = self.input_state.active_actions.contains("graph");
             if self
                 .session
                 .with_net_graph(|ng| {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         &rt.egui_ctx,
                         &self.cvars,
                         &telemetry,
                         Some(ng),
                         self.palette,
+                        graph_held,
                     );
                 })
                 .is_none()
             {
-                draw_net_graph_with_telemetry(
+                draw_net_graph_with_telemetry_held(
                     &rt.egui_ctx,
                     &self.cvars,
                     &telemetry,
                     None,
                     self.palette,
+                    graph_held,
                 );
             }
             if show_scores {
@@ -4497,12 +4524,13 @@ impl Cs16App {
                     vgui_closed = true;
                 }
             }
-            cmdmenu_exec = self.command_menu_ui.show(
+            cmdmenu_exec = self.command_menu_ui.show_with_cvars(
                 &rt.egui_ctx,
                 &mut self.vgui_rt,
                 self.vfs.as_ref(),
                 self.loc.as_ref(),
                 &map_name,
+                Some(&self.cvars),
             );
             if self.command_menu_ui.take_pending_briefing() {
                 self.motd_ui.open = true;

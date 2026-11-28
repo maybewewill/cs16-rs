@@ -1350,6 +1350,7 @@ impl ServerBrowserUi {
                     &self.bots_by_addr,
                     self.show_ip_column,
                     self.tab == ServerBrowserTab::Favorites,
+                    self.sort_col.map(|c| (c, self.sort_asc)),
                     &mut self.list_state.selected_row,
                 );
                 if let Some(col) = list_act.clicked_col {
@@ -2564,6 +2565,7 @@ fn draw_server_browser_list(
     bots_by_addr: &HashMap<String, u8>,
     show_ip_column: bool,
     favorites_tab: bool,
+    sort_state: Option<(usize, bool)>,
     selected_row: &mut Option<usize>,
 ) -> ServerListActions {
     let r = Rect::from_min_max(
@@ -2731,7 +2733,12 @@ fn draw_server_browser_list(
                 ));
             }
         } else if !label.is_empty() {
-            let tr = cr.shrink2(Vec2::new((4.0 * s).round(), 0.0));
+            let is_sorted = sort_state.is_some_and(|(sc, _)| sc == idx);
+            let right_pad = if is_sorted { (14.0 * s).round() } else { 0.0 };
+            let tr = Rect::from_min_max(
+                Pos2::new(cr.left() + (4.0 * s).round(), cr.top()),
+                Pos2::new((cr.right() - (4.0 * s).round() - right_pad).max(cr.left() + 4.0), cr.bottom()),
+            );
             rt.font_atlas.paint_text_with_scale(
                 &clipped,
                 tc.ctx,
@@ -2747,6 +2754,24 @@ fn draw_server_browser_list(
                 false,
                 s,
             );
+            if let Some((_, asc)) = sort_state.filter(|(sc, _)| *sc == idx) {
+                let glyph = if asc {
+                    cs_assets::vgui_font::MarlettGlyph::SMALL_ARROW_UP
+                } else {
+                    cs_assets::vgui_font::MarlettGlyph::SMALL_ARROW_DOWN
+                };
+                let ac = Pos2::new(cr.right() - (8.0 * s).round(), cr.center().y);
+                let arrow_r =
+                    Rect::from_center_size(ac, Vec2::splat((12.0 * s).round().max(10.0)));
+                let _ = crate::ui::vgui2::controls::paint_tracker_marlett_glyph(
+                    &clipped,
+                    rt,
+                    tc,
+                    arrow_r,
+                    glyph,
+                    tc.palette.bright_control_text,
+                );
+            }
         }
         cx += cw;
     }
@@ -3051,43 +3076,24 @@ fn draw_server_browser_list(
         Pos2::new(sb_rect.left(), sb_rect.bottom() - sb_w),
         Vec2::splat(sb_w),
     );
-    p.rect_filled(up_r, 0.0, tc.palette.control_bg);
-    paint_tracker_bevel_rect(p, up_r, true, tc.palette);
-    p.rect_filled(dn_r, 0.0, tc.palette.control_bg);
-    paint_tracker_bevel_rect(p, dn_r, true, tc.palette);
-    let tri_col = tc.palette.base_text;
-    let tw = (3.5 * s).round().max(2.5);
-    let th = (2.5 * s).round().max(2.0);
-    let uc = up_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(uc.x, uc.y - th * 0.6),
-            Pos2::new(uc.x + tw, uc.y + th * 0.6),
-            Pos2::new(uc.x - tw, uc.y + th * 0.6),
-        ],
-        tri_col,
-        Stroke::NONE,
-    ));
-    let dc = dn_r.center();
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(dc.x - tw, dc.y - th * 0.6),
-            Pos2::new(dc.x + tw, dc.y - th * 0.6),
-            Pos2::new(dc.x, dc.y + th * 0.6),
-        ],
-        tri_col,
-        Stroke::NONE,
-    ));
-    if ui
-        .interact(up_r, list_id.with("up"), Sense::click())
-        .clicked()
-    {
+    if crate::ui::vgui2::controls::draw_tracker_scrollbar_arrow(
+        ui,
+        rt,
+        tc,
+        "sb_gamelist_up",
+        up_r,
+        crate::ui::vgui2::controls::ScrollBarArrowDir::Up,
+    ) {
         scroll_off = scroll_off.saturating_sub(2);
     }
-    if ui
-        .interact(dn_r, list_id.with("dn"), Sense::click())
-        .clicked()
-    {
+    if crate::ui::vgui2::controls::draw_tracker_scrollbar_arrow(
+        ui,
+        rt,
+        tc,
+        "sb_gamelist_dn",
+        dn_r,
+        crate::ui::vgui2::controls::ScrollBarArrowDir::Down,
+    ) {
         scroll_off = (scroll_off + 2).min(max_off);
     }
     let track_h = (dn_r.top() - up_r.bottom()).max(8.0);
@@ -3104,8 +3110,9 @@ fn draw_server_browser_list(
             Pos2::new(sb_rect.left(), ty.round()),
             Vec2::new(sb_w, thumb_h.round()),
         );
-        p.rect_filled(thumb_r, 0.0, tc.palette.control_bg);
-        paint_tracker_bevel_rect(p, thumb_r, true, tc.palette);
+        let thumb_p = ui.painter();
+        thumb_p.rect_filled(thumb_r, 0.0, tc.palette.control_bg);
+        paint_tracker_bevel_rect(thumb_p, thumb_r, true, tc.palette);
     }
     tc.ctx.data_mut(|d| d.insert_temp(scroll_id, scroll_off));
 
