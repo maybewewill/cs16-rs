@@ -64,6 +64,35 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Launch
             "--console" | "-console" => {
                 cfg.open_console = true;
             }
+            // Retail `hw.dll` launch flags (`-fullscreen`, `-windowed`, `-nosound`, `-freq`,
+            // `-game`, `-dev`, `-nomousegrab`, `-noforcem*`).
+            "-fullscreen" | "--fullscreen" => cfg.fullscreen = Some(true),
+            "-windowed" | "-window" | "--windowed" => cfg.fullscreen = Some(false),
+            "-nosound" | "--nosound" => cfg.no_sound = true,
+            "-nomousegrab" | "--nomousegrab" => cfg.no_mouse_grab = true,
+            "-noforcemaccel" => cfg.no_force_maccel = true,
+            "-noforcemspd" => cfg.no_force_mspd = true,
+            "-noforcemparms" => cfg.no_force_mparms = true,
+            "-dev" | "--dev" => cfg.developer = true,
+            "-freq" | "--freq" => {
+                if let Some(val) = args.get(i + 1)
+                    && let Ok(hz) = val.parse::<u32>()
+                    && hz > 0
+                {
+                    cfg.freq = Some(hz);
+                    i += 1;
+                }
+            }
+            "-game" | "--game" => {
+                if let Some(val) = args.get(i + 1) {
+                    let path = PathBuf::from(val);
+                    if path.is_dir() && cfg.gamedir.is_none() {
+                        cfg.gamedir = Some(path);
+                    }
+                    cfg.game = Some(val.clone());
+                    i += 1;
+                }
+            }
             "--headless" => {
                 cfg.headless = true;
             }
@@ -105,7 +134,7 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Launch
                     i += 1;
                 }
             }
-            "-w" | "--width" => {
+            "-w" | "-width" | "--width" => {
                 if let Some(val) = args.get(i + 1)
                     && let Ok(w) = val.parse::<u32>()
                     && w > 0
@@ -114,7 +143,7 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Launch
                     i += 1;
                 }
             }
-            "-h" | "--height" => {
+            "-h" | "-height" | "--height" => {
                 if let Some(val) = args.get(i + 1)
                     && let Ok(h) = val.parse::<u32>()
                     && h > 0
@@ -194,6 +223,34 @@ fn parse_resolution(spec: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_158_retail_launch_flags_are_parsed() {
+        let cfg = parse_args_from(
+            [
+                "-game", "cstrike", "-fullscreen", "-nosound", "-freq", "144", "-dev",
+                "-nomousegrab", "-noforcemaccel", "-noforcemspd", "-noforcemparms", "-width",
+                "1920", "-height", "1080",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(cfg.game.as_deref(), Some("cstrike"));
+        assert_eq!(cfg.fullscreen, Some(true));
+        assert!(cfg.no_sound && cfg.developer && cfg.no_mouse_grab);
+        assert!(cfg.no_force_maccel && cfg.no_force_mspd && cfg.no_force_mparms);
+        assert_eq!(cfg.freq, Some(144));
+        assert_eq!((cfg.width, cfg.height), (1920, 1080));
+        // `-windowed` after `-fullscreen` wins (last flag), like the engine's last-match scan.
+        let cfg = parse_args_from(["-fullscreen", "-windowed"].map(String::from));
+        assert_eq!(cfg.fullscreen, Some(false));
+        // An existing directory given to -game becomes the game dir.
+        let dir = std::env::temp_dir();
+        let cfg = parse_args_from(["-game".to_string(), dir.display().to_string()]);
+        assert_eq!(cfg.gamedir.as_deref(), Some(dir.as_path()));
+        // Unknown flags and `+cmd` still behave.
+        let cfg = parse_args_from(["-bogus", "+map", "de_dust2"].map(String::from));
+        assert_eq!(cfg.startup_exec, vec!["map de_dust2".to_string()]);
+    }
 
     #[test]
     fn parse_args_handles_exec_plus_connect_headless_and_resolution() {

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cs_assets::bsp::BspMap;
-use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background};
+use cs_assets::scheme::{SkyboxTextures, VguiColors, load_menu_background_hd};
 use cs_client::render::lighting::{GpuLightsUniform, TextureFilterMode};
 use cs_client::render::mdl_renderer::{StudioInstance, viewmodel_transform_with_angles};
 use cs_client::render::{RenderSettings, Renderer, SceneDynamicData};
@@ -40,6 +40,7 @@ struct WebRuntime {
     vgui_palette: VguiPalette,
     clock: WebClock,
     last_ms: Option<f64>,
+    fog_sync: cs_client::render::fog::FogSync,
 }
 
 impl WebRuntime {
@@ -61,6 +62,7 @@ impl WebRuntime {
             vgui_palette,
             clock: WebClock::new(),
             last_ms: None,
+            fog_sync: cs_client::render::fog::FogSync::default(),
         }
     }
 }
@@ -72,7 +74,7 @@ fn refresh_ui_assets(g: &mut WebRuntime) {
         g.vgui_palette = VguiPalette::from(colors);
         apply_vgui2_theme(&g.egui_ctx, g.vgui_palette);
         install_scheme_fonts_into_egui(&g.egui_ctx, v, &g.state.vgui_rt.scheme_fonts);
-        g.bg_texture = load_menu_background(v).ok().map(|img| {
+        g.bg_texture = load_menu_background_hd(v, g.state.cvars.get_str("hd_background").trim() == "1").ok().map(|img| {
             let color_image = egui::ColorImage::from_rgba_unmultiplied(
                 [img.width as usize, img.height as usize],
                 &img.rgba,
@@ -1030,11 +1032,10 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         lightstyles = v.lightstyles;
         lights = v.lights;
         elights = v.elights;
-        fog = if g.state.cvars.get_bool("gl_fog") {
-            v.fog
-        } else {
-            None
-        };
+        let WebRuntime {
+            state, fog_sync, ..
+        } = &mut *g;
+        fog = fog_sync.sync(&mut state.cvars, v.fog);
         scene = Some(v.scene);
     }
 
@@ -1107,6 +1108,8 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         if let Some((sky_vec, sky_color)) = movevars_sky {
             r.set_sky_lighting(sky_vec, sky_color);
         }
+        r.set_glow_shell_freq(state.cvars.get_f32("r_glowshellfreq"));
+        r.set_gl_alphamin(state.cvars.get_f32("gl_alphamin"));
         let _ = state.with_custom_sprays(|sprays| {
             if !sprays.is_empty() {
                 r.decals.sync_custom_spray_wads(sprays);

@@ -102,6 +102,8 @@ impl ClientCvars {
             ("cl_gaitestimation", "1", 0),
             // Task 5 (prediction.rs): `cl_nopred`, `cl_nosmooth`, `cl_smoothtime` (cl_pmove.c).
             ("cl_nopred", "0", 0),
+            // `voice_modenable` (client.dll): answered to the game's `ReqState`.
+            ("voice_modenable", "1", CVAR_ARCHIVE),
             ("cl_nosmooth", "0", CVAR_ARCHIVE),
             ("cl_smoothtime", "0.1", CVAR_ARCHIVE),
             ("cl_solid_players", "1", 0),

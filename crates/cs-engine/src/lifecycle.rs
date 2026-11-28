@@ -150,6 +150,9 @@ impl<G: GameDll> Server<G> {
             view.view_entity = None;
         }
         self.spawn_count += 1;
+        // `SV_SpawnServer` (`g_psv.paused = FALSE`, hw.dll `0x1020EC81`): a new map starts
+        // running; clients get no `svc_setpause` and reconnect.
+        self.paused = false;
         self.resource_cache.clear();
         self.outbox.reset_map_state();
         self.edicts = self

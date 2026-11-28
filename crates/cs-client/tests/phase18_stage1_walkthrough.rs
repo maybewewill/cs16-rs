@@ -1218,6 +1218,8 @@ fn step6_zbot_combat_and_crimson_blood_dust2_and_inferno() {
             ],
         );
         let _ = game.console("bot_quota 6");
+        // Retail default is `bot_difficulty 0`; this scenario exercises the normal-skill buyers.
+        let _ = game.console("bot_difficulty 1");
         join_team_and_spawn(&mut game, &mut view, 2, 1);
 
         // Give bots 2.5s to join, buy rifles in freeze time, and start rolling out.

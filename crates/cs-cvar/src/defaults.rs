@@ -41,13 +41,13 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "rate",
-        "25000",
+        "30000",
         user_arch,
         "Maximum bytes/sec client receives from server",
     );
     reg.register(
         "cl_dlmax",
-        "128",
+        "512",
         user_arch,
         "Maximum custom decal/resource download fragment size",
     );
@@ -65,7 +65,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "cl_crosshair_size",
-        "medium",
+        "0",
         arch,
         "Crosshair size: auto, small, medium, large",
     );
@@ -102,7 +102,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "hud_fastswitch",
-        "1",
+        "0",
         arch,
         "Fast weapon switch on slot press (0 or 1)",
     );
@@ -141,6 +141,21 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "6",
         CVarFlags::NONE,
         "Duration death notice entries stay visible (seconds)",
+    );
+    // GameUI.dll `CBasePanel` (0x1002F1D0): ModData key `hd_background` (default "0"); "1" selects
+    // `resource/HD_BackgroundLayout.txt`.
+    reg.register(
+        "hd_background",
+        "0",
+        arch,
+        "Use the HD (21:9) main-menu background layout (0 or 1)",
+    );
+    // Retail `client.dll`: `hud_drawhistory_time` "5", no flags (seconds a pickup-history entry stays).
+    reg.register(
+        "hud_drawhistory_time",
+        "5",
+        CVarFlags::NONE,
+        "Seconds a pickup history entry stays on screen",
     );
     reg.register(
         "hud_takesshots",
@@ -378,7 +393,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "gamma",
         "2.2",
         arch,
-        "Display gamma (GoldSrc hw.dll:0x1031e138 default 2.2)",
+        "Display gamma (hw.dll registration default 2.2)",
     );
     reg.register(
         "texgamma",
@@ -396,7 +411,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "brightness",
         "0.0",
         arch,
-        "Display brightness factor (GoldSrc default 0.0)",
+        "Display brightness factor (hw.dll registration default 0.0)",
     );
     reg.register(
         "gl_overbright",
@@ -609,7 +624,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "mp3volume",
-        "0.5",
+        "0.8",
         arch,
         "Menu / MP3 music volume (0.0..1.0)",
     );
@@ -670,7 +685,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "voice_scale",
-        "1.0",
+        "1",
         arch,
         "Incoming voice receive gain multiplier",
     );
@@ -759,7 +774,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "hostname",
         "Counter-Strike 1.6 Rust",
-        srv_arch,
+        srv,
         "Server name",
     );
     reg.register(
@@ -953,31 +968,31 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "mp_roundtime",
-        "1.75",
-        srv_arch,
+        "5",
+        srv,
         "Round duration in minutes",
     );
     reg.register(
         "mp_freezetime",
         "6",
-        srv_arch,
+        srv,
         "Freeze time at round start (seconds)",
     );
-    reg.register("mp_startmoney", "800", srv_arch, "Starting money per half");
+    reg.register("mp_startmoney", "800", srv, "Starting money per half");
     // ReGameDLL `game.cpp` (read 2026-11-22): `mp_buytime` "1.5", in minutes.
     reg.register(
         "mp_buytime",
         "1.5",
-        srv_arch,
+        srv,
         "Minutes of a round the players may buy in (at least 15 seconds)",
     );
     reg.register(
         "mp_c4timer",
         "45",
-        srv_arch,
+        srv,
         "C4 detonation timer (seconds)",
     );
-    reg.register("mp_friendlyfire", "0", srv_arch, "Friendly fire (0 or 1)");
+    reg.register("mp_friendlyfire", "0", srv, "Friendly fire (0 or 1)");
     // ReGameDLL `game.cpp` (read 2026-11-22): the team rules.
     reg.register(
         "mp_limitteams",
@@ -1113,8 +1128,8 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register("bot_enable", "1", srv, "Enable ZBot AI (0 or 1)");
     reg.register(
         "bot_quota",
-        "9",
-        srv_arch,
+        "0",
+        srv,
         "Target number of bots in local match (0..31)",
     );
     reg.register(
@@ -1125,11 +1140,11 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "bot_difficulty",
-        "1",
-        srv_arch,
+        "0",
+        srv,
         "Bot skill level (0=Easy, 1=Normal, 2=Hard, 3=Expert)",
     );
-    reg.register("bot_prefix", "", srv_arch, "Prefix added to bot names");
+    reg.register("bot_prefix", "", srv, "Prefix added to bot names");
     reg.register(
         "bot_profile_db",
         "BotProfile.db",
@@ -1139,31 +1154,31 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_join_after_player",
         "1",
-        srv_arch,
+        srv,
         "Bots wait for a human player to join before entering (0 or 1)",
     );
     reg.register(
         "bot_join_team",
         "any",
-        srv_arch,
+        srv,
         "Team bots must join: any, T, or CT",
     );
     reg.register(
         "bot_auto_vacate",
         "1",
-        srv_arch,
+        srv,
         "Kick a bot when a human joins a full server (0 or 1)",
     );
     reg.register(
         "bot_chatter",
         "normal",
-        srv_arch,
+        srv,
         "Bot radio/voice chatter mode: off, radio, minimal, normal",
     );
     reg.register(
         "bot_defer_to_human",
-        "1",
-        srv_arch,
+        "0",
+        srv,
         "Bots defer bomb/hostage objectives to human teammates (0 or 1)",
     );
     reg.register("bot_walk", "0", srv, "Force bots to walk silently (0 or 1)");
@@ -1189,7 +1204,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_nav_autogen",
         "1",
-        srv_arch,
+        srv,
         "Automatically generate and cache a .nav mesh when missing or stale (0 or 1)",
     );
     reg.register(
@@ -1466,7 +1481,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "cl_filterstuffcmd",
-        "1",
+        "0",
         arch,
         "Filter dangerous svc_stufftext commands from servers",
     );
@@ -1868,6 +1883,37 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Maximum simultaneous smoke puff tempents",
     );
     reg.register("gl_fog", "1", arch, "Enable world fog rendering (0 or 1)");
+    // Retail Build 10210 hw.dll / client.dll registrations (GAP-137/143/146/147/152). The `Fog`
+    // user message writes `cl_fog_*` (colour as 0..255); the renderer reads them back each frame.
+    reg.register("cl_fog_density", "0", CVarFlags::NONE, "Fog density (set by the Fog message)");
+    reg.register("cl_fog_r", "0", CVarFlags::NONE, "Fog red 0..255 (set by the Fog message)");
+    reg.register("cl_fog_g", "0", CVarFlags::NONE, "Fog green 0..255 (set by the Fog message)");
+    reg.register("cl_fog_b", "0", CVarFlags::NONE, "Fog blue 0..255 (set by the Fog message)");
+    reg.register(
+        "gl_alphamin",
+        "0.25",
+        CVarFlags::NONE,
+        "Alpha-test threshold for kRenderTransAlpha brush entities",
+    );
+    reg.register(
+        "r_glowshellfreq",
+        "2.2",
+        CVarFlags::NONE,
+        "Glow shell chrome scroll frequency",
+    );
+    reg.register(
+        "lambert",
+        "1.5",
+        CVarFlags::NONE,
+        "Software-renderer studio lambert factor (hardware studio lighting uses the fixed 1.4953241)",
+    );
+    reg.register("tracerspeed", "6000", CVarFlags::NONE, "Tracer speed (units per second)");
+    reg.register("traceroffset", "30", CVarFlags::NONE, "Tracer start offset along the shot");
+    reg.register("tracerlength", "0.8", CVarFlags::NONE, "Tracer streak length scale");
+    reg.register("tracerred", "0.8", CVarFlags::NONE, "Tracer red");
+    reg.register("tracergreen", "0.8", CVarFlags::NONE, "Tracer green");
+    reg.register("tracerblue", "0.4", CVarFlags::NONE, "Tracer blue");
+    reg.register("traceralpha", "0.5", CVarFlags::NONE, "Tracer alpha");
     reg.register(
         "gl_clear",
         "0",

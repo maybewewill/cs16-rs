@@ -395,14 +395,10 @@ fn gap_061_vban_and_vmodenable_drive_req_state_and_voice_mask() {
             .filter(|m| matches!(m, SvcMessage::UserMsg { name, .. } if name == "ReqState"))
             .count()
     };
+    // The client core answers `ReqState` with `VModEnable` itself (client.dll).
     assert!(req(&b) >= 1, "the server asks the client for VModEnable");
-    assert!(
-        voice_masks(&b, a).iter().all(|m| m.0 == 0),
-        "nothing is audible before the client answers"
-    );
-    // The client answers and bans slot 2.
+    // The client bans slot 2.
     b.act(move |game, eng| {
-        game.client_command(eng, a as u8, &["VModEnable".into(), "1".into()]);
         game.client_command(eng, a as u8, &["vban".into(), "0x4".into()]);
     });
     b.step(80);

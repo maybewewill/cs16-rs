@@ -49,6 +49,7 @@ pub use collision::WorldCollision;
 pub use console::{ConsoleOutcome, MAX_CONSOLE_LINE, valid_map_name};
 pub use edict::{
     DEFAULT_MAX_EDICTS, EDICT_REUSE_DELAY, Edict, EdictId, EdictPool, EntVars, MAX_EDICTS_WIRE,
+    PlayerStudioState,
 };
 pub use events::{MAX_EVENT_QUEUE, event_flags};
 pub use frame::{

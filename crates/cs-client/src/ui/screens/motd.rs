@@ -9,6 +9,45 @@ use egui::{Color32, Key, Pos2, Rect, ScrollArea, Vec2};
 use crate::ui::vgui2::runtime::{modal_backdrop, scheme_color_or};
 use crate::ui::vgui2::{HtmlDoc, VguiRuntime, VguiSchemeKind, paint_html_doc_vgui, parse_html_doc};
 
+/// A clicked MOTD `<a href>` target that is safe to hand to the OS browser: `http`/`https`
+/// only, no whitespace or control characters (so it cannot smuggle extra arguments).
+pub fn external_http_url(url: &str) -> Option<String> {
+    let u = url.trim();
+    let lower = u.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))?;
+    if rest.is_empty() || u.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"') {
+        return None;
+    }
+    Some(u.to_string())
+}
+
+#[cfg(test)]
+mod gap_282_tests {
+    use super::external_http_url;
+
+    #[test]
+    fn gap_282_only_plain_http_links_are_opened() {
+        assert_eq!(
+            external_http_url(" https://www.counter-strike.net/x?a=1&b=2 ").as_deref(),
+            Some("https://www.counter-strike.net/x?a=1&b=2")
+        );
+        assert!(external_http_url("HTTP://example.com").is_some());
+        for bad in [
+            "file:///c:/windows/system32/calc.exe",
+            "javascript:alert(1)",
+            "steam://run/10",
+            "http://",
+            "http://a b",
+            "http://x\"--flag",
+            "ftp://example.com",
+        ] {
+            assert!(external_http_url(bad).is_none(), "{bad}");
+        }
+    }
+}
+
 pub struct MotdRenderCtx<'a> {
     pub vfs: Option<&'a Vfs>,
     pub loc: Option<&'a LocalizationTable>,

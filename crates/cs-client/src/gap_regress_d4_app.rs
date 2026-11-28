@@ -25,7 +25,7 @@ fn open_retail_vfs() -> Option<Vfs> {
     None
 }
 
-fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
+pub(super) fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     let launch = LaunchConfig {
         width,
         height,
@@ -62,7 +62,7 @@ fn new_headless_demo_app(width: u32, height: u32) -> Cs16App {
     app
 }
 
-fn spawn_on_team(app: &mut Cs16App, team: &str) {
+pub(super) fn spawn_on_team(app: &mut Cs16App, team: &str) {
     for _ in 0..40 {
         app.render_and_step(None);
         if app.is_in_game() {
@@ -560,7 +560,6 @@ fn gap_221_window_icon_prefers_retail_game_tga_and_fallback() {
 }
 
 #[test]
-#[ignore = "GAP-222 not fixed: Cs16App::apply_video_request calls create_window_renderer while old WindowRuntime/Surface is still live on the HWND, panicking in wgpu Surface::configure (Invalid surface)"]
 fn gap_222_backend_switch_rebuilds_egui_context_and_clears_texture_caches() {
     // Drive the PRODUCTION live backend-switch path (`Options -> Video Apply` ->
     // `options_ui.video_apply_requested` -> `Cs16App::apply_video_request`) on a real windowed

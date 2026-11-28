@@ -327,7 +327,7 @@ fn extract_all_quoted(s: &str) -> Vec<String> {
 }
 
 /// The cvars a Protocol 48 server starts with: the shared defaults with the vanilla
-/// `mp_roundtime` (5 minutes in ReGameDLL `game.cpp`; the shared registry keeps 1.75) and no
+/// `mp_roundtime` (5 minutes in ReGameDLL `game.cpp`; the shared registry now matches) and no
 /// bots until asked. Applied before the first `server_activate`, so a value the operator sets
 /// later in the console wins.
 pub fn vanilla_cvars() -> CVarRegistry {
@@ -1114,12 +1114,13 @@ mod tests {
 
     #[test]
     fn vanilla_round_time() {
-        // A Protocol 48 server starts at the vanilla 5 minutes; the shared registry keeps 1.75.
+        // A Protocol 48 server starts at the vanilla 5 minutes, which is now also the shared
+        // registry default (retail `mp.dll`, GAP-033).
         assert_eq!(vanilla_cvars().get_f32("mp_roundtime"), 5.0);
         assert_eq!(vanilla_cvars().get_f32("bot_quota"), 0.0);
         assert_eq!(
             CVarRegistry::new_with_defaults().get_f32("mp_roundtime"),
-            1.75
+            5.0
         );
     }
 

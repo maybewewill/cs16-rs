@@ -36,6 +36,47 @@ pub struct EdictId {
     pub serial: u32,
 }
 
+/// The part of a player's `CBasePlayer` object that the retail mp.dll's `Server_GetBlendingInterface`
+/// pose (`SV_StudioSetupBones`) reads, next to the entity variables: the 3x3 blend weights of a
+/// nine-blend sequence, the sequence of the legs and the way they face. The game writes it
+/// whenever it changes (the end of `PostThink`'s `StudioProcessGait`); the engine keeps it with
+/// the edict so the hitbox pose of a player follows the game's own state, as the retail game
+/// reads it from the player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerStudioState {
+    /// `m_flYaw`: the blend along the first axis (columns) of a nine-blend sequence, 0..=255.
+    pub blend_x: f32,
+    /// `m_flPitch`: the blend along the second axis (rows), 0..=255.
+    pub blend_y: f32,
+    /// `m_iGaitsequence`: the sequence whose lower body is put on the pose.
+    pub gait_sequence: i32,
+    /// `m_flGaityaw`: the yaw the pose is turned to (the body's yaw is the legs' one).
+    pub gait_yaw: f32,
+}
+
+impl PlayerStudioState {
+    /// What the retail game answers for an entity that is not a player: no blend, the gait
+    /// sequence 1, and yaw 0.
+    pub const NON_PLAYER: Self = Self {
+        blend_x: 0.0,
+        blend_y: 0.0,
+        gait_sequence: 1,
+        gait_yaw: 0.0,
+    };
+}
+
+impl Default for PlayerStudioState {
+    /// The zeroed memory of a freshly allocated `CBasePlayer`.
+    fn default() -> Self {
+        Self {
+            blend_x: 0.0,
+            blend_y: 0.0,
+            gait_sequence: 0,
+            gait_yaw: 0.0,
+        }
+    }
+}
+
 /// Entity variables (the `entvars_t` subset the network layer sends).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntVars {
@@ -91,6 +132,9 @@ pub struct EntVars {
     /// `entvars_t::gamestate`: CS sets it to 1 on a player who carries no shield, which
     /// leaves the shield hitbox out of traces.
     pub gamestate: i32,
+    /// What the game's player keeps for the studio pose (see [`PlayerStudioState`]); written by
+    /// the game, only read for clients.
+    pub studio_state: PlayerStudioState,
     pub scale: f32,
     pub body: u8,
     pub skin: i16,

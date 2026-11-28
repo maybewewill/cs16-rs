@@ -9,12 +9,15 @@ struct MdlUniforms {
     render_color: vec4<f32>,        // rgb = entity rendercolor, a = entity blend/alpha
     flags_params: vec4<f32>,        // x = ent_mode (0=Normal,1=TransColor,2=TransAdd,3=TransAlpha,4=Blend,5=GlowShell,6=XRay), y = tex_flags, z = shell_offset, w = light_mul
     studio_light_vec: vec4<f32>,    // xyz = plightvec (normalized), w = ambientlight
-    studio_light_params: vec4<f32>, // x = shadelight
+    studio_light_params: vec4<f32>, // x = shadelight, yzw = glow-shell chrome origin (world)
+    elight_pos: array<vec4<f32>, 3>, // xyz = entity light origin (world), w = radius^2
+    elight_col: array<vec4<f32>, 3>, // xyz = linear colour 0..1023, w = slot used
 };
 
-// Packed 1024-entry GoldSrc lightgammatable (2 x u16 per u32 -> 128 vec4<u32> = 2,048 bytes).
+// Packed GoldSrc gamma tables, 1024 entries each (2 x u16 per u32 -> 128 vec4<u32> = 2,048 bytes):
+// rows 0..128 lightgammatable, 128..256 lineargammatable, 256..384 screengammatable.
 struct LightGammaUniform {
-    entries: array<vec4<u32>, 128>,
+    entries: array<vec4<u32>, 384>,
 };
 
 // Up to 128 posed 3x4 affine bone matrices (row-major: 3 vec4<f32> per bone = 384 vec4<f32> = 6,144 bytes).
@@ -96,8 +99,13 @@ fn bone_origin(bone_idx: u32) -> vec3<f32> {
 }
 
 fn lookup_light_gamma(b_10bit: u32) -> f32 {
+    return lookup_gamma_table(b_10bit, 0u);
+}
+
+// `table` = 0 light, 128 linear, 256 screen (row offset).
+fn lookup_gamma_table(b_10bit: u32, table: u32) -> f32 {
     let idx = min(b_10bit, 1023u);
-    let v = light_gamma.entries[idx >> 3u];
+    let v = light_gamma.entries[table + (idx >> 3u)];
     let comp = (idx >> 1u) & 3u;
     var packed: u32 = v.x;
     if comp == 1u {
@@ -134,6 +142,43 @@ fn r_studio_lighting(tex_flags: u32, normal: vec3<f32>) -> f32 {
     return lookup_light_gamma(u32(clamped * 4.0));
 }
 
+// `R_StudioElight`: adds up to three entity lights per vertex in linear light (inverse-square,
+// facing-weighted) and returns to screen space through the gamma tables.
+fn apply_elights(color: vec3<f32>, pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var accum = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i = i + 1) {
+        let col = u.elight_col[i];
+        if col.w < 0.5 {
+            continue;
+        }
+        let v = pos - u.elight_pos[i].xyz;
+        let facing = -dot(v, n);
+        if facing <= 0.0 {
+            continue;
+        }
+        let len2 = dot(v, v);
+        var factor = 1.0;
+        if len2 > 0.0 {
+            factor = u.elight_pos[i].w / (sqrt(len2) * len2);
+        }
+        accum = accum + col.xyz * (factor * facing);
+    }
+    if accum.x == 0.0 && accum.y == 0.0 && accum.z == 0.0 {
+        return color;
+    }
+    var out = vec3<f32>(0.0);
+    for (var c = 0; c < 3; c = c + 1) {
+        let idx = u32(clamp(i32(color[c] * 1023.0), 0, 1023));
+        let lin = lookup_gamma_table(idx, 128u) * 1023.0 + accum[c];
+        if i32(lin) <= 1023 {
+            out[c] = lookup_gamma_table(u32(max(i32(lin), 0)), 256u);
+        } else {
+            out[c] = 1.0;
+        }
+    }
+    return out;
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
@@ -145,11 +190,20 @@ fn vs_main(in: VsIn) -> VsOut {
     let tex_flags = u32(u.flags_params.y + 0.5);
     let lv = r_studio_lighting(tex_flags, n);
     out.color = u.light_color.rgb * lv;
-    if (tex_flags & TEX_FLAG_CHROME) != 0u {
+    let is_shell = i32(u.flags_params.x + 0.5) == 5;
+    // `sub_101F4B60` runs the elight routine on chrome and plain meshes alike; only the glow
+    // shell (its own chrome pass at constant colour) skips it.
+    if !is_shell {
+        out.color = apply_elights(out.color, wp, n);
+    }
+    if (tex_flags & TEX_FLAG_CHROME) != 0u || is_shell {
         // GoldSrc `R_StudioChrome`: build per-bone spherical reflection basis around
-        // `(camera_pos - bone_origin)` so chrome highlights shift per bone.
+        // `(camera_pos - bone_origin)` so chrome highlights shift per bone. A glow shell
+        // (`kRenderFxGlowShell`) forces the chrome mapping and replaces the viewer with a far
+        // chrome origin that circles the model at `r_glowshellfreq`.
         let b_org = bone_origin(in.norm_bone);
-        let to_cam = normalize_or_zero(u.camera_pos.xyz - b_org);
+        let chrome_from = select(u.camera_pos.xyz, u.studio_light_params.yzw, is_shell);
+        let to_cam = normalize_or_zero(chrome_from - b_org);
         var chrome_up = normalize_or_zero(cross(to_cam, u.cam_right.xyz));
         if dot(chrome_up, chrome_up) < 1e-6 {
             chrome_up = u.cam_up.xyz;
@@ -185,13 +239,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ent_mode = i32(u.flags_params.x + 0.5);
     let tex_flags = u32(u.flags_params.y + 0.5);
 
-    if ent_mode == 5 {
-        let view_dir = normalize_or_zero(u.camera_pos.xyz - in.world_pos);
-        let rim = pow(clamp(1.0 - abs(dot(normalize_or_zero(in.normal), view_dir)), 0.0, 1.0), 1.4);
-        let shell_rgb = u.render_color.rgb * (0.35 + 0.65 * rim);
-        return vec4<f32>(shell_rgb, u.render_color.a);
-    }
-
     if ent_mode == 6 {
         let view_dir = normalize_or_zero(u.camera_pos.xyz - in.world_pos);
         let rim = pow(clamp(1.0 - abs(dot(normalize_or_zero(in.normal), view_dir)), 0.0, 1.0), 1.35);
@@ -201,16 +248,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let albedo = textureSample(t_diffuse, s_diffuse, in.uv);
-    if (u.light_color.a > 0.5 || ent_mode == 3) && albedo.a < 0.5 {
+    // Retail enables `GL_ALPHA_TEST` (`GL_GREATER 0.5`) only for `STUDIO_NF_MASKED` meshes; no render
+    // mode adds a cutout of its own on studio models.
+    if u.light_color.a > 0.5 && albedo.a < 0.5 {
         discard;
     }
 
     let total_light = in.color;
     var lit = albedo.rgb * total_light;
-    if (tex_flags & TEX_FLAG_ADDITIVE) != 0u || ent_mode == 2 {
+    var alpha = albedo.a * u.render_color.a;
+    if ent_mode == 5 {
+        // `kRenderFxGlowShell`: the scrolling `shellchrome.spr` tinted by `rendercolor`, blended
+        // additively at full alpha (retail `glColor4ub(r, g, b, 255)`, `glBlendFunc(GL_ONE, GL_ONE)`).
         lit = albedo.rgb * u.render_color.rgb;
+        alpha = u.render_color.a;
+    } else if ent_mode == 2 {
+        // `kRenderTransAdd`: every light value is the render amount, so the result is texture *
+        // amt blended additively; `render_color.a` carries amt.
+        lit = albedo.rgb;
+        alpha = u.render_color.a;
+    } else if (tex_flags & TEX_FLAG_ADDITIVE) != 0u {
+        // `STUDIO_NF_ADDITIVE` mesh of an opaque model: lit texture, `glBlendFunc(GL_ONE, GL_ONE)`.
+        alpha = u.render_color.a;
     } else if ent_mode == 1 {
-        lit = mix(lit, u.render_color.rgb * total_light, 0.75);
+        // `kRenderTransColor`: `GL_ALPHA` texture environment, so the texture contributes only its
+        // alpha; the colour is the render colour lit by the studio light, blended by amt * alpha.
+        lit = u.render_color.rgb * total_light;
     }
 
     var final_rgb = clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -221,19 +284,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         final_rgb = clamp(floor(final_rgb * steps + vec3<f32>(d)) / steps, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    let is_add = ent_mode == 2 || (tex_flags & TEX_FLAG_ADDITIVE) != 0u;
-    if u.fog_color_density.w > 0.0 && !is_add {
+    // Whether and how this draw is fogged is decided on the CPU (`render::fog`): density 0 = off,
+    // fog colour black = additive attenuation (`rgb *= f`).
+    if u.fog_color_density.w > 0.0 {
         let cam_dist = length(in.world_pos - u.camera_pos.xyz);
         let fd = cam_dist * u.fog_color_density.w;
         let f = exp(-(fd * fd));
         final_rgb = mix(u.fog_color_density.rgb, final_rgb, clamp(f, 0.0, 1.0));
     }
 
-    if is_add {
-        return vec4<f32>(final_rgb, u.render_color.a);
-    }
-    if ent_mode == 1 {
-        return vec4<f32>(final_rgb, u.render_color.a);
-    }
-    return vec4<f32>(final_rgb, albedo.a * u.render_color.a);
+    return vec4<f32>(final_rgb, alpha);
 }

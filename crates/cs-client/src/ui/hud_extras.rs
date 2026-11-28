@@ -51,6 +51,47 @@ impl OverviewMapTex {
     }
 }
 
+/// The `PAUSED` picture of `gfx.wad` that the engine's `SCR_DrawPause` draws while the server is
+/// paused (`cl.paused`, `svc_setpause`).
+#[derive(Clone)]
+pub struct PausedPlaque {
+    pub texture: TextureHandle,
+    pub size: [usize; 2],
+}
+
+impl PausedPlaque {
+    /// Reads `gfx.wad` and uploads its `PAUSED` picture. `None` when the game files have none.
+    pub fn load(ctx: &egui::Context, vfs: &cs_vfs::Vfs) -> Option<Self> {
+        let wad = cs_assets::wad::WadArchive::parse(vfs.read_bytes("gfx.wad").ok()?).ok()?;
+        let pic = wad.decode_pic("PAUSED").ok()??;
+        let size = [pic.width as usize, pic.height as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &pic.rgba);
+        let texture = ctx.load_texture("cs16_paused", image, egui::TextureOptions::NEAREST);
+        Some(Self { texture, size })
+    }
+
+    /// Where the picture goes on a screen of `screen`: the middle, 24 pixels above the
+    /// vertical centre (`Draw_Pic((width - w) / 2, (height - 48 - h) / 2)`).
+    pub fn rect(&self, screen: Rect) -> Rect {
+        let (w, h) = (self.size[0] as f32, self.size[1] as f32);
+        let min = Pos2::new(
+            (screen.min.x + (screen.width() - w) * 0.5).floor(),
+            (screen.min.y + (screen.height() - 48.0 - h) * 0.5).floor(),
+        );
+        Rect::from_min_size(min, Vec2::new(w, h))
+    }
+
+    /// `SCR_DrawPause`: draws the picture over `screen` through `painter`.
+    pub fn paint(&self, painter: &egui::Painter, screen: Rect) {
+        painter.image(
+            self.texture.id(),
+            self.rect(screen),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
 /// Format GoldSrc `StatusText` (e.g. `"1 %c1: %p2\n2 %h: %i3%%"` or `"1 : %p2\n2 : Health: %i1%%"`)
 /// using `StatusValue` indices.
 ///
@@ -267,6 +308,8 @@ pub enum WeaponBucketSound {
     MoveSelect,
     Select,
     DenySelect,
+    /// `CHudAmmo::UserCmd_Close` (`cancelselect`) and `+attack2`: the selector is dismissed.
+    HudOff,
 }
 
 impl WeaponBucketSound {
@@ -276,6 +319,7 @@ impl WeaponBucketSound {
             Self::MoveSelect => "common/wpn_moveselect.wav",
             Self::Select => "common/wpn_select.wav",
             Self::DenySelect => "common/wpn_denyselect.wav",
+            Self::HudOff => "common/wpn_hudoff.wav",
         }
     }
 }
@@ -378,6 +422,14 @@ impl WeaponBucketState {
     pub fn close(&mut self) {
         self.active_slot = None;
         self.timer_sec = 0.0;
+    }
+
+    /// `cancelselect` / `+attack2` while the selector is open: dismisses it and returns the
+    /// `wpn_hudoff.wav` cue; `None` (nothing to cancel) when it was not open.
+    pub fn cancel(&mut self) -> Option<WeaponBucketSound> {
+        self.active_slot?;
+        self.close();
+        Some(WeaponBucketSound::HudOff)
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -659,6 +711,27 @@ mod tests {
     }
 
     #[test]
+    fn gap_185_cancel_closes_selector_with_hudoff_cue_and_noop_when_closed() {
+        let (hud, owned) = sample_hud();
+        let mut b = WeaponBucketState::default();
+        assert_eq!(b.cancel(), None);
+        b.on_slot_press_mode(&hud, &owned, 1, 0);
+        assert_eq!(b.active_slot, Some(1));
+        assert_eq!(b.cancel(), Some(WeaponBucketSound::HudOff));
+        assert_eq!(b.active_slot, None);
+        assert_eq!(
+            WeaponBucketSound::HudOff.vfs_path(),
+            "common/wpn_hudoff.wav"
+        );
+        // hud_fastswitch 2 equips every slot immediately, even multi-weapon ones.
+        assert_eq!(
+            b.on_slot_press_mode(&hud, &owned, 4, 2).1,
+            Some(WeaponBucketSound::Select)
+        );
+        assert_eq!(b.active_slot, None);
+    }
+
+    #[test]
     fn weapon_buckets_respect_hud_fastswitch_0_1_2_and_play_wpn_sounds() {
         let (hud, owned) = sample_hud();
         let mut b = WeaponBucketState::default();
@@ -708,5 +781,35 @@ mod tests {
         assert!(pick2.is_some());
         assert_eq!(snd2, Some(WeaponBucketSound::Select));
         assert!(b.active_slot.is_none());
+    }
+
+    #[test]
+    fn gap_271_paused_plaque_sits_in_the_middle_24_pixels_above_the_centre() {
+        let ctx = egui::Context::default();
+        let image = egui::ColorImage::filled([64, 64], Color32::WHITE);
+        let texture = ctx.load_texture("t", image, egui::TextureOptions::NEAREST);
+        let plaque = PausedPlaque { texture, size: [64, 64] };
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        // `Draw_Pic((vid.width - w) / 2, (vid.height - 48 - h) / 2)`.
+        let r = plaque.rect(screen);
+        assert_eq!((r.min.x, r.min.y), (608.0, 304.0));
+        assert_eq!((r.width(), r.height()), (64.0, 64.0));
+        // Not the middle of the screen: 24 above it.
+        assert_eq!(r.center().y, screen.center().y - 24.0);
+    }
+
+    #[test]
+    fn gap_271_the_installed_gfx_wad_has_the_64_by_64_paused_pic() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but the installed game was not found"
+            );
+            eprintln!("SKIPPED: the installed game was not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let plaque = PausedPlaque::load(&ctx, &vfs).expect("gfx.wad has PAUSED");
+        assert_eq!(plaque.size, [64, 64]);
     }
 }

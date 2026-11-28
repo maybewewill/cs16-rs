@@ -19,7 +19,7 @@ use common::{FRAME, Harness, TestGame};
 use cs_assets::bsp::BspMap;
 use cs_engine::collision::Hull;
 use cs_engine::consts::SOLID_TRIGGER;
-use cs_engine::{EngineApi, LinkSnapshot, MoveFilter, ServerConfig, ServerMap};
+use cs_engine::{EngineApi, EntVars, LinkSnapshot, MoveFilter, ServerConfig, ServerMap};
 use cs_probe::{ProbeClient, ProbeState};
 use cs_proto48::delta::GoldSrcUserCmd;
 use cs_transport::{LoopbackEndpoint, PacketTransport, PeerAddr, TransportError};
@@ -116,6 +116,11 @@ struct Outcome {
     rewound_trigger: u16,
     /// `pos` of the scenario, to compute where the rewind should have put the target.
     pos: Rc<dyn Fn(f64) -> f32>,
+    /// All the variables of the target as the measured command saw them, and before and after
+    /// it.
+    seen_vars: EntVars,
+    before_vars: EntVars,
+    after_vars: EntVars,
 }
 
 fn joined(h: &mut Harness, name: &str) -> Probe {
@@ -143,12 +148,37 @@ fn same_bits(a: (Vec3, Vec3, Vec3), b: (Vec3, Vec3, Vec3)) -> bool {
     bits(a.0) == bits(b.0) && bits(a.1) == bits(b.1) && bits(a.2) == bits(b.2)
 }
 
+thread_local! {
+    /// Whether [`put_target`] also changes the target pose and hull with its place, so that
+    /// a rewind of anything but the origin would show.
+    static VARY_POSE: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Sets the target's origin to `x` along its line (`lane` is where the line starts), and its
 /// health.
 fn put_target(h: &mut Harness, lane: Vec3, x: f32, health: f32) {
+    let vary = VARY_POSE.with(Cell::get);
     h.server.game_mut().act(move |eng| {
         let id = eng.client_edict(1);
         eng.ent_mut(id).unwrap().health = health;
+        if vary {
+            // Every pose variable is a function of the place of the target: whatever the
+            // server rewinds beyond the origin would differ from the current value.
+            let k = (x / 3.0) as i32;
+            let v = eng.ent_mut(id).unwrap();
+            v.sequence = (k % 40) as u16;
+            v.gaitsequence = (k % 30) as u16;
+            v.frame = (k % 256) as f32;
+            v.animtime = x;
+            v.angles = Vec3::new((k % 90) as f32, (k % 360) as f32, 0.0);
+            v.controller = [(k % 250) as u8, 1, 2, 3];
+            v.blending = [(k % 255) as u8, ((k / 2) % 255) as u8];
+            v.gamestate = k & 1;
+            v.studio_state.gait_yaw = (k % 360) as f32;
+            v.studio_state.blend_x = (k % 255) as f32;
+            let top = 16.0 + (k % 7) as f32;
+            eng.set_size(id, Vec3::splat(-16.0), Vec3::new(16.0, 16.0, top));
+        }
         eng.set_origin(id, lane + Vec3::new(x, 0.0, 0.0));
     });
 }
@@ -256,6 +286,7 @@ fn run(scn: &Scenario) -> Outcome {
     let health_at = move |t: f64| if die_at.is_some_and(|d| t >= d) { 0.0 } else { 100.0 };
     let true_x = pos(now0 + scn.hold as f64 * FRAME);
 
+    let seen_vars = Rc::new(RefCell::new(EntVars::default()));
     let rewound_trigger = Rc::new(Cell::new(0u16));
     if scn.triggers {
         // One where the target will be for real, one where the rewind puts it (lerp 50).
@@ -307,6 +338,7 @@ fn run(scn: &Scenario) -> Outcome {
     let marks = Rc::new(Cell::new(0));
     let own_x = Rc::new(Cell::new(f32::NAN));
     let game_moves = scn.game_moves_target;
+    let seen_vars_sink = Rc::clone(&seen_vars);
     h.server.game_mut().usercmd_hook.set({
         let marks = Rc::clone(&marks);
         let own_x = Rc::clone(&own_x);
@@ -322,6 +354,7 @@ fn run(scn: &Scenario) -> Outcome {
             marks.set(marks.get() + 1);
             let (me, other) = (eng.client_edict(0), eng.client_edict(1));
             let v = eng.ent(other).unwrap();
+            *seen_vars_sink.borrow_mut() = v.clone();
             let place = (v.origin, v.absmin, v.absmax);
             let across = |x: f32| (Vec3::new(x, -200.0, 0.0), Vec3::new(x, 200.0, 0.0));
             let line = |eng: &EngineApi<'_>, x: f32| {
@@ -349,7 +382,17 @@ fn run(scn: &Scenario) -> Outcome {
         target.queue_cmd(cmd(10, 0));
     }
     let target_id = h.server.edicts().client(1);
+    let vars_of = |h: &Harness| {
+        h.server
+            .edicts()
+            .get(h.server.edicts().client(1))
+            .unwrap()
+            .vars
+            .clone()
+    };
     let mut before = places(&h, 1);
+    let before_vars = Rc::new(RefCell::new(EntVars::default()));
+    let before_sink = Rc::clone(&before_vars);
     let mut link_before = None;
     // The target's own commands (also those of 0 ms) touch the triggers it stands in; only
     // what happens from here on, with the rewind, is looked at.
@@ -366,6 +409,7 @@ fn run(scn: &Scenario) -> Outcome {
         &health_at,
         &mut |h| {
             before = places(h, 1);
+            *before_sink.borrow_mut() = vars_of(h);
             link_before = h.server.link_snapshot(target_id);
         },
     );
@@ -373,6 +417,7 @@ fn run(scn: &Scenario) -> Outcome {
     assert_eq!(marks.get(), 1, "the measured command ran once");
 
     let after = places(&h, 1);
+    let after_vars = vars_of(&h);
     let link_after = h.server.link_snapshot(target_id);
     let found = Rc::new(Cell::new((false, false)));
     let sink = Rc::clone(&found);
@@ -406,6 +451,9 @@ fn run(scn: &Scenario) -> Outcome {
         touches: h.server.game().touch_log[touches_from..].to_vec(),
         rewound_trigger: rewound_trigger.get(),
         pos,
+        seen_vars: seen_vars.borrow().clone(),
+        before_vars: before_vars.borrow().clone(),
+        after_vars,
     }
 }
 
@@ -675,4 +723,66 @@ fn a_ping_beyond_the_frames_kept_keeps_the_last_latency() {
     let expected = expected_x(&o, ping(30), 50, FRAME);
     assert!((o.seen.0.x - expected).abs() <= TOLERANCE, "{} {expected}", o.seen.0.x);
     assert!(same_bits(o.before, o.after));
+}
+
+/// GAP-003: what the retail `SV_SetupMove` (hw.dll build 10210 `0x1021E400`) rewinds. It copies
+/// the origin of each rewound player (`edict.v.origin`, bytes 136..148 of the edict), saves its
+/// absolute box (`absmin`, `absmax`, to put them back) and links the edict; it writes no
+/// `mins`/`maxs`, `angles`, `sequence`, `gaitsequence`, `frame`, `animtime`, `controller`,
+/// `blending` or `gamestate`, and the history frame is the first one found with a strict
+/// `target > sent_at` (`0x1021E76D`). The audit claim of a rewound hull and pose, and of a
+/// `>=`, is not what the retail does; this pins what it does.
+#[test]
+fn gap_003_the_rewind_moves_the_origin_and_the_box_and_nothing_of_the_pose() {
+    VARY_POSE.with(|v| v.set(true));
+    let o = run(&Scenario {
+        lerp: 50,
+        hold: 10,
+        ..Scenario::default()
+    });
+    // A real rewind of 0.15 s.
+    assert!(o.true_x - o.seen.0.x > SPEED * 0.13, "{} {}", o.seen.0.x, o.true_x);
+    let (seen, now) = (&o.seen_vars, &o.before_vars);
+    assert_ne!(seen.origin, now.origin);
+    // The pose and the hull of the target during the command are those it has for real.
+    assert_eq!(seen.mins, now.mins);
+    assert_eq!(seen.maxs, now.maxs);
+    assert_eq!(seen.size, now.size);
+    assert_eq!(seen.angles, now.angles);
+    assert_eq!(seen.sequence, now.sequence);
+    assert_eq!(seen.gaitsequence, now.gaitsequence);
+    assert_eq!(seen.frame, now.frame);
+    assert_eq!(seen.animtime, now.animtime);
+    assert_eq!(seen.controller, now.controller);
+    assert_eq!(seen.blending, now.blending);
+    assert_eq!(seen.gamestate, now.gamestate);
+    assert_eq!(seen.studio_state, now.studio_state);
+    // The absolute box moved with the origin (the relink), by the size the target has now.
+    assert_ne!(seen.absmin, now.absmin);
+    assert_eq!(seen.absmax.x - seen.origin.x, now.absmax.x - now.origin.x);
+    // And after the command everything is where the game had it.
+    assert_eq!(o.after_vars.origin, now.origin);
+    assert_eq!(o.after_vars.sequence, now.sequence);
+    assert_eq!(o.after_vars.maxs, now.maxs);
+    assert!(same_bits(o.before, o.after));
+}
+
+/// The frame `SV_FindUnlagFrames` rewinds from is the first one sent strictly before the target
+/// time: with whole frames of ping, the target time falls exactly on the send time of a frame,
+/// and the rewind still lands on that place (interpolating from the frame before it, with the
+/// fraction at 1).
+#[test]
+fn gap_003_a_frame_sent_exactly_at_the_target_time_gives_that_frames_place() {
+    let o = run(&Scenario {
+        lerp: 0,
+        hold: 9,
+        ..Scenario::default()
+    });
+    let target_time = o.time - ping(9) - FRAME;
+    let expected = (o.pos)(target_time);
+    assert!(
+        (o.seen.0.x - expected).abs() <= TOLERANCE,
+        "seen {} expected {expected}",
+        o.seen.0.x
+    );
 }

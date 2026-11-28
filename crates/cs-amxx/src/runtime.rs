@@ -1856,4 +1856,8 @@ impl<G: GameDll + AmxxCsHooks> GameDll for AmxxGame<G> {
     fn has_delta_encoder(&self) -> bool {
         self.inner.has_delta_encoder()
     }
+
+    fn manages_voice(&self) -> bool {
+        self.inner.manages_voice()
+    }
 }

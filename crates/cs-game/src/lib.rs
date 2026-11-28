@@ -54,7 +54,7 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
-pub mod voice;
+mod voice;
 pub mod weapons;
 pub mod world;
 pub mod zones;
@@ -1309,12 +1309,18 @@ impl GameDll for CsGame {
     }
 
     /// `CHalfLifeMultiplay::ClientConnected`: every client may connect.
-    fn client_connect(&mut self, _eng: &mut EngineApi<'_>, _slot: u8) -> Result<(), String> {
+    fn client_connect(&mut self, _eng: &mut EngineApi<'_>, slot: u8) -> Result<(), String> {
+        // `CHalfLifeMultiplay::ClientConnected`: `g_VoiceGameMgr.ClientConnected`.
+        voice::client_connected(&mut self.state, slot);
         Ok(())
     }
 
+    /// The game keeps the voice masks (`CVoiceGameMgr`), see `voice.rs`.
+    fn manages_voice(&self) -> bool {
+        true
+    }
+
     fn client_put_in_server(&mut self, eng: &mut EngineApi<'_>, slot: u8) {
-        voice::client_connected(&mut self.state, slot);
         player::put_in_server(&mut self.state, eng, slot);
     }
 
@@ -1324,8 +1330,8 @@ impl GameDll for CsGame {
     }
 
     fn client_command(&mut self, eng: &mut EngineApi<'_>, slot: u8, argv: &[String]) {
-        // `CVoiceGameMgr::ClientCommand` comes first (`ClientCommand`'s `g_VoiceGameMgr`).
-        if voice::client_command(&mut self.state, slot, argv) {
+        // `g_VoiceGameMgr.ClientCommand`: `vban` and `VModEnable`.
+        if voice::client_command(&mut self.state, eng, slot, argv) {
             return;
         }
         player::client_command(&mut self.state, eng, slot, argv);
@@ -1352,11 +1358,12 @@ impl GameDll for CsGame {
     }
 
     /// `CHalfLifeMultiplay::Think`: the clock of the round and the match.
-    fn start_frame(&mut self, eng: &mut EngineApi<'_>, _frametime: f32) {
+    fn start_frame(&mut self, eng: &mut EngineApi<'_>, frametime: f32) {
         hostage_localnav::think(&mut self.state, eng);
         bots::start_frame(&mut self.state, eng);
+        // `CHalfLifeMultiplay::Think` starts with `g_VoiceGameMgr.Update(gpGlobals->frametime)`.
+        voice::update(&mut self.state, eng, frametime);
         rules::think(&mut self.state, eng);
-        voice::update(&mut self.state, eng);
     }
 
     fn server_command(&mut self, eng: &mut EngineApi<'_>, argv: &[String]) -> Option<String> {

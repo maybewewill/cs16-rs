@@ -430,6 +430,14 @@ impl Session {
         }
     }
 
+    /// Whether the server the session is on is paused (`cl.paused`; `svc_setpause`).
+    pub fn server_paused(&self) -> bool {
+        match &self.kind {
+            Kind::Demo { .. } => false,
+            _ => with_conn!(self, c => c.server_paused(), else false),
+        }
+    }
+
     pub fn with_hud_mut<R>(&mut self, f: impl FnOnce(&mut HudState) -> R) -> Option<R> {
         match &mut self.kind {
             Kind::Demo { player, .. } => Some(f(player.hud_mut())),

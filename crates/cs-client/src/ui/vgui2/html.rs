@@ -69,6 +69,14 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
     let mut active_link: Option<String> = None;
     let mut heading_level: Option<u8> = None;
     let mut in_li = false;
+    let mut pre_depth = 0u32;
+    // Drop the single newline that directly follows `<pre>` (HTML rule).
+    let mut pre_skip_nl = false;
+    // One `(pushed colour, pushed size)` entry per open `<font>` so a close tag only pops what
+    // its own open tag pushed (`<font size=..>` / `<font color=..>` / bare `<font>`).
+    let mut font_stack: Vec<(bool, bool)> = Vec::new();
+    // Plain-text MOTD (no markup at all): newlines are line breaks, spaces are preserved.
+    let plain_text = !contains_markup(html);
     let mut skip_depth = 0u32;
     let mut in_style = false;
     let mut style_buf = String::new();
@@ -105,18 +113,23 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
             if in_style {
                 style_buf.push_str(&text_buf);
             } else if skip_depth == 0 && !text_buf.is_empty() {
-                let decoded = decode_entities(&text_buf);
-                let clean = collapse_ws(&decoded);
-                if !clean.is_empty() {
-                    current_spans.push(HtmlSpan {
-                        text: clean,
-                        color: color_stack.last().copied(),
-                        bold: bold_depth > 0 || heading_level.is_some(),
-                        italic: italic_depth > 0,
-                        size: *size_stack.last().unwrap_or(&doc.body_font_size),
-                        link: active_link.clone(),
-                    });
-                }
+                let mk = |text: String| HtmlSpan {
+                    text,
+                    color: color_stack.last().copied(),
+                    bold: bold_depth > 0 || heading_level.is_some(),
+                    italic: italic_depth > 0,
+                    size: *size_stack.last().unwrap_or(&doc.body_font_size),
+                    link: active_link.clone(),
+                };
+                emit_text(
+                    &text_buf,
+                    pre_depth > 0 || plain_text,
+                    &mut pre_skip_nl,
+                    &mut doc.blocks,
+                    &mut current_spans,
+                    &mk,
+                    (heading_level, in_li, center_depth > 0),
+                );
             }
             text_buf.clear();
 
@@ -230,6 +243,16 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
                     flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
                     in_li = false;
                 }
+                ("pre", false) => {
+                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    pre_depth += 1;
+                    pre_skip_nl = true;
+                }
+                ("pre", true) => {
+                    flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
+                    pre_depth = pre_depth.saturating_sub(1);
+                    pre_skip_nl = false;
+                }
                 ("b" | "strong", false) => bold_depth += 1,
                 ("b" | "strong", true) => bold_depth = bold_depth.saturating_sub(1),
                 ("i" | "em", false) => italic_depth += 1,
@@ -243,18 +266,28 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
                     center_depth = center_depth.saturating_sub(1);
                 }
                 ("font", false) => {
+                    let mut pushed_color = false;
+                    let mut pushed_size = false;
                     if let Some(c) = extract_attr(attrs, "color").and_then(|v| parse_hex_color(&v)) {
                         color_stack.push(c);
+                        pushed_color = true;
                     }
                     if let Some(sz) = extract_attr(attrs, "size").and_then(|v| v.parse::<f32>().ok()) {
                         let px = if sz <= 7.0 { 10.0 + sz * 2.0 } else { sz };
                         size_stack.push(px.clamp(10.0, 28.0));
+                        pushed_size = true;
                     }
+                    font_stack.push((pushed_color, pushed_size));
                 }
                 ("font", true) => {
-                    color_stack.pop();
-                    if size_stack.len() > 1 {
-                        size_stack.pop();
+                    // An unmatched `</font>` pops nothing.
+                    if let Some((pushed_color, pushed_size)) = font_stack.pop() {
+                        if pushed_color {
+                            color_stack.pop();
+                        }
+                        if pushed_size && size_stack.len() > 1 {
+                            size_stack.pop();
+                        }
                     }
                 }
                 ("a", false) => active_link = extract_attr(attrs, "href"),
@@ -266,20 +299,157 @@ pub fn parse_html_doc(html: &str) -> HtmlDoc {
         }
     }
     if !in_style && skip_depth == 0 && !text_buf.is_empty() {
-        let clean = collapse_ws(&decode_entities(&text_buf));
-        if !clean.is_empty() {
-            current_spans.push(HtmlSpan {
-                text: clean,
-                color: color_stack.last().copied(),
-                bold: bold_depth > 0 || heading_level.is_some(),
-                italic: italic_depth > 0,
-                size: *size_stack.last().unwrap_or(&doc.body_font_size),
-                link: active_link,
-            });
-        }
+        let mk = |text: String| HtmlSpan {
+            text,
+            color: color_stack.last().copied(),
+            bold: bold_depth > 0 || heading_level.is_some(),
+            italic: italic_depth > 0,
+            size: *size_stack.last().unwrap_or(&doc.body_font_size),
+            link: active_link.clone(),
+        };
+        emit_text(
+            &text_buf,
+            pre_depth > 0 || plain_text,
+            &mut pre_skip_nl,
+            &mut doc.blocks,
+            &mut current_spans,
+            &mk,
+            (heading_level, in_li, center_depth > 0),
+        );
     }
     flush(&mut doc.blocks, &mut current_spans, heading_level, in_li, center_depth > 0);
     doc
+}
+
+/// Split `text` into wrap tokens `(word, trailing_space_count, word_width)`.
+///
+/// Each token is one unbreakable word plus the spaces after it; the flow layout wraps between
+/// tokens, so a multi-word span reflows instead of being clipped at the right edge. A single
+/// word wider than `max_w` is hard-broken into chunks that fit.
+fn wrap_tokens(
+    text: &str,
+    max_w: f32,
+    measure: &mut dyn FnMut(&str) -> f32,
+) -> Vec<(String, usize, f32)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let word_end = rest.find(' ').unwrap_or(rest.len());
+        let (word, after) = rest.split_at(word_end);
+        let spaces = after.len() - after.trim_start_matches(' ').len();
+        rest = &after[spaces..];
+        if word.is_empty() {
+            out.push((String::new(), spaces, 0.0));
+            continue;
+        }
+        let mut remaining = word;
+        loop {
+            let w = measure(remaining);
+            if w <= max_w || remaining.chars().count() <= 1 {
+                out.push((remaining.to_string(), spaces, w));
+                break;
+            }
+            // Longest prefix that fits (binary search over char boundaries).
+            let idx: Vec<usize> = remaining.char_indices().map(|(i, _)| i).collect();
+            let (mut lo, mut hi) = (1usize, idx.len() - 1);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if measure(&remaining[..idx[mid]]) <= max_w {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let cut = idx[lo];
+            let head = &remaining[..cut];
+            out.push((head.to_string(), 0, measure(head)));
+            remaining = &remaining[cut..];
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether `html` contains any tag/comment/doctype (`<` followed by a letter, `/`, `!` or `?`).
+fn contains_markup(html: &str) -> bool {
+    let b = html.as_bytes();
+    b.windows(2)
+        .any(|w| w[0] == b'<' && (w[1].is_ascii_alphabetic() || matches!(w[1], b'/' | b'!' | b'?')))
+}
+
+/// Append a text run to the current paragraph.
+///
+/// Normal flow collapses whitespace to single spaces but keeps one boundary space so inline
+/// runs (`Hello <b>world</b>`) stay separated. `<pre>` and plain-text MOTDs keep spaces and
+/// turn every newline into a line break (an empty line becomes an empty paragraph).
+fn emit_text(
+    raw: &str,
+    preformatted: bool,
+    pre_skip_nl: &mut bool,
+    blocks: &mut Vec<HtmlBlock>,
+    spans: &mut Vec<HtmlSpan>,
+    mk: &dyn Fn(String) -> HtmlSpan,
+    (heading, li, centered): (Option<u8>, bool, bool),
+) {
+    let decoded = decode_entities(raw);
+    if !preformatted {
+        let starts_ws = decoded.starts_with(char::is_whitespace);
+        let mut clean = collapse_ws(&decoded);
+        if clean.is_empty() {
+            // A whitespace-only run between two inline spans is one separating space.
+            if !decoded.is_empty() && spans.last().is_some_and(|l| !l.text.ends_with(' ')) {
+                spans.push(mk(" ".to_string()));
+            }
+            return;
+        }
+        if starts_ws && spans.last().is_some_and(|l| !l.text.ends_with(' ')) {
+            clean.insert(0, ' ');
+        }
+        if decoded.ends_with(char::is_whitespace) {
+            clean.push(' ');
+        }
+        spans.push(mk(clean));
+        return;
+    }
+    let text = decoded
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
+    let text = if std::mem::take(pre_skip_nl) {
+        text.strip_prefix('\n').unwrap_or(&text).to_string()
+    } else {
+        text
+    };
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if !line.is_empty() {
+            spans.push(mk(line.to_string()));
+        }
+        if lines.peek().is_some() {
+            if spans.is_empty() {
+                blocks.push(HtmlBlock::Paragraph {
+                    spans: Vec::new(),
+                    centered,
+                });
+            } else {
+                let taken = std::mem::take(spans);
+                blocks.push(match heading {
+                    Some(level) => HtmlBlock::Heading {
+                        level,
+                        spans: taken,
+                        centered,
+                    },
+                    None if li => HtmlBlock::BulletItem(taken),
+                    None => HtmlBlock::Paragraph {
+                        spans: taken,
+                        centered,
+                    },
+                });
+            }
+        }
+    }
 }
 
 /// Paint a parsed `HtmlDoc` using `VguiRuntime`'s GDI-calibrated scheme font atlas and return
@@ -341,6 +511,7 @@ pub fn paint_html_doc_vgui(
                 };
                 ui.with_layout(layout.with_main_wrap(true), |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let wrap_w = ui.max_rect().width().max(8.0);
                     for (s_idx, sp) in spans.iter().enumerate() {
                         let font_name = if sp.size >= 18.0 {
                             "Title"
@@ -354,75 +525,90 @@ pub fn paint_html_doc_vgui(
                             .or_else(|| scheme_fonts.resolve("Default", screen_h))
                             .map_or(16.0, |v| v.tall.max(8.0));
                         let tall_scale = (sp.size / (base_tall * 0.82)).clamp(0.6, 3.0);
-                        let measured = runtime.font_atlas.measure_text_with_scale(
-                            &ctx,
-                            vfs,
-                            &scheme_fonts,
-                            scheme_tag,
-                            font_name,
-                            screen_h,
-                            &sp.text,
-                            tall_scale,
-                        );
-                        let row_h = doc
-                            .line_height
-                            .unwrap_or_else(|| (sp.size * 1.25).round())
-                            .max(measured.y);
-                        let sz = Vec2::new(measured.x.max(4.0), row_h);
-                        let (rect, resp) = ui.allocate_exact_size(
-                            sz,
-                            if sp.link.is_some() { Sense::click() } else { Sense::hover() },
-                        );
-                        if let Some(ref url) = sp.link {
-                            let id = format!("html_link_{b_idx}_{s_idx}");
-                            runtime.track_interactive(&id, &resp);
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                clicked_url = Some(url.clone());
-                            }
-                            let col = if resp.hovered() { hover_col } else { link_col };
-                            runtime.font_atlas.paint_text_with_scale(
-                                ui.painter(),
-                                &ctx,
-                                vfs,
-                                &scheme_fonts,
-                                scheme_tag,
-                                font_name,
-                                screen_h,
-                                rect,
-                                &sp.text,
-                                col,
-                                TextAlignment::West,
-                                false,
-                                tall_scale,
+                        let mut measure_v = |text: &str| {
+                            runtime
+                                .font_atlas
+                                .measure_text_with_scale(
+                                    &ctx,
+                                    vfs,
+                                    &scheme_fonts,
+                                    scheme_tag,
+                                    font_name,
+                                    screen_h,
+                                    text,
+                                    tall_scale,
+                                )
+                        };
+                        // Width of one space (`"a a"` minus `"aa"`): measuring a trailing space
+                        // directly is unreliable for a hinted glyph atlas.
+                        let space_w = (measure_v("a a").x - measure_v("aa").x).max(2.0);
+                        let glyph_h = measure_v("Ag").y;
+                        let tokens = wrap_tokens(&sp.text, wrap_w, &mut |t| measure_v(t).x);
+                        for (t_idx, (word, spaces, word_w)) in tokens.iter().enumerate() {
+                            let row_h = doc
+                                .line_height
+                                .unwrap_or_else(|| (sp.size * 1.25).round())
+                                .max(glyph_h);
+                            let sz = Vec2::new((word_w + *spaces as f32 * space_w).max(1.0), row_h);
+                            let (rect, resp) = ui.allocate_exact_size(
+                                sz,
+                                if sp.link.is_some() { Sense::click() } else { Sense::hover() },
                             );
-                            let draw_ul = if resp.hovered() { doc.link_hover_underline } else { doc.link_underline };
-                            if draw_ul {
-                                let y = (rect.center().y + measured.y * 0.42).round().min(rect.bottom() - 1.0);
-                                ui.painter().line_segment(
-                                    [egui::Pos2::new(rect.left(), y), egui::Pos2::new(rect.right(), y)],
-                                    Stroke::new(1.0, col),
+                            let word_rect =
+                                egui::Rect::from_min_size(rect.min, Vec2::new(*word_w, rect.height()));
+                            if let Some(ref url) = sp.link {
+                                let id = format!("html_link_{b_idx}_{s_idx}_{t_idx}");
+                                runtime.track_interactive(&id, &resp);
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    clicked_url = Some(url.clone());
+                                }
+                                let col = if resp.hovered() { hover_col } else { link_col };
+                                if !word.is_empty() {
+                                    runtime.font_atlas.paint_text_with_scale(
+                                        ui.painter(),
+                                        &ctx,
+                                        vfs,
+                                        &scheme_fonts,
+                                        scheme_tag,
+                                        font_name,
+                                        screen_h,
+                                        word_rect,
+                                        word,
+                                        col,
+                                        TextAlignment::West,
+                                        false,
+                                        tall_scale,
+                                    );
+                                }
+                                let draw_ul = if resp.hovered() { doc.link_hover_underline } else { doc.link_underline };
+                                if draw_ul && !word.is_empty() {
+                                    let y = (rect.center().y + row_h * 0.34).round().min(rect.bottom() - 1.0);
+                                    ui.painter().line_segment(
+                                        [egui::Pos2::new(word_rect.left(), y), egui::Pos2::new(word_rect.right(), y)],
+                                        Stroke::new(1.0, col),
+                                    );
+                                }
+                            } else if !word.is_empty() {
+                                let col = sp.color.map_or(default_col, rgba_to_color32);
+                                runtime.font_atlas.paint_text_with_scale(
+                                    ui.painter(),
+                                    &ctx,
+                                    vfs,
+                                    &scheme_fonts,
+                                    scheme_tag,
+                                    font_name,
+                                    screen_h,
+                                    word_rect,
+                                    word,
+                                    col,
+                                    TextAlignment::West,
+                                    false,
+                                    tall_scale,
                                 );
                             }
-                        } else {
-                            let col = sp.color.map_or(default_col, rgba_to_color32);
-                            runtime.font_atlas.paint_text_with_scale(
-                                ui.painter(),
-                                &ctx,
-                                vfs,
-                                &scheme_fonts,
-                                scheme_tag,
-                                font_name,
-                                screen_h,
-                                rect,
-                                &sp.text,
-                                col,
-                                TextAlignment::West,
-                                false,
-                                tall_scale,
-                            );
                         }
                     }
                 });
@@ -665,6 +851,167 @@ www.counter-strike.net<br>
             })
             .count();
         (galley, hinted)
+    }
+
+
+    fn block_lines(doc: &HtmlDoc) -> Vec<String> {
+        doc.blocks
+            .iter()
+            .map(|b| match b {
+                HtmlBlock::Paragraph { spans, .. }
+                | HtmlBlock::Heading { spans, .. }
+                | HtmlBlock::BulletItem(spans) => {
+                    spans.iter().map(|s| s.text.as_str()).collect::<String>()
+                }
+                HtmlBlock::HorizontalRule => "<hr>".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gap_282_pre_keeps_newlines_indentation_and_blank_lines() {
+        let doc = parse_html_doc("<pre>\nRules:\n  1. No camping\n\n  2. Be nice\n</pre><p>after</p>");
+        assert_eq!(
+            block_lines(&doc),
+            vec!["Rules:", "  1. No camping", "", "  2. Be nice", "after"],
+            "{:?}",
+            doc.blocks
+        );
+    }
+
+    #[test]
+    fn gap_282_plain_text_motd_does_not_collapse_newlines() {
+        let doc = parse_html_doc("Welcome to the server\r\nRule 1:  no cheating\r\n\r\nHave fun");
+        assert_eq!(
+            block_lines(&doc),
+            vec!["Welcome to the server", "Rule 1:  no cheating", "", "Have fun"]
+        );
+    }
+
+    #[test]
+    fn gap_282_inline_markup_keeps_word_separation() {
+        let doc = parse_html_doc("<p>Hello <b>big</b> world <i>!</i></p>");
+        assert_eq!(block_lines(&doc), vec!["Hello big world !"]);
+    }
+
+    #[test]
+    fn gap_282_font_close_tag_pops_only_what_its_open_tag_pushed() {
+        // `<font size>` pushes only a size; its close must NOT pop the outer red colour.
+        let doc = parse_html_doc(
+            "<font color=\"#f00\">red <font size=\"5\">big red</font> still red</font> plain",
+        );
+        let HtmlBlock::Paragraph { spans, .. } = &doc.blocks[0] else {
+            panic!("{:?}", doc.blocks);
+        };
+        let by_text = |t: &str| spans.iter().find(|s| s.text.contains(t)).unwrap();
+        assert_eq!(by_text("red ").color, Some([255, 0, 0, 255]));
+        assert_eq!(by_text("big red").color, Some([255, 0, 0, 255]));
+        assert_eq!(by_text("big red").size, 20.0);
+        assert_eq!(by_text("still red").color, Some([255, 0, 0, 255]));
+        assert_eq!(by_text("still red").size, 14.0, "size restored after inner </font>");
+        assert_eq!(by_text("plain").color, None, "colour restored after outer </font>");
+        // A color-only font must not pop the body size stack, and a stray </font> is harmless.
+        let doc = parse_html_doc("<font color=\"#0f0\">g</font></font> after");
+        let HtmlBlock::Paragraph { spans, .. } = &doc.blocks[0] else {
+            panic!()
+        };
+        assert!(spans.iter().all(|s| s.size == 14.0), "{spans:?}");
+        assert_eq!(spans.last().unwrap().color, None);
+    }
+
+    #[test]
+    fn gap_282_wrap_tokens_reflow_words_and_break_overlong_words() {
+        // 10px per char.
+        let mut m = |t: &str| t.chars().count() as f32 * 10.0;
+        let t = wrap_tokens("aa bb  cc", 1000.0, &mut m);
+        assert_eq!(
+            t,
+            vec![
+                ("aa".to_string(), 1, 20.0),
+                ("bb".to_string(), 2, 20.0),
+                ("cc".to_string(), 0, 20.0)
+            ]
+        );
+        let long = wrap_tokens("abcdefghij", 40.0, &mut m);
+        assert!(long.len() >= 3 && long.iter().all(|(w, _, wd)| *wd <= 40.0 && !w.is_empty()), "{long:?}");
+        assert_eq!(long.iter().map(|(w, _, _)| w.as_str()).collect::<String>(), "abcdefghij");
+    }
+
+    fn painted_height_and_width(doc: &HtmlDoc, width: f32) -> (f32, f32, Option<String>) {
+        let ctx = egui::Context::default();
+        let mut rt = VguiRuntime::new();
+        let mut used = egui::Rect::NOTHING;
+        let mut clicked = None;
+        let mut frame = |events: Vec<egui::Event>, used: &mut egui::Rect, clicked: &mut Option<String>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(640.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(width, 480.0),
+                    )),
+                    |ui| {
+                        let r = paint_html_doc_vgui(ui, doc, &mut rt, None, VguiSchemeKind::Client, 480);
+                        *used = ui.min_rect();
+                        if r.is_some() {
+                            *clicked = r;
+                        }
+                    },
+                );
+            });
+            out.textures_delta.clear();
+        };
+        frame(vec![], &mut used, &mut clicked);
+        // Click on the very first word (link).
+        let p = egui::Pos2::new(3.0, 3.0);
+        frame(vec![egui::Event::PointerMoved(p)], &mut used, &mut clicked);
+        frame(
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            &mut used,
+            &mut clicked,
+        );
+        frame(
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+            &mut used,
+            &mut clicked,
+        );
+        (used.width(), used.height(), clicked)
+    }
+
+    #[test]
+    fn gap_282_long_multiword_span_wraps_inside_the_panel_width() {
+        let words = "the quick brown fox jumps over the lazy dog ".repeat(6);
+        let doc = parse_html_doc(&format!("<p>{words}</p>"));
+        let (w, h, _) = painted_height_and_width(&doc, 220.0);
+        assert!(w <= 221.0, "wrapped text must stay inside 220px, used {w}");
+        let (_, h_wide, _) = painted_height_and_width(&doc, 4000.0);
+        assert!(h > h_wide * 2.0, "narrow panel must use several rows: {h} vs {h_wide}");
+    }
+
+    #[test]
+    fn gap_282_clicking_any_word_of_a_link_reports_its_href() {
+        let doc = parse_html_doc(
+            "<a href=\"http://example.com/rules\">Read the full server rules here</a>",
+        );
+        let (_, _, clicked) = painted_height_and_width(&doc, 640.0);
+        assert_eq!(clicked.as_deref(), Some("http://example.com/rules"));
     }
 
     #[test]

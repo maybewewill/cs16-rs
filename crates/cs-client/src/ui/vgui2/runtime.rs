@@ -600,11 +600,7 @@ impl VguiRuntime {
             [img.width as usize, img.height as usize],
             &img.rgba,
         );
-        let filter = if img.width <= 64 && img.height <= 64 {
-            egui::TextureOptions::NEAREST
-        } else {
-            egui::TextureOptions::LINEAR
-        };
+        let filter = ui_texture_options(img.width as usize, img.height as usize);
         let tex = ctx.load_texture(format!("vgui_{norm}"), col, filter);
         self.textures.insert(norm, tex.clone());
         Some(tex)
@@ -1637,8 +1633,28 @@ pub fn client_button_text_rect(rect: Rect, align: TextAlignment) -> Rect {
     )
 }
 
+/// Retail VGUI draws `<=64px` UI art (icons, check boxes, arrows) texel-exact; larger artwork
+/// (backgrounds, logos) is bilinear filtered.
+fn ui_texture_options(width: usize, height: usize) -> egui::TextureOptions {
+    if width <= 64 && height <= 64 {
+        egui::TextureOptions::NEAREST
+    } else {
+        egui::TextureOptions::LINEAR
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gap_165_small_ui_icons_use_nearest_and_large_art_linear() {
+        use super::ui_texture_options;
+        assert_eq!(ui_texture_options(16, 16), egui::TextureOptions::NEAREST);
+        assert_eq!(ui_texture_options(64, 64), egui::TextureOptions::NEAREST);
+        assert_eq!(ui_texture_options(65, 32), egui::TextureOptions::LINEAR);
+        assert_eq!(ui_texture_options(32, 128), egui::TextureOptions::LINEAR);
+    }
+
+
     use super::*;
 
     #[test]

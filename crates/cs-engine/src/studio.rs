@@ -30,7 +30,7 @@ use cs_assets::mdl::{PoseGroup, RawBone, RawSequence, STUDIO_TRACE_HITBOX, Studi
 use glam::Vec3;
 
 use crate::collision::BoxHull;
-use crate::edict::{EdictId, EntVars};
+use crate::edict::{EdictId, EntVars, PlayerStudioState};
 use crate::game::EngineApi;
 use crate::world::consts::FL_CLIENT;
 
@@ -117,6 +117,8 @@ struct CacheEntry {
     /// Not in the key of the original's cache, which then serves a pose with the shield for
     /// one without (and the other way round) until it is flushed; here it is in the key.
     skip_shield: bool,
+    /// The game's player state the pose was made with (see [`PlayerStudioState`]).
+    pose: PlayerStudioState,
     /// `None`: the pose could not be made (also remembered, so a model that cannot be posed
     /// costs one attempt per pose).
     hulls: Option<StudioHullSet>,
@@ -135,6 +137,7 @@ impl CacheEntry {
             controller: [0; 4],
             blending: [0; 2],
             skip_shield: false,
+            pose: PlayerStudioState::NON_PLAYER,
             hulls: None,
         }
     }
@@ -152,11 +155,15 @@ pub(crate) struct StudioCache {
     /// Bone setups done (the cache misses): the work the traces cost.
     setups: usize,
     /// Reusable bone-evaluation scratch buffers to avoid per-miss heap allocations.
-    q1: Vec<[f32; 4]>,
-    pos1: Vec<[f32; 3]>,
-    q2: Vec<[f32; 4]>,
-    pos2: Vec<[f32; 3]>,
+    sets: [BoneSet; 4],
     transforms: Vec<Mat34>,
+}
+
+/// The rotations and positions of every bone of one animation (a blend of a sequence).
+#[derive(Default)]
+struct BoneSet {
+    q: Vec<[f32; 4]>,
+    pos: Vec<[f32; 3]>,
 }
 
 impl StudioCache {
@@ -174,9 +181,11 @@ impl StudioCache {
         controller: [u8; 4],
         blending: [u8; 2],
         skip_shield: bool,
+        pose: PlayerStudioState,
     ) -> Option<usize> {
         self.entries.iter().position(|c| {
             c.skip_shield == skip_shield
+                && c.pose == pose
                 && c.model == model
                 && c.model_ptr == model_ptr
                 && c.frame == frame
@@ -222,10 +231,11 @@ impl StudioCache {
         controller: [u8; 4],
         blending: [u8; 2],
         skip_shield: bool,
+        pose: PlayerStudioState,
     ) -> usize {
         let angles2 = Vec3::new(-angles.x, angles.y, angles.z);
         let posed = setup_bones_into(
-            self, model, frame, sequence, angles2, origin, controller, blending,
+            self, model, frame, sequence, angles2, origin, controller, blending, pose,
         )
         .is_some();
         self.setups += 1;
@@ -242,6 +252,7 @@ impl StudioCache {
         entry.controller = controller;
         entry.blending = blending;
         entry.skip_shield = skip_shield;
+        entry.pose = pose;
 
         if !posed {
             entry.hulls = None;
@@ -605,6 +616,80 @@ fn calc_bone_position(
     Some(pos)
 }
 
+/// Every bone of the animation whose first `mstudioanim_t` is at `anim_base` of `group`, at
+/// frame `whole` plus `s` (the loop of `R_StudioCalcBoneQuaterion` and
+/// `R_StudioCalcBonePosition` over the bones).
+fn calc_set(
+    set: &mut BoneSet,
+    model: &StudioPoseData,
+    group: &PoseGroup<'_>,
+    anim_base: usize,
+    whole: i32,
+    s: f32,
+    adj: &[f32; 8],
+) -> Option<()> {
+    let num_bones = model.bones.len();
+    set.q.clear();
+    set.q.resize(num_bones, [0.0f32; 4]);
+    set.pos.clear();
+    set.pos.resize(num_bones, [0.0f32; 3]);
+    for (bone, raw) in model.bones.iter().enumerate() {
+        let anim = group.anim_entry(anim_base, bone)?;
+        set.q[bone] = calc_bone_quaternion(group, whole, s, raw, anim, adj)?;
+        set.pos[bone] = calc_bone_position(group, whole, s, raw, anim, adj)?;
+    }
+    Some(())
+}
+
+/// `SlerpBones` of the game's blending interface: `dst` becomes `dst` blended towards `src` by
+/// `s` (clamped to 0..=1; a NaN is 0, as the original's `s >= 0` test makes it).
+fn slerp_bones(dst: &mut BoneSet, src: &BoneSet, s: f32) {
+    let s = if s >= 0.0 { s.min(1.0) } else { 0.0 };
+    let s1 = 1.0 - s;
+    for i in 0..dst.q.len() {
+        dst.q[i] = quaternion_slerp(dst.q[i], src.q[i], s);
+        for c in 0..3 {
+            dst.pos[i][c] = dst.pos[i][c] * s1 + src.pos[i][c] * s;
+        }
+    }
+}
+
+/// Blends `sets[src]` into `sets[dst]` (`dst < src`).
+fn blend_into(sets: &mut [BoneSet; 4], dst: usize, src: usize, s: f32) {
+    let (low, high) = sets.split_at_mut(src);
+    slerp_bones(&mut low[dst], &high[0], s);
+}
+
+/// One axis of a nine-blend sequence: which of the two cells of the 3-wide grid the weight
+/// `v` (0..=255) lies in (the first at or below 127, the second above) and the weight inside
+/// the cell (`2 * v / 255`, or `2 * (v - 127) / 255` above 127).
+fn nine_blend_axis(v: f32) -> (usize, f32) {
+    let v = f64::from(v);
+    let (cell, twice) = if v > 127.0 {
+        (1, v - 127.0 + v - 127.0)
+    } else {
+        (0, v + v)
+    };
+    (cell, (f64::from(twice as f32) / 255.0) as f32)
+}
+
+/// `Server_GetBlendingInterface`'s `SV_StudioSetupBones` of the retail `mp.dll` (build 10210,
+/// the function at `0x10056910`, read 2026-11-28 in IDA), for the whole model (`iBone` -1) of
+/// an entity that has an `edict` (every caller does):
+///
+/// - a sequence of nine blends (the player models') is a 3x3 grid, columns the yaw blend and
+///   rows the pitch blend of the game's player (`m_flYaw`, `m_flPitch`; the `pblending` of
+///   the engine is not read): the four animations around the weights are posed and blended
+///   along the columns, then the rows. Any other sequence of more than one blend blends its
+///   first two by `blending[0] / 255`;
+/// - a nine-blend sequence below 101 that is neither 8 nor 9 takes its lower body from the
+///   sequence `m_iGaitsequence` at frame 0 (blend 0): every bone from the model's start up to
+///   `Bip01 Spine`, and from the first child of `Bip01 Pelvis` after it (the legs) on, until
+///   the next `Bip01 Spine`;
+/// - the model is turned by the yaw `m_flGaityaw` of the player at the edict's index (0 for
+///   an entity that is not a player) in place of the yaw of `angles`.
+///
+/// The retail function has no step that zeroes the root's X and Y.
 #[allow(clippy::too_many_arguments)]
 fn setup_bones_into(
     cache: &mut StudioCache,
@@ -615,6 +700,7 @@ fn setup_bones_into(
     origin: Vec3,
     controller: [u8; 4],
     blending: [u8; 2],
+    game: PlayerStudioState,
 ) -> Option<()> {
     let sequence = usize::try_from(sequence)
         .ok()
@@ -628,6 +714,8 @@ fn setup_bones_into(
     // that was not supplied, which leaves the model to be traced as a box).
     let group = model.pose_group(seq.seqgroup)?;
     let num_bones = model.bones.len();
+    // One blend's table of per-bone `mstudioanim_t` (12 bytes a bone).
+    let stride = num_bones.checked_mul(12)?;
 
     let f = if seq.numframes > 1 {
         (seq.numframes - 1) as f32 * frame / 256.0
@@ -641,46 +729,92 @@ fn setup_bones_into(
     }
     let s = f - whole as f32;
 
-    cache.q1.clear();
-    cache.q1.resize(num_bones, [0.0f32; 4]);
-    cache.pos1.clear();
-    cache.pos1.resize(num_bones, [0.0f32; 3]);
-    for (bone, raw) in model.bones.iter().enumerate() {
-        let anim = group.anim_entry(seq.animindex, bone)?;
-        cache.q1[bone] = calc_bone_quaternion(&group, whole, s, raw, anim, &adj)?;
-        cache.pos1[bone] = calc_bone_position(&group, whole, s, raw, anim, &adj)?;
+    if seq.numblends == 9 {
+        let (col, wx) = nine_blend_axis(game.blend_x);
+        let (row, wy) = nine_blend_axis(game.blend_y);
+        let first = col + 3 * row;
+        for (set, blend) in [first, first + 1, first + 3, first + 4]
+            .into_iter()
+            .enumerate()
+        {
+            let at = seq.animindex.checked_add(stride.checked_mul(blend)?)?;
+            calc_set(&mut cache.sets[set], model, &group, at, whole, s, &adj)?;
+        }
+        blend_into(&mut cache.sets, 0, 1, wx);
+        blend_into(&mut cache.sets, 2, 3, wx);
+        blend_into(&mut cache.sets, 0, 2, wy);
+    } else {
+        calc_set(
+            &mut cache.sets[0],
+            model,
+            &group,
+            seq.animindex,
+            whole,
+            s,
+            &adj,
+        )?;
+        if seq.numblends > 1 {
+            let second = seq.animindex.checked_add(stride)?;
+            calc_set(&mut cache.sets[1], model, &group, second, whole, s, &adj)?;
+            // `*pblending / 255.0f`.
+            blend_into(&mut cache.sets, 0, 1, f32::from(blending[0]) / 255.0);
+        }
     }
 
-    if seq.numblends > 1 {
-        let second = seq.animindex.checked_add(num_bones.checked_mul(12)?)?;
-        cache.q2.clear();
-        cache.q2.resize(num_bones, [0.0f32; 4]);
-        cache.pos2.clear();
-        cache.pos2.resize(num_bones, [0.0f32; 3]);
-        for (bone, raw) in model.bones.iter().enumerate() {
-            let anim = group.anim_entry(second, bone)?;
-            cache.q2[bone] = calc_bone_quaternion(&group, whole, s, raw, anim, &adj)?;
-            cache.pos2[bone] = calc_bone_position(&group, whole, s, raw, anim, &adj)?;
-        }
-        // `R_StudioSlerpBones` with `*pblending / 255.0f`.
-        let w = (f32::from(blending[0]) / 255.0).clamp(0.0, 1.0);
-        let w1 = 1.0 - w;
-        for i in 0..num_bones {
-            cache.q1[i] = quaternion_slerp(cache.q1[i], cache.q2[i], w);
-            for c in 0..3 {
-                cache.pos1[i][c] = cache.pos1[i][c] * w1 + cache.pos2[i][c] * w;
+    if seq.numblends == 9 && sequence < 101 && sequence != 8 && sequence != 9 {
+        let gait = usize::try_from(game.gait_sequence)
+            .ok()
+            .filter(|&g| g < model.sequences.len())
+            .unwrap_or(0);
+        let gait_seq = model.sequences.get(gait)?;
+        let gait_group = model.pose_group(gait_seq.seqgroup)?;
+        calc_set(
+            &mut cache.sets[1],
+            model,
+            &gait_group,
+            gait_seq.animindex,
+            0,
+            0.0,
+            &adj,
+        )?;
+        let (body, legs) = cache.sets.split_at_mut(1);
+        let (body, legs) = (&mut body[0], &legs[0]);
+        let mut copy = true;
+        for (i, bone) in model.bones.iter().enumerate() {
+            if bone.is_named("Bip01 Spine") {
+                copy = false;
+                continue;
+            }
+            // A bone without a parent has no parent named so (the original reads the memory
+            // before the bone table there).
+            let under_pelvis = usize::try_from(bone.parent)
+                .ok()
+                .and_then(|p| model.bones.get(p))
+                .is_some_and(|p| p.is_named("Bip01 Pelvis"));
+            if under_pelvis {
+                copy = true;
+            }
+            if copy {
+                body.q[i] = legs.q[i];
+                body.pos[i] = legs.pos[i];
             }
         }
     }
 
+    let mut angles = angles;
+    angles.y = if game.gait_yaw < 0.0 {
+        game.gait_yaw + 360.0
+    } else {
+        game.gait_yaw
+    };
     let rotation = angle_matrix(angles, origin);
     cache.transforms.clear();
     cache.transforms.reserve(num_bones);
     for (bone, raw) in model.bones.iter().enumerate() {
-        let mut m = quaternion_matrix(cache.q1[bone]);
-        m[0][3] = cache.pos1[bone][0];
-        m[1][3] = cache.pos1[bone][1];
-        m[2][3] = cache.pos1[bone][2];
+        let mut m = quaternion_matrix(cache.sets[0].q[bone]);
+        m[0][3] = cache.sets[0].pos[bone][0];
+        m[1][3] = cache.sets[0].pos[bone][1];
+        m[2][3] = cache.sets[0].pos[bone][2];
         let parent = usize::try_from(raw.parent).ok();
         let out = match parent {
             None => concat_transforms(&rotation, &m),
@@ -695,7 +829,9 @@ fn setup_bones_into(
 /// `SV_StudioSetupBones` for the whole model (`iBone` -1): the transform of every bone.
 /// `None` for a model without sequences, one whose sequence keeps its animations in another
 /// file, or a frame or animation data that is out of range (the original would read memory
-/// there). A sequence out of range is sequence 0, as in the source.
+/// there). A sequence out of range is sequence 0, as in the source. `game` is what the game's
+/// player holds for the pose (see [`setup_bones_into`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn setup_bones(
     model: &StudioPoseData,
     frame: f32,
@@ -704,9 +840,12 @@ pub(crate) fn setup_bones(
     origin: Vec3,
     controller: [u8; 4],
     blending: [u8; 2],
+    game: PlayerStudioState,
 ) -> Option<Vec<Mat34>> {
     let mut tmp = StudioCache::default();
-    setup_bones_into(&mut tmp, model, frame, sequence, angles, origin, controller, blending)?;
+    setup_bones_into(
+        &mut tmp, model, frame, sequence, angles, origin, controller, blending, game,
+    )?;
     Some(tmp.transforms)
 }
 
@@ -789,6 +928,16 @@ fn player_trace_pose(model: &StudioPoseData, v: &EntVars) -> (Vec3, [u8; 4], [u8
     (angles, [0x7F; 4], [blend as u8, 0])
 }
 
+/// What the retail game's blending interface reads from the entity: the player's state for a
+/// client, what it answers for anything else.
+fn game_pose(v: &EntVars) -> PlayerStudioState {
+    if v.flags & FL_CLIENT != 0 {
+        v.studio_state
+    } else {
+        PlayerStudioState::NON_PLAYER
+    }
+}
+
 impl EngineApi<'_> {
     /// `SV_HullForStudioModel`: the hitbox hulls an entity with studio model `model` is clipped
     /// against by a move of the box `mins..maxs`, or `None` when it is clipped as its box (a
@@ -847,6 +996,7 @@ impl EngineApi<'_> {
         } else {
             (v.angles, v.controller, v.blending)
         };
+        let pose = game_pose(v);
         let sequence = i32::from(v.sequence);
 
         let cache_model = v.modelindex;
@@ -862,6 +1012,7 @@ impl EngineApi<'_> {
             controller,
             blending,
             skip_shield,
+            pose,
         );
         let idx = match hit_idx {
             Some(idx) => idx,
@@ -877,6 +1028,7 @@ impl EngineApi<'_> {
                 controller,
                 blending,
                 skip_shield,
+                pose,
             ),
         };
         let cache = self.world.studio_cache.borrow();
@@ -922,6 +1074,7 @@ impl EngineApi<'_> {
             v.origin,
             controller,
             blending,
+            game_pose(v),
         )?;
         let xform = |b: &Mat34, p: [f32; 3]| -> Vec3 {
             Vec3::new(
@@ -995,6 +1148,7 @@ mod tests {
                 controller: [0x7F; 4],
                 blending: [0, 0],
                 skip_shield: true,
+                pose: PlayerStudioState::NON_PLAYER,
                 hulls: Some(StudioHullSet::Inline {
                     hulls: [StudioHull::empty(); MAX_INLINE_STUDIO_HULLS],
                     len: 20,
@@ -1016,6 +1170,7 @@ mod tests {
                     [0x7F; 4],
                     [0, 0],
                     true,
+                    PlayerStudioState::NON_PLAYER,
                 )
                 .expect("cache hit");
             assert!(matches!(
@@ -1037,6 +1192,7 @@ mod tests {
                     [0x7F; 4],
                     [0, 0],
                     true,
+                    PlayerStudioState::NON_PLAYER,
                 )
                 .is_none()
         );

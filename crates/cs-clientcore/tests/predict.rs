@@ -1472,3 +1472,33 @@ fn two_player_head_stack_boost_and_runboost_over_50ms_rtt() {
         conn_top.predictor().prediction().simorg
     );
 }
+
+#[test]
+fn gap_271_a_paused_client_predicts_nothing_until_the_pause_ends() {
+    let precache = bare::precache();
+    let spawn = Vec3::new(0.0, 0.0, 36.03125);
+    let frame1 = bare::frame(1, spawn, vec![bare::local_state(1)]);
+
+    // Paused (`svc_setpause`): ten commands are waiting, none is replayed.
+    let mut p = Predictor::new();
+    p.set_world(Some(bare::world()));
+    p.set_paused(true);
+    assert!(p.is_paused());
+    bare::run_walk(&mut p, 10, &frame1, &precache, false);
+    assert!(
+        p.predicted_origin(10).is_none(),
+        "a paused game predicts no steps: {:?}",
+        p.predicted_origin(10)
+    );
+
+    // The same commands on an unpaused client walk.
+    let mut q = Predictor::new();
+    q.set_world(Some(bare::world()));
+    bare::run_walk(&mut q, 10, &frame1, &precache, false);
+    assert!(q.predicted_origin(10).expect("predicted").x > 5.0);
+
+    // Unpaused again, the waiting commands are replayed on the next update.
+    p.set_paused(false);
+    p.update(&bare::inputs(0.11, 0, 11, Some(&frame1), &precache, &[], false));
+    assert!(p.predicted_origin(10).expect("predicted after the pause").x > 5.0);
+}

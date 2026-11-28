@@ -1196,7 +1196,9 @@ pub struct HudExtrasContext<'a> {
     pub hud_saytext_internal: bool,
     pub hud_saytext_time: f32,
     pub hud_deathnotice_time: f32,
-    pub hud_fastswitch: bool,
+    /// `hud_fastswitch` mode (`0` bar + confirm, `1` immediate for single-weapon slots, `2` always
+    /// immediate).
+    pub hud_fastswitch: i32,
     pub cl_radartype: bool,
     pub observer_mode: i32,
     pub con_color: [u8; 3],
@@ -1227,7 +1229,7 @@ impl Default for HudExtrasContext<'_> {
             hud_saytext_internal: true,
             hud_saytext_time: 5.0,
             hud_deathnotice_time: 6.0,
-            hud_fastswitch: false,
+            hud_fastswitch: 0,
             cl_radartype: false,
             observer_mode: 0,
             con_color: [255, 180, 30],
@@ -1254,7 +1256,7 @@ impl HudExtrasContext<'_> {
         if dnt.is_finite() {
             self.hud_deathnotice_time = dnt;
         }
-        self.hud_fastswitch = cvars.get_bool("hud_fastswitch");
+        self.hud_fastswitch = cvars.get_i32("hud_fastswitch").clamp(0, 2);
         self.cl_radartype = cvars.get_bool("cl_radartype");
         self.radar_visible = cvars.radar_visible();
         self.nvg_alpha = cvars.nvg_adjust().clamp(0, 255) as u8;
@@ -2020,17 +2022,33 @@ fn draw_cs16_hud_impl(
                     if let (Some(sp), Some(w)) = (sprites, wid) {
                         let _ = sp.draw_ammo_icon(&painter, w, Pos2::new(icon_x, y), scale, tint);
                     }
-                    let txt_col = Color32::from_rgba_unmultiplied(255, 160, 0, alpha);
-                    hud_paint_text(
-                        ctx,
-                        &painter,
-                        &mut font_ctx,
-                        egui::Align2::RIGHT_TOP,
-                        Pos2::new(icon_x - 4.0 * scale, y),
-                        &amount.to_string(),
-                        12.0 * scale,
-                        txt_col,
-                    );
+                    // `CHudHistory::DrawAmmoHistory` draws the count with the HUD number sprites
+                    // (`number_0..9`), additive amber, right-aligned left of the ammo icon.
+                    if let Some(sp) = sprites
+                        && sp.sprite_size("number_0", scale).is_some()
+                    {
+                        let _ = sp.draw_number_right(
+                            &painter,
+                            i32::from(*amount),
+                            icon_x - 4.0 * scale,
+                            y,
+                            scale,
+                            tint,
+                            1,
+                        );
+                    } else {
+                        let txt_col = Color32::from_rgba_unmultiplied(255, 160, 0, alpha);
+                        hud_paint_text(
+                            ctx,
+                            &painter,
+                            &mut font_ctx,
+                            egui::Align2::RIGHT_TOP,
+                            Pos2::new(icon_x - 4.0 * scale, y),
+                            &amount.to_string(),
+                            12.0 * scale,
+                            txt_col,
+                        );
+                    }
                 }
                 PickupKind::Item { classname } => {
                     let tint = hud_additive_color(HUD_AMBER, alpha);

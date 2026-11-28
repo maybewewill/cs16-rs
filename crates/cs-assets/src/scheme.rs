@@ -166,29 +166,106 @@ pub struct RgbaImageData {
     pub rgba: Vec<u8>,
 }
 
+/// One parsed `*BackgroundLayout.txt`: canvas size and `(tile path, x, y)` placements.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundLayout {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<(String, u32, u32)>,
+}
+
+impl BackgroundLayout {
+    /// Parse a layout. A tile line is `<path> [fit] <x> <y>`; the `fit` token (retail: always
+    /// `fit`, meaning the composite is scaled to the screen) is optional. `default_size` is
+    /// used until a `resolution W H` line appears.
+    pub fn parse(text: &str, default_size: (u32, u32)) -> Self {
+        let mut width = default_size.0;
+        let mut height = default_size.1;
+        let mut tiles = Vec::new();
+        for raw_line in text.lines() {
+            let line = raw_line.split("//").next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("resolution") {
+                width = parts[1].parse().unwrap_or(default_size.0);
+                height = parts[2].parse().unwrap_or(default_size.1);
+            } else if parts.len() >= 3 {
+                let nums: Vec<u32> = parts[1..]
+                    .iter()
+                    .filter_map(|t| t.parse::<u32>().ok())
+                    .collect();
+                if nums.len() >= 2 {
+                    tiles.push((parts[0].to_string(), nums[0], nums[1]));
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            tiles,
+        }
+    }
+}
+
 /// Stitch the iconic 800x600 CS 1.6 menu background from `resource/BackgroundLayout.txt`
 /// and the 12 `resource/background/800_*_loading.tga` tiles.
 pub fn load_menu_background(vfs: &Vfs) -> Result<RgbaImageData, SchemeError> {
-    let layout = vfs.read_string_lossy("resource/BackgroundLayout.txt")?;
-    let mut width = 800u32;
-    let mut height = 600u32;
-    let mut tiles: Vec<(String, u32, u32)> = Vec::new();
+    stitch_menu_background(vfs, "resource/BackgroundLayout.txt", (800, 600))
+}
 
-    for raw_line in layout.lines() {
-        let line = raw_line.split("//").next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("resolution") {
-            width = parts[1].parse().unwrap_or(800);
-            height = parts[2].parse().unwrap_or(600);
-        } else if parts.len() >= 4 {
-            let x = parts[2].parse().unwrap_or(0);
-            let y = parts[3].parse().unwrap_or(0);
-            tiles.push((parts[0].to_string(), x, y));
-        }
+/// Largest canvas width kept for the HD composite; wider stitched canvases are scaled down
+/// (`fit`) so the 3840x1600 ultrawide layout does not upload a 24 MB texture.
+const HD_BACKGROUND_MAX_WIDTH: u32 = 1920;
+
+/// Retail layout choice (GameUI.dll `CBasePanel` 0x10007D10 / 0x1002F1D0): the `ModData` key
+/// `hd_background` (default `"0"`) equal to `"1"` selects `resource/HD_BackgroundLayout.txt`
+/// (3840x1600 `21_9_*` tiles, `fit`), anything else the classic 800x600
+/// `resource/BackgroundLayout.txt`. Window size plays no part in retail. The HD composite is
+/// scaled down to <= 1920 wide here purely to bound the texture upload (not a retail step).
+pub fn load_menu_background_hd(vfs: &Vfs, hd_background: bool) -> Result<RgbaImageData, SchemeError> {
+    if hd_background
+        && vfs.exists("resource/HD_BackgroundLayout.txt")
+        && let Ok(img) = stitch_menu_background(vfs, "resource/HD_BackgroundLayout.txt", (3840, 1600))
+    {
+        return Ok(fit_background(img, HD_BACKGROUND_MAX_WIDTH));
     }
+    load_menu_background(vfs)
+}
+
+fn fit_background(img: RgbaImageData, max_width: u32) -> RgbaImageData {
+    if img.width <= max_width || img.width == 0 || img.height == 0 {
+        return img;
+    }
+    let new_w = max_width;
+    let new_h = ((u64::from(img.height) * u64::from(new_w)) / u64::from(img.width)).max(1) as u32;
+    let Some(src) = image::RgbaImage::from_raw(img.width, img.height, img.rgba) else {
+        return RgbaImageData {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+    };
+    let out = image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Triangle);
+    RgbaImageData {
+        width: out.width(),
+        height: out.height(),
+        rgba: out.into_raw(),
+    }
+}
+
+fn stitch_menu_background(
+    vfs: &Vfs,
+    layout_path: &str,
+    default_size: (u32, u32),
+) -> Result<RgbaImageData, SchemeError> {
+    let layout = vfs.read_string_lossy(layout_path)?;
+    let BackgroundLayout {
+        width,
+        height,
+        tiles,
+    } = BackgroundLayout::parse(&layout, default_size);
 
     let mut canvas = vec![0u8; (width * height * 4) as usize];
     for px in canvas.as_chunks_mut::<4>().0 {
@@ -292,19 +369,29 @@ pub struct SkyboxTextures {
 impl SkyboxTextures {
     pub fn load(vfs: &Vfs, skyname: &str) -> Self {
         let mut loaded = Vec::with_capacity(6);
-        let effective_name = if vfs.exists(&format!("gfx/env/{skyname}ft.tga")) {
+        // Retail `hw.dll` `R_LoadSkys` (0x10251740) formats only `gfx/env/%s%s.tga` and
+        // `gfx/env/%s%s.bmp` (no underscore variants): `.tga` is the OpenGL path, `.bmp` is what
+        // the software path probes first. A sky whose first face cannot be loaded falls back to
+        // "desert". Accept either extension per face so `.bmp`-only skies (Half-Life's and
+        // `cstrike/gfx/env/*.bmp`) render.
+        let has_face = |name: &str, suffix: &str| {
+            vfs.exists(&format!("gfx/env/{name}{suffix}.tga"))
+                || vfs.exists(&format!("gfx/env/{name}{suffix}.bmp"))
+        };
+        let effective_name = if has_face(skyname, "ft") {
             skyname
         } else {
             "desert"
         };
 
         for suffix in SKYBOX_SUFFIXES {
-            let path = format!("gfx/env/{effective_name}{suffix}.tga");
-            let img = vfs
-                .read_bytes(&path)
-                .ok()
-                .and_then(|bytes| {
-                    image::load_from_memory_with_format(&bytes, ImageFormat::Tga).ok()
+            let img = [("tga", ImageFormat::Tga), ("bmp", ImageFormat::Bmp)]
+                .into_iter()
+                .find_map(|(ext, fmt)| {
+                    let bytes = vfs
+                        .read_bytes(&format!("gfx/env/{effective_name}{suffix}.{ext}"))
+                        .ok()?;
+                    image::load_from_memory_with_format(&bytes, fmt).ok()
                 })
                 .map(|dyn_img| {
                     let rgba = dyn_img.to_rgba8();
@@ -1281,6 +1368,118 @@ fn parse_f32_prop(props: &HashMap<String, String>, key: &str, default: f32) -> f
 mod tests {
     use super::*;
     use crate::vgui_scripts::TitlesTable;
+
+    fn solid_bmp(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Bmp).unwrap();
+        out.into_inner()
+    }
+
+    fn solid_tga(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Tga).unwrap();
+        out.into_inner()
+    }
+
+    fn tga_tile(rgb: [u8; 3]) -> Vec<u8> {
+        solid_tga(256, 256, rgb)
+    }
+
+    #[test]
+    fn gap_165_layout_parser_accepts_fit_token_and_resolution() {
+        let l = BackgroundLayout::parse(
+            "resolution	3840	1600
+
+resource/background/a.tga	fit	256	512
+resource/background/b.tga 7 9 // c
+",
+            (800, 600),
+        );
+        assert_eq!((l.width, l.height), (3840, 1600));
+        assert_eq!(
+            l.tiles,
+            vec![
+                ("resource/background/a.tga".to_string(), 256, 512),
+                ("resource/background/b.tga".to_string(), 7, 9)
+            ]
+        );
+    }
+
+    #[test]
+    fn gap_165_hd_background_key_selects_hd_layout_and_scales_to_fit() {
+        let classic = "resolution 800 600
+resource/background/c.tga fit 0 0
+";
+        let hd = "resolution 3840 1600
+resource/background/h.tga fit 0 0
+resource/background/h.tga fit 3584 1344
+";
+        let vfs = Vfs::from_memory(vec![
+            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
+            ("resource/HD_BackgroundLayout.txt".to_string(), hd.as_bytes().to_vec()),
+            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
+            ("resource/background/h.tga".to_string(), tga_tile([0, 0, 255])),
+        ]);
+        // `hd_background` 0 (the retail default) keeps the classic 4:3 composite at any size.
+        let wide = load_menu_background_hd(&vfs, false).unwrap();
+        assert_eq!((wide.width, wide.height), (800, 600));
+        assert_eq!(&wide.rgba[..3], &[255, 0, 0]);
+        // `hd_background 1` uses the HD layout, scaled to at most 1920 wide (2.4:1).
+        let uw = load_menu_background_hd(&vfs, true).unwrap();
+        assert_eq!((uw.width, uw.height), (1920, 800));
+        assert!(uw.rgba[2] > 200 && uw.rgba[0] < 40, "first HD tile is blue: {:?}", &uw.rgba[..4]);
+        // No HD file installed: falls back to classic.
+        let only_classic = Vfs::from_memory(vec![
+            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
+            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
+        ]);
+        let fb = load_menu_background_hd(&only_classic, true).unwrap();
+        assert_eq!((fb.width, fb.height), (800, 600));
+    }
+
+    #[test]
+    fn gap_249_bmp_only_skybox_loads_every_face() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/morningdew{s}.bmp"), solid_bmp(8, 8, [10, 20, 30])));
+        }
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "morningdew");
+        assert_eq!(sky.skyname, "morningdew");
+        for (i, f) in sky.faces.iter().enumerate() {
+            assert_eq!((f.width, f.height), (8, 8), "face {i} must be the BMP, not the 4x4 fallback");
+            assert_eq!(&f.rgba[..4], &[10, 20, 30, 255]);
+        }
+    }
+
+    #[test]
+    fn gap_249_tga_wins_over_bmp_and_mixed_faces_load() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/mix{s}.bmp"), solid_bmp(8, 8, [1, 2, 3])));
+        }
+        files.push(("gfx/env/mixft.tga".to_string(), solid_tga(16, 16, [200, 100, 50])));
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "mix");
+        // SKYBOX_SUFFIXES = rt bk lf ft up dn -> ft is index 3.
+        assert_eq!((sky.faces[3].width, sky.faces[3].rgba[0]), (16, 200));
+        assert_eq!((sky.faces[0].width, sky.faces[0].rgba[0]), (8, 1));
+    }
+
+    #[test]
+    fn gap_249_missing_sky_falls_back_to_desert_and_underscore_names_are_not_retail() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/desert{s}.bmp"), solid_bmp(4, 4, [9, 9, 9])));
+            // Retail hw.dll only formats `gfx/env/%s%s.{tga,bmp}`: `foo_ft` is never probed.
+            files.push((format!("gfx/env/foo_{s}.bmp"), solid_bmp(8, 8, [7, 7, 7])));
+        }
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "foo");
+        assert_eq!(sky.skyname, "desert");
+    }
 
     #[test]
     fn parses_scheme_colors_borders_and_base_settings() {

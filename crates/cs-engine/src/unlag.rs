@@ -12,10 +12,19 @@
 //! `frame.rs`). The latency is the average round trip of the acknowledged updates
 //! (`SV_CalcClientTime`, `sv_unlagsamples` of them).
 //!
+//! Checked against the retail engine (hw.dll build 10210, `SV_SetupMove` at `0x1021E400`,
+//! read 2026-11-28): it rewinds the origin and the absolute box (`absmin`, `absmax`) of each
+//! player and links the edict, and nothing else: no `mins`/`maxs`, `angles`, `sequence`,
+//! `gaitsequence`, `frame`, `animtime`, `controller`, `blending` or `gamestate`, so the hull and
+//! the hitbox pose a rewound player is traced with are the current ones, moved to the rewound
+//! origin. The frame it rewinds from is the first one whose send time is strictly before the
+//! target time (`target > sent_at`).
+//!
 //! Differences, kept on purpose:
 //! - `pfnAllowLagCompensation` of the game does not exist here; the game always allows it.
-//! - The target time is computed in `f64` (the original's `REHLDS_FIXES` branch); the latency
-//!   and the interpolation time are `f32` values as in the original.
+//! - The target time is the retail's (hw.dll `0x1021E400`): the `f64` sum narrowed to `f32`
+//!   before the `min` with the real time; the latency and the interpolation time are `f32`
+//!   values as in the original, and so are the pings of `SV_CalcClientTime` (`0x1021C3D0`).
 //! - A moved player is put back when the game left it where the rewind put it; the original
 //!   checks the same (`initial_correction_org`) but only when the shooter is still active, this
 //!   always restores, so a shooter dropped by its own command leaves nobody displaced.
@@ -159,9 +168,11 @@ impl<G: GameDll> Server<G> {
         if message_interval > f64::from(interp) {
             interp = message_interval as f32;
         }
-        let target = self.real_time - f64::from(latency) - f64::from(interp)
-            + f64::from(self.unlag_cvar("sv_unlagpush"));
-        target.min(self.real_time)
+        // `fmin(realtime, (float)(realtime - latency - interp + sv_unlagpush))` (hw.dll
+        // `SV_SetupMove` `0x1021E61D`): the sum is narrowed to a float before the `min`.
+        let target = (self.real_time - f64::from(latency) - f64::from(interp)
+            + f64::from(self.unlag_cvar("sv_unlagpush"))) as f32;
+        f64::from(target).min(self.real_time)
     }
 
     /// `SV_FindUnlagFrames` with `SV_FlagNonInterpolatedPlayers`: walks the frames sent to

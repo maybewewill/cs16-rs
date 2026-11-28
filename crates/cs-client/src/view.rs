@@ -15,6 +15,7 @@ use cs_assets::materials::{MaterialTable, SurfaceMaterial};
 use cs_assets::mdl::{MdlSeqEvent, StudioModel, studio_sequence_linear_movements};
 use cs_assets::spr::GoldSrcSprite;
 use cs_clientcore::cvars::ClientCvars;
+use cs_proto48::tempent::TempEffect;
 use cs_clientcore::entities::ef;
 use cs_clientcore::events::{BulletType, EventFx, FiredEvent, ViewAnim};
 use cs_clientcore::hud::{CorpseRecord, CustomDecalInfo, evaluate_lightstyles};
@@ -31,7 +32,6 @@ use cs_pm::pm::consts::{
     CHAR_TEX_COMPUTER, CHAR_TEX_CONCRETE, CHAR_TEX_DIRT, CHAR_TEX_GRATE, CHAR_TEX_METAL,
     CHAR_TEX_SLOSH, CHAR_TEX_SNOW, CHAR_TEX_TILE, CHAR_TEX_VENT, CHAR_TEX_WOOD,
 };
-use cs_proto48::tempent::TempEffect;
 use cs_transport::PacketTransport;
 use cs_vfs::Vfs;
 use glam::Vec3;
@@ -70,8 +70,6 @@ fn goldsrc_max_edicts(max_clients: u8) -> usize {
     (900 + 15 * (clients - 1)).clamp(DEFAULT_MAX_EDICTS, 2048)
 }
 
-/// A tracer or beam lives this long when the message gives no time of its own.
-const TRACER_LIFE: f64 = 0.12;
 /// Beams and glows kept at once.
 const MAX_ACTIVE_FX: usize = 256;
 /// Retail CS 1.6 additive muzzleflash sprites (`sprites/muzzleflash1..4.spr`).
@@ -232,6 +230,8 @@ pub struct ViewInputs {
     pub cl_lw: bool,
     /// `cl_corpsestay`: seconds dead `ClCorpse` bodies remain before fading out (default `600.0`).
     pub corpsestay: f32,
+    /// The retail `tracer*` cvars (`TE_TRACER`).
+    pub tracer: crate::render::particles::TracerParams,
 }
 
 impl Default for ViewInputs {
@@ -261,6 +261,7 @@ impl Default for ViewInputs {
             predicted_view_anims: Vec::new(),
             cl_lw: true,
             corpsestay: 600.0,
+            tracer: crate::render::particles::TracerParams::default(),
         }
     }
 }
@@ -443,13 +444,13 @@ impl FrameView {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ActiveBeam {
-    die: f64,
-    start: Vec3,
-    end: Vec3,
-    width: f32,
-    color: [f32; 4],
+/// What a beam endpoint lookup needs of the frame.
+struct BeamPointCtx<'a> {
+    positions: &'a [Option<Vec3>],
+    scene_entities: &'a [RenderEntity],
+    local: Option<u16>,
+    eye: Vec3,
+    entity_time: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -864,7 +865,6 @@ pub struct ViewBuilder {
     client_models: Vec<String>,
     brush_bounds: Vec<(Vec3, Vec3)>,
     names: Rc<RefCell<BTreeMap<u16, String>>>,
-    beams: Vec<ActiveBeam>,
     glows: Vec<ActiveGlow>,
     dlights: DLightPool,
     particles: ParticleSystem,
@@ -1290,7 +1290,6 @@ impl ViewBuilder {
             client_models: Vec::new(),
             brush_bounds: Vec::new(),
             names: Rc::new(RefCell::new(BTreeMap::new())),
-            beams: Vec::new(),
             glows: Vec::new(),
             dlights: DLightPool::default(),
             particles: ParticleSystem::new(),
@@ -1378,7 +1377,6 @@ impl ViewBuilder {
 
     /// Drops per-map scene state on map change (`changelevel`).
     pub fn reset_map(&mut self) {
-        self.beams.clear();
         self.glows.clear();
         self.dlights.clear();
         self.particles.clear();
@@ -2236,7 +2234,7 @@ impl ViewBuilder {
                 }
             }
             if e.kind == EntityKind::Beam {
-                self.push_beam_entity(e, now);
+                // Drawn after the loop, once every entity position is known (`ET_BEAM` endpoints).
                 continue;
             }
             if using_view_entity {
@@ -2385,11 +2383,21 @@ impl ViewBuilder {
 
         // Effects that are not entries of the pool (O(1) flat position lookup).
         let positions = &out.entity_positions;
-        let pos_lookup = |id: u16| positions.get(usize::from(id)).copied().flatten();
+        self.beam_sys.set_tracer_params(inputs.tracer);
         for effect in fx.tempents.take_effects() {
             match effect {
                 RenderEffect::TextMessage(msg) => fx.hud.push_te_text_message(msg, now),
-                other => self.take_effect(other, now, &pos_lookup),
+                RenderEffect::Beam { time, effect } => {
+                    let ctx = BeamPointCtx {
+                        positions,
+                        scene_entities: &out.scene.entities,
+                        local: local_number,
+                        eye,
+                        entity_time,
+                    };
+                    self.spawn_beam_effect(&ctx, time.max(now - 0.1), &effect);
+                }
+                other => self.take_effect(other, now),
             }
         }
         fx.hud.prune_te_text_messages(now);
@@ -2414,13 +2422,21 @@ impl ViewBuilder {
                 scale: if splash.on_water { 0.22 } else { 0.12 },
             });
         }
-        self.beam_sys.step(now, &pos_lookup);
+        {
+            let ctx = BeamPointCtx {
+                positions: &out.entity_positions,
+                scene_entities: &out.scene.entities,
+                local: local_number,
+                eye,
+                entity_time,
+            };
+            let mut sys = std::mem::take(&mut self.beam_sys);
+            sys.step(now, &mut |e, a| self.beam_point(&ctx, e, a));
+            self.beam_sys = sys;
+        }
         self.emit_weather_splashes(out, now, entity_time);
         self.emit_wall_puffs(out, now, entity_time);
-        self.beams.retain(|b| b.die > now);
         self.glows.retain(|g| g.die > now);
-        let overflow = self.beams.len().saturating_sub(MAX_ACTIVE_FX);
-        self.beams.drain(..overflow);
         let overflow = self.glows.len().saturating_sub(MAX_ACTIVE_FX);
         self.glows.drain(..overflow);
 
@@ -2474,13 +2490,23 @@ impl ViewBuilder {
             added_tempent_client_model = true;
         }
 
-        out.beams.extend(self.beams.iter().map(|b| FxBeam {
-            start: b.start,
-            end: b.end,
-            width: b.width,
-            color: b.color,
-            additive: true,
-        }));
+        let mut entity_beams = Vec::new();
+        for e in emitted.entities.iter().filter(|e| e.kind == EntityKind::Beam) {
+            let ctx = BeamPointCtx {
+                positions: &out.entity_positions,
+                scene_entities: &out.scene.entities,
+                local: local_number,
+                eye,
+                entity_time,
+            };
+            crate::render::beam_geom::entity_beam_fx(
+                e,
+                &mut |ent, att| self.beam_point(&ctx, ent, att),
+                inputs.now,
+                &mut entity_beams,
+            );
+        }
+        out.beams.append(&mut entity_beams);
         self.beam_sys.emit_fx(now, &mut out.beams);
         out.points.extend(self.glows.iter().map(|g| {
             let fade = ((g.die - now) / 0.25).clamp(0.0, 1.0) as f32;
@@ -3116,13 +3142,7 @@ impl ViewBuilder {
                     _ => [0.85, 0.85, 0.85, 0.9],
                 };
                 for (a, b) in EDGES {
-                    beams.push(FxBeam {
-                        start: corners[a],
-                        end: corners[b],
-                        width: 0.9,
-                        color,
-                        additive: true,
-                    });
+                    beams.push(FxBeam::flat(corners[a], corners[b], 0.9, color, true));
                 }
             }
         }
@@ -3243,6 +3263,46 @@ impl ViewBuilder {
         let side = if vm.right_hand { 1.0 } else { -1.0 };
         let att_side = if attachment == 1 { -side } else { side };
         eye + fwd * 24.0 + right * (6.0 * att_side) - up * 4.0
+    }
+
+    /// World position of attachment `attachment` (`0..4`) of a posed studio entity
+    /// (`ent->attachment[]`), `None` when its model has no such attachment.
+    fn entity_attachment_world(
+        &mut self,
+        r: &RenderEntity,
+        attachment: usize,
+        entity_time: f32,
+    ) -> Option<Vec3> {
+        self.vfs.as_ref()?;
+        let path = self.models.get(r.model).map(|e| e.name.clone())?;
+        let mdl = self.load_studio_model_cached(&path)?;
+        if mdl.sequences.is_empty() || attachment >= mdl.attachments.len().min(4) {
+            return None;
+        }
+        let seq_idx = (r.sequence.max(0) as usize).min(mdl.sequences.len() - 1);
+        let seq = &mdl.sequences[seq_idx];
+        let frame = studio_frame(
+            r.frame,
+            r.animtime,
+            r.framerate,
+            entity_time,
+            seq.fps,
+            seq.num_frames,
+            (seq.flags & STUDIO_LOOPING) != 0,
+        );
+        let bones = mdl.evaluate_bones_full(&cs_assets::mdl::BoneEvalParams {
+            sequence: seq_idx,
+            frame,
+            loop_anim: (seq.flags & STUDIO_LOOPING) != 0,
+            blending: r.blending,
+            controller: r.controllers,
+            mouth: r.mouth,
+            prev_sequence: None,
+            gait: None,
+        });
+        let ent_mat = crate::render::scene::studio_matrix(r.origin, r.angles, r.scale, r.player);
+        let pos = mdl.evaluate_attachments(ent_mat, &bones)[attachment];
+        pos.is_finite().then_some(pos)
     }
 
     fn resolve_third_person_muzzle_pos(
@@ -3824,65 +3884,37 @@ impl ViewBuilder {
         }
     }
 
-    /// A `ET_BEAM` entity: `origin` is where it starts and `angles` where it ends
-    /// (`CBeam::SetEndPos`, assumption: the layout of the original game's `beam.cpp`).
-    fn push_beam_entity(&mut self, e: &VisibleEntity, now: f64) {
-        let amt = f32::from(e.renderamt) / 255.0;
-        let c = e.rendercolor;
-        self.beams.push(ActiveBeam {
-            die: now + 0.0001,
-            start: e.origin,
-            end: e.state.angles,
-            width: (e.state.scale * 0.25).max(1.0),
-            color: [
-                f32::from(c[0]) / 255.0,
-                f32::from(c[1]) / 255.0,
-                f32::from(c[2]) / 255.0,
-                amt.max(0.05),
-            ],
-        });
+    /// Where a beam endpoint `(entity, attachment)` is (`sub_101EA7B0`): attachment `1..=4` of the
+    /// entity's posed model, attachment `0` its origin, or the view origin for the local player.
+    fn beam_point(&mut self, ctx: &BeamPointCtx<'_>, entity: u16, attachment: u8) -> Option<Vec3> {
+        let entity_time = ctx.entity_time;
+        let scene_entities = ctx.scene_entities;
+        crate::render::beam_geom::beam_endpoint(
+            ctx.positions,
+            ctx.local,
+            ctx.eye,
+            entity,
+            attachment,
+            &mut |ent, att| {
+                let r = scene_entities.iter().find(|r| r.index == ent)?;
+                self.entity_attachment_world(r, usize::from(att - 1), entity_time)
+            },
+        )
     }
 
-    fn take_effect(
-        &mut self,
-        effect: RenderEffect,
-        now: f64,
-        entity_pos: &dyn Fn(u16) -> Option<Vec3>,
-    ) {
+    /// Hands a `TE_BEAM*` / `TE_TRACER` to `BeamSystem`, the single owner of beams and tracers
+    /// (GAP-152 removed the second, untextured copy that drew every `TE_BEAMPOINTS` /
+    /// `TE_TRACER` twice).
+    fn spawn_beam_effect(&mut self, ctx: &BeamPointCtx<'_>, time: f64, effect: &TempEffect) {
+        let mut sys = std::mem::take(&mut self.beam_sys);
+        sys.spawn_from_temp_effect(time, effect, &mut |e, a| self.beam_point(ctx, e, a));
+        self.beam_sys = sys;
+    }
+
+    fn take_effect(&mut self, effect: RenderEffect, now: f64) {
         match effect {
-            RenderEffect::Beam { time, effect } => {
-                self.beam_sys
-                    .spawn_from_temp_effect(time.max(now - 0.1), &effect, entity_pos);
-                match effect {
-                    TempEffect::BeamPoints { start, end, beam } => {
-                        let life = if beam.life == 0 {
-                            TRACER_LIFE
-                        } else {
-                            f64::from(beam.life) * 0.1
-                        };
-                        self.beams.push(ActiveBeam {
-                            die: time.max(now - life) + life,
-                            start,
-                            end,
-                            width: (f32::from(beam.width) * 0.1).max(0.5),
-                            color: [
-                                f32::from(beam.color[0]) / 255.0,
-                                f32::from(beam.color[1]) / 255.0,
-                                f32::from(beam.color[2]) / 255.0,
-                                f32::from(beam.brightness) / 255.0,
-                            ],
-                        });
-                    }
-                    TempEffect::Tracer { start, end } => self.beams.push(ActiveBeam {
-                        die: time + TRACER_LIFE,
-                        start,
-                        end,
-                        width: 0.7,
-                        color: [1.0, 0.88, 0.45, 0.75],
-                    }),
-                    _ => {}
-                }
-            }
+            // Handled by `spawn_beam_effect` (it needs the entity table).
+            RenderEffect::Beam { .. } => {}
             RenderEffect::Light(l) => {
                 let origin = l.origin;
                 let radius = l.radius;
@@ -4133,6 +4165,7 @@ fn surface_material_to_char(mat: SurfaceMaterial) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cs_proto48::tempent::TempEffect;
 
     use std::cell::Cell;
     use std::collections::VecDeque;
@@ -7071,5 +7104,70 @@ mod gap_141_conveyor_tests {
         assert_eq!(conveyor_scroll_speed([1, 0x07, 0x80]), -120.0);
         assert_eq!(conveyor_scroll_speed([0, 0, 0]), 0.0);
         assert_eq!(conveyor_scroll_speed([0, 0, 8]), 0.5);
+    }
+}
+
+#[cfg(test)]
+mod gap_152_view_tests {
+    use super::*;
+    use crate::render::fx_renderer::FxTex;
+    use cs_proto48::tempent::{BeamParams, TempEffect};
+
+    fn beam_params() -> BeamParams {
+        BeamParams {
+            sprite: 7,
+            start_frame: 0,
+            frame_rate: 0,
+            life: 10,
+            width: 20,
+            noise: 0,
+            color: [255, 128, 0],
+            brightness: 200,
+            speed: 10,
+        }
+    }
+
+    #[test]
+    fn gap_152_te_beampoints_and_te_tracer_are_emitted_once_and_textured() {
+        let mut vb = ViewBuilder::new();
+        let ctx = BeamPointCtx {
+            positions: &[],
+            scene_entities: &[],
+            local: None,
+            eye: Vec3::ZERO,
+            entity_time: 1.0,
+        };
+        vb.spawn_beam_effect(
+            &ctx,
+            1.0,
+            &TempEffect::BeamPoints {
+                start: Vec3::ZERO,
+                end: Vec3::new(200.0, 0.0, 0.0),
+                beam: beam_params(),
+            },
+        );
+        let mut out = Vec::new();
+        vb.beam_sys.emit_fx(1.0, &mut out);
+        // One straight beam: one ribbon, textured with the message's sprite, additive, 2 units
+        // wide (`width 20` tenths), no second untextured copy.
+        assert_eq!(out.len(), 1, "TE_BEAMPOINTS must be drawn exactly once");
+        assert_eq!(out[0].tex, FxTex::Model(7));
+        assert!(out[0].additive);
+        assert!((out[0].width - 2.0).abs() < 1e-6);
+        assert!((out[0].color[3] - 200.0 / 255.0).abs() < 1e-6);
+
+        vb.beam_sys.clear();
+        vb.spawn_beam_effect(
+            &ctx,
+            1.0,
+            &TempEffect::Tracer {
+                start: Vec3::ZERO,
+                end: Vec3::new(1000.0, 0.0, 0.0),
+            },
+        );
+        out.clear();
+        vb.beam_sys.emit_fx(1.0, &mut out);
+        assert_eq!(out.len(), 1, "TE_TRACER must be drawn exactly once");
+        assert_eq!(out[0].tex, FxTex::Dot);
     }
 }

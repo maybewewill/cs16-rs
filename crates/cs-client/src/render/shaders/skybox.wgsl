@@ -56,10 +56,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let steps = vec3<f32>(31.0, 63.0, 31.0);
         rgb = clamp(floor(rgb * steps + vec3<f32>(d)) / steps, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    if u.fog_color_density.w > 0.0 {
-        let horizon = 1.0 - abs(normalize(in.world_dir).z);
-        let f = clamp(u.fog_color_density.w * 2048.0 * horizon, 0.0, 0.9);
-        rgb = mix(rgb, u.fog_color_density.rgb, f);
-    }
+    // Retail never fogs the sky box (the client's `FogParams(density, 0)` leaves `iFogSkybox`
+    // off and the sky draw runs with `GL_FOG` disabled), so no horizon haze here.
     return vec4<f32>(rgb, 1.0);
 }

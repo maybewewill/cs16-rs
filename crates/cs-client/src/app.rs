@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use cs_assets::bsp::BspMap;
 use cs_assets::demo_pack::{DEMO_MAP_NAME, build_instant_demo_pack};
-use cs_assets::scheme::{LocalizationTable, SkyboxTextures, VguiColors, load_menu_background};
+use cs_assets::scheme::{
+    LocalizationTable, SkyboxTextures, VguiColors, load_menu_background_hd,
+};
 use cs_assets::vgui_scripts::TitlesTable;
 use cs_clientcore::hud::{DeathNotice, HudState, VguiMenuState};
 use cs_clientcore::{ConnState, ConsoleCommand, SoundCommand, ViewAngleUpdate};
@@ -50,7 +52,7 @@ use cs_client::ui::hud::{
     PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
 };
 use cs_client::ui::hud_extras::{
-    OverviewMapTex, WeaponBucketSound, WeaponBucketState, draw_overview_map,
+    OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
 };
 use cs_client::ui::main_menu::{MainMenuRenderCtx, MainMenuUi};
 use cs_client::ui::mod_hud::{draw_mod_approval_prompt, draw_mod_hud};
@@ -119,6 +121,24 @@ pub struct LaunchConfig {
     pub record_dir: Option<PathBuf>,
     pub record_frames: u32,
     pub record_fps: f32,
+    /// `-fullscreen` / `-windowed`: overrides the saved `fullscreen` cvar.
+    pub fullscreen: Option<bool>,
+    /// `-game <name|dir>`.
+    pub game: Option<String>,
+    /// `-nosound`: no audio device is opened.
+    pub no_sound: bool,
+    /// `-freq <hz>`: fullscreen refresh rate request.
+    pub freq: Option<u32>,
+    /// `-dev`: `developer 1`.
+    pub developer: bool,
+    /// `-nomousegrab`: never grab/hide the OS cursor (raw mouse look still works).
+    pub no_mouse_grab: bool,
+    /// `-noforcemaccel` / `-noforcemspd` / `-noforcemparms`: retail flags that stop the engine
+    /// from rewriting the OS pointer acceleration/speed/parameters. This client never touches
+    /// the OS pointer settings, so they are accepted and recorded only.
+    pub no_force_maccel: bool,
+    pub no_force_mspd: bool,
+    pub no_force_mparms: bool,
 }
 
 impl Default for LaunchConfig {
@@ -139,6 +159,15 @@ impl Default for LaunchConfig {
             record_dir: None,
             record_frames: 0,
             record_fps: 24.0,
+            fullscreen: None,
+            game: None,
+            no_sound: false,
+            freq: None,
+            developer: false,
+            no_mouse_grab: false,
+            no_force_maccel: false,
+            no_force_mspd: false,
+            no_force_mparms: false,
         }
     }
 }
@@ -167,9 +196,95 @@ struct HudFeeds {
     menu_since: Option<(f64, String)>,
     motd_shown: bool,
     motd_open: bool,
+    /// `CHud::m_flShotTime`: when the end-of-map `hud_takesshots` snapshot is due.
+    shot_time: Option<f64>,
+    shot_taken: bool,
 }
 
 impl HudFeeds {
+    /// `hud_takesshots`: once the map's intermission starts, wait one second and take exactly one
+    /// `snapshot` (`CHud::Think`: `m_flShotTime = time + 1.0`). Returns `true` when it is due.
+    fn intermission_shot_due(&mut self, intermission: bool, enabled: bool, now: f64) -> bool {
+        if !intermission {
+            self.shot_time = None;
+            self.shot_taken = false;
+            return false;
+        }
+        if !enabled || self.shot_taken {
+            return false;
+        }
+        match self.shot_time {
+            None => {
+                self.shot_time = Some(now + 1.0);
+                false
+            }
+            Some(t) if now >= t => {
+                self.shot_time = None;
+                self.shot_taken = true;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Moves the HUD's pickup queues into the timed history cards (`CHudHistory::AddToHistory`);
+    /// each card lives `life` seconds (`hud_drawhistory_time`, retail default `5`).
+    fn absorb_pickups(&mut self, hud: &mut HudState, now: f64, life: f64) {
+        for wid in hud.weapon_pickups.drain(..) {
+            let empty = matches!(hud.clips.get(&wid), Some(&0))
+                && hud.weapons.get(&wid).is_some_and(|w| {
+                    w.ammo1_type != 255
+                        && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
+                });
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
+            ) {
+                existing.kind = PickupKind::Weapon {
+                    weapon_id: wid,
+                    empty,
+                };
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Weapon {
+                        weapon_id: wid,
+                        empty,
+                    },
+                    end_time: now + life,
+                });
+            }
+        }
+        for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id),
+            ) {
+                existing.kind = PickupKind::Ammo { ammo_id, amount };
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Ammo { ammo_id, amount },
+                    end_time: now + life,
+                });
+            }
+        }
+        for classname in hud.item_pickups.drain(..) {
+            if let Some(existing) = self.pickups.iter_mut().find(
+                |e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname),
+            ) {
+                existing.end_time = now + life;
+            } else {
+                self.pickups.push(PickupHistoryEntry {
+                    kind: PickupKind::Item { classname },
+                    end_time: now + life,
+                });
+            }
+        }
+        if self.pickups.len() > 12 {
+            let excess = self.pickups.len() - 12;
+            self.pickups.drain(..excess);
+        }
+    }
+
     fn expire(&mut self, now: f64, feed_life: f64, chat_life: f64, center_life: f64) {
         if feed_life <= 0.0 {
             self.deaths.clear();
@@ -199,6 +314,7 @@ pub struct Cs16App {
     vfs: Option<Vfs>,
     available_maps: Vec<String>,
     cvars: CVarRegistry,
+    fog_sync: cs_client::render::fog::FogSync,
     palette: VguiPalette,
     loc: Option<LocalizationTable>,
     audio: AudioEngine,
@@ -254,6 +370,8 @@ pub struct Cs16App {
     weapon_buckets: WeaponBucketState,
     titles: TitlesTable,
     overview_tex: Option<OverviewMapTex>,
+    /// `gfx.wad`'s `PAUSED` picture: not tried yet / tried and absent / loaded.
+    paused_plaque: Option<Option<PausedPlaque>>,
     overview_map_name: String,
     scoreboard_toggled: bool,
     startup_ui_applied: bool,
@@ -316,7 +434,7 @@ impl Cs16App {
             .map(|p| p.display().to_string())
             .or_else(|| std::env::var("CS16_GAMEDIR").ok())
             .unwrap_or_default();
-        let (vfs, available_maps, palette, loc, setup_error) = if launch.demo {
+        let (mut vfs, mut available_maps, mut palette, mut loc, setup_error) = if launch.demo {
             let t0 = Instant::now();
             let pack = build_instant_demo_pack();
             let vfs = match Vfs::discover(launch.gamedir.as_deref(), vfs_cfg) {
@@ -391,6 +509,25 @@ impl Cs16App {
             }
         };
 
+        // `-game <mod>`: switch the mounted game directory (`<root>/<mod>`), then re-read what
+        // depends on it. A path given to `-game` was already taken as the root directory.
+        if let (Some(v), Some(game)) = (vfs.as_mut(), launch.game.as_deref())
+            && !Path::new(game).is_dir()
+        {
+            match v.set_game_dir(game) {
+                Ok(()) => {
+                    available_maps = v.list_maps();
+                    palette = VguiPalette::from(VguiColors::load(v));
+                    loc = Some(LocalizationTable::load_language(
+                        v,
+                        cvars.get_str("cl_language"),
+                    ));
+                    cvars.info(format!("Game directory: {game}"));
+                }
+                Err(e) => cvars.warn(format!("-game {game}: {e}; staying in {}", v.game_dir())),
+            }
+        }
+
         let mut console_ui = ConsoleUi::default();
         if launch.open_console {
             console_ui.open();
@@ -400,6 +537,14 @@ impl Cs16App {
         // `autoexec.cfg` -> `userconfig.cfg`) from VFS + user config path, recursively
         // processing `EngineAction::ExecFile`.
         exec_startup_config_chain(&mut cvars, vfs.as_ref(), &config_path);
+        // Retail command-line flags override what `config.cfg` restored.
+        if let Some(fullscreen) = launch.fullscreen {
+            cvars.set("fullscreen", if fullscreen { "1" } else { "0" });
+        }
+        if launch.developer {
+            cvars.set("developer", "1");
+        }
+
         cvars.clear_dirty();
 
         let mut menu_ui = MainMenuUi::default();
@@ -418,7 +563,11 @@ impl Cs16App {
             titles = TitlesTable::load(v);
         }
 
-        let mut audio = AudioEngine::new();
+        let mut audio = if launch.no_sound {
+            AudioEngine::new_muted()
+        } else {
+            AudioEngine::new()
+        };
         if let Some(v) = &vfs {
             audio.load_sentences(v);
         }
@@ -432,6 +581,7 @@ impl Cs16App {
             vfs,
             available_maps,
             cvars,
+            fog_sync: cs_client::render::fog::FogSync::default(),
             palette,
             loc,
             audio,
@@ -484,6 +634,7 @@ impl Cs16App {
             weapon_buckets: WeaponBucketState::default(),
             titles,
             overview_tex: None,
+            paused_plaque: None,
             overview_map_name: String::new(),
             scoreboard_toggled: false,
             startup_ui_applied: false,
@@ -541,7 +692,8 @@ impl Cs16App {
         if let Some(rt) = &mut self.runtime {
             apply_vgui2_theme(&rt.egui_ctx, palette);
             install_scheme_fonts_into_egui(&rt.egui_ctx, &vfs, &self.vgui_rt.scheme_fonts);
-            rt.bg_texture = load_menu_background(&vfs).ok().map(|img| {
+            let hd_bg = self.cvars.get_str("hd_background").trim() == "1";
+            rt.bg_texture = load_menu_background_hd(&vfs, hd_bg).ok().map(|img| {
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
                     [img.width as usize, img.height as usize],
                     &img.rgba,
@@ -826,6 +978,28 @@ impl Cs16App {
         self.is_in_game() && !self.any_modal_open()
     }
 
+    /// `snapshot` / `screenshot` (F5): the next free `<map>NNNN.bmp` in the game directory
+    /// (retail `hw.dll` `"%s%04d.bmp"`), or the explicit path the command was given.
+    fn queue_snapshot(&mut self, custom_path: Option<String>) {
+        let path = custom_path.map(PathBuf::from).unwrap_or_else(|| {
+            let map = self
+                .session
+                .loaded_map()
+                .map(str::to_string)
+                .unwrap_or_else(|| "Snapshot".to_string());
+            let dir = self
+                .vfs
+                .as_ref()
+                .map(|v| v.root().join("cstrike"))
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(|| PathBuf::from("."));
+            next_snapshot_path(&dir, &map)
+        });
+        self.cvars
+            .info(format!("Wrote {}", path.display()));
+        self.pending_screenshot = Some(path);
+    }
+
     fn sync_cursor_capture(&mut self) {
         let want = self.wants_mouse_capture();
         if let Some(rt) = &mut self.runtime
@@ -833,11 +1007,19 @@ impl Cs16App {
         {
             if let Some(win) = &rt.window {
                 if want {
-                    let grabbed = win
-                        .set_cursor_grab(CursorGrabMode::Locked)
-                        .or_else(|_| win.set_cursor_grab(CursorGrabMode::Confined));
+                    // `-nomousegrab`: raw mouse look keeps working but the OS cursor is neither
+                    // locked nor hidden.
+                    let no_grab = self.launch.no_mouse_grab;
+                    let grabbed = if no_grab {
+                        Ok(())
+                    } else {
+                        win.set_cursor_grab(CursorGrabMode::Locked)
+                            .or_else(|_| win.set_cursor_grab(CursorGrabMode::Confined))
+                    };
                     if grabbed.is_ok() {
-                        win.set_cursor_visible(false);
+                        if !no_grab {
+                            win.set_cursor_visible(false);
+                        }
                         rt.cursor_captured = true;
                     }
                 } else {
@@ -1334,8 +1516,12 @@ impl Cs16App {
         let names = self.session.player_names();
         let mute_enemy = self.cvars.get_bool("cl_mute_enemy_team");
         let local_slot1 = self.session.local_slot().map(|s| s + 1);
+        let pickup_life =
+            f64::from(finite_or(self.cvars.get_f32("hud_drawhistory_time"), 5.0).clamp(0.0, 600.0));
         let feeds = &mut self.feeds;
+        let mut intermission = false;
         let _ = self.session.with_hud_mut(|hud| {
+            intermission = hud.intermission;
             let local_team = local_slot1
                 .and_then(|s| hud.players.get(&s))
                 .map(|p| p.team.as_str())
@@ -1362,59 +1548,7 @@ impl Cs16App {
                 feeds.last_hud_resets = hud.hud_resets;
                 feeds.pickups.clear();
             }
-            for wid in hud.weapon_pickups.drain(..) {
-                let empty = matches!(hud.clips.get(&wid), Some(&0))
-                    && hud.weapons.get(&wid).is_some_and(|w| {
-                        w.ammo1_type != 255
-                            && hud.ammo.get(&w.ammo1_type).copied().unwrap_or(0) == 0
-                    });
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(e.kind, PickupKind::Weapon { weapon_id, .. } if weapon_id == wid),
-                ) {
-                    existing.kind = PickupKind::Weapon {
-                        weapon_id: wid,
-                        empty,
-                    };
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Weapon {
-                            weapon_id: wid,
-                            empty,
-                        },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            for (ammo_id, amount) in hud.ammo_pickups.drain(..) {
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(e.kind, PickupKind::Ammo { ammo_id: id, .. } if id == ammo_id),
-                ) {
-                    existing.kind = PickupKind::Ammo { ammo_id, amount };
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Ammo { ammo_id, amount },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            for classname in hud.item_pickups.drain(..) {
-                if let Some(existing) = feeds.pickups.iter_mut().find(
-                    |e| matches!(&e.kind, PickupKind::Item { classname: c } if c == &classname),
-                ) {
-                    existing.end_time = now + 5.0;
-                } else {
-                    feeds.pickups.push(PickupHistoryEntry {
-                        kind: PickupKind::Item { classname },
-                        end_time: now + 5.0,
-                    });
-                }
-            }
-            if feeds.pickups.len() > 12 {
-                let excess = feeds.pickups.len() - 12;
-                feeds.pickups.drain(..excess);
-            }
+            feeds.absorb_pickups(hud, now, pickup_life);
             let mut got_dest4 = false;
             for line in hud.text.drain(..) {
                 let is_chat = line.dest == 3 || line.dest == 5;
@@ -1486,6 +1620,13 @@ impl Cs16App {
                 hud.menu = None;
             }
         });
+        let takes_shots = self.cvars.get_bool("hud_takesshots");
+        if self
+            .feeds
+            .intermission_shot_due(intermission, takes_shots, now)
+        {
+            self.queue_snapshot(None);
+        }
         trim_feed(&mut self.feeds.deaths);
         trim_feed(&mut self.feeds.chat);
         trim_feed(&mut self.feeds.notify);
@@ -1571,8 +1712,8 @@ impl Cs16App {
                             self.session.with_hud_mut(|h| h.vgui_menu = None);
                         } else if has_text_menu {
                             self.session.with_hud_mut(|h| h.menu = None);
-                        } else if self.weapon_buckets.active_slot.is_some() {
-                            self.weapon_buckets.close();
+                        } else if let Some(snd) = self.weapon_buckets.cancel() {
+                            self.audio.play_ui_sound(self.vfs.as_ref(), snd.vfs_path());
                         } else if self.command_menu_ui.open {
                             self.command_menu_ui.set_open(false);
                         } else if self.player_list_ui.open {
@@ -1599,15 +1740,7 @@ impl Cs16App {
                         self.sync_cursor_capture();
                     }
                     EngineAction::Connect(addr) => self.connect_remote(&addr),
-                    EngineAction::Screenshot(custom_path) => {
-                        let path = custom_path.map(PathBuf::from).unwrap_or_else(|| {
-                            let map = self.session.loaded_map().unwrap_or("menu");
-                            PathBuf::from(format!("screenshot_{map}_{}.png", self.frame_count))
-                        });
-                        self.cvars
-                            .info(format!("Capturing screenshot to {}...", path.display()));
-                        self.pending_screenshot = Some(path);
-                    }
+                    EngineAction::Screenshot(custom_path) => self.queue_snapshot(custom_path),
                     EngineAction::ActionInput { name, pressed } => {
                         if name == "commandmenu" {
                             self.command_menu_ui.set_open(pressed);
@@ -2369,8 +2502,36 @@ impl Cs16App {
         if actions.is_empty() {
             return false;
         }
+        // `+attack2` (any key bound to it, `mouse2` by default) dismisses an open weapon selector
+        // instead of firing the secondary attack (`CHudAmmo::UserCmd_Close`).
         if pressed
-            && key_name == "mouse1"
+            && self.weapon_buckets.active_slot.is_some()
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                )
+            })
+            && let Some(snd) = self.weapon_buckets.cancel()
+        {
+            self.audio.play_ui_sound(self.vfs.as_ref(), snd.vfs_path());
+            let filtered: Vec<EngineAction> = actions
+                .into_iter()
+                .filter(|a| {
+                    !matches!(
+                        a,
+                        EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                    )
+                })
+                .collect();
+            if !filtered.is_empty() {
+                let _ = self.process_actions(filtered, event_loop);
+            }
+            return true;
+        }
+        // Any key bound to `+attack` (`mouse1`, `Enter`, ...) confirms the highlighted weapon
+        // (`CHudAmmo::UserCmd_Attack`).
+        if pressed
             && self.weapon_buckets.active_slot.is_some()
             && actions.iter().any(|a| {
                 matches!(
@@ -3443,6 +3604,7 @@ impl Cs16App {
                 predicted_view_anims: self.session.drain_view_anims(),
                 cl_lw: self.cvars.get_bool("cl_lw"),
                 corpsestay,
+                tracer: cs_client::render::particles::TracerParams::from_cvars(&self.cvars),
             };
             let angles = Vec3::new(
                 finite_or(self.camera.pitch_deg, 0.0),
@@ -3867,6 +4029,21 @@ impl Cs16App {
                     &mut self.vgui_rt,
                     self.vfs.as_ref(),
                 );
+                // `SCR_DrawPause`: the plaque of a paused server (`cl.paused`).
+                if self.session.server_paused() {
+                    let plaque = self.paused_plaque.get_or_insert_with(|| {
+                        self.vfs
+                            .as_ref()
+                            .and_then(|vfs| PausedPlaque::load(&rt.egui_ctx, vfs))
+                    });
+                    if let Some(plaque) = plaque {
+                        let painter = rt.egui_ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            egui::Id::unique("cs16_paused_plaque"),
+                        ));
+                        plaque.paint(&painter, rt.egui_ctx.content_rect());
+                    }
+                }
                 if !alive
                     && matches!(
                         self.spectator_ui.mode,
@@ -4221,6 +4398,18 @@ impl Cs16App {
                 {
                     motd_close = true;
                 }
+                // GAP-282: a clicked `<a href>` opens in the system browser.
+                if let Some(url) = self.motd_ui.last_clicked_url.take() {
+                    match cs_client::ui::screens::motd::external_http_url(&url) {
+                        Some(safe) => match open_external_url(&safe) {
+                            Ok(()) => self.cvars.info(format!("Opening {safe}")),
+                            Err(e) => self.cvars.warn(format!("Could not open {safe}: {e}")),
+                        },
+                        None => self
+                            .cvars
+                            .warn(format!("Refusing to open non-http MOTD link: {url}")),
+                    }
+                }
             }
             if !self.motd_ui.open && !motd_close && self.buy_team_class_ui.is_open() {
                 let can_cancel = if let Some(ref vm) = active_vgui_menu {
@@ -4570,6 +4759,10 @@ impl Cs16App {
         if let Some((sky_vec, sky_color)) = movevars_sky {
             rt.renderer.set_sky_lighting(sky_vec, sky_color);
         }
+        rt.renderer
+            .set_glow_shell_freq(self.cvars.get_f32("r_glowshellfreq"));
+        rt.renderer
+            .set_gl_alphamin(self.cvars.get_f32("gl_alphamin"));
         let _ = self.session.with_custom_sprays(|sprays| {
             if !sprays.is_empty() {
                 rt.renderer.decals.sync_custom_spray_wads(sprays);
@@ -4684,11 +4877,7 @@ impl Cs16App {
                     vm.right_hand,
                 ));
             }
-            fog = if self.cvars.get_bool("gl_fog") {
-                v.fog
-            } else {
-                None
-            };
+            fog = self.fog_sync.sync(&mut self.cvars, v.fog);
             (
                 v.beams.as_slice(),
                 v.points.as_slice(),
@@ -5017,7 +5206,14 @@ impl Cs16App {
             && let Some(win) = &rt.window
         {
             if req.fullscreen {
-                win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                let exclusive = self.launch.freq.and_then(|hz| {
+                    let monitor = win.current_monitor().or_else(|| win.primary_monitor())?;
+                    exclusive_video_mode(&monitor, req.width, req.height, hz)
+                });
+                win.set_fullscreen(Some(match exclusive {
+                    Some(mode) => Fullscreen::Exclusive(mode),
+                    None => Fullscreen::Borderless(None),
+                }));
             } else {
                 win.set_fullscreen(None);
                 let _ = win.request_inner_size(PhysicalSize::new(req.width, req.height));
@@ -5040,67 +5236,96 @@ impl Cs16App {
             );
         }
         if rebuild_backend {
-            let win_opt = self.runtime.as_ref().and_then(|rt| rt.window.clone());
-            if let Some(win) = win_opt {
-                match create_window_renderer(Arc::clone(&win), &desired_backend) {
-                    Ok(mut new_renderer) => {
-                        new_renderer.sync_swapchain_latency(
-                            self.cvars.get_bool("gl_vsync"),
-                            self.cvars.get_bool("gl_lowlatency"),
-                        );
-                        let active_map = self.session.loaded_map().map(str::to_string);
-                        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) =
-                            self.init_egui_context();
-                        let egui_state = egui_winit::State::new(
-                            egui_ctx.clone(),
-                            egui::ViewportId::ROOT,
-                            &win,
-                            Some(1.0),
-                            None,
-                            None,
-                        );
-                        let captured = self.runtime.as_ref().is_some_and(|r| r.cursor_captured);
-                        if let Some(ref map_name) = active_map
-                            && let Some(vfs) = &self.vfs
-                            && let Ok(bsp) = BspMap::load(vfs, map_name)
-                        {
-                            let sky = SkyboxTextures::load(vfs, &bsp.skyname);
-                            new_renderer.load_map(&bsp, &sky);
-                            let _ = new_renderer.prewarm_default_combat_assets(vfs);
-                            self.render_precache_warmed = false;
-                        }
-                        self.cvars.info(format!(
-                            "Switched GPU renderer backend to {} ({})",
-                            new_renderer.backend_name, new_renderer.adapter_name
-                        ));
-                        self.active_backend_cvar = desired_backend;
-                        self.vgui_rt.invalidate_cache();
-                        if let Some(vfs) = &self.vfs {
-                            self.vgui_rt.load_scheme_fonts(vfs);
-                        }
-                        self.overview_tex = None;
-                        self.overview_map_name.clear();
-                        self.menu_ui.clear_texture_caches();
-                        self.runtime = Some(WindowRuntime {
-                            window: Some(win),
-                            renderer: new_renderer,
-                            egui_ctx,
-                            egui_state: Some(egui_state),
-                            bg_texture,
-                            brand_logo,
-                            hud_sprites,
-                            vgui_bank,
-                            cursor_captured: captured,
-                        });
-                    }
+            self.rebuild_renderer_backend(&desired_backend);
+        }
+    }
+
+    /// Live `Options -> Video` backend switch (GAP-222).
+    ///
+    /// The old [`WindowRuntime`] (its `Renderer`, wgpu `Surface`, and every `egui::TextureId`
+    /// bound to the old device) is dropped BEFORE the new instance creates its surface on the same
+    /// window: two live swapchains on one HWND make `Surface::configure` fail with "Invalid
+    /// surface". When the requested backend is unavailable the previous backend is rebuilt so the
+    /// window never ends up without a renderer.
+    fn rebuild_renderer_backend(&mut self, desired_backend: &str) {
+        let previous_backend = self.active_backend_cvar.clone();
+        let Some(old) = self.runtime.take() else {
+            return;
+        };
+        let captured = old.cursor_captured;
+        let Some(win) = old.window.clone() else {
+            self.runtime = Some(old);
+            return;
+        };
+        // Release the old device, surface and egui textures first.
+        drop(old);
+        // Every cache that holds `egui::TextureId`s / handles of the destroyed context.
+        self.vgui_rt.invalidate_cache();
+        self.overview_tex = None;
+        self.overview_map_name.clear();
+        self.menu_ui.clear_texture_caches();
+
+        let (new_renderer, backend) = match create_window_renderer(Arc::clone(&win), desired_backend)
+        {
+            Ok(r) => (r, desired_backend.to_string()),
+            Err(err) => {
+                self.cvars.warn(format!(
+                    "GPU backend `{desired_backend}` unavailable ({err}); keeping current backend."
+                ));
+                match create_window_renderer(Arc::clone(&win), &previous_backend) {
+                    Ok(r) => (r, previous_backend),
                     Err(err) => {
-                        self.cvars.warn(format!(
-                            "GPU backend `{desired_backend}` unavailable ({err}); keeping current backend."
+                        self.cvars.error(format!(
+                            "GPU backend `{previous_backend}` could not be restored ({err})."
                         ));
+                        return;
                     }
                 }
             }
+        };
+        let mut new_renderer = new_renderer;
+        new_renderer.sync_swapchain_latency(
+            self.cvars.get_bool("gl_vsync"),
+            self.cvars.get_bool("gl_lowlatency"),
+        );
+        let active_map = self.session.loaded_map().map(str::to_string);
+        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = self.init_egui_context();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &win,
+            Some(1.0),
+            None,
+            None,
+        );
+        if let Some(ref map_name) = active_map
+            && let Some(vfs) = &self.vfs
+            && let Ok(bsp) = BspMap::load(vfs, map_name)
+        {
+            let sky = SkyboxTextures::load(vfs, &bsp.skyname);
+            new_renderer.load_map(&bsp, &sky);
+            let _ = new_renderer.prewarm_default_combat_assets(vfs);
+            self.render_precache_warmed = false;
         }
+        self.cvars.info(format!(
+            "Switched GPU renderer backend to {} ({})",
+            new_renderer.backend_name, new_renderer.adapter_name
+        ));
+        self.active_backend_cvar = backend;
+        if let Some(vfs) = &self.vfs {
+            self.vgui_rt.load_scheme_fonts(vfs);
+        }
+        self.runtime = Some(WindowRuntime {
+            window: Some(win),
+            renderer: new_renderer,
+            egui_ctx,
+            egui_state: Some(egui_state),
+            bg_texture,
+            brand_logo,
+            hud_sprites,
+            vgui_bank,
+            cursor_captured: captured,
+        });
     }
 
     fn init_egui_context(
@@ -5120,8 +5345,9 @@ impl Cs16App {
         if let Some(vfs) = &self.vfs {
             install_scheme_fonts_into_egui(&egui_ctx, vfs, &self.vgui_rt.scheme_fonts);
         }
+        let hd_bg = self.cvars.get_str("hd_background").trim() == "1";
         let bg_texture = self.vfs.as_ref().and_then(|vfs| {
-            load_menu_background(vfs).ok().map(|img| {
+            load_menu_background_hd(vfs, hd_bg).ok().map(|img| {
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
                     [img.width as usize, img.height as usize],
                     &img.rgba,
@@ -5308,7 +5534,18 @@ impl ApplicationHandler for Cs16App {
             .with_title("Counter-Strike")
             .with_inner_size(PhysicalSize::new(self.launch.width, self.launch.height));
         if self.cvars.get_bool("fullscreen") {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            // `-freq <hz>`: exclusive fullscreen at the requested refresh rate when the monitor
+            // offers that mode at the window size; otherwise borderless.
+            let exclusive = self.launch.freq.and_then(|hz| {
+                let monitor = event_loop
+                    .primary_monitor()
+                    .or_else(|| event_loop.available_monitors().next())?;
+                exclusive_video_mode(&monitor, self.launch.width, self.launch.height, hz)
+            });
+            attrs = attrs.with_fullscreen(Some(match exclusive {
+                Some(mode) => Fullscreen::Exclusive(mode),
+                None => Fullscreen::Borderless(None),
+            }));
         }
         if let Some(icon) = load_window_icon(self.vfs.as_ref()) {
             attrs = attrs.with_window_icon(Some(icon));
@@ -5502,6 +5739,76 @@ fn mouse_button_to_goldsrc(button: MouseButton) -> Option<&'static str> {
 
 /// Map `r_refdll` (`auto`, `vulkan`, `dx12`, `metal`, `gl`) to `wgpu::Backends` and construct a
 /// surface-backed [`Renderer`] without touching `render/mod.rs`.
+/// First `<dir>/<prefix>NNNN.bmp` (`NNNN` = `0000..=9999`) that does not exist yet; after
+/// `9999` the last name is reused (retail refuses to take more).
+fn next_snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
+    (0..10_000u32)
+        .map(|n| dir.join(format!("{prefix}{n:04}.bmp")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(format!("{prefix}9999.bmp")))
+}
+
+/// `-freq <hz>`: the exclusive video mode of `monitor` at `w x h` closest to `hz`.
+fn exclusive_video_mode(
+    monitor: &winit::monitor::MonitorHandle,
+    w: u32,
+    h: u32,
+    hz: u32,
+) -> Option<winit::monitor::VideoModeHandle> {
+    let handles: Vec<_> = monitor.video_modes().collect();
+    let modes: Vec<(u32, u32, u32)> = handles
+        .iter()
+        .map(|m| {
+            let s = m.size();
+            (s.width, s.height, m.refresh_rate_millihertz())
+        })
+        .collect();
+    let idx = pick_video_mode_index(&modes, w, h, hz)?;
+    handles.into_iter().nth(idx)
+}
+
+/// `-freq <hz>`: index of the video mode `(width, height, millihertz)` that matches the window
+/// size and is closest to `hz` (within 1.5 Hz), if any.
+fn pick_video_mode_index(modes: &[(u32, u32, u32)], w: u32, h: u32, hz: u32) -> Option<usize> {
+    let want = u64::from(hz) * 1000;
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, (mw, mh, _))| *mw == w && *mh == h)
+        .map(|(i, (_, _, mhz))| (i, u64::from(*mhz).abs_diff(want)))
+        .filter(|(_, d)| *d <= 1500)
+        .min_by_key(|(_, d)| *d)
+        .map(|(i, _)| i)
+}
+
+/// Open an already validated `http(s)` URL in the system browser (no shell involved).
+fn open_external_url(url: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 fn create_window_renderer(window: Arc<Window>, backend_cvar: &str) -> Result<Renderer, String> {
     let backends = match backend_cvar.trim().to_ascii_lowercase().as_str() {
         "vulkan" | "vk" => wgpu::Backends::VULKAN,
@@ -6597,3 +6904,7 @@ mod gap_regress_c6_app;
 #[cfg(test)]
 #[path = "gap_regress_d4_app.rs"]
 mod gap_regress_d4_app;
+
+#[cfg(test)]
+#[path = "gap_regress_d6_app.rs"]
+mod gap_regress_d6_app;
