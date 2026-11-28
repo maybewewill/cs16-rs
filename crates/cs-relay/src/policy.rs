@@ -227,16 +227,48 @@ impl SessionTracker {
 }
 
 /// Extracts `target=<ip>:<port>` from a URL query string.
+///
+/// Flag parameters without `=` (e.g. `?debug&target=...`) are skipped, and `%HH` escapes
+/// (including IPv6 brackets `%5B`/`%5D` and colons `%3A`) are percent-decoded.
 pub fn parse_relay_target(query: Option<&str>) -> Option<SocketAddr> {
     let q = query?;
     for pair in q.split('&') {
-        let (k, v) = pair.split_once('=')?;
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
         if k == "target" {
-            let decoded = v.replace("%3A", ":").replace("%3a", ":");
+            let decoded = percent_decode_query_value(v)?;
             return decoded.parse().ok();
         }
     }
     None
+}
+
+fn percent_decode_query_value(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1)?)?;
+            let lo = hex_nibble(*bytes.get(i + 2)?)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -317,5 +349,45 @@ mod tests {
 
         policy.allow_rcon = false;
         assert!(!limiter.allow(ip2, &policy, 10.0), "disabled policy rejects all RCON");
+    }
+
+    #[test]
+    fn gap_274_parse_relay_target_skips_flag_params_and_decodes_ipv6_brackets() {
+        let v4: SocketAddr = "127.0.0.1:27016".parse().unwrap();
+        let v6_loop: SocketAddr = "[::1]:27015".parse().unwrap();
+        let v6_doc: SocketAddr = "[2001:db8::1]:27017".parse().unwrap();
+
+        // Flag parameters without `=` before `target=` must not abort query parsing.
+        assert_eq!(
+            parse_relay_target(Some("debug&target=127.0.0.1:27016")),
+            Some(v4)
+        );
+        assert_eq!(
+            parse_relay_target(Some("&v1&&foo=bar&flag&target=127.0.0.1%3A27016&tail")),
+            Some(v4)
+        );
+
+        // Literal and percent-encoded IPv6 targets (`%5B` / `%5D` / `%3A` uppercase & lowercase).
+        assert_eq!(
+            parse_relay_target(Some("target=[::1]:27015")),
+            Some(v6_loop)
+        );
+        assert_eq!(
+            parse_relay_target(Some("target=%5B::1%5D:27015")),
+            Some(v6_loop)
+        );
+        assert_eq!(
+            parse_relay_target(Some("flag&target=%5B%3A%3A1%5D%3A27015")),
+            Some(v6_loop)
+        );
+        assert_eq!(
+            parse_relay_target(Some("target=%5b2001%3adb8%3a%3a1%5d%3a27017")),
+            Some(v6_doc)
+        );
+
+        // Malformed percent escapes must fail closed.
+        assert_eq!(parse_relay_target(Some("target=%5")), None);
+        assert_eq!(parse_relay_target(Some("target=%ZZ127.0.0.1:27015")), None);
+        assert_eq!(parse_relay_target(Some("flag_only")), None);
     }
 }
