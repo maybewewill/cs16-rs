@@ -1882,7 +1882,7 @@ mod tests {
         tga[14] = 4; // height = 4
         tga[16] = 32; // bpp = 32
         tga[17] = 0x28; // top-left origin + 8 alpha bits
-        for px in tga[18..].chunks_exact_mut(4) {
+        for px in tga[18..].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
         }
         tga
