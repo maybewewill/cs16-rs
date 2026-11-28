@@ -358,6 +358,24 @@ pub trait GameEntity: Send + 'static {
         false
     }
 
+    /// `CBaseEntity::Activate`: runs once for every entity after all of the map's entities
+    /// have spawned (`ServerActivate`).
+    fn activate(&mut self, _g: &mut GameState, _eng: &mut EngineApi<'_>, _id: EdictId) {}
+
+    /// One partner piece of `CBaseDoor::Blocked` (`mp.dll` `0x1006d880`): the door that was
+    /// blocked passes its origin/angles/velocity/avelocity; a `func_door` /
+    /// `func_door_rotating` with `wait >= 0` realigns itself when it moves in step with it and
+    /// is then reversed. Returns whether the piece took part. Default: not a door.
+    fn door_block_partner(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _id: EdictId,
+        _src: &DoorBlockSource,
+    ) -> bool {
+        false
+    }
+
     /// `CBaseEntity::IsTriggered(pActivator)`: whether this entity is currently active for
     /// master gating (`multisource`, `game_team_master`). Defaults to `true`.
     fn is_triggered(
@@ -369,6 +387,16 @@ pub trait GameEntity: Send + 'static {
     ) -> bool {
         true
     }
+}
+
+/// What a blocked door tells its same-`targetname` pieces (see
+/// [`GameEntity::door_block_partner`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DoorBlockSource {
+    pub origin: Vec3,
+    pub angles: Vec3,
+    pub velocity: Vec3,
+    pub avelocity: Vec3,
 }
 
 /// `UTIL_Remove(pEntity)` (`util.cpp:1450`, read 2026-11-22, vanilla): the entity is not freed
@@ -599,8 +627,11 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "env_sprite" => Box::new(crate::env::EnvSprite::default()),
         "env_glow" => Box::new(crate::env::EnvGlow),
         "env_bombglow" => Box::new(crate::env::EnvBombGlow::default()),
-        "cycler" => Box::new(crate::env::Cycler::new("cycler")),
-        "cycler_sprite" => Box::new(crate::env::Cycler::new("cycler_sprite")),
+        "cycler" => Box::new(crate::cycler::Cycler::new(false)),
+        "cycler_prdroid" => Box::new(crate::cycler::Cycler::new(true)),
+        "cycler_sprite" => Box::new(crate::cycler::CyclerSprite::default()),
+        "cycler_weapon" => Box::new(crate::cycler::WeaponCycler),
+        "cycler_wreckage" => Box::new(crate::cycler::Wreckage::default()),
         "bodyque" => Box::new(crate::env::BodyQue),
         "beam" => Box::new(crate::env::BeamEntity::new("beam")),
         "env_beam" => Box::new(crate::env::BeamEntity::new("env_beam")),
@@ -612,9 +643,9 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "env_explosion" => Box::new(crate::env::EnvExplosion::default()),
         "env_render" => Box::new(crate::env::EnvRender::default()),
         "env_message" => Box::new(crate::env::EnvMessage::default()),
-        "env_shooter" => Box::new(crate::env::EnvShooter::new("env_shooter")),
-        "gibshooter" => Box::new(crate::env::EnvShooter::new("gibshooter")),
-        "env_debris" => Box::new(crate::env::EnvShooter::new("env_debris")),
+        "env_shooter" => Box::new(crate::gibs::GibShooter::new("env_shooter")),
+        "gibshooter" => Box::new(crate::gibs::GibShooter::new("gibshooter")),
+        "env_debris" => Box::new(crate::gibs::GibShooter::new("env_debris")),
         "env_blood" => Box::new(crate::env::EnvBlood::default()),
         "env_bubbles" => Box::new(crate::env::EnvBubbles::default()),
         "env_beverage" => Box::new(crate::env::EnvBeverage::default()),
@@ -633,7 +664,6 @@ pub fn create_entity(classname: &str) -> Option<Box<dyn GameEntity>> {
         "soundent" => Box::new(crate::env::SoundEnt),
         "item_kevlar" => Box::new(crate::items::ItemArmor::new(false)),
         "item_assaultsuit" => Box::new(crate::items::ItemArmor::new(true)),
-        "item_generic" => Box::new(crate::items::ItemGeneric),
         "item_healthkit" => Box::new(crate::hl_items::HlItem::new(
             crate::hl_items::HlItemKind::HealthKit,
         )),

@@ -208,10 +208,14 @@ impl PrecacheTables {
         self.studio.get(&index)
     }
 
-    /// Number of frames in precached sprite model `index` (`MODEL_FRAMES`), or `1` when not a
-    /// parsed sprite.
+    /// `MODEL_FRAMES` of precached model `index`: the frames of a parsed sprite, the body
+    /// variations of a parsed studio model (`R_StudioBodyVariations`), `1` for anything else.
     pub fn model_frames(&self, index: u16) -> u32 {
-        self.sprite_frames.get(&index).copied().unwrap_or(1)
+        self.sprite_frames
+            .get(&index)
+            .copied()
+            .or_else(|| self.studio.get(&index).map(|m| m.body_variations()))
+            .unwrap_or(1)
     }
 
     /// `Mod_LoadStudioModel` for the pose data the traces use, plus `.spr` header frame count

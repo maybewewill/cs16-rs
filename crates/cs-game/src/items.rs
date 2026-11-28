@@ -1,7 +1,7 @@
 //! Map ammo boxes (`ammo_*`) and world equipment items (`item_kevlar`,
-//! `item_assaultsuit`, `item_generic`) ported from ReGameDLL_CS (`weapons.cpp`, `items.cpp`).
+//! `item_assaultsuit`) ported from ReGameDLL_CS (`weapons.cpp`, `items.cpp`).
 
-use cs_engine::consts::{MOVETYPE_NONE, MOVETYPE_TOSS, SOLID_NOT, SOLID_TRIGGER};
+use cs_engine::consts::{MOVETYPE_TOSS, SOLID_NOT, SOLID_TRIGGER};
 use cs_engine::{EdictId, EngineApi};
 use glam::Vec3;
 
@@ -11,13 +11,6 @@ use crate::entity::GameEntity;
 use crate::player::{ArmorType, ATTN_NORM, CHAN_ITEM, EF_NODRAW, PITCH_NORM, player_slot};
 use crate::weapons::core::give_ammo;
 use crate::weapons::max_ammo_carry;
-
-fn key_str<'a>(keys: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    keys.iter()
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
-}
 
 /// Ground ammo pickup (`ammo_9mm`, `ammo_556nato`, etc.).
 pub(crate) struct AmmoPickupEntity {
@@ -187,30 +180,5 @@ impl GameEntity for ItemArmor {
             v.effects &= !EF_NODRAW;
         }
         eng.link_entity(id, false);
-    }
-}
-
-/// Decorative generic prop (`item_generic`, `CItemGeneric` on `de_cbble`/`de_chateau`).
-#[derive(Default)]
-pub(crate) struct ItemGeneric;
-
-impl GameEntity for ItemGeneric {
-    fn classname(&self) -> &'static str {
-        "item_generic"
-    }
-
-    fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
-        let model = key_str(keys, "model").unwrap_or("");
-        if !model.is_empty() {
-            let _ = eng.precache_model(model);
-            eng.set_model(id, model);
-        }
-        if let Some(v) = eng.ent_mut(id) {
-            v.solid = SOLID_NOT;
-            v.movetype = MOVETYPE_NONE;
-            v.framerate = 1.0;
-        }
-        eng.link_entity(id, false);
-        true
     }
 }
