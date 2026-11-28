@@ -32,7 +32,7 @@
 //!   tracing log instead of a server log file.
 //! - `CheckMapInfo`'s `ALERT(at_console, ...)` lines go to the tracing log (debug level).
 
-use cs_engine::consts::{MOVETYPE_NONE, SOLID_NOT, SOLID_TRIGGER};
+use cs_engine::consts::{FL_SPECTATOR, MOVETYPE_NONE, SOLID_NOT, SOLID_TRIGGER};
 use cs_engine::{EdictId, EngineApi};
 use glam::Vec3;
 
@@ -170,7 +170,7 @@ impl GameEntity for EscapeZone {
     /// the teams again and the terrorists are told (`#Terrorist_Escaped`). A counter-terrorist
     /// signals the zone.
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, _id: EdictId, other: EdictId) {
-        let Some(slot) = player_slot(g, eng, other) else {
+        let Some(slot) = touching_player(g, eng, other) else {
             return;
         };
         let Some(team) = g.players[slot].as_ref().map(|p| p.team) else {
@@ -210,6 +210,18 @@ impl GameEntity for EscapeZone {
     }
 }
 
+/// The slot of `other` when `other.IsPlayer()` for the zone touches (mp.dll `0x100B2880`,
+/// `0x100B5FF0`): `CBasePlayer::IsPlayer` is `!(pev->flags & FL_SPECTATOR)` (`0x1001F420`), so
+/// an observer is not one. There is no further `alive` or `escaped` test in the retail touches
+/// (a dead player is `SOLID_NOT` and is never touched; the VIP is made to disappear at its
+/// escape).
+fn touching_player(g: &GameState, eng: &EngineApi<'_>, other: EdictId) -> Option<usize> {
+    let slot = player_slot(g, eng, other)?;
+    eng.ent(other)
+        .is_some_and(|v| v.flags & FL_SPECTATOR == 0)
+        .then_some(slot)
+}
+
 /// `func_vip_safetyzone` (`CVIP_SafetyZone`): where the VIP of an `as_` map is safe.
 pub(crate) struct VipSafetyZone;
 
@@ -226,7 +238,7 @@ impl GameEntity for VipSafetyZone {
     /// `CVIP_SafetyZone::VIP_SafetyTouch`: any player signals the zone (the terrorists get the
     /// icon as well); the VIP has escaped: it disappears and is paid.
     fn touch(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, _id: EdictId, other: EdictId) {
-        let Some(slot) = player_slot(g, eng, other) else {
+        let Some(slot) = touching_player(g, eng, other) else {
             return;
         };
         let Some(p) = g.players[slot].as_mut() else {

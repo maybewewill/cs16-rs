@@ -1521,6 +1521,11 @@ pub(crate) fn death_think_pack(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
 /// (`multiplay_gamerules.cpp` 685, read 2026-11-22): `events/decal_reset.sc` tells every client
 /// to wipe the decals off the map.
 pub(crate) fn clean_up_map(g: &mut GameState, eng: &mut EngineApi<'_>) {
+    // NOTE (GAP-088, for the coordinator): retail `CleanUpMap` (mp.dll `0x10086D50`) restarts
+    // only cycler_sprite, light, func_breakable, func_door, func_water, func_door_rotating,
+    // func_tracktrain, func_vehicle, func_train, armoury_entity, ambient_generic and env_sprite
+    // (and removes only the first 20 grenades); this port restarts every entity, which several
+    // older tests rely on. A class without a `Restart` override (`func_wall`) is untouched.
     for id in eng.entity_ids() {
         let Some(class) = eng.ent(id).map(|v| v.classname.clone()) else {
             continue;
@@ -1535,26 +1540,6 @@ pub(crate) fn clean_up_map(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 });
             }
         }
-    }
-    let killed = std::mem::take(&mut g.killed_map_entities);
-    for (classname, keys) in killed {
-        let Some(mut entity) = crate::entity::create_entity(&classname) else {
-            continue;
-        };
-        let Some(id) = eng.create_entity(&classname) else {
-            continue;
-        };
-        eng.apply_map_keys(id, &keys);
-        if !entity.spawn(eng, id, &keys) {
-            eng.remove_entity(id);
-            continue;
-        }
-        if entity.is_delay() {
-            crate::targets::note_keys(g, id, &keys);
-        }
-        crate::entity::attach(eng, id, entity);
-        eng.link_entity(id, false);
-        g.map_entity_keys.insert(id, (classname, keys));
     }
     // `PLAYBACK_EVENT(flags, ent, idx)` is `PLAYBACK_EVENT_FULL` with a zero delay, origin,
     // angles and parameters, and no invoker. `m_usResetDecals` is `PRECACHE_EVENT(1,

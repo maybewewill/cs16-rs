@@ -443,6 +443,7 @@ pub(crate) fn run_pmove(
     let mut pm = setup_pmove(eng, slot, v, cmd, old_angles, movevars, &physents);
     let was_grounded = pm.onground != -1;
 
+    let track_jumpstats = eng.cvar_f32("sv_ljstats") != 0.0;
     let is_highjump_edge = {
         let mut world = EnginePmWorld {
             eng: &mut *eng,
@@ -453,7 +454,10 @@ pub(crate) fn run_pmove(
         };
         pm_move(&mut pm, &mut g.pm_shared, &mut world, true);
         let horiz = Vec3::new(pm.velocity.x, pm.velocity.y, 0.0);
-        if was_grounded && pm.onground == -1 && pm.velocity.z > 100.0 && horiz.length_squared() > 100.0 * 100.0 {
+        // The ledge traces only serve `sv_ljstats`.
+        if track_jumpstats
+            && was_grounded
+            && pm.onground == -1 && pm.velocity.z > 100.0 && horiz.length_squared() > 100.0 * 100.0 {
             let dir = horiz.normalize();
             let ahead = pm.origin + dir * 36.0;
             let fwd = world.player_trace(

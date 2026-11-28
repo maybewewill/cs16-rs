@@ -826,3 +826,24 @@ fn elite_shoots_from_five_units_to_the_side() {
         }
     }
 }
+
+/// `CUSP::WeaponIdle` (mp.dll `0x10010480`): unsilenced (`m_iWeaponState & 1 == 0`) the idle is
+/// animation 8, silenced animation 0, and the next idle is 60 seconds away.
+#[test]
+fn gap_080_usp_idle_animation_follows_the_silencer_bit() {
+    let mut a = Arena::new();
+    arm(&mut a, WeaponId::Usp, 12, 200.0);
+    a.run(|game, eng| {
+        let id = eng.client_edict(0);
+        weapon(game, WeaponId::Usp).time_weapon_idle = 0.0;
+        press(game, eng, 0);
+        assert_eq!(eng.ent(id).unwrap().weaponanim, 8, "USP_UNSIL_IDLE");
+        assert!(weapon(game, WeaponId::Usp).time_weapon_idle > 50.0);
+        let w = weapon(game, WeaponId::Usp);
+        w.weapon_state |= WPNSTATE_USP_SILENCED;
+        w.time_weapon_idle = 0.0;
+        eng.ent_mut(id).unwrap().weaponanim = 99;
+        press(game, eng, 0);
+        assert_eq!(eng.ent(id).unwrap().weaponanim, 0, "USP_IDLE");
+    });
+}

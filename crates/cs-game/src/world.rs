@@ -11,6 +11,7 @@ use glam::Vec3;
 
 use crate::GameState;
 use crate::entity::GameEntity;
+use crate::menus::atoi;
 use crate::player::{dmg, player_slot, take_damage};
 
 /// `MAX_PLAYER_USE_RADIUS` (ReGameDLL `player.h`, read 2026-11-22): how close to a spawn point
@@ -368,11 +369,25 @@ pub(crate) fn precache_briefing(
     }
 }
 
+/// `SF_WORLD_DARK`, `SF_WORLD_TITLE`, `SF_WORLD_FORCETEAM`: the `spawnflags` the world keys set.
+const SF_WORLD_DARK: u32 = 1 << 0;
+pub(crate) const SF_WORLD_TITLE: u32 = 1 << 1;
+const SF_WORLD_FORCETEAM: u32 = 1 << 2;
+
 /// `worldspawn` (`CWorld`).
 pub(crate) struct World;
 
 impl World {
-    /// `CWorld::KeyValue`, the keys that concern a server.
+    /// `if (atoi(value)) pev->spawnflags |= flag` of `CWorld::KeyValue` (mp.dll `0x100C2150`).
+    fn set_flag(eng: &mut EngineApi<'_>, id: EdictId, value: &str, flag: u32) {
+        if atoi(value) != 0
+            && let Some(v) = eng.ent_mut(id)
+        {
+            v.spawnflags |= flag;
+        }
+    }
+
+    /// `CWorld::KeyValue` (mp.dll `0x100C2150`), the keys that concern a server.
     fn key_values(eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) {
         for (key, value) in keys {
             match key.as_str() {
@@ -389,9 +404,18 @@ impl World {
                         v.speed = atof(value);
                     }
                 }
-                // `chaptertitle` makes an `env_message` that shows the title on a single-player
-                // map; `sounds` is a CD track; the other keys are single-player or client-side
-                // (`startdark` is not applied on a dedicated server).
+                // `sounds` is the CD track the clients are sent at sign-on (`cdAudioTrack`).
+                "sounds" => eng.set_cd_audio_track(atoi(value)),
+                // `startdark` (`SF_WORLD_DARK`), `gametitle` (`SF_WORLD_TITLE`) and
+                // `defaultteam` (`SF_WORLD_FORCETEAM`) only set their `spawnflags` bit when the
+                // value is not 0; `Precache` and the first client data read them.
+                "startdark" => Self::set_flag(eng, id, value, SF_WORLD_DARK),
+                "gametitle" => Self::set_flag(eng, id, value, SF_WORLD_TITLE),
+                "defaultteam" => Self::set_flag(eng, id, value, SF_WORLD_FORCETEAM),
+                // `newunit` 1 starts a new unit: `sv_newunit 1`.
+                "newunit" if atoi(value) != 0 => eng.set_cvar("sv_newunit", "1"),
+                // `chaptertitle` is read by `CsGame::spawn_entity` (it makes an `env_message`);
+                // `mapteams` only goes to `pev->team`, which nothing in Counter-Strike reads.
                 _ => {}
             }
         }
@@ -405,6 +429,8 @@ impl World {
         eng.set_cvar("sv_gravity", "800");
         eng.set_cvar("sv_maxspeed", "900");
         eng.set_cvar("sv_stepsize", "18");
+        eng.set_cvar("sv_rollspeed", "0");
+        eng.set_cvar("sv_rollangle", "0");
         eng.set_cvar("room_type", "0");
 
         // `InstallGameRules` runs `CVoiceGameMgr::Init` (game_shared/voice_gamemgr.cpp), whose first
@@ -474,6 +500,9 @@ impl World {
         let max_range = eng.ent(id).map_or(0.0, |v| v.speed);
         let zmax = if max_range > 0.0 { max_range } else { 4096.0 };
         eng.set_cvar("sv_zmax", &zmax.to_string());
+        // `startdark`: `v_dark` 1 fades the clients in from black.
+        let dark = eng.ent(id).is_some_and(|v| v.spawnflags & SF_WORLD_DARK != 0);
+        eng.set_cvar("v_dark", if dark { "1" } else { "0" });
     }
 }
 
@@ -649,15 +678,16 @@ impl GameEntity for TriggerCamera {
         if self.viewer.is_some() && self.viewer != Some(act) {
             self.release_viewer(eng, id);
         }
-        // `CTriggerCamera::Use` (`triggers.cpp`): assign `models/player.mdl` + `EF_NODRAW` when
-        // active so `SVC_SETVIEW` and server PVS treat the camera edict as a valid view entity.
-        if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
-            eng.set_model(id, "models/player.mdl");
-            if eng.ent(id).is_some_and(|v| v.modelindex == 0) {
-                let _ = eng.precache_model("models/player.mdl");
-                eng.set_model(id, "models/player.mdl");
-            }
-        }
+        // `CTriggerCamera::Use` (mp.dll `0x100B5910`): `SET_MODEL(camera, STRING(player->pev->model))`
+        // when the camera starts, so the camera has a model index (an entity without one is not
+        // sent to the clients, and `SVC_SETVIEW` needs it).
+        let player_model = eng.ent(act).map(|v| v.model.clone()).unwrap_or_default();
+        let player_model = if player_model.is_empty() {
+            "models/player.mdl".to_string()
+        } else {
+            player_model
+        };
+        eng.set_model(id, &player_model);
         if let Some(v) = eng.ent_mut(id) {
             v.effects |= cs_engine::consts::EF_NODRAW;
         }
@@ -813,26 +843,11 @@ pub(crate) fn brush_model_number(model: &str) -> Option<usize> {
 pub(crate) struct StaticBrush {
     class: &'static str,
     kind: BrushKind,
-    spawn_rendermode: u8,
-    spawn_renderamt: u8,
-    spawn_renderfx: u8,
-    spawn_rendercolor: [u8; 3],
-    spawn_frame: f32,
-    spawn_solid: u8,
 }
 
 impl StaticBrush {
     pub(crate) fn new(class: &'static str, kind: BrushKind) -> Self {
-        Self {
-            class,
-            kind,
-            spawn_rendermode: 0,
-            spawn_renderamt: 0,
-            spawn_renderfx: 0,
-            spawn_rendercolor: [0; 3],
-            spawn_frame: 0.0,
-            spawn_solid: SOLID_BSP,
-        }
+        Self { class, kind }
     }
 }
 
@@ -880,12 +895,6 @@ impl GameEntity for StaticBrush {
                 v.solid = SOLID_NOT;
             }
         }
-        self.spawn_rendermode = v.rendermode;
-        self.spawn_renderamt = v.renderamt;
-        self.spawn_renderfx = v.renderfx;
-        self.spawn_rendercolor = v.rendercolor;
-        self.spawn_frame = v.frame;
-        self.spawn_solid = v.solid;
         if class == "func_monsterclip" {
             // `CFuncMonsterClip::Spawn`: invisible unless `showtriggers`, and a wall only
             // monsters (and hostages) cannot walk through.
@@ -907,29 +916,20 @@ impl GameEntity for StaticBrush {
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        _use_type: crate::entity::UseType,
+        use_type: crate::entity::UseType,
         _value: f32,
     ) {
-        if let Some(v) = eng.ent_mut(id) {
-            v.frame = if v.frame == 0.0 { 1.0 } else { 0.0 };
+        // `CFuncWall::Use` (mp.dll `0x1005AB00`): `if (ShouldToggle(useType, (int)pev->frame))
+        // pev->frame = 1 - pev->frame`. `func_monsterclip` inherits it; `func_illusionary` (a
+        // `CBaseToggle`) has no use.
+        if self.kind != BrushKind::Solid {
+            return;
         }
-    }
-
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        let showtriggers = eng.cvar_f32("showtriggers") != 0.0;
-        if let Some(v) = eng.ent_mut(id) {
-            v.rendermode = self.spawn_rendermode;
-            v.renderamt = self.spawn_renderamt;
-            v.renderfx = self.spawn_renderfx;
-            v.rendercolor = self.spawn_rendercolor;
-            v.frame = self.spawn_frame;
-            v.solid = self.spawn_solid;
-            v.effects &= !EF_NODRAW;
-            if self.class == "func_monsterclip" && !showtriggers {
-                v.effects |= EF_NODRAW;
-            }
+        if let Some(v) = eng.ent_mut(id)
+            && crate::movers::should_toggle(use_type, v.frame as i32 != 0)
+        {
+            v.frame = 1.0 - v.frame;
         }
-        eng.link_entity(id, false);
     }
 }
 

@@ -19,7 +19,6 @@
 //! (hostages), `Account`/`HealthInfo` (they exist only in the newest builds, `BUILD_LATEST`:
 //! vanilla does not register them), the career messages (`CZCareer`, Condition Zero only).
 
-use cs_engine::consts::FL_PROXY;
 use cs_engine::{EngineApi, MsgDest};
 use cs_proto48::bitbuf::MsgWriter;
 use cs_proto48::usermsg::{CsUserMsg, USERMSG_BASE_ID, UserMsgRegistry};
@@ -32,8 +31,9 @@ use crate::teams::team_name;
 /// `LinkUserMessages`: every `REG_USER_MSG` in the order of the source (which fixes the ids the
 /// clients see, `USERMSG_BASE_ID` and up) with its size, -1 for a variable one. The Condition
 /// Zero and bot messages are registered like the others, so the ids stay those of the original
-/// even where the game never sends them. `Account` and `HealthInfo` (`BUILD_LATEST`) are not
-/// registered: assumption, the vanilla Steam `mp.dll` predates them.
+/// even where the game never sends them. Build 10210's `mp.dll` has 85 `REG_USER_MSG` sites
+/// (`Account` and `HealthInfo` among them; there is no `GoingToGuard*` message: those are
+/// `BotChatter` event names), the same table as `UserMsgRegistry::cs16_default`.
 pub(crate) const USER_MESSAGES: &[(&str, i8)] = &[
     ("CurWeapon", 3),
     ("Geiger", 1),
@@ -117,19 +117,22 @@ pub(crate) const USER_MESSAGES: &[(&str, i8)] = &[
     ("HudTextArgs", -1),
     ("Account", 5),
     ("HealthInfo", 5),
-    // `CVoiceGameMgr::Init` (`InstallGameRules`): registered after `LinkUserMessages`.
+    // `CVoiceGameMgr::Init` (the voice manager of `InstallGameRules`) and the lazily registered
+    // `Logo`: 85 `REG_USER_MSG` sites in all (see `UserMsgRegistry::cs16_default`).
     ("VoiceMask", 8),
     ("ReqState", 0),
+    ("Logo", 1),
 ];
 
 /// `MAX_MOTD_CHUNK` and `MAX_MOTD_LENGTH` (`gamerules.h`).
 const MAX_MOTD_CHUNK: usize = 60;
 const MAX_MOTD_LENGTH: usize = 1536;
 
-/// `SCORE_STATUS_*` (`cdll_dll.h` 64-66). `SCORE_STATUS_DEFKIT` (`1 << 3`) is `BUILD_LATEST` only.
+/// `SCORE_STATUS_*` (`cdll_dll.h`; retail 10210 `SetScoreAttrib` `0x1009FE30` sets all four).
 pub(crate) const SCORE_STATUS_DEAD: u8 = 1 << 0;
 pub(crate) const SCORE_STATUS_BOMB: u8 = 1 << 1;
 pub(crate) const SCORE_STATUS_VIP: u8 = 1 << 2;
+pub(crate) const SCORE_STATUS_DEFKIT: u8 = 1 << 3;
 
 /// The registry the game gives the engine: [`USER_MESSAGES`] with ids from `USERMSG_BASE_ID`.
 pub(crate) fn link_user_messages() -> UserMsgRegistry {
@@ -394,8 +397,9 @@ fn team_info(eng: &mut EngineApi<'_>, dest_slot: u8, index: u8, team: Team) {
     );
 }
 
-/// `gmsgScoreAttrib` to `dest_slot` (`CBasePlayer::SetScoreAttrib`, vanilla: no team filter,
-/// which is `REGAMEDLL_FIXES` only, and no `SCORE_STATUS_DEFKIT`, which is `BUILD_LATEST` only).
+/// `gmsgScoreAttrib` to `dest_slot` (`CBasePlayer::SetScoreAttrib(dest)`, mp.dll `0x1009FE30`:
+/// dead, the bomb, the VIP and the defuse kit, to whoever the caller names, with no team filter;
+/// the client hides what its team may not see).
 fn score_attrib(eng: &mut EngineApi<'_>, dest_slot: u8, index: u8, p: &Player) {
     let mut flags = 0;
     if !p.alive {
@@ -406,6 +410,9 @@ fn score_attrib(eng: &mut EngineApi<'_>, dest_slot: u8, index: u8, p: &Player) {
     }
     if p.is_vip {
         flags |= SCORE_STATUS_VIP;
+    }
+    if p.has_defuser {
+        flags |= SCORE_STATUS_DEFKIT;
     }
     eng.send_usermsg(
         MsgDest::One(dest_slot),
@@ -438,142 +445,128 @@ pub(crate) fn money(eng: &mut EngineApi<'_>, slot: u8, amount: i32) {
     );
 }
 
-/// Whether `obs_slot` is an eligible observer to receive `HealthInfo` / `Account` updates for
-/// `subject_slot` (`ReGameDLL_CS` `BUILD_LATEST` observer anti-leak rules):
-/// - Never leaks enemy HP/money to live opposing players (`obs.alive` or `OBS_NONE`).
-/// - HLTV proxy slots (`FL_PROXY`) and `Team::Spectator` observers see both teams.
-/// - Dead team observers (`!obs.alive`, `Team::Ct | Team::Terrorist`, `iuser1 != OBS_NONE`)
-///   see teammates always, and enemies ONLY when `force_camera == CAMERA_MODE_SPEC_ANYONE`
-///   (`mp_forcecamera == 0 && mp_forcechasecam == 0 && mp_fadetoblack == 0`).
-pub(crate) fn observer_eligible_for(
-    g: &GameState,
-    eng: &EngineApi<'_>,
-    obs_slot: u8,
-    subject_slot: u8,
-) -> bool {
-    let Some(subject) = g
-        .players
-        .get(usize::from(subject_slot))
-        .and_then(Option::as_ref)
-    else {
-        return false;
-    };
-    if !matches!(subject.team, Team::Ct | Team::Terrorist) {
-        return false;
-    }
-    let Some(obs) = g
-        .players
-        .get(usize::from(obs_slot))
-        .and_then(Option::as_ref)
-    else {
-        return false;
-    };
-    let Some(obs_ent) = eng.ent(eng.client_edict(obs_slot)) else {
-        return false;
-    };
-    if (obs_ent.flags & FL_PROXY) != 0 {
+/// Whether the scoreboard of a receiver on team `receiver` shows what a player of team `subject`
+/// has (`mp_scoreboard_showhealth` / `mp_scoreboard_showmoney`, mp.dll `0x100A3B50` and
+/// `0x10088770`): 1 and 2 show the Terrorists' / the Counter-Terrorists' to everyone, 3 the
+/// team's own, 4 everyone's, 5 the team's own and to the spectators; anything else shows none.
+pub(crate) fn scoreboard_visible(setting: i32, subject: Team, receiver: Team) -> bool {
+    let (subject, receiver) = (i32::from(subject.id()), i32::from(receiver.id()));
+    if setting == subject {
         return true;
     }
-    if obs.alive
-        || obs_ent.iuser1 == crate::observer::OBS_NONE
-        || obs_ent.deadflag == crate::player::DEAD_DYING
-    {
-        return false;
+    match setting {
+        3 => receiver == subject,
+        4 => true,
+        5 => receiver == subject || receiver == i32::from(Team::Spectator.id()),
+        _ => false,
     }
-    match obs.team {
-        Team::Spectator => true,
-        Team::Ct | Team::Terrorist => {
-            if obs.team == subject.team {
-                eng.cvar_f32("mp_fadetoblack") as i32 != crate::observer::FADETOBLACK_STAY
+}
+
+/// The two scoreboard settings (`mp_scoreboard_showhealth`, `mp_scoreboard_showmoney`).
+fn scoreboard_settings(eng: &EngineApi<'_>) -> (i32, i32) {
+    (
+        eng.cvar_f32("mp_scoreboard_showhealth") as i32,
+        eng.cvar_f32("mp_scoreboard_showmoney") as i32,
+    )
+}
+
+/// `HealthInfo` then `Account` of the player `subject` to `receiver` as `InitHUD` sends them
+/// (mp.dll `0x10088770`): the value when the receiver's scoreboard shows it, -1 when not.
+fn scoreboard_info_to(
+    g: &GameState,
+    eng: &mut EngineApi<'_>,
+    receiver: u8,
+    subject: usize,
+    settings: (i32, i32),
+) {
+    let (Some(r), Some(s)) = (
+        g.players.get(usize::from(receiver)).and_then(Option::as_ref),
+        g.players.get(subject).and_then(Option::as_ref),
+    ) else {
+        return;
+    };
+    let health = eng
+        .ent(eng.client_edict(subject as u8))
+        .map_or(0, |v| v.health as i32);
+    let player_id = entity_index(subject);
+    eng.send_usermsg(
+        MsgDest::One(receiver),
+        &CsUserMsg::HealthInfo {
+            player_id,
+            health: if scoreboard_visible(settings.0, s.team, r.team) {
+                health
             } else {
-                crate::observer::force_camera(eng) == crate::observer::CAMERA_MODE_SPEC_ANYONE
-            }
-        }
-        Team::Unassigned => false,
-    }
+                -1
+            },
+        },
+    );
+    eng.send_usermsg(
+        MsgDest::One(receiver),
+        &CsUserMsg::Account {
+            player_id,
+            amount: if scoreboard_visible(settings.1, s.team, r.team) {
+                s.money
+            } else {
+                -1
+            },
+        },
+    );
 }
 
-fn broadcast_observer_usermsg(
-    g: &GameState,
-    eng: &mut EngineApi<'_>,
-    subject_slot: u8,
-    msg: &CsUserMsg,
-) {
-    let Some(subject) = g
-        .players
-        .get(usize::from(subject_slot))
-        .and_then(Option::as_ref)
-    else {
+/// The end of `CBasePlayer::UpdateClientData` (mp.dll `0x100A3B50`): a player on a team tells
+/// every player its health and its account for the scoreboards, every 5 seconds and when they
+/// change; a receiver whose setting hides them gets -1 on the timer and nothing on a change.
+fn update_scoreboard_info(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    let now = eng.time();
+    let index = usize::from(slot);
+    let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) else {
         return;
     };
-    if !matches!(subject.team, Team::Ct | Team::Terrorist) {
+    let timer = now > p.info_next_time;
+    if !matches!(p.team, Team::Terrorist | Team::Ct) {
         return;
     }
-    for obs_slot in 0..g.players.len() as u8 {
-        if observer_eligible_for(g, eng, obs_slot, subject_slot) {
-            eng.send_usermsg(MsgDest::One(obs_slot), msg);
-        }
+    let (health, account) = (p.client_health, p.money);
+    let (last_health, last_account) = (p.info_last_health, p.info_last_account);
+    if !timer && last_health == health && last_account == account {
+        return;
     }
-    eng.send_replay_usermsg(msg);
-}
-
-/// Emits `HealthInfo` for `subject_slot` strictly to eligible observers and the `.dem` replay stream.
-pub(crate) fn broadcast_health_info(
-    g: &GameState,
-    eng: &mut EngineApi<'_>,
-    subject_slot: u8,
-    health: i32,
-) {
-    let msg = CsUserMsg::HealthInfo {
-        player_id: entity_index(usize::from(subject_slot)),
-        health: health.max(0),
-    };
-    broadcast_observer_usermsg(g, eng, subject_slot, &msg);
-}
-
-/// Emits `Account` for `subject_slot` strictly to eligible observers and the `.dem` replay stream.
-pub(crate) fn broadcast_account(
-    g: &GameState,
-    eng: &mut EngineApi<'_>,
-    subject_slot: u8,
-    amount: i32,
-) {
-    let msg = CsUserMsg::Account {
-        player_id: entity_index(usize::from(subject_slot)),
-        amount,
-    };
-    broadcast_observer_usermsg(g, eng, subject_slot, &msg);
-}
-
-/// Syncs `HealthInfo` and `Account` for all eligible players when `obs_slot` becomes an observer.
-pub(crate) fn sync_observer_hud_info(g: &GameState, eng: &mut EngineApi<'_>, obs_slot: u8) {
-    for (i, subject) in g.players.iter().enumerate() {
-        let Some(p) = subject else { continue };
-        let subject_slot = i as u8;
-        if !observer_eligible_for(g, eng, obs_slot, subject_slot) {
+    if timer {
+        p.info_next_time = now + 5.0;
+    }
+    let team = p.team;
+    let settings = scoreboard_settings(eng);
+    let player_id = entity_index(index);
+    for (receiver, r) in g.players.iter().enumerate() {
+        let Some(r) = r.as_ref() else {
             continue;
-        }
-        let player_id = entity_index(i);
-        let hp = if p.alive {
-            eng.ent(eng.client_edict(subject_slot))
-                .map_or(0, |v| (v.health as i32).max(0))
-        } else {
-            0
         };
-        eng.send_usermsg(
-            MsgDest::One(obs_slot),
-            &CsUserMsg::HealthInfo {
-                player_id,
-                health: hp,
-            },
-        );
-        eng.send_usermsg(
-            MsgDest::One(obs_slot),
-            &CsUserMsg::Account {
-                player_id,
-                amount: p.money,
-            },
-        );
+        let see_health = scoreboard_visible(settings.0, team, r.team);
+        let see_account = scoreboard_visible(settings.1, team, r.team);
+        let mut account_due = false;
+        if timer || (last_health != health && see_health) {
+            eng.send_usermsg(
+                MsgDest::One(receiver as u8),
+                &CsUserMsg::HealthInfo {
+                    player_id,
+                    health: if see_health { health } else { -1 },
+                },
+            );
+            account_due = timer;
+        }
+        if account_due || (last_account != account && see_account) {
+            eng.send_usermsg(
+                MsgDest::One(receiver as u8),
+                &CsUserMsg::Account {
+                    player_id,
+                    amount: if see_account { account } else { -1 },
+                },
+            );
+        }
+    }
+    if let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) {
+        p.info_last_health = health;
+        p.info_last_account = account;
     }
 }
 
@@ -722,7 +715,7 @@ fn init_hud(g: &GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let force_cam = [
         u8::from(eng.cvar_f32("mp_forcecamera") != 0.0),
         u8::from(eng.cvar_f32("mp_forcechasecam") != 0.0),
-        u8::from(eng.cvar_f32("mp_fadetoblack") == 1.0),
+        u8::from(eng.cvar_f32("mp_fadetoblack") != 0.0),
     ];
     send_raw(eng, MsgDest::One(slot), "ForceCam", &force_cam);
     // A player that enters while the scoreboard is up sees it too.
@@ -738,9 +731,10 @@ fn init_hud(g: &GameState, eng: &mut EngineApi<'_>, slot: u8) {
         let index = entity_index(i);
         team_info(eng, slot, index, other.team);
         score_attrib(eng, slot, index, other);
-        if i != usize::from(slot) && other.alive {
-            // Vanilla sends every living player's position, teammate or not
-            // (`BUILD_LATEST_FIXES` limits it to the team).
+        scoreboard_info_to(g, eng, slot, i, scoreboard_settings(eng));
+        if i != usize::from(slot) && other.alive && other.team == me.team {
+            // Build 10210's `InitHUD` (mp.dll `0x10088770`) sends the position of the living
+            // players of the newcomer's own team only.
             let origin = eng
                 .ent(eng.client_edict(i as u8))
                 .map_or(Vec3::ZERO, |v| v.origin);
@@ -850,7 +844,6 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
             .as_ref()
             .map_or((0, false), |p| (p.money, p.has_defuser));
         money(eng, slot, account);
-        broadcast_account(g, eng, slot, account);
         if has_defuser {
             eng.send_usermsg(
                 MsgDest::One(slot),
@@ -883,6 +876,14 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
         );
         p.client_hide_hud = p.hide_hud;
     }
+    if g.display_title {
+        // `gDisplayTitle`: the first client data after the map's `gametitle` carries it.
+        eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::GameTitle(0));
+        g.display_title = false;
+    }
+    let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) else {
+        return;
+    };
     if p.fov != p.client_fov {
         // The cache is updated at the end of the function, so the weapons' `UpdateClientData`
         // see that the FOV changed. `pev->fov = m_iFOV` first.
@@ -892,21 +893,14 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
         eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::SetFov(p.fov));
         // `MSG_SPEC` `HLTV` follows: there is no HLTV.
     }
-    let obs_hp_update = if health_now as i32 != p.client_health {
+    if health_now as i32 != p.client_health {
         let mut shown = (health_now as i32).clamp(0, 255) as u8;
         if health_now > 0.0 && health_now <= 1.0 {
             shown = 1;
         }
         p.client_health = health_now as i32;
         health(eng, slot, shown);
-        Some(if p.alive {
-            (health_now as i32).max(0)
-        } else {
-            0
-        })
-    } else {
-        None
-    };
+    }
     if p.armor as i32 != p.client_battery {
         p.client_battery = p.armor as i32;
         eng.send_usermsg(
@@ -939,9 +933,6 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
         // Non-time-based kinds are not shown again.
         p.damage_bits &= dmg::TIMEBASED;
     }
-    if let Some(obs_hp) = obs_hp_update {
-        broadcast_health_info(g, eng, slot, obs_hp);
-    }
     // "Update Flashlight": the battery drains or charges, `FlashBat`.
     crate::suit::update_flashlight(g, eng, slot);
     let Some(p) = g.players.get_mut(index).and_then(Option::as_mut) else {
@@ -965,6 +956,7 @@ pub(crate) fn update_client_data(g: &mut GameState, eng: &mut EngineApi<'_>, slo
     // The end of `UpdateClientData`: every half second the zones the player is in.
     crate::buy::handle_signals_when_due(g, eng, slot);
     crate::hud_misc::update_radar(g, eng, slot);
+    update_scoreboard_info(g, eng, slot);
 }
 
 #[cfg(test)]

@@ -814,7 +814,6 @@ pub fn set_player_health(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, h
         v.health = clamped;
     }
     messages::health(eng, slot, clamped.clamp(0.0, 255.0) as u8);
-    messages::broadcast_health_info(g, eng, slot, clamped as i32);
     true
 }
 
@@ -839,7 +838,6 @@ pub fn set_player_health_field(
         v.health = hp;
     }
     messages::health(eng, slot, hp.clamp(0.0, 255.0) as u8);
-    messages::broadcast_health_info(g, eng, slot, hp as i32);
     true
 }
 
@@ -902,7 +900,6 @@ pub fn set_player_money(
             flash,
         },
     );
-    messages::broadcast_account(g, eng, slot, clamped);
     true
 }
 

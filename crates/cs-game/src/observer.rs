@@ -22,13 +22,11 @@
 //! `UTIL_ScreenFade` is `util.h`/`util.cpp` (read 2026-11-22).
 //!
 //! Deviations and gaps:
-//! - The state the first-person view copies from the followed player is only partly there. NOT
-//!   ported (the bomb and the defuser exist now, the observer side of them does not):
-//!   `m_iObserverC4State` and `m_bObserverHasDefuser` (the C4 and defuser icons an observer
-//!   sees on the player it follows, and their `StatusIcon` updates in `UpdateClientData`) and
-//!   `SetProgressBarTime2` (the plant/defuse bar an observer sees, with the time already run).
-//!   The messages that clear that state when the mode changes are sent as the original sends
-//!   them. The blindness is copied (a flashbang, [`crate::grenade`]).
+//! - The first-person view copies from the followed player its field of view, weapon, the C4 and
+//!   defuser icons (`m_iObserverC4State`, `m_bObserverHasDefuser`), the plant/defuse bar
+//!   (`SetProgressBarTime2`, with the time already run), the blindness of a flashbang and the
+//!   night vision goggles, as `Observer_CheckProperties` and `UpdateClientEffects` of the retail
+//!   `mp.dll` do.
 //! - `GetPlayerSpawnSpot` ([`crate::world::get_player_spawn_spot`]) does not fire the `target` of
 //!   the spawn point (the trigger entities do not exist yet; `spawn` skips it too).
 //! - The `mp_fadetoblack` of the dying player is the vanilla one: any value but 0 fades the
@@ -111,6 +109,13 @@ pub(crate) struct ObserverState {
     /// Whether `specmode` and `follownext` are heard (not while dying).
     pub can_switch: bool,
     pub auto_director: bool,
+    /// `m_iObserverWeapon`: the weapon of the followed player the observer's HUD shows.
+    pub weapon: i32,
+    /// `m_iObserverC4State`: 0 none, 1 the followed player carries the C4, 2 it stands in a bomb
+    /// site with it (the icon blinks).
+    pub c4_state: i32,
+    /// `m_bObserverHasDefuser`.
+    pub has_defuser: bool,
 }
 
 impl Default for ObserverState {
@@ -123,6 +128,9 @@ impl Default for ObserverState {
             was_following: false,
             can_switch: true,
             auto_director: false,
+            weapon: 0,
+            c4_state: 0,
+            has_defuser: false,
         }
     }
 }
@@ -237,60 +245,109 @@ pub(crate) fn screen_fade_color(
     );
 }
 
-/// `UpdateClientEffects` (`observer.cpp` 49-137, read 2026-11-22): what the observer's screen shows
-/// of the player it followed in first person is taken away when the mode changes. The one
-/// thing it copies is the blindness: while the followed player is blind from a flashbang (and
-/// `mp_fadetoblack` is not 1) the observer is faded white as the player is, for what is left of
-/// the flash; a flash that has passed fades the screen back in. (The progress bar and the night
-/// vision of the followed player are not copied: see the module docs.)
-fn update_client_effects(g: &GameState, eng: &mut EngineApi<'_>, slot: u8, old_mode: i32) {
+/// `UpdateClientEffects` (mp.dll `0x1008D5F0`, read 2026-11-28), run when an observer's mode or
+/// target changes: what the observer's screen shows of the player it followed in first person is
+/// taken away when it stops following, and what it follows is copied: the plant or defuse bar
+/// (`BarTime2` with the time already run), the blindness of a flashbang (while `mp_fadetoblack`
+/// is 0) and the night vision goggles (`NVGToggle`).
+fn update_client_effects(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8, old_mode: i32) {
     let mode = mode_of(eng, slot);
-    let blindness_ok = eng.cvar_f32("mp_fadetoblack") as i32 != FADETOBLACK_STAY;
-    if mode != OBS_IN_EYE && old_mode != OBS_IN_EYE {
+    let fade_ok = eng.cvar_f32("mp_fadetoblack") == 0.0;
+    let (mut clear_progress, mut clear_blindness, mut clear_nvg);
+    if old_mode == OBS_IN_EYE && mode != OBS_IN_EYE {
+        clear_progress = true;
+        clear_blindness = true;
+        clear_nvg = true;
+    } else if mode == OBS_IN_EYE {
+        clear_progress = true;
+        clear_blindness = true;
+        // The goggles are the target's (or off when it is gone) either way.
+        clear_nvg = true;
+        if let Some(target) = current_target(g, slot) {
+            clear_nvg = false;
+            let now = eng.time() as f32;
+            let (progress, blind, nvg) = {
+                let p = g.players[usize::from(target)]
+                    .as_ref()
+                    .expect("current_target is a live slot");
+                (
+                    (p.progress_start, p.progress_end),
+                    (
+                        p.blind_start_time,
+                        p.blind_fade_time,
+                        p.blind_hold_time,
+                        p.blind_alpha,
+                    ),
+                    p.night_vision_on,
+                )
+            };
+            // The progress bar, with the time that has already run.
+            if progress.0 != 0.0 && progress.1 > progress.0 && progress.1 > now {
+                crate::player::set_progress_bar_time2(
+                    g,
+                    eng,
+                    slot,
+                    (progress.1 - progress.0) as i32,
+                    now - progress.0,
+                );
+                clear_progress = false;
+            }
+            if fade_ok && blind.0 != 0.0 && blind.1 != 0.0 {
+                let (start, mut fade_time, hold, alpha) = blind;
+                let end_time = start + hold + fade_time;
+                if end_time > now {
+                    clear_blindness = false;
+                    let mut alpha = alpha as f32;
+                    let mut hold_time = hold + start - now;
+                    if hold_time <= 0.0 {
+                        hold_time = 0.0;
+                        let ratio = (end_time - now) / fade_time;
+                        alpha *= ratio;
+                        fade_time *= ratio;
+                    }
+                    // `UTIL_ScreenFade(pObserver, Vector(255, 255, 255), fadeTime, holdTime,
+                    // alpha)`: the float alpha is cut to an int, and to a byte on the wire.
+                    screen_fade_color(
+                        eng,
+                        slot,
+                        [255, 255, 255],
+                        fade_time,
+                        hold_time,
+                        alpha as i32 as u8,
+                        FFADE_IN,
+                    );
+                }
+            }
+            // `if (pObserver->m_bNightVisionOn != pTarget->m_bNightVisionOn)`: the goggles
+            // follow the followed player's.
+            let watching_nvg = g.players[usize::from(slot)]
+                .as_ref()
+                .is_some_and(|p| p.night_vision_on);
+            if watching_nvg != nvg {
+                eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::NvgToggle(nvg));
+                if let Some(p) = g.players[usize::from(slot)].as_mut() {
+                    p.night_vision_on = nvg;
+                }
+            }
+        }
+    } else {
         return;
     }
-    // `SetProgressBarTime(0)`.
-    eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::BarTime(0));
-    let mut clear_blindness = true;
-    if mode == OBS_IN_EYE
-        && blindness_ok
-        && let Some(target) = current_target(g, slot)
-        && let Some(p) = g.players.get(usize::from(target)).and_then(Option::as_ref)
-        && p.blind_start_time != 0.0
-        && p.blind_fade_time != 0.0
-    {
-        let now = eng.time() as f32;
-        let end_time = p.blind_fade_time + p.blind_hold_time + p.blind_start_time;
-        if end_time > now {
-            clear_blindness = false;
-            let mut fade_time = p.blind_fade_time;
-            let mut alpha = p.blind_alpha as f32;
-            let mut hold_time = p.blind_hold_time + p.blind_start_time - now;
-            if hold_time <= 0.0 {
-                hold_time = 0.0;
-                let ratio = (end_time - now) / fade_time;
-                alpha = p.blind_alpha as f32 * ratio;
-                fade_time *= ratio;
-            }
-            // `UTIL_ScreenFade(pObserver, Vector(255, 255, 255), fadeTime, holdTime, alpha)`:
-            // the float alpha is cut to an int, and to a byte on the wire.
-            screen_fade_color(
-                eng,
-                slot,
-                [255, 255, 255],
-                fade_time,
-                hold_time,
-                alpha as i32 as u8,
-                FFADE_IN,
-            );
-        }
+    if clear_progress {
+        // `SetProgressBarTime(0)`.
+        crate::player::set_progress_bar_time(g, eng, slot, 0);
     }
-    if blindness_ok && clear_blindness {
+    if fade_ok && clear_blindness {
         // `UTIL_ScreenFade(pObserver, Vector(0, 0, 0), 0.001)`: the defaults of the rest, an
         // alpha of 0 and no flags.
         screen_fade(eng, slot, 0.001, 0.0, 0, FFADE_IN);
     }
-    eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::NvgToggle(false));
+    if clear_nvg {
+        eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::NvgToggle(false));
+        if let Some(p) = g.players[usize::from(slot)].as_mut() {
+            p.night_vision_on = false;
+        }
+    }
 }
 
 /// `CBasePlayer::Observer_FindNextPlayer`: the observer of `slot` follows the next player (the
@@ -604,16 +661,26 @@ fn check_target(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     }
 }
 
-/// `CBasePlayer::Observer_CheckProperties`: in first person the observer takes the field of view
-/// of the player it follows; otherwise the default one. (The weapon, C4 and defuser icons of the
-/// followed player and `SetProgressBarTime2` are not ported: see the module doc.)
+/// `CBasePlayer::Observer_CheckProperties` (mp.dll `0x1008CBA0`, read 2026-11-28): in first
+/// person the observer takes the field of view and the weapon of the player it follows, and the
+/// `c4` (steady, or blinking in a bomb site) and `defuser` icons it carries; otherwise the
+/// default field of view, no weapon and no icons.
 fn check_properties(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     let target = if mode_of(eng, slot) == OBS_IN_EYE {
         current_target(g, slot)
     } else {
         None
     };
-    let target_fov = target.and_then(|t| g.players[usize::from(t)].as_ref().map(|p| p.fov));
+    let followed = target.and_then(|t| {
+        g.players[usize::from(t)].as_ref().map(|p| {
+            let c4 = if p.has_c4 {
+                1 + i32::from(p.signals.state() & crate::buy::SIGNAL_BOMB != 0)
+            } else {
+                0
+            };
+            (p.fov, p.active_item.map_or(0, |w| w as i32), c4, p.has_defuser)
+        })
+    });
     let Some(p) = g
         .players
         .get_mut(usize::from(slot))
@@ -621,16 +688,64 @@ fn check_properties(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
     else {
         return;
     };
-    match target_fov {
-        Some(fov) => {
-            // Use the field of view of the tracked client.
-            if p.fov != fov {
+    let icon = |eng: &mut EngineApi<'_>, status: u8, sprite: &str| {
+        eng.send_usermsg(
+            MsgDest::One(slot),
+            &CsUserMsg::StatusIcon {
+                status,
+                sprite_name: sprite.to_string(),
+                color: (status != 0).then_some([0, 160, 0]),
+            },
+        );
+    };
+    match followed {
+        Some((fov, weapon, c4, defuser)) => {
+            // Use the field of view and the weapon of the tracked client.
+            if p.fov != fov || p.obs.weapon != weapon {
                 p.fov = fov;
                 p.client_fov = fov;
+                p.obs.weapon = weapon;
                 eng.send_usermsg(MsgDest::One(slot), &CsUserMsg::SetFov(fov));
+                eng.send_usermsg(
+                    MsgDest::One(slot),
+                    &CsUserMsg::CurWeapon {
+                        is_active: true,
+                        weapon_id: weapon as u8,
+                        clip_ammo: 0,
+                    },
+                );
+            }
+            if p.obs.c4_state != c4 {
+                p.obs.c4_state = c4;
+                icon(eng, c4 as u8, "c4");
+            }
+            if p.obs.has_defuser != defuser {
+                p.obs.has_defuser = defuser;
+                icon(eng, u8::from(defuser), "defuser");
             }
         }
-        None => p.fov = DEFAULT_FOV,
+        None => {
+            p.fov = DEFAULT_FOV;
+            if p.obs.weapon != 0 {
+                p.obs.weapon = 0;
+                eng.send_usermsg(
+                    MsgDest::One(slot),
+                    &CsUserMsg::CurWeapon {
+                        is_active: true,
+                        weapon_id: 0,
+                        clip_ammo: 0,
+                    },
+                );
+            }
+            if p.obs.c4_state != 0 {
+                p.obs.c4_state = 0;
+                icon(eng, 0, "c4");
+            }
+            if p.obs.has_defuser {
+                p.obs.has_defuser = false;
+                icon(eng, 0, "defuser");
+            }
+        }
     }
 }
 
@@ -748,7 +863,6 @@ pub(crate) fn start_observer(
     crate::player::reset_max_speed(g, eng, slot);
     // Tell all clients this player is now a spectator.
     send_raw(eng, MsgDest::All, "Spectator", &[index_of(slot) as u8, 1]);
-    crate::messages::sync_observer_hud_info(g, eng, slot);
 }
 
 /// The part of `CBasePlayer::Killed` that concerns the camera: a dying player cannot switch
