@@ -563,8 +563,12 @@ mod tests {
         assert!(dockerfile.contains("wasm32-unknown-unknown"));
         assert!(dockerfile.contains("wasm-bindgen-cli"));
         assert!(dockerfile.contains("Cargo.lock"));
+        assert!(dockerfile.contains("COPY .cargo ./.cargo"));
         assert!(
-            dockerfile.contains("cargo xtask build-web --release")
+            dockerfile.contains("cargo run --locked --release -p xtask -- build-web --release")
+                || dockerfile
+                    .contains("cargo run --locked --release -p xtask -- web-build --release")
+                || dockerfile.contains("cargo xtask build-web --release")
                 || dockerfile.contains("cargo xtask web-build --release")
         );
         assert!(dockerfile.contains("/src/dist/web /app/web"));

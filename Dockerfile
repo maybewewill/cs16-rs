@@ -12,8 +12,9 @@ RUN apt-get update \
 
 WORKDIR /src
 
-# Copy workspace manifests, crates, web UI, mods, configs, docs, and SDKs for locked builds.
+# Copy workspace manifests, cargo config, crates, web UI, mods, configs, docs, and SDKs for locked builds.
 COPY Cargo.toml Cargo.lock ./
+COPY .cargo ./.cargo
 COPY crates ./crates
 COPY xtask ./xtask
 COPY web ./web
@@ -26,7 +27,7 @@ RUN WBG_VER="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print 
     && cargo install --locked wasm-bindgen-cli --version "${WBG_VER}" \
     && cargo build --locked --release -p cs-server --bin cs-server \
     && strip /src/target/release/cs-server \
-    && cargo xtask build-web --release --out /src/dist/web
+    && cargo run --locked --release -p xtask -- build-web --release --out /src/dist/web
 
 FROM ${DEBIAN_IMAGE} AS runtime
 
