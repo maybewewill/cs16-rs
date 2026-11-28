@@ -250,7 +250,7 @@ impl Default for RenderSettings<'static> {
             gamma: 2.5,
             texgamma: 2.0,
             lightgamma: 2.5,
-            brightness: 0.0,
+            brightness: 1.0,
             gl_overbright: false,
             direct: 0.9,
             gl_picmip: 0,

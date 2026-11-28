@@ -41,13 +41,13 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "rate",
-        "25000",
+        "30000",
         user_arch,
         "Maximum bytes/sec client receives from server",
     );
     reg.register(
         "cl_dlmax",
-        "128",
+        "512",
         user_arch,
         "Maximum custom decal/resource download fragment size",
     );
@@ -65,7 +65,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "cl_crosshair_size",
-        "medium",
+        "auto",
         arch,
         "Crosshair size: auto, small, medium, large",
     );
@@ -102,7 +102,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "hud_fastswitch",
-        "1",
+        "0",
         arch,
         "Fast weapon switch on slot press (0 or 1)",
     );
@@ -141,6 +141,13 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "6",
         CVarFlags::NONE,
         "Duration death notice entries stay visible (seconds)",
+    );
+    // Retail `client.dll`: `hud_drawhistory_time` "5", no flags (seconds a pickup-history entry stays).
+    reg.register(
+        "hud_drawhistory_time",
+        "5",
+        CVarFlags::NONE,
+        "Seconds a pickup history entry stays on screen",
     );
     reg.register(
         "hud_takesshots",
@@ -376,9 +383,9 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "gamma",
-        "2.2",
+        "2.5",
         arch,
-        "Display gamma (GoldSrc hw.dll:0x1031e138 default 2.2)",
+        "Display gamma (retail cstrike/config.cfg 2.5; hw.dll engine fallback 2.2)",
     );
     reg.register(
         "texgamma",
@@ -394,9 +401,9 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "brightness",
-        "0.0",
+        "1",
         arch,
-        "Display brightness factor (GoldSrc default 0.0)",
+        "Display brightness factor (retail cstrike/config.cfg 1.0; hw.dll engine fallback 0.0)",
     );
     reg.register(
         "gl_overbright",
@@ -609,7 +616,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "mp3volume",
-        "0.5",
+        "0.8",
         arch,
         "Menu / MP3 music volume (0.0..1.0)",
     );
@@ -670,7 +677,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "voice_scale",
-        "1.0",
+        "0.75",
         arch,
         "Incoming voice receive gain multiplier",
     );
@@ -759,7 +766,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "hostname",
         "Counter-Strike 1.6 Rust",
-        srv_arch,
+        srv,
         "Server name",
     );
     reg.register(
@@ -953,31 +960,31 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "mp_roundtime",
-        "1.75",
-        srv_arch,
+        "5",
+        srv,
         "Round duration in minutes",
     );
     reg.register(
         "mp_freezetime",
         "6",
-        srv_arch,
+        srv,
         "Freeze time at round start (seconds)",
     );
-    reg.register("mp_startmoney", "800", srv_arch, "Starting money per half");
+    reg.register("mp_startmoney", "800", srv, "Starting money per half");
     // ReGameDLL `game.cpp` (read 2026-11-22): `mp_buytime` "1.5", in minutes.
     reg.register(
         "mp_buytime",
         "1.5",
-        srv_arch,
+        srv,
         "Minutes of a round the players may buy in (at least 15 seconds)",
     );
     reg.register(
         "mp_c4timer",
         "45",
-        srv_arch,
+        srv,
         "C4 detonation timer (seconds)",
     );
-    reg.register("mp_friendlyfire", "0", srv_arch, "Friendly fire (0 or 1)");
+    reg.register("mp_friendlyfire", "0", srv, "Friendly fire (0 or 1)");
     // ReGameDLL `game.cpp` (read 2026-11-22): the team rules.
     reg.register(
         "mp_limitteams",
@@ -1114,7 +1121,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_quota",
         "9",
-        srv_arch,
+        srv,
         "Target number of bots in local match (0..31)",
     );
     reg.register(
@@ -1126,10 +1133,10 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_difficulty",
         "1",
-        srv_arch,
+        srv,
         "Bot skill level (0=Easy, 1=Normal, 2=Hard, 3=Expert)",
     );
-    reg.register("bot_prefix", "", srv_arch, "Prefix added to bot names");
+    reg.register("bot_prefix", "", srv, "Prefix added to bot names");
     reg.register(
         "bot_profile_db",
         "BotProfile.db",
@@ -1139,31 +1146,31 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_join_after_player",
         "1",
-        srv_arch,
+        srv,
         "Bots wait for a human player to join before entering (0 or 1)",
     );
     reg.register(
         "bot_join_team",
         "any",
-        srv_arch,
+        srv,
         "Team bots must join: any, T, or CT",
     );
     reg.register(
         "bot_auto_vacate",
         "1",
-        srv_arch,
+        srv,
         "Kick a bot when a human joins a full server (0 or 1)",
     );
     reg.register(
         "bot_chatter",
         "normal",
-        srv_arch,
+        srv,
         "Bot radio/voice chatter mode: off, radio, minimal, normal",
     );
     reg.register(
         "bot_defer_to_human",
         "1",
-        srv_arch,
+        srv,
         "Bots defer bomb/hostage objectives to human teammates (0 or 1)",
     );
     reg.register("bot_walk", "0", srv, "Force bots to walk silently (0 or 1)");
@@ -1189,7 +1196,7 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     reg.register(
         "bot_nav_autogen",
         "1",
-        srv_arch,
+        srv,
         "Automatically generate and cache a .nav mesh when missing or stale (0 or 1)",
     );
     reg.register(
@@ -1466,12 +1473,12 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
     );
     reg.register(
         "cl_filterstuffcmd",
-        "1",
+        "0",
         arch,
         "Filter dangerous svc_stufftext commands from servers",
     );
     reg.register("cl_logofile", "lambda", arch, "Custom spray logo name");
-    reg.register("cl_logocolor", "orange", arch, "Custom spray logo color");
+    reg.register("cl_logocolor", "#Valve_Orange", arch, "Custom spray logo color");
     reg.register(
         "scr_downloading",
         "0",

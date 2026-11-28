@@ -221,7 +221,7 @@ fn ensure_option_cvars(cvars: &mut CVarRegistry) {
     ensure_cvar(
         cvars,
         "cl_logocolor",
-        "Orange",
+        "#Valve_Orange",
         "Spraypaint decal color preset",
     );
     ensure_cvar(
@@ -311,6 +311,15 @@ const SPRAY_COLOR_PRESETS: &[(&str, Color32)] = &[
     ("Red", Color32::from_rgb(235, 64, 56)),
     ("White", Color32::from_rgb(240, 240, 240)),
 ];
+
+/// Retail GameUI stores the spray colour as the localisation token `#Valve_<Name>` (for example
+/// `cl_logocolor "#Valve_Orange"` in `cstrike/config.cfg`); older configs wrote the bare name.
+fn spray_color_preset_name(cvar: &str) -> &str {
+    let v = cvar.trim();
+    v.strip_prefix("#Valve_")
+        .or_else(|| v.strip_prefix("#valve_"))
+        .unwrap_or(v)
+}
 
 const CROSSHAIR_COLOR_PRESETS: &[(&str, &str)] = &[
     ("Green", "50 250 50"),
@@ -728,7 +737,7 @@ impl OptionsUi {
         {
             self.selected_spray = found.clone();
         }
-        let logo_col = cvars.get_str("cl_logocolor").trim();
+        let logo_col = spray_color_preset_name(cvars.get_str("cl_logocolor"));
         if let Some(idx) = SPRAY_COLOR_PRESETS
             .iter()
             .position(|(n, _)| n.eq_ignore_ascii_case(logo_col))
@@ -1369,7 +1378,7 @@ impl OptionsUi {
             true,
         ) && let Some((name, _)) = SPRAY_COLOR_PRESETS.get(self.spray_color_idx)
         {
-            cvars.set("cl_logocolor", *name);
+            cvars.set("cl_logocolor", format!("#Valve_{name}"));
         }
 
         // `Label3`: `#GameUI_SpraypaintServerNote` (`wrap 1`, `dulltext 1`)
@@ -3801,6 +3810,17 @@ mod tests {
         });
         out.textures_delta.clear();
         out.shapes.len()
+    }
+
+    #[test]
+    fn gap_033_spray_color_accepts_retail_valve_token() {
+        let cvars = CVarRegistry::new_with_defaults();
+        let idx = SPRAY_COLOR_PRESETS
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(spray_color_preset_name(cvars.get_str("cl_logocolor"))));
+        assert_eq!(idx, Some(0), "retail default `#Valve_Orange` selects Orange");
+        assert_eq!(spray_color_preset_name("#Valve_Ltblue"), "Ltblue");
+        assert_eq!(spray_color_preset_name(" green "), "green");
     }
 
     #[test]

@@ -4694,7 +4694,7 @@ impl Cs16App {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
             lightgamma: finite_or(self.cvars.get_f32("lightgamma"), 2.5).clamp(1.8, 3.0),
-            brightness: finite_or(self.cvars.get_f32("brightness"), 0.0).clamp(0.0, 3.0),
+            brightness: finite_or(self.cvars.get_f32("brightness"), 1.0).clamp(0.0, 3.0),
             gl_overbright: self.cvars.get_bool("gl_overbright"),
             direct: finite_or(self.cvars.get_f32("direct"), 0.9).clamp(0.75, 1.0),
             gl_picmip: self.cvars.get_i32("gl_picmip").clamp(0, 4),
