@@ -22,6 +22,11 @@ use glam::{Mat4, Vec3, Vec4};
 /// `EF_NODRAW` effect bit (`ReHLDS rehlds/common/const.h:138`).
 pub const EF_NODRAW: u32 = 128;
 
+/// GoldSrc `SOLID_*` types (`ReHLDS rehlds/common/const.h`).
+pub const SOLID_NOT: i32 = 0;
+pub const SOLID_TRIGGER: i32 = 1;
+pub const SOLID_BBOX: i32 = 2;
+pub const SOLID_SLIDEBOX: i32 = 3;
 /// `SOLID_BSP` solid type (`ReHLDS rehlds/common/const.h`): opaque brush submodel collider.
 pub const SOLID_BSP: i32 = 4;
 
@@ -259,8 +264,14 @@ pub struct RenderEntity {
     pub renderfx: u8,
     /// `entity_state_t::scale`; 0 means 1.
     pub scale: f32,
-    /// `entity_state_t::solid` (e.g. `SOLID_BSP = 4` for solid brush entities).
+    /// `entity_state_t::solid` (e.g. `SOLID_SLIDEBOX = 3`, `SOLID_BSP = 4`).
     pub solid: i32,
+    /// `entity_state_t::mins`: entity-local bounding box minimum.
+    pub mins: Vec3,
+    /// `entity_state_t::maxs`: entity-local bounding box maximum.
+    pub maxs: Vec3,
+    /// `entity_state_player_t::usehull` (0 standing `±(16,16,36)`, 1 ducking `±(16,16,18)`).
+    pub usehull: u8,
     /// A studio model merged onto this one's bones (`EF_BONEMERGE`: the weapon a player holds).
     pub attached: Option<ModelHandle>,
     pub controllers: [u8; 4],
@@ -302,6 +313,9 @@ impl RenderEntity {
             renderfx: 0,
             scale: 0.0,
             solid: 0,
+            mins: Vec3::ZERO,
+            maxs: Vec3::ZERO,
+            usehull: 0,
             attached: None,
             controllers: [127, 127, 127, 127],
             mouth: 0,
@@ -697,21 +711,74 @@ pub struct GlowStudioBox {
     pub maxs: Vec3,
 }
 
-/// The standing player hull (`-16 -16 -36` to `16 16 36` around the origin).
-const GLOW_PLAYER_HALF: Vec3 = Vec3::new(16.0, 16.0, 36.0);
+/// Retail `player_mins` (`hw.dll:0x1031bdb8`) indexed by `usehull` (0 stand, 1 duck, 2 point, 3 large).
+const PLAYER_HULL_MINS: [Vec3; 4] = [
+    Vec3::new(-16.0, -16.0, -36.0),
+    Vec3::new(-16.0, -16.0, -18.0),
+    Vec3::ZERO,
+    Vec3::new(-32.0, -32.0, -32.0),
+];
 
-/// The studio physents of a scene for `r_traceglow 1` (`PM_TraceLine` without
-/// `PM_STUDIO_IGNORE`, hw.dll `0x101fa870` passes flags 4 instead of 5): the players. The eye
-/// is never inside the box of an entity that counts (the local player is not a physent).
-pub fn collect_glow_studio_boxes(entities: &[RenderEntity], eye: Vec3) -> Vec<GlowStudioBox> {
+/// Retail `player_maxs` (`hw.dll:0x1031bde8`) indexed by `usehull` (0 stand, 1 duck, 2 point, 3 large).
+const PLAYER_HULL_MAXS: [Vec3; 4] = [
+    Vec3::new(16.0, 16.0, 36.0),
+    Vec3::new(16.0, 16.0, 18.0),
+    Vec3::ZERO,
+    Vec3::new(32.0, 32.0, 32.0),
+];
+
+/// Resolve local `(mins, maxs)` for a solid studio entity matching `CL_SetSolidPlayers`
+/// (`hw.dll:0x101a050c..0x101a0564`) and `CL_SetSolidEntities` (`hw.dll:0x101a02ee..0x101a0375`).
+fn glow_studio_entity_bounds(e: &RenderEntity) -> Option<(Vec3, Vec3)> {
+    // Retail `CL_SetSolidEntities` (`hw.dll:0x101a02ee..0x101a0375`) rejects dummy `z: 0..1`
+    // bounds and zero-size hulls.
+    let has_explicit_bounds = !(e.mins.z == 0.0 && e.maxs.z == 1.0)
+        && (e.maxs - e.mins).length_squared() > 0.0
+        && e.maxs.cmpge(e.mins).all();
+    if e.player {
+        if e.usehull > 0 {
+            let hull = usize::from(e.usehull).min(PLAYER_HULL_MINS.len() - 1);
+            let mins = PLAYER_HULL_MINS[hull];
+            let maxs = PLAYER_HULL_MAXS[hull];
+            return ((maxs - mins).length_squared() > 0.0).then_some((mins, maxs));
+        }
+        if has_explicit_bounds {
+            return Some((e.mins, e.maxs));
+        }
+        return Some((PLAYER_HULL_MINS[0], PLAYER_HULL_MAXS[0]));
+    }
+    has_explicit_bounds.then_some((e.mins, e.maxs))
+}
+
+/// The studio physents of a scene for `r_traceglow 1` (`hw.dll:_PM_TraceLine` `0x101e2e7e..0x101e3056`
+/// with `flags = 4` `PM_GLASS_IGNORE`, `CL_SetSolidEntities` `0x101a0254`, `CL_SetSolidPlayers`
+/// `0x101a0450`): all opaque solid studio entities (players, hostages, solid studio props),
+/// skipping non-solid (`SOLID_NOT` / `SOLID_TRIGGER`), dead players (`RENDERFX_DEAD_PLAYER`),
+/// translucent entities (`PM_GLASS_IGNORE`), and any hull containing `eye` (the local viewer).
+pub fn collect_glow_studio_boxes(
+    entities: &[RenderEntity],
+    registry: &ModelRegistry,
+    eye: Vec3,
+) -> Vec<GlowStudioBox> {
     entities
         .iter()
-        .filter(|e| e.player && (e.effects & EF_NODRAW) == 0)
-        .map(|e| GlowStudioBox {
-            mins: e.origin - GLOW_PLAYER_HALF,
-            maxs: e.origin + GLOW_PLAYER_HALF,
+        .filter(|e| {
+            (e.effects & EF_NODRAW) == 0
+                && e.rendermode == EntRenderMode::Normal
+                && e.renderfx != RENDERFX_DEAD_PLAYER
+                && matches!(e.solid, SOLID_BBOX | SOLID_SLIDEBOX)
+                && registry
+                    .get(e.model)
+                    .is_some_and(|m| m.kind == ModelKind::Studio)
         })
-        .filter(|b| !(eye.cmpge(b.mins).all() && eye.cmple(b.maxs).all()))
+        .filter_map(|e| {
+            let (mins, maxs) = glow_studio_entity_bounds(e)?;
+            let b = GlowStudioBox {
+                mins: e.origin + mins,
+                maxs: e.origin + maxs,
+            };
+            (!(eye.cmpge(b.mins).all() && eye.cmple(b.maxs).all())).then_some(b)
+        })
         .collect()
 }
 
@@ -1175,7 +1242,11 @@ pub fn build_draw_lists_tracked(
             mode: EntRenderMode::TransAlpha,
             blend: 1.0,
             renderfx: RENDERFX_NONE,
-            color: [1.0; 3],
+            // `hw.dll:0x101f3ff0` (`engine_studio_api + 0xb4`): `gTriApi.RenderMode(4)` +
+            // `gTriApi.Color4f(0.0, 0.0, 0.0, 1.0)` (`0x1031c2d4..0x1031c2e0`). Retail
+            // `shadow_circle.spr` is `IndexAlpha` with white `pal[255]`, so black vertex color
+            // modulates the sprite into a dark shadow instead of a white circle.
+            color: [0.0; 3],
             distance_sq: (scene.view.origin - shadow.origin).length_squared(),
             rank: render_mode_rank(EntRenderMode::TransAlpha),
             attachment_anchor: None,
@@ -1512,20 +1583,106 @@ mod tests {
         assert_eq!(lists.sprites[0].quad, Some(quad));
         assert_eq!(lists.sprites[0].mode, EntRenderMode::TransAlpha);
         assert_eq!(lists.sprites[0].model, sprite);
+        assert_eq!(
+            lists.sprites[0].color, [0.0; 3],
+            "hw.dll:0x101f3ff0 calls Color4f(0,0,0,1) so IndexAlpha shadow_circle.spr draws black"
+        );
+        assert_eq!(lists.sprites[0].blend, 1.0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_150_retail_shadow_circle_index_alpha_tints_black_not_white() {
+        let vfs = match cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) {
+            Ok(v) => v,
+            Err(err) => {
+                if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
+                    panic!("CS16_REQUIRE_RETAIL=1 set but retail assets missing: {err}");
+                }
+                eprintln!("skipping retail shadow_circle.spr check (assets absent: {err})");
+                return;
+            }
+        };
+        let spr = cs_assets::spr::GoldSrcSprite::load(&vfs, "sprites/shadow_circle.spr")
+            .expect("retail cstrike/sprites/shadow_circle.spr must decode");
+        assert_eq!(
+            spr.tex_format,
+            cs_assets::spr::SpriteTexFormat::IndexAlpha,
+            "retail shadow_circle.spr is IndexAlpha (texFormat=2)"
+        );
+        let frame = &spr.frames[0];
+        let cx = (frame.width / 2) as usize;
+        let cy = (frame.height / 2) as usize;
+        let c_off = (cy * frame.width as usize + cx) * 4;
+        let center_rgba = &frame.rgba[c_off..c_off + 4];
+        // IndexAlpha decodes pal[255] = [255,255,255] into RGB and pixel index into A.
+        assert_eq!(&center_rgba[..3], &[255, 255, 255]);
+        assert!(
+            center_rgba[3] > 64,
+            "center texel must carry non-zero shadow alpha, got {}",
+            center_rgba[3]
+        );
+        assert_eq!(frame.rgba[3], 0, "corner texel must be transparent");
+
+        // Trace a real shadow and build draw lists: shader multiplies tex.rgb * draw.color.
+        let r = ModelRegistry::from_precache(&[
+            "",
+            "maps/test.bsp",
+            "sprites/shadow_circle.spr",
+        ]);
+        let sprite = r.resolve(2).unwrap();
+        let world = plane_floor(Vec3::Z, 2);
+        let sh = trace_retail_shadow(&world, Vec3::new(0.0, 0.0, 36.0), 20.0, sprite)
+            .expect("floor shadow");
+        let lists = build_draw_lists(
+            &SceneFrame {
+                time: 0.0,
+                view: view(),
+                entities: Vec::new(),
+                shadows: vec![sh],
+            },
+            &r,
+        );
+        let draw = &lists.sprites[0];
+        assert_eq!(draw.color, [0.0; 3]);
+        assert_eq!(draw.blend, 1.0);
+        // Fragment shader (`sprite.wgsl:58,74`): rgb = tex.rgb * color, a = tex.a * blend.
+        let shaded_rgb = [
+            (f32::from(center_rgba[0]) / 255.0) * draw.color[0],
+            (f32::from(center_rgba[1]) / 255.0) * draw.color[1],
+            (f32::from(center_rgba[2]) / 255.0) * draw.color[2],
+        ];
+        let shaded_a = (f32::from(center_rgba[3]) / 255.0) * draw.blend;
+        assert_eq!(shaded_rgb, [0.0, 0.0, 0.0], "shadow center must shade black");
+        assert!(shaded_a > 0.3 && shaded_a < 0.6, "unexpected alpha {shaded_a}");
     }
 
     #[test]
     fn gap_151_r_traceglow_adds_players_to_the_line_of_sight() {
+        let reg = ModelRegistry::from_precache(&[
+            "",
+            "maps/t.bsp",
+            "*1",
+            "models/player.mdl",
+            "models/scientist.mdl",
+            "models/prop_crate.mdl",
+            "sprites/glow01.spr",
+        ]);
+        let player_h = reg.resolve(3).unwrap();
+        let hostage_h = reg.resolve(4).unwrap();
+        let prop_h = reg.resolve(5).unwrap();
         let world = plane_floor(Vec3::Z, 2);
         let eye = Vec3::new(0.0, 0.0, 100.0);
         let glow = Vec3::new(200.0, 0.0, 100.0);
         // Open air: nothing is in the way.
         assert!(!trace_glow_occlusion(&world, &[], eye, glow));
-        let mut player = RenderEntity::new(5, ModelHandle(1), Vec3::new(100.0, 0.0, 100.0));
+
+        let mut player = RenderEntity::new(5, player_h, Vec3::new(100.0, 0.0, 100.0));
         player.player = true;
-        let boxes = collect_glow_studio_boxes(std::slice::from_ref(&player), eye);
+        player.solid = SOLID_SLIDEBOX;
+        let boxes = collect_glow_studio_boxes(std::slice::from_ref(&player), &reg, eye);
         assert_eq!(boxes.len(), 1);
-        // With `r_traceglow 1` the player hull hides the glow behind it, not one beside it.
+        // With `r_traceglow 1` the solid player hull hides the glow behind it, not one beside it.
         assert!(trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, glow));
         let aside = Vec3::new(200.0, 80.0, 100.0);
         assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, aside));
@@ -1534,10 +1691,75 @@ mod tests {
         // A glow right at the near face counts as unobstructed (the 8 unit slack).
         let near_face = Vec3::new(86.0, 0.0, 100.0);
         assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, near_face));
-        // The viewer own box is never an occluder.
-        let mut own = player;
+        // The viewer's own box is never an occluder.
+        let mut own = player.clone();
         own.origin = eye;
-        assert!(collect_glow_studio_boxes(&[own], eye).is_empty());
+        assert!(collect_glow_studio_boxes(&[own], &reg, eye).is_empty());
+
+        // Dead (`RENDERFX_DEAD_PLAYER`) and non-solid (`SOLID_NOT`) players never occlude.
+        let mut dead = player.clone();
+        dead.renderfx = RENDERFX_DEAD_PLAYER;
+        assert!(collect_glow_studio_boxes(&[dead], &reg, eye).is_empty());
+        let mut non_solid = player.clone();
+        non_solid.solid = SOLID_NOT;
+        assert!(collect_glow_studio_boxes(&[non_solid], &reg, eye).is_empty());
+
+        // Ducking player (`usehull = 1`, ±18 Z) blocks at z+10 but NOT above z+18 (z+25).
+        let mut ducking = player.clone();
+        ducking.usehull = 1;
+        ducking.mins = Vec3::new(-16.0, -16.0, -18.0);
+        ducking.maxs = Vec3::new(16.0, 16.0, 18.0);
+        let duck_boxes = collect_glow_studio_boxes(&[ducking], &reg, eye);
+        assert_eq!(duck_boxes.len(), 1);
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &duck_boxes,
+            Vec3::new(0.0, 0.0, 110.0),
+            Vec3::new(200.0, 0.0, 110.0),
+        ));
+        assert!(!trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &duck_boxes,
+            Vec3::new(0.0, 0.0, 125.0),
+            Vec3::new(200.0, 0.0, 125.0),
+        ));
+
+        // Non-player solid studio entities (hostage `SOLID_SLIDEBOX`, prop `SOLID_BBOX`) occlude
+        // with their real `mins`/`maxs`; triggers, non-solid, and glass studio entities do not.
+        let mut hostage = RenderEntity::new(20, hostage_h, Vec3::new(100.0, 0.0, 64.0));
+        hostage.solid = SOLID_SLIDEBOX;
+        hostage.mins = Vec3::new(-16.0, -16.0, 0.0);
+        hostage.maxs = Vec3::new(16.0, 16.0, 72.0);
+        let mut prop = RenderEntity::new(21, prop_h, Vec3::new(100.0, 40.0, 100.0));
+        prop.solid = SOLID_BBOX;
+        prop.mins = Vec3::new(-12.0, -12.0, -12.0);
+        prop.maxs = Vec3::new(12.0, 12.0, 12.0);
+        let mut trigger_prop = prop.clone();
+        trigger_prop.solid = SOLID_TRIGGER;
+        let mut glass_prop = prop.clone();
+        glass_prop.rendermode = EntRenderMode::TransTexture;
+        let studio_boxes = collect_glow_studio_boxes(
+            &[hostage, prop, trigger_prop, glass_prop],
+            &reg,
+            eye,
+        );
+        assert_eq!(studio_boxes.len(), 2, "only opaque solid hostage + prop");
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &studio_boxes,
+            eye,
+            glow,
+        ));
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &studio_boxes,
+            Vec3::new(0.0, 40.0, 100.0),
+            Vec3::new(200.0, 40.0, 100.0),
+        ));
     }
 
     #[test]
