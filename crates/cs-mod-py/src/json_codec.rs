@@ -1,7 +1,7 @@
 //! Zero-dependency RFC 8259 JSON encoder/decoder for the Python `json` module.
 
 use crate::value::{Heap, HeapObj, PyKey, PyVal};
-use crate::vm::MAX_STR_LEN;
+use crate::vm::{MAX_SEQ_LEN, MAX_STR_LEN};
 
 const MAX_JSON_DEPTH: usize = 32;
 
@@ -338,6 +338,9 @@ impl JsonParser {
             return Ok(PyVal::Handle(id));
         }
         loop {
+            if items.len() >= MAX_SEQ_LEN {
+                return Err("MemoryError: JSON array length limit exceeded".to_string());
+            }
             items.push(self.parse_value(heap, depth)?);
             self.skip_ws();
             match self.peek() {
@@ -353,7 +356,7 @@ impl JsonParser {
         }
         let id = heap
             .alloc(HeapObj::List(items))
-            .map_err(|l| format!("memory limit {l} exceeded"))?;
+            .map_err(|l| format!("MemoryError: memory limit {l} exceeded"))?;
         Ok(PyVal::Handle(id))
     }
 
@@ -365,7 +368,7 @@ impl JsonParser {
             self.bump();
             let id = heap
                 .alloc(HeapObj::Dict(entries))
-                .map_err(|l| format!("memory limit {l} exceeded"))?;
+                .map_err(|l| format!("MemoryError: memory limit {l} exceeded"))?;
             return Ok(PyVal::Handle(id));
         }
         loop {
@@ -380,6 +383,9 @@ impl JsonParser {
             if let Some(pos) = entries.iter().position(|(k, _)| k == &pk) {
                 entries[pos].1 = val;
             } else {
+                if entries.len() >= MAX_SEQ_LEN {
+                    return Err("MemoryError: JSON object size limit exceeded".to_string());
+                }
                 entries.push((pk, val));
             }
             self.skip_ws();
@@ -396,7 +402,7 @@ impl JsonParser {
         }
         let id = heap
             .alloc(HeapObj::Dict(entries))
-            .map_err(|l| format!("memory limit {l} exceeded"))?;
+            .map_err(|l| format!("MemoryError: memory limit {l} exceeded"))?;
         Ok(PyVal::Handle(id))
     }
 }

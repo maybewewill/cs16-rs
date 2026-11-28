@@ -1447,6 +1447,37 @@ def on_init():
         // Starred tuple/list unpack doubling bomb in < 200 fuel
         "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,)\n    for _ in range(16):\n        t = (*t, *t)\n",
         "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x = [*x, *x]\n",
+        // Nested PyKey::Tuple dict subscript bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    d = {}\n    for i in range(10):\n        d[(i, t)] = 0\n",
+        // Nested PyKey::Tuple multi-entry dict subscript accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d = {}\n    for i in range(5):\n        d[(i, t)] = 0\n",
+        // Nested PyKey::Tuple set.add bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    st = set()\n    for i in range(10):\n        st.add((i, t))\n",
+        // Nested PyKey::Tuple multi-entry set.add accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    st = set()\n    for i in range(5):\n        st.add((i, t))\n",
+        // SetComp nested PyKey::Tuple bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    st = {(i, t) for i in range(10)}\n",
+        // SetComp multi-entry accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    st = {(i, t) for i in range(5)}\n",
+        // dict([((i, t), 0) ...]) constructor bomb (`t = (s,) * 12`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    d = dict([((i, t), 0) for i in range(10)])\n",
+        // dict(pairs) pre-clone byte budget when pairs list fits (`t = (s,) * 4`, 2 entries = 2 MiB + 1.25 MiB + dict 2 MiB > 4 MiB)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    pairs = [((0, t), 0), ((1, t), 0)]\n    d = dict(pairs)\n",
+        // set(iterable) constructor bomb (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    items = [(0, t), (1, t)]\n    st = set(items)\n",
+        // Set BitOr (`s1 | s2`) with `t = (s,) * 12`
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1 | s2\n",
+        // Set BitOr (`s1 | s2`) where both s1 and s2 succeed (1 MiB each) and `|` trips MemoryError
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1 | s2\n",
+        // Dict BitOr (`d1 | d2`) where both d1 and d2 succeed and `|` trips MemoryError
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d1 = {(0, t): 0}\n    d2 = {(1, t): 0}\n    d3 = d1 | d2\n",
+        // set.union & set.update & dict.setdefault & dict.update nested PyKey::Tuple bombs
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1.union(s2)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s1.update(s2)\n    s1.update({(2, t)})\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d = {}\n    for i in range(5):\n        d.setdefault((i, t), 0)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d1 = {(0, t): 0}\n    d2 = {(1, t): 0}\n    d1.update(d2)\n    d1.update({(2, t): 0})\n",
+        // Instance attribute map off-heap bypass (`setattr`)
+        "class Box:\n    pass\ndef on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    b = Box()\n    for i in range(5):\n        setattr(b, f'k{i}', t)\n",
     ];
     for (idx, src) in oom_cases.iter().enumerate() {
         let mut inst = PyModInstance::from_source(
@@ -1467,7 +1498,7 @@ def on_init():
             msg.contains("MemoryError") || msg.contains("fuel") || msg.contains("Fuel"),
             "case {idx}: expected MemoryError/OutOfFuel, got: {msg}"
         );
-        // The 8 new byte-size OOM bombs (cases 9..=16) MUST trip MemoryError specifically (well before fuel runs out).
+        // All byte-size OOM bombs (cases 9..) MUST trip MemoryError specifically (well before fuel runs out).
         if idx >= 9 {
             assert!(
                 msg.contains("MemoryError"),
