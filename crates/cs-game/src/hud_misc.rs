@@ -437,6 +437,7 @@ pub(crate) fn radio(
 }
 
 /// Location-aware `CBasePlayer::Radio` used by Condition Zero / ZBot (`#Game_radio_location`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn radio_with_place(
     g: &GameState,
     eng: &mut EngineApi<'_>,
