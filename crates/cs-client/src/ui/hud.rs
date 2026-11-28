@@ -18,7 +18,7 @@ use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 use glam::Vec3;
 
 use crate::ui::hud_extras::{
-    OverviewMapTex, WeaponBucketState, compute_damage_quadrants, damage_hazard_icons,
+    OverviewMapTex, WeaponBucketState, compute_damage_quadrants, damage_hazard_slots,
     evaluate_dhud_text_fx, format_hud_text_entry, format_status_bar, typewriter_char_blend,
 };
 use crate::ui::vgui2::{VguiRuntime, VguiTextDrawOpts};
@@ -263,6 +263,13 @@ pub fn filter_active_chat_entries<'a>(
 pub struct HudSprites {
     sheets: HashMap<String, (TextureHandle, [f32; 2])>,
     entries: HashMap<String, HudSpriteEntry>,
+    /// `hud.txt` sprite names in file order, per resolution (`CHud::VidInit` `0x100510a0` keeps
+    /// only rows whose resolution is 640 when `ScreenWidth >= 640`, else 320; `GetSpriteIndex`
+    /// indexes this list).
+    sprite_order: HashMap<u32, Vec<String>>,
+    /// Per-resolution height of `"number_0"` from `sprites/hud.txt` (`CHud::VidInit`
+    /// `0x100512db..0x10051473`: `gHUD.m_iFontHeight = rc.bottom - rc.top`; `16` at 320, `25` at 640).
+    font_heights: HashMap<u32, f32>,
     weapon_cards: HashMap<String, HudSpriteEntry>,
     weapon_cards_selected: HashMap<String, HudSpriteEntry>,
     pain_frames: Vec<(TextureHandle, [f32; 2])>,
@@ -337,9 +344,22 @@ const WEAPON_CARD_FILES: &[&str] = &[
 
 impl HudSprites {
     pub fn load(ctx: &egui::Context, vfs: &Vfs) -> Self {
+        let mut sheet_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut entries: HashMap<String, HudSpriteEntry> = HashMap::new();
+        let mut sprite_order: HashMap<u32, Vec<String>> = HashMap::new();
+        let mut font_heights: HashMap<u32, f32> = HashMap::new();
         if let Ok(list) = load_hud_txt(vfs) {
             for e in list {
+                sprite_order
+                    .entry(e.resolution)
+                    .or_default()
+                    .push(e.name.clone());
+                if e.name == "number_0" && e.height > 0 {
+                    font_heights.insert(e.resolution, e.height as f32);
+                }
+                if !e.sprite_name.is_empty() {
+                    sheet_names.insert(e.sprite_name.clone());
+                }
                 let replace = match entries.get(&e.name) {
                     None => true,
                     Some(prev) => e.resolution >= prev.resolution,
@@ -350,14 +370,30 @@ impl HudSprites {
             }
         }
 
+        let mut weapon_txt_stems: std::collections::BTreeSet<String> = WEAPON_CARD_FILES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for fname in vfs.list_dir("sprites", Some("txt")) {
+            let lower = fname.to_ascii_lowercase();
+            if lower.starts_with("weapon_")
+                && let Some(stem) = fname.strip_suffix(".txt").or_else(|| fname.strip_suffix(".TXT"))
+            {
+                weapon_txt_stems.insert(stem.to_string());
+            }
+        }
+
         let mut weapon_cards: HashMap<String, HudSpriteEntry> = HashMap::new();
         let mut weapon_cards_selected: HashMap<String, HudSpriteEntry> = HashMap::new();
-        for wname in WEAPON_CARD_FILES {
+        for wname in &weapon_txt_stems {
             let txt_path = format!("sprites/{wname}.txt");
             if let Ok(text) = vfs.read_string_lossy(&txt_path) {
                 let mut picked: Option<HudSpriteEntry> = None;
                 let mut picked_sel: Option<HudSpriteEntry> = None;
                 for e in parse_hud_txt(&text) {
+                    if !e.sprite_name.is_empty() {
+                        sheet_names.insert(e.sprite_name.clone());
+                    }
                     let slot = match e.name.as_str() {
                         "weapon" => &mut picked,
                         "weapon_s" => &mut picked_sel,
@@ -385,11 +421,7 @@ impl HudSprites {
         }
 
         let mut sheets = HashMap::new();
-        for name in [
-            "640hud1", "640hud2", "640hud3", "640hud4", "640hud5", "640hud6", "640hud7", "640hud8",
-            "640hud9", "640hud10", "640hud11", "640hud12", "640hud13", "640hud14", "640hud15",
-            "640hud16", "640hud17", "640hud18", "320hud1", "320hud2",
-        ] {
+        for name in &sheet_names {
             let path = format!("sprites/{name}.spr");
             if let Ok(spr) = GoldSrcSprite::load(vfs, &path)
                 && let Some(frame) = spr.frames.first()
@@ -415,7 +447,7 @@ impl HudSprites {
                     egui::TextureOptions::NEAREST,
                 );
                 sheets.insert(
-                    name.to_string(),
+                    name.clone(),
                     (handle, [frame.width as f32, frame.height as f32]),
                 );
             }
@@ -518,6 +550,8 @@ impl HudSprites {
         Self {
             sheets,
             entries,
+            sprite_order,
+            font_heights,
             weapon_cards,
             weapon_cards_selected,
             pain_frames,
@@ -544,6 +578,10 @@ impl HudSprites {
 
     pub fn has_sniper_scope_sprite(&self) -> bool {
         self.sniper_scope_spr.is_some()
+    }
+
+    pub fn has_sheet(&self, name: &str) -> bool {
+        self.sheets.contains_key(name)
     }
 
     pub fn has_selected_weapon_card(&self, name: &str) -> bool {
@@ -618,6 +656,29 @@ impl HudSprites {
             .get(short)
             .or_else(|| self.weapon_cards.get(short))?;
         self.draw_entry_additive(painter, e, pos, scale, tint)
+    }
+
+    /// Sprite name retail `CHudHealth::DrawDamage` draws for hazard `slot` at `screen_width`
+    /// (`hud_extras::damage_icon_sprite_name` over that resolution's `hud.txt` order).
+    pub fn hazard_sprite_name(&self, slot: usize, screen_width: f32) -> Option<&str> {
+        let res = if screen_width < 640.0 { 320 } else { 640 };
+        crate::ui::hud_extras::damage_icon_sprite_name(self.sprite_order.get(&res)?, slot)
+    }
+
+    /// Hud sprite names of one `hud.txt` resolution in file order (test/diagnostic access).
+    pub fn sprite_order_for(&self, resolution: u32) -> &[String] {
+        self.sprite_order.get(&resolution).map_or(&[], Vec::as_slice)
+    }
+
+    /// Retail `gHUD.m_iFontHeight` (`CHud::VidInit` `0x100512db..0x10051473`): height of
+    /// `"number_0"` in the active `hud.txt` resolution bucket (`320` for `screen_width < 640`,
+    /// `640` otherwise — `16.0` at 320 and `25.0` at 640 in retail `cstrike/sprites/hud.txt`).
+    pub fn font_height_for_width(&self, screen_width: f32) -> Option<f32> {
+        let res = if screen_width < 640.0 { 320 } else { 640 };
+        self.font_heights
+            .get(&res)
+            .copied()
+            .or_else(|| self.sprite_size("number_0", 1.0).map(|s| s.y))
     }
 
     pub fn sprite_size(&self, name: &str, scale: f32) -> Option<Vec2> {
@@ -941,7 +1002,8 @@ pub struct HudAnimState {
     pub scenario_next_flash: f64,
     pub last_damage_seq: u32,
     pub pain_fades: [f32; 4],
-    pub hazard_expires: BTreeMap<&'static str, f64>,
+    /// Active hazard icon slots (`giDmgFlags` index) -> expiry time (`CHudHealth::m_dmg[i].fExpireTime`).
+    pub hazard_expires: BTreeMap<usize, f64>,
     /// Active radio-sender flash expiry timestamp (`now + 3.3s`, 22 toggles @ 0.15s) per 1-based sender slot.
     pub radio_flashes: HashMap<u8, f64>,
 }
@@ -1131,7 +1193,7 @@ impl HudAnimState {
                         }
                     }
                 }
-                for haz in damage_hazard_icons(d.bits) {
+                for haz in damage_hazard_slots(d.bits) {
                     self.hazard_expires.insert(haz, now + 2.0);
                 }
             }
@@ -1587,7 +1649,10 @@ fn draw_cs16_hud_impl(
             let pulse_a = (((hud.now * 2.0).sin().abs()) * 256.0).clamp(0.0, 255.0) as u8;
             let haz_col = hud_additive_color(HUD_AMBER, pulse_a);
             if let Some(anim) = extras.anim {
-                for &haz in anim.hazard_expires.keys() {
+                for &slot in anim.hazard_expires.keys() {
+                    let Some(haz) = sp.hazard_sprite_name(slot, screen.width()) else {
+                        continue;
+                    };
                     if let Some(sz) = sp.sprite_size(haz, scale) {
                         let y = icon_bot - sz.y;
                         let _ = sp.draw_sprite(&painter, haz, Pos2::new(icon_x, y), scale, haz_col);
@@ -1595,11 +1660,12 @@ fn draw_cs16_hud_impl(
                     }
                 }
             } else {
-                let mut seen_haz: HashSet<&'static str> = HashSet::new();
+                let mut seen_haz: HashSet<usize> = HashSet::new();
                 for (dmg, started) in &state.damage_history {
                     if hud.now - *started <= 2.5 {
-                        for haz in damage_hazard_icons(dmg.bits) {
-                            if seen_haz.insert(haz)
+                        for slot in damage_hazard_slots(dmg.bits) {
+                            if seen_haz.insert(slot)
+                                && let Some(haz) = sp.hazard_sprite_name(slot, screen.width())
                                 && let Some(sz) = sp.sprite_size(haz, scale)
                             {
                                 let y = icon_bot - sz.y;
@@ -3543,61 +3609,266 @@ pub fn team_color(team: &str) -> Color32 {
     }
 }
 
-/// Compact GoldSrc-style bottom-right voice speaker badges for active voice chat participants.
+/// Alpha byte passed by `CVoiceStatusHud::UpdateSpeakerStatus` (`client.dll 0x100388d7: 0xb4`)
+/// to `VoiceVGUILabel::SetBgColor(r, g, b, 180)`.
+pub const VOICE_BG_ALPHA: u8 = 180;
+/// Minimum vertical row pitch in `CVoiceStatusHud::RepositionLabels`
+/// (`client.dll 0x1003849e..0x100384ac`: `cmp eax, 0x20; cmovl eax, ecx`).
+pub const VOICE_LABEL_MIN_HEIGHT: f32 = 32.0;
+/// Vertical spacing added between consecutive speaker plates
+/// (`client.dll 0x100384eb`: `add ecx, 2`).
+pub const VOICE_LABEL_GAP: f32 = 2.0;
+/// Right margin of speaker plates (`client.dll 0x100384b9`: `ScreenWidth - wide - 8`).
+pub const VOICE_LABEL_RIGHT_MARGIN: f32 = 8.0;
+/// Right margin of the local microphone indicator
+/// (`client.dll 0x10038727`: `ScreenWidth - icon_w - 10`).
+pub const VOICE_LOCAL_RIGHT_MARGIN: f32 = 10.0;
+
+/// Retail `CCStrikeVoiceStatusHelper::GetAckIconHeight` (`client.dll 0x10050270`):
+/// `gHUD.m_iFontHeight * 3 + 6`, where `m_iFontHeight` is the height of `number_0` in
+/// `sprites/hud.txt` (`25` -> `81` at `>= 640`, `16` -> `54` at `< 640`, `CHud::VidInit`
+/// `0x100512db..0x10051473`, `cstrike/sprites/hud.txt:18,110`).
+pub fn voice_ack_icon_height(screen_width: f32, hud_font_height: Option<f32>) -> f32 {
+    let font_h = hud_font_height
+        .filter(|h| *h > 0.0)
+        .unwrap_or(if screen_width < 640.0 { 16.0 } else { 25.0 });
+    font_h * 3.0 + 6.0
+}
+
+/// Retail `CVoiceStatusHud` remote speaker plate background color:
+/// `CCStrikeVoiceStatusHelper::GetPlayerTextColor` (`client.dll 0x100501a0` + `0x100b1940`)
+/// reads `ClientScheme.res` `"team0"` (`204,204,204`), `"team1"` (`255,64,64`), `"team2"`
+/// (`153,204,255`) and `UpdateSpeakerStatus` (`0x100388d7`) applies alpha `180` (`0xb4`).
+pub fn voice_team_bg_color(team: Option<&str>) -> Color32 {
+    let rgb = match team {
+        Some("CT") => TEAM_CT_COLOR,
+        Some("TERRORIST") => TEAM_T_COLOR,
+        _ => CHAT_SPEC_COLOR,
+    };
+    Color32::from_rgba_unmultiplied(rgb.r(), rgb.g(), rgb.b(), VOICE_BG_ALPHA)
+}
+
+/// Retail CS 1.6 `CVoiceStatusHud` voice indicators without VFS textures (fallback entry point).
 pub fn draw_voice_speakers(
     ctx: &egui::Context,
     names: &BTreeMap<u8, String>,
     speakers: &[u8],
     local_talking: bool,
 ) {
+    draw_voice_speakers_vgui(
+        ctx,
+        names,
+        &BTreeMap::new(),
+        speakers,
+        local_talking,
+        None,
+        None,
+        None,
+    );
+}
+
+/// Convenience wrapper over [`draw_voice_speakers_retail`] for callers without a [`VguiRuntime`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_voice_speakers_vgui(
+    ctx: &egui::Context,
+    names: &BTreeMap<u8, String>,
+    teams: &BTreeMap<u8, String>,
+    speakers: &[u8],
+    local_talking: bool,
+    _local_team: Option<&str>,
+    local_icon: Option<&TextureHandle>,
+    speaker_icon: Option<&TextureHandle>,
+) {
+    draw_voice_speakers_retail(
+        ctx,
+        names,
+        teams,
+        speakers,
+        local_talking,
+        local_icon,
+        speaker_icon,
+        None,
+        None,
+        None,
+    );
+}
+
+/// Retail CS 1.6 `CVoiceStatusHud` (`client.dll 0x10038410..0x10038910`, `0x10037d10..0x10037d5e`,
+/// `0x100501a0..0x1005027f`):
+/// - Remote speakers (`VoiceVGUILabel`): stacked downward from `ScreenHeight / 2`, right-aligned
+///   at `ScreenWidth - wide - 8`, translucent team-colored fill (`alpha = 180`, no border),
+///   untinted `gfx/vgui/speaker4.tga` (`16x16`) + `2px` pre-offset + white `ClientScheme`
+///   `"Default"` text (`"%ls   "`), vertical step `max(content_h, 32) + 2`.
+/// - Local transmit icon (`LocalPlayerIcon`): independent bottom-right anchor at
+///   `(ScreenWidth - icon_w - 10, ScreenHeight - (m_iFontHeight * 3 + 6) - icon_h)` drawing
+///   untinted `gfx/vgui/icntlk_pl.tga` (`32x32`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_voice_speakers_retail(
+    ctx: &egui::Context,
+    names: &BTreeMap<u8, String>,
+    teams: &BTreeMap<u8, String>,
+    speakers: &[u8],
+    local_talking: bool,
+    local_icon: Option<&TextureHandle>,
+    speaker_icon: Option<&TextureHandle>,
+    hud_font_height: Option<f32>,
+    mut vgui_rt: Option<&mut VguiRuntime>,
+    vfs: Option<&Vfs>,
+) {
     if !local_talking && speakers.is_empty() {
         return;
     }
     let screen = ctx.content_rect();
+    let screen_h = screen.height().round().max(480.0) as u32;
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("cs16_voice_speakers"),
     ));
-    let mut labels: Vec<(String, Color32)> = Vec::new();
-    if local_talking {
-        labels.push((
-            "[MIC] SPEAKING".to_string(),
-            Color32::from_rgb(255, 180, 30),
-        ));
-    }
+
+    // Remote speaker plates: `CVoiceStatusHud::RepositionLabels` (`0x10038410`).
+    let mut y = screen.top() + ((screen.height().round() as i32) / 2) as f32;
     for &slot in speakers {
-        let label = names
+        let base_label = names
             .get(&slot)
+            .filter(|s| !s.is_empty())
             .cloned()
             .unwrap_or_else(|| format!("Player #{slot}"));
-        labels.push((format!("[VOICE] {label}"), HUD_AMBER));
+        // `CVoiceLabel::UpdateText` (`0x100cbf00`): `L"%ls   "` (three trailing spaces).
+        let padded_text = format!("{base_label}   ");
+        let bg = voice_team_bg_color(teams.get(&slot).map(String::as_str));
+
+        let (icon_w, icon_h) = speaker_icon.map_or((0.0, 0.0), |t| {
+            let [w, h] = t.size();
+            (w as f32, h as f32)
+        });
+        let text_sz = if let Some(rt) = vgui_rt.as_deref_mut() {
+            let client_fonts = rt.client_scheme.fonts.clone();
+            rt.font_atlas.measure_text_scaled(
+                ctx,
+                vfs,
+                &client_fonts,
+                "client",
+                "Default",
+                screen_h,
+                &padded_text,
+                false,
+            )
+        } else {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    padded_text.clone(),
+                    egui::FontId::proportional(13.0),
+                    Color32::WHITE,
+                )
+                .size()
+            })
+        };
+
+        // `VoiceVGUILabel::ApplySchemeSettings` (`0x10037d2f`): `SetImagePreOffset(1, 2)` and
+        // VGUI2 `Label` horizontal text inset (`3px`).
+        let pre_offset = if speaker_icon.is_some() { 2.0 } else { 0.0 };
+        let text_inset_x = 3.0;
+        let content_w = (text_inset_x + icon_w + pre_offset + text_sz.x + text_inset_x)
+            .ceil()
+            .max(32.0);
+        let content_h = icon_h.max(text_sz.y).ceil().max(16.0);
+        let step_h = content_h.max(VOICE_LABEL_MIN_HEIGHT);
+
+        let x = (screen.right() - content_w - VOICE_LABEL_RIGHT_MARGIN).floor();
+        let rect = Rect::from_min_size(Pos2::new(x, y.floor()), Vec2::new(content_w, content_h));
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, bg);
+
+        let text_left = if let Some(tex) = speaker_icon {
+            let icon_y = (rect.top() + (rect.height() - icon_h) * 0.5).floor();
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + text_inset_x, icon_y),
+                Vec2::new(icon_w, icon_h),
+            );
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            icon_rect.right() + pre_offset
+        } else {
+            rect.left() + text_inset_x
+        };
+
+        // `UpdateSpeakerStatus` (`0x100388b7`): `SetFgColor(255, 255, 255, 255)`.
+        if let Some(rt) = vgui_rt.as_deref_mut() {
+            let client_fonts = rt.client_scheme.fonts.clone();
+            let text_rect = Rect::from_min_max(
+                Pos2::new(text_left, rect.top()),
+                Pos2::new(rect.right(), rect.bottom()),
+            );
+            rt.font_atlas.paint_text(
+                &painter,
+                ctx,
+                vfs,
+                &client_fonts,
+                "client",
+                "Default",
+                screen_h,
+                text_rect,
+                &padded_text,
+                Color32::WHITE,
+                VguiTextDrawOpts {
+                    align: TextAlignment::West,
+                    process_hotkey: false,
+                    proportional_scale: false,
+                },
+            );
+        } else {
+            painter.text(
+                Pos2::new(text_left, rect.center().y.floor()),
+                egui::Align2::LEFT_CENTER,
+                &padded_text,
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+        }
+
+        y += step_h + VOICE_LABEL_GAP;
     }
-    let border = Color32::from_rgba_unmultiplied(188, 112, 0, 128);
-    let bg = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
-    let mut y = (screen.bottom() - 120.0).floor();
-    for (text, color) in labels.into_iter().rev().take(6) {
-        let rect = Rect::from_min_size(
-            Pos2::new((screen.right() - 190.0).floor(), (y - 22.0).floor()),
-            Vec2::new(176.0, 20.0),
-        );
-        painter.rect(
-            rect,
-            egui::CornerRadius::ZERO,
-            bg,
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-        let pos = Pos2::new(rect.left() + 8.0, rect.center().y.floor());
-        crate::ui::vgui2::fallback_text::paint_shadowed(
-            &painter,
-            ctx,
-            egui::Align2::LEFT_CENTER,
-            pos,
-            &text,
-            13.0,
-            color,
-        );
-        y -= 24.0;
+
+    // Local microphone transmit indicator: `CVoiceStatusHud::UpdateSpeakerStatus` (`entindex == -2`,
+    // `client.dll 0x100386e5..0x1003875f`).
+    if local_talking {
+        let ack_h = voice_ack_icon_height(screen.width(), hud_font_height);
+        if let Some(tex) = local_icon {
+            let [w, h] = tex.size();
+            let icon_w = w as f32;
+            let icon_h = h as f32;
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(
+                    (screen.right() - icon_w - VOICE_LOCAL_RIGHT_MARGIN).floor(),
+                    (screen.bottom() - ack_h - icon_h).floor(),
+                ),
+                Vec2::new(icon_w, icon_h),
+            );
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            // Headless / asset-absent fallback at the exact retail `32x32` anchor (no ASCII tags).
+            let icon_sz = 32.0;
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(
+                    (screen.right() - icon_sz - VOICE_LOCAL_RIGHT_MARGIN).floor(),
+                    (screen.bottom() - ack_h - icon_sz).floor(),
+                ),
+                Vec2::new(icon_sz, icon_sz),
+            );
+            painter.rect_filled(
+                icon_rect,
+                egui::CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(255, 160, 0, VOICE_BG_ALPHA),
+            );
+        }
     }
 }
 
@@ -3885,7 +4156,7 @@ mod tests {
         let mut anim = HudAnimState::default();
         anim.step_with_pose(0.016, &hud, 1.0, Vec3::ZERO, 0.0);
         assert_eq!(anim.pain_fades, [1.0, 1.0, 1.0, 1.0]);
-        assert!(anim.hazard_expires.contains_key("dmg_heat"));
+        assert!(anim.hazard_expires.contains_key(&4)); // giDmgFlags[4] = BURN|SLOWBURN
 
         // Decays at dt * 2.0 and snaps to 0.0 when <= 0.4
         anim.step_with_pose(0.25, &hud, 1.25, Vec3::ZERO, 0.0);
@@ -3918,7 +4189,7 @@ mod tests {
         // Hazard survives past 2.0 s while |sin(2t)|*256 >= 40, and clears in trough.
         let peak_t = 3.0 * std::f64::consts::FRAC_PI_4 + std::f64::consts::PI; // |sin(2t)| = 1.0
         anim.step_with_pose(0.016, &hud, peak_t, Vec3::ZERO, 0.0);
-        assert!(anim.hazard_expires.contains_key("dmg_heat"));
+        assert!(anim.hazard_expires.contains_key(&4));
         let trough_t = peak_t + std::f64::consts::FRAC_PI_4; // 2*t = 4*pi -> sin = 0
         anim.step_with_pose(0.016, &hud, trough_t, Vec3::ZERO, 0.0);
         assert!(anim.hazard_expires.is_empty());
@@ -4279,6 +4550,304 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gap_252_hud_sprites_loads_all_hud_txt_and_custom_weapon_sheets_dynamically() {
+        fn minimal_spr_v2() -> Vec<u8> {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"IDSP");
+            b.extend_from_slice(&2i32.to_le_bytes()); // version 2
+            b.extend_from_slice(&0i32.to_le_bytes()); // type
+            b.extend_from_slice(&0i32.to_le_bytes()); // tex_format (Normal)
+            b.extend_from_slice(&1.0f32.to_le_bytes()); // bounding radius
+            b.extend_from_slice(&4i32.to_le_bytes()); // max width
+            b.extend_from_slice(&4i32.to_le_bytes()); // max height
+            b.extend_from_slice(&1i32.to_le_bytes()); // num frames
+            b.extend_from_slice(&0.0f32.to_le_bytes()); // beam length
+            b.extend_from_slice(&0i32.to_le_bytes()); // sync type
+            b.extend_from_slice(&256u16.to_le_bytes()); // palette size
+            for i in 0..256u16 {
+                b.extend_from_slice(&[i as u8, i as u8, i as u8]);
+            }
+            b.extend_from_slice(&0i32.to_le_bytes()); // single frame
+            b.extend_from_slice(&0i32.to_le_bytes()); // origin_x
+            b.extend_from_slice(&0i32.to_le_bytes()); // origin_y
+            b.extend_from_slice(&4i32.to_le_bytes()); // width
+            b.extend_from_slice(&4i32.to_le_bytes()); // height
+            b.extend_from_slice(&[200u8; 16]); // 4x4 pixels
+            b
+        }
+
+        let spr = minimal_spr_v2();
+        let vfs = Vfs::from_memory([
+            (
+                "sprites/hud.txt".to_string(),
+                b"3\nautoaim_c 640 crosshairs 0 0 4 4\ntrain_back 320 320hud3 0 0 4 4\ndmg_bio 320 320hud4 0 0 4 4\n"
+                    .to_vec(),
+            ),
+            (
+                "sprites/weapon_custommod.txt".to_string(),
+                b"2\nweapon 640 640hud99 0 0 4 4\nweapon_s 640 640hud99 0 0 4 4\n".to_vec(),
+            ),
+            ("sprites/crosshairs.spr".to_string(), spr.clone()),
+            ("sprites/320hud3.spr".to_string(), spr.clone()),
+            ("sprites/320hud4.spr".to_string(), spr.clone()),
+            ("sprites/640hud99.spr".to_string(), spr),
+        ]);
+
+        let ctx = egui::Context::default();
+        let loaded = HudSprites::load(&ctx, &vfs);
+        assert!(loaded.has_sheet("crosshairs"));
+        assert!(loaded.has_sheet("320hud3"));
+        assert!(loaded.has_sheet("320hud4"));
+        assert!(loaded.has_sheet("640hud99"));
+        assert!(loaded.has_selected_weapon_card("weapon_custommod"));
+    }
+
+    #[test]
+    fn gap_252_retail_hud_sprites_loads_crosshairs_and_320hud3_4() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let loaded = HudSprites::load(&ctx, &vfs);
+        assert!(loaded.has_sheet("crosshairs"), "crosshairs.spr from hud.txt");
+        assert!(loaded.has_sheet("320hud3"), "320hud3.spr from hud.txt");
+        assert!(loaded.has_sheet("320hud4"), "320hud4.spr from hud.txt");
+        for entry in load_hud_txt(&vfs).expect("retail hud.txt parses") {
+            let spr_path = format!("sprites/{}.spr", entry.sprite_name);
+            if vfs.exists(&spr_path) {
+                assert!(
+                    loaded.has_sheet(&entry.sprite_name),
+                    "sheet {} referenced by hud.txt must be loaded",
+                    entry.sprite_name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gap_188_voice_plates_match_client_dll_layout_colors_and_untinted_icons() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        let pl_img = egui::ColorImage::filled([32, 32], Color32::WHITE);
+        let spk_img = egui::ColorImage::filled([16, 16], Color32::WHITE);
+        let pl_tex = ctx.load_texture("test_icntlk_pl", pl_img, egui::TextureOptions::NEAREST);
+        let spk_tex = ctx.load_texture("test_speaker4", spk_img, egui::TextureOptions::NEAREST);
+
+        let mut names = BTreeMap::new();
+        names.insert(1u8, "Alpha".to_string());
+        names.insert(2u8, "Bravo".to_string());
+        names.insert(3u8, "Spec".to_string());
+        let mut teams = BTreeMap::new();
+        teams.insert(1u8, "CT".to_string());
+        teams.insert(2u8, "TERRORIST".to_string());
+        teams.insert(3u8, "SPECTATOR".to_string());
+
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_retail(
+            &ctx,
+            &names,
+            &teams,
+            &[1, 2, 3],
+            true,
+            Some(&pl_tex),
+            Some(&spk_tex),
+            Some(25.0),
+            None,
+            None,
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+
+        let mut plate_rects: Vec<(Rect, Color32)> = Vec::new();
+        let mut local_icon_rect: Option<Rect> = None;
+        let mut speaker_icon_rects: Vec<Rect> = Vec::new();
+        let mut texts: Vec<(String, Color32)> = Vec::new();
+
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    assert_eq!(
+                        r.stroke,
+                        Stroke::NONE,
+                        "retail VoiceVGUILabel has no border stroke"
+                    );
+                    plate_rects.push((r.rect, r.fill));
+                }
+                egui::epaint::Shape::Mesh(m) => {
+                    assert!(
+                        m.vertices.iter().all(|v| v.color == Color32::WHITE),
+                        "retail icntlk_pl / speaker4 icons must be drawn untinted (WHITE)"
+                    );
+                    let bounds = m.calc_bounds();
+                    if m.texture_id == pl_tex.id() {
+                        local_icon_rect = Some(bounds);
+                    } else if m.texture_id == spk_tex.id() {
+                        speaker_icon_rects.push(bounds);
+                    }
+                }
+                egui::epaint::Shape::Text(t) => {
+                    let s = t.galley.text().to_string();
+                    assert!(!s.contains("[MIC]"), "must not draw ASCII [MIC]: {s}");
+                    assert!(!s.contains("[VOICE]"), "must not draw ASCII [VOICE]: {s}");
+                    let col = t
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|sec| sec.format.color)
+                        .unwrap_or(t.override_text_color.unwrap_or(Color32::TRANSPARENT));
+                    texts.push((s, col));
+                }
+                _ => {}
+            }
+        }
+
+        // Retail `CVoiceStatusHud::RepositionLabels` (`client.dll 0x10038410..0x10038506`):
+        // 3 plates stacked downward from ScreenHeight/2 = 384, right-aligned at 1024 - 8 = 1016,
+        // vertical pitch max(tall, 32) + 2 = 34, team bg alpha 180 (`0xb4`).
+        assert_eq!(plate_rects.len(), 3);
+        assert_eq!(plate_rects[0].0.top(), 384.0);
+        assert_eq!(plate_rects[1].0.top(), 384.0 + 34.0);
+        assert_eq!(plate_rects[2].0.top(), 384.0 + 68.0);
+        for (rect, _) in &plate_rects {
+            assert_eq!(rect.right(), 1024.0 - 8.0);
+        }
+        assert_eq!(plate_rects[0].1, voice_team_bg_color(Some("CT")));
+        assert_eq!(plate_rects[1].1, voice_team_bg_color(Some("TERRORIST")));
+        assert_eq!(plate_rects[2].1, voice_team_bg_color(Some("SPECTATOR")));
+        assert_eq!(plate_rects[0].1, Color32::from_rgba_unmultiplied(153, 204, 255, 180));
+        assert_eq!(plate_rects[1].1, Color32::from_rgba_unmultiplied(255, 64, 64, 180));
+        assert_eq!(plate_rects[2].1, Color32::from_rgba_unmultiplied(204, 204, 204, 180));
+
+        // Untinted 16x16 speaker4 icons + white text with 3 trailing spaces (`0x100cbf00`).
+        assert_eq!(speaker_icon_rects.len(), 3);
+        for r in &speaker_icon_rects {
+            assert_eq!(r.size(), Vec2::new(16.0, 16.0));
+        }
+        assert_eq!(texts.len(), 3);
+        assert_eq!(texts[0], ("Alpha   ".to_string(), Color32::WHITE));
+        assert_eq!(texts[1], ("Bravo   ".to_string(), Color32::WHITE));
+        assert_eq!(texts[2], ("Spec   ".to_string(), Color32::WHITE));
+
+        // Retail `LocalPlayerIcon` (`0x1003871e..0x10038743`, `GetAckIconHeight` `0x10050270`):
+        // x = 1024 - 32 - 10 = 982, y = 768 - (25 * 3 + 6) - 32 = 655.
+        let local_r = local_icon_rect.expect("local talking must draw icntlk_pl texture");
+        assert_eq!(local_r.min, Pos2::new(982.0, 655.0));
+        assert_eq!(local_r.size(), Vec2::new(32.0, 32.0));
+        assert_eq!(voice_ack_icon_height(640.0, None), 81.0);
+        assert_eq!(voice_ack_icon_height(320.0, None), 54.0);
+    }
+
+    #[test]
+    fn gap_188_retail_vgui_asset_bank_loads_icntlk_pl_and_speaker4_tga() {
+        let Ok(vfs) = cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) else {
+            assert!(
+                std::env::var("CS16_REQUIRE_RETAIL").as_deref() != Ok("1"),
+                "CS16_REQUIRE_RETAIL=1 but retail game assets were not found"
+            );
+            eprintln!("SKIPPED: retail game assets not found (set CS16_GAMEDIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let bank = crate::ui::vgui_assets::VguiAssetBank::load(&ctx, Some(&vfs));
+        let local = bank
+            .voice_local_icon
+            .as_ref()
+            .expect("retail VFS must load gfx/vgui/icntlk_pl.tga");
+        assert_eq!(local.size(), [32, 32], "retail icntlk_pl.tga is 32x32");
+        let speaker = bank
+            .voice_speaker_icon
+            .as_ref()
+            .expect("retail VFS must load gfx/vgui/speaker4.tga");
+        assert_eq!(speaker.size(), [16, 16], "retail speaker4.tga is 16x16");
+
+        // Retail `cstrike/sprites/hud.txt` `number_0` heights: `16` at `<640` (`16*3+6=54`),
+        // `25` at `>=640` (`25*3+6=81`).
+        let sprites = HudSprites::load(&ctx, &vfs);
+        assert_eq!(sprites.font_height_for_width(320.0), Some(16.0));
+        assert_eq!(sprites.font_height_for_width(640.0), Some(25.0));
+
+        // Drive the full production `draw_voice_speakers_retail` path with retail VFS + VguiRuntime
+        // (`ClientScheme.res` `"Default"` font + `speaker4.tga` + `icntlk_pl.tga`).
+        let mut rt = VguiRuntime::new();
+        rt.load_scheme_fonts(&vfs);
+        let mut names = BTreeMap::new();
+        names.insert(1u8, "RetailPlayer".to_string());
+        let mut teams = BTreeMap::new();
+        teams.insert(1u8, "CT".to_string());
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_retail(
+            &ctx,
+            &names,
+            &teams,
+            &[1],
+            true,
+            Some(local),
+            Some(speaker),
+            sprites.font_height_for_width(screen.width()),
+            Some(&mut rt),
+            Some(&vfs),
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        let mesh_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+            .count();
+        assert!(
+            mesh_count >= 3,
+            "retail voice HUD must emit textured quads for speaker4, ClientScheme text, and icntlk_pl; got {mesh_count}"
+        );
+
+        // At `<640` (`320x240`), `font_height_for_width(320.0)` selects `320`'s `16px` (`54px` ack
+        // height), placing `icntlk_pl.tga` at `(320 - 32 - 10, 240 - 54 - 32) = (278, 154)`.
+        let low_screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(low_screen),
+            ..Default::default()
+        });
+        draw_voice_speakers_retail(
+            &ctx,
+            &names,
+            &teams,
+            &[],
+            true,
+            Some(local),
+            Some(speaker),
+            sprites.font_height_for_width(low_screen.width()),
+            Some(&mut rt),
+            Some(&vfs),
+        );
+        let mut low_out = ctx.end_pass();
+        low_out.textures_delta.clear();
+        let low_local = low_out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id == local.id() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .expect("320x240 local talking must paint icntlk_pl.tga");
+        assert_eq!(low_local.min, Pos2::new(278.0, 154.0));
+        assert_eq!(low_local.size(), Vec2::new(32.0, 32.0));
     }
 }
 

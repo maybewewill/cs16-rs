@@ -546,6 +546,8 @@ const KNOWN_COMMANDS: &[(&str, &str)] = &[
     ("-use", "Release use"),
     ("+showscores", "Show scoreboard while held"),
     ("-showscores", "Hide scoreboard"),
+    ("+graph", "Show net_graph while held"),
+    ("-graph", "Hide net_graph"),
     ("+voicerecord", "Transmit microphone voice while held"),
     ("-voicerecord", "Stop transmitting microphone voice"),
     ("+commandmenu", "Show CS 1.6 VGUI2 command menu while held"),
@@ -3037,6 +3039,59 @@ mod tests {
         // A missing argument prints the usage and queues nothing.
         assert!(reg.execute_script("dem_jump").is_empty());
         assert!(reg.execute_script("dem_speed fast").is_empty());
+    }
+
+    #[test]
+    fn gap_248_cancelselect_command_and_escape_bind_dispatch_toggle_menu() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert!(
+            KNOWN_COMMANDS.iter().any(|(name, _)| *name == "cancelselect"),
+            "cancelselect must be in KNOWN_COMMANDS"
+        );
+        assert_eq!(
+            reg.execute_script("cancelselect"),
+            vec![EngineAction::ToggleMenu]
+        );
+        assert_eq!(
+            reg.handle_key_bind("escape", true),
+            vec![EngineAction::ToggleMenu]
+        );
+    }
+
+    #[test]
+    fn gap_284_plus_minus_graph_emit_client_hold_actions() {
+        let mut reg = CVarRegistry::new_with_defaults();
+        assert!(KNOWN_COMMANDS.iter().any(|(n, _)| *n == "+graph"));
+        assert!(KNOWN_COMMANDS.iter().any(|(n, _)| *n == "-graph"));
+        assert_eq!(
+            reg.execute_script("+graph"),
+            vec![EngineAction::ActionInput {
+                name: "graph".into(),
+                pressed: true,
+            }]
+        );
+        assert_eq!(
+            reg.execute_script("-graph"),
+            vec![EngineAction::ActionInput {
+                name: "graph".into(),
+                pressed: false,
+            }]
+        );
+        reg.bind("n", "+graph");
+        assert_eq!(
+            reg.handle_key_bind("n", true),
+            vec![EngineAction::ActionInput {
+                name: "graph".into(),
+                pressed: true,
+            }]
+        );
+        assert_eq!(
+            reg.handle_key_bind("n", false),
+            vec![EngineAction::ActionInput {
+                name: "graph".into(),
+                pressed: false,
+            }]
+        );
     }
 
     #[test]

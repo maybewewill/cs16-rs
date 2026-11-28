@@ -293,29 +293,17 @@ impl ConsoleUi {
                 } else {
                     palette.base_text
                 };
-                let mut marlett_buf = [0u8; 4];
-                let marlett_ch = MarlettGlyph::CLOSE.encode_utf8(&mut marlett_buf);
-                let marlett_ok = c.vfs.is_some_and(|v| v.exists("resource/marlett.ttf"))
-                    && tracker_fonts.resolve("Marlett", screen_h).is_some()
-                    && runtime
-                        .font_atlas
-                        .paint_text_with_scale(
-                            ui.painter(),
-                            ctx,
-                            c.vfs,
-                            &tracker_fonts,
-                            "tracker",
-                            "Marlett",
-                            screen_h,
-                            close_rect,
-                            marlett_ch,
-                            x_col,
-                            TextAlignment::Center,
-                            false,
-                            s,
-                        )
-                        .x
-                        > 0.0;
+                let marlett_ok = crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+                    ui.painter(),
+                    ctx,
+                    runtime,
+                    c.vfs,
+                    screen_h,
+                    s,
+                    close_rect,
+                    MarlettGlyph::CLOSE,
+                    x_col,
+                );
                 if !marlett_ok {
                     let cc = close_rect.center();
                     let x_half = (3.5 * s).round().max(3.0);
@@ -361,11 +349,11 @@ impl ConsoleUi {
                     Pos2::new(sb_rect.left(), sb_rect.bottom() - sb_w),
                     Vec2::splat(sb_w),
                 );
-                if draw_tracker_sb_arrow(ui, up_btn, palette, true) {
+                if draw_tracker_sb_arrow(ui, runtime, c.vfs, screen_h, s, up_btn, palette, true) {
                     self.scroll_y = (self.scroll_y - 32.0 * s).max(0.0);
                     self.scroll_to_bottom = false;
                 }
-                if draw_tracker_sb_arrow(ui, dn_btn, palette, false) {
+                if draw_tracker_sb_arrow(ui, runtime, c.vfs, screen_h, s, dn_btn, palette, false) {
                     self.scroll_y += 32.0 * s;
                     self.scroll_to_bottom = false;
                 }
@@ -989,7 +977,17 @@ impl ConsoleUi {
     }
 }
 
-fn draw_tracker_sb_arrow(ui: &mut egui::Ui, rect: Rect, palette: VguiPalette, up: bool) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn draw_tracker_sb_arrow(
+    ui: &mut egui::Ui,
+    runtime: &mut VguiRuntime,
+    vfs: Option<&Vfs>,
+    screen_h: u32,
+    scale: f32,
+    rect: Rect,
+    palette: VguiPalette,
+    up: bool,
+) -> bool {
     let resp = ui.interact(
         rect,
         ui.make_persistent_id(if up {
@@ -1012,28 +1010,45 @@ fn draw_tracker_sb_arrow(ui: &mut egui::Ui, rect: Rect, palette: VguiPalette, up
         },
     );
     paint_vgui_bevel(ui.painter(), rect, !down, palette);
-    let hw = (rect.width() * 0.22).round().max(3.0);
-    let hh = (rect.height() * 0.14).round().max(2.0);
-    let cx = rect.center().x.round();
-    let cy = rect.center().y.round();
-    let pts = if up {
-        vec![
-            Pos2::new(cx, cy - hh),
-            Pos2::new(cx - hw, cy + hh),
-            Pos2::new(cx + hw, cy + hh),
-        ]
+    let glyph = if up {
+        MarlettGlyph::ARROW_UP
     } else {
-        vec![
-            Pos2::new(cx - hw, cy - hh),
-            Pos2::new(cx + hw, cy - hh),
-            Pos2::new(cx, cy + hh),
-        ]
+        MarlettGlyph::ARROW_DOWN
     };
-    ui.painter().add(egui::Shape::convex_polygon(
-        pts,
+    if !crate::ui::vgui2::controls::paint_marlett_symbol_in_rect(
+        ui.painter(),
+        ui.ctx(),
+        runtime,
+        vfs,
+        screen_h,
+        scale,
+        rect,
+        glyph,
         palette.bright_text,
-        Stroke::NONE,
-    ));
+    ) {
+        let hw = (rect.width() * 0.22).round().max(3.0);
+        let hh = (rect.height() * 0.14).round().max(2.0);
+        let cx = rect.center().x.round();
+        let cy = rect.center().y.round();
+        let pts = if up {
+            vec![
+                Pos2::new(cx, cy - hh),
+                Pos2::new(cx - hw, cy + hh),
+                Pos2::new(cx + hw, cy + hh),
+            ]
+        } else {
+            vec![
+                Pos2::new(cx - hw, cy - hh),
+                Pos2::new(cx + hw, cy - hh),
+                Pos2::new(cx, cy + hh),
+            ]
+        };
+        ui.painter().add(egui::Shape::convex_polygon(
+            pts,
+            palette.bright_text,
+            Stroke::NONE,
+        ));
+    }
     resp.clicked()
 }
 

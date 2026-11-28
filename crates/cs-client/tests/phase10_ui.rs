@@ -19,7 +19,7 @@ use cs_client::ui::hud::{
     PickupKind, draw_cs16_hud_with_extras, draw_cs16_hud_with_runtime, hud_fade_alpha,
 };
 use cs_client::ui::hud_extras::{
-    WeaponBucketState, compute_damage_quadrants, damage_hazard_icons, evaluate_dhud_text_fx,
+    WeaponBucketState, compute_damage_quadrants, damage_hazard_slots, evaluate_dhud_text_fx,
     format_hud_text_entry, format_status_bar,
 };
 use cs_client::ui::main_menu::{MainMenuRenderCtx, MainMenuUi};
@@ -1389,8 +1389,8 @@ fn ui_hud_damage_direction_and_type_icons_computes_quadrants_and_dmg_sprites() {
     );
     let q = compute_damage_quadrants(&hud.damage_history, Vec3::ZERO, 0.0, 1.2);
     assert!(q[0] > 0.5);
-    let haz = damage_hazard_icons(hud.damage.unwrap().bits);
-    assert_eq!(haz, vec!["dmg_heat", "dmg_shock"]);
+    let haz = damage_hazard_slots(hud.damage.unwrap().bits);
+    assert_eq!(haz, vec![4, 7]); // giDmgFlags: BURN, SHOCK
 }
 
 #[test]

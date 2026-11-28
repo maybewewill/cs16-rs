@@ -31,7 +31,7 @@ use cs_client::ui::chat::ChatInputUi;
 use cs_client::ui::console::{ConsoleRenderCtx, ConsoleUi};
 use cs_client::ui::hud::{
     HudAnimState, HudChatEntry, HudExtrasContext, HudSprites, HudView, PickupHistoryEntry,
-    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers,
+    PickupKind, compute_hud_visibility, draw_cs16_hud_with_runtime, draw_voice_speakers_retail,
 };
 use cs_client::ui::hud_extras::{
     OverviewMapTex, PausedPlaque, WeaponBucketSound, WeaponBucketState, draw_overview_map,
@@ -57,7 +57,7 @@ use cs_client::ui::vgui_theme::VguiPalette;
 use cs_client::ui::vgui2::VguiRuntime;
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
-    draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
+    draw_ljstats, draw_net_graph_with_telemetry_held, draw_r_speeds, draw_showkeys, draw_showpos,
     draw_showspeed, draw_top_left_console_overlays, should_draw_dynamic_crosshair,
 };
 use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
@@ -1463,7 +1463,31 @@ impl WebClientState {
             return;
         }
         if pressed
-            && key_name == "mouse1"
+            && self.weapon_buckets.active_slot.is_some()
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                )
+            })
+            && let Some(snd) = self.weapon_buckets.cancel()
+        {
+            self.play_ui_sound(snd.vfs_path());
+            let filtered: Vec<EngineAction> = actions
+                .into_iter()
+                .filter(|a| {
+                    !matches!(
+                        a,
+                        EngineAction::ActionInput { name, pressed: true } if name == "attack2"
+                    )
+                })
+                .collect();
+            if !filtered.is_empty() {
+                self.process_actions(filtered);
+            }
+            return;
+        }
+        if pressed
             && self.weapon_buckets.active_slot.is_some()
             && actions.iter().any(|a| {
                 matches!(
@@ -1763,8 +1787,8 @@ impl WebClientState {
                             self.clear_vgui_menu();
                         } else if has_text_menu {
                             self.clear_text_menu();
-                        } else if self.weapon_buckets.active_slot.is_some() {
-                            self.weapon_buckets.close();
+                        } else if let Some(snd) = self.weapon_buckets.cancel() {
+                            self.play_ui_sound(snd.vfs_path());
                         } else if self.command_menu_ui.open {
                             self.command_menu_ui.set_open(false);
                         } else if self.player_list_ui.open {
@@ -3977,9 +4001,41 @@ impl WebClientState {
                 }
             }
 
+            let voice_teams: BTreeMap<u8, String> = self
+                .with_hud(|h| {
+                    h.players
+                        .iter()
+                        .map(|(&slot, p)| (slot, p.team.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let speakers = self.voice.active_speakers(sess_now);
             let local_talking = self.voice.is_local_transmitting(sess_now);
-            draw_voice_speakers(ctx, &names, &speakers, local_talking);
+            let voice_pl_tex = self
+                .vgui_rt
+                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_pl.tga");
+            let voice_spk_tex = self
+                .vgui_rt
+                .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/speaker4.tga")
+                .or_else(|| {
+                    self.vgui_rt
+                        .ensure_texture(ctx, self.vfs.as_ref(), "gfx/vgui/icntlk_sv.tga")
+                });
+            let voice_hud_font_h = r
+                .hud_sprites
+                .and_then(|sp| sp.font_height_for_width(ctx.content_rect().width()));
+            draw_voice_speakers_retail(
+                ctx,
+                &names,
+                &voice_teams,
+                &speakers,
+                local_talking,
+                voice_pl_tex.as_ref(),
+                voice_spk_tex.as_ref(),
+                voice_hud_font_h,
+                Some(&mut self.vgui_rt),
+                self.vfs.as_ref(),
+            );
             draw_mod_hud(ctx, &self.last_mod_hud);
 
             if let Some(styled) = &styled_menu_now {
@@ -4081,32 +4137,36 @@ impl WebClientState {
                 draw_showkeys(ctx, &self.cvars, &keys_disp);
                 self.step_ljstats_overlay(ctx, &keys_disp);
             }
+            let graph_held = self.input.actions.contains("graph");
             match &self.session {
                 SessionMode::Local { game, .. } => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         Some(game.connection().net_graph()),
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
                 SessionMode::Remote { conn, .. } => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         Some(conn.net_graph()),
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
                 SessionMode::Idle => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         None,
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
             }
@@ -4188,12 +4248,13 @@ impl WebClientState {
                 }
             }
 
-            cmdmenu_exec = self.command_menu_ui.show(
+            cmdmenu_exec = self.command_menu_ui.show_with_cvars(
                 ctx,
                 &mut self.vgui_rt,
                 self.vfs.as_ref(),
                 self.loc.as_ref(),
                 &map_name,
+                Some(&self.cvars),
             );
             if self.command_menu_ui.take_pending_briefing() {
                 self.motd_ui.open = true;

@@ -287,6 +287,31 @@ impl VguiFontAtlas {
         }
     }
 
+    /// Load `egui`'s bundled open-source TrueType font calibrated with the target retail family's
+    /// real Windows TrueType metrics (`wasm32` and headless Linux fallback when OS/VFS fonts are
+    /// absent). Rejects symbol fonts (`Marlett`) and unknown/non-retail family names.
+    pub(crate) fn load_embedded_fallback_ttf(
+        family: &str,
+        bold: bool,
+    ) -> Option<(VguiTrueTypeFont, String)> {
+        let lower = family.trim().to_ascii_lowercase();
+        if lower == "marlett" {
+            return None;
+        }
+        let target = cs_assets::vgui_font::retail_font_metrics(&lower, bold)?;
+        let defs = egui::FontDefinitions::default();
+        let key = match lower.as_str() {
+            "courier" | "courier new" => "Hack",
+            _ => "Ubuntu-Light",
+        };
+        let fd = defs.font_data.get(key)?;
+        let bytes: &[u8] = fd.font.as_ref().as_ref();
+        let ttf = VguiTrueTypeFont::from_bytes(bytes.to_vec())
+            .ok()?
+            .with_target_metrics(target);
+        Some((ttf, format!("embedded:egui:{key}")))
+    }
+
     fn resolve_or_load_ttf(
         &mut self,
         vfs: Option<&Vfs>,
@@ -312,9 +337,25 @@ impl VguiFontAtlas {
             variant.name,
             variant.weight
         );
-        match resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files)
-            .and_then(|(bytes, src)| VguiTrueTypeFont::from_bytes(bytes).map(|f| (f, src)))
-        {
+        let lower_name = variant.name.trim().to_ascii_lowercase();
+        let resolved = resolve_font_bytes(vfs, variant, &scheme_fonts.custom_font_files)
+            .and_then(|(bytes, src)| {
+                let mut ttf = VguiTrueTypeFont::from_bytes(bytes)?;
+                if !cs_assets::vgui_font::is_exact_font_source(&lower_name, bold, italic, &src)
+                    && let Some(tm) = cs_assets::vgui_font::retail_font_metrics(&lower_name, bold)
+                {
+                    ttf = ttf.with_target_metrics(tm);
+                }
+                Ok((ttf, src))
+            })
+            .or_else(|err| {
+                // On wasm32 (or minimal Linux without OS/VFS fonts), fall back to egui's bundled
+                // open-source TrueType font calibrated with the target retail family's real
+                // Windows TrueType metrics so the atlas rasterizes crisp bitmaps without silent
+                // glyph loss. Never substitutes symbol fonts (`Marlett`) or non-retail aliases.
+                Self::load_embedded_fallback_ttf(&lower_name, bold).ok_or(err)
+            });
+        match resolved {
             Ok((ttf, source)) => {
                 if self.recorded_keys.insert(rec_id) {
                     self.report.loaded.push(SchemeFontLoadEntry {
@@ -1018,6 +1059,187 @@ mod tests {
             "unexpected missing fonts: {:?}",
             atlas.load_report().missing
         );
+    }
+
+    #[test]
+    fn gap_129_vfs_metric_fallback_calibrates_atlas_and_rejects_invented_aliases() {
+        // Load any real host TTF bytes to stand in for a Linux/wasm32 VFS-bundled open-source
+        // fallback face (`LiberationSans-Regular.ttf` / `LiberationMono-Regular.ttf`).
+        let host_ttf = [
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\tahoma.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ]
+        .into_iter()
+        .find_map(|p| std::fs::read(p).ok());
+        let Some(ttf_bytes) = host_ttf else {
+            eprintln!("SKIPPED: no host TTF available to synthesize VFS metric-fallback face");
+            return;
+        };
+
+        let vfs = Vfs::from_memory([
+            ("fonts/LiberationSans-Regular.ttf".to_string(), ttf_bytes.clone()),
+            ("fonts/LiberationMono-Regular.ttf".to_string(), ttf_bytes),
+        ]);
+
+        let mut scheme = SchemeFontSet::default();
+        scheme.fonts.insert(
+            "tahoma_ui".to_string(),
+            vec![SchemeFontVariant {
+                name: "Tahoma".to_string(),
+                tall: 16.0,
+                weight: 400,
+                ..Default::default()
+            }],
+        );
+        scheme.fonts.insert(
+            "courier_ui".to_string(),
+            vec![SchemeFontVariant {
+                name: "Courier New".to_string(),
+                tall: 16.0,
+                weight: 400,
+                ..Default::default()
+            }],
+        );
+        scheme.fonts.insert(
+            "invented_ms".to_string(),
+            vec![SchemeFontVariant {
+                name: "Microsoft Sans Serif".to_string(),
+                tall: 16.0,
+                weight: 400,
+                ..Default::default()
+            }],
+        );
+        scheme.fonts.insert(
+            "invented_lucon".to_string(),
+            vec![SchemeFontVariant {
+                name: "Lucida Console".to_string(),
+                tall: 16.0,
+                weight: 400,
+                ..Default::default()
+            }],
+        );
+
+        let ctx = egui::Context::default();
+        let mut atlas = VguiFontAtlas::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        });
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("gap_129_fallback_atlas"),
+        ));
+        let sz_t = atlas.paint_text(
+            &p,
+            &ctx,
+            Some(&vfs),
+            &scheme,
+            "tracker",
+            "tahoma_ui",
+            720,
+            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 24.0)),
+            "Counter-Strike",
+            Color32::WHITE,
+            VguiTextDrawOpts {
+                align: TextAlignment::West,
+                process_hotkey: false,
+                proportional_scale: false,
+            },
+        );
+        let sz_c = atlas.paint_text(
+            &p,
+            &ctx,
+            Some(&vfs),
+            &scheme,
+            "tracker",
+            "courier_ui",
+            720,
+            Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(200.0, 24.0)),
+            "cl_updaterate",
+            Color32::WHITE,
+            VguiTextDrawOpts {
+                align: TextAlignment::West,
+                process_hotkey: false,
+                proportional_scale: false,
+            },
+        );
+        // Invented non-retail aliases must NOT resolve to any fallback face.
+        let _ = atlas.measure_text_scaled(
+            &ctx,
+            Some(&vfs),
+            &scheme,
+            "tracker",
+            "invented_ms",
+            720,
+            "Test",
+            false,
+        );
+        let _ = atlas.measure_text_scaled(
+            &ctx,
+            Some(&vfs),
+            &scheme,
+            "tracker",
+            "invented_lucon",
+            720,
+            "Test",
+            false,
+        );
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+
+        assert!(sz_t.x > 30.0 && sz_t.y == 16.0, "Tahoma fallback sz={sz_t:?}");
+        assert!(sz_c.x > 30.0 && sz_c.y == 16.0, "Courier fallback sz={sz_c:?}");
+        let mesh_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+            .count();
+        assert!(
+            mesh_count >= 2,
+            "VFS metric fallback faces must rasterize real textured glyph meshes"
+        );
+        assert!(
+            atlas.load_report().loaded.iter().any(|e| {
+                e.family == "Tahoma" && e.source == "vfs:fonts/LiberationSans-Regular.ttf"
+            }),
+            "loaded={:?}",
+            atlas.load_report().loaded
+        );
+        assert!(
+            atlas.load_report().loaded.iter().any(|e| {
+                e.family == "Courier New" && e.source == "vfs:fonts/LiberationMono-Regular.ttf"
+            }),
+            "loaded={:?}",
+            atlas.load_report().loaded
+        );
+        // Both invented aliases must be explicitly reported as missing, never silently mapped.
+        assert!(
+            atlas
+                .load_report()
+                .missing
+                .iter()
+                .any(|m| m.family == "Microsoft Sans Serif"),
+            "missing={:?}",
+            atlas.load_report().missing
+        );
+        assert!(
+            atlas
+                .load_report()
+                .missing
+                .iter()
+                .any(|m| m.family == "Lucida Console"),
+            "missing={:?}",
+            atlas.load_report().missing
+        );
+        // Embedded fallback also rejects Marlett and invented aliases unconditionally.
+        assert!(VguiFontAtlas::load_embedded_fallback_ttf("Marlett", false).is_none());
+        assert!(VguiFontAtlas::load_embedded_fallback_ttf("Microsoft Sans Serif", false).is_none());
+        assert!(VguiFontAtlas::load_embedded_fallback_ttf("Lucida Console", false).is_none());
     }
 }
 
