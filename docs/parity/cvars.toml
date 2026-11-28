@@ -976,7 +976,7 @@ evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, 
 [[item]]
 id = "cl_filterstuffcmd"
 status = "tested"
-evidence = "crates/cs-cvar/src/defaults.rs::register_default_cvars; crates/cs-clientcore/src/cvars.rs::tests::stufftext_filter_follows_cvar_should_set_cvar; crates/cs-clientcore/src/commands.rs::tests::stufftext_filter_denies_restricted_prefixed_and_at_commands; crates/cs-clientcore/tests/connection.rs::stufftext_runs_allowed_commands_only, slowhack_defense_blocks_exec_director_and_restricted_cmds, server_prints_and_cvar_queries_are_answered"
+evidence = "crates/cs-cvar/src/defaults.rs::register_default_cvars; crates/cs-clientcore/src/cvars.rs::tests::stufftext_filter_follows_cvar_should_set_cvar; crates/cs-clientcore/src/commands.rs::tests::stufftext_command_check_is_default_allow_except_privileged_and_filtered; crates/cs-clientcore/tests/connection.rs::stufftext_runs_allowed_commands_only, slowhack_defense_blocks_exec_director_and_restricted_cmds, server_prints_and_cvar_queries_are_answered"
 
 [[item]]
 id = "cl_fixtimerate"
@@ -3822,3 +3822,133 @@ evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, 
 id = "tracerspeed"
 status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "c_maxdistance"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 200.0, client.dll)"
+
+[[item]]
+id = "c_maxpitch"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 90.0, client.dll)"
+
+[[item]]
+id = "c_maxyaw"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 135.0, client.dll)"
+
+[[item]]
+id = "c_mindistance"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 30.0, client.dll)"
+
+[[item]]
+id = "c_minpitch"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 0.0, client.dll)"
+
+[[item]]
+id = "c_minyaw"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default -135.0, client.dll)"
+
+[[item]]
+id = "cam_command"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera mode command, client.dll)"
+
+[[item]]
+id = "cam_idealdist"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 64, client.dll)"
+
+[[item]]
+id = "cam_idealpitch"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 0, client.dll)"
+
+[[item]]
+id = "cam_idealyaw"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera default 90, client.dll)"
+
+[[item]]
+id = "cam_snapto"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (third-person camera snap toggle, client.dll)"
+
+[[item]]
+id = "cl_resend"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (connection retry interval 6.0 s, swds.dll)"
+
+[[item]]
+id = "cl_solid_players"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (client prediction solid players toggle, swds.dll)"
+
+[[item]]
+id = "clockwindow"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (anti-speedhack clock drift window 0.5 s, swds.dll)"
+
+[[item]]
+id = "coop"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (cooperative play mode cvar, swds.dll/hw.dll)"
+
+[[item]]
+id = "deathmatch"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (deathmatch play mode cvar, swds.dll/hw.dll)"
+
+[[item]]
+id = "fakelag"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (simulated latency ms, swds.dll)"
+
+[[item]]
+id = "fakeloss"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (simulated packet loss %, swds.dll)"
+
+[[item]]
+id = "r_shadows"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (engine studio shadows toggle, hw.dll)"
+
+[[item]]
+id = "r_traceglow"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (glow sprite studio/player occlusion toggle, hw.dll)"
+
+[[item]]
+id = "skill"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (game skill level default 1, swds.dll/hw.dll)"
+
+[[item]]
+id = "speak_enabled"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (server speak/spk VOX filterable toggle, hw.dll)"
+
+[[item]]
+id = "sv_logblocks"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (log blocked connectionless packets, swds.dll/hw.dll)"
+
+[[item]]
+id = "sv_region"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (master server region code default 255)"
+
+[[item]]
+id = "sv_stats"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (collect CPU usage stats, swds.dll/hw.dll)"
+
+[[item]]
+id = "v_dark"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/defaults.rs::register_default_cvars (screen fade-in from black on startdark maps, hw.dll)"

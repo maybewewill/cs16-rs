@@ -1352,3 +1352,224 @@ fn gap_204_import_amxx_loads_copied_community_python_plugin_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn gap_303_arithmetic_overflow_and_exponential_oom_guards() {
+    let snap = make_sample_snapshot();
+    let storage = BTreeMap::new();
+    let ev = ActiveEvent::default();
+
+    // 1. i64::MIN // -1, i64::MIN % -1, and abs(i64::MIN) must return isolated OverflowError (never panic).
+    let overflow_cases = [
+        "def on_init():\n    x = (-9223372036854775807 - 1) // -1\n",
+        "def on_init():\n    x = (-9223372036854775807 - 1) % -1\n",
+        "def on_init():\n    x = abs(-9223372036854775807 - 1)\n",
+    ];
+    for (idx, src) in overflow_cases.iter().enumerate() {
+        let mut inst = PyModInstance::from_source(
+            "ovf",
+            "ovf.py",
+            src,
+            default_python_permissions(),
+            DEFAULT_MEMORY_BYTES,
+        )
+        .expect("parse/load ok");
+        let err = inst
+            .call_init(&exec_ctx(&snap, &ev, &storage))
+            .expect_err(&format!("overflow case {idx} must return isolated fault"));
+        assert!(
+            err.to_string().contains("OverflowError"),
+            "case {idx}: expected OverflowError, got: {err}"
+        );
+    }
+
+    // Verify normal floor-div and modulo still match Python semantics across signs.
+    let math_ok_src = r#"
+from cs16 import mod
+def on_init():
+    assert (-7) // 2 == -4
+    assert 7 // -2 == -4
+    assert (-7) // -2 == 3
+    assert (-6) // -2 == 3
+    assert (-7) % 2 == 1
+    assert 7 % -2 == -1
+    assert abs(-42) == 42
+    mod.set_cvar("gap303_ok", "1")
+"#;
+    let mut ok_inst = PyModInstance::from_source(
+        "ok_math",
+        "ok_math.py",
+        math_ok_src,
+        default_python_permissions(),
+        DEFAULT_MEMORY_BYTES,
+    )
+    .expect("load ok_math");
+    let ok_out = ok_inst
+        .call_init(&exec_ctx(&snap, &ev, &storage))
+        .expect("normal floor-div/mod/abs succeed");
+    assert!(ok_out.ops.iter().any(
+        |op| matches!(op, EngineOp::SetCvar { name, value } if name == "gap303_ok" && value == "1")
+    ));
+
+    // 2. < 200-fuel exponential blowups via Tuple+Tuple, nested Tuple, str.join, str.replace, str.format, zfill/ljust, json.dumps.
+    let oom_cases = [
+        // Tuple + Tuple doubling
+        "def on_init():\n    t = (1, 2)\n    for _ in range(25):\n        t = t + t\n",
+        // Nested tuple tree doubling
+        "def on_init():\n    t = (1, 2)\n    for _ in range(25):\n        t = (t, t)\n",
+        // str.join separator overflow before push
+        "def on_init():\n    s = 'a' * 200000\n    s.join(['x', 'y', 'z'])\n",
+        // str.replace exponential growth
+        "def on_init():\n    s = 'a' * 2000\n    s.replace('a', 'b' * 2000)\n",
+        // str.format exponential growth
+        "def on_init():\n    s = '{0}{0}{0}{0}'\n    x = 'a' * 100000\n    s.format(x)\n",
+        // json.dumps DAG blowup
+        "import json\ndef on_init():\n    x = [1, 2, 3, 4]\n    for _ in range(20):\n        x = [x, x]\n    json.dumps(x)\n",
+        // str.zfill huge width
+        "def on_init():\n    '1'.zfill(10000000)\n",
+        // str.ljust / center huge width
+        "def on_init():\n    '1'.ljust(10000000, 'x')\n",
+        // format spec precision / width bomb
+        "def on_init():\n    f'{1.0:.10000000f}'\n",
+        // Tuple * n 16 GiB off-heap string-element bomb in < 120 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 65536\n",
+        // Tuple + Tuple 16 GiB off-heap string-element doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,)\n    for _ in range(16):\n        t = t + t\n",
+        // List * n 16 GiB pre-alloc bomb in < 120 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s] * 65536\n",
+        // List + List 16 GiB pre-alloc doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x = x + x\n",
+        // In-place list.extend 16 GiB heap-bypass bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x.extend(x)\n",
+        // In-place list.append & list.insert > 4 MiB bombs in < 200 fuel (1 MiB tuple per push)
+        "def on_init():\n    s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n    for _ in range(13):\n        s = s + s\n    t = (s, s, s, s)\n    x = []\n    for _ in range(6):\n        x.append(t)\n",
+        "def on_init():\n    s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n    for _ in range(13):\n        s = s + s\n    t = (s, s, s, s)\n    x = []\n    for _ in range(6):\n        x.insert(0, t)\n",
+        // Starred tuple/list unpack doubling bomb in < 200 fuel
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,)\n    for _ in range(16):\n        t = (*t, *t)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    x = [s]\n    for _ in range(16):\n        x = [*x, *x]\n",
+        // Nested PyKey::Tuple dict subscript bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    d = {}\n    for i in range(10):\n        d[(i, t)] = 0\n",
+        // Nested PyKey::Tuple multi-entry dict subscript accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d = {}\n    for i in range(5):\n        d[(i, t)] = 0\n",
+        // Nested PyKey::Tuple set.add bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    st = set()\n    for i in range(10):\n        st.add((i, t))\n",
+        // Nested PyKey::Tuple multi-entry set.add accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    st = set()\n    for i in range(5):\n        st.add((i, t))\n",
+        // SetComp nested PyKey::Tuple bomb (`t = (s,) * 12`, < 160 fuel)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    st = {(i, t) for i in range(10)}\n",
+        // SetComp multi-entry accumulation (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    st = {(i, t) for i in range(5)}\n",
+        // dict([((i, t), 0) ...]) constructor bomb (`t = (s,) * 12`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    d = dict([((i, t), 0) for i in range(10)])\n",
+        // dict(pairs) pre-clone byte budget when pairs list fits (`t = (s,) * 4`, 2 entries = 2 MiB + 1.25 MiB + dict 2 MiB > 4 MiB)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    pairs = [((0, t), 0), ((1, t), 0)]\n    d = dict(pairs)\n",
+        // set(iterable) constructor bomb (`t = (s,) * 4`)
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    items = [(0, t), (1, t)]\n    st = set(items)\n",
+        // Set BitOr (`s1 | s2`) with `t = (s,) * 12`
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 12\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1 | s2\n",
+        // Set BitOr (`s1 | s2`) where both s1 and s2 succeed (1 MiB each) and `|` trips MemoryError
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1 | s2\n",
+        // Dict BitOr (`d1 | d2`) where both d1 and d2 succeed and `|` trips MemoryError
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d1 = {(0, t): 0}\n    d2 = {(1, t): 0}\n    d3 = d1 | d2\n",
+        // set.union & set.update & dict.setdefault & dict.update nested PyKey::Tuple bombs
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s3 = s1.union(s2)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    s1 = {(0, t)}\n    s2 = {(1, t)}\n    s1.update(s2)\n    s1.update({(2, t)})\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d = {}\n    for i in range(5):\n        d.setdefault((i, t), 0)\n",
+        "def on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    d1 = {(0, t): 0}\n    d2 = {(1, t): 0}\n    d1.update(d2)\n    d1.update({(2, t): 0})\n",
+        // Instance attribute map off-heap bypass (`setattr`)
+        "class Box:\n    pass\ndef on_init():\n    s = 'a' * 16\n    for _ in range(14):\n        s = s + s\n    t = (s,) * 4\n    b = Box()\n    for i in range(5):\n        setattr(b, f'k{i}', t)\n",
+    ];
+    for (idx, src) in oom_cases.iter().enumerate() {
+        let mut inst = PyModInstance::from_source(
+            "oom",
+            "oom.py",
+            src,
+            default_python_permissions(),
+            DEFAULT_MEMORY_BYTES,
+        )
+        .expect("parse/load ok");
+        let mut ctx = exec_ctx(&snap, &ev, &storage);
+        ctx.fuel_budget = 200;
+        let err = inst
+            .call_init(&ctx)
+            .expect_err(&format!("case {idx} must return clean PyError instead of OOM"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("MemoryError") || msg.contains("fuel") || msg.contains("Fuel"),
+            "case {idx}: expected MemoryError/OutOfFuel, got: {msg}"
+        );
+        // All byte-size OOM bombs (cases 9..) MUST trip MemoryError specifically (well before fuel runs out).
+        if idx >= 9 {
+            assert!(
+                msg.contains("MemoryError"),
+                "case {idx}: byte-size OOM guard must fire MemoryError before allocation, got: {msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gap_304_lexer_parser_and_drop_nesting_depth_guards() {
+    let deep_parens = format!("{}1{}", "(".repeat(1200), ")".repeat(1200));
+    let err1 = PySourceSyntaxCheck::check("parens.py", &deep_parens).unwrap_err();
+    assert_eq!(err1.exception_kind(), "SyntaxError");
+
+    let deep_unary = format!("{}1", "-".repeat(3000));
+    let err2 = PySourceSyntaxCheck::check("unary.py", &deep_unary).unwrap_err();
+    assert_eq!(err2.exception_kind(), "SyntaxError");
+
+    let deep_not = format!("{}True", "not ".repeat(200));
+    let err3 = PySourceSyntaxCheck::check("not.py", &deep_not).unwrap_err();
+    assert_eq!(err3.exception_kind(), "SyntaxError");
+
+    let deep_postfix = format!("a{}", ".b".repeat(200));
+    let err4 = PySourceSyntaxCheck::check("postfix.py", &deep_postfix).unwrap_err();
+    assert_eq!(err4.exception_kind(), "SyntaxError");
+
+    let deep_add = format!("1{}", " + 1".repeat(200));
+    let err5 = PySourceSyntaxCheck::check("add.py", &deep_add).unwrap_err();
+    assert_eq!(err5.exception_kind(), "SyntaxError");
+
+    let mut deep_indent = String::new();
+    for i in 0..80 {
+        deep_indent.push_str(&" ".repeat(i * 2));
+        deep_indent.push_str("if True:\n");
+    }
+    deep_indent.push_str(&" ".repeat(160));
+    deep_indent.push_str("pass\n");
+    let err6 = PySourceSyntaxCheck::check("indent.py", &deep_indent).unwrap_err();
+    assert_eq!(err6.exception_kind(), "SyntaxError");
+
+    // F-string brace nesting (spaces prevent `{{` literal escape) and nested f-strings.
+    let deep_fstr_braces = format!("f'{}1{}'", "{ ".repeat(80), " }".repeat(80));
+    let err7 = PySourceSyntaxCheck::check("fstr_braces.py", &deep_fstr_braces).unwrap_err();
+    assert_eq!(err7.exception_kind(), "SyntaxError");
+
+    // Nested f-string expressions (`f"{f\"{...}\"}"` alternating single/double/triple quotes).
+    let mut nested_fstr = "1".to_string();
+    for i in 0..70 {
+        if i % 2 == 0 {
+            nested_fstr = format!("f'{{{nested_fstr}}}'");
+        } else {
+            nested_fstr = format!("f\"{{{nested_fstr}}}\"");
+        }
+    }
+    let err8 = PySourceSyntaxCheck::check("fstr_nested.py", &nested_fstr).unwrap_err();
+    assert_eq!(err8.exception_kind(), "SyntaxError");
+
+    // Verify iterative Drop on a manually-constructed deep AST (5000 nested Unary nodes) does not stack-overflow.
+    let mut deep_expr = cs_mod_py::ast::Expr {
+        line: 1,
+        kind: cs_mod_py::ast::ExprKind::Int(1),
+    };
+    for _ in 0..5000 {
+        deep_expr = cs_mod_py::ast::Expr {
+            line: 1,
+            kind: cs_mod_py::ast::ExprKind::Unary {
+                op: cs_mod_py::ast::UnaryOp::Neg,
+                operand: Box::new(deep_expr),
+            },
+        };
+    }
+    drop(deep_expr);
+}

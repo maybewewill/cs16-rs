@@ -1003,7 +1003,7 @@ const MODS_EXTRA_CSS: &str = r##"
   flex: 1;
   overflow: auto;
   background: var(--terminal);
-  color: #e4ecd9;
+  color: var(--terminal-text);
   padding: 14px 16px;
   font-size: 12px;
   line-height: 1.5;
@@ -1196,10 +1196,164 @@ const MODS_JS: &str = r##"(function () {
     });
   }
 
+  function initThemeToggle() {
+    const key = "cs16_portal_theme";
+    const apply = (theme, persist) => {
+      const t = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", t);
+      if (persist) {
+        try { localStorage.setItem(key, t); } catch (_) {}
+      }
+      const btn = document.getElementById("btn-toggle-theme");
+      if (btn) {
+        btn.textContent = t === "light" ? "Theme: Light" : "Theme: Dark";
+        btn.setAttribute("aria-pressed", t === "light" ? "true" : "false");
+      }
+    };
+    let initial = "dark";
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved === "light" || saved === "dark") initial = saved;
+      else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) initial = "light";
+    } catch (_) {}
+    apply(initial, false);
+    const btn = document.getElementById("btn-toggle-theme");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+        apply(cur === "light" ? "dark" : "light", true);
+      });
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
+    initThemeToggle();
     loadBootstrap();
     initFilters();
     initSourceModalAndPlayground();
   });
 })();
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn gap_212_mods_js_bundles_single_pass_highlighter_and_node_exec_has_zero_span_corruption() {
+        let out = std::env::temp_dir().join(format!("cs16_gap212_mods_hl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        let root = workspace_root();
+        generate_mods_hub_with_root(&root, &out).expect("generate mods hub");
+
+        let mods_js = fs::read_to_string(out.join("mods/mods.js")).expect("read mods.js");
+        assert!(
+            mods_js.contains("global.Cs16Highlight") && mods_js.contains("window.Cs16Highlight"),
+            "mods.js must bundle and delegate to window.Cs16Highlight"
+        );
+        assert!(
+            !mods_js.contains(r#".replace(/(".*?")"#),
+            "mods.js must not run sequential regex .replace() passes over emitted HTML"
+        );
+
+        let _ = fs::remove_dir_all(&out);
+
+        // Execute HIGHLIGHTER_JS directly under Node.js ESM on tricky Python, C++, and Rust snippets.
+        let js_script = format!(
+            r#"
+globalThis.window = globalThis;
+{highlighter}
+const hl = globalThis.Cs16Highlight;
+if (!hl || typeof hl.highlightCode !== "function") {{
+  throw new Error("Cs16Highlight missing");
+}}
+
+const cases = [
+  {{
+    lang: "py",
+    src: 'def greet(x):\n    """class def "foo" <script>&"""\n    s = \'class="tok-str"\'\n    return "foo" if x < 10 and x > 0 else s & "bar"\n',
+  }},
+  {{
+    lang: "cpp",
+    src: '#include <vector>\nconst char* msg = "class return <a & b>";\nint main() {{ return 0; }}\n',
+  }},
+  {{
+    lang: "rust",
+    src: 'fn check<\'a>(s: &\'a str) -> bool {{\n    let q = \'x\';\n    s == "fn struct <T> & \\"class\\"" && q == \'x\'\n}}\n',
+  }},
+];
+
+function decodeEntities(s) {{
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}}
+
+for (const c of cases) {{
+  const html = hl.highlightCode(c.src, c.lang);
+  if (!html.includes('<span class="tok-')) {{
+    throw new Error(`no token spans emitted for ${{c.lang}}: ${{html}}`);
+  }}
+  if (html.includes("<span <span") || html.includes('class="<span')) {{
+    throw new Error(`corrupted nested span HTML for ${{c.lang}}: ${{html}}`);
+  }}
+  // Validate every tag is either <span class="tok-..."> or </span> with balanced depth 0..1.
+  let depth = 0;
+  let plain = "";
+  let i = 0;
+  while (i < html.length) {{
+    if (html[i] === "<") {{
+      const close = html.indexOf(">", i);
+      if (close < 0) throw new Error(`unclosed tag in ${{c.lang}}`);
+      const tag = html.slice(i, close + 1);
+      if (/^<span class="tok-(kw|ty|fn|str|num|cmt|mac|op|var)">$/.test(tag)) {{
+        depth++;
+        if (depth > 1) throw new Error(`nested span in ${{c.lang}}: ${{html}}`);
+      }} else if (tag === "</span>") {{
+        depth--;
+        if (depth < 0) throw new Error(`extra </span> in ${{c.lang}}`);
+      }} else {{
+        throw new Error(`unexpected raw HTML tag ${{tag}} in ${{c.lang}}`);
+      }}
+      i = close + 1;
+    }} else if (html[i] === ">") {{
+      throw new Error(`unescaped raw > in ${{c.lang}}`);
+    }} else {{
+      const next = html.indexOf("<", i);
+      const chunk = next < 0 ? html.slice(i) : html.slice(i, next);
+      if (chunk.includes(">")) throw new Error(`unescaped > in text chunk for ${{c.lang}}`);
+      plain += decodeEntities(chunk);
+      i = next < 0 ? html.length : next;
+    }}
+  }}
+  if (depth !== 0) throw new Error(`unbalanced spans in ${{c.lang}}`);
+  if (plain !== c.src) {{
+    throw new Error(`round-trip text mismatch for ${{c.lang}}:\nGOT: ${{JSON.stringify(plain)}}\nEXP: ${{JSON.stringify(c.src)}}`);
+  }}
+}}
+console.log("GAP-212 NODE OK");
+"#,
+            highlighter = HIGHLIGHTER_JS
+        );
+
+        let script_path =
+            std::env::temp_dir().join(format!("cs16_gap212_hl_{}.mjs", std::process::id()));
+        fs::write(&script_path, &js_script).expect("write gap_212 node test script");
+        let output = Command::new("node")
+            .arg(&script_path)
+            .output()
+            .expect("node must be available to verify HIGHLIGHTER_JS");
+        let _ = fs::remove_file(&script_path);
+        assert!(
+            output.status.success(),
+            "Node.js HIGHLIGHTER_JS verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("GAP-212 NODE OK"));
+    }
+}

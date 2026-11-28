@@ -643,8 +643,8 @@ def on_take_damage(event):
 
 @mod.chat_command("/hello", "!hello")
 def on_hello(player, args):
-    player.chat(player.tr("HELLO_REPLY", player=player.name))
-    vfx.shockwave_ring(player.origin, 160.0, Color.CYAN, 8, 10)
+    player.chat(f"{{Color.GREEN}}[Hello]{{Color.DEFAULT}} " + player.tr("HELLO_REPLY", player=player.name))
+    vfx.shockwave_ring(player.origin, 160.0, (0, 255, 255, 255), 8, 10)
     return HookAction.HANDLED
 "#
                 ),
@@ -677,6 +677,15 @@ pub fn build_mods_in(
     source_dir: &Path,
     out_dir: &Path,
     repo_root: &Path,
+) -> Result<Vec<BuiltModArtifact>, String> {
+    build_mods_in_with_options(source_dir, out_dir, repo_root, true)
+}
+
+fn build_mods_in_with_options(
+    source_dir: &Path,
+    out_dir: &Path,
+    repo_root: &Path,
+    write_in_place_wasm: bool,
 ) -> Result<Vec<BuiltModArtifact>, String> {
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, &e))?;
 
@@ -719,7 +728,12 @@ pub fn build_mods_in(
 
     let mut artifacts = Vec::new();
     for dir in mod_dirs {
-        artifacts.push(build_and_pack_mod_dir(&dir, out_dir, repo_root)?);
+        artifacts.push(build_and_pack_mod_dir(
+            &dir,
+            out_dir,
+            repo_root,
+            write_in_place_wasm,
+        )?);
     }
     for py_path in standalone_py {
         let src = fs::read_to_string(&py_path).map_err(|e| io_err(&py_path, &e))?;
@@ -770,6 +784,7 @@ fn build_and_pack_mod_dir(
     dir: &Path,
     out_dir: &Path,
     repo_root: &Path,
+    write_in_place_wasm: bool,
 ) -> Result<BuiltModArtifact, String> {
     let manifest_path = dir.join("mod.toml");
     let toml_src = fs::read_to_string(&manifest_path).map_err(|e| io_err(&manifest_path, &e))?;
@@ -800,12 +815,14 @@ fn build_and_pack_mod_dir(
         entries.push((entry_rel, py_src.into_bytes()));
     } else {
         if let Some(server_rel) = manifest.entry_server.clone() {
-            let wasm_bytes = build_or_resolve_wasm(dir, &server_rel, repo_root)?;
+            let wasm_bytes =
+                build_or_resolve_wasm(dir, &server_rel, repo_root, write_in_place_wasm)?;
             manifest.entry_server = Some("server.wasm".to_string());
             entries.push(("server.wasm".to_string(), wasm_bytes));
         }
         if let Some(client_rel) = manifest.entry_client.clone() {
-            let wasm_bytes = build_or_resolve_wasm(dir, &client_rel, repo_root)?;
+            let wasm_bytes =
+                build_or_resolve_wasm(dir, &client_rel, repo_root, write_in_place_wasm)?;
             manifest.entry_client = Some("client.wasm".to_string());
             entries.push(("client.wasm".to_string(), wasm_bytes));
         }
@@ -856,20 +873,26 @@ fn build_or_resolve_wasm(
     dir: &Path,
     entry_rel: &str,
     repo_root: &Path,
+    write_in_place_wasm: bool,
 ) -> Result<Vec<u8>, String> {
     let entry_path = dir.join(entry_rel);
 
     // 1. Rust crate (`Cargo.toml` or `client/Cargo.toml` for side="both" client HUD modules)
     if entry_rel == "client.wasm" && dir.join("client").join("Cargo.toml").is_file() {
-        return build_rust_wasm(&dir.join("client"), &entry_path, repo_root);
+        return build_rust_wasm(
+            &dir.join("client"),
+            &entry_path,
+            repo_root,
+            write_in_place_wasm,
+        );
     }
     if dir.join("Cargo.toml").is_file() && entry_rel != "client.wasm" {
-        return build_rust_wasm(dir, &entry_path, repo_root);
+        return build_rust_wasm(dir, &entry_path, repo_root, write_in_place_wasm);
     }
 
     // 2. Go module (`go.mod`)
     if dir.join("go.mod").is_file() && entry_rel != "client.wasm" {
-        return build_go_wasm(dir, &entry_path);
+        return build_go_wasm(dir, &entry_path, write_in_place_wasm);
     }
 
     // 3. C/C++ source (`main.cpp`, `src/main.cpp`, `main.c`)
@@ -883,7 +906,7 @@ fn build_or_resolve_wasm(
     if let Some(src_path) = cpp_candidate
         && entry_rel != "client.wasm"
     {
-        return build_cpp_wasm(dir, &src_path, &entry_path, repo_root);
+        return build_cpp_wasm(dir, &src_path, &entry_path, repo_root, write_in_place_wasm);
     }
 
     // 4. Existing `.wasm` or `.wat` (legacy compatibility)
@@ -918,7 +941,12 @@ fn build_or_resolve_wasm(
     ))
 }
 
-fn build_rust_wasm(dir: &Path, out_wasm: &Path, repo_root: &Path) -> Result<Vec<u8>, String> {
+fn build_rust_wasm(
+    dir: &Path,
+    out_wasm: &Path,
+    repo_root: &Path,
+    write_in_place_wasm: bool,
+) -> Result<Vec<u8>, String> {
     let manifest_path = dir.join("Cargo.toml");
     let pkg_name = parse_cargo_package_name(&manifest_path)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -928,16 +956,18 @@ fn build_rust_wasm(dir: &Path, out_wasm: &Path, repo_root: &Path) -> Result<Vec<
 
     let status = Command::new(cargo)
         .arg("build")
+        .arg("--release")
         .arg("--target")
         .arg("wasm32-unknown-unknown")
         .arg("--manifest-path")
         .arg(&manifest_path)
         .env("CARGO_TARGET_DIR", &target_dir)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .status()
         .map_err(|e| format!("failed to invoke cargo for `{}`: {e}", dir.display()))?;
     if !status.success() {
         return Err(format!(
-            "cargo build --target wasm32-unknown-unknown failed in `{}`",
+            "cargo build --release --target wasm32-unknown-unknown failed in `{}`",
             dir.display()
         ));
     }
@@ -945,24 +975,42 @@ fn build_rust_wasm(dir: &Path, out_wasm: &Path, repo_root: &Path) -> Result<Vec<
     let lib_file = format!("{}.wasm", pkg_name.replace('-', "_"));
     let built_path = target_dir
         .join("wasm32-unknown-unknown")
-        .join("debug")
+        .join("release")
         .join(lib_file);
     let bytes = fs::read(&built_path).map_err(|e| io_err(&built_path, &e))?;
     verify_wasm_bytes(&built_path, &bytes)?;
-    let _ = fs::write(out_wasm, &bytes);
+    if write_in_place_wasm && fs::read(out_wasm).ok().as_deref() != Some(bytes.as_slice()) {
+        let _ = fs::write(out_wasm, &bytes);
+    }
     Ok(bytes)
 }
 
-fn build_go_wasm(dir: &Path, out_wasm: &Path) -> Result<Vec<u8>, String> {
-    let tmp_name = ".cs16_go_tmp.wasm";
-    let tmp_path = dir.join(tmp_name);
+fn unique_temp_wasm_path(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "cs16_{tag}_{}_{nanos}.wasm",
+        std::process::id()
+    ))
+}
+
+fn build_go_wasm(
+    dir: &Path,
+    out_wasm: &Path,
+    write_in_place_wasm: bool,
+) -> Result<Vec<u8>, String> {
+    let tmp_path = unique_temp_wasm_path("go_mod");
     let _ = fs::remove_file(&tmp_path);
 
     let go_res = Command::new("go")
         .current_dir(dir)
         .env("GOOS", "wasip1")
         .env("GOARCH", "wasm")
-        .args(["build", "-buildmode=c-shared", "-o", tmp_name, "."])
+        .args(["build", "-buildmode=c-shared", "-o"])
+        .arg(&tmp_path)
+        .arg(".")
         .status();
 
     match go_res {
@@ -971,7 +1019,7 @@ fn build_go_wasm(dir: &Path, out_wasm: &Path) -> Result<Vec<u8>, String> {
             let _ = fs::remove_file(&tmp_path);
             let bytes = bytes?;
             verify_wasm_bytes(&tmp_path, &bytes)?;
-            if fs::read(out_wasm).ok().as_deref() != Some(bytes.as_slice()) {
+            if write_in_place_wasm && fs::read(out_wasm).ok().as_deref() != Some(bytes.as_slice()) {
                 let _ = fs::write(out_wasm, &bytes);
             }
             return Ok(bytes);
@@ -1023,6 +1071,7 @@ fn build_cpp_wasm(
     src_path: &Path,
     out_wasm: &Path,
     repo_root: &Path,
+    write_in_place_wasm: bool,
 ) -> Result<Vec<u8>, String> {
     let is_c = src_path
         .extension()
@@ -1040,8 +1089,7 @@ fn build_cpp_wasm(
         raw_include_dir
     };
     let src_rel = src_path.strip_prefix(dir).unwrap_or(src_path);
-    let tmp_name = ".cs16_cpp_tmp.wasm";
-    let tmp_path = dir.join(tmp_name);
+    let tmp_path = unique_temp_wasm_path("cpp_mod");
     let _ = fs::remove_file(&tmp_path);
 
     let mut cmd = Command::new(compiler);
@@ -1060,7 +1108,7 @@ fn build_cpp_wasm(
     cmd.arg("-I")
         .arg(&include_dir)
         .arg("-o")
-        .arg(tmp_name)
+        .arg(&tmp_path)
         .arg(src_rel);
 
     match cmd.status() {
@@ -1069,7 +1117,7 @@ fn build_cpp_wasm(
             let _ = fs::remove_file(&tmp_path);
             let bytes = bytes?;
             verify_wasm_bytes(&tmp_path, &bytes)?;
-            if fs::read(out_wasm).ok().as_deref() != Some(bytes.as_slice()) {
+            if write_in_place_wasm && fs::read(out_wasm).ok().as_deref() != Some(bytes.as_slice()) {
                 let _ = fs::write(out_wasm, &bytes);
             }
             return Ok(bytes);
@@ -1197,54 +1245,7 @@ fn io_err(path: &Path, e: &std::io::Error) -> String {
     format!("{}: {e}", path.display())
 }
 
-const FALLBACK_CS16_PYI: &str = r#"# PEP 484 type stubs for cs16-rs zero-compile Python mods
-from typing import Any, Callable, Optional, Tuple
-
-class HookAction:
-    CONTINUE: int
-    HANDLED: int
-    OVERRIDE: int
-    SUPERCEDE: int
-
-class Color:
-    DEFAULT: str
-    TEAM: str
-    GREEN: str
-    WHITE: Tuple[int, int, int, int]
-    RED: Tuple[int, int, int, int]
-    CYAN: Tuple[int, int, int, int]
-    AMBER: Tuple[int, int, int, int]
-
-class Player:
-    slot: int
-    name: str
-    health: float
-    armor: int
-    money: int
-    team: int
-    alive: bool
-    origin: Tuple[float, float, float]
-    def tr(self, key: str, **kwargs: Any) -> str: ...
-    def say(self, text: str) -> None: ...
-    def give_item(self, item: str) -> None: ...
-    def has_flag(self, flag: str) -> bool: ...
-
-class _VfxApi:
-    def shockwave_ring(self, origin: Tuple[float, float, float], radius: float, rgba: Tuple[int, int, int, int], life: int = 8, width: int = 10, slot: Optional[int] = None) -> None: ...
-    def laser_beam(self, start: Tuple[float, float, float], end: Tuple[float, float, float], rgba: Tuple[int, int, int, int], life: int = 5, width: int = 4, noise: int = 0, slot: Optional[int] = None) -> None: ...
-    def aura_light(self, origin: Tuple[float, float, float], radius: int, rgb: Tuple[int, int, int], life: int = 10, decay: int = 5, slot: Optional[int] = None) -> None: ...
-
-class _ModApi:
-    vfx: _VfxApi
-    def info(self, id: str, name: str = "", version: str = "0.1.0") -> Callable[..., Any]: ...
-    def hook(self, name: str, phase: str = "pre", priority: int = 0) -> Callable[..., Any]: ...
-    def chat_command(self, *triggers: str) -> Callable[..., Any]: ...
-    def console_command(self, *names: str) -> Callable[..., Any]: ...
-    def timer(self, interval_ms: int) -> Callable[..., Any]: ...
-
-mod: _ModApi
-vfx: _VfxApi
-"#;
+const FALLBACK_CS16_PYI: &str = include_str!("../../sdk/python/cs16.pyi");
 
 #[cfg(test)]
 mod tests {
@@ -1350,7 +1351,7 @@ mod tests {
         assert!(rel_semiclip.is_relative());
         assert!(rel_semiclip.is_dir());
 
-        let built = build_mods_in(rel_semiclip, &tmp, &root).unwrap();
+        let built = build_mods_in_with_options(rel_semiclip, &tmp, &root, false).unwrap();
         assert_eq!(built.len(), 1);
         assert_eq!(built[0].mod_id, "semiclip");
         assert!(tmp.join("semiclip.csmod").is_file());
@@ -1363,12 +1364,19 @@ mod tests {
     fn build_packs_existing_repo_mods_via_compat_path() {
         let tmp = temp_test_dir("repo_mods");
         let root = workspace_root();
-        let built = build_mods_in(&root.join("mods"), &tmp, &root).unwrap();
+        let admin_wasm = root.join("mods/std/admin/server.wasm");
+        let admin_before = fs::read(&admin_wasm).ok();
+        let built = build_mods_in_with_options(&root.join("mods"), &tmp, &root, false).unwrap();
         assert!(!built.is_empty());
         for item in &built {
             assert!(item.output_path.is_file());
             assert!(item.byte_len > 0);
         }
+        assert_eq!(
+            fs::read(&admin_wasm).ok(),
+            admin_before,
+            "test mod builds must never overwrite tracked mods/**/*.wasm"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1459,6 +1467,158 @@ def on_dmg(ev):
         let rep_fixed = replay_dump_file(&dump_path, Some(&fixed_py)).unwrap();
         assert!(rep_fixed.outcome.is_pass(), "expected pass on fixed.py: {rep_fixed}");
         assert_eq!(rep_fixed.override_f32, Some(25.0));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gap_213_python_scaffold_executes_cleanly_and_fallback_pyi_matches_sdk() {
+        use cs_mod_api::{HookAction, HookId, HookPhase, VfxOp};
+        use cs_mod_host::natives::{ActiveEvent, ClientSnap, EngineOp, EngineSnapshot};
+        use cs_mod_host::runtime::{ModExecContext, ModInstance};
+
+        let tmp = temp_test_dir("gap213_py");
+        let root = workspace_root();
+
+        // 1. FALLBACK_CS16_PYI is compiled straight from sdk/python/cs16.pyi (zero drift).
+        let sdk_pyi = fs::read_to_string(root.join("sdk/python/cs16.pyi")).unwrap();
+        assert_eq!(
+            FALLBACK_CS16_PYI, sdk_pyi,
+            "FALLBACK_CS16_PYI must stay identical to sdk/python/cs16.pyi"
+        );
+
+        // 2. Scaffolded main.py has zero Color.CYAN, passes syntax check, and runs `/hello` cleanly.
+        let py_dir = tmp.join("hello_mod");
+        scaffold_project(
+            &py_dir,
+            "hello_mod",
+            "Hello Mod",
+            ModLang::Python,
+            ModSide::Server,
+            &root,
+        )
+        .unwrap();
+        let main_py = fs::read_to_string(py_dir.join("main.py")).unwrap();
+        assert!(
+            !main_py.contains("Color.CYAN"),
+            "scaffolded Python template must not reference nonexistent Color.CYAN"
+        );
+        cs_mod_py::PySourceSyntaxCheck::check("main.py", &main_py)
+            .expect("scaffolded main.py passes PySourceSyntaxCheck");
+
+        let mut inst = cs_mod_py::PyModInstance::from_source(
+            "hello_mod",
+            "main.py",
+            &main_py,
+            cs_mod_py::default_python_permissions(),
+            4 * 1024 * 1024,
+        )
+        .expect("instantiate scaffolded Python mod");
+
+        let mut snap = EngineSnapshot {
+            time_secs: 10.0,
+            max_clients: 4,
+            map_name: "de_dust2".to_string(),
+            ..Default::default()
+        };
+        snap.clients.push(ClientSnap {
+            slot: 0,
+            active: true,
+            name: "PlayerOne".to_string(),
+            alive: true,
+            health: 100.0,
+            ..Default::default()
+        });
+        let storage = BTreeMap::new();
+        let say_ev = ActiveEvent {
+            i32_args: [0, 0, 0, 0, 0, 0],
+            str_args: ["/hello".to_string(), String::new(), String::new()],
+            ..Default::default()
+        };
+        let ctx = ModExecContext {
+            snapshot: &snap,
+            event: &say_ev,
+            storage: &storage,
+            fuel_budget: 200_000,
+        };
+        let out = inst
+            .call_hook(HookId::PlayerSay, HookPhase::Pre, &ctx)
+            .expect("scaffolded /hello handler must run without AttributeError");
+        assert_eq!(out.action, HookAction::Handled);
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, EngineOp::SayText { slot: Some(0), .. })),
+            "expected SayText op from /hello, got: {:?}",
+            out.ops
+        );
+        assert!(
+            out.ops.iter().any(|op| matches!(
+                op,
+                EngineOp::EmitVfx(VfxOp::ShockwaveRing {
+                    rgba: [0, 255, 255, 255],
+                    ..
+                })
+            )),
+            "expected cyan RGBA ShockwaveRing VFX op, got: {:?}",
+            out.ops
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gap_213_rust_wasm_build_uses_release_profile_and_avoids_dirtying_source_dir() {
+        let tmp = temp_test_dir("gap213_rs_wasm");
+        let mod_dir = tmp.join("tiny_rs_mod");
+        let out_dir = tmp.join("dist");
+        fs::create_dir_all(mod_dir.join("src")).unwrap();
+        fs::write(
+            mod_dir.join("mod.toml"),
+            "[mod]\nid = \"tiny_rs_mod\"\nname = \"Tiny Rust Mod\"\nversion = \"0.1.0\"\napi_version = 2\nside = \"server\"\nentry_server = \"server.wasm\"\n",
+        )
+        .unwrap();
+        fs::write(
+            mod_dir.join("Cargo.toml"),
+            "[package]\nname = \"tiny-rs-mod\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            mod_dir.join("src/lib.rs"),
+            "#![no_std]\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n#[unsafe(no_mangle)]\npub extern \"C\" fn cs_mod_abi_version() -> u32 { 2 }\n",
+        )
+        .unwrap();
+
+        let built = build_mods_in_with_options(&mod_dir, &out_dir, &tmp, false)
+            .expect("build minimal Rust wasm32 mod in --release mode");
+        assert_eq!(built.len(), 1);
+        assert!(out_dir.join("tiny_rs_mod.csmod").is_file());
+
+        // Must NOT have dirtied mod_dir with an in-place server.wasm when write_in_place_wasm=false.
+        assert!(!mod_dir.join("server.wasm").exists());
+
+        // Must have built under wasm32-unknown-unknown/release/ (not debug/).
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tmp.join("target").join("mods-wasm"));
+        assert!(
+            target_dir
+                .join("wasm32-unknown-unknown/release/tiny_rs_mod.wasm")
+                .is_file(),
+            "expected release wasm binary in {}",
+            target_dir.display()
+        );
+        assert!(
+            !target_dir
+                .join("wasm32-unknown-unknown/debug/tiny_rs_mod.wasm")
+                .exists(),
+            "debug wasm binary must not be produced"
+        );
+
+        let zip_bytes = fs::read(out_dir.join("tiny_rs_mod.csmod")).unwrap();
+        let entries = CsModArchive::read_zip(&zip_bytes).unwrap();
+        let wasm = entries.get("server.wasm").expect("server.wasm in .csmod");
+        assert!(wasm.starts_with(b"\0asm"), "valid WASM header");
 
         let _ = fs::remove_dir_all(&tmp);
     }

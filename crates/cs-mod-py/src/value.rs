@@ -48,11 +48,25 @@ impl PyVal {
     }
 
     pub fn approx_size(&self) -> usize {
-        match self {
-            Self::None | Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Handle(_) => 24,
-            Self::Str(s) => 24 + s.len(),
-            Self::Tuple(items) => 24 + items.iter().map(Self::approx_size).sum::<usize>(),
+        let mut total = 0usize;
+        let mut stack: Vec<&PyVal> = vec![self];
+        while let Some(v) = stack.pop() {
+            match v {
+                Self::None | Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Handle(_) => {
+                    total = total.saturating_add(24);
+                }
+                Self::Str(s) => {
+                    total = total.saturating_add(24usize.saturating_add(s.len()));
+                }
+                Self::Tuple(items) => {
+                    total = total.saturating_add(24);
+                    for it in items {
+                        stack.push(it);
+                    }
+                }
+            }
         }
+        total
     }
 }
 
@@ -67,6 +81,28 @@ pub enum PyKey {
 }
 
 impl PyKey {
+    pub fn approx_size(&self) -> usize {
+        let mut total = 0usize;
+        let mut stack: Vec<&PyKey> = vec![self];
+        while let Some(k) = stack.pop() {
+            match k {
+                Self::None | Self::Int(_) | Self::FloatBits(_) => {
+                    total = total.saturating_add(24);
+                }
+                Self::Str(s) => {
+                    total = total.saturating_add(24usize.saturating_add(s.len()));
+                }
+                Self::Tuple(items) => {
+                    total = total.saturating_add(24);
+                    for it in items {
+                        stack.push(it);
+                    }
+                }
+            }
+        }
+        total
+    }
+
     pub fn from_val(val: &PyVal) -> Option<Self> {
         match val {
             PyVal::None => Some(Self::None),
@@ -251,48 +287,72 @@ pub enum HeapObj {
 impl HeapObj {
     pub fn approx_size(&self) -> usize {
         match self {
-            Self::List(items) => 48 + items.iter().map(PyVal::approx_size).sum::<usize>(),
-            Self::Dict(entries) => {
-                64 + entries
+            Self::List(items) => 48usize.saturating_add(
+                items
                     .iter()
-                    .map(|(k, v)| k.to_val().approx_size() + v.approx_size())
-                    .sum::<usize>()
-            }
-            Self::Set(items) => 48 + items.len() * 32,
-            Self::Function(f) => 128 + f.body.len() * 48,
-            Self::BoundMethod { receiver, func } => 48 + receiver.approx_size() + func.approx_size(),
-            Self::NativeFn(s) => 32 + s.len(),
-            Self::BoundNativeMethod { receiver, method } => {
-                48 + receiver.approx_size() + method.len()
-            }
-            Self::Class(c) => {
-                96 + c.attrs.values().map(PyVal::approx_size).sum::<usize>()
-            }
-            Self::Instance(i) => {
-                64 + i.attrs.values().map(PyVal::approx_size).sum::<usize>()
-            }
+                    .fold(0usize, |acc, v| acc.saturating_add(v.approx_size())),
+            ),
+            Self::Dict(entries) => 64usize.saturating_add(entries.iter().fold(0usize, |acc, (k, v)| {
+                acc.saturating_add(k.approx_size())
+                    .saturating_add(v.approx_size())
+            })),
+            Self::Set(items) => 48usize.saturating_add(
+                items
+                    .iter()
+                    .fold(0usize, |acc, k| acc.saturating_add(k.approx_size())),
+            ),
+            Self::Function(f) => 128usize
+                .saturating_add(f.body.len().saturating_mul(48))
+                .saturating_add(
+                    f.defaults
+                        .iter()
+                        .flatten()
+                        .fold(0usize, |acc, v| acc.saturating_add(v.approx_size())),
+                ),
+            Self::BoundMethod { receiver, func } => 48usize
+                .saturating_add(receiver.approx_size())
+                .saturating_add(func.approx_size()),
+            Self::NativeFn(s) => 32usize.saturating_add(s.len()),
+            Self::BoundNativeMethod { receiver, method } => 48usize
+                .saturating_add(receiver.approx_size())
+                .saturating_add(method.len()),
+            Self::Class(c) => 96usize
+                .saturating_add(c.bases.len().saturating_mul(8))
+                .saturating_add(c.attrs.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(24usize.saturating_add(k.len()))
+                        .saturating_add(v.approx_size())
+                })),
+            Self::Instance(i) => 64usize.saturating_add(i.attrs.iter().fold(0usize, |acc, (k, v)| {
+                acc.saturating_add(24usize.saturating_add(k.len()))
+                    .saturating_add(v.approx_size())
+            })),
             Self::Native(NativeObjKind::Module { attrs, .. }) => {
-                64 + attrs.values().map(PyVal::approx_size).sum::<usize>()
+                64usize.saturating_add(attrs.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(24usize.saturating_add(k.len()))
+                        .saturating_add(v.approx_size())
+                }))
             }
+            Self::Native(NativeObjKind::Event(ev)) => {
+                128usize.saturating_add(ev.fields.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(24usize.saturating_add(k.len()))
+                        .saturating_add(v.approx_size())
+                }))
+            }
+            Self::Native(NativeObjKind::ExceptionObj { kind, message }) => 64usize
+                .saturating_add(kind.len())
+                .saturating_add(message.len()),
             Self::Native(_) => 128,
             Self::EnvScope { vars, .. } => {
-                64 + vars.values().map(PyVal::approx_size).sum::<usize>()
+                64usize.saturating_add(vars.iter().fold(0usize, |acc, (k, v)| {
+                    acc.saturating_add(24usize.saturating_add(k.len()))
+                        .saturating_add(v.approx_size())
+                }))
             }
         }
     }
 
     fn trace_children(&self, stack: &mut Vec<ObjId>) {
-        let push_val = |v: &PyVal, s: &mut Vec<ObjId>| match v {
-            PyVal::Handle(id) => s.push(*id),
-            PyVal::Tuple(items) => {
-                for it in items {
-                    if let PyVal::Handle(id) = it {
-                        s.push(*id);
-                    }
-                }
-            }
-            _ => {}
-        };
+        let push_val = |v: &PyVal, s: &mut Vec<ObjId>| collect_val_handles(v, s);
         match self {
             Self::List(items) => {
                 for v in items {
