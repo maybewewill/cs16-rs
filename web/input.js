@@ -349,7 +349,16 @@ export class WebInputController {
   pollGamepadAndTouch() {
     if (typeof navigator.getGamepads === 'function') {
       const pads = navigator.getGamepads();
-      const pad = pads && [...pads].find((p) => p && p.connected);
+      let pad = null;
+      if (pads) {
+        for (let i = 0; i < pads.length; i++) {
+          const p = pads[i];
+          if (p && p.connected) {
+            pad = p;
+            break;
+          }
+        }
+      }
       if (pad) {
         const ax = (i) => (i < pad.axes.length ? pad.axes[i] : 0);
         const btn = (i) => (i < pad.buttons.length && pad.buttons[i].pressed ? 1 : 0);

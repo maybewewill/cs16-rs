@@ -12,7 +12,7 @@ import { WebInputController } from './input.js';
 import { WebAudioMixer } from './audio.js';
 
 const doc = typeof document !== 'undefined' ? document : null;
-const canvas = doc?.getElementById('cs16-canvas') || null;
+let canvas = doc?.getElementById('cs16-canvas') || null;
 const topbarEl = doc?.getElementById('topbar') || null;
 const statusEl = doc?.getElementById('status-pill') || null;
 const assetStatusEl = doc?.getElementById('asset-status') || null;
@@ -349,16 +349,42 @@ function syncChromeVisibility() {
   }
 }
 
-function ensureSize() {
+let lastResizedW = 0;
+let lastResizedH = 0;
+
+function ensureSize(forceSync = false) {
   if (!canvas || !cs16Web) return;
+  const innerW = window.innerWidth || 0;
+  const innerH = window.innerHeight || 0;
+  if (innerW <= 0 || innerH <= 0) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-  const h = Math.max(1, Math.floor(window.innerHeight * dpr));
-  if (canvas.width !== w || canvas.height !== h) {
+  const w = Math.max(1, Math.floor(innerW * dpr));
+  const h = Math.max(1, Math.floor(innerH * dpr));
+  const canvasChanged = canvas.width !== w || canvas.height !== h;
+  if (canvasChanged) {
     canvas.width = w;
     canvas.height = h;
+  }
+  if (forceSync || canvasChanged || w !== lastResizedW || h !== lastResizedH) {
+    lastResizedW = w;
+    lastResizedH = h;
     cs16Web.resize?.(w, h);
   }
+}
+
+function replaceCanvasElement(oldCanvas) {
+  if (!oldCanvas || !oldCanvas.parentNode || !doc) return oldCanvas;
+  const fresh = doc.createElement('canvas');
+  fresh.id = oldCanvas.id;
+  fresh.className = oldCanvas.className;
+  fresh.width = oldCanvas.width;
+  fresh.height = oldCanvas.height;
+  const inlineStyle = oldCanvas.getAttribute('style');
+  if (inlineStyle) {
+    fresh.setAttribute('style', inlineStyle);
+  }
+  oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
+  return fresh;
 }
 
 async function main() {
@@ -395,14 +421,26 @@ async function main() {
   }
 
   ensureSize();
-  window.addEventListener('resize', ensureSize);
-  watchDevicePixelRatio(ensureSize, window);
+  window.addEventListener('resize', () => ensureSize());
+  watchDevicePixelRatio(() => ensureSize(), window);
 
   try {
     await cs16Web.init(canvas);
+    ensureSize(true);
     setStatus(`Ready (${cs16Web.rendererInfo?.() || 'WebGPU/WebGL2'})`);
-  } catch (err) {
-    setStatus(`GPU init failed: ${err}`);
+  } catch (primaryErr) {
+    console.warn('Primary GPU init failed, retrying WebGL2 on fresh canvas:', primaryErr);
+    try {
+      canvas = replaceCanvasElement(canvas);
+      lastResizedW = 0;
+      lastResizedH = 0;
+      ensureSize();
+      await cs16Web.init(canvas, true);
+      ensureSize(true);
+      setStatus(`Ready (${cs16Web.rendererInfo?.() || 'WebGL2'})`);
+    } catch (fallbackErr) {
+      setStatus(`GPU init failed: ${fallbackErr}`);
+    }
   }
 
   audio = new WebAudioMixer((path) => cs16Web.readFile?.(path), {
@@ -730,48 +768,59 @@ async function main() {
 
   let wasSessionActive = false;
   let wasModalOpen = true;
+  let lastFrameErrMs = -Infinity;
   function frame(nowMs) {
-    input.pollGamepadAndTouch();
-    cs16Web.stepAndRender?.(nowMs);
-    input.syncPointerLock(false);
+    try {
+      input.pollGamepadAndTouch();
+      cs16Web.stepAndRender?.(nowMs);
+      input.syncPointerLock(false);
 
-    const isSessionActive = Boolean(cs16Web.isSessionActive?.());
-    const anyModalOpen = Boolean(cs16Web.anyModalOpen?.());
-    if (isSessionActive !== wasSessionActive || anyModalOpen !== wasModalOpen) {
-      if (isSessionActive && !wasSessionActive) {
-        panelEl?.classList.add('collapsed');
+      const isSessionActive = Boolean(cs16Web.isSessionActive?.());
+      const anyModalOpen = Boolean(cs16Web.anyModalOpen?.());
+      if (isSessionActive !== wasSessionActive || anyModalOpen !== wasModalOpen) {
+        if (isSessionActive && !wasSessionActive) {
+          panelEl?.classList.add('collapsed');
+        }
+        wasSessionActive = isSessionActive;
+        wasModalOpen = anyModalOpen;
+        syncChromeVisibility();
       }
-      wasSessionActive = isSessionActive;
-      wasModalOpen = anyModalOpen;
-      syncChromeVisibility();
-    }
 
-    const pendingConnect = cs16Web.takePendingConnect?.();
-    if (pendingConnect) {
-      connectToWsUrl(pendingConnect).catch((err) => {
-        setStatus(`Connect failed: ${err.message}`);
-      });
-    }
+      const pendingConnect = cs16Web.takePendingConnect?.();
+      if (pendingConnect) {
+        connectToWsUrl(pendingConnect).catch((err) => {
+          setStatus(`Connect failed: ${err.message}`);
+        });
+      }
 
-    if (p2pHost) {
-      const p2pOut = cs16Web.drainP2pPackets?.();
-      if (Array.isArray(p2pOut)) {
-        for (const item of p2pOut) {
-          p2pHost.send(item.peerId, item.data);
+      if (p2pHost) {
+        const p2pOut = cs16Web.drainP2pPackets?.();
+        if (Array.isArray(p2pOut)) {
+          for (const item of p2pOut) {
+            p2pHost.send(item.peerId, item.data);
+          }
         }
       }
-    }
-    const outPackets = cs16Web.takeNetPackets?.();
-    if (net && Array.isArray(outPackets)) {
-      for (const pkt of outPackets) {
-        net.send(pkt);
+      if (net) {
+        const outPackets = cs16Web.takeNetPackets?.();
+        if (Array.isArray(outPackets)) {
+          for (const pkt of outPackets) {
+            net.send(pkt);
+          }
+        }
       }
+      const audioEvents = cs16Web.takeAudioEvents?.();
+      if (audio && audioEvents && audioEvents.length > 0) {
+        audio.processEvents(audioEvents);
+      }
+    } catch (err) {
+      if (nowMs - lastFrameErrMs >= 2000) {
+        lastFrameErrMs = nowMs;
+        console.error('cs16Web frame loop error:', err);
+      }
+    } finally {
+      requestAnimationFrame(frame);
     }
-    const audioEvents = cs16Web.takeAudioEvents?.();
-    if (audio && audioEvents && audioEvents.length > 0) {
-      audio.processEvents(audioEvents);
-    }
-    requestAnimationFrame(frame);
   }
   syncChromeVisibility();
   requestAnimationFrame(frame);

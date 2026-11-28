@@ -3,6 +3,7 @@
 //! below threshold, baked 1px outline & `(+1,+1)` dropshadow, explicit missing-font report).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use cs_assets::vgui_font::{
     MissingSchemeFont, RasterizeOptions, SchemeFontLoadEntry, SchemeFontLoadReport, SchemeFontSet,
@@ -53,6 +54,7 @@ struct FontTierAtlas {
     pen_y: u32,
     row_h: u32,
     glyphs: HashMap<char, PackedGlyph>,
+    missing_glyphs: HashSet<char>,
     texture: Option<TextureHandle>,
     dirty: bool,
     tex_id: String,
@@ -89,6 +91,7 @@ impl FontTierAtlas {
             pen_y: 1,
             row_h: 0,
             glyphs: HashMap::new(),
+            missing_glyphs: HashSet::new(),
             texture: None,
             dirty: false,
             tex_id,
@@ -96,13 +99,14 @@ impl FontTierAtlas {
     }
 
     fn ensure_glyph(&mut self, ch: char) {
-        if self.glyphs.contains_key(&ch) {
+        if self.glyphs.contains_key(&ch) || self.missing_glyphs.contains(&ch) {
             return;
         }
         let Some(ref ttf) = self.ttf else {
             return;
         };
         let Some(bmp) = ttf.rasterize_glyph_rgba(ch, &self.opts) else {
+            self.missing_glyphs.insert(ch);
             return;
         };
         if bmp.width == 0 || bmp.height == 0 {
@@ -299,7 +303,8 @@ impl VguiFontAtlas {
             return None;
         }
         let target = cs_assets::vgui_font::retail_font_metrics(&lower, bold)?;
-        let defs = egui::FontDefinitions::default();
+        static EMBEDDED_FONT_DEFS: OnceLock<egui::FontDefinitions> = OnceLock::new();
+        let defs = EMBEDDED_FONT_DEFS.get_or_init(egui::FontDefinitions::default);
         let key = match lower.as_str() {
             "courier" | "courier new" => "Hack",
             _ => "Ubuntu-Light",
