@@ -146,23 +146,31 @@ fn precache_event_indexes_from_one_and_refuses_new_names_late() {
 fn playback_reaches_pas_clients_not_the_shooter_with_lw() {
     // A predicts weapons (`cl_lw 1`, the default of a real client); B does not.
     let (mut h, mut a, mut b) = two_active_with(&[], &[("cl_lw", "0")]);
-    h.server.game_mut().act(|eng| {
-        assert!(eng.client_lw(0));
-        assert!(!eng.client_lw(1));
-        // Weapons fire like this: from the shooter, not to the shooter's own client.
-        play(eng, FEV_NOTHOST, 0, 1);
+    let fired_a = std::rc::Rc::new(std::cell::Cell::new(false));
+    let fired_b = std::rc::Rc::new(std::cell::Cell::new(false));
+    let fa = fired_a.clone();
+    let fb = fired_b.clone();
+    h.server.game_mut().usercmd_hook.set(move |eng, slot| {
+        if slot == 0 && !fa.get() {
+            fa.set(true);
+            assert!(eng.client_lw(0));
+            assert!(!eng.client_lw(1));
+            // Weapons fire inside `SV_RunCmd`: from the shooter, skipped for `host_client` with `cl_lw 1`.
+            play(eng, FEV_NOTHOST, 0, 1);
+        } else if slot == 1 && fa.get() && !fb.get() {
+            fb.set(true);
+            // A shooter without `cl_lw` is sent its own event.
+            play(eng, FEV_NOTHOST, 1, 2);
+        }
     });
-    h.step(&mut [&mut a, &mut b], 30);
-    assert!(events_of(&a).is_empty(), "the shooter predicts it");
-    let heard = events_of(&b);
-    assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0].index, 1);
-
-    // A shooter without `cl_lw` is sent its own event.
-    h.server.game_mut().act(|eng| play(eng, FEV_NOTHOST, 1, 2));
-    h.step(&mut [&mut a, &mut b], 30);
-    assert_eq!(events_of(&a).len(), 1);
-    assert_eq!(events_of(&b).len(), 2, "B hears its own shot: it has no cl_lw");
+    h.step(&mut [&mut a, &mut b], 40);
+    assert!(fired_a.get() && fired_b.get(), "both slots ran a usercmd");
+    // A skipped event 1 (its own `SV_RunCmd` with `cl_lw 1`), and received event 2 from B.
+    let a_ids: Vec<u16> = events_of(&a).iter().map(|e| e.index).collect();
+    assert_eq!(a_ids, vec![2], "A predicts its own shot (1) and hears B's (2)");
+    // B heard event 1 from A and also heard its own event 2 because B has `cl_lw 0`.
+    let b_ids: Vec<u16> = events_of(&b).iter().map(|e| e.index).collect();
+    assert_eq!(b_ids, vec![1, 2], "B hears A's shot and its own (cl_lw 0)");
 }
 
 #[test]

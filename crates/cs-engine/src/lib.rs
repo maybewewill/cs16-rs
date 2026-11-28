@@ -10,7 +10,7 @@ pub use cs_pm::collision;
 mod connect;
 pub mod console;
 pub mod downloads;
-pub use downloads::{ConsistencyRule, CustomizationStore, ServerFileProvider};
+pub use downloads::{ConsistencyRule, CustomizationStore, RES_CHECKFILE, ServerFileProvider};
 pub mod edict;
 pub mod logging;
 pub use logging::ServerLogger;

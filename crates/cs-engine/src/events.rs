@@ -12,8 +12,9 @@
 //! - The `groupinfo` filter of `EV_Playback` is not modelled (the engine has no `groupinfo`).
 //! - The `fakeclient` skips (`EV_Playback`, `EV_PlayReliableEvent`, read 2026-11-23): a fake
 //!   client is never an audience, neither for a queued event nor for a reliable one.
-//! - `host_client`, which `FEV_NOTHOST` compares with, is modelled as the client of the
-//!   invoker (an assumption): the game plays weapon events from the shooter's own command.
+//! - `host_client`, which `FEV_NOTHOST` compares with (`swds.dll:0x101e1233`), is tracked as
+//!   `active_cmd_slot` during `SV_RunCmd` (`Server::run_player_cmd`); `FEV_HOSTONLY` compares
+//!   `client->edict != invoker` (`swds.dll:0x101e1250`).
 //! - `EV_Precache_internal` loads the event script and stops the server when it is missing;
 //!   this engine does not look at the file.
 //! - A reliable event for a client whose reliable backlog is past `MAX_RELIABLE_BACKLOG` is
@@ -288,10 +289,10 @@ impl EngineApi<'_> {
         if !event_origin.is_finite() {
             return;
         }
-        // The client of the invoker: the `host_client` of `FEV_NOTHOST` (assumption, see above).
-        let host_slot = invoker
-            .filter(|id| (1..=max_clients).contains(&usize::from(id.index)))
-            .map(|id| usize::from(id.index) - 1);
+        // Retail `EV_Playback` (`swds.dll:0x101e1233..0x101e1256`):
+        // - `FEV_NOTHOST` skips `client == host_client` (`active_cmd_slot`) when `client->lw != 0`.
+        // - `FEV_HOSTONLY` sends only to `client->edict == invoker`.
+        let host_slot = self.outbox.active_cmd_slot.map(usize::from);
 
         let row = self.map.pas_row(event_origin);
         for slot in 0..max_clients {

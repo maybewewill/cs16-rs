@@ -106,8 +106,8 @@ impl ServerConfig {
     /// [`MAX_EDICTS_WIRE`], and timeouts that are not positive and finite set to the defaults.
     pub(crate) fn sanitized(mut self) -> Self {
         let defaults = ServerConfig::default();
-        self.min_rate = self.min_rate.max(MIN_RATE_FLOOR);
-        self.max_rate = self.max_rate.max(self.min_rate);
+        self.min_rate = self.min_rate.clamp(MIN_RATE_FLOOR, crate::frame::MAX_RATE);
+        self.max_rate = self.max_rate.min(crate::frame::MAX_RATE).max(self.min_rate);
         self.min_update_rate = self.min_update_rate.max(1);
         self.max_update_rate = self.max_update_rate.max(self.min_update_rate);
         self.max_clients = self.max_clients.clamp(1, MAX_CLIENT_SLOTS);

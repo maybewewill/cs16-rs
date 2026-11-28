@@ -350,20 +350,23 @@ pub fn load_server_map(vfs: &Vfs, name: &str) -> Result<ServerMap, String> {
 
 /// The decal names the engine holds (`Decal_Init`, ReHLDS `rehlds/engine/decals.cpp`, read
 /// 2026-11-22): the lump names of `valve/decals.wad` (`DEFAULTGAME`) and then of
-/// `cstrike/decals.wad` (`GAME`), merged as the engine does. A wad that is missing or is not a
-/// WAD3 is left out; with neither, the list is empty and `decal_index` answers -1.
+/// `cstrike/decals.wad` (`GAME`), merged as the engine does via [`Vfs`] layers (works
+/// identically on disk, in-memory layered VFS, and `wasm32`). A wad that is missing or is not
+/// a WAD3 is left out; with neither, the list is empty and `decal_index` answers -1.
 pub fn load_decal_names(vfs: &Vfs) -> Vec<String> {
-    let lumps = |dir: &str| {
-        std::fs::read(vfs.root().join(dir).join("decals.wad"))
-            .ok()
-            .and_then(|bytes| wad_lump_names(&bytes))
-    };
-    let mut wads: Vec<Vec<String>> = ["valve", "cstrike"].into_iter().filter_map(lumps).collect();
-    if wads.is_empty()
-        && let Ok(bytes) = vfs.read_bytes("decals.wad")
-        && let Some(names) = wad_lump_names(&bytes)
-    {
-        wads.push(names);
+    let mut wads: Vec<Vec<String>> = vfs
+        .read_all_layers("decals.wad")
+        .into_iter()
+        .filter_map(|bytes| wad_lump_names(&bytes))
+        .collect();
+    if wads.is_empty() {
+        for path in ["valve/decals.wad", "cstrike/decals.wad"] {
+            if let Ok(bytes) = vfs.read_bytes(path)
+                && let Some(names) = wad_lump_names(&bytes)
+            {
+                wads.push(names);
+            }
+        }
     }
     decal_names_from_wads(&wads)
 }
@@ -440,6 +443,21 @@ fn new_server_with<G: GameDll>(
         for (k, v) in initial_cvars {
             if !v.is_empty() {
                 server.set_cvar(k, v);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let gamedir = {
+                let cfg_dir = vfs.root().join(&server.config().game_dir);
+                if cfg_dir.is_dir() {
+                    cfg_dir
+                } else {
+                    vfs.root().join(vfs.game_dir())
+                }
+            };
+            if gamedir.is_dir() {
+                server.set_hpk_dir(gamedir.clone());
+                let _ = server.set_custom_hpk_path(gamedir.join("custom.hpk"));
             }
         }
     }

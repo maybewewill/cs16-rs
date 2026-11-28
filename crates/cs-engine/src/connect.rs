@@ -1,6 +1,8 @@
 //! Connectionless packets and connect handling: accepting a connect, choosing its slot,
 //! making its name unique, and the reject and connection replies.
 
+use std::collections::BTreeMap;
+
 use cs_proto48::handshake::{encode_s2c_connection, encode_s2c_reject};
 use cs_proto48::query::{
     A2S_INFO, A2S_PLAYER, A2S_RULES, PlayerQueryEntry, ServerQueryInfo, cs16_server_query_info,
@@ -11,6 +13,45 @@ use crate::client::Client;
 use crate::game::{ClientView, GameDll};
 use crate::oob::{ConnectRequest, MAX_NAME_BYTES, OobContext, OobOutcome, handle_oob};
 use crate::server::Server;
+
+/// Parses C `Q_atoi` prefix integer for the `*hltv` userinfo key (`swds.dll:0x10205c62..0x10205c82`).
+/// Returns `None` when `*hltv` is absent or empty.
+pub(crate) fn parse_hltv_client_type(userinfo: &cs_proto48::info::InfoString) -> Option<i32> {
+    let val = userinfo.get("*hltv")?;
+    if val.is_empty() {
+        return None;
+    }
+    Some(c_atoi(val))
+}
+
+/// Whether `userinfo` identifies an HLTV proxy (`*hltv` non-empty and `atoi == 1`, per
+/// `swds.dll:0x102085a2..0x102085dc`).
+pub(crate) fn is_hltv_proxy_userinfo(userinfo: &cs_proto48::info::InfoString) -> bool {
+    parse_hltv_client_type(userinfo) == Some(1)
+}
+
+fn c_atoi(s: &str) -> i32 {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut sign: i64 = 1;
+    if i < bytes.len() {
+        if bytes[i] == b'-' {
+            sign = -1;
+            i += 1;
+        } else if bytes[i] == b'+' {
+            i += 1;
+        }
+    }
+    let mut acc: i64 = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        acc = acc.saturating_mul(10).saturating_add(i64::from(bytes[i] - b'0'));
+        i += 1;
+    }
+    (acc.saturating_mul(sign)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
 
 impl<G: GameDll> Server<G> {
     /// Fragment bytes the client in `slot` has buffered for reassembly; 0 for a free slot.
@@ -41,15 +82,31 @@ impl<G: GameDll> Server<G> {
         if let Some(challenge) = crate::master::MasterRegistration::parse_challenge_reply(data)
             && self.masters.is_registered(&from)
         {
+            if self.cvars.get_f32("sv_lan") > 0.0 {
+                return;
+            }
             let sv_pw = self.cvars.get_str("sv_password").trim();
             let password = !sv_pw.is_empty() && !sv_pw.eq_ignore_ascii_case("none");
+            let visible_max = self.cvars.get_i32("sv_visiblemaxplayers");
+            let max_players = if visible_max >= 0 {
+                visible_max.min(255) as u8
+            } else {
+                self.cfg.max_clients
+            };
+            let region = self
+                .cvars
+                .get("sv_region")
+                .and_then(|c| c.value.trim().parse::<i32>().ok())
+                .map_or(255u8, |r| if (0..=255).contains(&r) { r as u8 } else { 255u8 });
             let snap = crate::master::HeartbeatSnapshot {
                 players: self.client_count().min(255) as u8,
-                max_players: self.cfg.max_clients,
+                max_players,
                 bots: self.fake_client_count().min(255) as u8,
                 gamedir: self.cfg.game_dir.clone(),
                 map: self.map.name.clone(),
                 password,
+                lan: false,
+                region,
                 build: self.cfg.build.max(0) as u32,
             };
             let pkt = crate::master::MasterRegistration::encode_heartbeat_update(challenge, &snap);
@@ -133,20 +190,35 @@ impl<G: GameDll> Server<G> {
         } else {
             (Vec::new(), cs16_server_query_info("", "", 0, 0, 0))
         };
-        let rules_owned: Vec<(&str, String)> =
+        let rules_owned: Vec<(String, String)> =
             if data.get(4) == Some(&A2S_RULES) || is_legacy_rules {
-            self.cvars
+            let mut rules: BTreeMap<String, String> = self
+                .cvars
                 .vars()
                 .values()
                 .filter(|c| c.flags.contains(cs_cvar::CVarFlags::SERVER))
-                .map(|c| (c.name.as_str(), c.public_rules_value()))
-                .collect()
+                .map(|c| (c.name.to_ascii_lowercase(), c.public_rules_value()))
+                .collect();
+            for (k, v) in &self.serverinfo {
+                let lower = k.to_ascii_lowercase();
+                if let Some(c) = self.cvars.get(&lower) {
+                    if c.flags.contains(cs_cvar::CVarFlags::PROTECTED) {
+                        continue;
+                    }
+                    rules
+                        .entry(c.name.to_ascii_lowercase())
+                        .or_insert_with(|| c.public_rules_value());
+                } else {
+                    rules.entry(lower).or_insert_with(|| v.clone());
+                }
+            }
+            rules.into_iter().collect()
         } else {
             Vec::new()
         };
         let rule_refs: Vec<(&str, &str)> = rules_owned
             .iter()
-            .map(|(k, v)| (*k, v.as_str()))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         let ctx = OobContext {
             challenges: &self.challenges,
@@ -233,18 +305,35 @@ impl<G: GameDll> Server<G> {
         if self.bans.is_id_banned(&auth_id, self.real_time) {
             return encode_s2c_reject("STEAM UserID is banned.\n");
         }
-        if request.userinfo.get("*hltv").is_some() {
-            let max_proxies = self.cvars.get_i32("sv_proxies").max(0) as usize;
-            let active_proxies = self
-                .clients
-                .iter()
-                .enumerate()
-                .filter(|(idx, c)| {
-                    !c.is_free() && self.views[*idx].userinfo.get("*hltv").is_some()
-                })
-                .count();
-            if active_proxies >= max_proxies {
-                return encode_s2c_reject("HLTV proxy slots are full (sv_proxies).\n");
+        if let Some(hltv_type) = parse_hltv_client_type(&request.userinfo) {
+            match hltv_type {
+                // `swds.dll:0x10205c85`: `*hltv\0` (TYPE_CLIENT / normal player) is allowed.
+                0 => {}
+                // `swds.dll:0x10205c8a`: `*hltv\1` (TYPE_PROXY) is gated by `sv_proxies`.
+                1 => {
+                    let max_proxies = self.cvars.get_f32("sv_proxies");
+                    let active_proxies = self
+                        .clients
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, c)| {
+                            !c.is_free()
+                                && c.addr != Some(from)
+                                && is_hltv_proxy_userinfo(&self.views[*idx].userinfo)
+                        })
+                        .count();
+                    if (active_proxies as f32) >= max_proxies {
+                        return encode_s2c_reject("Proxy slots are full.\n");
+                    }
+                }
+                // `swds.dll:0x10205c8f..0x10205c9c`: `*hltv\3` (HLTV spectator client) is redirected.
+                3 => {
+                    return encode_s2c_reject("Please connect to HLTV master proxy.\n");
+                }
+                // `swds.dll:0x10205d0b..0x10205d14`: any other `*hltv` value is rejected.
+                _ => {
+                    return encode_s2c_reject("Unknown HLTV client type.\n");
+                }
             }
         }
         let slot = match self.slot_of(&from) {

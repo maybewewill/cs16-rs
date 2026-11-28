@@ -424,6 +424,7 @@ impl<G: GameDll> Server<G> {
         if !fake {
             self.setup_move(slot);
         }
+        let prev_cmd_slot = self.outbox.active_cmd_slot.replace(slot);
         self.call_game_synced_at(time, |game, eng| {
             game.run_usercmd(eng, slot, step, random_seed)
         });
@@ -437,6 +438,7 @@ impl<G: GameDll> Server<G> {
         // touches), still inside the lag-compensation window, with the command's time and frame
         // time (`gGlobalVariables.frametime = frametime`).
         self.call_game_synced_at(time, |game, eng| game.post_usercmd(eng, slot, step));
+        self.outbox.active_cmd_slot = prev_cmd_slot;
         self.frametime = host_frametime;
         if !fake {
             self.restore_move();
