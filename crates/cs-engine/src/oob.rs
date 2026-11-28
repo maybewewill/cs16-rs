@@ -16,11 +16,13 @@ use std::sync::Mutex;
 
 use cs_proto48::PROTOCOL_VERSION;
 use cs_proto48::handshake::{
-    OobPacket, encode_a2a_ack, encode_s2c_challenge, encode_s2c_reject, parse_oob_packet,
+    AUTH_PROTOCOL_HASHEDCDKEY, AUTH_PROTOCOL_STEAM, OobPacket, encode_a2a_ack,
+    encode_s2c_challenge_with_auth, encode_s2c_reject, parse_oob_packet,
 };
 use cs_proto48::info::InfoString;
 use cs_proto48::query::{
-    PlayerQueryEntry, ServerQueryInfo, encode_s2a_info_src, encode_s2a_players, encode_s2a_rules,
+    PlayerQueryEntry, ServerQueryInfo, encode_s2a_info_detailed, encode_s2a_info_legacy,
+    encode_s2a_info_src, encode_s2a_infostring, encode_s2a_players, encode_s2a_rules,
     encode_s2c_query_challenge,
 };
 use cs_transport::PeerAddr;
@@ -347,14 +349,22 @@ pub fn handle_oob(
         return (OobOutcome::Ignore, false);
     };
     match packet {
-        OobPacket::GetChallenge { .. } => (
-            OobOutcome::Reply(encode_s2c_challenge(
-                ctx.challenges.issue(from, now),
-                0,
+        OobPacket::GetChallenge { steam } => {
+            let auth = if steam {
+                AUTH_PROTOCOL_STEAM
+            } else {
+                AUTH_PROTOCOL_HASHEDCDKEY
+            };
+            (
+                OobOutcome::Reply(encode_s2c_challenge_with_auth(
+                    ctx.challenges.issue(from, now),
+                    auth,
+                    0,
+                    false,
+                )),
                 false,
-            )),
-            false,
-        ),
+            )
+        }
         OobPacket::Connect {
             protocol,
             challenge,
@@ -420,6 +430,15 @@ pub fn handle_oob(
         OobPacket::A2sRules { challenge } => query_reply(Some(challenge), from, now, ctx, || {
             encode_s2a_rules(ctx.rules)
         }),
+        OobPacket::LegacyInfo => (OobOutcome::Reply(encode_s2a_info_legacy(ctx.query)), false),
+        OobPacket::LegacyDetails => {
+            (OobOutcome::Reply(encode_s2a_info_detailed(ctx.query)), false)
+        }
+        OobPacket::LegacyInfoString => {
+            (OobOutcome::Reply(encode_s2a_infostring(ctx.query)), false)
+        }
+        OobPacket::LegacyPlayers => (OobOutcome::Reply(encode_s2a_players(ctx.players)), false),
+        OobPacket::LegacyRules => (OobOutcome::Reply(encode_s2a_rules(ctx.rules)), false),
         OobPacket::A2aAck
         | OobPacket::S2cChallenge { .. }
         | OobPacket::S2cConnection { .. }
@@ -858,7 +877,7 @@ mod tests {
         let q = query();
         let ctx = context(&issuer, &q, &[], false);
         for raw in [
-            encode_s2c_challenge(5, 0, false),
+            cs_proto48::handshake::encode_s2c_challenge(5, 0, false),
             encode_s2c_reject("nope\n"),
             encode_a2a_ack(),
             cs_proto48::handshake::encode_s2c_connection(1, "x", false, 1),
@@ -989,5 +1008,110 @@ mod tests {
         // The generator must actually reach the connectionless handlers.
         assert!(replies > 0);
         assert!(connects > 0);
+    }
+
+    #[test]
+    fn gap_026_getchallenge_auth_and_legacy_oob_queries_answer_in_legacy_formats() {
+        use cs_proto48::handshake::{encode_getchallenge, encode_s2c_challenge};
+        use cs_proto48::query::{
+            A2sInfoReply, A2sPlayersReply, A2sRulesReply, S2A_INFO_DETAILED, S2A_INFO_OLD,
+            decode_a2s_info_reply, decode_a2s_players_reply, decode_a2s_rules_reply,
+        };
+
+        let _ = encode_s2c_challenge(1, 0, false); // keep existing API callable
+        let issuer = ChallengeIssuer::new();
+        let mut q = query();
+        q.addr = "127.0.0.1:27015".to_string();
+        let p = players();
+        let rules = [("mp_freezetime", "6"), ("mp_timelimit", "20")];
+        let ctx = OobContext {
+            challenges: &issuer,
+            query: &q,
+            players: &p,
+            rules: &rules,
+            is_full: false,
+            sv_contact: "",
+        };
+        let from = addr(11);
+
+        // Non-Steam `getchallenge\n` -> auth protocol 2 (`swds.dll:0x10203a02`), no steamid/vac.
+        let OobOutcome::Reply(r_nonsteam) = outcome(&encode_getchallenge(false), &from, NOW, &ctx)
+        else {
+            panic!("expected reply");
+        };
+        match parse_oob_packet(&r_nonsteam).unwrap() {
+            OobPacket::S2cChallenge { auth_protocol, .. } => {
+                assert_eq!(auth_protocol, AUTH_PROTOCOL_HASHEDCDKEY);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(
+            String::from_utf8_lossy(&r_nonsteam[4..]).ends_with(" 2\n\0"),
+            "non-steam challenge must match swds.dll format: {:?}",
+            String::from_utf8_lossy(&r_nonsteam[4..])
+        );
+
+        // Steam `getchallenge steam\n` -> auth protocol 3 (`swds.dll:0x102039be`).
+        let OobOutcome::Reply(r_steam) = outcome(&encode_getchallenge(true), &from, NOW, &ctx)
+        else {
+            panic!("expected reply");
+        };
+        match parse_oob_packet(&r_steam).unwrap() {
+            OobPacket::S2cChallenge { auth_protocol, .. } => {
+                assert_eq!(auth_protocol, AUTH_PROTOCOL_STEAM);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Legacy `info` -> S2A_INFO_OLD ('C').
+        let OobOutcome::Reply(r_info) = outcome(b"\xFF\xFF\xFF\xFFinfo\0", &from, NOW, &ctx) else {
+            panic!("expected reply to legacy info");
+        };
+        assert_eq!(r_info[4], S2A_INFO_OLD);
+        let A2sInfoReply::Info(decoded_info) =
+            decode_a2s_info_reply(&r_info, "127.0.0.1:27015", 1).unwrap()
+        else {
+            panic!("expected Info");
+        };
+        assert_eq!(decoded_info.map, q.map);
+
+        // Legacy `details` -> S2A_INFO_DETAILED ('m').
+        let OobOutcome::Reply(r_det) = outcome(b"\xFF\xFF\xFF\xFFdetails\n", &from, NOW, &ctx)
+        else {
+            panic!("expected reply to legacy details");
+        };
+        assert_eq!(r_det[4], S2A_INFO_DETAILED);
+        let A2sInfoReply::Info(decoded_det) =
+            decode_a2s_info_reply(&r_det, "127.0.0.1:27015", 1).unwrap()
+        else {
+            panic!("expected detailed Info");
+        };
+        assert_eq!(decoded_det.name, q.name);
+
+        // Legacy `infostring` -> `infostringresponse\0\...`.
+        let OobOutcome::Reply(r_is) = outcome(b"\xFF\xFF\xFF\xFFinfostring\0", &from, NOW, &ctx)
+        else {
+            panic!("expected reply to legacy infostring");
+        };
+        assert!(r_is[4..].starts_with(b"infostringresponse\0"));
+
+        // Legacy `players` -> S2A_PLAYERS ('D').
+        let OobOutcome::Reply(r_pl) = outcome(b"\xFF\xFF\xFF\xFFplayers\n", &from, NOW, &ctx)
+        else {
+            panic!("expected reply to legacy players");
+        };
+        let A2sPlayersReply::Players(decoded_p) = decode_a2s_players_reply(&r_pl).unwrap() else {
+            panic!("expected Players");
+        };
+        assert_eq!(decoded_p.len(), p.len());
+
+        // Legacy `rules` -> S2A_RULES ('E').
+        let OobOutcome::Reply(r_ru) = outcome(b"\xFF\xFF\xFF\xFFrules\n", &from, NOW, &ctx) else {
+            panic!("expected reply to legacy rules");
+        };
+        let A2sRulesReply::Rules(decoded_r) = decode_a2s_rules_reply(&r_ru).unwrap() else {
+            panic!("expected Rules");
+        };
+        assert_eq!(decoded_r.len(), 2);
     }
 }

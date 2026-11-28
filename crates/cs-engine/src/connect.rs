@@ -93,7 +93,20 @@ impl<G: GameDll> Server<G> {
             return;
         }
         // The player list and query info are only built for the queries that send them.
-        let is_query = matches!(data.get(4), Some(&(A2S_INFO | A2S_PLAYER | A2S_RULES)));
+        let tail = data.get(4..).unwrap_or(&[]);
+        let is_legacy_rules = tail.starts_with(b"rules")
+            && matches!(tail.get(5), None | Some(0 | b'\n' | b'\r' | b' '));
+        let is_legacy_query = is_legacy_rules
+            || (tail.starts_with(b"info")
+                && matches!(tail.get(4), None | Some(0 | b'\n' | b'\r' | b' ')))
+            || (tail.starts_with(b"infostring")
+                && matches!(tail.get(10), None | Some(0 | b'\n' | b'\r' | b' ')))
+            || (tail.starts_with(b"details")
+                && matches!(tail.get(7), None | Some(0 | b'\n' | b'\r' | b' ')))
+            || (tail.starts_with(b"players")
+                && matches!(tail.get(7), None | Some(0 | b'\n' | b'\r' | b' ')));
+        let is_query =
+            matches!(data.get(4), Some(&(A2S_INFO | A2S_PLAYER | A2S_RULES))) || is_legacy_query;
         if is_query {
             let max_q_sec = self
                 .cvars
@@ -120,7 +133,8 @@ impl<G: GameDll> Server<G> {
         } else {
             (Vec::new(), cs16_server_query_info("", "", 0, 0, 0))
         };
-        let rules_owned: Vec<(&str, String)> = if data.get(4) == Some(&A2S_RULES) {
+        let rules_owned: Vec<(&str, String)> =
+            if data.get(4) == Some(&A2S_RULES) || is_legacy_rules {
             self.cvars
                 .vars()
                 .values()
