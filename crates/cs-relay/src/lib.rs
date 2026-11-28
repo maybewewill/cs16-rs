@@ -7,9 +7,12 @@ pub mod server;
 pub mod validate;
 
 pub use policy::{
-    RelayPolicy, RelayReject, SessionGuard, SessionTracker, TargetAllowlist, TokenBucket,
-    parse_relay_target,
+    RconRateLimiter, RelayPolicy, RelayReject, SessionGuard, SessionTracker, TargetAllowlist,
+    TokenBucket, parse_relay_target,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::{RelayHandle, RelayServer};
-pub use validate::{is_valid_c2s_protocol48, is_valid_s2c_protocol48};
+pub use validate::{
+    is_rcon_oob, is_valid_c2s_protocol48, is_valid_c2s_protocol48_with_rcon,
+    is_valid_s2c_protocol48,
+};

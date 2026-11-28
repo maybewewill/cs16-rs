@@ -98,6 +98,56 @@ fn a_zero_msec_command_takes_nothing_from_the_budget() {
     assert!((moved - 25.0).abs() <= 0.01, "moved {moved}");
 }
 
+#[test]
+fn gap_016_clockwindow_throttles_speedhack_bursts_and_recovers_after_window() {
+    let mut h = Harness::new(2);
+    let mut probe = joined(&mut h, "Speeder");
+    // Tighten `clockwindow` to 0.1 s (retail `swds.dll` `0x10208be0` + `0x1021b292`).
+    h.server.set_cvar("clockwindow", "0.1");
+    // Let the client settle for 0.4 s so `MsecBudget` has plenty of banked ms, while
+    // `SV_CheckTime` keeps `cmdtime` aligned with `real_time - timebase`.
+    h.step(&mut [&mut probe], 40);
+
+    // Send a 200 ms burst in a single frame (> `clockwindow = 0.1`): this frame executes,
+    // driving `diff = timebase + cmdtime - real_time` above 0.1 and arming `ignorecmdtime = now + 0.1`.
+    probe.queue_cmd(GoldSrcUserCmd {
+        msec: 200,
+        forwardmove: 250.0,
+        ..Default::default()
+    });
+    h.step(&mut [&mut probe], 1);
+
+    // Immediately during the next 0.05 s (`now < ignorecmdtime`), commands must be ignored!
+    let calls_during_start = h.server.game().run_usercmd_calls;
+    for _ in 0..5 {
+        probe.queue_cmd(GoldSrcUserCmd {
+            msec: 10,
+            forwardmove: 250.0,
+            ..Default::default()
+        });
+        h.step(&mut [&mut probe], 1);
+    }
+    assert_eq!(
+        h.server.game().run_usercmd_calls,
+        calls_during_start,
+        "commands arriving before ignorecmdtime expires must be skipped"
+    );
+
+    // Advance past the 0.1 s penalty window: normal commands resume executing.
+    h.step(&mut [&mut probe], 15);
+    let calls_after = h.server.game().run_usercmd_calls;
+    probe.queue_cmd(GoldSrcUserCmd {
+        msec: 10,
+        forwardmove: 250.0,
+        ..Default::default()
+    });
+    h.step(&mut [&mut probe], 1);
+    assert!(
+        h.server.game().run_usercmd_calls > calls_after,
+        "commands must resume once real_time passes ignorecmdtime"
+    );
+}
+
 /// What the game saw of the player: base velocity, flags, velocity.
 type Seen = Rc<RefCell<Option<(Vec3, u32, Vec3)>>>;
 

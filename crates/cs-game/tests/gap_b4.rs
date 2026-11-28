@@ -362,12 +362,14 @@ fn voice_masks(b: &MultiBench, probe: usize) -> Vec<(u32, u32)> {
         .filter_map(|m| match m {
             SvcMessage::UserMsg {
                 name,
-                decoded: CsUserMsg::Unknown { payload, .. },
+                decoded:
+                    CsUserMsg::VoiceMask {
+                        audible_mask,
+                        server_banned_mask,
+                        ..
+                    },
                 ..
-            } if name == "VoiceMask" => Some((
-                u32::from_le_bytes(payload[0..4].try_into().unwrap()),
-                u32::from_le_bytes(payload[4..8].try_into().unwrap()),
-            )),
+            } if name == "VoiceMask" => Some((audible_mask as u32, server_banned_mask as u32)),
             _ => None,
         })
         .collect()

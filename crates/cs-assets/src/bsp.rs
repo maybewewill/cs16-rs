@@ -2060,6 +2060,26 @@ fn parse_wad_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Compact 2x2 checkerboard stub (`16` bytes vs `16 KiB` for `64x64`) used for invalid/missing
+/// `LUMP_TEXTURES` entries so untrusted BSP lumps cannot amplify small inputs into gigabytes of
+/// fallback allocations.
+fn compact_fallback_checkerboard(name: &str) -> DecodedTexture {
+    const DARK: [u8; 4] = [32, 32, 36, 255];
+    const LIGHT: [u8; 4] = [196, 181, 80, 255];
+    let mut rgba = Vec::with_capacity(16);
+    rgba.extend_from_slice(&DARK);
+    rgba.extend_from_slice(&LIGHT);
+    rgba.extend_from_slice(&LIGHT);
+    rgba.extend_from_slice(&DARK);
+    DecodedTexture {
+        name: name.to_string(),
+        width: 2,
+        height: 2,
+        rgba,
+        alpha_test: false,
+    }
+}
+
 fn parse_and_resolve_textures(
     tex_lump: &[u8],
     wad_names: &[String],
@@ -2068,10 +2088,16 @@ fn parse_and_resolve_textures(
     if tex_lump.len() < 4 {
         return Vec::new();
     }
-    let Ok(count) = read_u32(tex_lump, 0) else {
+    let Ok(raw_count) = read_i32(tex_lump, 0) else {
         return Vec::new();
     };
-    let count = count as usize;
+    if raw_count <= 0 {
+        return Vec::new();
+    }
+    // Bound `nummiptex` by the actual offset table size (`(len - 4) / 4`) so untrusted/truncated
+    // BSP lumps cannot trigger `Vec::with_capacity` OOM or 32-bit `wasm32` index overflow.
+    let max_entries = (tex_lump.len() - 4) / 4;
+    let count = (raw_count as usize).min(max_entries);
 
     // Load referenced WADs first, plus common CS/HL fallback WADs.
     let mut loaded_wads: Vec<WadArchive> = Vec::new();
@@ -2097,18 +2123,23 @@ fn parse_and_resolve_textures(
         load_wad(fallback);
     }
 
-    let mut textures = Vec::with_capacity(count);
+    const MAX_FULL_FALLBACKS: usize = 64;
+    let mut full_fallbacks = 0usize;
+    let mut textures = Vec::with_capacity(count.min(4096));
     for i in 0..count {
         let off_pos = 4 + i * 4;
         let Ok(offset) = read_i32(tex_lump, off_pos) else {
-            textures.push(fallback_checkerboard("missing"));
+            textures.push(compact_fallback_checkerboard("missing"));
             continue;
         };
-        if offset < 0 || (offset as usize) + 40 > tex_lump.len() {
-            textures.push(fallback_checkerboard("missing"));
+        let Some(start) = usize::try_from(offset).ok() else {
+            textures.push(compact_fallback_checkerboard("missing"));
+            continue;
+        };
+        if start.checked_add(40).is_none_or(|end| end > tex_lump.len()) {
+            textures.push(compact_fallback_checkerboard("missing"));
             continue;
         }
-        let start = offset as usize;
         let slice = &tex_lump[start..];
         let name = read_cstr(&slice[0..16]);
         let mip0_off = read_u32(slice, 24).unwrap_or(0);
@@ -2156,7 +2187,14 @@ fn parse_and_resolve_textures(
             }
         }
 
-        textures.push(resolved.unwrap_or_else(|| fallback_checkerboard(&name)));
+        textures.push(resolved.unwrap_or_else(|| {
+            if full_fallbacks < MAX_FULL_FALLBACKS {
+                full_fallbacks += 1;
+                fallback_checkerboard(&name)
+            } else {
+                compact_fallback_checkerboard(&name)
+            }
+        }));
     }
 
     textures
@@ -3619,5 +3657,41 @@ mod tests {
         let mut no_sky = brush_fixture(BRUSH_ENTS);
         no_sky.faces[1].texinfo = 0;
         assert!(no_sky.build_sky_face_mesh().0.is_empty());
+    }
+
+    #[test]
+    fn gap_300_untrusted_lump_textures_caps_nummiptex_and_avoids_oom_amplification() {
+        let vfs = Vfs::from_memory([]);
+
+        // 1. Truncated offset table claiming 1,000,000 textures in only 8 bytes (would allocate
+        //    ~16 GiB of 64x64 checkerboards without bounding count to `(len - 4) / 4`).
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&1_000_000u32.to_le_bytes());
+        truncated.extend_from_slice(&(-1i32).to_le_bytes());
+        let textures = parse_and_resolve_textures(&truncated, &[], &vfs);
+        assert_eq!(textures.len(), 1);
+        assert_eq!((textures[0].width, textures[0].height), (2, 2));
+        assert_eq!(textures[0].rgba.len(), 16);
+
+        // 2. Negative `nummiptex` (e.g. `0xFFFF_FFFF` as `i32::MIN` / `-1`) returns empty.
+        let neg = (-5i32).to_le_bytes();
+        assert!(parse_and_resolve_textures(&neg, &[], &vfs).is_empty());
+
+        // 3. Large lump with 1,024 out-of-bounds / `i32::MAX` offsets stays bounded in memory
+        //    and does not overflow 32-bit `offset + 40`.
+        let mut bad_offsets = Vec::with_capacity(4 + 1024 * 4);
+        bad_offsets.extend_from_slice(&1024i32.to_le_bytes());
+        for i in 0..1024 {
+            let off: i32 = if i % 2 == 0 { i32::MAX } else { -1 };
+            bad_offsets.extend_from_slice(&off.to_le_bytes());
+        }
+        let res = parse_and_resolve_textures(&bad_offsets, &[], &vfs);
+        assert_eq!(res.len(), 1024);
+        let total_rgba_bytes: usize = res.iter().map(|t| t.rgba.len()).sum();
+        assert_eq!(
+            total_rgba_bytes,
+            1024 * 16,
+            "invalid offset entries must use compact 2x2 stubs, not 16 KiB checkerboards"
+        );
     }
 }

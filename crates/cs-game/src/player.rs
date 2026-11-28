@@ -1000,7 +1000,12 @@ pub(crate) fn put_in_server(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8
     let mut player = Player::new(money::check_start_money(eng));
     player.vgui_menus = prefers_vgui_menus(eng, slot);
     player.show_hints = crate::hint::prefers_hints(eng, slot);
-    player.chat = crate::chat::ChatState::entered(eng.client_key(slot, "name").unwrap_or(""));
+    let raw_name = eng.client_key(slot, "name").unwrap_or("").to_string();
+    let sanitized_name = crate::chat::sanitize_player_name(&raw_name);
+    if sanitized_name != raw_name {
+        eng.set_client_key(slot, "name", &sanitized_name);
+    }
+    player.chat = crate::chat::ChatState::entered(&sanitized_name);
     g.join_counter += 1;
     player.join_order = g.join_counter;
     // `m_pIntroCamera = UTIL_FindEntityByClassname(nullptr, "trigger_camera")`; with a target to

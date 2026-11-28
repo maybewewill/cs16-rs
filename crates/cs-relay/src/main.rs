@@ -40,6 +40,19 @@ fn main() {
             "--max-sessions" => {
                 policy.max_total_sessions = val().parse().expect("valid --max-sessions");
             }
+            "--no-rcon" => {
+                policy.allow_rcon = false;
+            }
+            "--rcon-rate" => {
+                let rate: f64 = val().parse().expect("valid --rcon-rate");
+                assert!(rate.is_finite() && rate >= 0.0, "invalid --rcon-rate");
+                policy.rcon_max_packets_per_sec = rate;
+            }
+            "--rcon-burst" => {
+                let burst: f64 = val().parse().expect("valid --rcon-burst");
+                assert!(burst.is_finite() && burst >= 0.0, "invalid --rcon-burst");
+                policy.rcon_burst_packets = burst;
+            }
             other => {
                 error!("unknown argument `{other}`");
                 std::process::exit(2);

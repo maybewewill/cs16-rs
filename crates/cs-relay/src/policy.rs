@@ -47,6 +47,13 @@ pub struct RelayPolicy {
     pub burst_packets: f64,
     pub max_bytes_per_sec: f64,
     pub idle_timeout_secs: f64,
+    /// Whether `rcon ` OOB datagrams may pass through the relay (default `true`; target
+    /// server still enforces `rcon_password`). Set to `false` to block RCON pass-through.
+    pub allow_rcon: bool,
+    /// Per-IP sustained RCON OOB rate limit in packets/sec.
+    pub rcon_max_packets_per_sec: f64,
+    /// Per-IP burst allowance for RCON OOB datagrams.
+    pub rcon_burst_packets: f64,
 }
 
 impl Default for RelayPolicy {
@@ -59,7 +66,55 @@ impl Default for RelayPolicy {
             burst_packets: 120.0,
             max_bytes_per_sec: 262_144.0,
             idle_timeout_secs: 60.0,
+            allow_rcon: true,
+            rcon_max_packets_per_sec: 4.0,
+            rcon_burst_packets: 8.0,
         }
+    }
+}
+
+const MAX_RCON_TRACKED_IPS: usize = 4096;
+const RCON_ENTRY_STALE_SECS: f64 = 60.0;
+
+/// Per-source-IP token bucket limiting `rcon ` OOB datagrams across all relay sessions.
+#[derive(Debug, Default)]
+pub struct RconRateLimiter {
+    buckets: Mutex<HashMap<IpAddr, (f64, f64)>>,
+}
+
+impl RconRateLimiter {
+    pub fn allow(&self, ip: IpAddr, policy: &RelayPolicy, now_secs: f64) -> bool {
+        if !policy.allow_rcon {
+            return false;
+        }
+        let burst = policy.rcon_burst_packets.max(0.0);
+        let rate = policy.rcon_max_packets_per_sec.max(0.0);
+        if burst < 1.0 {
+            return false;
+        }
+        let Ok(mut map) = self.buckets.lock() else {
+            return false;
+        };
+        if !map.contains_key(&ip) && map.len() >= MAX_RCON_TRACKED_IPS {
+            map.retain(|_, (_, last)| now_secs - *last < RCON_ENTRY_STALE_SECS);
+            if map.len() >= MAX_RCON_TRACKED_IPS
+                && let Some(oldest_ip) = map
+                    .iter()
+                    .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+                    .map(|(k, _)| *k)
+            {
+                map.remove(&oldest_ip);
+            }
+        }
+        let entry = map.entry(ip).or_insert((burst, now_secs));
+        let dt = (now_secs - entry.1).max(0.0);
+        entry.1 = now_secs;
+        entry.0 = (entry.0 + dt * rate).min(burst);
+        if entry.0 < 1.0 {
+            return false;
+        }
+        entry.0 -= 1.0;
+        true
     }
 }
 
@@ -240,5 +295,27 @@ mod tests {
         assert!(tb.allow(100, 0.0));
         assert!(!tb.allow(100, 0.0));
         assert!(tb.allow(100, 0.15));
+    }
+
+    #[test]
+    fn gap_044_rcon_rate_limiter_enforces_per_ip_burst_refill_and_disable() {
+        let mut policy = RelayPolicy {
+            allow_rcon: true,
+            rcon_max_packets_per_sec: 2.0,
+            rcon_burst_packets: 2.0,
+            ..RelayPolicy::default()
+        };
+        let limiter = RconRateLimiter::default();
+        let ip1: IpAddr = "10.0.0.1".parse().unwrap();
+        let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+
+        assert!(limiter.allow(ip1, &policy, 0.0));
+        assert!(limiter.allow(ip1, &policy, 0.0));
+        assert!(!limiter.allow(ip1, &policy, 0.0), "burst exhausted for ip1");
+        assert!(limiter.allow(ip2, &policy, 0.0), "ip2 has independent bucket");
+        assert!(limiter.allow(ip1, &policy, 0.6), "refilled after 0.6s at 2 pps");
+
+        policy.allow_rcon = false;
+        assert!(!limiter.allow(ip2, &policy, 10.0), "disabled policy rejects all RCON");
     }
 }

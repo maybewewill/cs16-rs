@@ -460,20 +460,39 @@ fn query_reply(
     }
 }
 
-/// Strips control characters and surrounding spaces and truncates to
-/// [`MAX_NAME_BYTES`] on a character boundary; an empty result becomes `"unnamed"`.
+/// Sanitizes a player `\name\` value per retail `swds.dll` `SV_ConnectClient` (`0x10205a80..0x10205b60`)
+/// and `SV_ExtractFromUserinfo` (`0x10208215..0x102082fe`):
+/// - strips ASCII control characters (`< 0x20` and `0x7F`);
+/// - replaces `%` and `&` with spaces (`0x10205a89..0x10205a96`);
+/// - replaces leading `#` characters with spaces (`0x10205a9b..0x10205aad`, `0x10208235..0x10208249`),
+///   so `"###"` becomes empty and falls back to `"unnamed"`;
+/// - trims surrounding spaces and truncates to [`MAX_NAME_BYTES`] on a UTF-8 boundary;
+/// - rejects empty names, case-insensitive `"console"`, and names containing `".."`, `'"'`, or `'\\'`
+///   (`0x10205b0d..0x10205b5f`, `0x10208284..0x102082d6`), replacing them with `"unnamed"`.
 pub fn sanitize_name(raw: &str) -> String {
-    let printable: String = raw
+    let mut cleaned: String = raw
         .chars()
         .filter(|&c| !(c < '\u{20}' || c == '\u{7F}'))
+        .map(|c| if c == '%' || c == '&' { ' ' } else { c })
         .collect();
-    let trimmed = printable.trim_matches(' ');
+    // Replace leading '#' run with spaces (retail `0x10205a9b` / `0x10208235`) before trimming.
+    let trimmed_start = cleaned.trim_start_matches(' ');
+    if trimmed_start.starts_with('#') {
+        let hashes = trimmed_start.bytes().take_while(|&b| b == b'#').count();
+        cleaned = trimmed_start[hashes..].to_string();
+    }
+    let trimmed = cleaned.trim_matches(' ');
     let mut end = trimmed.len().min(MAX_NAME_BYTES);
     while !trimmed.is_char_boundary(end) {
         end -= 1;
     }
     let name = trimmed[..end].trim_end_matches(' ');
-    if name.is_empty() {
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("console")
+        || name.contains("..")
+        || name.contains('"')
+        || name.contains('\\')
+    {
         "unnamed".to_string()
     } else {
         name.to_string()
@@ -865,6 +884,20 @@ mod tests {
         let name = sanitize_name(&long);
         assert!(name.len() <= MAX_NAME_BYTES);
         assert_eq!(name, "я".repeat(15));
+    }
+
+    #[test]
+    fn gap_232_sanitize_name_blocks_console_dotdot_hashes_and_format_chars() {
+        assert_eq!(sanitize_name("console"), "unnamed");
+        assert_eq!(sanitize_name("CoNsOlE"), "unnamed");
+        assert_eq!(sanitize_name("foo..bar"), "unnamed");
+        assert_eq!(sanitize_name(".."), "unnamed");
+        assert_eq!(sanitize_name("###"), "unnamed");
+        assert_eq!(sanitize_name("###Player"), "Player");
+        assert_eq!(sanitize_name("a\"b"), "unnamed");
+        assert_eq!(sanitize_name("a\\b"), "unnamed");
+        assert_eq!(sanitize_name("a%b&c"), "a b c");
+        assert_eq!(sanitize_name("%s&%n"), "s  n");
     }
 
     #[test]

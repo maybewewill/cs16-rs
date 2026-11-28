@@ -771,13 +771,13 @@ fn gap_259_a_push_field_moves_the_player_about_speed_units_per_command() {
 
 // ------------------------------------------------------------------------ fix round (053/054)
 
-/// `KickVote` (`0x10067DA0`) runs `kick # %d` with no message: `Host_Kick_f` (hw.dll `0x102049E0`)
-/// drops the client with the reason `Kicked` (not the old invented "Kicked by server"). The
-/// `Kicked by Console` print that retail sends first is dropped by cs-engine's farewell, which
-/// clears the pending reliable data (reported as a finding).
+/// `KickVote` (`0x10067DA0`) runs `kick # %d` with no message: `Host_Kick_f` (swds.dll `0x102032be`,
+/// `0x1020333f`) prints `"Kicked by Console\n"` to the target's console before dropping the client
+/// with the reason `"Kicked"`.
 #[test]
 fn gap_054_a_passed_kick_vote_drops_the_player_with_the_retail_reason() {
     use cs_probe::ProbeState;
+    use cs_proto48::messages::SvcMessage;
     let mut b = setup_bench(vec![], 6);
     b.run(|_, eng| eng.set_cvar("mp_kickpercent", "0.5"));
     let target = userid(&mut b, 0);
@@ -789,6 +789,14 @@ fn gap_054_a_passed_kick_vote_drops_the_player_with_the_retail_reason() {
     assert_eq!(
         b.probe.state(),
         &ProbeState::Disconnected("Kicked".to_string())
+    );
+    assert!(
+        b.probe
+            .messages()
+            .iter()
+            .any(|m| matches!(m, SvcMessage::Print(s) if s == "Kicked by Console\n")),
+        "expected `Kicked by Console\\n` print ahead of svc_disconnect, got {:?}",
+        b.probe.messages()
     );
 }
 

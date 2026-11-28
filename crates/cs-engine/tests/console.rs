@@ -113,28 +113,44 @@ fn kick_by_userid_slot_and_name() {
     }
     assert_eq!(h.server.client_count(), 3);
 
-    // By userid, with a reason made of the remaining arguments.
+    // By userid, with a reason made of the remaining arguments (`Host_Kick_f`:
+    // `SV_ClientPrintf("Kicked by Console: <reason>\n")` + `svc_disconnect("Kicked :<reason>")`).
     let text = out(&mut h, &format!("kick #{id_a} too   good \"for here\""));
     assert!(text.contains("Alice"), "{text}");
     h.step(&mut [&mut a, &mut b, &mut c], 5);
     assert_eq!(
         a.state(),
-        &ProbeState::Disconnected("too good for here".to_string())
+        &ProbeState::Disconnected("Kicked :too good for here".to_string())
+    );
+    assert!(
+        prints(&a).contains(&"Kicked by Console: too good for here\n".to_string()),
+        "console print before disconnect lost: {:?}",
+        prints(&a)
     );
     assert_eq!(h.server.client_state(0), ClientState::Free);
 
-    // By slot as `status` shows it (1-based): Bob is slot 2.
+    // By slot as `status` shows it (1-based): Bob is slot 2 (`Host_Kick_f` no-reason default).
     out(&mut h, "kick 2");
     h.step(&mut [&mut b, &mut c], 5);
-    assert_eq!(
-        b.state(),
-        &ProbeState::Disconnected("Kicked by server".to_string())
+    assert_eq!(b.state(), &ProbeState::Disconnected("Kicked".to_string()));
+    assert!(
+        prints(&b).contains(&"Kicked by Console\n".to_string()),
+        "console print before disconnect lost: {:?}",
+        prints(&b)
     );
 
     // By name, ignoring case.
     out(&mut h, "kick cAROL bye");
     h.step(&mut [&mut c], 5);
-    assert_eq!(c.state(), &ProbeState::Disconnected("bye".to_string()));
+    assert_eq!(
+        c.state(),
+        &ProbeState::Disconnected("Kicked :bye".to_string())
+    );
+    assert!(
+        prints(&c).contains(&"Kicked by Console: bye\n".to_string()),
+        "console print before disconnect lost: {:?}",
+        prints(&c)
+    );
     assert_eq!(h.server.client_count(), 0);
 }
 

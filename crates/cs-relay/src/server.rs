@@ -1,7 +1,7 @@
 //! Native HTTP/WebSocket-to-UDP relay server and reusable upgrade handler.
 
 use std::io::{self, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -12,13 +12,16 @@ use tracing::{info, warn};
 use cs_transport::MAX_UDP_PACKET;
 use cs_transport::ws_native::{complete_ws_handshake, send_http_response};
 use cs_transport::ws_proto::{
-    HttpRequest, WsFrame, WsOpcode, decode_frame, encode_frame, read_http_request,
+    HttpRequest, WsFragmentAssembler, WsFrame, WsMessageEvent, WsOpcode, decode_frame,
+    encode_frame, read_http_request,
 };
 
 use crate::policy::{
-    RelayPolicy, RelayReject, SessionTracker, TokenBucket, parse_relay_target,
+    RconRateLimiter, RelayPolicy, RelayReject, SessionTracker, TokenBucket, parse_relay_target,
 };
-use crate::validate::{is_valid_c2s_protocol48, is_valid_s2c_protocol48};
+use crate::validate::{
+    is_rcon_oob, is_valid_c2s_protocol48_with_rcon, is_valid_s2c_protocol48,
+};
 
 const POLL_TIMEOUT: Duration = Duration::from_millis(25);
 
@@ -27,6 +30,8 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(25);
 pub struct RelayHandle {
     policy: Arc<RelayPolicy>,
     tracker: Arc<SessionTracker>,
+    rcon_limiter: Arc<RconRateLimiter>,
+    created_at: Instant,
     running: Arc<AtomicBool>,
 }
 
@@ -35,6 +40,8 @@ impl RelayHandle {
         Self {
             policy: Arc::new(policy),
             tracker: Arc::new(SessionTracker::default()),
+            rcon_limiter: Arc::new(RconRateLimiter::default()),
+            created_at: Instant::now(),
             running: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -140,7 +147,15 @@ impl RelayHandle {
             return;
         }
         info!(%peer_addr, %target, "Started Protocol 48 WS->UDP relay session");
-        bridge_ws_udp(stream, udp, &self.policy, &self.running);
+        bridge_ws_udp(
+            stream,
+            udp,
+            peer_addr.ip(),
+            &self.policy,
+            &self.rcon_limiter,
+            self.created_at,
+            &self.running,
+        );
         drop(guard);
     }
 }
@@ -221,7 +236,10 @@ impl Drop for RelayServer {
 fn bridge_ws_udp(
     ws_stream: TcpStream,
     udp: UdpSocket,
+    peer_ip: IpAddr,
     policy: &RelayPolicy,
+    rcon_limiter: &RconRateLimiter,
+    created_at: Instant,
     running: &Arc<AtomicBool>,
 ) {
     let Ok(mut ws_write) = ws_stream.try_clone() else {
@@ -297,6 +315,7 @@ fn bridge_ws_udp(
 
     // WS -> UDP loop on current thread.
     let mut reader = BufReader::new(ws_stream);
+    let mut assembler = WsFragmentAssembler::default();
     let mut c2s_bucket = TokenBucket::from_policy(policy, 0.0);
     while running.load(Ordering::Relaxed) && session_alive.load(Ordering::Relaxed) {
         if let Ok(t) = last_activity.lock()
@@ -305,35 +324,42 @@ fn bridge_ws_udp(
             break;
         }
         match decode_frame(&mut reader, MAX_UDP_PACKET, true) {
-            Ok(frame) => match frame.opcode {
-                WsOpcode::Binary => {
+            Ok(frame) => match assembler.push(frame, MAX_UDP_PACKET) {
+                Ok(WsMessageEvent::Binary(payload)) => {
                     let now = start.elapsed().as_secs_f64();
-                    if is_valid_c2s_protocol48(&frame.payload)
-                        && c2s_bucket.allow(frame.payload.len(), now)
+                    let rcon_ok = !is_rcon_oob(&payload)
+                        || rcon_limiter.allow(peer_ip, policy, created_at.elapsed().as_secs_f64());
+                    if is_valid_c2s_protocol48_with_rcon(&payload, policy.allow_rcon)
+                        && rcon_ok
+                        && c2s_bucket.allow(payload.len(), now)
                     {
                         if let Ok(mut t) = last_activity.lock() {
                             *t = Instant::now();
                         }
-                        if udp_send_bridge(&udp, &frame.payload).is_err() {
+                        if udp_send_bridge(&udp, &payload).is_err() {
                             break;
                         }
                     }
                 }
-                WsOpcode::Ping => {
-                    let pong = encode_frame(
-                        &WsFrame {
-                            fin: true,
-                            opcode: WsOpcode::Pong,
-                            payload: frame.payload,
-                        },
-                        None,
-                    );
-                    if tx_ws.send(pong).is_err() {
-                        break;
+                Ok(WsMessageEvent::Control(ctrl)) => match ctrl.opcode {
+                    WsOpcode::Ping => {
+                        let pong = encode_frame(
+                            &WsFrame {
+                                fin: true,
+                                opcode: WsOpcode::Pong,
+                                payload: ctrl.payload,
+                            },
+                            None,
+                        );
+                        if tx_ws.send(pong).is_err() {
+                            break;
+                        }
                     }
-                }
-                WsOpcode::Close => break,
-                WsOpcode::Text | WsOpcode::Continuation | WsOpcode::Pong => {}
+                    WsOpcode::Close => break,
+                    _ => {}
+                },
+                Ok(WsMessageEvent::Incomplete | WsMessageEvent::Text) => {}
+                Err(_) => break,
             },
             Err(cs_transport::ws_proto::WsProtoError::Io(e))
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>

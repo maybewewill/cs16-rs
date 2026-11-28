@@ -22,8 +22,8 @@ use crate::server::Server;
 pub const MAX_CONSOLE_LINE: usize = 1024;
 /// Longest map name `changelevel` and `map` accept, in characters.
 const MAX_MAP_NAME: usize = 64;
-/// Reason a client is told when `kick` is given none.
-const DEFAULT_KICK_REASON: &str = "Kicked by server";
+/// Reason a client is told when `kick` is given none (`swds.dll` `Host_Kick_f` `0x1020333f`).
+const DEFAULT_KICK_REASON: &str = "Kicked";
 
 /// What a console command asks of its caller.
 #[derive(Debug, PartialEq)]
@@ -295,16 +295,38 @@ impl<G: GameDll> Server<G> {
             Ok(slot) => slot,
             Err(text) => return output(text),
         };
-        let reason = if args.len() > 1 {
-            clean(&args[1..].join(" "))
-        } else {
-            DEFAULT_KICK_REASON.to_string()
-        };
         let index = usize::from(slot);
         let name = clean(self.views[index].userinfo.get("name").unwrap_or(""));
         let userid = self.clients[index].userid;
-        self.kick(slot, &reason);
-        output(format!("Kicked \"{name}\" (userid {userid}): {reason}\n"))
+        let auth_id = self.clients[index].auth_id.clone();
+        // Retail `swds.dll` `Host_Kick_f` (`0x10203219..0x10203344`):
+        // - prints `"Kicked by Console: <reason>\n"` or `"Kicked by Console\n"` to the target's
+        //   reliable stream (`SV_ClientPrintf` `0x101d1d80`) BEFORE `SV_DropClient`;
+        // - logs `Kick: "<name><userid><auth_id><>" was kicked by "Console" ...`;
+        // - disconnects with `"Kicked :<reason>"` (`0x102be42c`) or `"Kicked"` (`0x102be474`).
+        let (print_line, wire_reason) = if args.len() > 1 {
+            let msg = clean(&args[1..].join(" "));
+            self.logger.log(
+                self.real_time,
+                &format!(
+                    "Kick: \"{name}<{userid}><{auth_id}><>\" was kicked by \"Console\" (message \"{msg}\")"
+                ),
+            );
+            (format!("Kicked by Console: {msg}\n"), format!("Kicked :{msg}"))
+        } else {
+            self.logger.log(
+                self.real_time,
+                &format!("Kick: \"{name}<{userid}><{auth_id}><>\" was kicked by \"Console\""),
+            );
+            ("Kicked by Console\n".to_string(), DEFAULT_KICK_REASON.to_string())
+        };
+        if !self.clients[index].fake {
+            let mut w = cs_proto48::bitbuf::MsgWriter::new();
+            cs_proto48::messages::write_svc_print(&mut w, &print_line);
+            self.clients[index].chan.write_reliable(w.as_slice());
+        }
+        self.kick(slot, &wire_reason);
+        output(format!("Kicked \"{name}\" (userid {userid}): {wire_reason}\n"))
     }
 
     fn console_say(&mut self, args: &[String]) -> ConsoleOutcome {

@@ -252,6 +252,33 @@ impl<G: GameDll> Server<G> {
         }
     }
 
+    /// `SV_CheckTime` (`swds.dll` `0x10208be0..0x10208c9c`): per-frame anti-speedhack check
+    /// governed by the `clockwindow` CVar (`swds.dll` `0x10311bfc`, default `0.5` s).
+    pub(crate) fn check_client_clockwindows(&mut self) {
+        let raw = self.cvars.get_f32("clockwindow");
+        let window = if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            0.5
+        };
+        let now = self.real_time;
+        for client in self.clients.iter_mut() {
+            if client.is_free() || client.fake || client.state != ClientState::Active {
+                continue;
+            }
+            if client.timebase == 0.0 {
+                client.timebase = now;
+            }
+            let diff = (client.timebase + client.cmdtime - now) as f32;
+            if diff > window {
+                client.ignorecmdtime = now + f64::from(window);
+                client.cmdtime = now - client.timebase;
+            } else if diff < -window {
+                client.cmdtime = now - client.timebase;
+            }
+        }
+    }
+
     /// Runs the commands of one `clc_move` from `slot`, which arrived in netchan packet
     /// `sequence` after `dropped` lost packets. Ignored unless the client is `Active`. A command
     /// failing [`usercmd_is_finite`] is skipped; the others get the time the budget grants and
@@ -302,6 +329,13 @@ impl<G: GameDll> Server<G> {
             if !usercmd_is_finite(cmd) {
                 continue;
             }
+            // Retail `swds.dll` `SV_RunCmd` (`0x1021b292..0x1021b2ef`): while throttled by
+            // `clockwindow`, accumulate `cmd.msec / 1000.0` into `cmdtime` and skip executing.
+            if self.clients[index].ignorecmdtime > self.real_time {
+                self.clients[index].cmdtime += f64::from(cmd.msec) / 1000.0;
+                continue;
+            }
+            self.clients[index].ignorecmdtime = 0.0;
             let msec = self.clients[index].budget.take(cmd.msec);
             // A command that asked for time and got none is the budget's refusal (the speedhack
             // bound) and does not run. A command of 0 ms is not special to `SV_RunCmd` (ReHLDS
@@ -318,6 +352,8 @@ impl<G: GameDll> Server<G> {
             // The seed of the command (`select_cmds_with_seeds`): both halves of a split
             // command share it.
             for step in split_usercmd(&granted) {
+                // `swds.dll` `0x1021b3e3..0x1021b410`: accumulate executed step `msec / 1000.0`.
+                self.clients[index].cmdtime += f64::from(step.msec) / 1000.0;
                 svtimebase += f64::from(step.msec) * 0.001;
                 self.run_player_cmd(slot, &step, random_seed, svtimebase);
                 let kicked = self.outbox.kicks.iter().any(|(kicked, _)| *kicked == slot);

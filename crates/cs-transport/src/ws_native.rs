@@ -12,8 +12,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::ws_proto::{
-    HttpRequest, WsFrame, WsOpcode, decode_frame, encode_frame, mime_type_for_path,
-    read_http_request_with_leftover, resolve_static_path, ws_accept_key,
+    HttpRequest, WsFragmentAssembler, WsFrame, WsMessageEvent, WsOpcode, decode_frame,
+    encode_frame, mime_type_for_path, read_http_request_with_leftover, resolve_static_path,
+    ws_accept_key,
 };
 use crate::{MAX_UDP_PACKET, PacketTransport, PeerAddr, TransportError, check_len};
 
@@ -83,6 +84,30 @@ pub fn send_http_response(
     stream.write_all(header.as_bytes())?;
     if !head_only && !body.is_empty() {
         stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
+/// Writes an HTTP/1.1 redirect response (`Location: <location>`) and closes the connection.
+pub fn send_http_redirect(
+    stream: &mut TcpStream,
+    status: &str,
+    location: &str,
+    head_only: bool,
+) -> io::Result<()> {
+    let body = format!("Redirecting to {location}\n");
+    let header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Location: {location}\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-cache\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    if !head_only {
+        stream.write_all(body.as_bytes())?;
     }
     stream.flush()
 }
@@ -266,13 +291,20 @@ fn handle_incoming_tcp(
         return;
     }
     let head_only = req.method == "HEAD";
-    serve_static(&mut stream, cfg.static_dir.as_deref(), &req.path, head_only);
+    serve_static(
+        &mut stream,
+        cfg.static_dir.as_deref(),
+        &req.path,
+        req.query.as_deref(),
+        head_only,
+    );
 }
 
 fn serve_static(
     stream: &mut TcpStream,
     static_dir: Option<&std::path::Path>,
     url_path: &str,
+    query: Option<&str>,
     head_only: bool,
 ) {
     let Some(root) = static_dir else {
@@ -306,6 +338,14 @@ fn serve_static(
         );
         return;
     };
+    if !url_path.ends_with('/') && file_path.is_dir() && file_path.join("index.html").is_file() {
+        let location = match query.filter(|q| !q.is_empty()) {
+            Some(q) => format!("{url_path}/?{q}"),
+            None => format!("{url_path}/"),
+        };
+        let _ = send_http_redirect(stream, "308 Permanent Redirect", &location, head_only);
+        return;
+    }
     match std::fs::read(&file_path) {
         Ok(bytes) => {
             let mime = mime_type_for_path(&file_path);
@@ -355,45 +395,50 @@ fn pump_ws_peer(
     });
 
     let mut reader = BufReader::new(stream);
+    let mut assembler = WsFragmentAssembler::default();
     while running.load(Ordering::Relaxed) {
         match decode_frame(&mut reader, MAX_UDP_PACKET, true) {
-            Ok(frame) => match frame.opcode {
-                WsOpcode::Binary => {
-                    if !frame.payload.is_empty()
+            Ok(frame) => match assembler.push(frame, MAX_UDP_PACKET) {
+                Ok(WsMessageEvent::Binary(payload)) => {
+                    if !payload.is_empty()
                         && let Ok(mut q) = inbound.lock()
                     {
                         if q.len() >= MAX_INBOUND_QUEUE {
                             q.pop_front();
                         }
-                        q.push_back((peer, frame.payload));
+                        q.push_back((peer, payload));
                     }
                 }
-                WsOpcode::Ping => {
-                    let pong = encode_frame(
-                        &WsFrame {
-                            fin: true,
-                            opcode: WsOpcode::Pong,
-                            payload: frame.payload,
-                        },
-                        None,
-                    );
-                    if tx.send(pong).is_err() {
+                Ok(WsMessageEvent::Control(ctrl)) => match ctrl.opcode {
+                    WsOpcode::Ping => {
+                        let pong = encode_frame(
+                            &WsFrame {
+                                fin: true,
+                                opcode: WsOpcode::Pong,
+                                payload: ctrl.payload,
+                            },
+                            None,
+                        );
+                        if tx.send(pong).is_err() {
+                            break;
+                        }
+                    }
+                    WsOpcode::Close => {
+                        let close = encode_frame(
+                            &WsFrame {
+                                fin: true,
+                                opcode: WsOpcode::Close,
+                                payload: Vec::new(),
+                            },
+                            None,
+                        );
+                        let _ = tx.send(close);
                         break;
                     }
-                }
-                WsOpcode::Close => {
-                    let close = encode_frame(
-                        &WsFrame {
-                            fin: true,
-                            opcode: WsOpcode::Close,
-                            payload: Vec::new(),
-                        },
-                        None,
-                    );
-                    let _ = tx.send(close);
-                    break;
-                }
-                WsOpcode::Text | WsOpcode::Continuation | WsOpcode::Pong => {}
+                    _ => {}
+                },
+                Ok(WsMessageEvent::Incomplete | WsMessageEvent::Text) => {}
+                Err(_) => break,
             },
             Err(crate::ws_proto::WsProtoError::Io(e))
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
@@ -523,32 +568,37 @@ impl WsClientTransport {
         let r_tx = tx.clone();
         let reader_thread = std::thread::spawn(move || {
             let mut reader = BufReader::new(stream);
+            let mut assembler = WsFragmentAssembler::default();
             while r_run.load(Ordering::Relaxed) {
                 match decode_frame(&mut reader, MAX_UDP_PACKET, false) {
-                    Ok(frame) => match frame.opcode {
-                        WsOpcode::Binary => {
+                    Ok(frame) => match assembler.push(frame, MAX_UDP_PACKET) {
+                        Ok(WsMessageEvent::Binary(payload)) => {
                             if let Ok(mut q) = r_in.lock() {
                                 if q.len() >= MAX_INBOUND_QUEUE {
                                     q.pop_front();
                                 }
-                                q.push_back(frame.payload);
+                                q.push_back(payload);
                             }
                         }
-                        WsOpcode::Ping => {
-                            let pong = encode_frame(
-                                &WsFrame {
-                                    fin: true,
-                                    opcode: WsOpcode::Pong,
-                                    payload: frame.payload,
-                                },
-                                Some([0xA5, 0x5A, 0x3C, 0xC3]),
-                            );
-                            if r_tx.send(pong).is_err() {
-                                break;
+                        Ok(WsMessageEvent::Control(ctrl)) => match ctrl.opcode {
+                            WsOpcode::Ping => {
+                                let pong = encode_frame(
+                                    &WsFrame {
+                                        fin: true,
+                                        opcode: WsOpcode::Pong,
+                                        payload: ctrl.payload,
+                                    },
+                                    Some([0xA5, 0x5A, 0x3C, 0xC3]),
+                                );
+                                if r_tx.send(pong).is_err() {
+                                    break;
+                                }
                             }
-                        }
-                        WsOpcode::Close => break,
-                        WsOpcode::Text | WsOpcode::Continuation | WsOpcode::Pong => {}
+                            WsOpcode::Close => break,
+                            _ => {}
+                        },
+                        Ok(WsMessageEvent::Incomplete | WsMessageEvent::Text) => {}
+                        Err(_) => break,
                     },
                     Err(crate::ws_proto::WsProtoError::Io(e))
                         if e.kind() == io::ErrorKind::WouldBlock
@@ -751,5 +801,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(ws_got, Some((PeerAddr::Web(0), b"ws-reply".to_vec())));
+    }
+
+    #[test]
+    fn gap_268_ws_server_redirects_directory_to_trailing_slash_and_serves_index_html() {
+        let dir = std::env::temp_dir().join(format!("cs16-ws-gap268-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("playground")).unwrap();
+        std::fs::write(
+            dir.join("playground").join("index.html"),
+            b"<html><script src=\"./playground.js\"></script></html>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("playground").join("playground.js"),
+            b"console.log('playground');",
+        )
+        .unwrap();
+
+        let srv = WsServerTransport::bind(WsServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            static_dir: Some(dir.clone()),
+            ws_path: "/ws".into(),
+            max_clients: 4,
+            upgrade_hook: None,
+            http_hook: None,
+        })
+        .unwrap();
+        let addr = srv.local_addr();
+
+        let redir = http_get(addr, "/playground?tpl=bhop");
+        assert!(redir.starts_with("HTTP/1.1 308 Permanent Redirect"), "{redir}");
+        assert!(redir.contains("Location: /playground/?tpl=bhop\r\n"), "{redir}");
+
+        let index = http_get(addr, "/playground/");
+        assert!(index.starts_with("HTTP/1.1 200 OK"), "{index}");
+        assert!(index.contains("./playground.js"), "{index}");
+
+        let js = http_get(addr, "/playground/playground.js");
+        assert!(js.starts_with("HTTP/1.1 200 OK"), "{js}");
+        assert!(js.contains("console.log('playground')"), "{js}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

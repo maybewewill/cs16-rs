@@ -42,6 +42,97 @@ pub struct WsFrame {
     pub payload: Vec<u8>,
 }
 
+/// Output of pushing one decoded [`WsFrame`] into [`WsFragmentAssembler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsMessageEvent {
+    /// A fragment was buffered and more continuation frames are expected.
+    Incomplete,
+    /// A complete binary message (single-frame or reassembled from fragments).
+    Binary(Vec<u8>),
+    /// A complete text message (payload ignored by binary Protocol 48 transports).
+    Text,
+    /// A control frame (`Ping`, `Pong`, or `Close`), which RFC 6455 §5.4 allows
+    /// interleaved in the middle of a fragmented data message.
+    Control(WsFrame),
+}
+
+/// Stateful RFC 6455 §5.4 message fragment reassembler with a hard `max_payload` cap.
+#[derive(Debug, Default)]
+pub struct WsFragmentAssembler {
+    pending: Option<(bool, Vec<u8>)>,
+}
+
+impl WsFragmentAssembler {
+    pub fn push(
+        &mut self,
+        frame: WsFrame,
+        max_payload: usize,
+    ) -> Result<WsMessageEvent, WsProtoError> {
+        match frame.opcode {
+            WsOpcode::Ping | WsOpcode::Pong | WsOpcode::Close => {
+                Ok(WsMessageEvent::Control(frame))
+            }
+            WsOpcode::Binary => {
+                if self.pending.is_some() {
+                    return Err(WsProtoError::InvalidFrame(
+                        "interleaved data frame during fragmentation",
+                    ));
+                }
+                if frame.payload.len() > max_payload {
+                    return Err(WsProtoError::PayloadTooLarge {
+                        len: frame.payload.len(),
+                        max: max_payload,
+                    });
+                }
+                if frame.fin {
+                    Ok(WsMessageEvent::Binary(frame.payload))
+                } else {
+                    self.pending = Some((true, frame.payload));
+                    Ok(WsMessageEvent::Incomplete)
+                }
+            }
+            WsOpcode::Text => {
+                if self.pending.is_some() {
+                    return Err(WsProtoError::InvalidFrame(
+                        "interleaved data frame during fragmentation",
+                    ));
+                }
+                if frame.fin {
+                    Ok(WsMessageEvent::Text)
+                } else {
+                    self.pending = Some((false, Vec::new()));
+                    Ok(WsMessageEvent::Incomplete)
+                }
+            }
+            WsOpcode::Continuation => {
+                let Some((is_binary, mut buf)) = self.pending.take() else {
+                    return Err(WsProtoError::InvalidFrame("unexpected continuation frame"));
+                };
+                if is_binary {
+                    let new_len = buf.len().saturating_add(frame.payload.len());
+                    if new_len > max_payload {
+                        return Err(WsProtoError::PayloadTooLarge {
+                            len: new_len,
+                            max: max_payload,
+                        });
+                    }
+                    buf.extend_from_slice(&frame.payload);
+                }
+                if frame.fin {
+                    if is_binary {
+                        Ok(WsMessageEvent::Binary(buf))
+                    } else {
+                        Ok(WsMessageEvent::Text)
+                    }
+                } else {
+                    self.pending = Some((is_binary, buf));
+                    Ok(WsMessageEvent::Incomplete)
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WsProtoError {
     #[error("I/O error: {0}")]
@@ -279,11 +370,18 @@ pub fn read_http_request(stream: &mut impl Read) -> Result<HttpRequest, WsProtoE
 }
 
 /// Safely resolves a URL path against `root`, rejecting traversal, backslashes, NUL, and drive prefixes.
+///
+/// Trailing slashes (e.g. `/` or `/playground/`) resolve to `<dir>/index.html`.
 pub fn resolve_static_path(root: &Path, url_path: &str) -> Option<PathBuf> {
-    if !url_path.starts_with('/') || url_path.contains(['\\', '\0', ':']) || url_path.contains("..") {
+    if !url_path.starts_with('/')
+        || url_path.contains("//")
+        || url_path.contains(['\\', '\0', ':'])
+        || url_path.contains("..")
+    {
         return None;
     }
-    let trimmed = url_path.trim_start_matches('/');
+    let dir_index = url_path.ends_with('/');
+    let trimmed = url_path.trim_matches('/');
     let rel_str = if trimmed.is_empty() {
         "index.html"
     } else {
@@ -304,6 +402,9 @@ pub fn resolve_static_path(root: &Path, url_path: &str) -> Option<PathBuf> {
     }
     if clean.as_os_str().is_empty() {
         return None;
+    }
+    if dir_index && !trimmed.is_empty() {
+        clean.push("index.html");
     }
     Some(root.join(clean))
 }
@@ -474,8 +575,121 @@ mod tests {
             mime_type_for_path(Path::new("pkg/cs_web.wasm")),
             "application/wasm"
         );
-        for bad in ["../secret", "/../etc/passwd", "/a\\b", "/.hidden", "/C:/x"] {
+        for bad in ["../secret", "/../etc/passwd", "/a\\b", "/.hidden", "/C:/x", "//evil.com"] {
             assert!(resolve_static_path(root, bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn gap_268_resolve_static_path_appends_index_html_for_trailing_slash_dirs() {
+        let root = Path::new("web");
+        assert_eq!(
+            resolve_static_path(root, "/playground/"),
+            Some(root.join("playground").join("index.html"))
+        );
+        assert_eq!(
+            resolve_static_path(root, "/playground"),
+            Some(root.join("playground"))
+        );
+        assert_eq!(
+            resolve_static_path(root, "/playground/playground.js"),
+            Some(root.join("playground").join("playground.js"))
+        );
+    }
+
+    #[test]
+    fn gap_044_fragment_assembler_reassembles_binary_with_interleaved_ping_and_enforces_cap() {
+        let mut asm = WsFragmentAssembler::default();
+        assert_eq!(
+            asm.push(
+                WsFrame {
+                    fin: false,
+                    opcode: WsOpcode::Binary,
+                    payload: b"\xff\xff\xff\xff".to_vec(),
+                },
+                32
+            )
+            .unwrap(),
+            WsMessageEvent::Incomplete
+        );
+        // Interleaved Ping control frame must pass through without corrupting the buffer.
+        assert_eq!(
+            asm.push(
+                WsFrame {
+                    fin: true,
+                    opcode: WsOpcode::Ping,
+                    payload: b"hb".to_vec(),
+                },
+                32
+            )
+            .unwrap(),
+            WsMessageEvent::Control(WsFrame {
+                fin: true,
+                opcode: WsOpcode::Ping,
+                payload: b"hb".to_vec(),
+            })
+        );
+        assert_eq!(
+            asm.push(
+                WsFrame {
+                    fin: false,
+                    opcode: WsOpcode::Continuation,
+                    payload: b"rcon ".to_vec(),
+                },
+                32
+            )
+            .unwrap(),
+            WsMessageEvent::Incomplete
+        );
+        assert_eq!(
+            asm.push(
+                WsFrame {
+                    fin: true,
+                    opcode: WsOpcode::Continuation,
+                    payload: b"1 pw status".to_vec(),
+                },
+                32
+            )
+            .unwrap(),
+            WsMessageEvent::Binary(b"\xff\xff\xff\xffrcon 1 pw status".to_vec())
+        );
+
+        // Orphan continuation fails cleanly.
+        assert!(matches!(
+            asm.push(
+                WsFrame {
+                    fin: true,
+                    opcode: WsOpcode::Continuation,
+                    payload: b"orphan".to_vec(),
+                },
+                32
+            ),
+            Err(WsProtoError::InvalidFrame(_))
+        ));
+
+        // Combined fragments exceeding max_payload fail cleanly.
+        assert_eq!(
+            asm.push(
+                WsFrame {
+                    fin: false,
+                    opcode: WsOpcode::Binary,
+                    payload: vec![1u8; 20],
+                },
+                32
+            )
+            .unwrap(),
+            WsMessageEvent::Incomplete
+        );
+        assert!(matches!(
+            asm.push(
+                WsFrame {
+                    fin: true,
+                    opcode: WsOpcode::Continuation,
+                    payload: vec![2u8; 20],
+                },
+                32
+            ),
+            Err(WsProtoError::PayloadTooLarge { len: 40, max: 32 })
+        ));
     }
 }

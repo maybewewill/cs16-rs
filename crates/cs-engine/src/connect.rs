@@ -351,6 +351,22 @@ fn same_ip(a: &PeerAddr, b: &PeerAddr) -> bool {
     }
 }
 
+/// Strips any leading duplicate numeric prefixes `(<digits>)` (`swds.dll` `0x10205bc5..0x10205bde`
+/// and `0x10208405..0x1020841e`) so duplicate renaming yields `(2)Player` instead of `(1)(1)Player`.
+fn strip_duplicate_prefix(mut name: &str) -> &str {
+    loop {
+        let Some(rest) = name.strip_prefix('(') else {
+            return name;
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest.as_bytes().get(digits) == Some(&b')') {
+            name = &rest[digits + 1..];
+        } else {
+            return name;
+        }
+    }
+}
+
 /// [`Server::unique_name`] over the slots the game sees; `create_fake_client` names a bot with it.
 pub(crate) fn unique_name_among(views: &[ClientView], name: &str, except: Option<u8>) -> String {
     let taken = |candidate: &str| {
@@ -363,14 +379,20 @@ pub(crate) fn unique_name_among(views: &[ClientView], name: &str, except: Option
         })
     };
     let mut candidate = name.to_string();
-    let mut n = 1;
+    if !taken(&candidate) {
+        return candidate;
+    }
+    let base = strip_duplicate_prefix(name);
+    let mut n = 1usize;
     while taken(&candidate) {
         let prefix = format!("({n})");
-        let mut end = name.len().min(MAX_NAME_BYTES.saturating_sub(prefix.len()));
-        while !name.is_char_boundary(end) {
+        // Retail `swds.dll` (`0x10205be5`, `0x10208425`): `snprintf(buf, 32, "(%d)%-0.*s", n, 28, base)`.
+        let max_base = MAX_NAME_BYTES.saturating_sub(prefix.len()).min(28);
+        let mut end = base.len().min(max_base);
+        while !base.is_char_boundary(end) {
             end -= 1;
         }
-        candidate = format!("{prefix}{}", &name[..end]);
+        candidate = format!("{prefix}{}", &base[..end]);
         n += 1;
     }
     candidate

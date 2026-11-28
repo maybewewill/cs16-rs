@@ -375,6 +375,18 @@ pub fn new_server<G: GameDll>(cfg: ServerConfig, map: ServerMap, game: G, vfs: &
     new_server_with(cfg, map, game, Some(vfs), &[], false)
 }
 
+/// Like [`new_server`], applying `initial_cvars` (e.g. HLDS `+<cvar> <value>` startup overrides)
+/// both before `server_activate` and again after `server.cfg` / map-load configs run.
+pub fn new_server_with_cvars<G: GameDll>(
+    cfg: ServerConfig,
+    map: ServerMap,
+    game: G,
+    vfs: &Vfs,
+    initial_cvars: &[(String, String)],
+) -> Server<G> {
+    new_server_with(cfg, map, game, Some(vfs), initial_cvars, false)
+}
+
 /// The game directory as the engine's `dlfile` / consistency file source (`SV_Customization`
 /// aside, every file a client may fetch or be hashed against comes through the [`Vfs`]).
 struct VfsFileProvider(Vfs);
