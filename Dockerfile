@@ -6,7 +6,7 @@ ARG DEBIAN_IMAGE=debian:bookworm-slim
 FROM ${RUST_IMAGE} AS builder
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake make g++ pkg-config \
+    && apt-get install -y --no-install-recommends cmake make g++ pkg-config libasound2-dev \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown
 
