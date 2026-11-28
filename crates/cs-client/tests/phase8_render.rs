@@ -41,7 +41,7 @@ use cs_client::view_effects::{
     underwater_tint_and_fov,
 };
 use cs_clientcore::hud::{
-    FFADE_MODULATE, FFADE_OUT, FFADE_PURGE, FFADE_STAYOUT, ScreenFade, ScreenShake,
+    FFADE_MODULATE, FFADE_OUT, FFADE_STAYOUT, ScreenFade, ScreenShake,
     default_lightstyles, evaluate_lightstyles,
 };
 use cs_clientcore::tempents::{DynamicLight, ParticleEffect};
@@ -670,14 +670,12 @@ fn view_bob_roll_punch_and_viewmodel_lag() {
 
 #[test]
 fn screen_fade_and_screen_shake() {
-    let shake = ScreenShake {
-        amplitude: 4096 * 3,
-        duration: 4096,
-        frequency: 4096,
-        started_at: 0.0,
-    };
-    let (sang, _) = calc_screen_shake(Some(&shake), 0.2);
-    assert!(sang.length() > 0.0);
+    let mut shake = ScreenShake::default();
+    shake.message(4096 * 3, 4096, 256, 0.0);
+    let mut rng = cs_clientcore::tempents::FxRandom::new(3);
+    shake.update(0.2, 0.016, &mut rng);
+    let (soff, sroll) = calc_screen_shake(&shake);
+    assert!(soff.length() > 0.0 || sroll.abs() > 0.0);
 
     let fade = ScreenFade {
         duration: 4096,
@@ -687,16 +685,6 @@ fn screen_fade_and_screen_shake() {
         started_at: 0.0,
     };
     assert!(evaluate_screen_fade(Some(&fade), 0.5).is_some());
-    assert!(
-        evaluate_screen_fade(
-            Some(&ScreenFade {
-                flags: FFADE_PURGE,
-                ..fade
-            }),
-            0.5
-        )
-        .is_none()
-    );
     assert!(underwater_tint_and_fov(CONTENTS_WATER, 3, 0.2).0.is_some());
     assert!(underwater_tint_and_fov(CONTENTS_SLIME, 3, 0.2).0.is_some());
     assert!(underwater_tint_and_fov(CONTENTS_LAVA, 3, 0.2).0.is_some());

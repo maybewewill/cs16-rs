@@ -43,7 +43,10 @@ fn new_pair(cfg: ConnectionConfig) -> (Server, Connection<LoopbackEndpoint>) {
     let hub = LoopbackHub::new();
     let endpoint = hub.connect();
     let client = PeerAddr::Loopback(endpoint.id());
-    let conn = Connection::new(endpoint, PeerAddr::Loopback(0), cfg);
+    let mut conn = Connection::new(endpoint, PeerAddr::Loopback(0), cfg);
+    // These tests step the clock 10 ms per exchange: ask for the 100 Hz cadence explicitly
+    // (the retail default `cl_cmdrate` is 60).
+    conn.set_cvar("cl_cmdrate", "100");
     let server = Server {
         hub,
         client,
@@ -457,10 +460,11 @@ fn a_flood_of_shell_commands_ends_the_connection() {
 }
 
 #[test]
-fn shell_commands_not_marked_for_stufftext_stay_the_users() {
+fn gap_106_text_with_exec_is_refused_whole_with_the_retail_message() {
+    // hw.dll `0x101aa3e0`: text the filter refuses never reaches the command buffer, so the
+    // `spk` after the `exec` does not run either.
     let (mut server, mut conn) = new_pair(config());
     conn.register_command("exec", 0);
-    conn.register_command("spk", CMD_STUFFTEXT_OK);
     let mut now = handshake(&mut server, &mut conn);
     exchange(
         &mut server,
@@ -468,17 +472,120 @@ fn shell_commands_not_marked_for_stufftext_stay_the_users() {
         &mut now,
         &msg(|w| write_svc_stufftext(w, "exec evil.cfg; spk hi\n")),
     );
-    let shell = conn.take_shell_commands();
-    assert_eq!(shell.len(), 1);
-    assert_eq!(shell[0].name, "spk");
+    assert!(conn.take_shell_commands().is_empty());
     assert!(
         conn.console_log()
             .iter()
-            .any(|l| l.contains("privileged command exec"))
+            .any(|l| l.starts_with("Server tried to send invalid command:\"exec evil.cfg"))
     );
     // The user runs it freely.
     conn.execute_local("exec mine.cfg");
     assert_eq!(conn.take_shell_commands()[0].name, "exec");
+}
+
+#[test]
+fn gap_106_cl_filterstuffcmd_0_runs_every_command_but_the_retail_deny_list() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    assert_eq!(conn.cvars().string("cl_filterstuffcmd"), "0");
+    // The shell-owned `speak`, `spk`, `slot10` ... reach the shell instead of being forwarded.
+    let text = "echo hi; speak \"fvox/hello\"; spk \"vox/x\"; play ambience/a.wav; \
+                stopsound; slot10; chooseteam; menuselect 1; jointeam 2; joinclass 3\n";
+    let reply = exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, text)),
+    );
+    let shell: Vec<String> = conn
+        .take_shell_commands()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(shell, ["speak", "spk", "play", "stopsound", "slot10"]);
+    // The game DLL's own commands go to the server.
+    let cmds = string_cmds(&reply);
+    for want in ["chooseteam", "menuselect 1", "jointeam 2", "joinclass 3"] {
+        assert!(cmds.contains(&want.to_string()), "{want}: {cmds:?}");
+    }
+    assert!(!cmds.iter().any(|c| c.starts_with("spk") || c.starts_with("speak")));
+    // Cvars of every family are the server's to set at filter 0 ...
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "cl_lw 0; name renamed\n")),
+    );
+    assert_eq!(conn.cvars().string("cl_lw"), "0");
+    assert_eq!(conn.cvars().string("name"), "renamed");
+    // ... but the deny list refuses the whole text.
+    for bad in ["quit", "unbindall", "bind k kill", "motd_write x", "connect 1.2.3.4"] {
+        exchange(
+            &mut server,
+            &mut conn,
+            &mut now,
+            &msg(|w| write_svc_stufftext(w, &format!("echo before; {bad}\n"))),
+        );
+        assert!(
+            conn.console_log().iter().any(|l| l.contains(&format!("invalid command:\"echo before; {bad}"))),
+            "{bad}"
+        );
+    }
+    assert!(!conn.console_log().iter().any(|l| l == "before"));
+}
+
+#[test]
+fn gap_106_filter_above_zero_refuses_filtered_prefixes_and_words() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    conn.set_cvar("cl_filterstuffcmd", "1");
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "echo ok; cl_lw 0\n")),
+    );
+    assert_eq!(conn.cvars().string("cl_lw"), "1");
+    assert!(
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("invalid command:\"echo ok; cl_lw 0"))
+    );
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "echo fine\n")),
+    );
+    assert!(conn.console_log().iter().any(|l| l == "fine"));
+}
+
+#[test]
+fn gap_106_stuffed_alias_runs_before_commands_and_wait_defers_the_rest() {
+    let (mut server, mut conn) = new_pair(config());
+    let mut now = handshake(&mut server, &mut conn);
+    conn.set_aliases([("greet", "echo one; wait; echo two\n"), ("+duckjump", "echo down\n")]);
+    exchange(
+        &mut server,
+        &mut conn,
+        &mut now,
+        &msg(|w| write_svc_stufftext(w, "greet; echo three; +duckjump\n")),
+    );
+    let seen = |conn: &Connection<LoopbackEndpoint>| -> Vec<String> {
+        conn.console_log()
+            .iter()
+            .filter(|l| ["one", "two", "three", "down"].contains(&l.as_str()))
+            .cloned()
+            .collect()
+    };
+    // `wait` ends this frame's buffer: everything after it runs on the next pump.
+    assert_eq!(seen(&conn), ["one"]);
+    exchange(&mut server, &mut conn, &mut now, &msg(|_| {}));
+    assert_eq!(seen(&conn), ["one", "two", "three", "down"]);
+    // An alias that calls itself stops at the depth guard instead of looping forever.
+    conn.set_aliases([("loop", "echo again; loop\n")]);
+    conn.execute_local("loop");
+    assert!(conn.console_log().iter().any(|l| l.contains("nests too deeply")));
 }
 
 #[test]
@@ -618,7 +725,7 @@ fn stufftext_runs_allowed_commands_only() {
     conn.register_command("spk", CMD_STUFFTEXT_OK);
     let mut now = handshake(&mut server, &mut conn);
 
-    let text = "echo hello; spk \"vox/ready\"; say_team hi; quit; cl_lw 0; name stolen; \
+    let text = "echo hello; spk \"vox/ready\"; say_team hi; name stolen; \
                 setinfo evil 1; fullserverinfo \"\\\\hostname\\\\x\"; sv_gravity 800\n";
     let reply = exchange(
         &mut server,
@@ -636,55 +743,29 @@ fn stufftext_runs_allowed_commands_only() {
     let cmds = string_cmds(&reply);
     assert!(cmds.contains(&"say_team hi".to_string()), "{cmds:?}");
     assert!(cmds.contains(&"sv_gravity 800".to_string()), "{cmds:?}");
-    // Restricted and filtered commands and cvars did nothing.
-    assert!(
-        !cmds
-            .iter()
-            .any(|c| c.contains("quit") || c.contains("evil"))
-    );
-    assert_eq!(conn.cvars().string("cl_lw"), "1");
-    assert_eq!(conn.cvars().string("name"), "core");
+    // `cl_filterstuffcmd 0`: a plain cvar is the server's to set; a privileged command is not.
+    assert_eq!(conn.cvars().string("name"), "stolen");
     assert!(conn.userinfo().get("evil").is_none());
     let log: Vec<&String> = conn.console_log().iter().collect();
-    assert!(
-        log.iter().any(|l| l.contains("privileged command quit")),
-        "{log:?}"
-    );
-    assert!(
-        log.iter()
-            .any(|l| l.contains("cl_lw is a privileged variable")),
-        "{log:?}"
-    );
-    assert!(
-        log.iter()
-            .any(|l| l.contains("name is a privileged variable")),
-        "{log:?}"
-    );
     assert!(
         log.iter().any(|l| l.contains("privileged command setinfo")),
         "{log:?}"
     );
     assert_eq!(conn.full_server_info(), "\\hostname\\x");
 
-    // With the filter off the filterable cvar goes through; privileged things still do not.
-    conn.set_cvar("cl_filterstuffcmd", "0");
+    // The deny list refuses `quit` and the text around it.
     let reply = exchange(
         &mut server,
         &mut conn,
         &mut now,
-        &msg(|w| write_svc_stufftext(w, "name renamed; cl_lw 0; quit\n")),
+        &msg(|w| write_svc_stufftext(w, "cl_lw 0; quit\n")),
     );
-    assert_eq!(conn.cvars().string("name"), "renamed");
-    assert_eq!(conn.cvars().string("cl_lw"), "0");
-    // The userinfo cvars told the server.
-    let cmds = string_cmds(&reply);
+    assert_eq!(conn.cvars().string("cl_lw"), "1");
+    assert!(!string_cmds(&reply).iter().any(|c| c.contains("quit")));
     assert!(
-        cmds.contains(&"setinfo \"name\" \"renamed\"\n".to_string()),
-        "{cmds:?}"
-    );
-    assert!(
-        cmds.contains(&"setinfo \"cl_lw\" \"0\"\n".to_string()),
-        "{cmds:?}"
+        conn.console_log()
+            .iter()
+            .any(|l| l.contains("invalid command:\"cl_lw 0; quit"))
     );
     assert!(conn.take_shell_commands().is_empty());
 }
@@ -727,7 +808,7 @@ fn server_prints_and_cvar_queries_are_answered() {
     assert_eq!(answers[2], &cvar2(79, "no_such_cvar", "Bad CVAR request"));
     assert_eq!(
         answers[3],
-        &ClcMessage::CvarValue("1.1.2.2/Stdio,48,10211".to_string())
+        &ClcMessage::CvarValue("1.1.2.2/Stdio,48,10210".to_string())
     );
 }
 
@@ -896,22 +977,16 @@ fn slowhack_defense_blocks_exec_director_and_restricted_cmds() {
     let reply = exchange(&mut server, &mut conn, &mut now, &pkt);
     assert!(string_cmds(&reply).is_empty());
     assert_eq!(conn.cvars().string("rate"), "30000");
-    assert!(conn.console_log().iter().any(|l| l == "safe_ok"));
-    assert!(
-        conn.console_log()
-            .iter()
-            .any(|l| l.contains("privileged command bind"))
-    );
-    assert!(
-        conn.console_log()
-            .iter()
-            .any(|l| l.contains("privileged command unbindall"))
-    );
-    assert!(
-        conn.console_log()
-            .iter()
-            .any(|l| l.contains("rate is a privileged") || l.contains("filter"))
-    );
+    // The deny list drops both texts whole: nothing of them ran, not even the harmless echo.
+    assert!(!conn.console_log().iter().any(|l| l == "safe_ok"));
+    for text in ["unbindall; rate 1000; echo safe_ok", "bind k kill; motd_write pwn"] {
+        assert!(
+            conn.console_log()
+                .iter()
+                .any(|l| l.contains(&format!("invalid command:\"{text}"))),
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -199,6 +199,8 @@ pub struct ViewInputs {
     pub right_hand: bool,
     /// `r_drawviewmodel`.
     pub draw_viewmodel: bool,
+    /// `CL_IsThirdPerson`: the camera is behind the player, who is drawn (with the `p_` weapon).
+    pub third_person: bool,
     /// The fov when the server does not send one.
     pub default_fov: f32,
     pub viewmodel_fov: f32,
@@ -241,6 +243,7 @@ impl Default for ViewInputs {
             frametime: 0.016,
             right_hand: true,
             draw_viewmodel: true,
+            third_person: false,
             default_fov: 90.0,
             viewmodel_fov: 90.0,
             cl_bob: 0.01,
@@ -308,8 +311,10 @@ pub struct FrameView {
     pub fov: f32,
     pub bob: f32,
     pub roll_deg: f32,
-    pub shake_angles: Vec3,
-    pub shake_z: f32,
+    /// `pfnApplyShake`: added to the view origin.
+    pub shake_origin: Vec3,
+    /// `pfnApplyShake`: added to the view roll (degrees).
+    pub shake_roll: f32,
     pub viewmodel_lag: Vec3,
     pub underwater_tint: Option<[f32; 4]>,
     pub underwater_fov_delta: f32,
@@ -368,8 +373,8 @@ impl Default for FrameView {
             fov: 90.0,
             bob: 0.0,
             roll_deg: 0.0,
-            shake_angles: Vec3::ZERO,
-            shake_z: 0.0,
+            shake_origin: Vec3::ZERO,
+            shake_roll: 0.0,
             viewmodel_lag: Vec3::ZERO,
             underwater_tint: None,
             underwater_fov_delta: 0.0,
@@ -2241,10 +2246,11 @@ impl ViewBuilder {
                 if Some(e.number) == non_local_view_ent {
                     continue;
                 }
-            } else if e.local_player
-                || Some(e.number) == local_number
-                || (obs_in_eye && e.number == u16::from(observed_target))
-            {
+            } else if own_entity_hidden(
+                inputs.third_person,
+                e.local_player || Some(e.number) == local_number,
+                obs_in_eye && e.number == u16::from(observed_target),
+            ) {
                 continue;
             }
             let eff = e.state.effects;
@@ -2567,7 +2573,7 @@ impl ViewBuilder {
                 inputs.cl_rollspeed,
             )
         };
-        let (shake_angles, shake_z) = calc_screen_shake(fx.hud.screen_shake.as_ref(), now);
+        let (shake_origin, shake_roll) = calc_screen_shake(&fx.hud.screen_shake);
         let viewmodel_lag = if using_view_entity {
             Vec3::ZERO
         } else {
@@ -2582,8 +2588,8 @@ impl ViewBuilder {
         out.fov = fov;
         out.bob = bob;
         out.roll_deg = roll_deg;
-        out.shake_angles = shake_angles;
-        out.shake_z = shake_z;
+        out.shake_origin = shake_origin;
+        out.shake_roll = shake_roll;
         out.viewmodel_lag = viewmodel_lag;
         out.underwater_tint = underwater_tint;
         out.underwater_fov_delta = underwater_fov_delta;
@@ -4081,6 +4087,7 @@ impl ViewBuilder {
         // Hide the viewmodel at sniper scope zoom tiers (<= 40 deg), keeping AUG/SG552 (55 deg).
         if !alive
             || !inputs.draw_viewmodel
+            || inputs.third_person
             || viewmodel_index <= 0
             || fov <= 40.0
             || self.vm_path_scratch.is_empty()
@@ -4146,6 +4153,12 @@ fn is_shadow_eligible(
     is_hostage && !(e.state.solid == 0 && e.state.movetype != 0)
 }
 
+/// The engine draws the local player's own model only while `CL_IsThirdPerson` (client.dll
+/// `0x1005a390`) is true; the observed player of `OBS_IN_EYE` is never drawn.
+fn own_entity_hidden(third_person: bool, is_local: bool, observed_in_eye: bool) -> bool {
+    (!third_person && is_local) || observed_in_eye
+}
+
 fn surface_material_to_char(mat: SurfaceMaterial) -> u8 {
     match mat {
         SurfaceMaterial::Metal => CHAR_TEX_METAL,
@@ -4204,6 +4217,14 @@ mod tests {
 ");
         rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
         rec.finish().unwrap()
+    }
+
+    #[test]
+    fn gap_156_third_person_draws_the_local_player_model() {
+        assert!(own_entity_hidden(false, true, false));
+        assert!(!own_entity_hidden(true, true, false));
+        assert!(!own_entity_hidden(false, false, false));
+        assert!(own_entity_hidden(true, false, true));
     }
 
     #[test]

@@ -262,6 +262,32 @@ pub struct TempEnt {
     pub client_entity: u16,
     /// Vertical offset for `FTENT_PLYRATTACHMENT`.
     pub attachment_offset_z: f32,
+    /// A ParticleMan smoke grenade puff (`CPartSmokeGrenade`): moved and faded by its own
+    /// retail think instead of the generic temp entity motion.
+    pub smoke: Option<SmokePuff>,
+}
+
+/// The state of one `CPartSmokeGrenade` puff (client.dll `0x1006a0c0` creates it, `0x1006a540`
+/// is its think; particleman.dll `0x100036b0` moves it). Field names carry the object offsets
+/// of the original.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmokePuff {
+    /// `a7`: a stationary puff of the second ring (`+276`): lives 30 s instead of 20 s.
+    pub stationary: bool,
+    /// `a8` (`+277`): this puff spawns the second ring when it first thinks after its burst.
+    pub spawns_ring: bool,
+    /// Where the cloud was created (`+280`).
+    pub origin0: Vec3,
+    /// `+72`: the time of the next velocity damping, `0` when done.
+    pub trigger: f64,
+    /// `+278`: the burst phase is over.
+    pub damped: bool,
+    /// `+44`: the brightness / opacity of the puff, 0 to 255.
+    pub alpha: f32,
+    /// `+52`: the time the fade-out is measured from (the creation time).
+    pub start: f64,
+    /// `+56`: when the puff dies.
+    pub die: f64,
 }
 
 impl TempEnt {
@@ -297,6 +323,7 @@ impl TempEnt {
             hit_sound: bounce::NONE,
             late_fade: None,
             round_scoped: false,
+            smoke: None,
             bounces: 0,
             last_hit_sound: f64::NEG_INFINITY,
             client_entity: 0,
@@ -565,6 +592,8 @@ pub struct TempEnts {
     pub overflows: u32,
     /// Recipes skipped because the server named a model it never precached.
     pub missing_models: u32,
+    /// The smoke settings of the last burst, for the second ring a puff spawns later.
+    smoke_cfg: SmokeCloudConfig,
 }
 
 impl Default for TempEnts {
@@ -587,6 +616,7 @@ impl TempEnts {
         Self {
             active: Vec::new(),
             capacity,
+            smoke_cfg: SmokeCloudConfig::default(),
             effects: VecDeque::new(),
             overflows: 0,
             missing_models: 0,
@@ -909,7 +939,11 @@ impl TempEnts {
         self.spawn_smoke_clouds_ex(origin, SmokeCloudConfig::default(), world, rng, now);
     }
 
-    /// Extended smoke cloud spawner honoring `max_smokepuffs`, `fastsprites`, and `light_smoke`.
+    /// The detonation burst of a smoke grenade (`events/createsmoke.sc` with `iparam2 == 1`,
+    /// client.dll `0x10001410`): 18 `CPartSmokeGrenade` puffs thrown outward - two rings of 8 at
+    /// `forward * 375 + up * 165` and `forward * 375 + up * 265`, then one each at yaw 45 and 270
+    /// with `up * 120` (the yaw 270 one also spawns the stationary second ring, see
+    /// [`SmokePuff`]). `max_smokepuffs` caps the pool as before.
     pub fn spawn_smoke_clouds_ex(
         &mut self,
         origin: Vec3,
@@ -918,71 +952,104 @@ impl TempEnts {
         rng: &mut FxRandom,
         now: f64,
     ) {
-        let target_count = match cfg.fastsprites {
-            0 => 20usize,
-            1 => 10usize,
-            _ => 5usize,
-        };
-        let active_puffs = self.active_smoke_puff_count();
-        let budget = cfg.max_smokepuffs.saturating_sub(active_puffs);
-        let spawn_count = target_count.min(budget);
-        if spawn_count == 0 {
-            return;
+        self.smoke_cfg = cfg;
+        let mut launches: Vec<(Vec3, bool)> = Vec::with_capacity(18);
+        for (up, count) in [(165.0f32, 8), (265.0, 8)] {
+            for i in 0..count {
+                let yaw = (i * 45) as f32;
+                let (sy, cy) = yaw.to_radians().sin_cos();
+                launches.push((Vec3::new(cy * 375.0, sy * 375.0, up), false));
+            }
         }
-        let base_scale = match cfg.fastsprites {
-            0 => 2.9,
-            1 => 3.6,
-            _ => 4.4,
-        };
-        let (grey_lo, grey_hi) = if cfg.light_smoke {
-            (160, 195)
-        } else {
-            (100, 145)
-        };
-        for i in 0..spawn_count {
-            let mut org = origin;
-            if i != 0 {
-                // Polar scatter across ~130u effective radius (center offset up to 85u plus
-                // ~45-60u billboard half-extent at scale ~2.9..3.2) for opaque multi-layer cover.
-                let angle = rng.float(0.0, std::f32::consts::TAU);
-                let dist = rng.float(15.0, 85.0);
-                org.x += angle.cos() * dist;
-                org.y += angle.sin() * dist;
-                org.z += rng.float(18.0, 58.0);
-            } else {
-                org.z += 30.0;
-            }
-            let c = rng.long(grey_lo, grey_hi) as u8;
-            let grey = [c, c, c];
-            let velocity = Vec3::new(rng.float(-5.0, 5.0), rng.float(-5.0, 5.0), 0.0);
-            let Some(t) = self.alloc(org, ModelRef::Client(GAS_PUFF_SPRITE), world, now) else {
+        let (s45, c45) = 45f32.to_radians().sin_cos();
+        launches.push((Vec3::new(c45 * 375.0, s45 * 375.0, 120.0), false));
+        let (s270, c270) = 270f32.to_radians().sin_cos();
+        launches.push((Vec3::new(c270 * 375.0, s270 * 375.0, 120.0), true));
+        for (velocity, spawns_ring) in launches {
+            if !self.spawn_retail_puff(origin, velocity, false, spawns_ring, cfg, world, rng, now)
+            {
                 return;
-            };
-            if cfg.fastsprites >= 2 {
-                t.flags |= ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
-                t.frame = 0.0;
-                t.framerate = 0.0;
-            } else {
-                t.flags |= ftent::SPRANIMATELOOP | ftent::COLLIDEWORLD | ftent::CLIENTCUSTOM;
-                t.frame = rng.long(0, t.frame_max as i32) as f32;
-                t.framerate = if cfg.fastsprites == 0 { 2.0 } else { 0.0 };
             }
-            t.flags &= !ftent::NOMODEL;
-            t.die = now + 30.0;
-            // 25s hold at full opacity + 5s linear fadeout (255 / 5 = 51.0 per second).
-            t.late_fade = Some((now + 25.0, 51.0));
-            t.render_amt = 255.0;
-            t.base_render_amt = 255.0;
-            t.render_mode = RenderMode::TransAlpha;
-            t.render_color = grey;
-            t.scale = base_scale
-                + if cfg.fastsprites == 0 {
-                    rng.float(-0.25, 0.3)
-                } else {
-                    0.0
-                };
-            t.velocity = velocity;
-            t.round_scoped = true;
+        }
+    }
+
+    /// `sub_1006A0C0`: one `CPartSmokeGrenade`. Returns `false` when the pool or
+    /// `max_smokepuffs` is full.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_retail_puff(
+        &mut self,
+        origin: Vec3,
+        velocity: Vec3,
+        stationary: bool,
+        spawns_ring: bool,
+        cfg: SmokeCloudConfig,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+        now: f64,
+    ) -> bool {
+        if self.active_smoke_puff_count() >= cfg.max_smokepuffs {
+            return false;
+        }
+        // `RandomFloat( 175, 225 )` units wide; the sprite is 64 pixels.
+        let size = rng.float(175.0, 225.0);
+        let grey = rng.float(155.0, 175.0).clamp(0.0, 255.0) as u8;
+        let frame = rng.long(0, 1) as f32;
+        let life = if stationary { 30.0 } else { 20.0 };
+        let Some(t) = self.alloc(origin, ModelRef::Client(GAS_PUFF_SPRITE), world, now) else {
+            return false;
+        };
+        t.flags &= !ftent::NOMODEL;
+        t.frame = frame;
+        t.framerate = 0.0;
+        t.die = now + life + 60.0;
+        t.render_mode = RenderMode::TransAlpha;
+        t.render_amt = 190.0;
+        t.base_render_amt = 190.0;
+        t.render_color = [grey, grey, grey];
+        t.scale = size / 64.0;
+        t.velocity = velocity;
+        t.round_scoped = true;
+        t.smoke = Some(SmokePuff {
+            stationary,
+            spawns_ring,
+            origin0: origin,
+            trigger: if stationary { 0.0 } else { now + 0.001 },
+            damped: false,
+            alpha: 190.0,
+            start: now,
+            die: now + life,
+        });
+        true
+    }
+
+    /// `sub_10069c50`: the second ring of 19 stationary puffs around the detonation point.
+    fn spawn_smoke_second_ring(
+        &mut self,
+        origin: Vec3,
+        cfg: SmokeCloudConfig,
+        world: &dyn FxWorld,
+        rng: &mut FxRandom,
+        now: f64,
+    ) {
+        let mut spots: Vec<Vec3> = Vec::with_capacity(19);
+        for i in 0..8 {
+            let (sy, cy) = ((i * 45) as f32).to_radians().sin_cos();
+            let r = rng.float(90.0, 110.0);
+            spots.push(origin + Vec3::new(cy * r, sy * r, 45.0));
+        }
+        for i in 0..8 {
+            let (sy, cy) = ((i * 45) as f32).to_radians().sin_cos();
+            spots.push(origin + Vec3::new(cy * 90.0, sy * 90.0, 60.0));
+        }
+        let (s45, c45) = 45f32.to_radians().sin_cos();
+        spots.push(origin + Vec3::new(c45 * 45.0, s45 * 45.0, 55.0));
+        let (s270, c270) = 270f32.to_radians().sin_cos();
+        spots.push(origin + Vec3::new(c270 * 45.0, s270 * 45.0, 55.0));
+        spots.push(origin);
+        for spot in spots {
+            if !self.spawn_retail_puff(spot, Vec3::ZERO, true, false, cfg, world, rng, now) {
+                return;
+            }
         }
     }
 
@@ -2319,7 +2386,11 @@ impl TempEnts {
         };
         let gravity = if gravity.is_finite() { gravity } else { 800.0 };
         let mut emitted: Vec<RenderEffect> = Vec::new();
+        let mut second_rings: Vec<Vec3> = Vec::new();
         self.active.retain_mut(|t| {
+            if t.smoke.is_some() {
+                return smoke_think(t, time, dt, world, &mut second_rings);
+            }
             if !t.has(ftent::PERSIST) && t.die < time {
                 return false;
             }
@@ -2359,7 +2430,68 @@ impl TempEnts {
         for fx in emitted {
             self.push_effect(fx);
         }
+        for origin in second_rings {
+            self.spawn_smoke_second_ring(origin, self.smoke_cfg, world, rng, time);
+        }
     }
+}
+
+/// The `0.6` of particleman.dll `0x10003840` (a puff that hit the world keeps this much speed).
+const SMOKE_HIT_SPEED_KEEP: f32 = 0.6;
+
+/// One frame of a `CPartSmokeGrenade`: client.dll `0x1006a540` (think) and particleman.dll
+/// `0x100036b0` (motion) / `0x10003840` (world hit). Returns whether the puff lives on.
+fn smoke_think(
+    t: &mut TempEnt,
+    now: f64,
+    dt: f32,
+    world: &dyn FxWorld,
+    second_rings: &mut Vec<Vec3>,
+) -> bool {
+    let Some(mut s) = t.smoke.take() else {
+        return true;
+    };
+    // Motion: `origin += velocity * dt` (the puff has no gravity). A hit with the world keeps
+    // 0.6 of the speed, stops a slow puff and reflects the rest at half strength.
+    if t.velocity != Vec3::ZERO && dt > 0.0 {
+        let target = t.origin + t.velocity * dt;
+        match world.trace_line(t.origin, target) {
+            Some(hit) if hit.fraction < 1.0 => {
+                t.origin = hit.end;
+                t.velocity *= SMOKE_HIT_SPEED_KEEP;
+                if t.velocity.length() < 10.0 {
+                    t.velocity = Vec3::ZERO;
+                } else {
+                    let d = t.velocity.dot(hit.normal) * -2.0;
+                    t.velocity = (t.velocity + hit.normal * d) * 0.5;
+                }
+            }
+            _ => t.origin = target,
+        }
+    }
+    // The think proper. The brightness only ever falls in the last 5 s: `+48` stays -1 so the
+    // growth branch of the original never runs.
+    if (s.die - now) <= 5.0 && s.alpha > 0.0 {
+        s.alpha -= ((now - s.start) as f32) * 0.1;
+    }
+    if s.alpha <= 0.0 {
+        return false;
+    }
+    if s.trigger != 0.0 && now >= s.trigger && !s.damped {
+        s.damped = true;
+        s.trigger = now + 0.2;
+        if s.spawns_ring {
+            second_rings.push(s.origin0);
+        }
+    }
+    if s.trigger != 0.0 && now >= s.trigger && s.damped {
+        s.trigger = 0.0;
+        t.velocity *= 0.035;
+    }
+    t.render_amt = s.alpha;
+    t.base_render_amt = s.alpha;
+    t.smoke = Some(s);
+    true
 }
 
 /// Seconds before `die` over which `FTENT_FADEOUT` ramps the opacity to 0 (ours).
@@ -3157,102 +3289,123 @@ mod tests {
     }
 
     #[test]
-    fn smoke_clouds_live_30_seconds_and_go_with_the_round() {
-        let world = NoWorld;
+    fn gap_118_smoke_puffs_go_with_the_round() {
         let mut ents = TempEnts::default();
         let mut rng = FxRandom::new(6);
-        ents.spawn_smoke_clouds(Vec3::new(10.0, 20.0, 0.0), &world, &mut rng, 100.0);
-        assert_eq!(ents.active().len(), 20);
-        assert_eq!(ents.active()[0].origin, Vec3::new(10.0, 20.0, 30.0));
-        assert!(
-            ents.active()
-                .iter()
-                .all(|t| t.die == 130.0 && t.round_scoped)
-        );
-        assert!(
-            ents.active()
-                .iter()
-                .all(|t| t.late_fade == Some((125.0, 51.0)))
-        );
-        assert!(ents.active().iter().all(|t| {
-            t.render_mode == RenderMode::TransAlpha
-                && t.render_color[0] <= 150
-                && t.model == ModelRef::Client(GAS_PUFF_SPRITE)
-        }));
-        let mut sounds = SoundQueue::default();
-        ents.update(clock(124.0), &world, &mut rng, &mut sounds);
-        assert_eq!(ents.active().len(), 20);
-        assert!(
-            ents.active()
-                .iter()
-                .all(|t| (t.render_amt - 255.0).abs() < 1e-4)
-        );
-        // Fade window: 25s..30s -> at 127.5s (~2.5s into fade), alpha is roughly half.
-        ents.update(
-            TempEntClock {
-                time: 127.5,
-                frametime: 2.5,
-                gravity: 800.0,
-            },
-            &world,
-            &mut rng,
-            &mut sounds,
-        );
-        assert!(
-            ents.active()
-                .iter()
-                .all(|t| t.render_amt > 100.0 && t.render_amt < 150.0)
-        );
+        ents.spawn_smoke_clouds(Vec3::new(10.0, 20.0, 0.0), &NoWorld, &mut rng, 100.0);
+        assert_eq!(ents.active().len(), 18);
+        assert!(ents.active().iter().all(|t| t.round_scoped));
         ents.clear_round();
         assert!(ents.active().is_empty());
     }
 
     #[test]
-    fn smoke_clouds_honor_max_smokepuffs_and_fastsprites() {
+    fn gap_118_smoke_burst_throws_18_retail_puffs_and_honors_max_smokepuffs() {
         let world = NoWorld;
         let mut rng = FxRandom::new(9);
         let mut ents = TempEnts::default();
-        ents.spawn_smoke_clouds_ex(
+        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &world, &mut rng, 10.0);
+        let puffs: Vec<&TempEnt> = ents.active().iter().filter(|t| t.smoke.is_some()).collect();
+        assert_eq!(puffs.len(), 18);
+        // 8 outward at up 165, 8 at up 265, then yaw 45 and 270 at up 120; horizontal speed 375.
+        let ups: Vec<i32> = puffs.iter().map(|t| t.velocity.z as i32).collect();
+        assert_eq!(&ups[..8], &[165; 8]);
+        assert_eq!(&ups[8..16], &[265; 8]);
+        assert_eq!(&ups[16..], &[120, 120]);
+        for t in &puffs {
+            let h = (t.velocity.x * t.velocity.x + t.velocity.y * t.velocity.y).sqrt();
+            assert!((h - 375.0).abs() < 0.01, "{h}");
+            assert!((155..=175).contains(&t.render_color[0]));
+            assert_eq!(t.render_color[0], t.render_color[2]);
+            // `RandomFloat(175, 225)` units wide, the sprite is 64 pixels.
+            assert!((175.0 / 64.0..=225.0 / 64.0).contains(&t.scale), "{}", t.scale);
+            assert_eq!(t.render_amt, 190.0);
+        }
+        assert_eq!(puffs.iter().filter(|t| t.smoke.as_ref().unwrap().spawns_ring).count(), 1);
+
+        let mut capped = TempEnts::default();
+        capped.spawn_smoke_clouds_ex(
             Vec3::ZERO,
             SmokeCloudConfig {
-                light_smoke: false,
                 max_smokepuffs: 7,
-                fastsprites: 0,
+                ..SmokeCloudConfig::default()
             },
             &world,
             &mut rng,
             10.0,
         );
-        assert_eq!(ents.active_smoke_puff_count(), 7);
+        assert_eq!(capped.active_smoke_puff_count(), 7);
+    }
 
-        let mut fast1 = TempEnts::default();
-        fast1.spawn_smoke_clouds_ex(
-            Vec3::ZERO,
-            SmokeCloudConfig {
-                light_smoke: false,
-                max_smokepuffs: 120,
-                fastsprites: 1,
+    fn gap_118_step(ents: &mut TempEnts, rng: &mut FxRandom, t: f64, dt: f32) {
+        let mut sounds = SoundQueue::default();
+        ents.update(
+            TempEntClock {
+                time: t,
+                frametime: dt,
+                gravity: 800.0,
             },
-            &world,
-            &mut rng,
-            10.0,
+            &NoWorld,
+            rng,
+            &mut sounds,
         );
-        assert_eq!(fast1.active_smoke_puff_count(), 10);
+    }
 
-        let mut fast2 = TempEnts::default();
-        fast2.spawn_smoke_clouds_ex(
-            Vec3::ZERO,
-            SmokeCloudConfig {
-                light_smoke: true,
-                max_smokepuffs: 120,
-                fastsprites: 2,
-            },
-            &world,
-            &mut rng,
-            10.0,
-        );
-        assert_eq!(fast2.active_smoke_puff_count(), 5);
-        assert!(fast2.active().iter().all(|t| t.render_color[0] >= 160));
+    #[test]
+    fn gap_118_puffs_burst_out_then_slow_to_3_5_percent_and_the_flagged_one_adds_19_more() {
+        let mut rng = FxRandom::new(3);
+        let mut ents = TempEnts::default();
+        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &NoWorld, &mut rng, 10.0);
+        // First think (`+72 = now + 0.001`): the burst phase starts and the flagged puff
+        // spawns the stationary second ring.
+        gap_118_step(&mut ents, &mut rng, 10.01, 0.01);
+        assert_eq!(ents.active_smoke_puff_count(), 18 + 19);
+        let ring: Vec<&TempEnt> = ents
+            .active()
+            .iter()
+            .filter(|t| t.smoke.as_ref().is_some_and(|s| s.stationary))
+            .collect();
+        assert_eq!(ring.len(), 19);
+        assert!(ring.iter().all(|t| t.velocity == Vec3::ZERO));
+        assert!(ring.iter().any(|t| t.origin == Vec3::ZERO), "the centre puff");
+        assert!(ring.iter().filter(|t| (t.origin.z - 45.0).abs() < 1e-3).count() == 8);
+        // 0.2 s later every burst puff keeps 3.5% of its velocity.
+        gap_118_step(&mut ents, &mut rng, 10.25, 0.24);
+        let burst: Vec<&TempEnt> = ents
+            .active()
+            .iter()
+            .filter(|t| t.smoke.as_ref().is_some_and(|s| !s.stationary))
+            .collect();
+        assert_eq!(burst.len(), 18);
+        let h = burst[0].velocity.length();
+        assert!(h < 0.035 * 700.0 && h > 0.035 * 300.0, "{h}");
+        // They moved far from the origin during the burst.
+        assert!(burst.iter().any(|t| t.origin.length() > 40.0));
+    }
+
+    #[test]
+    fn gap_118_puffs_live_20s_and_30s_fading_in_the_last_5s() {
+        let mut rng = FxRandom::new(4);
+        let mut ents = TempEnts::default();
+        ents.spawn_smoke_clouds_ex(Vec3::ZERO, SmokeCloudConfig::default(), &NoWorld, &mut rng, 0.0);
+        let mut t = 0.0;
+        while t < 14.9 {
+            t += 0.1;
+            gap_118_step(&mut ents, &mut rng, t, 0.1);
+        }
+        assert!(ents.active().iter().all(|e| e.render_amt == 190.0), "no fade before the last 5 s");
+        while t < 20.5 {
+            t += 0.05;
+            gap_118_step(&mut ents, &mut rng, t, 0.05);
+        }
+        // The 20 s burst puffs are gone, the 30 s ring puffs are still full.
+        assert!(ents.active().iter().all(|e| e.smoke.as_ref().unwrap().stationary));
+        assert_eq!(ents.active_smoke_puff_count(), 19);
+        while t < 31.0 {
+            t += 0.05;
+            gap_118_step(&mut ents, &mut rng, t, 0.05);
+        }
+        assert_eq!(ents.active_smoke_puff_count(), 0);
     }
 
     #[test]

@@ -358,6 +358,23 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Maximum downward pitch angle in degrees",
     );
 
+    // Third-person camera (client.dll registration at 0x10059790: cvar names and defaults).
+    for (name, value) in [
+        ("cam_command", "0"),
+        ("cam_snapto", "0"),
+        ("cam_idealyaw", "90"),
+        ("cam_idealpitch", "0"),
+        ("cam_idealdist", "64"),
+        ("c_maxpitch", "90.0"),
+        ("c_minpitch", "0.0"),
+        ("c_maxyaw", "135.0"),
+        ("c_minyaw", "-135.0"),
+        ("c_maxdistance", "200.0"),
+        ("c_mindistance", "30.0"),
+    ] {
+        reg.register(name, value, CVarFlags::NONE, "Third-person camera setting");
+    }
+
     // Video / Renderer (GoldSrc look; Xash3D FWGS `gamma.c` & retail `cstrike/config.cfg`)
     reg.register(
         "fps_max",
