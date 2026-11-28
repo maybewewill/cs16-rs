@@ -76,7 +76,7 @@ use cs_client::ui::vgui2::{
 };
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
-    draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
+    draw_ljstats, draw_net_graph_with_telemetry_held, draw_r_speeds, draw_showkeys, draw_showpos,
     draw_showspeed, draw_top_left_console_overlays, should_draw_dynamic_crosshair,
 };
 use cs_client::view::{FrameView, ViewInputs, ViewStats};
@@ -4347,25 +4347,28 @@ impl Cs16App {
                     self.lj_tracker.invalidate();
                 }
             }
+            let graph_held = self.input_state.active_actions.contains("graph");
             if self
                 .session
                 .with_net_graph(|ng| {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         &rt.egui_ctx,
                         &self.cvars,
                         &telemetry,
                         Some(ng),
                         self.palette,
+                        graph_held,
                     );
                 })
                 .is_none()
             {
-                draw_net_graph_with_telemetry(
+                draw_net_graph_with_telemetry_held(
                     &rt.egui_ctx,
                     &self.cvars,
                     &telemetry,
                     None,
                     self.palette,
+                    graph_held,
                 );
             }
             if show_scores {

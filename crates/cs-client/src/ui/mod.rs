@@ -564,6 +564,13 @@ pub fn draw_net_graph(
     draw_net_graph_with_telemetry(ctx, cvars, t, None, palette);
 }
 
+/// Effective `net_graph` display mode: honours `net_graph` cvar, or forces mode `2` while
+/// `+graph` is held and `net_graph == 0` (retail `SCR_DrawNetGraph` / `in_graph`).
+pub fn effective_net_graph_mode(cvars: &CVarRegistry, graph_held: bool) -> i32 {
+    let mode = cvars.get_i32("net_graph");
+    if mode <= 0 && graph_held { 2 } else { mode }
+}
+
 /// Draw authentic GoldSrc `net_graph 1/2/3` ported from Xash3D FWGS
 /// `engine/client/cl_netgraph.c` (`SCR_DrawNetGraph`, `NetGraph_DrawTimes`,
 /// `NetGraph_DrawDataUsage`, `NetGraph_DrawHatches`, `NetGraph_DrawTextFields`, read 2026-11-25).
@@ -574,8 +581,20 @@ pub fn draw_net_graph_with_telemetry(
     net: Option<&NetGraphTelemetry>,
     palette: VguiPalette,
 ) {
+    draw_net_graph_with_telemetry_held(ctx, cvars, t, net, palette, false);
+}
+
+/// [`draw_net_graph_with_telemetry`] with `+graph` hold state (`in_graph`).
+pub fn draw_net_graph_with_telemetry_held(
+    ctx: &egui::Context,
+    cvars: &CVarRegistry,
+    t: &FrameTelemetry<'_>,
+    net: Option<&NetGraphTelemetry>,
+    palette: VguiPalette,
+    graph_held: bool,
+) {
     let _ = palette;
-    let mode = cvars.get_i32("net_graph");
+    let mode = effective_net_graph_mode(cvars, graph_held);
     if mode <= 0 {
         return;
     }
@@ -1192,5 +1211,45 @@ mod tests {
         cvars.set("cl_showpos", "0");
         cvars.set("r_speeds", "1");
         assert!(run(&cvars) > 0);
+    }
+
+    #[test]
+    fn gap_284_plus_graph_hold_forces_net_graph_mode_2_when_cvar_zero() {
+        let mut cvars = CVarRegistry::new_with_defaults();
+        cvars.set("net_graph", "0");
+        assert_eq!(effective_net_graph_mode(&cvars, false), 0);
+        assert_eq!(effective_net_graph_mode(&cvars, true), 2);
+        cvars.set("net_graph", "3");
+        assert_eq!(effective_net_graph_mode(&cvars, true), 3);
+
+        cvars.set("net_graph", "0");
+        let t = FrameTelemetry {
+            fps: 100.0,
+            frame_ms: 10.0,
+            map_name: "de_dust2",
+            pos: [0.0; 3],
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            speed: 0.0,
+            draw_calls: 1,
+            triangles: 10,
+        };
+        let ctx = egui::Context::default();
+        let palette = VguiPalette::from(cs_assets::scheme::VguiColors::default());
+        let run = |held: bool| -> usize {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1024.0, 768.0),
+                )),
+                ..Default::default()
+            });
+            draw_net_graph_with_telemetry_held(&ctx, &cvars, &t, None, palette, held);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        assert_eq!(run(false), 0, "net_graph 0 without +graph draws nothing");
+        assert!(run(true) > 0, "+graph held with net_graph 0 renders net_graph mode 2");
     }
 }

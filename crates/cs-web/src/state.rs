@@ -57,7 +57,7 @@ use cs_client::ui::vgui_theme::VguiPalette;
 use cs_client::ui::vgui2::VguiRuntime;
 use cs_client::ui::{
     CrosshairInputs, CrosshairState, FrameTelemetry, KeyDisplayState, draw_crosshair_vgui_dt,
-    draw_ljstats, draw_net_graph_with_telemetry, draw_r_speeds, draw_showkeys, draw_showpos,
+    draw_ljstats, draw_net_graph_with_telemetry_held, draw_r_speeds, draw_showkeys, draw_showpos,
     draw_showspeed, draw_top_left_console_overlays, should_draw_dynamic_crosshair,
 };
 use cs_client::view::{FrameView, MapFxWorld, ViewBuilder, ViewInputs};
@@ -4054,32 +4054,36 @@ impl WebClientState {
                 draw_showkeys(ctx, &self.cvars, &keys_disp);
                 self.step_ljstats_overlay(ctx, &keys_disp);
             }
+            let graph_held = self.input.actions.contains("graph");
             match &self.session {
                 SessionMode::Local { game, .. } => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         Some(game.connection().net_graph()),
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
                 SessionMode::Remote { conn, .. } => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         Some(conn.net_graph()),
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
                 SessionMode::Idle => {
-                    draw_net_graph_with_telemetry(
+                    draw_net_graph_with_telemetry_held(
                         ctx,
                         &self.cvars,
                         &telemetry,
                         None,
                         r.vgui_palette,
+                        graph_held,
                     );
                 }
             }
