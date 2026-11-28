@@ -292,19 +292,29 @@ pub struct SkyboxTextures {
 impl SkyboxTextures {
     pub fn load(vfs: &Vfs, skyname: &str) -> Self {
         let mut loaded = Vec::with_capacity(6);
-        let effective_name = if vfs.exists(&format!("gfx/env/{skyname}ft.tga")) {
+        // Retail `hw.dll` `R_LoadSkys` (0x10251740) formats only `gfx/env/%s%s.tga` and
+        // `gfx/env/%s%s.bmp` (no underscore variants): `.tga` is the OpenGL path, `.bmp` is what
+        // the software path probes first. A sky whose first face cannot be loaded falls back to
+        // "desert". Accept either extension per face so `.bmp`-only skies (Half-Life's and
+        // `cstrike/gfx/env/*.bmp`) render.
+        let has_face = |name: &str, suffix: &str| {
+            vfs.exists(&format!("gfx/env/{name}{suffix}.tga"))
+                || vfs.exists(&format!("gfx/env/{name}{suffix}.bmp"))
+        };
+        let effective_name = if has_face(skyname, "ft") {
             skyname
         } else {
             "desert"
         };
 
         for suffix in SKYBOX_SUFFIXES {
-            let path = format!("gfx/env/{effective_name}{suffix}.tga");
-            let img = vfs
-                .read_bytes(&path)
-                .ok()
-                .and_then(|bytes| {
-                    image::load_from_memory_with_format(&bytes, ImageFormat::Tga).ok()
+            let img = [("tga", ImageFormat::Tga), ("bmp", ImageFormat::Bmp)]
+                .into_iter()
+                .find_map(|(ext, fmt)| {
+                    let bytes = vfs
+                        .read_bytes(&format!("gfx/env/{effective_name}{suffix}.{ext}"))
+                        .ok()?;
+                    image::load_from_memory_with_format(&bytes, fmt).ok()
                 })
                 .map(|dyn_img| {
                     let rgba = dyn_img.to_rgba8();
@@ -1281,6 +1291,62 @@ fn parse_f32_prop(props: &HashMap<String, String>, key: &str, default: f32) -> f
 mod tests {
     use super::*;
     use crate::vgui_scripts::TitlesTable;
+
+    fn solid_bmp(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Bmp).unwrap();
+        out.into_inner()
+    }
+
+    fn solid_tga(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Tga).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn gap_249_bmp_only_skybox_loads_every_face() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/morningdew{s}.bmp"), solid_bmp(8, 8, [10, 20, 30])));
+        }
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "morningdew");
+        assert_eq!(sky.skyname, "morningdew");
+        for (i, f) in sky.faces.iter().enumerate() {
+            assert_eq!((f.width, f.height), (8, 8), "face {i} must be the BMP, not the 4x4 fallback");
+            assert_eq!(&f.rgba[..4], &[10, 20, 30, 255]);
+        }
+    }
+
+    #[test]
+    fn gap_249_tga_wins_over_bmp_and_mixed_faces_load() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/mix{s}.bmp"), solid_bmp(8, 8, [1, 2, 3])));
+        }
+        files.push(("gfx/env/mixft.tga".to_string(), solid_tga(16, 16, [200, 100, 50])));
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "mix");
+        // SKYBOX_SUFFIXES = rt bk lf ft up dn -> ft is index 3.
+        assert_eq!((sky.faces[3].width, sky.faces[3].rgba[0]), (16, 200));
+        assert_eq!((sky.faces[0].width, sky.faces[0].rgba[0]), (8, 1));
+    }
+
+    #[test]
+    fn gap_249_missing_sky_falls_back_to_desert_and_underscore_names_are_not_retail() {
+        let mut files = Vec::new();
+        for s in SKYBOX_SUFFIXES {
+            files.push((format!("gfx/env/desert{s}.bmp"), solid_bmp(4, 4, [9, 9, 9])));
+            // Retail hw.dll only formats `gfx/env/%s%s.{tga,bmp}`: `foo_ft` is never probed.
+            files.push((format!("gfx/env/foo_{s}.bmp"), solid_bmp(8, 8, [7, 7, 7])));
+        }
+        let vfs = Vfs::from_memory(files);
+        let sky = SkyboxTextures::load(&vfs, "foo");
+        assert_eq!(sky.skyname, "desert");
+    }
 
     #[test]
     fn parses_scheme_colors_borders_and_base_settings() {
