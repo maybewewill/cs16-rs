@@ -46,8 +46,7 @@
 //!   ported as a second call: the one at the end of `Killed` ([`crate::player`]) is the one
 //!   ported (the original's extra call is marked as probably unnecessary by its own TODO).
 //! - The `SVC_DIRECTOR` death event to `MSG_SPEC` (HLTV), the log lines (`UTIL_LogPrintf`),
-//!   `FireTargets("game_playerdie"/"game_playerkill")`, the vehicle driver as killer, the hints
-//!   (`#Hint_careful_around_teammates`, `#Hint_win_round_by_killing_enemy` are sent by
+//!   the hints (`#Hint_careful_around_teammates`, `#Hint_win_round_by_killing_enemy` are sent by
 //!   [`crate::money::killed_by`]),
 //!   the VIP kill reward and the decal timer are not ported.
 //! - `SCORE_STATUS_BOMB` and `SCORE_STATUS_VIP` come with the bomb and the VIP (2E); the
@@ -162,6 +161,18 @@ pub(crate) fn player_killed(
         .map(|k| eng.client_edict(k as u8))
         .or(attacker);
 
+    // Retail `CHalfLifeMultiplay::PlayerKilled` (`mp.dll 0x10089841..0x10089857`): always fire
+    // `"game_playerdie"` after `DeathNotice` and vehicle-driver resolution.
+    crate::targets::fire_targets(
+        g,
+        eng,
+        "game_playerdie",
+        Some(victim_edict),
+        Some(victim_edict),
+        crate::entity::UseType::Toggle,
+        0.0,
+    );
+
     let friendly_fire = killer.is_some_and(|k| {
         k != index && g.players[k].as_ref().map(|p| p.team) == Some(victim_team)
     });
@@ -200,6 +211,24 @@ pub(crate) fn player_killed(
     }
     // The money and the team kills (`AddAccount`, `m_iTeamKills`, `mp_autokick`).
     money::killed_by(g, eng, slot, killer_edict);
+
+    // Retail `CHalfLifeMultiplay::PlayerKilled` (`mp.dll 0x10089ad5..0x10089aee`): fire
+    // `"game_playerkill"` on any non-suicide player kill (including team kills and vehicle-driver
+    // kills), before `ScoreInfo`.
+    if let Some(k) = killer
+        && k != index
+    {
+        let k_edict = eng.client_edict(k as u8);
+        crate::targets::fire_targets(
+            g,
+            eng,
+            "game_playerkill",
+            Some(k_edict),
+            Some(k_edict),
+            crate::entity::UseType::Toggle,
+            0.0,
+        );
+    }
 
     // The scoreboard: the victim's line (`MSG_BROADCAST`, unreliable, in vanilla; `MSG_ALL` with
     // `REGAMEDLL_FIXES`), then the killer's if it is a player (`MSG_ALL`, reliable, always).
