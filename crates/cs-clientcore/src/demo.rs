@@ -510,7 +510,24 @@ pub struct DemoPlayer {
     timedemo_mode: bool,
     timedemo_frames: u64,
     timedemo_elapsed: f64,
-    force_hltv: bool,
+    /// `dem_forcehltv`: the demo plays as an HLTV (spectator) demo.
+    hltv: Option<HltvCamera>,
+}
+
+/// The spectator camera of a demo played in HLTV mode (`DemoPlayer.dll` forcehltv: the demo
+/// server is told to treat the demo as an HLTV one, so the viewer is a spectator).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HltvCamera {
+    /// `OBS_*` main mode: 1 chase locked, 2 chase free, 3 roaming, 4 in eye, 5 map free, 6 map chase.
+    pub mode: i32,
+    /// Entity number followed (0 until a player is chosen).
+    pub target: u16,
+}
+
+impl Default for HltvCamera {
+    fn default() -> Self {
+        Self { mode: 2, target: 0 }
+    }
 }
 
 fn make_fx_env<'a>(
@@ -586,7 +603,7 @@ impl DemoPlayer {
             timedemo_mode: false,
             timedemo_frames: 0,
             timedemo_elapsed: 0.0,
-            force_hltv: false,
+            hltv: None,
         };
 
         for f in &signon_frames {
@@ -615,13 +632,142 @@ impl DemoPlayer {
         }
     }
 
-    /// `dem_forcehltv`: the demo is shown as an HLTV demo whatever its header says.
+    /// Whether the demo plays in HLTV (spectator) mode.
     pub fn force_hltv(&self) -> bool {
-        self.force_hltv
+        self.hltv.is_some()
     }
 
+    /// `dem_forcehltv` as the demo loads: spectator camera (chase free) instead of the
+    /// recorded player's own view.
     pub fn set_force_hltv(&mut self, force: bool) {
-        self.force_hltv = force;
+        if force != self.hltv.is_some() {
+            self.hltv = force.then(HltvCamera::default);
+        }
+    }
+
+    pub fn hltv_camera(&self) -> Option<HltvCamera> {
+        self.hltv
+    }
+
+    /// The player entities (1..=maxclients) in the latest entity update, in order.
+    pub fn hltv_players(&self) -> Vec<u16> {
+        let max = self.state.server_info.as_ref().map_or(32, |i| u16::from(i.max_clients));
+        self.state
+            .latest_entities
+            .keys()
+            .copied()
+            .filter(|&n| n >= 1 && n <= max)
+            .collect()
+    }
+
+    /// The entity the camera follows: the chosen one while it is still around, else the first
+    /// player.
+    pub fn hltv_target(&self) -> Option<u16> {
+        let cam = self.hltv?;
+        let players = self.hltv_players();
+        if players.contains(&cam.target) {
+            Some(cam.target)
+        } else {
+            players.first().copied()
+        }
+    }
+
+    /// `specmode N`: an `OBS_*` main mode (1..=6).
+    pub fn hltv_set_mode(&mut self, mode: i32) -> bool {
+        match self.hltv.as_mut() {
+            Some(cam) if (1..=6).contains(&mode) => {
+                cam.mode = mode;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `follownext` / `followprev`: the next or previous player.
+    pub fn hltv_follow(&mut self, forward: bool) {
+        let players = self.hltv_players();
+        let Some(cur) = self.hltv_target() else {
+            return;
+        };
+        let Some(i) = players.iter().position(|&n| n == cur) else {
+            return;
+        };
+        let len = players.len();
+        let next = if forward { (i + 1) % len } else { (i + len - 1) % len };
+        if let Some(cam) = self.hltv.as_mut() {
+            cam.target = players[next];
+        }
+    }
+
+    /// The stringcmds a spectator sends (`specmode N`, `follownext [1]`, `followprev`,
+    /// `follow <name>`), answered by the demo itself since no server is there.
+    pub fn hltv_command(&mut self, cmd: &str) -> bool {
+        if self.hltv.is_none() {
+            return false;
+        }
+        let mut words = cmd.split_whitespace();
+        match words.next().map(str::to_ascii_lowercase).as_deref() {
+            Some("specmode") => words
+                .next()
+                .and_then(|m| m.parse::<i32>().ok())
+                .is_some_and(|m| self.hltv_set_mode(m)),
+            Some("follownext") => {
+                // `follownext 1` goes backwards (ReGameDLL `follownext <prev>`).
+                let prev = words.next().and_then(|w| w.parse::<i32>().ok()).unwrap_or(0) != 0;
+                self.hltv_follow(!prev);
+                true
+            }
+            Some("followprev") => {
+                self.hltv_follow(false);
+                true
+            }
+            Some("follow") => {
+                let name = words.collect::<Vec<_>>().join(" ");
+                let slot = self.state.userinfos.iter().find_map(|(&slot, info)| {
+                    let trimmed = info.strip_prefix('\\').unwrap_or(info);
+                    let mut parts = trimmed.split('\\');
+                    while let Some(k) = parts.next() {
+                        let v = parts.next().unwrap_or("");
+                        if k.eq_ignore_ascii_case("name") {
+                            return v.eq_ignore_ascii_case(&name).then_some(slot);
+                        }
+                    }
+                    None
+                });
+                match slot {
+                    Some(slot) if self.hltv_players().contains(&(u16::from(slot) + 1)) => {
+                        if let Some(cam) = self.hltv.as_mut() {
+                            cam.target = u16::from(slot) + 1;
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The `clientdata` the spectator view is built from (`iuser1` = mode, `iuser2` = target,
+    /// not alive, positioned on the followed entity): `None` when the demo is not in HLTV mode.
+    pub fn hltv_client_data(&self) -> Option<GoldSrcClientData> {
+        let cam = self.hltv?;
+        let mut cd = self.state.client_data.clone().unwrap_or_default();
+        cd.iuser1 = cam.mode;
+        let target = self.hltv_target();
+        cd.iuser2 = target.map_or(0, i32::from);
+        cd.deadflag = 0;
+        cd.health = 0.0;
+        cd.punchangle = Vec3::ZERO;
+        cd.viewmodel = 0;
+        cd.weaponanim = 0;
+        if cd.view_ofs == Vec3::ZERO {
+            cd.view_ofs = Vec3::new(0.0, 0.0, 17.0);
+        }
+        if let Some(e) = target.and_then(|t| self.state.latest_entities.get(&t)) {
+            cd.origin = e.origin;
+        }
+        Some(cd)
     }
 
     /// `dem_save`: the demo as `HLDEMO` bytes.
@@ -1268,5 +1414,100 @@ mod tests {
         let again = DemoPlayer::from_bytes(&saved).expect("the saved demo plays");
         assert_eq!(again.map_name(), "maps/de_dust2.bsp");
         assert!((again.total_duration() - player.total_duration()).abs() < 1e-6);
+    }
+
+    fn gap121_hltv_player() -> DemoPlayer {
+        let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 16,
+                player_slot: 0,
+                is_deathmatch: true,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_print(&mut pw, "x\n");
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
+        for (n, x) in [(1u16, 10.0f32), (3, 30.0), (5, 50.0), (40, 400.0)] {
+            player.state.latest_entities.insert(
+                n,
+                GoldSrcEntityState {
+                    number: n,
+                    origin: Vec3::new(x, 0.0, 0.0),
+                    ..Default::default()
+                },
+            );
+        }
+        player
+    }
+
+    #[test]
+    fn gap_121_forcehltv_off_keeps_the_recorded_players_own_view() {
+        let mut player = gap121_hltv_player();
+        assert!(!player.force_hltv());
+        assert!(player.hltv_client_data().is_none());
+        assert!(!player.hltv_command("specmode 4"));
+    }
+
+    #[test]
+    fn gap_121_forcehltv_makes_a_spectator_camera_over_the_recorded_players() {
+        let mut player = gap121_hltv_player();
+        player.set_force_hltv(true);
+        // Only player entities (1..=maxclients) can be followed, not entity 40.
+        assert_eq!(player.hltv_players(), vec![1, 3, 5]);
+        let cd = player.hltv_client_data().expect("spectator clientdata");
+        // Chase free on the first player, not alive (iuser1 != 0), positioned on the target.
+        assert_eq!((cd.iuser1, cd.iuser2), (2, 1));
+        assert_eq!(cd.origin, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(cd.health, 0.0);
+
+        // follownext walks the players and wraps; `follownext 1` goes back.
+        assert!(player.hltv_command("follownext"));
+        assert_eq!(player.hltv_target(), Some(3));
+        assert!(player.hltv_command("follownext"));
+        assert!(player.hltv_command("follownext"));
+        assert_eq!(player.hltv_target(), Some(1));
+        assert!(player.hltv_command("follownext 1"));
+        assert_eq!(player.hltv_target(), Some(5));
+
+        // specmode: in eye, roaming, and an invalid mode is refused.
+        assert!(player.hltv_command("specmode 4"));
+        assert_eq!(player.hltv_client_data().unwrap().iuser1, 4);
+        assert!(player.hltv_command("specmode 3"));
+        assert_eq!(player.hltv_camera().unwrap().mode, 3);
+        assert!(!player.hltv_command("specmode 9"));
+        assert_eq!(player.hltv_camera().unwrap().mode, 3);
+
+        // A target that left the frame falls back to the first player.
+        player.state.latest_entities.remove(&5);
+        assert_eq!(player.hltv_target(), Some(1));
+    }
+
+    #[test]
+    fn gap_121_forcehltv_follow_by_name_uses_the_recorded_userinfo() {
+        let mut player = gap121_hltv_player();
+        player.set_force_hltv(true);
+        // Slot 2 is entity 3.
+        player
+            .state
+            .userinfos
+            .insert(2, "\\name\\Alice\\model\\gign".to_string());
+        assert!(player.hltv_command("follow alice"));
+        assert_eq!(player.hltv_target(), Some(3));
+        assert!(!player.hltv_command("follow nobody"));
     }
 }

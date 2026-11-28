@@ -271,6 +271,8 @@ pub struct Cs16App {
     headless_camera_override: Option<Camera>,
     config_path: PathBuf,
     recording_demo: Option<String>,
+    /// `dem_forcehltv`: the next demo loads in HLTV (spectator) mode.
+    demo_force_hltv: bool,
     pending_rcon: Option<PendingRcon>,
     last_connect_addr: Option<String>,
     demo_playlist: Vec<String>,
@@ -498,6 +500,7 @@ impl Cs16App {
             headless_camera_override: None,
             config_path,
             recording_demo: None,
+            demo_force_hltv: false,
             pending_rcon: None,
             last_connect_addr: None,
             demo_playlist: Vec::new(),
@@ -1842,10 +1845,9 @@ impl Cs16App {
                             self.cvars.info("Not viewing a demo.");
                         }
                     }
+                    // Like the module, the flag is read when a demo loads (`playdemo`).
                     EngineAction::DemoForceHltv(force) => {
-                        if let Some(d) = self.session.demo_player_mut() {
-                            d.set_force_hltv(force);
-                        }
+                        self.demo_force_hltv = force;
                     }
                     EngineAction::DemoSave(name) => {
                         let saved = self
@@ -2104,6 +2106,9 @@ impl Cs16App {
         match bytes {
             Ok(data) => match Session::start_demo(self.vfs.as_ref(), &data) {
                 Ok(mut sess) => {
+                    if let Some(p) = sess.demo_player_mut() {
+                        p.set_force_hltv(self.demo_force_hltv);
+                    }
                     if timedemo {
                         if let Some(report) = sess
                             .demo_player_mut()

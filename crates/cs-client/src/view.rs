@@ -1724,8 +1724,18 @@ impl ViewBuilder {
         view_angles: Vec3,
         inputs: &ViewInputs,
     ) -> Option<ModelRegistry> {
-        let cd_snap = player.client_data().map(ClientDataSnapshot::from_cd);
-        let slot = player.server_info().map(|i| i.player_slot);
+        // `dem_forcehltv`: the demo plays as an HLTV demo, so the view is a spectator camera
+        // over the recorded entities and there is no local player.
+        let hltv_cd = player.hltv_client_data();
+        let cd_snap = hltv_cd
+            .as_ref()
+            .or_else(|| player.client_data())
+            .map(ClientDataSnapshot::from_cd);
+        let slot = if hltv_cd.is_some() {
+            None
+        } else {
+            player.server_info().map(|i| i.player_slot)
+        };
         let max_edicts =
             goldsrc_max_edicts(player.server_info().map_or(32, |info| info.max_clients));
         let (_, _, _, _, _, _, viewmodel_index) = resolve_eye_and_vm(cd_snap, None);
@@ -4130,6 +4140,65 @@ mod tests {
     use cs_clientcore::{ConnState, ConnectionConfig};
     use cs_proto48::crypto::md5_hex;
     use cs_transport::{PeerAddr, TransportError};
+
+    fn gap121_demo_bytes() -> Vec<u8> {
+        use cs_proto48::bitbuf::MsgWriter;
+        use cs_proto48::demo::DemoNetMsgInfo;
+        use cs_proto48::messages::{ServerInfoMsg, write_svc_print, write_svc_serverinfo};
+        let mut rec = cs_clientcore::DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 16,
+                player_slot: 0,
+                is_deathmatch: true,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_print(&mut pw, "x
+");
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        rec.finish().unwrap()
+    }
+
+    #[test]
+    fn gap_121_forcehltv_view_is_a_spectator_with_no_local_player() {
+        let inputs = ViewInputs {
+            now: 1.0,
+            frametime: 0.01,
+            default_fov: 90.0,
+            ..ViewInputs::default()
+        };
+        let bytes = gap121_demo_bytes();
+        // Without forcehltv the recorded player's own view is built (not a spectator).
+        let mut player = cs_clientcore::DemoPlayer::from_bytes(&bytes).unwrap();
+        let mut vb = ViewBuilder::new();
+        let (plain, _) = vb.build_demo(&mut player, Vec::new(), Vec3::ZERO, &inputs);
+        assert_eq!(plain.observer_mode, 0);
+        // With it the view is a spectator camera: chase free, not alive, no viewmodel.
+        let mut player = cs_clientcore::DemoPlayer::from_bytes(&bytes).unwrap();
+        player.set_force_hltv(true);
+        let mut vb = ViewBuilder::new();
+        let (hltv, _) = vb.build_demo(&mut player, Vec::new(), Vec3::ZERO, &inputs);
+        assert_eq!(hltv.observer_mode, 2);
+        assert!(hltv.viewmodel.is_none(), "a spectator has no viewmodel");
+        // `specmode 4` switches to in-eye through the demo's own command handler.
+        assert!(player.hltv_command("specmode 4"));
+        let (eye, _) = vb.build_demo(&mut player, Vec::new(), Vec3::ZERO, &inputs);
+        assert_eq!(eye.observer_mode, 4);
+    }
 
     /// A server that is a capture: each datagram arrives when the clock reaches its time.
     struct Replay {
