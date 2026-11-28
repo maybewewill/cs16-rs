@@ -18,6 +18,12 @@ pub const S2C_REDIRECT: u8 = b'L';
 /// Text of the retail password rejection.
 pub const BAD_PASSWORD_TEXT: &str = "BADPASSWORD";
 pub const A2A_PRINT: u8 = b'l';
+/// Retail `swds.dll` `SVC_GetChallenge` (`0x10203a02`): non-Steam `getchallenge` auth protocol.
+pub const AUTH_PROTOCOL_HASHEDCDKEY: u32 = 2;
+/// Retail `swds.dll` `SVC_GetChallenge` (`0x102039be`): `getchallenge steam` auth protocol.
+pub const AUTH_PROTOCOL_STEAM: u32 = 3;
+/// Retail CS 1.6 Steam Build 10210 (`swds.dll:0x10193e70`, build date `"Oct  7 2024"`).
+pub const DEFAULT_GOLDSRC_BUILD: i32 = 10210;
 
 /// Parsed connectionless (`0xFFFF_FFFF`) GoldSrc packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +39,16 @@ pub enum OobPacket {
     A2sRules {
         challenge: i32,
     },
+    /// Legacy GoldSrc text query `info` (replies with `S2A_INFO_OLD` `'C'`).
+    LegacyInfo,
+    /// Legacy GoldSrc text query `details` (replies with `S2A_INFO_DETAILED` `'m'`).
+    LegacyDetails,
+    /// Legacy GoldSrc text query `infostring` (replies with `infostringresponse\0\...`).
+    LegacyInfoString,
+    /// Legacy GoldSrc text query `players` (replies with `S2A_PLAYERS` `'D'`).
+    LegacyPlayers,
+    /// Legacy GoldSrc text query `rules` (replies with `S2A_RULES` `'E'`).
+    LegacyRules,
     GetChallenge {
         steam: bool,
     },
@@ -87,14 +103,30 @@ pub fn encode_getchallenge(steam: bool) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// Server → Client: `\xFF\xFF\xFF\xFFA00000000 <challenge> 3 <steamid> <vac>\n\0`.
+/// Server → Client: `\xFF\xFF\xFF\xFFA00000000 <challenge> 3 <steamid> <vac>\n\0` (Steam auth).
 pub fn encode_s2c_challenge(challenge: u32, server_steam_id: u64, vac_secure: bool) -> Vec<u8> {
+    encode_s2c_challenge_with_auth(challenge, AUTH_PROTOCOL_STEAM, server_steam_id, vac_secure)
+}
+
+/// Server → Client challenge reply matching retail `swds.dll` `SVC_GetChallenge`:
+/// - `AUTH_PROTOCOL_STEAM` (`3`, `0x102039e3`): `A00000000 <challenge> 3 <steamid> <vac>\n\0`
+/// - `AUTH_PROTOCOL_HASHEDCDKEY` (`2`, `0x10203a27`): `A00000000 <challenge> 2\n\0`
+pub fn encode_s2c_challenge_with_auth(
+    challenge: u32,
+    auth_protocol: u32,
+    server_steam_id: u64,
+    vac_secure: bool,
+) -> Vec<u8> {
     let mut w = MsgWriter::with_capacity(80);
     w.write_i32(CONNECTIONLESS_HEADER);
-    let text = format!(
-        "A00000000 {challenge} 3 {server_steam_id} {}\n",
-        u8::from(vac_secure)
-    );
+    let text = if auth_protocol == AUTH_PROTOCOL_STEAM {
+        format!(
+            "A00000000 {challenge} {auth_protocol} {server_steam_id} {}\n",
+            u8::from(vac_secure)
+        )
+    } else {
+        format!("A00000000 {challenge} {auth_protocol}\n")
+    };
     w.write_str(&text);
     w.into_bytes()
 }
@@ -303,10 +335,10 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
             };
             return Ok(OobPacket::A2sRules { challenge });
         }
-        A2A_PING if raw.len() <= 6 || raw[5] == 0 || raw[5] == b'\n' => {
+        A2A_PING if raw.len() == 5 || matches!(raw.get(5), Some(0 | b'\n')) => {
             return Ok(OobPacket::A2aPing);
         }
-        A2A_ACK if raw.len() <= 6 || raw[5] == 0 || raw[5] == b'\n' => {
+        A2A_ACK if raw.len() == 5 || matches!(raw.get(5), Some(0 | b'\n')) => {
             return Ok(OobPacket::A2aAck);
         }
         S2C_REJECT => {
@@ -337,6 +369,26 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
 
     if cmd == "ping" {
         return Ok(OobPacket::A2aPing);
+    }
+
+    if cmd == "info" {
+        return Ok(OobPacket::LegacyInfo);
+    }
+
+    if cmd == "details" {
+        return Ok(OobPacket::LegacyDetails);
+    }
+
+    if cmd == "infostring" {
+        return Ok(OobPacket::LegacyInfoString);
+    }
+
+    if cmd == "players" {
+        return Ok(OobPacket::LegacyPlayers);
+    }
+
+    if cmd == "rules" {
+        return Ok(OobPacket::LegacyRules);
     }
 
     if cmd == "getchallenge" {
@@ -408,7 +460,7 @@ pub fn parse_oob_packet(raw: &[u8]) -> Result<OobPacket, ProtoError> {
         let build = tokens
             .get(4)
             .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(6153);
+            .unwrap_or(DEFAULT_GOLDSRC_BUILD);
         return Ok(OobPacket::S2cConnection {
             userid,
             remote_addr,
@@ -617,10 +669,57 @@ mod tests {
         );
         // The legacy `9` reject still parses as before.
         assert_eq!(
-            parse_oob_packet(&encode_s2c_reject("Server is full.
-")).unwrap(),
-            OobPacket::S2cReject("Server is full.
-".to_string())
+            parse_oob_packet(&encode_s2c_reject("Server is full.\n")).unwrap(),
+            OobPacket::S2cReject("Server is full.\n".to_string())
         );
+    }
+
+    #[test]
+    fn gap_026_challenge_auth_protocols_build_10210_default_and_legacy_oob_queries() {
+        // Retail swds.dll SVC_GetChallenge: non-steam -> auth 2 without steamid/vac; steam -> auth 3.
+        let cdkey = encode_s2c_challenge_with_auth(42, AUTH_PROTOCOL_HASHEDCDKEY, 0, false);
+        assert_eq!(&cdkey[4..], b"A00000000 42 2\n\0");
+        assert_eq!(
+            parse_oob_packet(&cdkey).unwrap(),
+            OobPacket::S2cChallenge {
+                challenge: 42,
+                auth_protocol: AUTH_PROTOCOL_HASHEDCDKEY,
+                server_steam_id: 0,
+                vac_secure: false,
+            }
+        );
+
+        let steam = encode_s2c_challenge_with_auth(99, AUTH_PROTOCOL_STEAM, 90071992547409920, true);
+        assert_eq!(&steam[4..], b"A00000000 99 3 90071992547409920 1\n\0");
+        assert_eq!(
+            parse_oob_packet(&steam).unwrap(),
+            OobPacket::S2cChallenge {
+                challenge: 99,
+                auth_protocol: AUTH_PROTOCOL_STEAM,
+                server_steam_id: 90071992547409920,
+                vac_secure: true,
+            }
+        );
+
+        // `B` packet with omitted build token defaults to Build 10210 (not 6153).
+        let short_b = b"\xFF\xFF\xFF\xFFB 5 \"127.0.0.1:27005\" 0\n\0";
+        assert_eq!(
+            parse_oob_packet(short_b).unwrap(),
+            OobPacket::S2cConnection {
+                userid: 5,
+                remote_addr: "127.0.0.1:27005".to_string(),
+                vac_secure: false,
+                build: DEFAULT_GOLDSRC_BUILD,
+            }
+        );
+
+        // Legacy GoldSrc OOB text queries parse cleanly (and `info`/`infostring` are not misparsed as A2A_PING `'i'`).
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFinfo\0").unwrap(), OobPacket::LegacyInfo);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFdetails\n").unwrap(), OobPacket::LegacyDetails);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFinfostring\0").unwrap(), OobPacket::LegacyInfoString);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFplayers\n").unwrap(), OobPacket::LegacyPlayers);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFrules\n").unwrap(), OobPacket::LegacyRules);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFi\0").unwrap(), OobPacket::A2aPing);
+        assert_eq!(parse_oob_packet(b"\xFF\xFF\xFF\xFFi").unwrap(), OobPacket::A2aPing);
     }
 }

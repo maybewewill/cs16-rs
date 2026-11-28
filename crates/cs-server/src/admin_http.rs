@@ -1024,6 +1024,9 @@ fn handle_rcon_post(body: &[u8], backend: &mut dyn AdminBackend) -> AdminHttpRes
             "command contains disallowed control characters",
         );
     }
+    if let Err(msg) = validate_rcon_map_command(trimmed) {
+        return AdminHttpResponse::json_error(400, "Bad Request", msg);
+    }
 
     match backend.execute_rcon(trimmed) {
         Ok(output) => AdminHttpResponse::json(
@@ -1037,6 +1040,36 @@ fn handle_rcon_post(body: &[u8], backend: &mut dyn AdminBackend) -> AdminHttpRes
         ),
         Err(err) => AdminHttpResponse::json_error(400, "Bad Request", &err),
     }
+}
+
+fn validate_rcon_map_command(trimmed: &str) -> Result<(), &'static str> {
+    let mut split = trimmed.splitn(2, |c: char| c.is_ascii_whitespace());
+    let verb = split.next().unwrap_or("");
+    if !verb.eq_ignore_ascii_case("changelevel")
+        && !verb.eq_ignore_ascii_case("changelevel2")
+        && !verb.eq_ignore_ascii_case("map")
+    {
+        return Ok(());
+    }
+    let arg = split.next().unwrap_or("").trim();
+    if arg.is_empty() {
+        return Err("missing map name in changelevel command");
+    }
+    if arg.contains(';') {
+        return Err("command chaining is not allowed in changelevel command");
+    }
+    let map_name = if let Some(inner) = arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        if inner.contains('"') {
+            return Err("invalid map name in changelevel command");
+        }
+        inner
+    } else {
+        arg
+    };
+    if !cs_engine::valid_map_name(map_name) {
+        return Err("invalid map name in changelevel command");
+    }
+    Ok(())
 }
 
 fn handle_mod_toggle_post(
@@ -1487,14 +1520,25 @@ fn parse_json_string(input: &str) -> Result<(String, &str), &'static str> {
                     'r' => out.push('\r'),
                     't' => out.push('\t'),
                     'u' => {
-                        let mut hex = String::with_capacity(4);
-                        for _ in 0..4 {
-                            let (_, h) = chars.next().ok_or("incomplete \\uXXXX escape")?;
-                            hex.push(h);
-                        }
-                        let code = u32::from_str_radix(&hex, 16)
-                            .map_err(|_| "invalid \\uXXXX hex escape")?;
-                        let decoded = char::from_u32(code).ok_or("invalid Unicode scalar")?;
+                        let code = parse_json_hex4(&mut chars)?;
+                        let scalar = if (0xD800..=0xDBFF).contains(&code) {
+                            let (_, slash) =
+                                chars.next().ok_or("unpaired UTF-16 high surrogate")?;
+                            let (_, u) = chars.next().ok_or("unpaired UTF-16 high surrogate")?;
+                            if slash != '\\' || u != 'u' {
+                                return Err("unpaired UTF-16 high surrogate");
+                            }
+                            let low = parse_json_hex4(&mut chars)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid UTF-16 low surrogate");
+                            }
+                            0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err("unpaired UTF-16 low surrogate");
+                        } else {
+                            code
+                        };
+                        let decoded = char::from_u32(scalar).ok_or("invalid Unicode scalar")?;
                         out.push(decoded);
                     }
                     _ => return Err("unsupported JSON escape"),
@@ -1505,6 +1549,18 @@ fn parse_json_string(input: &str) -> Result<(String, &str), &'static str> {
         }
     }
     Err("unterminated JSON string")
+}
+
+fn parse_json_hex4(chars: &mut std::str::CharIndices<'_>) -> Result<u32, &'static str> {
+    let mut hex = String::with_capacity(4);
+    for _ in 0..4 {
+        let (_, h) = chars.next().ok_or("incomplete \\uXXXX escape")?;
+        if !h.is_ascii_hexdigit() {
+            return Err("invalid \\uXXXX hex escape");
+        }
+        hex.push(h);
+    }
+    u32::from_str_radix(&hex, 16).map_err(|_| "invalid \\uXXXX hex escape")
 }
 
 const DEFAULT_ADMIN_FALLBACK_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>CS 1.6 Admin</title></head><body><p>Admin UI asset <code>web/admin.html</code> not loaded; use <code>--web-dir web</code>.</p></body></html>";
@@ -2147,5 +2203,108 @@ mod tests {
             12.0,
         );
         assert_eq!(del_room.status_code, 200);
+    }
+
+    #[test]
+    fn gap_270_json_string_combines_utf16_surrogate_pairs_and_rejects_lone_surrogates() {
+        let mut backend = StubBackend {
+            rcon_password: "secret".to_string(),
+            last_cmd: None,
+            replay: Vec::new(),
+        };
+        let make_req = |body: &'static [u8]| AdminHttpRequest {
+            method: "POST",
+            path: "/api/rcon",
+            query: None,
+            authorization: Some("Bearer secret"),
+            x_admin_token: None,
+            host: None,
+            body,
+        };
+
+        // Valid UTF-16 surrogate pair: \uD83D\uDE80 -> U+1F680 (🚀), plus BMP \u0041 -> 'A'.
+        let ok = AdminRouter::handle(
+            &make_req(br#"{"command":"say \u0041 \uD83D\uDE80"}"#),
+            &mut backend,
+        );
+        assert_eq!(ok.status_code, 200);
+        assert_eq!(backend.last_cmd.as_deref(), Some("say A \u{1F680}"));
+
+        // Lone high surrogate must be rejected with 400.
+        let lone_hi = AdminRouter::handle(
+            &make_req(br#"{"command":"say \uD83D"}"#),
+            &mut backend,
+        );
+        assert_eq!(lone_hi.status_code, 400);
+
+        // High surrogate followed by non-low-surrogate escape must be rejected with 400.
+        let bad_pair = AdminRouter::handle(
+            &make_req(br#"{"command":"say \uD83D\u0041"}"#),
+            &mut backend,
+        );
+        assert_eq!(bad_pair.status_code, 400);
+
+        // Lone low surrogate must be rejected with 400.
+        let lone_lo = AdminRouter::handle(
+            &make_req(br#"{"command":"say \uDE80"}"#),
+            &mut backend,
+        );
+        assert_eq!(lone_lo.status_code, 400);
+    }
+
+    #[test]
+    fn gap_270_rcon_changelevel_rejects_injection_and_invalid_map_names() {
+        let mut backend = StubBackend {
+            rcon_password: "secret".to_string(),
+            last_cmd: None,
+            replay: Vec::new(),
+        };
+        let make_req = |body: &'static [u8]| AdminHttpRequest {
+            method: "POST",
+            path: "/api/rcon",
+            query: None,
+            authorization: Some("Bearer secret"),
+            x_admin_token: None,
+            host: None,
+            body,
+        };
+
+        for bad in [
+            br#"{"command":"changelevel de_dust2; quit"}"#.as_slice(),
+            br#"{"command":"changelevel \"de_dust2\"; quit"}"#.as_slice(),
+            br#"{"command":"changelevel ../evil"}"#.as_slice(),
+            br#"{"command":"changelevel de_dust2 extra"}"#.as_slice(),
+            br#"{"command":"changelevel"}"#.as_slice(),
+            br#"{"command":"map de_inferno; rcon_password pwned"}"#.as_slice(),
+            br#"{"command":"CHANGELEVEL2 bad/map"}"#.as_slice(),
+        ] {
+            backend.last_cmd = None;
+            let resp = AdminRouter::handle(&make_req(bad), &mut backend);
+            assert_eq!(
+                resp.status_code,
+                400,
+                "expected 400 for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+            assert!(
+                backend.last_cmd.is_none(),
+                "backend must not execute rejected command"
+            );
+        }
+
+        // Valid unquoted and quoted map names still succeed.
+        let ok_bare = AdminRouter::handle(
+            &make_req(br#"{"command":"changelevel de_dust2"}"#),
+            &mut backend,
+        );
+        assert_eq!(ok_bare.status_code, 200);
+        assert_eq!(backend.last_cmd.as_deref(), Some("changelevel de_dust2"));
+
+        let ok_quoted = AdminRouter::handle(
+            &make_req(br#"{"command":"changelevel \"de_nuke\""}"#),
+            &mut backend,
+        );
+        assert_eq!(ok_quoted.status_code, 200);
+        assert_eq!(backend.last_cmd.as_deref(), Some("changelevel \"de_nuke\""));
     }
 }

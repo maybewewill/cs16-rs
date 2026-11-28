@@ -2,8 +2,11 @@
 //! HTTP/1.1 request parsing + safe static asset resolution (zero `unsafe`, zero extra deps).
 
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// RFC 6455 §1.3 globally unique WebSocket handshake GUID.
 pub const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -59,7 +62,8 @@ pub enum WsMessageEvent {
 /// Stateful RFC 6455 §5.4 message fragment reassembler with a hard `max_payload` cap.
 #[derive(Debug, Default)]
 pub struct WsFragmentAssembler {
-    pending: Option<(bool, Vec<u8>)>,
+    /// `(is_binary, binary_buf, accumulated_len)` while a fragmented message is in flight.
+    pending: Option<(bool, Vec<u8>, usize)>,
 }
 
 impl WsFragmentAssembler {
@@ -87,7 +91,8 @@ impl WsFragmentAssembler {
                 if frame.fin {
                     Ok(WsMessageEvent::Binary(frame.payload))
                 } else {
-                    self.pending = Some((true, frame.payload));
+                    let len = frame.payload.len();
+                    self.pending = Some((true, frame.payload, len));
                     Ok(WsMessageEvent::Incomplete)
                 }
             }
@@ -97,25 +102,31 @@ impl WsFragmentAssembler {
                         "interleaved data frame during fragmentation",
                     ));
                 }
+                if frame.payload.len() > max_payload {
+                    return Err(WsProtoError::PayloadTooLarge {
+                        len: frame.payload.len(),
+                        max: max_payload,
+                    });
+                }
                 if frame.fin {
                     Ok(WsMessageEvent::Text)
                 } else {
-                    self.pending = Some((false, Vec::new()));
+                    self.pending = Some((false, Vec::new(), frame.payload.len()));
                     Ok(WsMessageEvent::Incomplete)
                 }
             }
             WsOpcode::Continuation => {
-                let Some((is_binary, mut buf)) = self.pending.take() else {
+                let Some((is_binary, mut buf, acc_len)) = self.pending.take() else {
                     return Err(WsProtoError::InvalidFrame("unexpected continuation frame"));
                 };
+                let new_len = acc_len.saturating_add(frame.payload.len());
+                if new_len > max_payload {
+                    return Err(WsProtoError::PayloadTooLarge {
+                        len: new_len,
+                        max: max_payload,
+                    });
+                }
                 if is_binary {
-                    let new_len = buf.len().saturating_add(frame.payload.len());
-                    if new_len > max_payload {
-                        return Err(WsProtoError::PayloadTooLarge {
-                            len: new_len,
-                            max: max_payload,
-                        });
-                    }
                     buf.extend_from_slice(&frame.payload);
                 }
                 if frame.fin {
@@ -125,7 +136,7 @@ impl WsFragmentAssembler {
                         Ok(WsMessageEvent::Text)
                     }
                 } else {
-                    self.pending = Some((is_binary, buf));
+                    self.pending = Some((is_binary, buf, new_len));
                     Ok(WsMessageEvent::Incomplete)
                 }
             }
@@ -143,6 +154,32 @@ pub enum WsProtoError {
     PayloadTooLarge { len: usize, max: usize },
     #[error("invalid HTTP request: {0}")]
     InvalidHttp(&'static str),
+}
+
+/// Generates an unpredictable 16-byte Base64-encoded `Sec-WebSocket-Key` per RFC 6455 §4.1.
+pub fn generate_ws_key() -> String {
+    let mut nonce = [0u8; 16];
+    let hi = random_u64();
+    let lo = random_u64();
+    nonce[..8].copy_from_slice(&hi.to_le_bytes());
+    nonce[8..16].copy_from_slice(&lo.to_le_bytes());
+    base64_encode(&nonce)
+}
+
+/// Generates a fresh unpredictable 4-byte RFC 6455 §5.3 client masking key.
+pub fn random_mask_key() -> [u8; 4] {
+    let v = random_u64();
+    let folded = (v as u32) ^ ((v >> 32) as u32);
+    folded.to_le_bytes()
+}
+
+fn random_u64() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let state = RandomState::new();
+    let mut hasher = state.build_hasher();
+    hasher.write_u64(seq);
+    hasher.finish()
 }
 
 /// Computes `base64(sha1(key + WS_GUID))` per RFC 6455 §1.3.

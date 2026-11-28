@@ -756,3 +756,206 @@ fn wade_sounds_play_on_entering_and_leaving_water() {
         .collect();
     assert_eq!(own, [(2, rising.index)]);
 }
+
+#[test]
+fn gap_010_mark_ground_by_corners_grounds_step_entity_on_solid_bsp_brushes() {
+    use cs_assets::bsp::{BspModel, ClipNode, Leaf, LightmapAtlas, Node, Plane};
+
+    // Synthetic BSP: world floor far below at z = -500, plus submodel `*1` (a 64x64x32 solid
+    // brush spanning [-32..32, -32..32, -16..16]). Used for `func_wall`, `func_plat`, and `func_door`.
+    const SOLID: i32 = -2;
+    const EMPTY: i32 = -1;
+    let mut planes = Vec::new();
+    let mut nodes = Vec::new();
+    let mut clipnodes = Vec::new();
+
+    let mut add_plane = |axis: usize, dist: f32| -> usize {
+        let mut normal = Vec3::ZERO;
+        normal[axis] = 1.0;
+        planes.push(Plane {
+            normal,
+            dist,
+            plane_type: axis as i32,
+        });
+        planes.len() - 1
+    };
+
+    // World point & clip hulls: solid below z = -500.
+    let wp = add_plane(2, -500.0);
+    let w_node = nodes.len() as i32;
+    nodes.push(Node {
+        plane: wp as u32,
+        children: [-2, -1], // leaf 1 = EMPTY, leaf 0 = SOLID
+        mins: [0; 3],
+        maxs: [0; 3],
+        first_face: 0,
+        num_faces: 0,
+    });
+    let w_clip = clipnodes.len() as i32;
+    clipnodes.push(ClipNode {
+        plane: wp as i32,
+        children: [EMPTY as i16, SOLID as i16],
+    });
+    let world_model = BspModel {
+        mins: Vec3::splat(-4096.0),
+        maxs: Vec3::splat(4096.0),
+        origin: Vec3::ZERO,
+        head_nodes: [w_node, w_clip, w_clip, w_clip],
+        vis_leafs: 1,
+        first_face: 0,
+        num_faces: 0,
+    };
+
+    // Submodel `*1`: box [-32..32, -32..32, -16..16], built for point hull (nodes) and clip hulls.
+    let mins = Vec3::new(-32.0, -32.0, -16.0);
+    let maxs = Vec3::new(32.0, 32.0, 16.0);
+    let p_x0 = add_plane(0, mins.x);
+    let p_x1 = add_plane(0, maxs.x);
+    let p_y0 = add_plane(1, mins.y);
+    let p_y1 = add_plane(1, maxs.y);
+    let p_z0 = add_plane(2, mins.z);
+    let p_z1 = add_plane(2, maxs.z);
+
+    let emit_box_nodes = |nodes: &mut Vec<Node>| -> i32 {
+        let z1 = nodes.len() as i16;
+        nodes.push(Node { plane: p_z1 as u32, children: [-2, -1], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        let z0 = nodes.len() as i16;
+        nodes.push(Node { plane: p_z0 as u32, children: [z1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        let y1 = nodes.len() as i16;
+        nodes.push(Node { plane: p_y1 as u32, children: [-2, z0], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        let y0 = nodes.len() as i16;
+        nodes.push(Node { plane: p_y0 as u32, children: [y1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        let x1 = nodes.len() as i16;
+        nodes.push(Node { plane: p_x1 as u32, children: [-2, y0], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        let x0 = nodes.len() as i16;
+        nodes.push(Node { plane: p_x0 as u32, children: [x1, -2], mins: [0; 3], maxs: [0; 3], first_face: 0, num_faces: 0 });
+        i32::from(x0)
+    };
+    let emit_box_clip = |clipnodes: &mut Vec<ClipNode>| -> i32 {
+        let z1 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_z1 as i32, children: [EMPTY as i16, SOLID as i16] });
+        let z0 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_z0 as i32, children: [z1, EMPTY as i16] });
+        let y1 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_y1 as i32, children: [EMPTY as i16, z0] });
+        let y0 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_y0 as i32, children: [y1, EMPTY as i16] });
+        let x1 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_x1 as i32, children: [EMPTY as i16, y0] });
+        let x0 = clipnodes.len() as i16;
+        clipnodes.push(ClipNode { plane: p_x0 as i32, children: [x1, EMPTY as i16] });
+        i32::from(x0)
+    };
+    let b_node = emit_box_nodes(&mut nodes);
+    let b_clip = emit_box_clip(&mut clipnodes);
+    let brush_model = BspModel {
+        mins,
+        maxs,
+        origin: Vec3::ZERO,
+        head_nodes: [b_node, b_clip, b_clip, b_clip],
+        vis_leafs: 1,
+        first_face: 0,
+        num_faces: 0,
+    };
+
+    let make_leaf = |contents: i32| Leaf {
+        contents,
+        vis_offset: -1,
+        mins: [0; 3],
+        maxs: [0; 3],
+        first_mark_surface: 0,
+        num_mark_surfaces: 0,
+        ambient_levels: [0; 4],
+    };
+    let bsp = BspMap {
+        name: "gap010".into(),
+        skyname: String::new(),
+        entities: Vec::new(),
+        spawns: Vec::new(),
+        hostage_spawns: Vec::new(),
+        brush_entities: Vec::new(),
+        planes,
+        vertices_raw: Vec::new(),
+        visibility: Vec::new(),
+        nodes,
+        texinfos: Vec::new(),
+        faces: Vec::new(),
+        lighting: Vec::new(),
+        clipnodes,
+        leafs: vec![make_leaf(SOLID), make_leaf(EMPTY)],
+        mark_surfaces: Vec::new(),
+        edges: Vec::new(),
+        surf_edges: Vec::new(),
+        models: vec![world_model, brush_model],
+        textures: Vec::new(),
+        lightmap_atlas: LightmapAtlas {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            packed_faces: 0,
+        },
+        render_vertices: Vec::new(),
+        render_indices: Vec::new(),
+        batches: Vec::new(),
+    };
+    let mut raw = vec![0u8; 4 + 15 * 8];
+    raw[..4].copy_from_slice(&30i32.to_le_bytes());
+    let map = ServerMap::from_bsp("gap010", &raw, Arc::new(bsp)).expect("valid synthetic BSP");
+    let cfg = ServerConfig {
+        max_clients: 1,
+        max_edicts: 64,
+        ..ServerConfig::default()
+    };
+    let mut h = Harness::with_map(cfg, map, TestGame::default());
+
+    for (classname, brush_origin, brush_angles) in [
+        ("func_wall", Vec3::new(0.0, 0.0, 0.0), Vec3::ZERO),
+        ("func_plat", Vec3::new(150.0, 0.0, 0.0), Vec3::ZERO),
+        ("func_door", Vec3::new(300.0, 0.0, 0.0), Vec3::new(0.0, 45.0, 0.0)),
+    ] {
+        let (on_brush, over_air) = run(&mut h, move |eng| {
+            let b = eng.create_entity(classname).expect("brush edict");
+            {
+                let v = eng.ent_mut(b).unwrap();
+                v.solid = SOLID_BSP;
+                v.movetype = MOVETYPE_PUSH;
+                v.angles = brush_angles;
+            }
+            assert!(eng.set_model(b, "*1"));
+            eng.set_origin(b, brush_origin);
+
+            // Step entity sliding horizontally on top of the SOLID_BSP brush (top at z = +16,
+            // box half-height 4 => origin z = +20). `SV_Physics_Step` clears `FL_ONGROUND`,
+            // runs `fly_move`, and must re-set `FL_ONGROUND` via `mark_ground_by_corners`.
+            let on_b = mover(
+                eng,
+                MOVETYPE_STEP,
+                SOLID_SLIDEBOX,
+                brush_origin + Vec3::new(0.0, 0.0, 20.0),
+                Vec3::new(20.0, 0.0, 0.0),
+            );
+            // Identical step entity over empty air (far off the brush, above z = -500 world).
+            let air = mover(
+                eng,
+                MOVETYPE_STEP,
+                SOLID_SLIDEBOX,
+                brush_origin + Vec3::new(0.0, 120.0, 20.0),
+                Vec3::new(20.0, 0.0, 0.0),
+            );
+            (on_b, air)
+        });
+        h.step(&mut [], 2);
+        let v_on = vars(&h, on_brush);
+        let v_air = vars(&h, over_air);
+        assert!(
+            v_on.flags & FL_ONGROUND != 0,
+            "{classname} (angles={brush_angles:?}) must set FL_ONGROUND via mark_ground_by_corners (z={})",
+            v_on.origin.z
+        );
+        assert_eq!(
+            v_air.flags & FL_ONGROUND,
+            0,
+            "step entity over empty air next to {classname} must NOT get FL_ONGROUND"
+        );
+    }
+}

@@ -1072,3 +1072,65 @@ fn a_lag_rewound_player_is_a_physent_at_its_true_origin() {
     assert_eq!(view.origin.x, true_x, "the physent is at the true origin");
     assert_eq!(view.player, 2);
 }
+
+#[test]
+fn gap_012_pm_physents_populates_visents_and_pm_trace_line_honours_flag() {
+    use cs_engine::{PM_TRACELINE_ANYVISIBLE, PM_TRACELINE_PHYSENTSONLY};
+
+    let mut h = synthetic();
+    run(&mut h, |eng| {
+        let p = player(eng, Vec3::new(0.0, 0.0, 50.0));
+        // Place test entities away from the synthetic world's `x 100..200, z 40..100` slab.
+        // A SOLID_BSP monsterclip brush is excluded from `physents` (collidable_in_pm)
+        // yet included in `visents` per `swds.dll:0x1021a2a5..0x1021a305`.
+        let mclip = brush(eng, MODEL_BLOCK, SOLID_BSP, 0, Vec3::new(-100.0, 0.0, 50.0));
+        eng.ent_mut(mclip).unwrap().flags |= FL_MONSTERCLIP;
+
+        // A dead client is also excluded from `physents` (`swds.dll:0x1021a31a`) yet present in `visents`.
+        let corpse = eng.client_edict(1);
+        {
+            let v = eng.ent_mut(corpse).unwrap();
+            v.flags |= FL_CLIENT;
+            v.health = 0.0;
+            v.solid = SOLID_SLIDEBOX;
+        }
+        eng.set_size(corpse, PM_PLAYER_MINS[0], PM_PLAYER_MAXS[0]);
+        eng.set_origin(corpse, Vec3::new(0.0, 100.0, 50.0));
+
+        // An entity owned by the player is excluded from both `physents` and `visents` (`0x1021a270`).
+        let owned = boxed(eng, SOLID_BBOX, Vec3::new(0.0, -80.0, 50.0), 12.0);
+        eng.ent_mut(owned).unwrap().owner = Some(p);
+
+        let pe = eng.pm_physents(p);
+        assert!(pe.num_visents() >= 3, "world + mclip + corpse: {}", pe.num_visents());
+        assert_eq!(pe.visent_edict_of(0), Some(eng.world()));
+        assert!(index_of(&pe, mclip).is_none(), "monsterclip brush is not a physent");
+        assert!(index_of(&pe, corpse).is_none(), "dead player is not a physent");
+        let vis_idx = |id: EdictId| {
+            (0..pe.num_visents() as i32).find(|&i| pe.visent_edict_of(i) == Some(id))
+        };
+        let mclip_vis = vis_idx(mclip).expect("monsterclip brush must be in visents");
+        let corpse_vis = vis_idx(corpse).expect("dead player must be in visents");
+        assert!(vis_idx(owned).is_none(), "player-owned entity must not enter visents");
+
+        // Trace through the monsterclip brush: PHYSENTSONLY misses, ANYVISIBLE hits `mclip_vis`.
+        let start = Vec3::new(-40.0, 0.0, 50.0);
+        let end = Vec3::new(-160.0, 0.0, 50.0);
+        let tr_phys = eng.pm_trace_line(&pe, start, end, PM_TRACELINE_PHYSENTSONLY, 2, -1);
+        assert_eq!(tr_phys.fraction, 1.0, "PHYSENTSONLY must miss monsterclip brush");
+        assert_eq!(tr_phys.ent, -1);
+
+        let tr_vis = eng.pm_trace_line(&pe, start, end, PM_TRACELINE_ANYVISIBLE, 2, -1);
+        assert!(tr_vis.fraction < 1.0, "ANYVISIBLE must hit monsterclip visent");
+        assert_eq!(tr_vis.ent, mclip_vis);
+
+        // Trace through the dead client: PHYSENTSONLY misses, ANYVISIBLE hits `corpse_vis`.
+        let c_start = Vec3::new(0.0, 40.0, 50.0);
+        let c_end = Vec3::new(0.0, 160.0, 50.0);
+        let tr_c_phys = eng.pm_trace_line(&pe, c_start, c_end, PM_TRACELINE_PHYSENTSONLY, 2, -1);
+        assert_eq!(tr_c_phys.fraction, 1.0);
+        let tr_c_vis = eng.pm_trace_line(&pe, c_start, c_end, PM_TRACELINE_ANYVISIBLE, 2, -1);
+        assert!(tr_c_vis.fraction < 1.0);
+        assert_eq!(tr_c_vis.ent, corpse_vis);
+    });
+}

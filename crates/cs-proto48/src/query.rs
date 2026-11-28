@@ -14,6 +14,7 @@ pub const A2S_RULES: u8 = b'V';
 pub const A2A_PING: u8 = b'i';
 pub const A2A_ACK: u8 = b'j';
 pub const S2C_CHALLENGE_QUERY: u8 = b'A';
+pub const S2A_INFO_OLD: u8 = b'C';
 pub const S2A_INFO_SRC: u8 = b'I';
 pub const S2A_INFO_DETAILED: u8 = b'm';
 pub const S2A_PLAYERS: u8 = b'D';
@@ -68,6 +69,15 @@ pub fn encode_a2s_player_request(challenge: i32) -> Vec<u8> {
     let mut w = MsgWriter::with_capacity(12);
     w.write_i32(CONNECTIONLESS_HEADER);
     w.write_u8(A2S_PLAYER);
+    w.write_i32(challenge);
+    w.into_bytes()
+}
+
+/// Build an `A2S_RULES` query datagram (`challenge = -1` for initial request).
+pub fn encode_a2s_rules_request(challenge: i32) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(12);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_u8(A2S_RULES);
     w.write_i32(challenge);
     w.into_bytes()
 }
@@ -129,6 +139,82 @@ pub fn encode_s2a_players(players: &[PlayerQueryEntry]) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// Encode a legacy GoldSrc `S2A_INFO_OLD` (`'C'`) response to an `info` OOB query.
+pub fn encode_s2a_info_legacy(info: &ServerQueryInfo) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(128);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_u8(S2A_INFO_OLD);
+    w.write_str(&info.addr);
+    w.write_str(&info.name);
+    w.write_str(&info.map);
+    w.write_str(&info.folder);
+    w.write_str(&info.game);
+    w.write_u8(info.players);
+    w.write_u8(info.max_players);
+    w.write_u8(info.protocol);
+    w.into_bytes()
+}
+
+/// Encode a legacy GoldSrc `S2A_INFO_DETAILED` (`'m'`) response to a `details` OOB query.
+pub fn encode_s2a_info_detailed(info: &ServerQueryInfo) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(192);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_u8(S2A_INFO_DETAILED);
+    w.write_str(&info.addr);
+    w.write_str(&info.name);
+    w.write_str(&info.map);
+    w.write_str(&info.folder);
+    w.write_str(&info.game);
+    w.write_u8(info.players);
+    w.write_u8(info.max_players);
+    w.write_u8(info.protocol);
+    w.write_u8(info.server_type);
+    w.write_u8(info.environment);
+    w.write_u8(u8::from(info.password_protected));
+    // Counter-Strike (`cstrike`) is a Half-Life mod (`is_mod = 1`).
+    let is_mod = !info.folder.eq_ignore_ascii_case("valve");
+    w.write_u8(u8::from(is_mod));
+    if is_mod {
+        w.write_str("www.counter-strike.net");
+        w.write_str("");
+        w.write_str("");
+        w.write_i32(1); // mod version
+        w.write_i32(0); // mod size
+        w.write_u8(0); // server-only
+        w.write_u8(1); // custom client dll
+    }
+    w.write_u8(u8::from(info.vac_secure));
+    w.write_u8(info.bots);
+    w.into_bytes()
+}
+
+/// Encode a legacy GoldSrc `infostringresponse` reply to an `infostring` OOB query.
+pub fn encode_s2a_infostring(info: &ServerQueryInfo) -> Vec<u8> {
+    let mut w = MsgWriter::with_capacity(256);
+    w.write_i32(CONNECTIONLESS_HEADER);
+    w.write_str("infostringresponse");
+    let is_mod = u8::from(!info.folder.eq_ignore_ascii_case("valve"));
+    let body = format!(
+        "\\protocol\\{}\\address\\{}\\players\\{}\\proxytarget\\0\\lan\\0\\max\\{}\\bots\\{}\\gamedir\\{}\\description\\{}\\hostname\\{}\\map\\{}\\type\\{}\\password\\{}\\os\\{}\\secure\\{}\\mod\\{}",
+        info.protocol,
+        info.addr,
+        info.players,
+        info.max_players,
+        info.bots,
+        info.folder,
+        info.game,
+        info.name,
+        info.map,
+        info.server_type as char,
+        u8::from(info.password_protected),
+        info.environment as char,
+        u8::from(info.vac_secure),
+        is_mod,
+    );
+    w.write_str(&body);
+    w.into_bytes()
+}
+
 /// Encode an `S2A_RULES` (`'E'`) response.
 pub fn encode_s2a_rules(rules: &[(&str, &str)]) -> Vec<u8> {
     let mut w = MsgWriter::with_capacity(32 + rules.len() * 24);
@@ -140,6 +226,81 @@ pub fn encode_s2a_rules(rules: &[(&str, &str)]) -> Vec<u8> {
         w.write_str(v);
     }
     w.into_bytes()
+}
+
+/// Decoded response to an `A2S_PLAYER` (`'U'`) or legacy `players` query.
+#[derive(Debug, Clone, PartialEq)]
+pub enum A2sPlayersReply {
+    Challenge(i32),
+    Players(Vec<PlayerQueryEntry>),
+}
+
+/// Decode either an A2S challenge (`'A'`) or `S2A_PLAYERS` (`'D'`) reply.
+pub fn decode_a2s_players_reply(packet: &[u8]) -> Result<A2sPlayersReply, ProtoError> {
+    let mut r = MsgReader::new(packet);
+    let hdr = r.read_i32()?;
+    if hdr != CONNECTIONLESS_HEADER {
+        return Err(ProtoError::InvalidPayload(
+            "missing 0xFFFFFFFF connectionless header".to_string(),
+        ));
+    }
+    match r.read_u8()? {
+        S2C_CHALLENGE_QUERY => Ok(A2sPlayersReply::Challenge(r.read_i32()?)),
+        S2A_PLAYERS => {
+            let count = usize::from(r.read_u8()?);
+            let mut players = Vec::with_capacity(count);
+            for _ in 0..count {
+                let index = r.read_u8()?;
+                let name = r.read_str()?;
+                let score = r.read_i32()?;
+                let duration_secs = r.read_f32()?;
+                players.push(PlayerQueryEntry {
+                    index,
+                    name,
+                    score,
+                    duration_secs,
+                });
+            }
+            Ok(A2sPlayersReply::Players(players))
+        }
+        other => Err(ProtoError::UnknownOpcode(other)),
+    }
+}
+
+/// Decoded response to an `A2S_RULES` (`'V'`) or legacy `rules` query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum A2sRulesReply {
+    Challenge(i32),
+    Rules(Vec<(String, String)>),
+}
+
+/// Decode either an A2S challenge (`'A'`) or `S2A_RULES` (`'E'`) reply.
+pub fn decode_a2s_rules_reply(packet: &[u8]) -> Result<A2sRulesReply, ProtoError> {
+    let mut r = MsgReader::new(packet);
+    let hdr = r.read_i32()?;
+    if hdr != CONNECTIONLESS_HEADER {
+        return Err(ProtoError::InvalidPayload(
+            "missing 0xFFFFFFFF connectionless header".to_string(),
+        ));
+    }
+    match r.read_u8()? {
+        S2C_CHALLENGE_QUERY => Ok(A2sRulesReply::Challenge(r.read_i32()?)),
+        S2A_RULES => {
+            let count = usize::from(r.read_u16()?);
+            // Each rule needs at least 2 NUL terminators; guard against bogus allocations.
+            if count > r.remaining() / 2 {
+                return Err(ProtoError::UnexpectedEof);
+            }
+            let mut rules = Vec::with_capacity(count);
+            for _ in 0..count {
+                let key = r.read_str()?;
+                let val = r.read_str()?;
+                rules.push((key, val));
+            }
+            Ok(A2sRulesReply::Rules(rules))
+        }
+        other => Err(ProtoError::UnknownOpcode(other)),
+    }
 }
 
 /// Decoded response to an `A2S_INFO` probe.
@@ -239,6 +400,34 @@ pub fn decode_a2s_info_reply(
                 environment,
                 password_protected,
                 vac_secure,
+                version: "1.1.2.7/Stdio".to_string(),
+                ping_ms,
+            }))
+        }
+        S2A_INFO_OLD => {
+            let _reported_addr = r.read_str()?;
+            let name = r.read_str()?;
+            let map = r.read_str()?;
+            let folder = r.read_str()?;
+            let game = r.read_str()?;
+            let players = r.read_u8()?;
+            let max_players = r.read_u8()?;
+            let protocol = r.read_u8()?;
+            Ok(A2sInfoReply::Info(ServerQueryInfo {
+                addr: addr.to_string(),
+                protocol,
+                name,
+                map,
+                folder,
+                game,
+                app_id: 10,
+                players,
+                max_players,
+                bots: 0,
+                server_type: b'd',
+                environment: if cfg!(windows) { b'w' } else { b'l' },
+                password_protected: false,
+                vac_secure: false,
                 version: "1.1.2.7/Stdio".to_string(),
                 ping_ms,
             }))
@@ -375,5 +564,77 @@ mod tests {
             decode_a2s_info_reply(&wire, "127.0.0.1:27015", 0).unwrap(),
             A2sInfoReply::Challenge(-123_456_789)
         );
+    }
+
+    #[test]
+    fn gap_026_a2s_rules_and_players_encode_decode_and_legacy_info_formats() {
+        // A2S_RULES request wire format.
+        let req = encode_a2s_rules_request(-1);
+        assert_eq!(req, [0xFF, 0xFF, 0xFF, 0xFF, b'V', 0xFF, 0xFF, 0xFF, 0xFF]);
+
+        // S2A_PLAYERS challenge + full reply roundtrip.
+        let ch_wire = encode_s2c_query_challenge(0x1234_5678);
+        assert_eq!(
+            decode_a2s_players_reply(&ch_wire).unwrap(),
+            A2sPlayersReply::Challenge(0x1234_5678)
+        );
+        let players = vec![
+            PlayerQueryEntry {
+                index: 0,
+                name: "f0rest".to_string(),
+                score: 24,
+                duration_secs: 312.5,
+            },
+            PlayerQueryEntry {
+                index: 1,
+                name: "neo".to_string(),
+                score: 19,
+                duration_secs: 280.25,
+            },
+        ];
+        let p_wire = encode_s2a_players(&players);
+        assert_eq!(
+            decode_a2s_players_reply(&p_wire).unwrap(),
+            A2sPlayersReply::Players(players)
+        );
+
+        // S2A_RULES challenge + full reply roundtrip.
+        assert_eq!(
+            decode_a2s_rules_reply(&ch_wire).unwrap(),
+            A2sRulesReply::Challenge(0x1234_5678)
+        );
+        let rules = [("mp_freezetime", "6"), ("mp_roundtime", "1.75")];
+        let r_wire = encode_s2a_rules(&rules);
+        assert_eq!(
+            decode_a2s_rules_reply(&r_wire).unwrap(),
+            A2sRulesReply::Rules(vec![
+                ("mp_freezetime".to_string(), "6".to_string()),
+                ("mp_roundtime".to_string(), "1.75".to_string()),
+            ])
+        );
+
+        // Legacy `details` (`'m'`), `info` (`'C'`), and `infostring` formats.
+        let mut info = cs16_server_query_info("CS 1.6 Legacy", "de_nuke", 8, 16, 2);
+        info.addr = "127.0.0.1:27015".to_string();
+        let detailed = encode_s2a_info_detailed(&info);
+        assert_eq!(detailed[4], S2A_INFO_DETAILED);
+        match decode_a2s_info_reply(&detailed, "127.0.0.1:27015", 5).unwrap() {
+            A2sInfoReply::Info(d) => {
+                assert_eq!((d.name.as_str(), d.map.as_str(), d.players, d.max_players, d.bots), ("CS 1.6 Legacy", "de_nuke", 8, 16, 2));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let old = encode_s2a_info_legacy(&info);
+        assert_eq!(old[4], S2A_INFO_OLD);
+        match decode_a2s_info_reply(&old, "127.0.0.1:27015", 5).unwrap() {
+            A2sInfoReply::Info(d) => {
+                assert_eq!((d.name.as_str(), d.map.as_str(), d.players, d.max_players, d.protocol), ("CS 1.6 Legacy", "de_nuke", 8, 16, 48));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let infostr = encode_s2a_infostring(&info);
+        assert!(infostr[4..].starts_with(b"infostringresponse\0"));
+        let text = String::from_utf8_lossy(&infostr[4 + b"infostringresponse\0".len()..]);
+        assert!(text.contains("\\hostname\\CS 1.6 Legacy\\map\\de_nuke"), "{text}");
     }
 }

@@ -422,6 +422,8 @@ fn new_server_with<G: GameDll>(
         }
     }
     let mut server = Server::new(cfg, map, game, DeltaRegistry::cs16_default(), cvars);
+    #[cfg(not(target_arch = "wasm32"))]
+    server.set_voice_bridge(Box::new(cs_engine::voice_bridge::ServerVoiceBridge::new()));
     if let Some(vfs) = vfs {
         server.set_decals(load_decal_names(vfs));
         let model_vfs = vfs.clone();
@@ -1431,5 +1433,163 @@ mod tests {
         assert_eq!(server.cvar_str("mp_buytime"), "3");
         // An option the caller set explicitly wins over the config.
         assert_eq!(server.cvar_str("mp_freezetime"), "2");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_296_local_game_p2p_host_bridges_steam_opus_and_csvo_adpcm_two_ways() {
+        use cs_engine::voice_bridge::{
+            CSVO_CODEC_ADPCM, SteamChunk, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE,
+            decode_ima_adpcm, encode_csvo_packet, encode_ima_adpcm, encode_steam_opus_frames,
+            parse_csvo_packet, parse_steam_voice_packet,
+        };
+
+        let opts = LocalOptions {
+            max_clients: 4,
+            bots: 0,
+            text_menus: true,
+            initial_cvars: vec![("sv_alltalk".to_string(), "1".to_string())],
+            ..LocalOptions::default()
+        };
+        let mut local = LocalGame::start_with_map(ServerMap::stub("de_dust2"), None, &opts)
+            .expect("host signs on");
+        assert_eq!(local.connection().state(), &ConnState::InGame);
+
+        // Join an external browser P2P guest (`PeerAddr::Web(1)`).
+        let (guest_tr, guest_handle) = cs_transport::ChannelTransport::new_pair(PeerAddr::Web(0));
+        let mut guest = Connection::new(
+            guest_tr,
+            PeerAddr::Web(0),
+            ConnectionConfig::new("P2PWebGuest", 76_561_197_960_265_901, &md5_hex(b"p2p-voice")),
+        );
+        guest.connect();
+
+        let mut guest_in_game = false;
+        for _ in 0..400 {
+            guest.pump(local.time());
+            for pkt in guest_handle.drain_outbound() {
+                assert!(local.push_p2p_packet(1, pkt));
+            }
+            local.step();
+            for (peer_id, pkt) in local.drain_p2p_packets() {
+                assert_eq!(peer_id, 1);
+                let _ = guest_handle.push_inbound(pkt);
+            }
+            if guest.state() == &ConnState::InGame {
+                guest_in_game = true;
+                break;
+            }
+        }
+        assert!(guest_in_game, "P2P browser guest must finish signon");
+
+        // Retail `CVoiceGameMgr` requires `VModEnable 1` and updates masks every 0.3s.
+        local.connection_mut().send_stringcmd("VModEnable 1");
+        guest.send_stringcmd("VModEnable 1");
+        for _ in 0..50 {
+            guest.pump(local.time());
+            for pkt in guest_handle.drain_outbound() {
+                assert!(local.push_p2p_packet(1, pkt));
+            }
+            local.step();
+            for (peer_id, pkt) in local.drain_p2p_packets() {
+                assert_eq!(peer_id, 1);
+                let _ = guest_handle.push_inbound(pkt);
+            }
+        }
+        let _ = local.connection_mut().fx_mut().voice.drain();
+        let _ = guest.fx_mut().voice.drain();
+
+        // Build a 440 Hz tone frame for two-way voice checks.
+        let pcm: Vec<i16> = (0..VOICE_FRAME_SAMPLES)
+            .map(|i| {
+                let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32)
+                    / (VOICE_SAMPLE_RATE as f32))
+                    .sin();
+                (s * 12_000.0) as i16
+            })
+            .collect();
+
+        // 1. Desktop P2P host (`PeerAddr::Loopback`) sends SteamOpusPlc -> browser guest gets CSVO ADPCM.
+        let mut enc = opus::Encoder::new(
+            VOICE_SAMPLE_RATE,
+            opus::Channels::Mono,
+            opus::Application::Voip,
+        )
+        .unwrap();
+        let mut opus_buf = vec![0u8; 512];
+        let opus_len = enc.encode(&pcm, &mut opus_buf).unwrap();
+        opus_buf.truncate(opus_len);
+        let steam_pkt = encode_steam_opus_frames(
+            76_561_197_960_265_729,
+            VOICE_SAMPLE_RATE as u16,
+            &[(1, opus_buf)],
+        );
+        local.connection_mut().send_voice_data(&steam_pkt);
+
+        let mut guest_got_csvo = false;
+        for _ in 0..80 {
+            guest.pump(local.time());
+            for pkt in guest_handle.drain_outbound() {
+                assert!(local.push_p2p_packet(1, pkt));
+            }
+            local.step();
+            for (peer_id, pkt) in local.drain_p2p_packets() {
+                assert_eq!(peer_id, 1);
+                let _ = guest_handle.push_inbound(pkt);
+            }
+            for ev in guest.fx_mut().voice.drain() {
+                if let cs_clientcore::VoiceEvent::Data { data, .. } = ev {
+                    let (_, tag, payload) =
+                        parse_csvo_packet(&data).expect("P2P web guest must receive CSVO");
+                    assert_eq!(tag, CSVO_CODEC_ADPCM);
+                    let decoded = decode_ima_adpcm(payload).expect("valid ADPCM payload");
+                    assert_eq!(decoded.len(), VOICE_FRAME_SAMPLES);
+                    guest_got_csvo = true;
+                }
+            }
+            if guest_got_csvo {
+                break;
+            }
+        }
+        assert!(
+            guest_got_csvo,
+            "P2P browser guest must receive transcoded CSVO ADPCM from desktop LocalGame host"
+        );
+
+        // 2. Browser P2P guest (`PeerAddr::Web`) sends CSVO ADPCM -> desktop host gets SteamOpusPlc.
+        let csvo_pkt = encode_csvo_packet(7, CSVO_CODEC_ADPCM, &encode_ima_adpcm(&pcm));
+        guest.send_voice_data(&csvo_pkt);
+
+        let mut host_got_steam = false;
+        for _ in 0..80 {
+            guest.pump(local.time());
+            for pkt in guest_handle.drain_outbound() {
+                assert!(local.push_p2p_packet(1, pkt));
+            }
+            local.step();
+            for (peer_id, pkt) in local.drain_p2p_packets() {
+                assert_eq!(peer_id, 1);
+                let _ = guest_handle.push_inbound(pkt);
+            }
+            for ev in local.connection_mut().fx_mut().voice.drain() {
+                if let cs_clientcore::VoiceEvent::Data { data, .. } = ev {
+                    let parsed = parse_steam_voice_packet(&data)
+                        .expect("desktop LocalGame host must receive valid CRC32 SteamOpusPlc");
+                    assert_eq!(parsed.sample_rate, VOICE_SAMPLE_RATE as u16);
+                    assert!(matches!(
+                        parsed.chunks.first(),
+                        Some(SteamChunk::OpusFrame { .. })
+                    ));
+                    host_got_steam = true;
+                }
+            }
+            if host_got_steam {
+                break;
+            }
+        }
+        assert!(
+            host_got_steam,
+            "desktop LocalGame host must receive transcoded SteamOpusPlc from P2P browser guest"
+        );
     }
 }

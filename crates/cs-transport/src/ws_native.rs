@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use crate::ws_proto::{
     HttpRequest, WsFragmentAssembler, WsFrame, WsMessageEvent, WsOpcode, decode_frame,
-    encode_frame, mime_type_for_path, read_http_request_with_leftover, resolve_static_path,
-    ws_accept_key,
+    encode_frame, generate_ws_key, mime_type_for_path, random_mask_key,
+    read_http_request_with_leftover, resolve_static_path, ws_accept_key,
 };
 use crate::{MAX_UDP_PACKET, PacketTransport, PeerAddr, TransportError, check_len};
 
@@ -480,7 +480,6 @@ pub struct WsClientTransport {
     inbound: Arc<Mutex<VecDeque<Vec<u8>>>>,
     tx: mpsc::Sender<Vec<u8>>,
     closed: Arc<AtomicBool>,
-    mask_seq: AtomicU32,
     reader_thread: Option<JoinHandle<()>>,
     writer_thread: Option<JoinHandle<()>>,
 }
@@ -499,8 +498,8 @@ impl WsClientTransport {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
 
-        let key = "dGhlIHNhbXBsZSBub25jZQ==";
-        let expected_accept = ws_accept_key(key);
+        let key = generate_ws_key();
+        let expected_accept = ws_accept_key(&key);
         let req = format!(
             "GET {req_uri} HTTP/1.1\r\n\
              Host: {host_port}\r\n\
@@ -588,7 +587,7 @@ impl WsClientTransport {
                                         opcode: WsOpcode::Pong,
                                         payload: ctrl.payload,
                                     },
-                                    Some([0xA5, 0x5A, 0x3C, 0xC3]),
+                                    Some(random_mask_key()),
                                 );
                                 if r_tx.send(pong).is_err() {
                                     break;
@@ -618,7 +617,6 @@ impl WsClientTransport {
             inbound,
             tx,
             closed,
-            mask_seq: AtomicU32::new(0x1357_2468),
             reader_thread: Some(reader_thread),
             writer_thread: Some(writer_thread),
         })
@@ -638,7 +636,7 @@ impl Drop for WsClientTransport {
                 opcode: WsOpcode::Close,
                 payload: Vec::new(),
             },
-            Some([0x11, 0x22, 0x33, 0x44]),
+            Some(random_mask_key()),
         );
         let _ = self.tx.send(close);
         if let Some(h) = self.reader_thread.take() {
@@ -661,14 +659,13 @@ impl PacketTransport for WsClientTransport {
         if self.closed.load(Ordering::Relaxed) || to != self.remote {
             return Err(TransportError::Closed);
         }
-        let seq = self.mask_seq.fetch_add(0x9E37_79B9, Ordering::Relaxed);
         let frame = encode_frame(
             &WsFrame {
                 fin: true,
                 opcode: WsOpcode::Binary,
                 payload: data.to_vec(),
             },
-            Some(seq.to_le_bytes()),
+            Some(random_mask_key()),
         );
         self.tx.send(frame).map_err(|_| TransportError::Closed)
     }
@@ -677,6 +674,7 @@ impl PacketTransport for WsClientTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ws_proto::read_http_request;
     use crate::{LoopbackHub, MultiTransport, PeerKind};
 
     fn http_get(addr: SocketAddr, path: &str) -> String {
@@ -843,5 +841,131 @@ mod tests {
         assert!(js.contains("console.log('playground')"), "{js}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gap_027_ws_server_and_client_reassemble_fragments_and_use_random_handshake_keys() {
+        // 1. Server side: raw TCP client sends fragmented Binary(fin=false) + interleaved Ping +
+        //    Continuation(fin=false) + Continuation(fin=true) -> server replies Pong & delivers one datagram.
+        let mut srv = WsServerTransport::bind(WsServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            static_dir: None,
+            ws_path: "/ws".into(),
+            max_clients: 4,
+            upgrade_hook: None,
+            http_hook: None,
+        })
+        .unwrap();
+        let addr = srv.local_addr();
+
+        let mut raw = TcpStream::connect(addr).unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let key = generate_ws_key();
+        assert_ne!(key, "dGhlIHNhbXBsZSBub25jZQ==");
+        assert_eq!(key.len(), 24);
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        raw.write_all(req.as_bytes()).unwrap();
+        raw.flush().unwrap();
+        let mut hdr = Vec::new();
+        let mut b = [0u8; 1];
+        while !hdr.ends_with(b"\r\n\r\n") {
+            raw.read_exact(&mut b).unwrap();
+            hdr.push(b[0]);
+        }
+        let hdr_str = String::from_utf8_lossy(&hdr);
+        assert!(hdr_str.contains(&ws_accept_key(&key)), "{hdr_str}");
+
+        for frame in [
+            WsFrame { fin: false, opcode: WsOpcode::Binary, payload: b"part1-".to_vec() },
+            WsFrame { fin: true, opcode: WsOpcode::Ping, payload: b"hb".to_vec() },
+            WsFrame { fin: false, opcode: WsOpcode::Continuation, payload: b"part2-".to_vec() },
+            WsFrame { fin: true, opcode: WsOpcode::Continuation, payload: b"part3".to_vec() },
+        ] {
+            raw.write_all(&encode_frame(&frame, Some(random_mask_key())))
+                .unwrap();
+        }
+        raw.flush().unwrap();
+
+        let pong = decode_frame(&mut raw, 1024, false).unwrap();
+        assert_eq!(pong.opcode, WsOpcode::Pong);
+        assert_eq!(pong.payload, b"hb");
+
+        let mut got = None;
+        for _ in 0..100 {
+            if let Some(pkt) = srv.recv() {
+                got = Some(pkt);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.map(|(_, p)| p), Some(b"part1-part2-part3".to_vec()));
+
+        // 2. Client side: mock server captures two connections' Sec-WebSocket-Key values,
+        //    rejects bad Accept on a third, and streams fragmented Binary + interleaved Ping.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mock_addr = listener.local_addr().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for i in 0..3 {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let req = read_http_request(&mut s).unwrap();
+                let k = req.header("sec-websocket-key").unwrap().to_string();
+                keys.push(k.clone());
+                let accept = if i == 2 {
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string()
+                } else {
+                    ws_accept_key(&k)
+                };
+                let resp = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+                s.flush().unwrap();
+                if i == 0 {
+                    for f in [
+                        WsFrame { fin: false, opcode: WsOpcode::Binary, payload: b"srv-a-".to_vec() },
+                        WsFrame { fin: true, opcode: WsOpcode::Ping, payload: b"ck".to_vec() },
+                        WsFrame { fin: true, opcode: WsOpcode::Continuation, payload: b"srv-b".to_vec() },
+                    ] {
+                        s.write_all(&encode_frame(&f, None)).unwrap();
+                    }
+                    s.flush().unwrap();
+                    let client_pong = decode_frame(&mut s, 1024, true).unwrap();
+                    assert_eq!(client_pong.opcode, WsOpcode::Pong);
+                    assert_eq!(client_pong.payload, b"ck");
+                }
+            }
+            keys
+        });
+
+        let mut c1 = WsClientTransport::connect(&format!("ws://{mock_addr}/ws")).unwrap();
+        let mut c1_pkt = None;
+        for _ in 0..100 {
+            if let Some((_, p)) = c1.recv() {
+                c1_pkt = Some(p);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(c1_pkt, Some(b"srv-a-srv-b".to_vec()));
+        drop(c1);
+
+        let c2 = WsClientTransport::connect(&format!("ws://{mock_addr}/ws")).unwrap();
+        drop(c2);
+
+        // Third connection receives mismatched Sec-WebSocket-Accept and must fail.
+        let bad_accept = WsClientTransport::connect(&format!("ws://{mock_addr}/ws"));
+        assert!(bad_accept.is_err(), "mismatched Sec-WebSocket-Accept must be rejected");
+
+        let keys = server_thread.join().unwrap();
+        assert_eq!(keys.len(), 3);
+        for k in &keys {
+            assert_eq!(k.len(), 24, "Sec-WebSocket-Key must be 16B base64: {k}");
+            assert_ne!(k, "dGhlIHNhbXBsZSBub25jZQ==", "must not use RFC sample key");
+        }
+        assert_ne!(keys[0], keys[1], "each connection must generate a fresh random key");
     }
 }

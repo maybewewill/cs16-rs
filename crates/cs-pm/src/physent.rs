@@ -571,9 +571,11 @@ pub fn player_trace(
     trace
 }
 
-/// `PM_TraceLine` (Xash3D FWGS `engine/client/dll_int/cl_pmove.c` / ReHLDS `pmovetst.cpp`,
-/// read 2026-11-25): traces against `visents` when `flags & PM_TRACELINE_ANYVISIBLE != 0`,
-/// otherwise against `physents`, using `usehull` (`0..=3`, typically `2` for point traces).
+/// `PM_TraceLine` (`swds.dll:0x101dfe70`, `PM_TraceLineEx` `0x101dff10`; Xash3D FWGS
+/// `engine/client/dll_int/cl_pmove.c` / ReHLDS `pmovetst.cpp`): traces strictly against
+/// `visents` when `flags & PM_TRACELINE_ANYVISIBLE != 0` (never falling back to `physents`
+/// when `visents` is empty), otherwise against `physents`, using `usehull` (`0..=3`,
+/// typically `2` for point traces).
 #[allow(clippy::too_many_arguments)]
 pub fn trace_line(
     coll: &WorldCollision,
@@ -585,7 +587,7 @@ pub fn trace_line(
     usehull: i32,
     ignore_pe: i32,
 ) -> PmTraceResult {
-    let target = if (flags & PM_TRACELINE_ANYVISIBLE) != 0 && !visents.is_empty() {
+    let target = if (flags & PM_TRACELINE_ANYVISIBLE) != 0 {
         visents
     } else {
         physents
