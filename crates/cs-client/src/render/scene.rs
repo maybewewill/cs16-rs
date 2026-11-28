@@ -22,6 +22,11 @@ use glam::{Mat4, Vec3, Vec4};
 /// `EF_NODRAW` effect bit (`ReHLDS rehlds/common/const.h:138`).
 pub const EF_NODRAW: u32 = 128;
 
+/// GoldSrc `SOLID_*` types (`ReHLDS rehlds/common/const.h`).
+pub const SOLID_NOT: i32 = 0;
+pub const SOLID_TRIGGER: i32 = 1;
+pub const SOLID_BBOX: i32 = 2;
+pub const SOLID_SLIDEBOX: i32 = 3;
 /// `SOLID_BSP` solid type (`ReHLDS rehlds/common/const.h`): opaque brush submodel collider.
 pub const SOLID_BSP: i32 = 4;
 
@@ -259,8 +264,14 @@ pub struct RenderEntity {
     pub renderfx: u8,
     /// `entity_state_t::scale`; 0 means 1.
     pub scale: f32,
-    /// `entity_state_t::solid` (e.g. `SOLID_BSP = 4` for solid brush entities).
+    /// `entity_state_t::solid` (e.g. `SOLID_SLIDEBOX = 3`, `SOLID_BSP = 4`).
     pub solid: i32,
+    /// `entity_state_t::mins`: entity-local bounding box minimum.
+    pub mins: Vec3,
+    /// `entity_state_t::maxs`: entity-local bounding box maximum.
+    pub maxs: Vec3,
+    /// `entity_state_player_t::usehull` (0 standing `±(16,16,36)`, 1 ducking `±(16,16,18)`).
+    pub usehull: u8,
     /// A studio model merged onto this one's bones (`EF_BONEMERGE`: the weapon a player holds).
     pub attached: Option<ModelHandle>,
     pub controllers: [u8; 4],
@@ -302,6 +313,9 @@ impl RenderEntity {
             renderfx: 0,
             scale: 0.0,
             solid: 0,
+            mins: Vec3::ZERO,
+            maxs: Vec3::ZERO,
+            usehull: 0,
             attached: None,
             controllers: [127, 127, 127, 127],
             mouth: 0,
@@ -349,6 +363,10 @@ pub struct StudioShadow {
     pub radius: f32,
     /// Center opacity (`0.5 * height_attenuation`).
     pub alpha: f32,
+    /// The `ShadowIdx` sprite model the retail quad is drawn with; `None` for the feathered disc.
+    pub sprite: Option<ModelHandle>,
+    /// The four corners of the retail quad (client.dll `0x10067440`).
+    pub quad: [Vec3; 4],
 }
 
 /// Entities of one frame plus the data the render-mode math needs.
@@ -448,7 +466,30 @@ impl FxFadeTracker {
     }
 }
 
-/// Port of `CL_FxBlend` (`ref/gl/gl_rmain.c`), returning 0..=255 blend with optional fade tracking.
+/// `RANDOM_LONG( -32, 31 )` of `CL_FxBlend`'s distort and hologram cases, made a pure function
+/// of the entity and the frame time (the engine draws from its global generator).
+fn fx_jitter(index: u16, time: f32) -> i32 {
+    let mut x = (u64::from(index) << 32) ^ u64::from(time.to_bits()) ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    x ^= x >> 33;
+    (x % 64) as i32 - 32
+}
+
+/// The clock the world and sprite animations run on: the scene's `cl.time` (it stands still
+/// while a demo is paused), and the wall clock only when there is no scene (the menu).
+pub fn effective_render_time(scene_time: Option<f32>, wall_clock: f32) -> f32 {
+    scene_time
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .unwrap_or(wall_clock)
+}
+
+/// Port of hw.dll `CL_FxBlend` (`0x101ad510`), returning 0..=255 blend with optional fade
+/// tracking. `time` is `cl.time`. Like the original every result is clamped to `0..=255`;
+/// `kRenderFxNoDissipation` (14), `kRenderFxExplode` (18) and the other values the switch does
+/// not list fall to the default case and keep the entity's own `renderamt`.
 pub fn fx_blend_tracked(
     e: &RenderEntity,
     time: f32,
@@ -459,7 +500,9 @@ pub fn fx_blend_tracked(
     let offset = f32::from(e.index) * 363.0;
     let t = f64::from(time);
     let off = f64::from(offset);
-    let pulse = |scale: f64, speed: f64| (f64::from(amt) + scale * (t * speed + off).sin()) as i32;
+    let pulse = |scale: f64, speed: f64| {
+        ((f64::from(amt) + scale * (t * speed + off).sin()) as i32).clamp(0, 255)
+    };
     let gate = |v: f64| if (v as i32) < 0 { 0 } else { amt };
     match e.renderfx {
         RENDERFX_PULSE_SLOW_WIDE => pulse(64.0, 2.0),
@@ -486,10 +529,14 @@ pub fn fx_blend_tracked(
             };
             if dist <= 0.0 {
                 0
-            } else if dist <= 100.0 {
-                180
             } else {
-                ((1.0 - (dist - 100.0) * (1.0 / 400.0)) * 180.0) as i32
+                // `RANDOM_LONG( -32, 31 )` is added to 180, or to the distance fade past 100.
+                let base = if dist <= 100.0 {
+                    180
+                } else {
+                    ((1.0 - (dist - 100.0) * 0.0025) * 180.0) as i32
+                };
+                (base + fx_jitter(e.index, time)).clamp(0, 255)
             }
         }
         _ => amt,
@@ -501,23 +548,37 @@ pub fn fx_blend(e: &RenderEntity, time: f32, view: &ViewBasis) -> i32 {
     fx_blend_tracked(e, time, view, None)
 }
 
-/// Glow-sprite brightness and scale multiplier from the view distance: the distance part of
-/// `R_SpriteGlowBlend` (`ref/gl/gl_sprite.c`, read 2026-11-25).
-///
-/// The eye-to-origin line-of-sight occlusion trace (`R_SpriteGlowBlend` against world BSP and
-/// opaque `SOLID_BSP` brush entities, ignoring hits within `8.0` units of `origin`) is
-/// implemented in [`trace_glow_occlusion`] and [`glow_blend_visible`].
-pub fn glow_blend(dist: f32, renderfx: u8) -> (f32, f32) {
+/// What hw.dll's glow-sprite block (`R_DrawTransEntitiesOnList`, `0x101fa870`) makes of the
+/// view distance of a `kRenderGlow` sprite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlowBlend {
+    /// Multiplies the blend: `min(1, max(0.05, 19000 / dist^2))`, or `renderamt / 255` for
+    /// `kRenderFxNoDissipation` (14).
+    pub brightness: f32,
+    /// The sprite's scale, which the engine overwrites with `dist * 0.005` (the server's scale
+    /// is ignored, a close glow shrinks below 200 units); `None` for `kRenderFxNoDissipation`,
+    /// which keeps the entity's own scale.
+    pub scale: Option<f32>,
+}
+
+/// The distance part of the glow block. `renderamt` is the entity's blend (`0..=1`). There is
+/// no minimum scale in the original: `kRenderFxClampMinScale` is not looked at.
+pub fn glow_blend(dist: f32, renderfx: u8, renderamt: f32) -> GlowBlend {
     if renderfx == RENDERFX_NO_DISSIPATION {
-        return (1.0, 1.0);
+        return GlowBlend {
+            brightness: renderamt,
+            scale: None,
+        };
     }
     const GLARE_FALLOFF: f32 = 19000.0;
-    let brightness = (GLARE_FALLOFF / (dist * dist)).clamp(0.05, 1.0);
-    let mut scale = dist * (1.0 / 200.0);
-    if renderfx == RENDERFX_CLAMP_MIN_SCALE {
-        scale = scale.max(1.0);
+    let mut brightness = GLARE_FALLOFF / (dist * dist);
+    if brightness.is_nan() {
+        brightness = 1.0;
     }
-    (brightness, scale)
+    GlowBlend {
+        brightness: brightness.clamp(0.05, 1.0),
+        scale: Some(dist * 0.005),
+    }
 }
 
 /// Opaque `SOLID_BSP` brush submodel entity used as an occluder for `R_SpriteGlowBlend`.
@@ -642,6 +703,127 @@ pub fn trace_glow_occlusion(
     (1.0 - min_fraction) * dist > 8.0
 }
 
+/// An axis-aligned box a glow's line of sight is blocked by when `r_traceglow` is on: a studio
+/// model's physent (players and the other solid studio entities).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlowStudioBox {
+    pub mins: Vec3,
+    pub maxs: Vec3,
+}
+
+/// Retail `player_mins` (`hw.dll:0x1031bdb8`) indexed by `usehull` (0 stand, 1 duck, 2 point, 3 large).
+const PLAYER_HULL_MINS: [Vec3; 4] = [
+    Vec3::new(-16.0, -16.0, -36.0),
+    Vec3::new(-16.0, -16.0, -18.0),
+    Vec3::ZERO,
+    Vec3::new(-32.0, -32.0, -32.0),
+];
+
+/// Retail `player_maxs` (`hw.dll:0x1031bde8`) indexed by `usehull` (0 stand, 1 duck, 2 point, 3 large).
+const PLAYER_HULL_MAXS: [Vec3; 4] = [
+    Vec3::new(16.0, 16.0, 36.0),
+    Vec3::new(16.0, 16.0, 18.0),
+    Vec3::ZERO,
+    Vec3::new(32.0, 32.0, 32.0),
+];
+
+/// Resolve local `(mins, maxs)` for a solid studio entity matching `CL_SetSolidPlayers`
+/// (`hw.dll:0x101a050c..0x101a0564`) and `CL_SetSolidEntities` (`hw.dll:0x101a02ee..0x101a0375`).
+fn glow_studio_entity_bounds(e: &RenderEntity) -> Option<(Vec3, Vec3)> {
+    // Retail `CL_SetSolidEntities` (`hw.dll:0x101a02ee..0x101a0375`) rejects dummy `z: 0..1`
+    // bounds and zero-size hulls.
+    let has_explicit_bounds = !(e.mins.z == 0.0 && e.maxs.z == 1.0)
+        && (e.maxs - e.mins).length_squared() > 0.0
+        && e.maxs.cmpge(e.mins).all();
+    if e.player {
+        if e.usehull > 0 {
+            let hull = usize::from(e.usehull).min(PLAYER_HULL_MINS.len() - 1);
+            let mins = PLAYER_HULL_MINS[hull];
+            let maxs = PLAYER_HULL_MAXS[hull];
+            return ((maxs - mins).length_squared() > 0.0).then_some((mins, maxs));
+        }
+        if has_explicit_bounds {
+            return Some((e.mins, e.maxs));
+        }
+        return Some((PLAYER_HULL_MINS[0], PLAYER_HULL_MAXS[0]));
+    }
+    has_explicit_bounds.then_some((e.mins, e.maxs))
+}
+
+/// The studio physents of a scene for `r_traceglow 1` (`hw.dll:_PM_TraceLine` `0x101e2e7e..0x101e3056`
+/// with `flags = 4` `PM_GLASS_IGNORE`, `CL_SetSolidEntities` `0x101a0254`, `CL_SetSolidPlayers`
+/// `0x101a0450`): all opaque solid studio entities (players, hostages, solid studio props),
+/// skipping non-solid (`SOLID_NOT` / `SOLID_TRIGGER`), dead players (`RENDERFX_DEAD_PLAYER`),
+/// translucent entities (`PM_GLASS_IGNORE`), and any hull containing `eye` (the local viewer).
+pub fn collect_glow_studio_boxes(
+    entities: &[RenderEntity],
+    registry: &ModelRegistry,
+    eye: Vec3,
+) -> Vec<GlowStudioBox> {
+    entities
+        .iter()
+        .filter(|e| {
+            (e.effects & EF_NODRAW) == 0
+                && e.rendermode == EntRenderMode::Normal
+                && e.renderfx != RENDERFX_DEAD_PLAYER
+                && matches!(e.solid, SOLID_BBOX | SOLID_SLIDEBOX)
+                && registry
+                    .get(e.model)
+                    .is_some_and(|m| m.kind == ModelKind::Studio)
+        })
+        .filter_map(|e| {
+            let (mins, maxs) = glow_studio_entity_bounds(e)?;
+            let b = GlowStudioBox {
+                mins: e.origin + mins,
+                maxs: e.origin + maxs,
+            };
+            (!(eye.cmpge(b.mins).all() && eye.cmple(b.maxs).all())).then_some(b)
+        })
+        .collect()
+}
+
+/// The first fraction of the segment `from -> to` inside the box (slab test), if any.
+fn segment_box_fraction(from: Vec3, to: Vec3, b: &GlowStudioBox) -> Option<f32> {
+    let d = to - from;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        let (s, dir, lo, hi) = (from[axis], d[axis], b.mins[axis], b.maxs[axis]);
+        if dir.abs() < 1e-9 {
+            if s < lo || s > hi {
+                return None;
+            }
+        } else {
+            let (mut near, mut far) = ((lo - s) / dir, (hi - s) / dir);
+            if near > far {
+                std::mem::swap(&mut near, &mut far);
+            }
+            t0 = t0.max(near);
+            t1 = t1.min(far);
+            if t0 > t1 {
+                return None;
+            }
+        }
+    }
+    Some(t0)
+}
+
+/// [`trace_glow_occlusion`] plus the studio boxes `r_traceglow 1` adds.
+pub fn trace_glow_occlusion_with_studio(
+    world: &WorldCollision,
+    colliders: &[BrushCollider],
+    studio: &[GlowStudioBox],
+    eye: Vec3,
+    origin: Vec3,
+) -> bool {
+    if trace_glow_occlusion(world, colliders, eye, origin) {
+        return true;
+    }
+    let dist = (origin - eye).length();
+    studio.iter().any(|b| {
+        segment_box_fraction(eye, origin, b).is_some_and(|fraction| (1.0 - fraction) * dist > 8.0)
+    })
+}
+
 /// Trace downward (`origin + (0,0,2)` -> `origin - (0,0,256)`) against world BSP and solid
 /// `SOLID_BSP` brush submodels to project a classic GoldSrc studio blob shadow onto the floor
 /// (`GL_StudioDrawShadow` / `R_StudioRenderShadow` in Xash3D `ref/gl/gl_studio.c`, read 2026-11-25).
@@ -683,6 +865,8 @@ pub fn trace_studio_shadow(
     }
     let normal = best_normal.normalize_or_zero();
     Some(StudioShadow {
+        sprite: None,
+        quad: [Vec3::ZERO; 4],
         origin: hit_pos + normal * SHADOW_NORMAL_OFFSET,
         normal,
         radius: radius.max(1.0),
@@ -690,13 +874,56 @@ pub fn trace_studio_shadow(
     })
 }
 
-/// Full `R_SpriteGlowBlend` evaluation (`ref/gl/gl_sprite.c:220-242`, read 2026-11-25):
-/// returns `(0.0, 0.0)` when `occluded` is `true`, otherwise delegates to [`glow_blend`].
-pub fn glow_blend_visible(dist: f32, renderfx: u8, occluded: bool) -> (f32, f32) {
-    if occluded {
-        return (0.0, 0.0);
+/// client.dll `sub_10067440`, the ground shadow of a player (`scale` 20) or a hostage (12): a
+/// world-only trace 150 units straight down (`PM_WORLD_ONLY | PM_STUDIO_BOX`), taken only when
+/// the floor is flat enough (`normal.z > 0.7`); the quad is centred 1 unit above the hit and its
+/// half size is `(1 - fraction) * scale`, so it shrinks as the player leaves the ground. Drawn
+/// with the `ShadowIdx` sprite `sprite`.
+pub fn trace_retail_shadow(
+    world: &WorldCollision,
+    origin: Vec3,
+    scale: f32,
+    sprite: ModelHandle,
+) -> Option<StudioShadow> {
+    let end = origin - Vec3::new(0.0, 0.0, 150.0);
+    let tr = world.trace_world(origin, end, Hull::Point);
+    if tr.start_solid || tr.all_solid || tr.fraction >= 1.0 {
+        return None;
     }
-    glow_blend(dist, renderfx)
+    let n = tr.plane_normal.normalize_or(Vec3::Z);
+    if n.z <= 0.7 {
+        return None;
+    }
+    let size = (1.0 - tr.fraction) * scale;
+    let hit = origin.lerp(end, tr.fraction) + Vec3::new(0.0, 0.0, 1.0);
+    let flat = n.z * size;
+    let quad = [
+        hit + Vec3::new(-flat, flat, size * (n.x - n.y)),
+        hit + Vec3::new(flat, flat, size * (-n.x - n.y)),
+        hit + Vec3::new(flat, -flat, size * (-n.x + n.y)),
+        hit + Vec3::new(-flat, -flat, size * (n.x + n.y)),
+    ];
+    Some(StudioShadow {
+        origin: hit,
+        normal: n,
+        radius: size,
+        alpha: 1.0,
+        sprite: Some(sprite),
+        quad,
+    })
+}
+
+/// The glow block with its line-of-sight result: an occluded glow gets brightness 0 and keeps
+/// its scale.
+pub fn glow_blend_visible(dist: f32, renderfx: u8, renderamt: f32, occluded: bool) -> GlowBlend {
+    let glow = glow_blend(dist, renderfx, renderamt);
+    if occluded {
+        return GlowBlend {
+            brightness: 0.0,
+            ..glow
+        };
+    }
+    glow
 }
 
 /// World-space axes of a sprite quad.
@@ -860,6 +1087,9 @@ pub struct SpriteDraw {
     pub distance_sq: f32,
     pub rank: u8,
     pub attachment_anchor: Option<(u16, u8)>,
+    /// Explicit corners (a ground shadow): the sprite is stretched over them instead of being
+    /// oriented by its type.
+    pub quad: Option<[Vec3; 4]>,
 }
 
 /// Draw lists of one frame. `solid_*` are in submission order; translucent and sprite lists are
@@ -994,9 +1224,34 @@ pub fn build_draw_lists_tracked(
                 distance_sq,
                 rank,
                 attachment_anchor: e.attachment_anchor,
+                quad: None,
             }),
             ModelKind::World | ModelKind::Unknown => {}
         }
+    }
+    for shadow in &scene.shadows {
+        let Some(model) = shadow.sprite else {
+            continue;
+        };
+        lists.sprites.push(SpriteDraw {
+            model,
+            origin: shadow.origin,
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            scale: 1.0,
+            mode: EntRenderMode::TransAlpha,
+            blend: 1.0,
+            renderfx: RENDERFX_NONE,
+            // `hw.dll:0x101f3ff0` (`engine_studio_api + 0xb4`): `gTriApi.RenderMode(4)` +
+            // `gTriApi.Color4f(0.0, 0.0, 0.0, 1.0)` (`0x1031c2d4..0x1031c2e0`). Retail
+            // `shadow_circle.spr` is `IndexAlpha` with white `pal[255]`, so black vertex color
+            // modulates the sprite into a dark shadow instead of a white circle.
+            color: [0.0; 3],
+            distance_sq: (scene.view.origin - shadow.origin).length_squared(),
+            rank: render_mode_rank(EntRenderMode::TransAlpha),
+            attachment_anchor: None,
+            quad: Some(shadow.quad),
+        });
     }
     lists.trans_brush.sort_by(|a, b| {
         b.distance_sq
@@ -1160,20 +1415,377 @@ mod tests {
         let mut e = RenderEntity::new(1, r.resolve(5).unwrap(), Vec3::new(300.0, 0.0, 0.0));
         e.renderamt = 100;
         // const.h:714-715: 15 = Distort (no distance fade), 16 = Hologram (distance fade).
+        // hw.dll `0x101ad510`: `RANDOM_LONG( -32, 31 )` is added to the 180 / distance fade.
+        let near = |v: i32, base: i32| (v - base).abs() <= 32;
         e.renderfx = RENDERFX_DISTORT;
-        assert_eq!(fx_blend(&e, 0.0, &view()), 180);
+        assert!(near(fx_blend(&e, 0.0, &view()), 180));
         e.renderfx = RENDERFX_HOLOGRAM;
-        assert_eq!(fx_blend(&e, 0.0, &view()), 90);
+        assert!(near(fx_blend(&e, 0.0, &view()), 90));
         e.origin = Vec3::new(50.0, 0.0, 0.0);
-        assert_eq!(fx_blend(&e, 0.0, &view()), 180);
+        assert!(near(fx_blend(&e, 0.0, &view()), 180));
         e.origin = Vec3::new(-10.0, 0.0, 0.0);
         assert_eq!(fx_blend(&e, 0.0, &view()), 0);
         e.renderfx = RENDERFX_DISTORT;
-        assert_eq!(
-            fx_blend(&e, 0.0, &view()),
-            180,
+        assert!(
+            near(fx_blend(&e, 0.0, &view()), 180),
             "distort ignores the view side"
         );
+        // The jitter really varies from frame to frame and covers both signs.
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for step in 0..400 {
+            let v = fx_blend(&e, step as f32 * 0.016, &view());
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(lo < 160 && hi > 200 && lo >= 148 && hi <= 211, "{lo}..{hi}");
+    }
+
+    /// A world that is solid below the plane through the origin with the given normal.
+    fn plane_floor(normal: Vec3, plane_type: i32) -> WorldCollision {
+        use cs_assets::bsp::{BspMap, BspModel, Leaf, LightmapAtlas, Node, Plane};
+        use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID};
+        let leaf = |contents| Leaf {
+            contents,
+            vis_offset: -1,
+            mins: [-4096; 3],
+            maxs: [4096; 3],
+            first_mark_surface: 0,
+            num_mark_surfaces: 0,
+            ambient_levels: [0; 4],
+        };
+        WorldCollision::from_bsp(&BspMap {
+            name: "floor".into(),
+            skyname: String::new(),
+            entities: Vec::new(),
+            spawns: Vec::new(),
+            hostage_spawns: Vec::new(),
+            brush_entities: Vec::new(),
+            planes: vec![Plane {
+                normal,
+                dist: 0.0,
+                plane_type,
+            }],
+            vertices_raw: Vec::new(),
+            visibility: Vec::new(),
+            nodes: vec![Node {
+                plane: 0,
+                // In front of the plane: empty (leaf 1); behind it: solid (leaf 0).
+                children: [-2, -1],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+                first_face: 0,
+                num_faces: 0,
+            }],
+            texinfos: Vec::new(),
+            faces: Vec::new(),
+            lighting: Vec::new(),
+            clipnodes: Vec::new(),
+            leafs: vec![leaf(CONTENTS_SOLID), leaf(CONTENTS_EMPTY)],
+            mark_surfaces: Vec::new(),
+            edges: Vec::new(),
+            surf_edges: Vec::new(),
+            models: vec![BspModel {
+                mins: Vec3::splat(-4096.0),
+                maxs: Vec3::splat(4096.0),
+                origin: Vec3::ZERO,
+                head_nodes: [0, -1, -1, -1],
+                vis_leafs: 2,
+                first_face: 0,
+                num_faces: 0,
+            }],
+            textures: Vec::new(),
+            lightmap_atlas: LightmapAtlas {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                packed_faces: 0,
+            },
+            render_vertices: Vec::new(),
+            render_indices: Vec::new(),
+            batches: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn gap_150_retail_shadow_is_a_sprite_quad_that_shrinks_with_height() {
+        // client.dll `0x10067440`: 150 units down, `(1 - fraction) * scale` half size, centred a
+        // unit above the floor.
+        let world = plane_floor(Vec3::Z, 2);
+        let sprite = ModelHandle(7);
+        let sh = trace_retail_shadow(&world, Vec3::new(10.0, 20.0, 60.0), 20.0, sprite)
+            .expect("the floor is 60 units below");
+        assert_eq!(sh.sprite, Some(sprite));
+        let size = (1.0 - 60.0 / 150.0) * 20.0;
+        assert!((sh.radius - size).abs() < 0.05, "{}", sh.radius);
+        let centre = Vec3::new(10.0, 20.0, 1.0);
+        let want = [
+            centre + Vec3::new(-size, size, 0.0),
+            centre + Vec3::new(size, size, 0.0),
+            centre + Vec3::new(size, -size, 0.0),
+            centre + Vec3::new(-size, -size, 0.0),
+        ];
+        for (got, want) in sh.quad.iter().zip(want) {
+            assert!((*got - want).length() < 0.1, "{got:?} vs {want:?}");
+        }
+        // Higher up the quad is smaller; out of the 150 unit reach it is gone.
+        let high = trace_retail_shadow(&world, Vec3::new(0.0, 0.0, 120.0), 20.0, sprite).unwrap();
+        assert!(high.radius < sh.radius);
+        assert!(trace_retail_shadow(&world, Vec3::new(0.0, 0.0, 200.0), 20.0, sprite).is_none());
+        // A hostage quad is 12 over the 20 of a player.
+        let hostage =
+            trace_retail_shadow(&world, Vec3::new(10.0, 20.0, 60.0), 12.0, sprite).unwrap();
+        assert!((hostage.radius / sh.radius - 0.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gap_150_retail_shadow_needs_a_flat_floor_and_follows_a_gentle_slope() {
+        let sprite = ModelHandle(7);
+        // normal.z 0.8 > 0.7 draws, and the corners tilt with the plane.
+        let n = Vec3::new(0.0, 0.6, 0.8).normalize();
+        let gentle = plane_floor(n, 5);
+        let sh = trace_retail_shadow(&gentle, Vec3::new(0.0, 0.0, 50.0), 20.0, sprite)
+            .expect("a gentle slope still takes a shadow");
+        let zs: Vec<f32> = sh.quad.iter().map(|c| c.z).collect();
+        assert!(
+            zs.iter().any(|z| (z - sh.origin.z).abs() > 1.0),
+            "tilted: {zs:?}"
+        );
+        // Steeper than that (normal.z <= 0.7) takes none.
+        let steep = plane_floor(Vec3::new(0.0, 0.8, 0.6).normalize(), 5);
+        assert!(trace_retail_shadow(&steep, Vec3::new(0.0, 0.0, 50.0), 20.0, sprite).is_none());
+    }
+
+    #[test]
+    fn gap_150_shadow_sprites_reach_the_sprite_draw_list_with_their_corners() {
+        let r = registry();
+        let sprite = r.resolve(3).unwrap();
+        let quad = [
+            Vec3::new(-1.0, 1.0, 1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+        ];
+        let scene = SceneFrame {
+            time: 0.0,
+            view: view(),
+            entities: Vec::new(),
+            shadows: vec![StudioShadow {
+                origin: Vec3::new(0.0, 0.0, 1.0),
+                normal: Vec3::Z,
+                radius: 1.0,
+                alpha: 1.0,
+                sprite: Some(sprite),
+                quad,
+            }],
+        };
+        let lists = build_draw_lists(&scene, &r);
+        assert_eq!(lists.sprites.len(), 1);
+        assert_eq!(lists.sprites[0].quad, Some(quad));
+        assert_eq!(lists.sprites[0].mode, EntRenderMode::TransAlpha);
+        assert_eq!(lists.sprites[0].model, sprite);
+        assert_eq!(
+            lists.sprites[0].color, [0.0; 3],
+            "hw.dll:0x101f3ff0 calls Color4f(0,0,0,1) so IndexAlpha shadow_circle.spr draws black"
+        );
+        assert_eq!(lists.sprites[0].blend, 1.0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_150_retail_shadow_circle_index_alpha_tints_black_not_white() {
+        let vfs = match cs_vfs::Vfs::discover(None, cs_vfs::VfsConfig::default()) {
+            Ok(v) => v,
+            Err(err) => {
+                if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
+                    panic!("CS16_REQUIRE_RETAIL=1 set but retail assets missing: {err}");
+                }
+                eprintln!("skipping retail shadow_circle.spr check (assets absent: {err})");
+                return;
+            }
+        };
+        let spr = cs_assets::spr::GoldSrcSprite::load(&vfs, "sprites/shadow_circle.spr")
+            .expect("retail cstrike/sprites/shadow_circle.spr must decode");
+        assert_eq!(
+            spr.tex_format,
+            cs_assets::spr::SpriteTexFormat::IndexAlpha,
+            "retail shadow_circle.spr is IndexAlpha (texFormat=2)"
+        );
+        let frame = &spr.frames[0];
+        let cx = (frame.width / 2) as usize;
+        let cy = (frame.height / 2) as usize;
+        let c_off = (cy * frame.width as usize + cx) * 4;
+        let center_rgba = &frame.rgba[c_off..c_off + 4];
+        // IndexAlpha decodes pal[255] = [255,255,255] into RGB and pixel index into A.
+        assert_eq!(&center_rgba[..3], &[255, 255, 255]);
+        assert!(
+            center_rgba[3] > 64,
+            "center texel must carry non-zero shadow alpha, got {}",
+            center_rgba[3]
+        );
+        assert_eq!(frame.rgba[3], 0, "corner texel must be transparent");
+
+        // Trace a real shadow and build draw lists: shader multiplies tex.rgb * draw.color.
+        let r = ModelRegistry::from_precache(&[
+            "",
+            "maps/test.bsp",
+            "sprites/shadow_circle.spr",
+        ]);
+        let sprite = r.resolve(2).unwrap();
+        let world = plane_floor(Vec3::Z, 2);
+        let sh = trace_retail_shadow(&world, Vec3::new(0.0, 0.0, 36.0), 20.0, sprite)
+            .expect("floor shadow");
+        let lists = build_draw_lists(
+            &SceneFrame {
+                time: 0.0,
+                view: view(),
+                entities: Vec::new(),
+                shadows: vec![sh],
+            },
+            &r,
+        );
+        let draw = &lists.sprites[0];
+        assert_eq!(draw.color, [0.0; 3]);
+        assert_eq!(draw.blend, 1.0);
+        // Fragment shader (`sprite.wgsl:58,74`): rgb = tex.rgb * color, a = tex.a * blend.
+        let shaded_rgb = [
+            (f32::from(center_rgba[0]) / 255.0) * draw.color[0],
+            (f32::from(center_rgba[1]) / 255.0) * draw.color[1],
+            (f32::from(center_rgba[2]) / 255.0) * draw.color[2],
+        ];
+        let shaded_a = (f32::from(center_rgba[3]) / 255.0) * draw.blend;
+        assert_eq!(shaded_rgb, [0.0, 0.0, 0.0], "shadow center must shade black");
+        assert!(shaded_a > 0.3 && shaded_a < 0.6, "unexpected alpha {shaded_a}");
+    }
+
+    #[test]
+    fn gap_151_r_traceglow_adds_players_to_the_line_of_sight() {
+        let reg = ModelRegistry::from_precache(&[
+            "",
+            "maps/t.bsp",
+            "*1",
+            "models/player.mdl",
+            "models/scientist.mdl",
+            "models/prop_crate.mdl",
+            "sprites/glow01.spr",
+        ]);
+        let player_h = reg.resolve(3).unwrap();
+        let hostage_h = reg.resolve(4).unwrap();
+        let prop_h = reg.resolve(5).unwrap();
+        let world = plane_floor(Vec3::Z, 2);
+        let eye = Vec3::new(0.0, 0.0, 100.0);
+        let glow = Vec3::new(200.0, 0.0, 100.0);
+        // Open air: nothing is in the way.
+        assert!(!trace_glow_occlusion(&world, &[], eye, glow));
+
+        let mut player = RenderEntity::new(5, player_h, Vec3::new(100.0, 0.0, 100.0));
+        player.player = true;
+        player.solid = SOLID_SLIDEBOX;
+        let boxes = collect_glow_studio_boxes(std::slice::from_ref(&player), &reg, eye);
+        assert_eq!(boxes.len(), 1);
+        // With `r_traceglow 1` the solid player hull hides the glow behind it, not one beside it.
+        assert!(trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, glow));
+        let aside = Vec3::new(200.0, 80.0, 100.0);
+        assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, aside));
+        // Without the boxes (`r_traceglow 0`) the player never blocks.
+        assert!(!trace_glow_occlusion_with_studio(&world, &[], &[], eye, glow));
+        // A glow right at the near face counts as unobstructed (the 8 unit slack).
+        let near_face = Vec3::new(86.0, 0.0, 100.0);
+        assert!(!trace_glow_occlusion_with_studio(&world, &[], &boxes, eye, near_face));
+        // The viewer's own box is never an occluder.
+        let mut own = player.clone();
+        own.origin = eye;
+        assert!(collect_glow_studio_boxes(&[own], &reg, eye).is_empty());
+
+        // Dead (`RENDERFX_DEAD_PLAYER`) and non-solid (`SOLID_NOT`) players never occlude.
+        let mut dead = player.clone();
+        dead.renderfx = RENDERFX_DEAD_PLAYER;
+        assert!(collect_glow_studio_boxes(&[dead], &reg, eye).is_empty());
+        let mut non_solid = player.clone();
+        non_solid.solid = SOLID_NOT;
+        assert!(collect_glow_studio_boxes(&[non_solid], &reg, eye).is_empty());
+
+        // Ducking player (`usehull = 1`, ±18 Z) blocks at z+10 but NOT above z+18 (z+25).
+        let mut ducking = player.clone();
+        ducking.usehull = 1;
+        ducking.mins = Vec3::new(-16.0, -16.0, -18.0);
+        ducking.maxs = Vec3::new(16.0, 16.0, 18.0);
+        let duck_boxes = collect_glow_studio_boxes(&[ducking], &reg, eye);
+        assert_eq!(duck_boxes.len(), 1);
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &duck_boxes,
+            Vec3::new(0.0, 0.0, 110.0),
+            Vec3::new(200.0, 0.0, 110.0),
+        ));
+        assert!(!trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &duck_boxes,
+            Vec3::new(0.0, 0.0, 125.0),
+            Vec3::new(200.0, 0.0, 125.0),
+        ));
+
+        // Non-player solid studio entities (hostage `SOLID_SLIDEBOX`, prop `SOLID_BBOX`) occlude
+        // with their real `mins`/`maxs`; triggers, non-solid, and glass studio entities do not.
+        let mut hostage = RenderEntity::new(20, hostage_h, Vec3::new(100.0, 0.0, 64.0));
+        hostage.solid = SOLID_SLIDEBOX;
+        hostage.mins = Vec3::new(-16.0, -16.0, 0.0);
+        hostage.maxs = Vec3::new(16.0, 16.0, 72.0);
+        let mut prop = RenderEntity::new(21, prop_h, Vec3::new(100.0, 40.0, 100.0));
+        prop.solid = SOLID_BBOX;
+        prop.mins = Vec3::new(-12.0, -12.0, -12.0);
+        prop.maxs = Vec3::new(12.0, 12.0, 12.0);
+        let mut trigger_prop = prop.clone();
+        trigger_prop.solid = SOLID_TRIGGER;
+        let mut glass_prop = prop.clone();
+        glass_prop.rendermode = EntRenderMode::TransTexture;
+        let studio_boxes = collect_glow_studio_boxes(
+            &[hostage, prop, trigger_prop, glass_prop],
+            &reg,
+            eye,
+        );
+        assert_eq!(studio_boxes.len(), 2, "only opaque solid hostage + prop");
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &studio_boxes,
+            eye,
+            glow,
+        ));
+        assert!(trace_glow_occlusion_with_studio(
+            &world,
+            &[],
+            &studio_boxes,
+            Vec3::new(0.0, 40.0, 100.0),
+            Vec3::new(200.0, 40.0, 100.0),
+        ));
+    }
+
+    #[test]
+    fn gap_140_render_time_is_cl_time_with_the_wall_clock_only_as_a_fallback() {
+        assert_eq!(effective_render_time(Some(12.5), 99.0), 12.5);
+        assert_eq!(effective_render_time(None, 99.0), 99.0);
+        assert_eq!(effective_render_time(Some(0.0), 99.0), 99.0);
+        assert_eq!(effective_render_time(Some(f32::NAN), 99.0), 99.0);
+        // A paused demo keeps `cl.time` still, so the pulse stands still as well.
+        let r = registry();
+        let mut e = RenderEntity::new(1, r.resolve(5).unwrap(), Vec3::ZERO);
+        e.renderamt = 100;
+        e.renderfx = RENDERFX_PULSE_SLOW_WIDE;
+        assert_eq!(fx_blend(&e, 4.0, &view()), fx_blend(&e, 4.0, &view()));
+        // Explode and NoDissipation have no case in `CL_FxBlend`: they keep `renderamt`.
+        for fx in [RENDERFX_EXPLODE, RENDERFX_NO_DISSIPATION, RENDERFX_GLOW_SHELL] {
+            e.renderfx = fx;
+            assert_eq!(fx_blend(&e, 4.0, &view()), 100, "renderfx {fx}");
+        }
+        // The results are clamped to 0..=255 like the original.
+        e.renderfx = RENDERFX_PULSE_FAST_WIDE;
+        e.renderamt = 250;
+        for step in 0..200 {
+            let v = fx_blend(&e, step as f32 * 0.013, &view());
+            assert!((0..=255).contains(&v));
+        }
     }
 
     #[test]
@@ -1203,14 +1815,18 @@ mod tests {
 
     #[test]
     fn glow_falloff() {
-        assert_eq!(glow_blend(500.0, RENDERFX_NO_DISSIPATION), (1.0, 1.0));
-        let (b, s) = glow_blend(100.0, 0);
-        assert_eq!(b, 1.0);
-        assert!((s - 0.5).abs() < 1e-6);
-        let (b, _) = glow_blend(10_000.0, 0);
-        assert_eq!(b, 0.05);
-        let (b, _) = glow_blend(200.0, 0);
-        assert!((b - 0.475).abs() < 1e-6);
+        // hw.dll `0x101fa870`: brightness `min(1, max(0.05, 19000 / dist^2))`, and the scale is
+        // overwritten with `dist * 0.005` (below 200 units the glow shrinks, as in retail).
+        let g = glow_blend(100.0, 0, 1.0);
+        assert_eq!(g.brightness, 1.0);
+        assert!((g.scale.unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(glow_blend(10_000.0, 0, 1.0).brightness, 0.05);
+        let g = glow_blend(200.0, 0, 1.0);
+        assert!((g.brightness - 0.475).abs() < 1e-6);
+        assert!((g.scale.unwrap() - 1.0).abs() < 1e-6);
+        // `kRenderFxNoDissipation` (14): the blend is `renderamt / 255` and the scale stays.
+        let g = glow_blend(500.0, RENDERFX_NO_DISSIPATION, 0.4);
+        assert_eq!((g.brightness, g.scale), (0.4, None));
     }
 
     #[test]
@@ -1532,8 +2148,9 @@ mod tests {
         let unoccluded_pos = Vec3::new(50.0, 0.0, 0.0);
         let occ_open = trace_glow_occlusion(&world, &[], eye, unoccluded_pos);
         assert!(!occ_open);
-        let (bright_open, _) = glow_blend_visible((unoccluded_pos - eye).length(), 0, occ_open);
-        assert_eq!(bright_open, glow_blend(50.0, 0).0);
+        let bright_open =
+            glow_blend_visible((unoccluded_pos - eye).length(), 0, 1.0, occ_open).brightness;
+        assert_eq!(bright_open, glow_blend(50.0, 0, 1.0).brightness);
 
         // Surface-attached glow 3 units inside world wall (x = 103) stays visible (<= 8u epsilon).
         assert!(!trace_glow_occlusion(
@@ -1548,8 +2165,8 @@ mod tests {
         let occ_wall = trace_glow_occlusion(&world, &[], eye, occluded_pos);
         assert!(occ_wall);
         assert_eq!(
-            glow_blend_visible((occluded_pos - eye).length(), 0, occ_wall),
-            (0.0, 0.0)
+            glow_blend_visible((occluded_pos - eye).length(), 0, 1.0, occ_wall).brightness,
+            0.0
         );
 
         // Opaque SOLID_BSP brush entity at x = 40 blocks glow at x = 80; glass (TransTexture) does not.

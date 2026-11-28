@@ -1383,6 +1383,54 @@ mod tests {
     }
 
     #[test]
+    fn gap_160_demo_playback_accumulates_every_additive_view_turn() {
+        // `svc_addangle` after `svc_setangle`, twice: the playback view is the sum and the
+        // session gets the updates in order (`Set`, `AddYaw`, `AddYaw`) so the shell can turn
+        // the camera the same way.
+        let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
+        let mut sw = MsgWriter::new();
+        write_svc_serverinfo(
+            &mut sw,
+            &ServerInfoMsg {
+                protocol: 48,
+                spawn_count: 1,
+                map_crc: 1,
+                client_dll_md5: [0; 16],
+                max_clients: 1,
+                player_slot: 0,
+                is_deathmatch: false,
+                game_dir: "cstrike".into(),
+                hostname: "t".into(),
+                map_path: "maps/de_dust2.bsp".into(),
+                map_cycle: String::new(),
+                vac_secure: false,
+            },
+        );
+        rec.record_svc_packet(1.0, true, sw.as_slice(), DemoNetMsgInfo::default(), [1; 7]);
+        rec.mark_signon_complete(1.05);
+        let mut pw = MsgWriter::new();
+        write_svc_setangle(&mut pw, Vec3::new(0.0, 100.0, 0.0));
+        cs_proto48::messages::write_svc_addangle(&mut pw, 15.0);
+        cs_proto48::messages::write_svc_addangle(&mut pw, -40.0);
+        rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
+        let mut player = DemoPlayer::from_bytes(&rec.finish().unwrap()).unwrap();
+        player.advance(1.0);
+        assert!((player.view_angles().unwrap().y - 75.0).abs() < 0.2);
+        let updates = player.take_view_angle_updates();
+        assert_eq!(updates.len(), 3);
+        assert!(matches!(updates[0], ViewAngleUpdate::Set(_)));
+        let yaws: Vec<f32> = updates
+            .iter()
+            .filter_map(|u| match u {
+                ViewAngleUpdate::AddYaw(y) => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(yaws.len(), 2);
+        assert!((yaws[0] - 15.0).abs() < 0.01 && (yaws[1] + 40.0).abs() < 0.01);
+    }
+
+    #[test]
     fn gap_121_playback_applies_addangle_and_decalname() {
         let mut rec = DemoRecorder::new("de_dust2", "cstrike", 1, 48);
         let mut sw = MsgWriter::new();

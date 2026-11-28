@@ -13,7 +13,6 @@ use cs_client::render::decal_renderer::{
     DecalSpawn, build_brush_entity_lookup, project_decal_onto_faces,
     query_submodel_faces_in_sphere, transform_decal_vertices,
 };
-use cs_client::render::mdl_renderer::build_shadow_disc_vertices;
 use cs_client::render::scene::{
     EF_NODRAW, ModelKind, ModelRegistry, RenderEntity, SOLID_BSP, brush_matrix,
     world_to_brush_local,
@@ -180,6 +179,7 @@ fn make_precache() -> PrecacheTables {
         (2, "*1"),
         (3, "models/player.mdl"),
         (4, "models/scientist.mdl"),
+        (5, "sprites/shadow_circle.spr"),
     ] {
         precache.models.insert(
             idx,
@@ -228,6 +228,8 @@ fn cl_shadows_projects_blob_shadow_for_live_players_and_hostages_and_respects_cv
     builder.set_world_context(Some(coll), None);
 
     let mut fx = ClientEffects::default();
+    // `ShadowIdx` (client.dll `0x10051cd0`): the model index of `shadow_circle.spr`.
+    fx.hud.shadow_index = 5;
     // Player 2 is live, Player 3 is dead (ScoreAttrib bit 0 = 1).
     fx.hud.players.insert(
         2,
@@ -319,28 +321,40 @@ fn cl_shadows_projects_blob_shadow_for_live_players_and_hostages_and_respects_cv
         Some(&cvars),
     );
     assert_eq!(frame.scene.shadows.len(), 2, "live player + live hostage");
-    // BSP Hull::Point traces back off planes by DIST_EPSILON (0.03125 u), then +0.15 u along normal.
+    // client.dll `0x10067440`: a world-only trace 150 units down, the quad one unit above the
+    // floor, half size `(1 - fraction) * scale` with scale 20 for a player and 12 for a hostage.
+    // The hostage stands on a brush platform, which the retail trace does not see.
     let p_sh = frame.scene.shadows[0];
+    assert!(p_sh.sprite.is_some(), "drawn with the ShadowIdx sprite");
+    assert!((p_sh.origin.z - 1.0).abs() < 0.1, "{p_sh:?}");
     assert!(
-        (p_sh.origin.z - 0.18125).abs() < 1e-4,
-        "player shadow offset DIST_EPSILON + 0.15u: {:?}",
-        p_sh
+        (p_sh.radius - (1.0 - 36.0 / 150.0) * 20.0).abs() < 0.1,
+        "player quad: {p_sh:?}"
     );
-    assert!((p_sh.alpha - 0.5 * (1.0 - 36.0 / 256.0)).abs() < 1e-3);
-
     let h_sh = frame.scene.shadows[1];
+    assert!((h_sh.origin.z - 1.0).abs() < 0.1, "hostage shadow on the world floor: {h_sh:?}");
     assert!(
-        (h_sh.origin.z - 48.18125).abs() < 1e-4,
-        "hostage shadow on brush *1: {:?}",
-        h_sh
+        (h_sh.radius - (1.0 - 48.0 / 150.0) * 12.0).abs() < 0.1,
+        "hostage quad: {h_sh:?}"
     );
-    assert!((h_sh.alpha - 0.5).abs() < 1e-3);
 
-    // Feathered octagonal mesh geometry check: 8 triangles (24 verts), center alpha = shadow.alpha, rim alpha = 0.
-    let disc = build_shadow_disc_vertices(&p_sh);
-    assert_eq!(disc.len(), 24);
-    assert!((disc[0].color[3] - p_sh.alpha).abs() < 1e-6);
-    assert_eq!(disc[1].color[3], 0.0);
+    // No `ShadowIdx` yet: nothing is drawn.
+    fx.hud.shadow_index = 0;
+    let (frame_none, _) = builder.build_parts_with_cvars(
+        &precache,
+        &mut fx,
+        &BTreeMap::new(),
+        None,
+        Some(0),
+        None,
+        make_emitted(),
+        Vec::new(),
+        Vec3::ZERO,
+        &ViewInputs::default(),
+        Some(&cvars),
+    );
+    assert!(frame_none.scene.shadows.is_empty());
+    fx.hud.shadow_index = 5;
 
     // Disabling cl_shadows suppresses all blob shadows.
     cvars.set("cl_shadows", "0");
@@ -727,10 +741,25 @@ fn smoke_cloud_createsmoke_event_lifecycle_and_cvars() {
         fired1[0].fx,
         EventFx::CreateSmoke { first: false, .. }
     ));
-    assert!(fx.tempents.active_smoke_puff_count() > 18 + 19);
+    // GAP-118: client.dll `0x100032a0` sends the tick (`iparam2 = 4`) to `sub_100017D0`: two
+    // black smoke sprites, no more gas puffs.
+    assert_eq!(fx.tempents.active_smoke_puff_count(), 18 + 19);
+    let black: Vec<_> = fx
+        .tempents
+        .active()
+        .iter()
+        .filter(|t| t.retail_puff.is_some())
+        .collect();
+    assert_eq!(black.len(), 2);
+    for t in black {
+        let ModelRef::Client(name) = t.model else {
+            panic!("a client sprite");
+        };
+        assert!(name.starts_with("sprites/black_smoke"), "{name}");
+    }
 
     // Retail puffs: grey 155..175 alpha sprites, 175..225 units wide (64 pixel sprite).
-    for t in fx.tempents.active() {
+    for t in fx.tempents.active().iter().filter(|t| t.retail_puff.is_none()) {
         assert_eq!(t.model, ModelRef::Client(GAS_PUFF_SPRITE));
         assert_eq!(t.render_mode, RenderMode::TransAlpha);
         if t.smoke.is_some() {

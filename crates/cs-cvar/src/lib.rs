@@ -3040,6 +3040,19 @@ mod tests {
     }
 
     #[test]
+    fn gap_150_151_r_shadows_and_r_traceglow_are_registered_with_the_hw_dll_defaults() {
+        // hw.dll cvar structs at `0x10322c18` (`r_shadows`) and `0x10322c90` (`r_traceglow`):
+        // default "0", no flags.
+        let reg = CVarRegistry::new_with_defaults();
+        for name in ["r_shadows", "r_traceglow"] {
+            assert_eq!(reg.get_str(name), "0", "{name}");
+            assert!(!reg.get_bool(name));
+        }
+        // `cl_shadows` is client.dll's own (`0x10050d55`, default "1", archived).
+        assert_eq!(reg.get_str("cl_shadows"), "1");
+    }
+
+    #[test]
     fn gap_156_camera_cvars_have_client_dll_defaults_and_commands_set_cam_command() {
         let mut reg = CVarRegistry::new_with_defaults();
         for (name, value) in [

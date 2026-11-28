@@ -1914,6 +1914,19 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Alpha-test threshold for kRenderTransAlpha brush entities",
     );
+    // hw.dll `0x10322c18` / `0x10322c90`: default "0", no flags.
+    reg.register(
+        "r_shadows",
+        "0",
+        CVarFlags::NONE,
+        "Engine studio shadows (hw.dll forces 0 in multiplayer without cheats)",
+    );
+    reg.register(
+        "r_traceglow",
+        "0",
+        CVarFlags::NONE,
+        "Glow sprites are also occluded by studio models and players (0 or 1)",
+    );
     reg.register(
         "r_glowshellfreq",
         "2.2",

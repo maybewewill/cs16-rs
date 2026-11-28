@@ -1016,7 +1016,7 @@ fn gate_2_dropped_weapon_g_and_cl_bob_on_dust2() {
             run_angles,
             make_cmd(run_angles, 250.0, 0.0, button::FORWARD, 10),
         );
-        if step >= 15 && step <= 65 {
+        if (15..=65).contains(&step) {
             // Mirror `app.rs:4090-4109`: `render_cam.position.z` NEVER adds `cl_bob`, while
             // `vm_eye.z` applies `fv.bob` + `fov_z - 1.0` + `view_fwd * (fv.bob * 0.4)` + lag!
             let render_cam_z = fv.eye.z;
@@ -1519,11 +1519,10 @@ fn gate_3_third_person_and_first_person_mdl_animations_and_cl_corpse() {
             }
             if let Some(vm) = &fv.viewmodel
                 && vm.path.to_ascii_lowercase().contains(expected_mdl)
+                && prev_seq_r != Some(vm.sequence)
             {
-                if prev_seq_r != Some(vm.sequence) {
-                    seq_transitions.push(vm.sequence);
-                    prev_seq_r = Some(vm.sequence);
-                }
+                seq_transitions.push(vm.sequence);
+                prev_seq_r = Some(vm.sequence);
             }
             // We need >= 2 shells inserted. Break early once confirmed.
             if clip_increases >= 2 {
@@ -2074,7 +2073,7 @@ fn gate_4_zbot_and_stock_map_setpieces() {
         let cur_wep = game.connection().fx().hud.current_weapon;
         eprintln!("[GATE 4 flash] current_weapon after buy+select: {cur_wep:?}");
         assert!(
-            cur_wep.map_or(false, |w| w.weapon_id == 25),
+            cur_wep.is_some_and(|w| w.weapon_id == 25),
             "player must have flashbang after sv_restart + buy, got {cur_wep:?}"
         );
 

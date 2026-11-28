@@ -47,8 +47,9 @@ use crate::render::particles::{BeamSystem, ParticleSystem};
 use crate::render::scene::{
     BrushCollider, EF_NODRAW, EntRenderMode, ModelHandle, ModelKind, ModelRegistry,
     RENDERFX_DEAD_PLAYER, RenderEntity, SOLID_BSP, SceneFrame, ViewBasis,
-    collect_opaque_brush_colliders, collect_solid_brush_colliders, trace_brush_collider,
-    trace_glow_occlusion, trace_studio_shadow, world_to_brush_local,
+    collect_opaque_brush_colliders, trace_brush_collider,
+    collect_glow_studio_boxes, trace_glow_occlusion_with_studio, trace_retail_shadow,
+    world_to_brush_local,
 };
 use crate::view_effects::{
     BobParams, BobState, StairSmoothState, ViewModelLagState, calc_roll, calc_screen_shake,
@@ -199,6 +200,8 @@ pub struct ViewInputs {
     pub right_hand: bool,
     /// `r_drawviewmodel`.
     pub draw_viewmodel: bool,
+    /// `r_traceglow`: glow sprites are occluded by studio models as well.
+    pub trace_glow: bool,
     /// `CL_IsThirdPerson`: the camera is behind the player, who is drawn (with the `p_` weapon).
     pub third_person: bool,
     /// The fov when the server does not send one.
@@ -243,6 +246,7 @@ impl Default for ViewInputs {
             frametime: 0.016,
             right_hand: true,
             draw_viewmodel: true,
+            trace_glow: false,
             third_person: false,
             default_fov: 90.0,
             viewmodel_fov: 90.0,
@@ -907,7 +911,8 @@ pub struct ViewBuilder {
     puff_clock: f64,
     puff_step_acc: f64,
     // Persistent scratch buffers reused across frames (zero steady-state heap allocations).
-    shadow_origins_scratch: Vec<Vec3>,
+    /// `(origin, quad scale)`: 20 for a player, 12 for a hostage.
+    shadow_origins_scratch: Vec<(Vec3, f32)>,
     player_model_handles: [Option<ModelHandle>; 32],
     player_model_extra: Vec<(u8, ModelHandle)>,
     player_model_path_buf: String,
@@ -2327,8 +2332,22 @@ impl ViewBuilder {
                     CoreModelKind::Brush => out.stats.brush += 1,
                     CoreModelKind::Studio => {
                         out.stats.studio += 1;
-                        if is_shadow_eligible(e, &r, &self.models, &fx.hud.players) {
-                            self.shadow_origins_scratch.push(e.origin);
+                        if cvars.cl_shadows
+                            && fx.hud.shadow_index > 0
+                            && is_shadow_eligible(e, &r, &self.models, &fx.hud.players)
+                        {
+                            // `client.dll:0x1004d2e3..0x1004d348`: players trace down from the
+                            // posed `"Bip01 Pelvis"` bone transform (falling back to entity
+                            // origin when no VFS/MDL is loaded); hostages (`0x10066f7e`) use
+                            // entity origin directly.
+                            let shadow_origin = if r.player {
+                                self.player_pelvis_world_origin(&r, entity_time)
+                                    .unwrap_or(e.origin)
+                            } else {
+                                e.origin
+                            };
+                            self.shadow_origins_scratch
+                                .push((shadow_origin, if r.player { 20.0 } else { 12.0 }));
                         }
                         if r.player
                             && r.renderfx != RENDERFX_DEAD_PLAYER
@@ -2374,18 +2393,20 @@ impl ViewBuilder {
             }
         }
         let mut added_tempent_client_model = self.client_models.len() != prev_client_models;
+        // client.dll `0x10067440`: the ground shadow is the `ShadowIdx` sprite on a quad; with
+        // no `ShadowIdx` yet (or `cl_shadows 0`) nothing is drawn.
         if cvars.cl_shadows
             && !self.shadow_origins_scratch.is_empty()
             && let Some(world) = self.collision.as_deref()
+            && let Some(sprite) = self.models.resolve(fx.hud.shadow_index)
         {
-            let solid_colliders = collect_solid_brush_colliders(&out.scene.entities, &self.models);
-            for &origin in &self.shadow_origins_scratch {
-                if let Some(sh) = trace_studio_shadow(world, &solid_colliders, origin, 18.0) {
+            for &(origin, scale) in &self.shadow_origins_scratch {
+                if let Some(sh) = trace_retail_shadow(world, origin, scale, sprite) {
                     out.scene.shadows.push(sh);
                 }
             }
         }
-        self.apply_glow_occlusion(&mut out.scene);
+        self.apply_glow_occlusion(&mut out.scene, inputs.trace_glow);
 
         // Effects that are not entries of the pool (O(1) flat position lookup).
         let positions = &out.entity_positions;
@@ -3311,6 +3332,55 @@ impl ViewBuilder {
         pos.is_finite().then_some(pos)
     }
 
+    /// World-space origin of `"Bip01 Pelvis"` for a posed player model, matching retail
+    /// `client.dll:0x1004d2e3..0x1004d348` (`bonetransform[pelvis][0..2][3]`).
+    /// Returns `None` when no VFS/MDL is available or the model has no `"Bip01 Pelvis"` bone.
+    fn player_pelvis_world_origin(&mut self, r: &RenderEntity, entity_time: f32) -> Option<Vec3> {
+        self.vfs.as_ref()?;
+        let path = self.models.get(r.model).map(|e| e.name.clone())?;
+        let mdl = self.load_studio_model_cached(&path)?;
+        let pelvis = mdl.pelvis_bone_index()?;
+        if mdl.sequences.is_empty() {
+            return None;
+        }
+        let seq_idx = (r.sequence.max(0) as usize).min(mdl.sequences.len() - 1);
+        let seq = &mdl.sequences[seq_idx];
+        let frame = studio_frame(
+            r.frame,
+            r.animtime,
+            r.framerate,
+            entity_time,
+            seq.fps,
+            seq.num_frames,
+            (seq.flags & STUDIO_LOOPING) != 0,
+        );
+        let prev_sequence = r.prev_sequence.map(|(ps, pf, w)| {
+            let pi = (ps.max(0) as usize).min(mdl.sequences.len() - 1);
+            let p_loop = (mdl.sequences[pi].flags & STUDIO_LOOPING) != 0;
+            (pi, pf, p_loop, w)
+        });
+        let gait = r
+            .gait
+            .map(|(gs, gf)| ((gs.max(0) as usize).min(mdl.sequences.len() - 1), gf));
+        let bones = mdl.evaluate_bones_full_ex(
+            &cs_assets::mdl::BoneEvalParams {
+                sequence: seq_idx,
+                frame,
+                loop_anim: (seq.flags & STUDIO_LOOPING) != 0,
+                blending: r.blending,
+                controller: r.controllers,
+                mouth: r.mouth,
+                prev_sequence,
+                gait,
+            },
+            r.prev_seq_blending,
+        );
+        let bm = *bones.get(pelvis)?;
+        let ent_mat = crate::render::scene::studio_matrix(r.origin, r.angles, r.scale, r.player);
+        let pos = (ent_mat * bm).w_axis.truncate();
+        pos.is_finite().then_some(pos)
+    }
+
     fn resolve_third_person_muzzle_pos(
         &mut self,
         r: &RenderEntity,
@@ -3722,7 +3792,10 @@ impl ViewBuilder {
         r.rendercolor = e.rendercolor;
         r.renderfx = e.renderfx;
         r.scale = s.scale;
-        r.solid = s.solid as i32;
+        r.solid = i32::from(s.solid);
+        r.mins = s.mins;
+        r.maxs = s.maxs;
+        r.usehull = s.usehull;
         r.controllers = s.controller;
         r.mouth = self.entity_mouth(e.number);
         r.blending = s.blending;
@@ -3866,7 +3939,7 @@ impl ViewBuilder {
     /// Suppress `EntRenderMode::Glow` entities and `TE_GLOWSPRITE` tempents occluded by world BSP
     /// or opaque `SOLID_BSP` brush entities (`R_SpriteGlowBlend`, `ref/gl/gl_sprite.c:220-242`,
     /// read 2026-11-25).
-    fn apply_glow_occlusion(&self, scene: &mut SceneFrame) {
+    fn apply_glow_occlusion(&self, scene: &mut SceneFrame, trace_glow: bool) {
         let Some(world) = self.collision.as_deref() else {
             return;
         };
@@ -3879,10 +3952,17 @@ impl ViewBuilder {
         }
         let colliders = collect_opaque_brush_colliders(&scene.entities, &self.models);
         let eye = scene.view.origin;
+        // `r_traceglow 1` (hw.dll `0x101fa870` traces with flags 4 instead of 5): studio
+        // models block the line of sight too.
+        let studio = if trace_glow {
+            collect_glow_studio_boxes(&scene.entities, &self.models, eye)
+        } else {
+            Vec::new()
+        };
         for e in &mut scene.entities {
             if e.rendermode == EntRenderMode::Glow
                 && (e.effects & EF_NODRAW) == 0
-                && trace_glow_occlusion(world, &colliders, eye, e.origin)
+                && trace_glow_occlusion_with_studio(world, &colliders, &studio, eye, e.origin)
             {
                 e.renderamt = 0;
                 e.effects |= EF_NODRAW;
@@ -7201,6 +7281,442 @@ mod tests {
         assert!(frame(5, 1, 2).is_none(), "observing yourself has no inset");
         assert!(frame(2, 3, 2).is_none(), "a 3D main view only carries a map inset");
         assert!(frame(5, 0, 2).is_none(), "roaming has no target");
+    }
+
+    fn gap150_151_flat_floor_collision() -> Arc<WorldCollision> {
+        use cs_assets::bsp::{BspMap, BspModel, Leaf, LightmapAtlas, Node, Plane};
+        use cs_pm::collision::{CONTENTS_EMPTY, CONTENTS_SOLID};
+        let bsp = BspMap {
+            name: "gap150_151_floor".into(),
+            skyname: String::new(),
+            entities: Vec::new(),
+            spawns: Vec::new(),
+            hostage_spawns: Vec::new(),
+            brush_entities: Vec::new(),
+            planes: vec![Plane {
+                normal: Vec3::Z,
+                dist: 0.0,
+                plane_type: 2,
+            }],
+            vertices_raw: Vec::new(),
+            visibility: Vec::new(),
+            nodes: vec![Node {
+                plane: 0,
+                children: [-2, -1],
+                mins: [-2048; 3],
+                maxs: [2048; 3],
+                first_face: 0,
+                num_faces: 0,
+            }],
+            texinfos: Vec::new(),
+            faces: Vec::new(),
+            lighting: Vec::new(),
+            clipnodes: Vec::new(),
+            leafs: vec![
+                Leaf {
+                    contents: CONTENTS_SOLID,
+                    vis_offset: -1,
+                    mins: [-2048; 3],
+                    maxs: [2048; 3],
+                    first_mark_surface: 0,
+                    num_mark_surfaces: 0,
+                    ambient_levels: [0; 4],
+                },
+                Leaf {
+                    contents: CONTENTS_EMPTY,
+                    vis_offset: -1,
+                    mins: [-2048; 3],
+                    maxs: [2048; 3],
+                    first_mark_surface: 0,
+                    num_mark_surfaces: 0,
+                    ambient_levels: [0; 4],
+                },
+            ],
+            mark_surfaces: Vec::new(),
+            edges: Vec::new(),
+            surf_edges: Vec::new(),
+            models: vec![BspModel {
+                mins: Vec3::splat(-2048.0),
+                maxs: Vec3::splat(2048.0),
+                origin: Vec3::ZERO,
+                head_nodes: [0, -1, -1, -1],
+                vis_leafs: 2,
+                first_face: 0,
+                num_faces: 0,
+            }],
+            textures: Vec::new(),
+            lightmap_atlas: LightmapAtlas {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                packed_faces: 0,
+            },
+            render_vertices: Vec::new(),
+            render_indices: Vec::new(),
+            batches: Vec::new(),
+        };
+        Arc::new(WorldCollision::from_bsp(&bsp))
+    }
+
+    #[test]
+    fn gap_151_view_builder_trace_glow_handles_solid_studio_dead_and_ducking_hulls() {
+        use cs_clientcore::interp::EmitResult;
+        use cs_clientcore::{ModelKind as CoreModelKind, PrecacheEntry};
+        use cs_proto48::delta::{GoldSrcClientData, GoldSrcEntityState};
+
+        let mut precache = PrecacheTables::default();
+        for (idx, name) in [
+            (1u16, "maps/gap151_test.bsp"),
+            (2, "models/player.mdl"),
+            (3, "models/scientist.mdl"),
+            (4, "models/prop_crate.mdl"),
+            (5, "sprites/glow01.spr"),
+        ] {
+            precache.models.insert(
+                idx,
+                PrecacheEntry {
+                    name: name.to_string(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+        }
+
+        let cd = GoldSrcClientData {
+            origin: Vec3::new(0.0, 0.0, 83.0),
+            view_ofs: Vec3::new(0.0, 0.0, 17.0), // eye = (0, 0, 100)
+            health: 100.0,
+            fov: 90.0,
+            ..Default::default()
+        };
+
+        let glow_ent = |number: u16, origin: Vec3| VisibleEntity {
+            number,
+            kind: EntityKind::Normal,
+            model: CoreModelKind::Sprite,
+            modelindex: 5,
+            origin,
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 3, // kRenderGlow
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: false,
+            latched: Default::default(),
+            state: GoldSrcEntityState {
+                rendermode: 3,
+                renderamt: 255,
+                ..Default::default()
+            },
+        };
+
+        let run_case = |occluder: VisibleEntity, glow_pos: Vec3, trace_glow: bool| -> bool {
+            let mut builder = ViewBuilder::new();
+            builder.set_world_context(Some(gap150_151_flat_floor_collision()), None);
+            let mut fx = ClientEffects::default();
+            let mut inp = inputs(1.0);
+            inp.trace_glow = trace_glow;
+            let (frame, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                Some(cd.clone()),
+                Some(0),
+                None,
+                EmitResult {
+                    entities: vec![occluder, glow_ent(50, glow_pos)],
+                    ..Default::default()
+                },
+                Vec::new(),
+                Vec3::ZERO,
+                &inp,
+            );
+            let g = frame
+                .scene
+                .entities
+                .iter()
+                .find(|e| e.index == 50)
+                .expect("glow entity present in scene");
+            g.renderamt == 0 && (g.effects & EF_NODRAW) != 0
+        };
+
+        // 1. Non-player solid studio entity (hostage: SOLID_SLIDEBOX, z in [0, 72]) at (100,0,64)
+        //    blocks glow at (200,0,100) when trace_glow=true, and NOT when trace_glow=false.
+        let hostage = VisibleEntity {
+            number: 20,
+            kind: EntityKind::Normal,
+            model: CoreModelKind::Studio,
+            modelindex: 3,
+            origin: Vec3::new(100.0, 0.0, 64.0),
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: false,
+            latched: Default::default(),
+            state: GoldSrcEntityState {
+                solid: 3,
+                mins: Vec3::new(-16.0, -16.0, 0.0),
+                maxs: Vec3::new(16.0, 16.0, 72.0),
+                ..Default::default()
+            },
+        };
+        assert!(
+            !run_case(hostage.clone(), Vec3::new(200.0, 0.0, 100.0), false),
+            "r_traceglow 0 must not occlude on studio hostage"
+        );
+        assert!(
+            run_case(hostage.clone(), Vec3::new(200.0, 0.0, 100.0), true),
+            "r_traceglow 1 must occlude on solid studio hostage"
+        );
+        // Non-solid hostage (dead: solid = 0) never occludes.
+        let mut dead_hostage = hostage.clone();
+        dead_hostage.state.solid = 0;
+        assert!(
+            !run_case(dead_hostage, Vec3::new(200.0, 0.0, 100.0), true),
+            "non-solid studio entity must not occlude"
+        );
+
+        // Solid studio prop (SOLID_BBOX = 2) occludes; trigger (SOLID_TRIGGER = 1) does not.
+        let mut prop = hostage.clone();
+        prop.modelindex = 4;
+        prop.origin = Vec3::new(100.0, 0.0, 100.0);
+        prop.state.solid = 2;
+        prop.state.mins = Vec3::new(-10.0, -10.0, -10.0);
+        prop.state.maxs = Vec3::new(10.0, 10.0, 10.0);
+        assert!(
+            run_case(prop.clone(), Vec3::new(200.0, 0.0, 100.0), true),
+            "SOLID_BBOX studio prop must occlude"
+        );
+        prop.state.solid = 1;
+        assert!(
+            !run_case(prop, Vec3::new(200.0, 0.0, 100.0), true),
+            "SOLID_TRIGGER studio prop must not occlude"
+        );
+
+        // 2. Dead player (RENDERFX_DEAD_PLAYER) and non-solid player (solid = 0) never occlude.
+        let base_player = VisibleEntity {
+            number: 2,
+            kind: EntityKind::Player,
+            model: CoreModelKind::Studio,
+            modelindex: 2,
+            origin: Vec3::new(100.0, 0.0, 100.0),
+            angles: Vec3::ZERO,
+            frame: 0.0,
+            sequence: 0,
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: false,
+            latched: Default::default(),
+            state: GoldSrcEntityState {
+                solid: 3,
+                usehull: 0,
+                mins: Vec3::new(-16.0, -16.0, -36.0),
+                maxs: Vec3::new(16.0, 16.0, 36.0),
+                ..Default::default()
+            },
+        };
+        let mut dead_player = base_player.clone();
+        dead_player.renderfx = RENDERFX_DEAD_PLAYER;
+        dead_player.state.renderfx = RENDERFX_DEAD_PLAYER;
+        assert!(
+            !run_case(dead_player, Vec3::new(200.0, 0.0, 100.0), true),
+            "RENDERFX_DEAD_PLAYER must not occlude glows"
+        );
+        let mut nonsolid_player = base_player.clone();
+        nonsolid_player.state.solid = 0;
+        assert!(
+            !run_case(nonsolid_player, Vec3::new(200.0, 0.0, 100.0), true),
+            "SOLID_NOT player must not occlude glows"
+        );
+
+        // 3. Ducking player hull (±18 Z): ray from eye (0,0,100) to (200,0,150) passes x=100 at
+        //    z=125 (origin.z + 25 > origin.z + 18) -> NOT occluded when ducking, OCCLUDED standing.
+        let mut ducking_player = base_player.clone();
+        ducking_player.state.usehull = 1;
+        ducking_player.state.mins = Vec3::new(-16.0, -16.0, -18.0);
+        ducking_player.state.maxs = Vec3::new(16.0, 16.0, 18.0);
+        assert!(
+            run_case(ducking_player.clone(), Vec3::new(200.0, 0.0, 100.0), true),
+            "ducking player still occludes ray at origin.z"
+        );
+        assert!(
+            !run_case(ducking_player, Vec3::new(200.0, 0.0, 150.0), true),
+            "ducking player must NOT occlude ray passing above z + 18 (z + 25)"
+        );
+        assert!(
+            run_case(base_player, Vec3::new(200.0, 0.0, 150.0), true),
+            "standing player (±36 Z) DOES occlude ray at z + 25"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_150_view_builder_player_shadow_uses_pelvis_bone_origin_and_tints_black() {
+        use crate::render::scene::{ModelHandle, build_draw_lists};
+        use cs_clientcore::hud::PlayerScore;
+        use cs_clientcore::interp::EmitResult;
+        use cs_clientcore::{ModelKind as CoreModelKind, PrecacheEntry};
+        use cs_proto48::delta::GoldSrcEntityState;
+
+        let vfs = match Vfs::discover(None, cs_vfs::VfsConfig::default()) {
+            Ok(v) => v,
+            Err(err) => {
+                if std::env::var("CS16_REQUIRE_RETAIL").as_deref() == Ok("1") {
+                    panic!("CS16_REQUIRE_RETAIL=1 set but retail assets missing: {err}");
+                }
+                eprintln!("skipping retail pelvis shadow check (assets absent: {err})");
+                return;
+            }
+        };
+        let urban = cs_assets::mdl::StudioModel::load(&vfs, "models/player/urban/urban.mdl")
+            .expect("retail models/player/urban/urban.mdl must load");
+        let pelvis_idx = urban
+            .pelvis_bone_index()
+            .expect("urban.mdl must have Bip01 Pelvis bone");
+
+        let mut precache = PrecacheTables::default();
+        for (idx, name) in [
+            (1u16, "maps/gap150_pelvis.bsp"),
+            (2, "models/player/urban/urban.mdl"),
+            (3, "sprites/shadow_circle.spr"),
+        ] {
+            precache.models.insert(
+                idx,
+                PrecacheEntry {
+                    name: name.to_string(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+        }
+
+        let coll = gap150_151_flat_floor_collision();
+        let mut builder = ViewBuilder::new();
+        builder.set_world_context(Some(Arc::clone(&coll)), Some(vfs));
+
+        let mut fx = ClientEffects::default();
+        fx.hud.shadow_index = 3;
+        fx.hud.players.insert(
+            2,
+            PlayerScore {
+                team: "CT".into(),
+                attrib: 0,
+                ..Default::default()
+            },
+        );
+        let player_origin = Vec3::new(100.0, 50.0, 36.0);
+        let player = VisibleEntity {
+            number: 2,
+            kind: EntityKind::Player,
+            model: CoreModelKind::Studio,
+            modelindex: 2,
+            origin: player_origin,
+            angles: Vec3::new(0.0, 45.0, 0.0),
+            frame: 0.0,
+            sequence: 1, // idle1
+            rendermode: 0,
+            renderamt: 255,
+            renderfx: 0,
+            rendercolor: [255, 255, 255],
+            local_player: false,
+            studio_lerp: false,
+            latched: Default::default(),
+            state: GoldSrcEntityState {
+                solid: 3,
+                movetype: 3,
+                framerate: 1.0,
+                blending: [127, 127],
+                controller: [127; 4],
+                ..Default::default()
+            },
+        };
+        let cvars = cs_clientcore::cvars::ClientCvars::new();
+        let (frame, _) = builder.build_parts_with_cvars(
+            &precache,
+            &mut fx,
+            &BTreeMap::new(),
+            None,
+            Some(0),
+            None,
+            EmitResult {
+                entities: vec![player],
+                ..Default::default()
+            },
+            Vec::new(),
+            Vec3::ZERO,
+            &inputs(1.0),
+            Some(&cvars),
+        );
+        assert_eq!(frame.scene.shadows.len(), 1);
+        let sh = frame.scene.shadows[0];
+        assert_eq!(sh.sprite, Some(ModelHandle(3)));
+
+        // Compute the expected world-space Bip01 Pelvis origin for the same rendered entity.
+        let r = &frame.scene.entities[0];
+        let seq = &urban.sequences[r.sequence as usize];
+        let f = studio_frame(
+            r.frame,
+            r.animtime,
+            r.framerate,
+            frame.scene.time,
+            seq.fps,
+            seq.num_frames,
+            (seq.flags & STUDIO_LOOPING) != 0,
+        );
+        let bones = urban.evaluate_bones_full(&cs_assets::mdl::BoneEvalParams {
+            sequence: r.sequence as usize,
+            frame: f,
+            loop_anim: (seq.flags & STUDIO_LOOPING) != 0,
+            blending: r.blending,
+            controller: r.controllers,
+            mouth: r.mouth,
+            prev_sequence: None,
+            gait: None,
+        });
+        let ent_mat = crate::render::scene::studio_matrix(r.origin, r.angles, r.scale, r.player);
+        let pelvis_world = (ent_mat * bones[pelvis_idx]).w_axis.truncate();
+        let expected = trace_retail_shadow(&coll, pelvis_world, 20.0, ModelHandle(3))
+            .expect("pelvis shadow trace");
+        let from_ent_origin = trace_retail_shadow(&coll, player_origin, 20.0, ModelHandle(3))
+            .expect("entity origin shadow trace");
+        assert!(
+            (sh.origin - from_ent_origin.origin).length() > 0.5
+                || (sh.radius - from_ent_origin.radius).abs() > 0.1,
+            "pelvis trace ({:?}, r={}) must differ from raw entity origin ({:?}, r={}); pelvis_world={pelvis_world:?}",
+            sh.origin,
+            sh.radius,
+            from_ent_origin.origin,
+            from_ent_origin.radius,
+        );
+        assert!(
+            (sh.origin - expected.origin).length() < 1e-3,
+            "shadow origin {:?} must match Bip01 Pelvis trace {:?}",
+            sh.origin,
+            expected.origin
+        );
+        assert!(
+            (sh.radius - expected.radius).abs() < 1e-3,
+            "shadow radius {} must match Bip01 Pelvis trace {}",
+            sh.radius,
+            expected.radius
+        );
+
+        let lists = build_draw_lists(&frame.scene, builder.models());
+        assert_eq!(lists.sprites.len(), 1);
+        assert_eq!(lists.sprites[0].color, [0.0; 3]);
+        assert_eq!(lists.sprites[0].blend, 1.0);
+        assert_eq!(lists.sprites[0].mode, EntRenderMode::TransAlpha);
     }
 }
 

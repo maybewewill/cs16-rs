@@ -2071,6 +2071,13 @@ impl Cs16App {
                             && let Some(m) = self.session.loaded_map().map(str::to_string)
                         {
                             self.start_local_map(&m);
+                        } else if matches!(
+                            self.session.state(),
+                            Some(ConnState::Signon | ConnState::InGame)
+                        ) {
+                            // hw.dll `Host_Reconnect_f` (`0x101cec00`): a connected client
+                            // keeps its channel and sends `new` again.
+                            self.session.execute_local("reconnect");
                         } else if let Some(addr) = self.last_connect_addr.clone() {
                             self.connect_remote(&addr);
                         } else {
@@ -3625,6 +3632,7 @@ impl Cs16App {
                 right_hand: self.cvars.get_bool("cl_righthand"),
                 // `V_CalcIntermissionRefdef` clears the view model during the intermission.
                 draw_viewmodel: self.cvars.get_bool("r_drawviewmodel") && !self.hud_intermission(),
+                trace_glow: self.cvars.get_bool("r_traceglow"),
                 third_person: self.third_cam.third_person,
                 default_fov,
                 viewmodel_fov: finite_or(self.cvars.get_f32("viewmodel_fov"), 90.0)
@@ -4815,6 +4823,7 @@ impl Cs16App {
         });
         rt.renderer.sync_swapchain_latency(gl_vsync, gl_lowlatency);
         rt.renderer.sync_modern_graphics(&self.cvars);
+        let scene_time = scene_for_frame.as_ref().map(|s| s.time);
         rt.renderer.set_entity_scene(scene_for_frame);
         let screen_fade_draw = self
             .session
@@ -5005,7 +5014,10 @@ impl Cs16App {
             gamma: finite_or(self.cvars.get_f32("gamma"), 2.5).clamp(1.8, 3.0),
             texgamma: finite_or(self.cvars.get_f32("texgamma"), 2.0).clamp(1.8, 3.0),
             lightgamma: finite_or(self.cvars.get_f32("lightgamma"), 2.5).clamp(1.8, 3.0),
-            brightness: finite_or(self.cvars.get_f32("brightness"), 0.0).clamp(0.0, 3.0),
+            brightness: cs_client::world_range::effective_brightness(
+                self.cvars.get_f32("brightness"),
+                self.session.max_clients(),
+            ),
             gl_overbright: self.cvars.get_bool("gl_overbright"),
             direct: finite_or(self.cvars.get_f32("direct"), 0.9).clamp(0.75, 1.0),
             gl_picmip: self.cvars.get_i32("gl_picmip").clamp(0, 4),
@@ -5023,7 +5035,7 @@ impl Cs16App {
             r_decals: decal_limit,
             wave_height,
             debug_mode,
-            time_sec,
+            time_sec: cs_client::render::scene::effective_render_time(scene_time, time_sec),
             fog,
         };
         if let Some(ov) = &self.headless_camera_override {
