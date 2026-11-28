@@ -318,6 +318,95 @@ pub trait CsHookSink: Send {
     ) -> HookAction {
         HookAction::Continue
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_player_trace_attack(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _victim_slot: u8,
+        _attacker: Option<u8>,
+        _damage: &mut f32,
+        _dir: Vec3,
+        _damage_bits: &mut u32,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_player_round_respawn(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _slot: u8,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_player_reset_max_speed(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _slot: u8,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_player_duck(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _slot: u8,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_weapon_secondary_attack(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_weapon_idle(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    fn on_weapon_holster(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _ctx: &mut WeaponEventCtx,
+    ) -> HookAction {
+        HookAction::Continue
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_weapon_send_anim(
+        &mut self,
+        _g: &mut GameState,
+        _eng: &mut EngineApi<'_>,
+        _phase: HookPhase,
+        _slot: u8,
+        _weapon_id: u8,
+        _anim: i32,
+        _skiplocal: bool,
+    ) -> HookAction {
+        HookAction::Continue
+    }
 }
 
 /// Safely invokes `f` against `g.hook_sink` without holding a borrow on `g`.
@@ -1126,7 +1215,7 @@ pub fn set_player_maxspeed(
     };
     if maxspeed <= 0.0 {
         p.maxspeed_override = None;
-        player::reset_max_speed(g, eng, slot);
+        player::reset_max_speed_hooked(g, eng, slot);
     } else {
         p.maxspeed_override = Some(maxspeed);
         let id = eng.client_edict(slot);

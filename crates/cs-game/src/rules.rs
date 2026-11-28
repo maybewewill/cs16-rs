@@ -314,6 +314,17 @@ impl Default for Rules {
 }
 
 impl Rules {
+    /// Seconds remaining until `mp_timelimit` expires (`0` if unlimited or elapsed).
+    pub fn time_left(&self, eng: &EngineApi<'_>) -> i32 {
+        let limit_mins = f64::from(eng.cvar_f32("mp_timelimit"));
+        if !limit_mins.is_finite() || limit_mins <= 0.0 {
+            return 0;
+        }
+        let elapsed = (eng.time() - self.game_start_time).max(0.0);
+        let remaining = (limit_mins * 60.0 - elapsed).max(0.0);
+        remaining.floor() as i32
+    }
+
     /// The rules of a map that has just started (`CHalfLifeMultiplay::CHalfLifeMultiplay`): the
     /// freeze period, which lasts `mp_freezetime` and two seconds more, with no round started.
     pub(crate) fn new(eng: &mut EngineApi<'_>) -> Self {
@@ -1272,7 +1283,7 @@ pub(crate) fn on_round_freeze_end(g: &mut GameState, eng: &mut EngineApi<'_>) {
                 .as_ref()
                 .is_some_and(|p| p.team != Team::Spectator)
             {
-                player::reset_max_speed(g, eng, slot);
+                player::reset_max_speed_hooked(g, eng, slot);
                 // `OnRoundFreezeEnd` (multiplay_gamerules.cpp 2861): shooting is allowed.
                 if let Some(p) = g.players[usize::from(slot)].as_mut() {
                     p.can_shoot = true;
@@ -1447,17 +1458,25 @@ fn reset_player(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
 
 /// `CBasePlayer::RoundRespawn`: the player of `slot` spawns again, unless it is choosing its
 /// appearance. A player that killed a teammate may be punished first ([`money::punish_team_kill`]).
-fn round_respawn(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+pub(crate) fn round_respawn(g: &mut GameState, eng: &mut EngineApi<'_>, slot: u8) {
+    if crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_round_respawn(g, eng, cs_mod_api::HookPhase::Pre, slot)
+    }) == cs_mod_api::HookAction::Supercede
+    {
+        return;
+    }
     let choosing = g
         .players
         .get(usize::from(slot))
         .and_then(Option::as_ref)
         .is_none_or(|p| p.menu == Menu::ChooseAppearance);
     money::punish_team_kill(g, eng, slot);
-    if choosing {
-        return;
+    if !choosing {
+        player::respawn_player(g, eng, slot);
     }
-    player::respawn_player(g, eng, slot);
+    let _ = crate::mod_hooks::fire_hook(g, eng, |sink, g, eng| {
+        sink.on_player_round_respawn(g, eng, cs_mod_api::HookPhase::Post, slot)
+    });
 }
 
 /// The appearance a player has after `SwitchTeam` moves it to the other team: urban and leet,

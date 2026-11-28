@@ -407,15 +407,41 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
     /// `CBasePlayerWeapon::SendWeaponAnim(iAnim, skiplocal)`: records the animation and sends
     /// `svc_weaponanim` unless the client predicts it (`skiplocal` and `cl_lw`).
     pub fn send_weapon_anim(&mut self, anim: i32, skiplocal: bool) {
+        let wid = self.weapon.id as i32 as u8;
+        let slot = self.slot;
+        if crate::mod_hooks::fire_hook(self.g, self.eng, |sink, g, eng| {
+            sink.on_weapon_send_anim(
+                g,
+                eng,
+                cs_mod_api::HookPhase::Pre,
+                slot,
+                wid,
+                anim,
+                skiplocal,
+            )
+        }) == cs_mod_api::HookAction::Supercede
+        {
+            return;
+        }
         let id = self.edict();
         if let Some(v) = self.eng.ent_mut(id) {
             v.weaponanim = anim;
         }
         // `ENGINE_CANSKIP(m_pPlayer->edict())`: the client has `cl_lw` set.
-        if skiplocal && self.eng.client_lw(self.slot) {
-            return;
+        if !(skiplocal && self.eng.client_lw(self.slot)) {
+            self.eng.weapon_anim(self.slot, anim, self.weapon.body);
         }
-        self.eng.weapon_anim(self.slot, anim, self.weapon.body);
+        let _ = crate::mod_hooks::fire_hook(self.g, self.eng, |sink, g, eng| {
+            sink.on_weapon_send_anim(
+                g,
+                eng,
+                cs_mod_api::HookPhase::Post,
+                slot,
+                wid,
+                anim,
+                skiplocal,
+            )
+        });
     }
 
     /// `CBasePlayerWeapon::DefaultDeploy` (`weapons.cpp` 1492-1520): false when the weapon
@@ -508,12 +534,25 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
     /// `CBasePlayerWeapon::Holster` (`weapons.cpp` 1680): cancels a reload in progress and
     /// hides the models. (`m_fInSpecialReload` is only reset under `REGAMEDLL_FIXES`.)
     pub fn base_holster(&mut self) {
+        let mut ctx = cs_mod_api::WeaponEventCtx {
+            slot: self.slot,
+            weapon_id: self.weapon.id as i32 as u8,
+        };
+        if crate::mod_hooks::fire_hook(self.g, self.eng, |sink, g, eng| {
+            sink.on_weapon_holster(g, eng, cs_mod_api::HookPhase::Pre, &mut ctx)
+        }) == cs_mod_api::HookAction::Supercede
+        {
+            return;
+        }
         self.weapon.in_reload = false;
         let id = self.edict();
         if let Some(v) = self.eng.ent_mut(id) {
             v.viewmodel = 0;
             v.weaponmodel = 0;
         }
+        let _ = crate::mod_hooks::fire_hook(self.g, self.eng, |sink, g, eng| {
+            sink.on_weapon_holster(g, eng, cs_mod_api::HookPhase::Post, &mut ctx)
+        });
     }
 
     /// `CBasePlayerWeapon::ReloadSound` (`weapons.cpp` 1522): the other players within 512
@@ -1077,7 +1116,7 @@ impl<'a, 'e> WeaponCtx<'a, 'e> {
         } else {
             self.player().active_max_speed()
         };
-        crate::player::apply_max_speed(self.g, self.eng, self.slot, speed);
+        crate::player::apply_max_speed_hooked(self.g, self.eng, self.slot, speed);
     }
 
     /// `CBasePlayerWeapon::EjectBrassLate` (`weapons.cpp` 682): the shell of a bolt-action or
@@ -1429,7 +1468,19 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
     }
 
     if w.has_shield() && w.weapon.in_reload && w.button() & IN_ATTACK2 != 0 {
-        b.secondary_attack(w);
+        let mut sec_ctx = cs_mod_api::WeaponEventCtx {
+            slot: w.slot,
+            weapon_id: w.weapon.id as i32 as u8,
+        };
+        if crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+            sink.on_weapon_secondary_attack(g, eng, cs_mod_api::HookPhase::Pre, &mut sec_ctx)
+        }) != cs_mod_api::HookAction::Supercede
+        {
+            b.secondary_attack(w);
+            let _ = crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                sink.on_weapon_secondary_attack(g, eng, cs_mod_api::HookPhase::Post, &mut sec_ctx)
+            });
+        }
         w.clear_button(IN_ATTACK2);
         w.weapon.in_reload = false;
         w.player_mut().next_attack = 0.0;
@@ -1455,7 +1506,19 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
         {
             w.weapon.fire_on_empty = true;
         }
-        b.secondary_attack(w);
+        let mut sec_ctx = cs_mod_api::WeaponEventCtx {
+            slot: w.slot,
+            weapon_id: w.weapon.id as i32 as u8,
+        };
+        if crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+            sink.on_weapon_secondary_attack(g, eng, cs_mod_api::HookPhase::Pre, &mut sec_ctx)
+        }) != cs_mod_api::HookAction::Supercede
+        {
+            b.secondary_attack(w);
+            let _ = crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                sink.on_weapon_secondary_attack(g, eng, cs_mod_api::HookPhase::Post, &mut sec_ctx)
+            });
+        }
         w.clear_button(IN_ATTACK2);
     } else if w.button() & IN_ATTACK != 0
         && can_attack(w.weapon.next_primary_attack, curtime, use_decrement)
@@ -1570,17 +1633,53 @@ pub fn item_post_frame(b: &mut dyn WeaponBehavior, w: &mut WeaponCtx<'_, '_>) {
             && w.weapon.famas_shoot == 0.0
             && w.weapon.glock18_shoot == 0.0
         {
-            b.reload(w);
+            let mut rel_ctx = cs_mod_api::WeaponEventCtx {
+                slot: w.slot,
+                weapon_id: w.weapon.id as i32 as u8,
+            };
+            if crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                sink.on_weapon_reload(g, eng, cs_mod_api::HookPhase::Pre, &mut rel_ctx)
+            }) != cs_mod_api::HookAction::Supercede
+            {
+                b.reload(w);
+                let _ = crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                    sink.on_weapon_reload(g, eng, cs_mod_api::HookPhase::Post, &mut rel_ctx)
+                });
+            }
             return;
         }
 
-        b.weapon_idle(w);
+        let mut idle_ctx = cs_mod_api::WeaponEventCtx {
+            slot: w.slot,
+            weapon_id: w.weapon.id as i32 as u8,
+        };
+        if crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+            sink.on_weapon_idle(g, eng, cs_mod_api::HookPhase::Pre, &mut idle_ctx)
+        }) != cs_mod_api::HookAction::Supercede
+        {
+            b.weapon_idle(w);
+            let _ = crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                sink.on_weapon_idle(g, eng, cs_mod_api::HookPhase::Post, &mut idle_ctx)
+            });
+        }
         return;
     }
 
     // Catch all.
     if b.should_weapon_idle() {
-        b.weapon_idle(w);
+        let mut idle_ctx = cs_mod_api::WeaponEventCtx {
+            slot: w.slot,
+            weapon_id: w.weapon.id as i32 as u8,
+        };
+        if crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+            sink.on_weapon_idle(g, eng, cs_mod_api::HookPhase::Pre, &mut idle_ctx)
+        }) != cs_mod_api::HookAction::Supercede
+        {
+            b.weapon_idle(w);
+            let _ = crate::mod_hooks::fire_hook(w.g, w.eng, |sink, g, eng| {
+                sink.on_weapon_idle(g, eng, cs_mod_api::HookPhase::Post, &mut idle_ctx)
+            });
+        }
     }
     apply_infinite_ammo(w);
 }
@@ -1648,7 +1747,7 @@ pub(crate) fn select_item(
         p.items[s][i].weapon.weapon_state &= !WPNSTATE_SHIELD_DRAWN;
     }
     with_weapon(g, eng, slot, id, |b, w| b.deploy(w));
-    crate::player::reset_max_speed(g, eng, slot);
+    crate::player::reset_max_speed_hooked(g, eng, slot);
     true
 }
 

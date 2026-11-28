@@ -20,6 +20,10 @@ use cs_proto48::usermsg::CsUserMsg;
 use glam::Vec3;
 use tracing::{info, warn};
 
+use crate::containers::ContainerStore;
+use crate::fakemeta::FakemetaState;
+use crate::messages::{ActiveEventCtx, ActiveMessageCtx, MessageBuilder};
+use crate::natives_modules::{csw_to_weapon_name, decode_weapon_ent};
 use crate::runtime::{AmxxPlugin, invoke_plugin_in_slots, invoke_plugin_pure_in_slots};
 use crate::vm::{AmxError, ExecEntry, NativeDispatch, PawnVm};
 
@@ -85,17 +89,97 @@ pub mod reapi_member {
     pub const M_B_HAS_C4: i32 = 10;
 }
 
-/// Hamsandwich virtual hook identifiers (`plugins/include/ham_const.inc`, read 2026-11-26).
+/// Exclusive upper bound of valid `enum Ham` IDs (`HAM_LAST_ENTRY_DONT_USE_ME_LOL` in
+/// `plugins/include/ham_const.inc`).
+pub const HAM_LAST_ENTRY: i32 = 481;
+
+/// Hamsandwich virtual hook identifiers (`plugins/include/ham_const.inc`, read 2026-11-28).
+///
+/// Discriminants match the exact canonical AMX Mod X `enum Ham` table so real compiled `.amxx`
+/// plugins register and dispatch authentic hook IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum HamFunction {
     Spawn = 0,
+    Precache = 1,
+    Keyvalue = 2,
+    ObjectCaps = 3,
+    Activate = 4,
+    SetObjectCollisionBox = 5,
+    Classify = 6,
+    DeathNotice = 7,
+    TraceAttack = 8,
     TakeDamage = 9,
+    TakeHealth = 10,
     Killed = 11,
-    Touch = 44,
-    ItemDeploy = 65,
+    BloodColor = 12,
+    TraceBleed = 13,
+    IsTriggered = 14,
+    GetToggleState = 17,
+    AddPoints = 18,
+    AddPointsToTeam = 19,
+    AddPlayerItem = 20,
+    RemovePlayerItem = 21,
+    GiveAmmo = 22,
+    IsAlive = 32,
+    IsPlayer = 37,
+    TeamId = 39,
+    Think = 41,
+    Touch = 42,
+    Use = 43,
+    Blocked = 44,
+    Respawn = 45,
+    PlayerJump = 55,
+    PlayerDuck = 56,
+    PlayerPreThink = 57,
+    PlayerPostThink = 58,
+    PlayerGetGunPosition = 59,
+    PlayerShouldFadeOnDeath = 60,
+    PlayerImpulseCommands = 61,
+    PlayerUpdateClientData = 62,
+    ItemAddToPlayer = 63,
+    ItemAddDuplicate = 64,
+    ItemCanDeploy = 65,
+    ItemDeploy = 66,
+    ItemCanHolster = 67,
+    ItemHolster = 68,
+    ItemUpdateItemInfo = 69,
+    ItemPreFrame = 70,
+    ItemPostFrame = 71,
+    ItemDrop = 72,
+    ItemKill = 73,
+    ItemAttachToPlayer = 74,
+    ItemPrimaryAmmoIndex = 75,
+    ItemSecondaryAmmoIndex = 76,
+    ItemUpdateClientData = 77,
+    ItemGetWeaponPtr = 78,
+    ItemItemSlot = 79,
+    WeaponExtractAmmo = 80,
+    WeaponExtractClipAmmo = 81,
+    WeaponAddWeapon = 82,
+    WeaponPlayEmptySound = 83,
+    WeaponResetEmptySound = 84,
+    WeaponSendWeaponAnim = 85,
+    WeaponIsUsable = 86,
     WeaponPrimaryAttack = 87,
-    PlayerJump = 91,
+    WeaponSecondaryAttack = 88,
+    WeaponReload = 89,
+    WeaponWeaponIdle = 90,
+    WeaponRetireWeapon = 91,
+    WeaponShouldWeaponIdle = 92,
+    WeaponUseDecrement = 93,
+    CsRestart = 97,
+    CsRoundRespawn = 98,
+    CsItemCanDrop = 99,
+    CsItemGetMaxSpeed = 100,
+    CsWeaponSendWeaponAnim = 186,
+    CsPlayerResetMaxSpeed = 187,
+    CsPlayerIsBot = 188,
+    CsPlayerGetAutoaimVector = 189,
+    CsPlayerBlind = 190,
+    CsPlayerOnTouchingWeapon = 191,
+    CsItemIsWeapon = 415,
+    ItemGetItemInfo = 419,
 }
 
 impl TryFrom<i32> for HamFunction {
@@ -104,12 +188,85 @@ impl TryFrom<i32> for HamFunction {
     fn try_from(value: i32) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::Spawn),
+            1 => Ok(Self::Precache),
+            2 => Ok(Self::Keyvalue),
+            3 => Ok(Self::ObjectCaps),
+            4 => Ok(Self::Activate),
+            5 => Ok(Self::SetObjectCollisionBox),
+            6 => Ok(Self::Classify),
+            7 => Ok(Self::DeathNotice),
+            8 => Ok(Self::TraceAttack),
             9 => Ok(Self::TakeDamage),
+            10 => Ok(Self::TakeHealth),
             11 => Ok(Self::Killed),
-            44 => Ok(Self::Touch),
-            65 => Ok(Self::ItemDeploy),
+            12 => Ok(Self::BloodColor),
+            13 => Ok(Self::TraceBleed),
+            14 => Ok(Self::IsTriggered),
+            17 => Ok(Self::GetToggleState),
+            18 => Ok(Self::AddPoints),
+            19 => Ok(Self::AddPointsToTeam),
+            20 => Ok(Self::AddPlayerItem),
+            21 => Ok(Self::RemovePlayerItem),
+            22 => Ok(Self::GiveAmmo),
+            32 => Ok(Self::IsAlive),
+            37 => Ok(Self::IsPlayer),
+            39 => Ok(Self::TeamId),
+            41 => Ok(Self::Think),
+            42 => Ok(Self::Touch),
+            43 => Ok(Self::Use),
+            44 => Ok(Self::Blocked),
+            45 => Ok(Self::Respawn),
+            55 => Ok(Self::PlayerJump),
+            56 => Ok(Self::PlayerDuck),
+            57 => Ok(Self::PlayerPreThink),
+            58 => Ok(Self::PlayerPostThink),
+            59 => Ok(Self::PlayerGetGunPosition),
+            60 => Ok(Self::PlayerShouldFadeOnDeath),
+            61 => Ok(Self::PlayerImpulseCommands),
+            62 => Ok(Self::PlayerUpdateClientData),
+            63 => Ok(Self::ItemAddToPlayer),
+            64 => Ok(Self::ItemAddDuplicate),
+            65 => Ok(Self::ItemCanDeploy),
+            66 => Ok(Self::ItemDeploy),
+            67 => Ok(Self::ItemCanHolster),
+            68 => Ok(Self::ItemHolster),
+            69 => Ok(Self::ItemUpdateItemInfo),
+            70 => Ok(Self::ItemPreFrame),
+            71 => Ok(Self::ItemPostFrame),
+            72 => Ok(Self::ItemDrop),
+            73 => Ok(Self::ItemKill),
+            74 => Ok(Self::ItemAttachToPlayer),
+            75 => Ok(Self::ItemPrimaryAmmoIndex),
+            76 => Ok(Self::ItemSecondaryAmmoIndex),
+            77 => Ok(Self::ItemUpdateClientData),
+            78 => Ok(Self::ItemGetWeaponPtr),
+            79 => Ok(Self::ItemItemSlot),
+            80 => Ok(Self::WeaponExtractAmmo),
+            81 => Ok(Self::WeaponExtractClipAmmo),
+            82 => Ok(Self::WeaponAddWeapon),
+            83 => Ok(Self::WeaponPlayEmptySound),
+            84 => Ok(Self::WeaponResetEmptySound),
+            85 => Ok(Self::WeaponSendWeaponAnim),
+            86 => Ok(Self::WeaponIsUsable),
             87 => Ok(Self::WeaponPrimaryAttack),
-            91 => Ok(Self::PlayerJump),
+            88 => Ok(Self::WeaponSecondaryAttack),
+            89 => Ok(Self::WeaponReload),
+            90 => Ok(Self::WeaponWeaponIdle),
+            91 => Ok(Self::WeaponRetireWeapon),
+            92 => Ok(Self::WeaponShouldWeaponIdle),
+            93 => Ok(Self::WeaponUseDecrement),
+            97 => Ok(Self::CsRestart),
+            98 => Ok(Self::CsRoundRespawn),
+            99 => Ok(Self::CsItemCanDrop),
+            100 => Ok(Self::CsItemGetMaxSpeed),
+            186 => Ok(Self::CsWeaponSendWeaponAnim),
+            187 => Ok(Self::CsPlayerResetMaxSpeed),
+            188 => Ok(Self::CsPlayerIsBot),
+            189 => Ok(Self::CsPlayerGetAutoaimVector),
+            190 => Ok(Self::CsPlayerBlind),
+            191 => Ok(Self::CsPlayerOnTouchingWeapon),
+            415 => Ok(Self::CsItemIsWeapon),
+            419 => Ok(Self::ItemGetItemInfo),
             _ => Err(()),
         }
     }
@@ -302,6 +459,42 @@ pub mod ev_const {
     pub const EV_SZ_TARGETNAME: i32 = 4;
 }
 
+/// Style parameters captured by `set_hudmessage` / `set_dhudmessage`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudMessageStyle {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub x: f32,
+    pub y: f32,
+    pub effects: u8,
+    pub fxtime: f32,
+    pub holdtime: f32,
+    pub fadein: f32,
+    pub fadeout: f32,
+    pub channel: i8,
+    pub dhud: bool,
+}
+
+impl Default for HudMessageStyle {
+    fn default() -> Self {
+        Self {
+            r: 200,
+            g: 100,
+            b: 0,
+            x: -1.0,
+            y: 0.35,
+            effects: 0,
+            fxtime: 6.0,
+            holdtime: 12.0,
+            fadein: 0.1,
+            fadeout: 0.2,
+            channel: -1,
+            dhud: false,
+        }
+    }
+}
+
 /// Counter-Strike gameplay hooks implemented by `cs-game` (or [`NoCsHooks`] in standalone hosts).
 pub trait AmxxCsHooks {
     fn get_user_money(&self, slot: u8) -> i32;
@@ -386,6 +579,81 @@ pub trait AmxxCsHooks {
         _args: &[i32],
     ) -> i32 {
         0
+    }
+
+    // --- GAP-203 Extended cstrike / fun / engine / amxmodx hooks ---
+    fn get_user_defuse(&self, _slot: u8) -> bool {
+        false
+    }
+    fn set_user_defuse(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _has: bool) {}
+    fn get_user_nvg(&self, _slot: u8) -> bool {
+        false
+    }
+    fn set_user_nvg(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _has: bool) {}
+    fn get_user_model(&self, slot: u8, eng: &EngineApi<'_>) -> String {
+        eng.client_key(slot, "model").unwrap_or("").to_string()
+    }
+    fn set_user_model(&mut self, slot: u8, eng: &mut EngineApi<'_>, model: &str) {
+        eng.set_client_key(slot, "model", model);
+    }
+    fn reset_user_model(&mut self, _slot: u8, _eng: &mut EngineApi<'_>) {}
+    fn get_user_buyzone(&self, _slot: u8) -> bool {
+        false
+    }
+    fn get_user_hasprim(&self, _slot: u8) -> bool {
+        false
+    }
+    fn get_user_vip(&self, _slot: u8) -> bool {
+        false
+    }
+    fn get_user_shield(&self, _slot: u8) -> bool {
+        false
+    }
+    fn get_user_plant(&self, _slot: u8) -> bool {
+        false
+    }
+    fn get_weapon_silen(&self, _slot: u8, _weapon_id: u8) -> bool {
+        false
+    }
+    fn set_weapon_silen(&mut self, _slot: u8, _weapon_id: u8, _silen: bool) {}
+    fn get_weapon_burst(&self, _slot: u8, _weapon_id: u8) -> bool {
+        false
+    }
+    fn set_weapon_burst(&mut self, _slot: u8, _weapon_id: u8, _burst: bool) {}
+    fn get_user_frags(&self, slot: u8, eng: &EngineApi<'_>) -> i32 {
+        eng.ent(eng.client_edict(slot))
+            .map_or(0, |v| v.frags as i32)
+    }
+    fn set_user_frags(&mut self, slot: u8, eng: &mut EngineApi<'_>, frags: i32) {
+        if let Some(v) = eng.ent_mut(eng.client_edict(slot)) {
+            v.frags = frags as f32;
+        }
+    }
+    fn set_user_footsteps(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _silent: bool) {}
+    fn slap_user(&mut self, _slot: u8, _eng: &mut EngineApi<'_>, _power: i32, _rnd: bool) -> bool {
+        false
+    }
+    fn reset_max_speed(&mut self, _slot: u8, _eng: &mut EngineApi<'_>) -> bool {
+        false
+    }
+    fn use_entity(&mut self, _used: u16, _activator: u16, _eng: &mut EngineApi<'_>) -> bool {
+        false
+    }
+    fn get_timeleft(&self, _eng: &EngineApi<'_>) -> i32 {
+        0
+    }
+    fn send_hud_message(
+        &mut self,
+        slot: Option<u8>,
+        eng: &mut EngineApi<'_>,
+        _style: &HudMessageStyle,
+        text: &str,
+    ) {
+        if let Some(s) = slot {
+            eng.center_print(s, text);
+        } else {
+            eng.print_all(text);
+        }
     }
 }
 
@@ -477,11 +745,13 @@ pub(crate) struct AmxxCvar {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(crate) struct RegisteredCommand {
+    pub cid: i32,
     pub plugin_idx: usize,
     pub command: String,
     pub callback: String,
     pub flags: i32,
     pub info: String,
+    pub info_ml: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -503,22 +773,62 @@ pub(crate) struct RegisteredEvent {
     pub event_name: String,
     pub callback: String,
     pub flags: String,
+    pub conditions: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct RegisteredMessage {
+    pub handle: i32,
     pub plugin_idx: usize,
     pub msg_id: i32,
     pub callback: String,
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct RegisteredHam {
+    pub handle: i32,
     pub plugin_idx: usize,
-    pub function: HamFunction,
+    pub func_id: i32,
+    pub function: Option<HamFunction>,
     pub classname: String,
     pub callback: String,
     pub post: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub(crate) struct ClassicMenuId {
+    pub id: i32,
+    pub plugin_idx: usize,
+    pub title: String,
+    pub outside: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClassicMenuCmd {
+    pub plugin_idx: usize,
+    pub menu_id: i32,
+    pub keys: i32,
+    pub callback: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EngineThinkHook {
+    pub handle: i32,
+    pub plugin_idx: usize,
+    pub classname: String,
+    pub callback: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EngineTouchHook {
+    pub handle: i32,
+    pub plugin_idx: usize,
+    pub touched: String,
+    pub toucher: String,
+    pub callback: String,
 }
 
 #[derive(Debug, Clone)]
@@ -541,12 +851,31 @@ pub struct AmxxHostState {
     pub(crate) clcmds: Vec<RegisteredCommand>,
     pub(crate) concmds: Vec<RegisteredCommand>,
     pub(crate) srvcmds: Vec<RegisteredCommand>,
+    pub(crate) next_cmd_id: i32,
     pub(crate) tasks: Vec<ScheduledTask>,
     pub(crate) next_task_handle: i32,
     pub(crate) events: Vec<RegisteredEvent>,
     pub(crate) messages: Vec<RegisteredMessage>,
+    pub(crate) next_msg_handle: i32,
+    pub(crate) msg_blocks: HashMap<i32, i32>,
+    pub(crate) active_message: Option<ActiveMessageCtx>,
+    pub(crate) active_event: Option<ActiveEventCtx>,
+    pub(crate) msg_builder: Option<MessageBuilder>,
     pub(crate) ham_hooks: Vec<RegisteredHam>,
+    pub(crate) next_ham_handle: i32,
     pub(crate) ham_param_overrides: HashMap<i32, i32>,
+    pub(crate) ham_string_overrides: HashMap<i32, String>,
+    pub(crate) ham_vec_overrides: HashMap<i32, Vec3>,
+    pub(crate) ham_return_override: Option<i32>,
+    pub(crate) containers: ContainerStore,
+    pub(crate) fakemeta: FakemetaState,
+    pub(crate) classic_menu_ids: Vec<ClassicMenuId>,
+    pub(crate) classic_menu_cmds: Vec<ClassicMenuCmd>,
+    pub(crate) active_classic_menus: [Option<(i32, i32)>; 32],
+    pub(crate) engine_thinks: Vec<EngineThinkHook>,
+    pub(crate) engine_touches: Vec<EngineTouchHook>,
+    pub(crate) hud_style: HudMessageStyle,
+    pub(crate) dhud_style: HudMessageStyle,
     pub(crate) csx_stats: BTreeMap<String, CsxPlayerStats>,
     pub(crate) slot_csx_keys: [Option<String>; 32],
     pub(crate) pending_server_cmds: Vec<String>,
@@ -554,8 +883,12 @@ pub struct AmxxHostState {
     pub(crate) amx_logs: Vec<String>,
     pub(crate) current_argv: Vec<String>,
     pub(crate) connected_slots: [bool; 32],
+    pub(crate) authorized_slots: [bool; 32],
     pub(crate) admin_flags: [i32; 32],
     pub(crate) armor_types: [i32; 32],
+    pub(crate) silent_footsteps: [bool; 32],
+    pub(crate) last_attackers: [(i32, i32, i32); 32],
+    pub(crate) rng_state: u64,
 }
 
 impl std::fmt::Debug for AmxxHostState {
@@ -592,12 +925,34 @@ impl AmxxHostState {
             clcmds: Vec::new(),
             concmds: Vec::new(),
             srvcmds: Vec::new(),
+            next_cmd_id: 1,
             tasks: Vec::new(),
             next_task_handle: 1,
             events: Vec::new(),
             messages: Vec::new(),
+            next_msg_handle: 1,
+            msg_blocks: HashMap::new(),
+            active_message: None,
+            active_event: None,
+            msg_builder: None,
             ham_hooks: Vec::new(),
+            next_ham_handle: 1,
             ham_param_overrides: HashMap::new(),
+            ham_string_overrides: HashMap::new(),
+            ham_vec_overrides: HashMap::new(),
+            ham_return_override: None,
+            containers: ContainerStore::new(),
+            fakemeta: FakemetaState::new(),
+            classic_menu_ids: Vec::new(),
+            classic_menu_cmds: Vec::new(),
+            active_classic_menus: [None; 32],
+            engine_thinks: Vec::new(),
+            engine_touches: Vec::new(),
+            hud_style: HudMessageStyle::default(),
+            dhud_style: HudMessageStyle {
+                dhud: true,
+                ..HudMessageStyle::default()
+            },
             csx_stats: BTreeMap::new(),
             slot_csx_keys: std::array::from_fn(|_| None),
             pending_server_cmds: Vec::new(),
@@ -605,8 +960,12 @@ impl AmxxHostState {
             amx_logs: Vec::new(),
             current_argv: Vec::new(),
             connected_slots: [false; 32],
+            authorized_slots: [false; 32],
             admin_flags: [0; 32],
             armor_types: [0; 32],
+            silent_footsteps: [false; 32],
+            last_attackers: [(0, 0, 0); 32],
+            rng_state: 0x9E37_79B9_7F4A_7C15,
         }
     }
 
@@ -629,6 +988,48 @@ impl AmxxHostState {
         let mut svc = self.services.lock();
         svc.admins
             .set_slot_flags(slot, AdminFlags::from_bits(flags as u32));
+    }
+
+    /// Adds (`|=`) admin flag bits onto `slot` (AMXX `set_user_flags` semantics).
+    pub fn add_user_flags(&mut self, slot: u8, flags: i32) {
+        let cur = self.effective_user_flags(slot);
+        let next = if flags == -1 { cur } else { cur | flags };
+        self.set_user_flags(slot, next);
+    }
+
+    /// Removes (`&= !`) admin flag bits from `slot` (AMXX `remove_user_flags` semantics; `-1` clears all).
+    pub fn remove_user_flags(&mut self, slot: u8, flags: i32) {
+        let cur = self.effective_user_flags(slot);
+        let next = if flags == -1 { 0 } else { cur & !flags };
+        self.set_user_flags(slot, next);
+    }
+
+    pub(crate) fn all_commands(&self) -> impl Iterator<Item = &RegisteredCommand> {
+        self.clcmds
+            .iter()
+            .chain(self.concmds.iter())
+            .chain(self.srvcmds.iter())
+    }
+
+    pub(crate) fn next_rng_u64(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    /// Fast predicate checking whether any `register_message` hook or `set_msg_block` rule exists
+    /// for `msg_id`.
+    pub fn has_message_hook_or_block(&self, msg_id: i32) -> bool {
+        self.msg_blocks.contains_key(&msg_id)
+            || self.messages.iter().any(|m| m.msg_id == msg_id)
+    }
+
+    /// Fast predicate checking whether any `register_event` hook exists for `event_name`.
+    pub fn has_event_hook(&self, event_name: &str) -> bool {
+        self.events.iter().any(|e| e.event_name == event_name)
     }
 
     /// Reads effective admin flags for `slot` from shared `AdminRegistry` (falling back to local).
@@ -1758,6 +2159,9 @@ impl NativeDispatch for AmxxNativeDispatch<'_, '_> {
 
             // --- Dynamic Cross-Plugin Native Fallback (AMXX <-> AMXX and AMXX <-> WASM!) ---
             other => {
+                if let Some(res) = self.try_call_extended_native(vm, other, params_addr) {
+                    return res;
+                }
                 let resolved = {
                     let svc = self.state.services.lock();
                     svc.rpc.resolve_fn(other).cloned()
@@ -1780,7 +2184,7 @@ enum CmdKind {
 }
 
 impl AmxxNativeDispatch<'_, '_> {
-    fn valid_slot(&self, player_id: i32) -> Option<u8> {
+    pub(crate) fn valid_slot(&self, player_id: i32) -> Option<u8> {
         if player_id >= 1 && player_id <= i32::from(self.eng.max_clients()) {
             Some((player_id - 1) as u8)
         } else {
@@ -1788,7 +2192,7 @@ impl AmxxNativeDispatch<'_, '_> {
         }
     }
 
-    fn connected_slot(&self, player_id: i32) -> Option<u8> {
+    pub(crate) fn connected_slot(&self, player_id: i32) -> Option<u8> {
         let slot = self.valid_slot(player_id)?;
         if self.eng.is_client_active(slot) || self.state.connected_slots[usize::from(slot)] {
             Some(slot)
@@ -1797,11 +2201,11 @@ impl AmxxNativeDispatch<'_, '_> {
         }
     }
 
-    fn slot_edict(&self, player_id: i32) -> Option<EdictId> {
+    pub(crate) fn slot_edict(&self, player_id: i32) -> Option<EdictId> {
         self.valid_slot(player_id).map(|s| self.eng.client_edict(s))
     }
 
-    fn resolve_edict(&self, index: i32) -> Option<EdictId> {
+    pub(crate) fn resolve_edict(&self, index: i32) -> Option<EdictId> {
         if index < 0 || index > i32::from(u16::MAX) {
             return None;
         }
@@ -1889,12 +2293,20 @@ impl AmxxNativeDispatch<'_, '_> {
         } else {
             String::new()
         };
+        let info_ml = argc >= 6 && vm.param(params_addr, 6)? != 0;
+        if self.state.next_cmd_id <= 0 {
+            self.state.next_cmd_id = 1;
+        }
+        let cid = self.state.next_cmd_id;
+        self.state.next_cmd_id = self.state.next_cmd_id.wrapping_add(1).max(1);
         let entry = RegisteredCommand {
+            cid,
             plugin_idx: self.plugin_idx,
             command,
             callback,
             flags,
             info,
+            info_ml,
         };
         let list = match kind {
             CmdKind::Client => &mut self.state.clcmds,
@@ -1902,7 +2314,7 @@ impl AmxxNativeDispatch<'_, '_> {
             CmdKind::Server => &mut self.state.srvcmds,
         };
         list.push(entry);
-        Ok(list.len() as i32)
+        Ok(cid)
     }
 
     fn native_register_cvar(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
@@ -1918,14 +2330,23 @@ impl AmxxNativeDispatch<'_, '_> {
     }
 
     fn native_register_event(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
+        let argc = vm.param_count(params_addr)?;
         let event_name = vm.param_string(params_addr, 1)?;
         let callback = vm.param_string(params_addr, 2)?;
         let flags = vm.param_string(params_addr, 3)?;
+        let mut conditions = Vec::new();
+        for i in 4..=argc {
+            let cond = vm.param_string(params_addr, i)?;
+            if !cond.is_empty() {
+                conditions.push(cond);
+            }
+        }
         self.state.events.push(RegisteredEvent {
             plugin_idx: self.plugin_idx,
             event_name,
             callback,
             flags,
+            conditions,
         });
         Ok(self.state.events.len() as i32)
     }
@@ -1937,16 +2358,25 @@ impl AmxxNativeDispatch<'_, '_> {
     ) -> Result<i32, AmxError> {
         let msg_id = vm.param(params_addr, 1)?;
         let callback = vm.param_string(params_addr, 2)?;
+        if self.state.next_msg_handle <= 0 {
+            self.state.next_msg_handle = 1;
+        }
+        let handle = self.state.next_msg_handle;
+        self.state.next_msg_handle = self.state.next_msg_handle.wrapping_add(1).max(1);
         self.state.messages.push(RegisteredMessage {
+            handle,
             plugin_idx: self.plugin_idx,
             msg_id,
             callback,
         });
-        Ok(self.state.messages.len() as i32)
+        Ok(handle)
     }
 
     fn native_get_user_msgid(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
         let name = vm.param_string(params_addr, 1)?;
+        if let Some(id) = self.eng.usermsg_registry().id_for_name(&name) {
+            return Ok(i32::from(id));
+        }
         let reg = cs_proto48::usermsg::UserMsgRegistry::cs16_default();
         Ok(reg.id_for_name(&name).map_or(0, i32::from))
     }
@@ -2332,7 +2762,7 @@ impl AmxxNativeDispatch<'_, '_> {
                 .state
                 .ham_hooks
                 .iter()
-                .filter(|h| h.function == func && !h.post && h.classname == classname)
+                .filter(|h| h.enabled && h.function == Some(func) && !h.post && h.classname == classname)
                 .map(|h| (h.plugin_idx, h.callback.clone()))
                 .collect();
             self.state.ham_param_overrides.clear();
@@ -2361,7 +2791,7 @@ impl AmxxNativeDispatch<'_, '_> {
                 .state
                 .ham_hooks
                 .iter()
-                .filter(|h| h.function == func && h.post && h.classname == classname)
+                .filter(|h| h.enabled && h.function == Some(func) && h.post && h.classname == classname)
                 .map(|h| (h.plugin_idx, h.callback.clone()))
                 .collect();
             for (pidx, cb) in matching_post {
@@ -2981,7 +3411,7 @@ impl AmxxNativeDispatch<'_, '_> {
         Ok(1)
     }
 
-    fn native_get_user_weapon(
+    pub(crate) fn native_get_user_weapon(
         &mut self,
         vm: &mut PawnVm,
         params_addr: i32,
@@ -3139,6 +3569,24 @@ impl AmxxNativeDispatch<'_, '_> {
         let argc = vm.param_count(params_addr)?;
         let ent_idx = vm.param(params_addr, 1)?;
         let field = vm.param(params_addr, 2)?;
+        if let Some((slot, wid)) = decode_weapon_ent(ent_idx) {
+            if field == pev_const::PEV_OWNER {
+                let owner = i32::from(slot) + 1;
+                if argc >= 3 {
+                    vm.write_cell(vm.param(params_addr, 3)?, owner)?;
+                    return Ok(1);
+                }
+                return Ok(owner);
+            }
+            if field == pev_const::PEV_CLASSNAME && argc >= 4 {
+                let out_addr = vm.param(params_addr, 3)?;
+                let max_len = vm.param(params_addr, 4)?.max(0) as usize;
+                let cls = csw_to_weapon_name(i32::from(wid)).unwrap_or("");
+                let written = vm.set_amx_string(out_addr, cls, max_len)?;
+                return Ok(written as i32);
+            }
+            return Ok(0);
+        }
         let Some(eid) = self.resolve_edict(ent_idx) else {
             return Ok(0);
         };
@@ -3231,6 +3679,44 @@ impl AmxxNativeDispatch<'_, '_> {
         Ok(0)
     }
 
+    pub(crate) fn register_ham_hook_inner(
+        &mut self,
+        func_id: i32,
+        classname: String,
+        callback: String,
+        post: bool,
+    ) -> i32 {
+        if !(0..HAM_LAST_ENTRY).contains(&func_id) {
+            warn!(func_id, classname = %classname, callback = %callback, "out-of-range Ham function id ignored");
+            return 0;
+        }
+        let function = HamFunction::try_from(func_id).ok();
+        if function.is_none() {
+            warn!(
+                func_id,
+                classname = %classname,
+                callback = %callback,
+                "valid Ham function id is unhooked in this game; registered as no-op forward"
+            );
+        }
+        if self.state.next_ham_handle <= 0 {
+            self.state.next_ham_handle = 1;
+        }
+        let handle = self.state.next_ham_handle;
+        self.state.next_ham_handle = self.state.next_ham_handle.wrapping_add(1).max(1);
+        self.state.ham_hooks.push(RegisteredHam {
+            handle,
+            plugin_idx: self.plugin_idx,
+            func_id,
+            function,
+            classname,
+            callback,
+            post,
+            enabled: true,
+        });
+        handle
+    }
+
     fn native_register_ham(&mut self, vm: &mut PawnVm, params_addr: i32) -> Result<i32, AmxError> {
         let argc = vm.param_count(params_addr)?;
         let func_id = vm.param(params_addr, 1)?;
@@ -3241,19 +3727,7 @@ impl AmxxNativeDispatch<'_, '_> {
         } else {
             false
         };
-        let Ok(function) = HamFunction::try_from(func_id) else {
-            return Err(AmxError::Params(format!(
-                "unsupported Ham function id {func_id}"
-            )));
-        };
-        self.state.ham_hooks.push(RegisteredHam {
-            plugin_idx: self.plugin_idx,
-            function,
-            classname,
-            callback,
-            post,
-        });
-        Ok(self.state.ham_hooks.len() as i32)
+        Ok(self.register_ham_hook_inner(func_id, classname, callback, post))
     }
 }
 
@@ -3342,7 +3816,7 @@ fn send_client_print(eng: &mut EngineApi<'_>, slot: u8, print_type: i32, text: &
     }
 }
 
-fn parse_cvar_i32(s: &str) -> i32 {
+pub(crate) fn parse_cvar_i32(s: &str) -> i32 {
     let t = s.trim();
     t.parse::<i32>()
         .or_else(|_| {
@@ -3355,7 +3829,7 @@ fn parse_cvar_i32(s: &str) -> i32 {
         .unwrap_or(0)
 }
 
-fn parse_cvar_f32(s: &str) -> f32 {
+pub(crate) fn parse_cvar_f32(s: &str) -> f32 {
     s.trim()
         .parse::<f32>()
         .ok()
@@ -3363,7 +3837,7 @@ fn parse_cvar_f32(s: &str) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn format_amxx_float(v: f32) -> String {
+pub(crate) fn format_amxx_float(v: f32) -> String {
     if v.fract() == 0.0 {
         format!("{v:.1}")
     } else {
@@ -3371,14 +3845,14 @@ fn format_amxx_float(v: f32) -> String {
     }
 }
 
-fn read_amx_vec3(vm: &PawnVm, addr: i32) -> Result<Vec3, AmxError> {
+pub(crate) fn read_amx_vec3(vm: &PawnVm, addr: i32) -> Result<Vec3, AmxError> {
     let x = f32::from_bits(vm.read_cell(addr)? as u32);
     let y = f32::from_bits(vm.read_cell(addr + 4)? as u32);
     let z = f32::from_bits(vm.read_cell(addr + 8)? as u32);
     Ok(Vec3::new(x, y, z))
 }
 
-fn write_amx_vec3(vm: &mut PawnVm, addr: i32, v: Vec3) -> Result<(), AmxError> {
+pub(crate) fn write_amx_vec3(vm: &mut PawnVm, addr: i32, v: Vec3) -> Result<(), AmxError> {
     vm.write_cell(addr, v.x.to_bits() as i32)?;
     vm.write_cell(addr + 4, v.y.to_bits() as i32)?;
     vm.write_cell(addr + 8, v.z.to_bits() as i32)?;
@@ -3977,13 +4451,45 @@ impl NativeDispatch for PureRpcDispatch<'_> {
             }
             "set_user_flags" => {
                 let id = vm.param(params_addr, 1)?;
-                let flags = vm.param(params_addr, 2)?;
+                let argc = vm.param_count(params_addr)?;
+                let flags = if argc >= 2 {
+                    vm.param(params_addr, 2)?
+                } else {
+                    -1
+                };
                 if (1..=32).contains(&id) {
-                    self.state.set_user_flags((id - 1) as u8, flags);
+                    self.state.add_user_flags((id - 1) as u8, flags);
                     Ok(1)
                 } else {
                     Ok(0)
                 }
+            }
+            "remove_user_flags" => {
+                let id = vm.param(params_addr, 1)?;
+                let argc = vm.param_count(params_addr)?;
+                let flags = if argc >= 2 {
+                    vm.param(params_addr, 2)?
+                } else {
+                    -1
+                };
+                if (1..=32).contains(&id) {
+                    self.state.remove_user_flags((id - 1) as u8, flags);
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+            "is_dedicated_server" => Ok(1),
+            "read_flags" => Ok(crate::natives_modules::parse_amxx_flags(
+                &vm.param_string(params_addr, 1)?,
+            )),
+            "get_flags" => {
+                let flags = vm.param(params_addr, 1)?;
+                let out_addr = vm.param(params_addr, 2)?;
+                let max_len = vm.param(params_addr, 3)?.max(0) as usize;
+                let s = crate::natives_modules::format_amxx_flags(flags);
+                let written = vm.set_amx_string(out_addr, &s, max_len)?;
+                Ok(written as i32)
             }
             "LookupLangKey" => {
                 let out_addr = vm.param(params_addr, 1)?;
@@ -4089,6 +4595,9 @@ impl NativeDispatch for PureRpcDispatch<'_> {
                 Ok(svc.leaderboards.count("csx") as i32)
             }
             other => {
+                if let Some(res) = self.state.containers.try_call_native(vm, other, params_addr) {
+                    return res;
+                }
                 let resolved = {
                     let svc = self.state.services.lock();
                     svc.rpc.resolve_fn(other).cloned()
