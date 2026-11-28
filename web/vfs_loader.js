@@ -109,7 +109,10 @@ function hasAnyGoldSrcLayerPath(paths) {
   return false;
 }
 
-async function inflateRawBytes(compressed) {
+export const MAX_VFS_ZIP_ENTRIES = 32768;
+export const MAX_VFS_ZIP_BYTES = 512 * 1024 * 1024;
+
+async function inflateRawBytes(compressed, maxBytes = MAX_VFS_ZIP_BYTES) {
   if (typeof DecompressionStream !== 'function') {
     throw new Error('DecompressionStream is unavailable in this browser');
   }
@@ -117,8 +120,34 @@ async function inflateRawBytes(compressed) {
   const writer = ds.writable.getWriter();
   writer.write(compressed).catch(() => {});
   writer.close().catch(() => {});
-  const out = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(out);
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`ZIP uncompressed payload exceeds cap (${maxBytes} bytes)`);
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 function findZipEocd(view) {
@@ -146,6 +175,11 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
   }
 
   const entryCount = view.getUint16(eocdPos + 10, true);
+  if (entryCount > MAX_VFS_ZIP_ENTRIES) {
+    throw new Error(
+      `ZIP archive exceeds max entry count (${entryCount} > ${MAX_VFS_ZIP_ENTRIES}): ${zipName || 'archive.zip'}`
+    );
+  }
   const cdSize = view.getUint32(eocdPos + 12, true);
   const cdOffset = view.getUint32(eocdPos + 16, true);
   const cdEnd = cdOffset + cdSize;
@@ -155,6 +189,7 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
 
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const records = [];
+  let declaredBytes = 0;
   let cursor = cdOffset;
   for (let i = 0; i < entryCount; i += 1) {
     if (cursor + 46 > cdEnd || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -176,6 +211,12 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
     }
     const rawName = decoder.decode(u8.subarray(nameStart, nameEnd)).replace(/\\/g, '/');
     if (rawName.endsWith('/')) continue;
+    declaredBytes += uncompSize;
+    if (uncompSize > MAX_VFS_ZIP_BYTES || declaredBytes > MAX_VFS_ZIP_BYTES) {
+      throw new Error(
+        `ZIP archive exceeds max uncompressed byte cap (${MAX_VFS_ZIP_BYTES} bytes): ${zipName || 'archive.zip'}`
+      );
+    }
     records.push({ rawName, method, compSize, uncompSize, localOff });
   }
 
@@ -184,6 +225,7 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
   const inferredLayer = hasLayer ? null : inferGoldSrcLayer(zipStem);
   const mounted = [];
   let scanned = 0;
+  let extractedBytes = 0;
 
   for (const rec of records) {
     if (!wantsAsset(rec.rawName) || isZipPath(rec.rawName)) continue;
@@ -200,14 +242,28 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
     if (dataEnd > cdOffset) {
       throw new Error(`Truncated ZIP entry data for ${rec.rawName}`);
     }
+    const remainingBudget = MAX_VFS_ZIP_BYTES - extractedBytes;
+    if (rec.uncompSize > remainingBudget) {
+      throw new Error(
+        `ZIP archive exceeds max uncompressed byte cap (${MAX_VFS_ZIP_BYTES} bytes): ${zipName || 'archive.zip'}`
+      );
+    }
     const payload = u8.subarray(dataStart, dataEnd);
     let data;
     if (rec.method === 0) {
+      if (payload.byteLength > remainingBudget) {
+        throw new Error(
+          `ZIP archive exceeds max uncompressed byte cap (${MAX_VFS_ZIP_BYTES} bytes): ${zipName || 'archive.zip'}`
+        );
+      }
       data = payload.slice();
     } else if (rec.method === 8) {
       try {
-        data = await inflateRawBytes(payload);
+        data = await inflateRawBytes(payload, remainingBudget);
       } catch (err) {
+        if (err && /exceeds.*cap/i.test(String(err.message || ''))) {
+          throw err;
+        }
         if (typeof fallbackWasmZip === 'function') {
           const count = await fallbackWasmZip(u8);
           if (onProgress) onProgress(count, 'complete');
@@ -217,6 +273,13 @@ export async function mountFromZipBytes(zipBytes, zipName, onFile, onProgress, f
       }
     } else {
       continue;
+    }
+
+    extractedBytes += data.byteLength;
+    if (extractedBytes > MAX_VFS_ZIP_BYTES) {
+      throw new Error(
+        `ZIP archive exceeds max uncompressed byte cap (${MAX_VFS_ZIP_BYTES} bytes): ${zipName || 'archive.zip'}`
+      );
     }
 
     await onFile(normPath, data);
@@ -236,7 +299,7 @@ export async function mountFromZipFile(file, onFile, onProgress, fallbackWasmZip
   return mountFromZipBytes(bytes, file.name, onFile, onProgress, fallbackWasmZip);
 }
 
-export async function mountFromDirectoryPicker(onFile, onProgress) {
+export async function mountFromDirectoryPicker(onFile, onProgress, fallbackWasmZip = null) {
   if (typeof window.showDirectoryPicker !== 'function') {
     throw new Error('File System Access API (showDirectoryPicker) is unavailable in this browser');
   }
@@ -272,7 +335,7 @@ export async function mountFromDirectoryPicker(onFile, onProgress) {
         const file = await entry.getFile();
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (isZipPath(path)) {
-          const inner = await mountFromZipBytes(bytes, entry.name, onFile, onProgress);
+          const inner = await mountFromZipBytes(bytes, entry.name, onFile, onProgress, fallbackWasmZip);
           mounted.push(...inner);
           scanned += inner.length;
         } else {
