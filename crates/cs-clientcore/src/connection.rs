@@ -1048,6 +1048,12 @@ impl<T: PacketTransport> Connection<T> {
         self.http_fetcher = Some(fetcher);
     }
 
+    /// Whether a custom spray (`tempdecal.wad`) is set for upload.
+    #[must_use]
+    pub fn has_custom_spray(&self) -> bool {
+        self.custom_spray.is_some()
+    }
+
     /// Sets the client's `tempdecal.wad` payload for custom spray upload (`cl_allowupload`).
     pub fn set_custom_spray(&mut self, wad_bytes: Vec<u8>) -> Result<(), String> {
         if wad_bytes.len() < 12 || !wad_bytes.starts_with(b"WAD3") {

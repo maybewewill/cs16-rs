@@ -2058,6 +2058,12 @@ fn serve<G: GameDll + 'static>(
         // frame long instead of about 0, and later frames get their real elapsed time.
         server.frame(&mut net, now + frame_secs);
         runtime.step_from_server(&mut server, now);
+        if server.is_shutting_down() {
+            // A UDP `rcon quit`/`exit` (or any other path into `shutdown`) already sent every
+            // farewell and the master shutdown notice; leave the loop so the process ends.
+            info!("server shut down; exiting");
+            return Ok(());
+        }
         if process_pending_http(&http_rx, &mut server, &mut runtime, now, &mut load_map) {
             info!("shutting down via admin RCON");
             server.shutdown(&mut net, "Server shutting down");
@@ -2782,7 +2788,7 @@ mod tests {
         assert!(overview_ok.contains("\"map\":\"de_dust2\""));
 
         // Public CORS WebRTC lobby signaling routes (/lobbies, /lobbies/<room>, /lobbies/<room>/signal).
-        let lobby_body = r#"{"room":"p2p-1","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc"}"#;
+        let lobby_body = r#"{"room":"p2p-1","host":"browser-p2p","port":443,"map":"de_dust2","players":1,"max_players":10,"mode":"webrtc","owner_token":"p2p-1-owner-token-abc"}"#;
         let lobby_req = format!(
             "POST /lobbies HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             lobby_body.len(),
@@ -2812,7 +2818,7 @@ mod tests {
 
         let del_resp = String::from_utf8(tcp_http_request(
             http_addr,
-            "DELETE /lobbies/p2p-1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "DELETE /lobbies/p2p-1?token=p2p-1-owner-token-abc HTTP/1.1\r\nHost: localhost\r\n\r\n",
         ))
         .unwrap();
         assert!(del_resp.starts_with("HTTP/1.1 200 OK\r\n"));

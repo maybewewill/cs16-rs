@@ -90,3 +90,79 @@ fn local_game_with_bots_plays_a_round() {
     assert_eq!(game.connection().stats().parse_errors, 0);
     assert!(!game.connection().state().is_terminal());
 }
+
+/// A valid 64x64 single-lump decal WAD3 (`{logo`), as `validate_spray_wad` wants it.
+fn synthetic_spray_wad() -> Vec<u8> {
+    let (width, height) = (64u32, 64u32);
+    let mips = [
+        (width * height) as usize,
+        ((width / 2) * (height / 2)) as usize,
+        ((width / 4) * (height / 4)) as usize,
+        ((width / 8) * (height / 8)) as usize,
+    ];
+    let miptex_len = 40 + mips.iter().sum::<usize>() + 2 + 256 * 3;
+    let mut miptex = vec![0u8; miptex_len];
+    miptex[0..6].copy_from_slice(b"{logo\0");
+    miptex[16..20].copy_from_slice(&width.to_le_bytes());
+    miptex[20..24].copy_from_slice(&height.to_le_bytes());
+    let mut off = 40u32;
+    for (i, m) in mips.iter().enumerate() {
+        miptex[24 + 4 * i..28 + 4 * i].copy_from_slice(&off.to_le_bytes());
+        off += *m as u32;
+    }
+    let pal_hdr = off as usize;
+    miptex[pal_hdr..pal_hdr + 2].copy_from_slice(&256u16.to_le_bytes());
+    let last_rgb = pal_hdr + 2 + 255 * 3;
+    miptex[last_rgb..last_rgb + 3].copy_from_slice(&[0, 0, 255]);
+    let dir_off = 12 + miptex.len();
+    let mut wad = Vec::new();
+    wad.extend_from_slice(b"WAD3");
+    wad.extend_from_slice(&1u32.to_le_bytes());
+    wad.extend_from_slice(&(dir_off as u32).to_le_bytes());
+    wad.extend_from_slice(&miptex);
+    let mut dir = [0u8; 32];
+    dir[0..4].copy_from_slice(&12u32.to_le_bytes());
+    dir[4..8].copy_from_slice(&(miptex.len() as u32).to_le_bytes());
+    dir[8..12].copy_from_slice(&(miptex.len() as u32).to_le_bytes());
+    dir[12] = cs_assets::wad::DECAL_MIPTEX_TYPE;
+    dir[16..22].copy_from_slice(b"{logo\0");
+    wad.extend_from_slice(&dir);
+    wad
+}
+
+#[test]
+fn gap_299_local_game_sets_mod_capability_and_spray_before_connect() {
+    let wad = synthetic_spray_wad();
+    assert!(cs_assets::hpak::validate_spray_wad(&wad, 65536).is_ok());
+    let vfs = Vfs::from_memory([("tempdecal.wad".to_string(), wad)]);
+    let game = LocalGame::start_with_map(
+        cs_engine::ServerMap::stub("gap299"),
+        Some(vfs),
+        &LocalOptions::default(),
+    )
+    .expect("start");
+    assert_eq!(
+        game.connection()
+            .userinfo()
+            .get(cs_engine::game::MOD_CAPABILITY_KEY),
+        Some("1"),
+        "the local client advertises the mod capability in its connect userinfo"
+    );
+    assert!(game.connection().has_custom_spray());
+
+    // No tempdecal.wad (or an invalid one): no spray, the capability is still set.
+    let vfs = Vfs::from_memory([("tempdecal.wad".to_string(), b"junk".to_vec())]);
+    let game = LocalGame::start_with_map(
+        cs_engine::ServerMap::stub("gap299"),
+        Some(vfs),
+        &LocalOptions::default(),
+    )
+    .expect("start");
+    assert!(!game.connection().has_custom_spray());
+    assert_eq!(
+        game.connection()
+            .userinfo()
+            .get(cs_engine::game::MOD_CAPABILITY_KEY),
+        Some("1")
+    );
+}
