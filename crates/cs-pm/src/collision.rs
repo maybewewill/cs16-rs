@@ -509,10 +509,11 @@ impl WorldCollision {
     /// `SV_RecursiveHullCheck` over `geo` for the segment `start..end`, both in the
     /// geometry's own frame; the result is in that frame too. Model indices are in range.
     ///
-    /// Deviations from the source, kept from phase 2A (its characterization hash depends on
-    /// them): a trace that never leaves solid reports `all_solid`, fraction 0 and
-    /// `end_pos = start` (the source keeps fraction 1 and `end`); the "back up out of solid"
-    /// step moves 0.05 of the segment at a time, at most 8 times (the source: 0.1, no cap).
+    /// Deviation from the source, kept from phase 2A (its characterization hash depends on
+    /// it): a trace that never leaves solid reports `all_solid`, fraction 0 and
+    /// `end_pos = start` (the source keeps fraction 1 and `end`). The "back up out of solid"
+    /// step is the source's: 0.1 of the segment at a time with no iteration cap, until the
+    /// point leaves solid or the backup passes the start (see [`back_out_of_solid`]).
     pub fn trace_local(&self, geo: Geometry<'_>, start: Vec3, end: Vec3) -> TraceResult {
         let visits_left = match geo {
             Geometry::Bsp {
@@ -757,26 +758,24 @@ impl WorldCollision {
             -plane.normal
         };
 
-        let mut adj_frac = frac;
-        let mut adj_midf = midf;
-        let mut adj_mid = mid;
-
-        // Back up slightly if `mid` still lands in solid due to numerical precision.
-        // The hull tested is the one being traced, as in the source.
-        let mut tries = 0;
-        while self.geo_point_contents(geo, geo.backup_root(self), adj_mid) == CONTENTS_SOLID
-            && tries < 8
-        {
-            adj_frac -= 0.05;
-            if adj_frac < 0.0 {
-                ctx.fraction = adj_midf;
-                ctx.end_pos = adj_mid;
-                ctx.plane_normal = impact_normal;
-                return false;
-            }
-            adj_midf = p1f + (p2f - p1f) * adj_frac;
-            adj_mid = p1 + (p2 - p1) * adj_frac;
-            tries += 1;
+        // Back up if `mid` still lands in solid due to numerical precision. The hull tested
+        // is the one being traced, as in the source.
+        let backup_root = geo.backup_root(self);
+        let (adj_midf, adj_mid, past_start) = back_out_of_solid(
+            |p| self.geo_point_contents(geo, backup_root, p) == CONTENTS_SOLID,
+            frac,
+            midf,
+            mid,
+            p1f,
+            p2f,
+            p1,
+            p2,
+        );
+        if past_start {
+            ctx.fraction = adj_midf;
+            ctx.end_pos = adj_mid;
+            ctx.plane_normal = impact_normal;
+            return false;
         }
 
         if adj_midf < ctx.fraction {
@@ -786,6 +785,33 @@ impl WorldCollision {
         }
         false
     }
+}
+
+/// The "backup past 0" loop of `SV_RecursiveHullCheck`: while `mid` (at `frac` of the segment
+/// `p1..p2`, which spans `p1f..p2f` of the whole trace) is solid, moves back 0.1 of the segment
+/// at a time; the loop has no iteration cap, it ends when the point is out of solid or `frac`
+/// goes below 0 ("backup past 0": the last point tried is kept). Returns the fraction and
+/// point to report, and whether the backup went past the start.
+#[allow(clippy::too_many_arguments)]
+fn back_out_of_solid(
+    is_solid: impl Fn(Vec3) -> bool,
+    mut frac: f32,
+    mut midf: f32,
+    mut mid: Vec3,
+    p1f: f32,
+    p2f: f32,
+    p1: Vec3,
+    p2: Vec3,
+) -> (f32, Vec3, bool) {
+    while is_solid(mid) {
+        frac -= 0.1;
+        if frac < 0.0 {
+            return (midf, mid, true);
+        }
+        midf = p1f + (p2f - p1f) * frac;
+        mid = p1 + (p2 - p1) * frac;
+    }
+    (midf, mid, false)
 }
 
 struct TraceCtx {
@@ -841,6 +867,40 @@ mod tests {
             texinfos: Vec::new(),
             texture_names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn gap_007_backup_out_of_solid_steps_tenths_with_no_cap() {
+        // A solid slab covering the last 85% of the segment x: 100 -> 0 from the far end
+        // (x < 85 is solid): `mid` at frac 0.99 needs nine 0.1 steps (eight of them still
+        // solid) to leave it, more than the old cap of eight allowed.
+        let (p1, p2) = (Vec3::new(100.0, 0.0, 0.0), Vec3::ZERO);
+        let (p1f, p2f) = (0.0, 1.0);
+        let frac = 0.99f32;
+        let mid = p1 + (p2 - p1) * frac;
+        let solid = |p: Vec3| p.x < 85.0 && p.x > 0.5;
+        assert!(solid(mid));
+        let (midf, point, past) = back_out_of_solid(solid, frac, p1f + frac, mid, p1f, p2f, p1, p2);
+        assert!(!past);
+        assert!(!solid(point), "the capped loop left the point in solid: {point:?}");
+        // Retail stepping: the answer is on the 0.1 lattice below `frac`.
+        let steps = ((frac - midf) / 0.1).round();
+        assert!(steps >= 9.0, "{steps}");
+        assert!(((frac - midf) - steps * 0.1).abs() < 1e-4);
+        assert!(point.x >= 85.0);
+
+        // Solid all the way back to the start: "backup past 0" keeps the last point tried
+        // and reports it.
+        let everywhere = |_: Vec3| true;
+        let (midf, point, past) =
+            back_out_of_solid(everywhere, 0.35, 0.35, p1 + (p2 - p1) * 0.35, p1f, p2f, p1, p2);
+        assert!(past);
+        assert!((midf - 0.05).abs() < 1e-4, "{midf}"); // 0.35 -> 0.25 -> 0.15 -> 0.05 -> < 0
+        assert!((point.x - 95.0).abs() < 1e-3);
+        // Already out of solid: untouched.
+        let (midf, _, past) =
+            back_out_of_solid(|_| false, 0.5, 0.5, p1 + (p2 - p1) * 0.5, p1f, p2f, p1, p2);
+        assert_eq!((midf, past), (0.5, false));
     }
 
     #[test]

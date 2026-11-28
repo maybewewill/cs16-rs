@@ -249,6 +249,13 @@ impl<G: GameDll> Server<G> {
         self.send_farewells(net);
     }
 
+    /// Whether [`shutdown`](Self::shutdown) has run (a console `quit`/`exit` or an RCON one):
+    /// the host's serve loop must return so the process terminates instead of idling.
+    #[must_use]
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+    }
+
     /// Unacknowledged reliable bytes queued for the client in `slot`; 0 for a free slot.
     pub fn client_reliable_backlog(&self, slot: u8) -> usize {
         self.clients

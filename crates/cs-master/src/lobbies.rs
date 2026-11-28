@@ -28,6 +28,35 @@ pub enum LobbyError {
     InvalidPayload(&'static str),
     #[error("lobby room not found")]
     NotFound,
+    #[error("lobby owner token missing or wrong")]
+    Forbidden,
+}
+
+/// Validates a lobby owner token (the secret of the room's creator): 16..=128 URL-safe bytes
+/// (`[A-Za-z0-9._~-]`), so it can ride in a `?token=` query unencoded.
+pub fn valid_owner_token(token: &str) -> bool {
+    (16..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+}
+
+/// The `token=` value of a query string (`""` when absent).
+pub fn token_from_query(query: &str) -> &str {
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("token="))
+        .unwrap_or("")
+}
+
+/// Equality that does not stop at the first differing byte.
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    diff == 0
 }
 
 /// Validates a lobby room code (`[A-Za-z0-9_-]`, 1..=32 bytes).
@@ -131,6 +160,8 @@ impl LobbyInfo {
 #[derive(Debug, Clone)]
 struct LobbyRecord {
     info: LobbyInfo,
+    /// The creator's secret: refreshing or deleting the room needs it.
+    owner_token: String,
     next_signal_id: u64,
     signals: VecDeque<LobbySignal>,
 }
@@ -169,7 +200,10 @@ impl LobbyRegistry {
         before - self.rooms.len()
     }
 
-    /// Creates or refreshes a lobby entry.
+    /// Creates or refreshes a lobby entry. The first registration of a room fixes its
+    /// `owner_token`; later upserts (and [`remove`](Self::remove)) must present the same one,
+    /// or fail with [`LobbyError::Forbidden`], so nobody can overwrite or delete a room
+    /// they did not create.
     #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &mut self,
@@ -180,6 +214,7 @@ impl LobbyRegistry {
         players: u8,
         max_players: u8,
         mode: &str,
+        owner_token: &str,
         now_secs: f64,
     ) -> Result<LobbyInfo, LobbyError> {
         let room = room.trim();
@@ -193,6 +228,9 @@ impl LobbyRegistry {
         if port == 0 {
             return Err(LobbyError::InvalidPort);
         }
+        if !valid_owner_token(owner_token) {
+            return Err(LobbyError::InvalidPayload("missing or invalid owner_token"));
+        }
         let clean_mode = match mode.trim() {
             "webrtc" => "webrtc",
             _ => "ws",
@@ -204,6 +242,11 @@ impl LobbyRegistry {
         };
 
         self.expire_stale(now_secs);
+        if let Some(existing) = self.rooms.get(room)
+            && !token_eq(&existing.owner_token, owner_token)
+        {
+            return Err(LobbyError::Forbidden);
+        }
         if !self.rooms.contains_key(room)
             && self.rooms.len() >= self.max_lobbies
             && let Some(oldest) = self
@@ -237,6 +280,7 @@ impl LobbyRegistry {
                 room.to_string(),
                 LobbyRecord {
                     info: info.clone(),
+                    owner_token: owner_token.to_string(),
                     next_signal_id: 1,
                     signals: VecDeque::new(),
                 },
@@ -255,8 +299,18 @@ impl LobbyRegistry {
         })
     }
 
-    pub fn remove(&mut self, room: &str) -> bool {
-        valid_room_code(room) && self.rooms.remove(room).is_some()
+    /// Deletes `room` when `owner_token` is the creator's: `NotFound` for an unknown room,
+    /// `Forbidden` for a wrong token.
+    pub fn remove(&mut self, room: &str, owner_token: &str) -> Result<(), LobbyError> {
+        if !valid_room_code(room) {
+            return Err(LobbyError::InvalidRoom);
+        }
+        let rec = self.rooms.get(room).ok_or(LobbyError::NotFound)?;
+        if !token_eq(&rec.owner_token, owner_token) {
+            return Err(LobbyError::Forbidden);
+        }
+        self.rooms.remove(room);
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -405,7 +459,8 @@ impl LobbyRegistry {
             .and_then(|v| v.parse::<u8>().ok())
             .unwrap_or(16);
         let mode = fields.get("mode").map(String::as_str).unwrap_or("ws");
-        self.upsert(room, host, port, map, players, max_players, mode, now_secs)
+        let token = fields.get("owner_token").map_or("", String::as_str);
+        self.upsert(room, host, port, map, players, max_players, mode, token, now_secs)
     }
 
     /// Parses a flat JSON object for `POST /lobbies/<room>/signal` and pushes the signal.
@@ -503,19 +558,58 @@ fn parse_json_string(input: &str) -> Result<(String, &str), &'static str> {
 mod tests {
     use super::*;
 
+    const TOKEN: &str = "0123456789abcdef-secret";
+
+    #[test]
+    fn gap_045_lobby_overwrite_and_delete_need_the_owner_token() {
+        let mut reg = LobbyRegistry::new(60.0, 4);
+        reg.upsert("r1", "a.example", 27016, "de_dust2", 1, 16, "ws", TOKEN, 1.0)
+            .unwrap();
+        // No token / invalid token: refused as a bad payload, nothing registered.
+        assert!(matches!(
+            reg.upsert("r2", "a.example", 27016, "m", 1, 16, "ws", "", 1.0),
+            Err(LobbyError::InvalidPayload(_))
+        ));
+        assert!(reg.get("r2", 1.0).is_none());
+        // Another party cannot overwrite the host/port of r1 ...
+        let other = "ffffffffffffffff-other";
+        assert_eq!(
+            reg.upsert("r1", "evil.example", 1, "m", 1, 16, "ws", other, 2.0),
+            Err(LobbyError::Forbidden)
+        );
+        assert_eq!(reg.get("r1", 2.0).unwrap().host, "a.example");
+        // ... nor delete it.
+        assert_eq!(reg.remove("r1", other), Err(LobbyError::Forbidden));
+        assert_eq!(reg.remove("r1", ""), Err(LobbyError::Forbidden));
+        assert!(reg.get("r1", 2.0).is_some());
+        // The owner refreshes and deletes it.
+        reg.upsert("r1", "a.example", 27017, "m", 2, 16, "ws", TOKEN, 3.0)
+            .unwrap();
+        assert_eq!(reg.get("r1", 3.0).unwrap().port, 27017);
+        assert_eq!(reg.remove("nope", TOKEN), Err(LobbyError::NotFound));
+        assert_eq!(reg.remove("r1", TOKEN), Ok(()));
+        assert!(reg.is_empty());
+        // An expired room can be taken over by a new owner.
+        reg.upsert("r3", "a.example", 1, "m", 0, 16, "ws", TOKEN, 1.0)
+            .unwrap();
+        reg.upsert("r3", "b.example", 2, "m", 0, 16, "ws", other, 500.0)
+            .unwrap();
+        assert_eq!(reg.get("r3", 500.0).unwrap().host, "b.example");
+    }
+
     #[test]
     fn lobby_registration_signaling_ttl_and_validation() {
         let mut reg = LobbyRegistry::new(60.0, 4);
         assert!(reg
-            .upsert("../bad", "127.0.0.1", 27016, "de_dust2", 1, 16, "ws", 10.0)
+            .upsert("../bad", "127.0.0.1", 27016, "de_dust2", 1, 16, "ws", TOKEN, 10.0)
             .is_err());
         assert!(reg
-            .upsert("dust-01", "play.example.com", 0, "de_dust2", 1, 16, "ws", 10.0)
+            .upsert("dust-01", "play.example.com", 0, "de_dust2", 1, 16, "ws", TOKEN, 10.0)
             .is_err());
 
         let info = reg
             .upsert_from_json(
-                br#"{"room":"dust-01","host":"play.example.com","port":27016,"map":"de_dust2","players":3,"max_players":16,"mode":"webrtc"}"#,
+                br#"{"room":"dust-01","host":"play.example.com","port":27016,"map":"de_dust2","players":3,"max_players":16,"mode":"webrtc","owner_token":"0123456789abcdef-secret"}"#,
                 10.0,
             )
             .unwrap();

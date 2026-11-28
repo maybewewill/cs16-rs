@@ -20,8 +20,9 @@
 //!   `PM_CategorizePosition` computes all of them again before anything reads them, so the
 //!   result is the same.
 //! - `SV_ProcessImpacts` sets `v.velocity = tr.deltavelocity` for each touch before
-//!   `SV_Impact`; the engine API reports only which entity was touched
-//!   (`EngineApi::player_touched`), so the touches see the velocity the command ended with.
+//!   `SV_Impact`: the touches are reported with it
+//!   (`EngineApi::player_touched_with_velocity`) and the engine delivers each one with that
+//!   velocity on the player; the velocity the command ended with is put back afterwards.
 //! - `PlayerPostThink` and `CmdEnd` are a second game call (`GameDll::post_usercmd`) after
 //!   the engine's `SV_ProcessImpacts` (relink, touches), so a game call never nests a touch.
 //! - `Sys_FloatTime` is the engine's frame real time (`EngineApi::realtime`).
@@ -486,7 +487,7 @@ pub(crate) fn run_pmove(
     // `SV_ProcessImpacts`: `touch = EDICT_NUM(physents[tr->ent].info)` for each touch.
     for tr in &pm.touchindex {
         if let Some(other) = physents.edict_of(tr.ent) {
-            eng.player_touched(id, other);
+            eng.player_touched_with_velocity(id, other, tr.deltavelocity);
         }
     }
 }

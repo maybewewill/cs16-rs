@@ -66,7 +66,7 @@ fn server_emits_master_heartbeat_challenge_update_and_shutdown() {
     assert!(update.contains("\\password\\1\\"), "{update}");
     assert!(update.contains("\\max\\8\\"), "{update}");
 
-    // Shutdown notifies master with "b\n".
+    // Shutdown notifies master with the retail bare "b\n".
     h.server.shutdown(&mut srv_udp, "bye");
     let (_, bye_pkt) = master_udp.recv().expect("expected master shutdown b\\n");
     assert_eq!(bye_pkt, b"b\n");
