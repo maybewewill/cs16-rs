@@ -229,18 +229,21 @@ pub struct WeaponState {
     pub weapons: BTreeMap<u8, GoldSrcWeaponData>,
 }
 
+/// `m_flPumpTime` when no pump is pending (`-9999.0`).
+pub const PUMP_TIME_IDLE: f32 = -9999.0;
+
 impl WeaponState {
-    /// The timers one command lets run out: each is lowered by `msec / 1000`, down to its
-    /// floor (the lowest a timer is allowed to read): `m_flNextPrimaryAttack` -1.0,
-    /// `m_flNextSecondaryAttack`, `m_flTimeWeaponIdle`, `m_flNextReload` and
-    /// `m_flNextAttack` -0.001, `m_fNextAimBonus` -1.0. Assumption: `m_flPumpTime` is left
-    /// alone (the survey says it "wraps" without saying how); the server resets it on its own.
+    /// The timers one command lets run out, exactly as `HUD_PostRunCmd`'s weapon think
+    /// (client.dll `0x10013d10`, the loop over the weapon slots near its end) does: every timer
+    /// is lowered by `msec / 1000` and then raised to its floor when it fell below it (a timer
+    /// already under the floor therefore jumps up to it): `m_flNextPrimaryAttack` -1.0,
+    /// `m_flNextSecondaryAttack`, `m_flTimeWeaponIdle`, `m_flNextReload`, `m_flPumpTime` and the
+    /// player's `m_flNextAttack` -0.001, `m_fNextAimBonus` -1.0. `m_flPumpTime` keeps the
+    /// sentinel `-9999.0` (no pump pending) untouched.
     pub fn post_run_cmd(&mut self, msec: u8) {
-        let dt = f32::from(msec) / 1000.0;
+        let dt = f64::from(msec) / 1000.0;
         let lower = |v: &mut f32, floor: f32| {
-            if *v > floor {
-                *v = (*v - dt).max(floor);
-            }
+            *v = ((f64::from(*v) - dt) as f32).max(floor);
         };
         lower(&mut self.next_attack, -0.001);
         for w in self.weapons.values_mut() {
@@ -248,6 +251,9 @@ impl WeaponState {
             lower(&mut w.m_fl_next_secondary_attack, -0.001);
             lower(&mut w.m_fl_time_weapon_idle, -0.001);
             lower(&mut w.m_fl_next_reload, -0.001);
+            if w.m_fl_pump_time != PUMP_TIME_IDLE {
+                lower(&mut w.m_fl_pump_time, -0.001);
+            }
             lower(&mut w.m_f_next_aim_bonus, -1.0);
         }
     }
@@ -361,6 +367,11 @@ pub struct Carried {
     pub b_in_duck: bool,
     pub prev_weapon_id: i32,
     pub weapon_extras: BTreeMap<i32, PredictWeaponExtras>,
+    /// `pmove->movedir`: the server never sends it, and `HUD_TxferPredictionData`
+    /// (client.dll `0x100498a0`) does not copy it either, so it lives on in the client's
+    /// persistent `playermove_t` from one command to the next. A water jump
+    /// (`PM_CheckWaterJump` sets it, `waterjumptime` keeps the jump going) reads it back.
+    pub movedir: Vec3,
 }
 
 impl LocalState {
@@ -444,7 +455,7 @@ impl LocalState {
             velocity: cd.velocity,
             angles: ps.map_or(Vec3::ZERO, |p| p.angles),
             basevelocity: ps.map_or(Vec3::ZERO, |p| p.basevelocity),
-            movedir: Vec3::ZERO,
+            movedir: carried.movedir,
             view_ofs: cd.view_ofs,
             punchangle: cd.punchangle,
             flags,
@@ -496,6 +507,7 @@ impl LocalState {
             b_in_duck: self.b_in_duck,
             prev_weapon_id: self.prev_weapon_id,
             weapon_extras: self.weapon_extras.clone(),
+            movedir: self.movedir,
         }
     }
 }
@@ -1908,6 +1920,61 @@ mod tests {
     }
 
     #[test]
+    fn gap_111_pump_time_decays_like_the_other_timers_and_keeps_its_idle_sentinel() {
+        // HUD_PostRunCmd's weapon think (client.dll `0x10013d10`): `m_flPumpTime` is lowered by
+        // `msec / 1000` and floored at -0.001, except `-9999.0` which is left alone.
+        let mut w = WeaponState::default();
+        w.weapons.insert(
+            25,
+            GoldSrcWeaponData {
+                m_fl_pump_time: 0.025,
+                ..GoldSrcWeaponData::default()
+            },
+        );
+        w.weapons.insert(
+            21,
+            GoldSrcWeaponData {
+                m_fl_pump_time: PUMP_TIME_IDLE,
+                ..GoldSrcWeaponData::default()
+            },
+        );
+        w.post_run_cmd(10);
+        assert!((w.weapons[&25].m_fl_pump_time - 0.015).abs() < 1e-6);
+        w.post_run_cmd(10);
+        w.post_run_cmd(10);
+        w.post_run_cmd(10);
+        assert_eq!(w.weapons[&25].m_fl_pump_time, -0.001, "floored, not negative drift");
+        assert_eq!(w.weapons[&21].m_fl_pump_time, PUMP_TIME_IDLE);
+        // A timer already below its floor is raised to it (the original clamps after the
+        // subtraction without testing the old value).
+        w.weapons.get_mut(&25).unwrap().m_fl_time_weapon_idle = -5.0;
+        w.post_run_cmd(10);
+        assert_eq!(w.weapons[&25].m_fl_time_weapon_idle, -0.001);
+    }
+
+    #[test]
+    fn gap_233_movedir_survives_a_server_frame_through_the_carried_state() {
+        // `HUD_TxferPredictionData` (client.dll `0x100498a0`) never touches `movedir`: the
+        // persistent client `playermove_t` keeps it for the water jump that follows.
+        let frame = Frame {
+            sequence: 1,
+            valid: true,
+            clientdata: Some(cs_proto48::delta::GoldSrcClientData {
+                waterjumptime: 2000,
+                ..cs_proto48::delta::GoldSrcClientData::default()
+            }),
+            ..Frame::default()
+        };
+        let mut state = LocalState::from_frame(&frame, 1, None).expect("clientdata present");
+        assert_eq!(state.movedir, Vec3::ZERO, "nothing carried yet");
+        state.movedir = Vec3::new(0.6, -0.8, 0.0);
+        let carried = state.carried();
+        let next = LocalState::from_frame(&frame, 1, Some(&carried)).unwrap();
+        assert_eq!(next.movedir, Vec3::new(0.6, -0.8, 0.0));
+        assert_eq!(next.waterjumptime, 2000);
+    }
+
+    #[test]
     fn weapon_timers_run_down_to_their_floors() {
         let mut w = WeaponState {
             next_attack: 0.015,
@@ -2439,7 +2506,7 @@ mod tests {
                         },
                         is_new: false,
                     }],
-                    clientdata: Some(GoldSrcClientData {
+                    clientdata: Some(cs_proto48::delta::GoldSrcClientData {
                         origin: st.origin,
                         velocity: st.velocity,
                         view_ofs: st.view_ofs,
@@ -2449,7 +2516,7 @@ mod tests {
                         b_in_duck: i32::from(st.b_in_duck),
                         fl_duck_time: st.fl_duck_time,
                         fl_time_step_sound: step_override.unwrap_or(st.fl_time_step_sound),
-                        ..GoldSrcClientData::default()
+                        ..cs_proto48::delta::GoldSrcClientData::default()
                     }),
                     weapon_data: Default::default(),
                 };
