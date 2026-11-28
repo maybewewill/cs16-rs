@@ -659,3 +659,19 @@ fn gap_067_an_observer_does_not_escape_or_collect_the_vip_reward() {
     assert!(with_player(&b, |p| p.escaped));
     assert_eq!(with_player(&b, |p| p.money), 3500, "paid once");
 }
+
+/// A dead player is `SOLID_NOT`, so the zone is never touched by one (no `alive` test in
+/// `EscapeTouch`, `0x100B2880`).
+#[test]
+fn gap_067_a_dead_terrorist_dragged_into_the_escape_zone_does_not_escape() {
+    let mut b = bench(all_zones());
+    spawn_at(&mut b, Team::Terrorist, NOWHERE);
+    b.run(|game, eng| {
+        let id = eng.client_edict(0);
+        game.test_damage_entity(eng, id, None, 100_000.0, 0);
+        assert_ne!(eng.ent(id).unwrap().deadflag, DEAD_NO);
+        eng.set_origin(id, ESCAPE_AT);
+    });
+    b.step(30);
+    assert!(!with_player(&b, |p| p.escaped));
+}

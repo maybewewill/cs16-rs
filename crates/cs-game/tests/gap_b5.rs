@@ -213,7 +213,7 @@ fn gap_054_voting_for_the_current_map_extends_the_time_limit() {
     command(&mut b, 1, "votemap 1");
     b.run(|game, eng| {
         assert_eq!(eng.cvar_f32("mp_timelimit"), 50.0);
-        assert_eq!(game.state().players[0].is_some(), true);
+        assert!(game.state().players[0].is_some());
     });
     assert!(b.server.take_pending_change_level().is_none());
     assert!(
@@ -430,9 +430,10 @@ fn gap_259_a_start_off_push_switched_on_pushes_players() {
         );
         let pad = size_trigger(eng);
         game.touch(eng, pad, p0);
-        let ft = match eng.frametime() {
-            t if t == 0.0 => 1.0,
-            t => t,
+        let ft = if eng.frametime() == 0.0 {
+            1.0
+        } else {
+            eng.frametime()
         };
         let v = eng.ent(p0).unwrap();
         assert!(v.flags & FL_BASEVELOCITY != 0);
@@ -741,4 +742,29 @@ fn gap_088_spawn_spot_does_not_fire_its_target() {
             game.state().dispatch_log
         );
     });
+}
+
+/// End to end: a player standing in a (non-ONCE) push field is pushed by `speed * movedir /
+/// frametime` of base velocity, which the movement applies for one `frametime`: of the order of
+/// `speed` units per command (the undivided HL push would be `speed * 0.01` = 3 units).
+/// (The retail formula is copied from mp.dll; how retail's own `pm` consumes it was not
+/// verified here, so only the order of magnitude is pinned.)
+#[test]
+fn gap_259_a_push_field_moves_the_player_about_speed_units_per_command() {
+    let mut b = setup_bench(push_ents("0", "0 0 0"), 1);
+    let start = b.run(|_, eng| {
+        let pad = size_trigger(eng);
+        let p0 = eng.client_edict(0);
+        let at = eng.ent(p0).unwrap().origin;
+        eng.set_size(pad, Vec3::splat(-2000.0), Vec3::splat(2000.0));
+        eng.set_origin(pad, at);
+        at
+    });
+    b.step(20);
+    let end = b.run(|_, eng| eng.ent(eng.client_edict(0)).unwrap().origin);
+    let moved = end.x - start.x;
+    assert!(
+        moved > 20.0 * 300.0 * 0.2 && moved < 20.0 * 300.0 * 1.1,
+        "moved {moved} in 20 commands"
+    );
 }

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Bench, command, entity, stub_spawns};
+use common::{Bench, entity, stub_spawns};
 use cs_engine::GameDll;
 use cs_game::entity::UseType;
 use cs_game::player::Team;

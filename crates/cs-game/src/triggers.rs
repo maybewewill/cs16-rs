@@ -599,15 +599,14 @@ impl GameEntity for TriggerPush {
                     ov.flags &= !FL_ONGROUND;
                 }
             }
+            // `UTIL_Remove(this)` (mp.dll `0x100B8DA0`): the pad is gone for good.
             self.active = false;
-            if let Some(v) = eng.ent_mut(id) {
-                v.solid = SOLID_NOT;
-            }
-            eng.link_entity(id, false);
+            eng.remove_entity(id);
         } else {
-            let frametime = match eng.frametime() {
-                t if t == 0.0 => 1.0,
-                t => t,
+            let frametime = if eng.frametime() == 0.0 {
+                1.0
+            } else {
+                eng.frametime()
             };
             let mut push = dir * self.speed / frametime;
             if let Some(ov) = eng.ent_mut(other) {

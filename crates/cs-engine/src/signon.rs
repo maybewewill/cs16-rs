@@ -192,6 +192,7 @@ fn write_userinfos(w: &mut MsgWriter, userinfos: &[UserInfoEntry]) {
 
 /// Answer to `new`: banner, server info, extra info, delta descriptions, movement variables,
 /// CD track, view entity, user message registrations and the userinfo of `userinfos`.
+#[allow(clippy::too_many_arguments)] // one writer per sign-on message group
 pub(crate) fn write_new_stage(
     w: &mut MsgWriter,
     info: &ServerInfoMsg,

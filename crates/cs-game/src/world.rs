@@ -413,11 +413,7 @@ impl World {
                 "gametitle" => Self::set_flag(eng, id, value, SF_WORLD_TITLE),
                 "defaultteam" => Self::set_flag(eng, id, value, SF_WORLD_FORCETEAM),
                 // `newunit` 1 starts a new unit: `sv_newunit 1`.
-                "newunit" => {
-                    if atoi(value) != 0 {
-                        eng.set_cvar("sv_newunit", "1");
-                    }
-                }
+                "newunit" if atoi(value) != 0 => eng.set_cvar("sv_newunit", "1"),
                 // `chaptertitle` is read by `CsGame::spawn_entity` (it makes an `env_message`);
                 // `mapteams` only goes to `pev->team`, which nothing in Counter-Strike reads.
                 _ => {}

@@ -1280,6 +1280,9 @@ impl GameDll for CsGame {
         }
         if classname == "worldspawn" {
             world::precache_briefing(eng, &self.state.briefings);
+            self.state
+                .rules
+                .init_allow_spectators(eng.cvar_f32("allow_spectators"));
             self.state.display_title =
                 eng.ent(id).is_some_and(|v| v.spawnflags & world::SF_WORLD_TITLE != 0);
             if let Some((_, title)) = keys.iter().find(|(k, _)| k == "chaptertitle") {

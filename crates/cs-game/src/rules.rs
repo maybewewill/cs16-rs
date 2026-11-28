@@ -2293,6 +2293,14 @@ pub(crate) fn timeleft_command(g: &mut GameState, eng: &mut EngineApi<'_>, slot:
     );
 }
 
+impl Rules {
+    /// The rules' constructor (mp.dll `0x100852A0`, `+0x27C`) takes `m_iAllowSpectators` from
+    /// `allow_spectators`; the `ForceCam` values start at 0.
+    pub(crate) fn init_allow_spectators(&mut self, cvar: f32) {
+        self.allow_spectators_value = cvar as i32;
+    }
+}
+
 /// The `ForceCam` check of `CHalfLifeMultiplay::Think` (mp.dll `0x1008BA07`): when
 /// `mp_forcecamera`, `mp_forcechasecam` or `mp_fadetoblack` differs from what was last sent,
 /// every client gets `ForceCam` (three bytes, each `value != 0`) and the new values are kept.
