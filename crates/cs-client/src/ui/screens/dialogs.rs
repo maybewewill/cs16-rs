@@ -61,14 +61,24 @@ impl LoadingDialogUi {
         if !self.visible {
             return false;
         }
+        let res_path = if self.secondary_progress.is_some() {
+            "resource/LoadingDialogDualProgress.res"
+        } else {
+            "resource/LoadingDialog.res"
+        };
         if let Some(v) = d.vfs {
-            runtime.load_res(v, "resource/LoadingDialog.res");
+            runtime.load_res(v, res_path);
         }
-        let win_sz = runtime.doc_window_size("resource/LoadingDialog.res", [380.0, 128.0]);
+        let default_sz = if self.secondary_progress.is_some() {
+            [380.0, 176.0]
+        } else {
+            [380.0, 128.0]
+        };
+        let win_sz = runtime.doc_window_size(res_path, default_sz);
         let cancel_lbl = runtime
-            .doc_label("resource/LoadingDialog.res", "CancelButton", d.loc)
+            .doc_label(res_path, "CancelButton", d.loc)
             .unwrap_or_else(|| "Cancel".to_string());
-        let mut cancel_clicked = false;
+        let mut cancel_clicked = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut open = self.visible;
         let title = if self.vac_secure {
             "Connecting (VAC Secure)..."
@@ -610,6 +620,25 @@ impl DemoPlayerUi {
         }
     }
 
+    /// Retail `DemoPlayerDialog.res` `TimeLabel` string (`MM:SS / MM:SS`).
+    pub fn formatted_time_label(&self) -> String {
+        let (cur_s, dur_s) = if self.duration_secs > 0.0 {
+            (self.current_secs.max(0.0), self.duration_secs.max(0.0))
+        } else {
+            // Fallback when duration_secs isn't populated yet: assume 100 Hz demo ticks.
+            (f64::from(self.tick) / 100.0, f64::from(self.total_ticks) / 100.0)
+        };
+        let cur = cur_s.floor() as u64;
+        let dur = dur_s.floor() as u64;
+        format!(
+            "{:02}:{:02} / {:02}:{:02}",
+            cur / 60,
+            cur % 60,
+            dur / 60,
+            dur % 60
+        )
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -766,6 +795,21 @@ impl DemoPlayerUi {
                             }
                         }
                     }
+                    let time_str = self.formatted_time_label();
+                    let (time_r, _) =
+                        ui.allocate_exact_size(Vec2::new(92.0, 22.0), Sense::hover());
+                    paint_tracker_label_rect(
+                        ui.painter(),
+                        rt,
+                        &tc,
+                        time_r,
+                        &time_str,
+                        "Default",
+                        TextAlignment::West,
+                        d.palette.base_text,
+                        false,
+                        true,
+                    );
                     let (spd_r, _) = ui.allocate_exact_size(Vec2::new(48.0, 22.0), Sense::hover());
                     paint_tracker_label_rect(
                         ui.painter(),
@@ -1140,5 +1184,73 @@ mod tests {
         assert_eq!(decode_voice_ban_file(&bytes[..bytes.len() - 3]).len(), 1);
         assert!(decode_voice_ban_file(&[]).is_empty());
         assert_ne!(player_voice_id("a"), player_voice_id("b"));
+    }
+
+    #[test]
+    fn gap_171_loading_dual_progress_escape_cancels_and_demo_time_label_formats_mm_ss() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0));
+        let mut rt = VguiRuntime::default();
+        let vfs = cs_vfs::Vfs::from_memory([(
+            "resource/LoadingDialogDualProgress.res".to_string(),
+            br#""Resource/LoadingDialogDualProgress.res"
+{
+    "LoadingDialog" { "ControlName" "Frame" "wide" "380" "tall" "176" }
+    "CancelButton" { "ControlName" "Button" "labelText" "Abort Download" }
+}"#
+            .to_vec(),
+        )]);
+        let d = DialogRenderCtx {
+            vfs: Some(&vfs),
+            loc: None,
+            palette: VguiPalette::from(cs_assets::scheme::VguiColors::default()),
+            steam_icon: None,
+        };
+
+        let mut loading = LoadingDialogUi {
+            visible: true,
+            status_text: "Downloading...".into(),
+            progress: 0.5,
+            secondary_progress: Some(("maps/de_dust2.bsp".into(), 0.25)),
+            vac_secure: false,
+        };
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        let cancelled = loading.show(&ctx, &mut rt, &d);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert!(cancelled, "Escape must cancel LoadingDialogUi");
+        assert!(!loading.visible);
+        assert_eq!(
+            rt.doc_window_size("resource/LoadingDialogDualProgress.res", [0.0, 0.0]),
+            [380.0, 176.0]
+        );
+
+        let demo = DemoPlayerUi {
+            open: true,
+            current_secs: 75.4,
+            duration_secs: 185.0,
+            ..Default::default()
+        };
+        assert_eq!(demo.formatted_time_label(), "01:15 / 03:05");
+
+        let demo_ticks = DemoPlayerUi {
+            open: true,
+            tick: 6500,
+            total_ticks: 12000,
+            current_secs: 0.0,
+            duration_secs: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(demo_ticks.formatted_time_label(), "01:05 / 02:00");
     }
 }
