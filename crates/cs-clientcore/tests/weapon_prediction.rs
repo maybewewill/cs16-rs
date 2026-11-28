@@ -137,13 +137,11 @@ fn cl_lw_1_predicts_shot_recoil_clip_event_and_sound_before_server_reply() {
     let (mut empty_pistol, mut empty_p_ex) = setup_weapon_state(weapon_id::USP, 0);
     let (e_ev, e_snd) = step(&mut empty_pistol, &mut empty_p_ex, IN_ATTACK, 0, 1, 10, true, true);
     assert!(e_ev.is_empty());
-    assert_eq!(e_snd.len(), 1);
-    assert_eq!(e_snd[0].sample, "weapons/dryfire_pistol.wav");
+    assert!(e_snd.is_empty(), "dryfire click is server-only (GAP-244)");
 
     let (mut empty_rifle, mut empty_r_ex) = setup_weapon_state(weapon_id::M4A1, 0);
     let (_, r_snd) = step(&mut empty_rifle, &mut empty_r_ex, IN_ATTACK, 0, 1, 10, true, true);
-    assert_eq!(r_snd.len(), 1);
-    assert_eq!(r_snd[0].sample, "weapons/dryfire_rifle.wav");
+    assert!(r_snd.is_empty(), "dryfire click is server-only (GAP-244)");
 }
 
 #[test]

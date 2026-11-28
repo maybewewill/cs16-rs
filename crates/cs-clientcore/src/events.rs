@@ -28,7 +28,7 @@ use cs_proto48::messages::SvcMessage;
 use glam::Vec3;
 
 use crate::precache::PrecacheTables;
-use crate::sound::{ATTN_NORM, PITCH_NORM, SoundCommand, SoundStart, chan};
+use crate::sound::{ATTN_NORM, SoundCommand, SoundStart, chan};
 use crate::tempents::{FxRandom, FxWorld, te_bounce};
 
 /// Slots of the queue (`MAX_EVENT_QUEUE`).
@@ -374,8 +374,6 @@ pub enum EventFx {
     DecalReset,
     /// `events/createsmoke.sc`: a smoke grenade bursts (`first`) or puffs.
     CreateSmoke { first: bool, args: EventArgs },
-    /// `events/createexplo.sc`: Condition Zero's explosion; the original logs a stub.
-    CreateExplo,
     /// A script this client has no handler for, or one the server never precached.
     Unhandled,
 }
@@ -628,6 +626,8 @@ struct Shell {
 
 const RSHELL: &str = "models/rshell.mdl";
 const PSHELL: &str = "models/pshell.mdl";
+/// `[forward, up, right]` of the non-local-player branch of every `EV_Fire*` shell ejection.
+const NON_LOCAL_SHELL_OFFSETS: [f32; 3] = [20.0, -12.0, 4.0];
 const SHOTGUN_SHELL: &str = "models/shotgunshell.mdl";
 
 struct Weapon {
@@ -679,7 +679,7 @@ macro_rules! weapon {
 static WEAPONS: &[Weapon] = &[
     weapon!(
         "ak47",
-        &["weapons/ak47-1.wav", "weapons/ak47-2.wav"],
+        &["weapons/ak47-1.wav"],
         Anim::Random(3, 5),
         std_shell(RSHELL, 20.0, -8.0, 10.0),
         BulletType::Mm762,
@@ -703,7 +703,7 @@ static WEAPONS: &[Weapon] = &[
     ),
     weapon!(
         "deagle",
-        &["weapons/deagle-1.wav", "weapons/deagle-2.wav"],
+        &["weapons/deagle-1.wav"],
         Anim::EmptyAware {
             shoot: (1, 2),
             empty: 3
@@ -767,7 +767,8 @@ static WEAPONS: &[Weapon] = &[
             &["weapons/galil-1.wav", "weapons/galil-2.wav"],
             Anim::Random(3, 5),
             std_shell(RSHELL, 20.0, -8.0, 10.0),
-            BulletType::Mm556,
+            // client.dll `0x10007c20`: `EV_FireGalil` passes penetration power 78 (the 7.62 row).
+            BulletType::Mm762,
             2
         )
     },
@@ -796,7 +797,7 @@ static WEAPONS: &[Weapon] = &[
     },
     weapon!(
         "m249",
-        &["weapons/m249-1.wav", "weapons/m249-2.wav"],
+        &["weapons/m249-1.wav"],
         Anim::Random(1, 2),
         std_shell(RSHELL, 20.0, -10.0, 13.0),
         BulletType::Mm556,
@@ -834,15 +835,16 @@ static WEAPONS: &[Weapon] = &[
         "mac10",
         &["weapons/mac10-1.wav"],
         Anim::Random(3, 5),
-        std_shell(RSHELL, 32.0, -9.0, 11.0),
-        BulletType::Acp45,
+        std_shell(PSHELL, 32.0, -9.0, 11.0),
+        // client.dll `0x1000ca90`: `EV_FireMAC10` passes penetration power 42 (the 9mm row).
+        BulletType::Nine,
         2
     ),
     weapon!(
         "mp5n",
-        &["weapons/mp5-1.wav", "weapons/mp5-2.wav"],
+        &["weapons/mp5-1.wav"],
         Anim::Random(3, 5),
-        std_shell(RSHELL, 36.0, -10.0, 11.0),
+        std_shell(PSHELL, 34.0, -10.0, 11.0),
         BulletType::Nine,
         2
     ),
@@ -883,7 +885,7 @@ static WEAPONS: &[Weapon] = &[
     ),
     weapon!(
         "sg552",
-        &["weapons/sg552-1.wav", "weapons/sg552-2.wav"],
+        &["weapons/sg552-1.wav"],
         Anim::Random(3, 5),
         std_shell(RSHELL, 20.0, -8.0, 10.0),
         BulletType::Mm556,
@@ -907,13 +909,11 @@ static WEAPONS: &[Weapon] = &[
     ),
     Weapon {
         pick: Pick::Usp,
+        // client.dll `0x100112b0`: the USP's shot range is 4096 (like the Glock18's).
+        distance: 4096.0,
         ..weapon!(
             "usp",
-            &[
-                "weapons/usp1.wav",
-                "weapons/usp2.wav",
-                "weapons/usp_unsil-1.wav"
-            ],
+            &["weapons/usp1.wav", "weapons/usp_unsil-1.wav"],
             Anim::Usp,
             std_shell(PSHELL, 36.0, -14.0, 14.0),
             BulletType::Acp45,
@@ -947,8 +947,9 @@ fn resolve(name: &str, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Eve
     let script = script.to_ascii_lowercase();
     match script.as_str() {
         "decal_reset" => return EventFx::DecalReset,
-        "createexplo" => return EventFx::CreateExplo,
-        "createsmoke" => {
+        // client.dll registers `events/createexplo.sc` with the very same handler as
+        // `events/createsmoke.sc` (`0x100032a0`, table at `0x10012610`).
+        "createexplo" | "createsmoke" => {
             // `SG_Detonate` sets `iparam2 = 1, bparam2 = 0` for the burst; `SG_Smoke` sets
             // `iparam2 = 4` (with `bparam2 = 6` truncated to `0` by the 1-bit wire delta).
             return EventFx::CreateSmoke {
@@ -1061,8 +1062,19 @@ pub fn weapon_shot_attenuation(weapon_name: &str, silenced: bool) -> f32 {
     }
 }
 
-/// `EV_PlaySound( idx, origin, CHAN_WEAPON, name, VOL_NORM, attenuation, 0, PITCH_NORM )`.
-fn event_sound(name: &str, ev: &QueuedEvent, attenuation: f32) -> SoundStart {
+/// The pitch every `EV_Fire*` handler of client.dll (build 10210, `events/*.sc` table at
+/// `0x10012610`) passes to `EV_PlaySound`: `94 + RANDOM_LONG(0, 15)`, except the unsilenced USP
+/// (`0x100112b0`: `87 + RANDOM_LONG(0, 18)`).
+pub fn weapon_shot_pitch(weapon_name: &str, silenced: bool, rng: &mut FxRandom) -> u8 {
+    if weapon_name == "usp" && !silenced {
+        (87 + rng.long(0, 18)) as u8
+    } else {
+        (94 + rng.long(0, 15)) as u8
+    }
+}
+
+/// `EV_PlaySound( idx, origin, CHAN_WEAPON, name, VOL_NORM, attenuation, 0, pitch )`.
+fn event_sound(name: &str, ev: &QueuedEvent, attenuation: f32, pitch: u8) -> SoundStart {
     SoundStart::by_name(
         name,
         ev.args.entindex.clamp(0, i32::from(u16::MAX)) as u16,
@@ -1070,7 +1082,7 @@ fn event_sound(name: &str, ev: &QueuedEvent, attenuation: f32) -> SoundStart {
         ev.args.origin,
         1.0,
         attenuation,
-        PITCH_NORM,
+        pitch,
     )
 }
 
@@ -1175,8 +1187,11 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
     };
 
     let shell = w.shell.map(|s| {
-        // Another player's gun is always drawn on the right-hand side.
-        let offsets = if !local || env.right_hand {
+        // Another player's shell always leaves from the fixed third-person offsets
+        // `EV_GetDefaultShellInfo(.., 20, -12, 4)` of every handler's non-local branch.
+        let offsets = if !local {
+            NON_LOCAL_SHELL_OFFSETS
+        } else if env.right_hand {
             s.right
         } else {
             s.left
@@ -1189,10 +1204,12 @@ fn fire(w: &Weapon, ev: &QueuedEvent, env: &FxEnv, rng: &mut FxRandom) -> Weapon
         Pick::Usp => a.bparam2 != 0,
         _ => false,
     };
+    let sound_name = pick_sound(w, a, env, rng);
     let sound = Some(event_sound(
-        pick_sound(w, a, env, rng),
+        sound_name,
         ev,
         weapon_shot_attenuation(w.name, silenced),
+        weapon_shot_pitch(w.name, silenced, rng),
     ));
 
     // `EV_FireElite` moves the muzzle five units to its own side.
@@ -1335,10 +1352,11 @@ fn pick_sound(w: &Weapon, a: &EventArgs, env: &FxEnv, rng: &mut FxRandom) -> &'s
             }
         }
         Pick::Usp => {
+            // `EV_FireUSP`: silenced `usp1.wav`, unsilenced `usp_unsil-1.wav` (no random pick).
             if a.bparam2 == 0 {
-                w.sounds[2]
+                w.sounds[1]
             } else {
-                w.sounds[rng.long(0, 1) as usize]
+                w.sounds[0]
             }
         }
         Pick::Glock => {
@@ -1531,9 +1549,9 @@ mod tests {
         assert!(!fx.local);
         assert!(fx.view_anim.is_none());
         assert!(!fx.muzzle_flash);
-        // From the standard eye height above the other player's origin, to its right.
+        // From the standard eye height above the other player's origin: the fixed non-local (20, -12, 4) offsets.
         let shell = fx.shell.as_ref().unwrap();
-        assert!((shell.origin.z - (10.0 + DEFAULT_VIEWHEIGHT - 11.0)).abs() < 1e-3);
+        assert!((shell.origin.z - (10.0 + DEFAULT_VIEWHEIGHT - 12.0)).abs() < 1e-3);
         assert!(shell.velocity.length() > 50.0);
         assert_eq!(fired[0].args.angles, Vec3::ZERO);
     }
@@ -2034,5 +2052,137 @@ mod tests {
         };
         assert!(!local);
         assert_eq!(view_anim, None);
+    }
+
+    fn gap_116_fire(
+        script: &str,
+        entity: i32,
+        local_player: u16,
+        bparam2: bool,
+        seed: u64,
+    ) -> WeaponFireFx {
+        let name = format!("events/{script}.sc");
+        let precache = events_table(&[name.as_str()]);
+        let mut entities = BTreeMap::new();
+        entities.insert(1, state(1, Vec3::ZERO, Vec3::ZERO));
+        entities.insert(2, state(2, Vec3::ZERO, Vec3::ZERO));
+        let mut env = FxEnv::new(0.0, &precache, &entities, &NoWorld);
+        env.local_player = local_player;
+        env.right_hand = true;
+        let mut rng = FxRandom::new(seed);
+        let ev = QueuedEvent {
+            index: 1,
+            flags: fev::SERVER,
+            fire_time: 0.0,
+            args: EventArgs {
+                entindex: entity,
+                bparam2: i32::from(bparam2),
+                ..Default::default()
+            },
+            velocity: Vec3::ZERO,
+        };
+        let EventFx::Weapon(fx) = resolve(&name, &ev, &env, &mut rng) else {
+            panic!("{script} is a weapon event");
+        };
+        fx
+    }
+
+    #[test]
+    fn gap_116_mac10_and_mp5n_eject_pshell_with_retail_offsets_and_single_sound() {
+        // client.dll `0x1000ca90` (mac10) / `0x1000c300` (mp5n): `models/pshell.mdl`.
+        let mac = gap_116_fire("mac10", 1, 1, false, 1);
+        assert_eq!(mac.shell.as_ref().unwrap().model, "models/pshell.mdl");
+        assert_eq!(
+            mac.sound.as_ref().unwrap().name.as_deref(),
+            Some("weapons/mac10-1.wav")
+        );
+        let mp5 = gap_116_fire("mp5n", 1, 1, false, 1);
+        assert_eq!(mp5.shell.as_ref().unwrap().model, "models/pshell.mdl");
+        // The only sound of `EV_FireMP5N` is `weapons/mp5-1.wav` (there is no mp5-2 branch).
+        for seed in 0..40 {
+            let fx = gap_116_fire("mp5n", 1, 1, false, seed);
+            assert_eq!(fx.sound.unwrap().name.as_deref(), Some("weapons/mp5-1.wav"));
+        }
+        // Local right-handed mp5n shell: eye + 34 forward - 10 up + 11 right (angles 0).
+        let o = mp5.shell.unwrap().origin;
+        assert!(
+            (o.x - 34.0).abs() < 1e-3 && (o.y + 11.0).abs() < 1e-3,
+            "{o:?}"
+        );
+    }
+
+    #[test]
+    fn gap_116_gunshot_pitch_and_attenuation_follow_client_dll() {
+        let mut lo = i32::MAX;
+        let mut hi = i32::MIN;
+        for seed in 0..400 {
+            let snd = gap_116_fire("awp", 2, 1, false, seed).sound.unwrap();
+            assert!((snd.attenuation - 0.28).abs() < 1e-5);
+            // `94 + RANDOM_LONG(0, 15)` (awp handler `0x10003ca0`).
+            lo = lo.min(i32::from(snd.pitch));
+            hi = hi.max(i32::from(snd.pitch));
+        }
+        assert!(
+            lo >= 94 && hi <= 109 && hi - lo >= 10,
+            "pitch span {lo}..{hi}"
+        );
+        // Unsilenced USP: `87 + RANDOM_LONG(0, 18)`; silenced `usp1.wav` at attenuation 2.0.
+        let mut ulo = i32::MAX;
+        let mut uhi = i32::MIN;
+        for seed in 0..400 {
+            let snd = gap_116_fire("usp", 2, 1, false, seed).sound.unwrap();
+            assert_eq!(snd.name.as_deref(), Some("weapons/usp_unsil-1.wav"));
+            ulo = ulo.min(i32::from(snd.pitch));
+            uhi = uhi.max(i32::from(snd.pitch));
+            let sil = gap_116_fire("usp", 2, 1, true, seed).sound.unwrap();
+            assert_eq!(sil.name.as_deref(), Some("weapons/usp1.wav"));
+            assert!((sil.attenuation - 2.0).abs() < 1e-5);
+        }
+        assert!(
+            ulo >= 87 && uhi <= 105 && uhi - ulo >= 12,
+            "usp span {ulo}..{uhi}"
+        );
+    }
+
+    #[test]
+    fn gap_116_other_players_shells_use_the_fixed_non_local_offsets() {
+        // Non-local branch of every handler: `(20, -12, 4)` regardless of the weapon table.
+        let o = gap_116_fire("ak47", 2, 1, false, 3).shell.unwrap().origin;
+        assert!(
+            (o.x - 20.0).abs() < 1e-3 && (o.y + 4.0).abs() < 1e-3,
+            "{o:?}"
+        );
+    }
+
+    #[test]
+    fn gap_118_createexplo_shares_the_createsmoke_handler() {
+        // client.dll hooks `events/createexplo.sc` to `0x100032a0`, the createsmoke handler.
+        let precache = events_table(&["events/createexplo.sc", "events/createsmoke.sc"]);
+        let entities = BTreeMap::new();
+        let env = FxEnv::new(0.0, &precache, &entities, &NoWorld);
+        let mut rng = FxRandom::new(1);
+        let ev = |iparam2| QueuedEvent {
+            index: 1,
+            flags: fev::SERVER,
+            fire_time: 0.0,
+            args: EventArgs {
+                iparam2,
+                origin: Vec3::new(1.0, 2.0, 3.0),
+                ..Default::default()
+            },
+            velocity: Vec3::ZERO,
+        };
+        for script in ["events/createexplo.sc", "events/createsmoke.sc"] {
+            match resolve(script, &ev(1), &env, &mut rng) {
+                EventFx::CreateSmoke { first: true, args } => {
+                    assert_eq!(args.origin, Vec3::new(1.0, 2.0, 3.0));
+                }
+                other => panic!("{script} burst: {other:?}"),
+            }
+            assert!(matches!(
+                resolve(script, &ev(4), &env, &mut rng),
+                EventFx::CreateSmoke { first: false, .. }
+            ));
+        }
     }
 }

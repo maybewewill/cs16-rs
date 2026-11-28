@@ -1464,7 +1464,7 @@ impl ClientEffects {
                         env.time,
                     );
                 }
-                EventFx::CreateExplo | EventFx::Unhandled => {}
+                EventFx::Unhandled => {}
             }
         }
         self.step_geiger_at(env.time, env.local_player, env.local_origin);
