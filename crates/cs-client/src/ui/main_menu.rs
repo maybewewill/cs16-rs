@@ -260,7 +260,8 @@ impl MainMenuUi {
                         // The 800x600 `BackgroundLayout.txt` composite is scaled uniformly by
                         // max(W/800, H/600) and cropped centred (measured against the original:
                         // 1280x720 and 1600x1080 crop top and bottom, 1280x1024 crops the sides).
-                        let tex_aspect = 800.0 / 600.0;
+                        // (`HD_BackgroundLayout.txt` composites use their own aspect.)
+                        let tex_aspect = tex.aspect_ratio().max(0.1);
                         let win_aspect = screen.width() / screen.height().max(1.0);
                         let uv = if win_aspect > tex_aspect {
                             let v_span = tex_aspect / win_aspect;

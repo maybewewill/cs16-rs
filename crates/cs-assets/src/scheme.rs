@@ -166,29 +166,119 @@ pub struct RgbaImageData {
     pub rgba: Vec<u8>,
 }
 
+/// Window aspect ratio from which retail GameUI uses `resource/HD_BackgroundLayout.txt`
+/// (`21_9_*` tiles) instead of the classic 4:3 `BackgroundLayout.txt`. 16:9 (1.78) keeps the
+/// 800x600 composite, which retail crops top and bottom there; only ultrawide windows switch.
+pub const HD_BACKGROUND_MIN_ASPECT: f32 = 2.0;
+
+/// One parsed `*BackgroundLayout.txt`: canvas size and `(tile path, x, y)` placements.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundLayout {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<(String, u32, u32)>,
+}
+
+impl BackgroundLayout {
+    /// Parse a layout. A tile line is `<path> [fit] <x> <y>`; the `fit` token (retail: always
+    /// `fit`, meaning the composite is scaled to the screen) is optional. `default_size` is
+    /// used until a `resolution W H` line appears.
+    pub fn parse(text: &str, default_size: (u32, u32)) -> Self {
+        let mut width = default_size.0;
+        let mut height = default_size.1;
+        let mut tiles = Vec::new();
+        for raw_line in text.lines() {
+            let line = raw_line.split("//").next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("resolution") {
+                width = parts[1].parse().unwrap_or(default_size.0);
+                height = parts[2].parse().unwrap_or(default_size.1);
+            } else if parts.len() >= 3 {
+                let nums: Vec<u32> = parts[1..]
+                    .iter()
+                    .filter_map(|t| t.parse::<u32>().ok())
+                    .collect();
+                if nums.len() >= 2 {
+                    tiles.push((parts[0].to_string(), nums[0], nums[1]));
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            tiles,
+        }
+    }
+}
+
 /// Stitch the iconic 800x600 CS 1.6 menu background from `resource/BackgroundLayout.txt`
 /// and the 12 `resource/background/800_*_loading.tga` tiles.
 pub fn load_menu_background(vfs: &Vfs) -> Result<RgbaImageData, SchemeError> {
-    let layout = vfs.read_string_lossy("resource/BackgroundLayout.txt")?;
-    let mut width = 800u32;
-    let mut height = 600u32;
-    let mut tiles: Vec<(String, u32, u32)> = Vec::new();
+    stitch_menu_background(vfs, "resource/BackgroundLayout.txt", (800, 600))
+}
 
-    for raw_line in layout.lines() {
-        let line = raw_line.split("//").next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("resolution") {
-            width = parts[1].parse().unwrap_or(800);
-            height = parts[2].parse().unwrap_or(600);
-        } else if parts.len() >= 4 {
-            let x = parts[2].parse().unwrap_or(0);
-            let y = parts[3].parse().unwrap_or(0);
-            tiles.push((parts[0].to_string(), x, y));
-        }
+/// Largest canvas width kept for the HD composite; wider stitched canvases are scaled down
+/// (`fit`) so the 3840x1600 ultrawide layout does not upload a 24 MB texture.
+const HD_BACKGROUND_MAX_WIDTH: u32 = 1920;
+
+/// Retail layout choice: `resource/HD_BackgroundLayout.txt` (3840x1600 `21_9_*` tiles, `fit`)
+/// for ultrawide windows (`width / height >=` [`HD_BACKGROUND_MIN_ASPECT`]) when its tiles are
+/// installed, the classic 800x600 layout otherwise.
+pub fn load_menu_background_for_window(
+    vfs: &Vfs,
+    window_w: u32,
+    window_h: u32,
+) -> Result<RgbaImageData, SchemeError> {
+    let aspect = window_w as f32 / window_h.max(1) as f32;
+    if aspect >= HD_BACKGROUND_MIN_ASPECT
+        && vfs.exists("resource/HD_BackgroundLayout.txt")
+        && let Ok(img) = stitch_menu_background(vfs, "resource/HD_BackgroundLayout.txt", (3840, 1600))
+    {
+        return Ok(fit_background(img, HD_BACKGROUND_MAX_WIDTH));
     }
+    load_menu_background(vfs)
+}
+
+/// Whether the HD layout would be selected for this window size.
+pub fn menu_background_is_hd(window_w: u32, window_h: u32) -> bool {
+    window_w as f32 / window_h.max(1) as f32 >= HD_BACKGROUND_MIN_ASPECT
+}
+
+fn fit_background(img: RgbaImageData, max_width: u32) -> RgbaImageData {
+    if img.width <= max_width || img.width == 0 || img.height == 0 {
+        return img;
+    }
+    let new_w = max_width;
+    let new_h = ((u64::from(img.height) * u64::from(new_w)) / u64::from(img.width)).max(1) as u32;
+    let Some(src) = image::RgbaImage::from_raw(img.width, img.height, img.rgba) else {
+        return RgbaImageData {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+    };
+    let out = image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Triangle);
+    RgbaImageData {
+        width: out.width(),
+        height: out.height(),
+        rgba: out.into_raw(),
+    }
+}
+
+fn stitch_menu_background(
+    vfs: &Vfs,
+    layout_path: &str,
+    default_size: (u32, u32),
+) -> Result<RgbaImageData, SchemeError> {
+    let layout = vfs.read_string_lossy(layout_path)?;
+    let BackgroundLayout {
+        width,
+        height,
+        tiles,
+    } = BackgroundLayout::parse(&layout, default_size);
 
     let mut canvas = vec![0u8; (width * height * 4) as usize];
     for px in canvas.as_chunks_mut::<4>().0 {
@@ -1304,6 +1394,62 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, ImageFormat::Tga).unwrap();
         out.into_inner()
+    }
+
+    fn tga_tile(rgb: [u8; 3]) -> Vec<u8> {
+        solid_tga(256, 256, rgb)
+    }
+
+    #[test]
+    fn gap_165_layout_parser_accepts_fit_token_and_resolution() {
+        let l = BackgroundLayout::parse(
+            "resolution	3840	1600
+
+resource/background/a.tga	fit	256	512
+resource/background/b.tga 7 9 // c
+",
+            (800, 600),
+        );
+        assert_eq!((l.width, l.height), (3840, 1600));
+        assert_eq!(
+            l.tiles,
+            vec![
+                ("resource/background/a.tga".to_string(), 256, 512),
+                ("resource/background/b.tga".to_string(), 7, 9)
+            ]
+        );
+    }
+
+    #[test]
+    fn gap_165_widescreen_window_uses_hd_layout_and_scales_to_fit() {
+        let classic = "resolution 800 600
+resource/background/c.tga fit 0 0
+";
+        let hd = "resolution 3840 1600
+resource/background/h.tga fit 0 0
+resource/background/h.tga fit 3584 1344
+";
+        let vfs = Vfs::from_memory(vec![
+            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
+            ("resource/HD_BackgroundLayout.txt".to_string(), hd.as_bytes().to_vec()),
+            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
+            ("resource/background/h.tga".to_string(), tga_tile([0, 0, 255])),
+        ]);
+        // 16:9 keeps the classic 4:3 composite (retail crops it).
+        let wide = load_menu_background_for_window(&vfs, 1920, 1080).unwrap();
+        assert_eq!((wide.width, wide.height), (800, 600));
+        assert_eq!(&wide.rgba[..3], &[255, 0, 0]);
+        // 21:9 uses the HD layout, scaled so the canvas is at most 1920 wide with 2.4:1 aspect.
+        let uw = load_menu_background_for_window(&vfs, 3440, 1440).unwrap();
+        assert_eq!((uw.width, uw.height), (1920, 800));
+        assert!(uw.rgba[2] > 200 && uw.rgba[0] < 40, "first HD tile is blue: {:?}", &uw.rgba[..4]);
+        // No HD file installed: ultrawide falls back to classic.
+        let only_classic = Vfs::from_memory(vec![
+            ("resource/BackgroundLayout.txt".to_string(), classic.as_bytes().to_vec()),
+            ("resource/background/c.tga".to_string(), tga_tile([255, 0, 0])),
+        ]);
+        let fb = load_menu_background_for_window(&only_classic, 3440, 1440).unwrap();
+        assert_eq!((fb.width, fb.height), (800, 600));
     }
 
     #[test]

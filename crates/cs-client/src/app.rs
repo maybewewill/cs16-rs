@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use cs_assets::bsp::BspMap;
 use cs_assets::demo_pack::{DEMO_MAP_NAME, build_instant_demo_pack};
-use cs_assets::scheme::{LocalizationTable, SkyboxTextures, VguiColors, load_menu_background};
+use cs_assets::scheme::{
+    LocalizationTable, SkyboxTextures, VguiColors, load_menu_background_for_window,
+};
 use cs_assets::vgui_scripts::TitlesTable;
 use cs_clientcore::hud::{DeathNotice, HudState, VguiMenuState};
 use cs_clientcore::{ConnState, ConsoleCommand, SoundCommand, ViewAngleUpdate};
@@ -538,7 +540,11 @@ impl Cs16App {
         if let Some(rt) = &mut self.runtime {
             apply_vgui2_theme(&rt.egui_ctx, palette);
             install_scheme_fonts_into_egui(&rt.egui_ctx, &vfs, &self.vgui_rt.scheme_fonts);
-            rt.bg_texture = load_menu_background(&vfs).ok().map(|img| {
+            let (bg_w, bg_h) = rt.window.as_ref().map_or(
+                (self.launch.width, self.launch.height),
+                |w| (w.inner_size().width, w.inner_size().height),
+            );
+            rt.bg_texture = load_menu_background_for_window(&vfs, bg_w, bg_h).ok().map(|img| {
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
                     [img.width as usize, img.height as usize],
                     &img.rgba,
@@ -5042,7 +5048,9 @@ impl Cs16App {
             self.cvars.get_bool("gl_lowlatency"),
         );
         let active_map = self.session.loaded_map().map(str::to_string);
-        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = self.init_egui_context();
+        let win_px = win.inner_size();
+        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) =
+            self.init_egui_context((win_px.width, win_px.height));
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -5083,6 +5091,7 @@ impl Cs16App {
 
     fn init_egui_context(
         &self,
+        window_px: (u32, u32),
     ) -> (
         egui::Context,
         Option<egui::TextureHandle>,
@@ -5099,7 +5108,7 @@ impl Cs16App {
             install_scheme_fonts_into_egui(&egui_ctx, vfs, &self.vgui_rt.scheme_fonts);
         }
         let bg_texture = self.vfs.as_ref().and_then(|vfs| {
-            load_menu_background(vfs).ok().map(|img| {
+            load_menu_background_for_window(vfs, window_px.0, window_px.1).ok().map(|img| {
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
                     [img.width as usize, img.height as usize],
                     &img.rgba,
@@ -5210,7 +5219,8 @@ impl Cs16App {
             self.cvars.set("r_refdll", "auto");
         }
         self.active_backend_cvar = self.cvars.get_str("r_refdll").to_ascii_lowercase();
-        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = self.init_egui_context();
+        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) =
+            self.init_egui_context((self.launch.width, self.launch.height));
         info!(gpu = %renderer.adapter_name, "Counter-Strike 1.6 (Rust) headless runtime ready");
         self.runtime = Some(WindowRuntime {
             window: None,
@@ -5310,7 +5320,9 @@ impl ApplicationHandler for Cs16App {
             self.cvars.get_bool("gl_vsync"),
             self.cvars.get_bool("gl_lowlatency"),
         );
-        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) = self.init_egui_context();
+        let win_px = window.inner_size();
+        let (egui_ctx, bg_texture, brand_logo, hud_sprites, vgui_bank) =
+            self.init_egui_context((win_px.width, win_px.height));
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
