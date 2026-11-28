@@ -37,7 +37,10 @@ use cs_proto48::netchan::{FRAGMENT_C2S_SIZE, NetChan, SplitPacketAssembler};
 use cs_transport::{PacketTransport, PeerAddr};
 
 use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, tokenize};
-use crate::cvars::{CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_USERINFO, ClientCvars};
+use crate::cvars::{
+    CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_SERVER_ONLY, CVAR_USERINFO, ClientCvars,
+    RETAIL_BUILD_NUMBER,
+};
 use crate::demo::{DemoRecorder, SignonSpool};
 use crate::events::{EventFx, FiredEvent, FxEnv, fev};
 use crate::frames::{ClientFrames, FrameOutcome};
@@ -801,17 +804,35 @@ impl<T: PacketTransport> Connection<T> {
         }
     }
 
-    /// What `svc_sendcvarvalue` is answered with (`CL_ParseCvarValue`).
+    /// What `svc_sendcvarvalue` / `svc_sendcvarvalue2` are answered with
+    /// (`CL_ParseCvarValue` / `CL_ParseCvarValue2`, hw.dll `0x101aa830` / `0x101aa8f0`).
+    ///
+    /// Retail looks the name up in the engine-wide cvar list: names of 255 bytes or more and
+    /// unknown names answer `"Bad CVAR request"`, `FCVAR_PRIVILEGED` (0x400) `"CVAR is
+    /// privileged"`, `FCVAR_SERVER` (4) `"CVAR is server-only"`, `FCVAR_PROTECTED` (0x20)
+    /// `"CVAR is protected"` (checked in that order), anything else the current string. The
+    /// connection's own table answers first; every other engine/client.dll cvar the
+    /// standard registry (`cs-cvar`) carries answers with its registration default.
     fn cvar_report(&self, name: &str) -> String {
+        if name.len() >= 255 {
+            return "Bad CVAR request".to_string();
+        }
         if name.eq_ignore_ascii_case("sv_version") {
-            return "1.1.2.2/Stdio,48,10211".to_string();
+            // `"%s,%i,%i"` of version string, protocol 48 and the build number (`0x101d2e5e`).
+            return format!("1.1.2.2/Stdio,48,{RETAIL_BUILD_NUMBER}");
         }
-        match self.cvars.find(name) {
-            Some(c) if c.flags & CVAR_PRIVILEGED != 0 => "CVAR is privileged".to_string(),
-            Some(c) if c.flags & CVAR_PROTECTED != 0 => "CVAR is protected".to_string(),
-            Some(c) => c.value.clone(),
-            None => "Bad CVAR request".to_string(),
+        if let Some(c) = self.cvars.find(name) {
+            return if c.flags & CVAR_PRIVILEGED != 0 {
+                "CVAR is privileged".to_string()
+            } else if c.flags & CVAR_SERVER_ONLY != 0 {
+                "CVAR is server-only".to_string()
+            } else if c.flags & CVAR_PROTECTED != 0 {
+                "CVAR is protected".to_string()
+            } else {
+                c.value.clone()
+            };
         }
+        crate::cvars::engine_cvar_report(name)
     }
 
     // ---- test hooks --------------------------------------------------------------------
@@ -2540,5 +2561,60 @@ mod fx_tests {
         conn.state = ConnState::InGame;
         conn.handle_connectionless(&encode_s2c_badpassword());
         assert_eq!(conn.state, ConnState::InGame);
+    }
+}
+
+#[cfg(test)]
+mod gap_107_tests {
+    use super::*;
+    use cs_transport::LoopbackHub;
+
+    fn connection() -> Connection<cs_transport::LoopbackEndpoint> {
+        let hub = LoopbackHub::new();
+        let cfg = ConnectionConfig::new("t", 1, "0123456789abcdef0123456789abcdef");
+        Connection::new(hub.connect(), PeerAddr::Loopback(0), cfg)
+    }
+
+    #[test]
+    fn gap_107_sv_version_reports_build_10210() {
+        let c = connection();
+        assert_eq!(c.cvar_report("sv_version"), "1.1.2.2/Stdio,48,10210");
+        assert_eq!(c.cvar_report("SV_VERSION"), "1.1.2.2/Stdio,48,10210");
+    }
+
+    #[test]
+    fn gap_107_cmdrate_and_updaterate_defaults_come_from_dll_registration() {
+        // hw.dll: `cl_cmdrate` (0x1031a080) and `cl_updaterate` (0x1031a15c) both register "60".
+        let c = connection();
+        assert_eq!(c.cvar_report("cl_cmdrate"), "60");
+        assert_eq!(c.cvar_report("cl_updaterate"), "60");
+    }
+
+    #[test]
+    fn gap_107_engine_cvars_beyond_the_connection_table_are_answered() {
+        let c = connection();
+        assert!(c.cvars().find("fps_max").is_none());
+        assert_eq!(c.cvar_report("fps_max"), "100");
+        assert_eq!(c.cvar_report("fps_override"), "0");
+        assert_eq!(c.cvar_report("gamma"), "2.2");
+        assert_eq!(c.cvar_report("brightness"), "0.0");
+        assert_eq!(c.cvar_report("no_such_cvar_at_all"), "Bad CVAR request");
+        assert_eq!(c.cvar_report(&"x".repeat(255)), "Bad CVAR request");
+    }
+
+    #[test]
+    fn gap_107_privileged_server_only_and_protected_flags_answer_like_retail() {
+        let mut c = connection();
+        c.cvars.register("t_priv", "1", CVAR_PRIVILEGED);
+        c.cvars.register("t_both", "1", CVAR_PRIVILEGED | CVAR_PROTECTED);
+        c.cvars.register("t_srv", "1", CVAR_SERVER_ONLY | CVAR_PROTECTED);
+        c.cvars.register("t_prot", "1", CVAR_PROTECTED);
+        assert_eq!(c.cvar_report("t_priv"), "CVAR is privileged");
+        assert_eq!(c.cvar_report("t_both"), "CVAR is privileged");
+        assert_eq!(c.cvar_report("t_srv"), "CVAR is server-only");
+        assert_eq!(c.cvar_report("t_prot"), "CVAR is protected");
+        // Engine `sv_*` cvars are `FCVAR_SERVER`; game-DLL `mp_*` cvars do not exist client-side.
+        assert_eq!(c.cvar_report("sv_gravity"), "CVAR is server-only");
+        assert_eq!(c.cvar_report("mp_timelimit"), "Bad CVAR request");
     }
 }
