@@ -1539,11 +1539,37 @@ pub(crate) fn is_there_a_bomb(eng: &EngineApi<'_>) -> bool {
     false
 }
 
-/// `CHalfLifeMultiplay::GiveC4` (`multiplay_gamerules.cpp` 690-785, vanilla): hands C4 to the
-/// next living terrorist in rotating index order (`m_iC4Guy`), falling back to the first living
-/// terrorist if none received it.
+/// `CHalfLifeMultiplay::GiveC4` (`mp.dll 0x100880a0..0x10088350`, vanilla): hands C4 to the
+/// next living terrorist in rotating index order (`m_iC4Guy`), deferring to living human
+/// terrorists whenever `bot_defer_to_human > 0` and at least one living human terrorist exists,
+/// falling back to the first living terrorist if none received it.
 pub(crate) fn give_c4_to_terrorists(g: &mut GameState, eng: &mut EngineApi<'_>) -> Option<u8> {
-    let team_count = g.rules.num_terrorist as i32;
+    let mut give_to_human = eng
+        .cvar_str("bot_defer_to_human")
+        .map_or(g.bots.settings.bot_defer_to_human, |_| {
+            eng.cvar_f32("bot_defer_to_human") > 0.0
+        });
+    let mut team_count = g.rules.num_terrorist as i32;
+    if give_to_human {
+        let mut human_t_count = 0i32;
+        for (slot, p) in g.players.iter().enumerate() {
+            let slot_u8 = slot as u8;
+            let living_human_t = p.as_ref().is_some_and(|p| p.team == Team::Terrorist)
+                && eng
+                    .ent(eng.client_edict(slot_u8))
+                    .is_some_and(|v| v.deadflag == DEAD_NO)
+                && !eng.is_fake_client(slot_u8);
+            if living_human_t {
+                human_t_count += 1;
+            }
+        }
+        if human_t_count > 0 {
+            team_count = human_t_count;
+        } else {
+            give_to_human = false;
+        }
+    }
+
     g.rules.c4_guy += 1;
     if g.rules.c4_guy > team_count {
         g.rules.c4_guy = 1;
@@ -1559,7 +1585,7 @@ pub(crate) fn give_c4_to_terrorists(g: &mut GameState, eng: &mut EngineApi<'_>) 
             && eng
                 .ent(eng.client_edict(slot_u8))
                 .is_some_and(|v| v.deadflag == DEAD_NO);
-        if !living_t {
+        if !living_t || (give_to_human && eng.is_fake_client(slot_u8)) {
             continue;
         }
         temp += 1;

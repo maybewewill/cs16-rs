@@ -177,6 +177,10 @@ pub struct GameState {
     pub(crate) hook_sink: Option<Box<dyn mod_hooks::CsHookSink>>,
     /// Declarative custom weapons registered by mods and per-player active weapon bindings.
     pub custom_weapons: mod_hooks::CustomWeaponRegistry,
+    /// Active driver slot per `func_vehicle` edict, mirrored out of the entity private data so
+    /// re-entrant `blocked` -> `take_damage` -> `score::player_killed` lookups still resolve the
+    /// driver while `FuncVehicle` is checked out via [`entity::with_entity`].
+    pub(crate) vehicle_drivers: std::collections::HashMap<EdictId, u8>,
     /// Every call the dispatch delivered to a `test_dispatch` entity. For tests only (feature
     /// `test-hooks`).
     #[cfg(feature = "test-hooks")]
@@ -225,6 +229,7 @@ impl GameState {
             voice: voice::VoiceMgr::default(),
             hook_sink: None,
             custom_weapons: mod_hooks::CustomWeaponRegistry::default(),
+            vehicle_drivers: std::collections::HashMap::new(),
             #[cfg(feature = "test-hooks")]
             dispatch_log: Vec::new(),
         }
@@ -262,6 +267,7 @@ impl GameState {
         self.damage_printed = [false; MAX_PLAYERS];
         self.kz.reset_map();
         self.custom_weapons.clear_all_players();
+        self.vehicle_drivers.clear();
     }
 }
 
@@ -324,6 +330,12 @@ impl CsGame {
     #[doc(hidden)]
     pub fn debug_bot_summary(&self, eng: &EngineApi<'_>) -> String {
         bots::debug_summary(&self.state, eng)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_nav_mesh(&mut self, mesh: cs_bot::nav_mesh::NavMesh) {
+        self.state.bots.nav_mesh = Some(mesh);
     }
 
     /// Attaches a VFS handle and loads `BotProfile.db` (falling back to the built-in roster).
@@ -1446,14 +1458,14 @@ impl GameDll for CsGame {
         observer::setup_visibility(&self.state, eng, slot)
     }
 
-    /// `AddToFullPack`: the filters of [`fullpack`].
+    /// `AddToFullPack`: the filters, state adjustments, and mod hooks of [`fullpack`].
     fn add_to_full_pack(
         &mut self,
         eng: &mut EngineApi<'_>,
         ctx: &cs_engine::FullPackCtx<'_>,
-        _state: &mut GoldSrcEntityState,
+        state: &mut GoldSrcEntityState,
     ) -> bool {
-        fullpack::add_to_full_pack(&mut self.pvs_history, eng, ctx)
+        fullpack::add_to_full_pack(&mut self.pvs_history, &mut self.state, eng, ctx, state)
     }
 
     /// `Entity_Encode`, `Player_Encode` and `Custom_Encode` (`RegisterEncoders`).

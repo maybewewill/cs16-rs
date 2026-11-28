@@ -230,6 +230,9 @@ struct BotSlot {
     path_goal: Option<Vec3>,
     path_replan_time: f64,
     move_goal: Option<Vec3>,
+    /// Explicit destination set by `bot_goto_mark` (mp.dll `0x10023bce`), cleared upon arrival
+    /// or round reset.
+    goto_mark_goal: Option<Vec3>,
     look_target_angles: Option<(f32, f32)>,
     look_attacking: bool,
     has_enemy_target: bool,
@@ -281,6 +284,7 @@ impl BotSlot {
             path_goal: None,
             path_replan_time: 0.0,
             move_goal: None,
+            goto_mark_goal: None,
             look_target_angles: None,
             look_attacking: false,
             has_enemy_target: false,
@@ -1374,6 +1378,20 @@ pub(crate) struct TrackedSmoke {
 
 /// How long a smoke cloud still blocks bots' sight after its grenade entity is gone.
 const SMOKE_LINGER_SECS: f32 = 4.0;
+
+/// `CCSBotManager::IsLineBlockedBySmoke` (`mp.dll` `0x10031B90`): updates the tracked active
+/// smoke clouds from live `grenade` entities at `eng.time()` (including the 4 s post-removal
+/// linger) and tests whether the segment `from..to` accumulates more than 80.5 units inside
+/// smoke spheres of radius 115.0.
+pub(crate) fn is_line_blocked_by_smoke(
+    g: &mut GameState,
+    eng: &EngineApi<'_>,
+    from: Vec3,
+    to: Vec3,
+) -> bool {
+    let clouds = track_smoke_clouds(g, eng, eng.time() as f32);
+    cs_bot::tactics::segment_blocked_by_smoke(from, to, &clouds)
+}
 
 /// Updates the tracked smoke clouds from the grenade entities and returns the clouds that are
 /// valid at `now`. The sphere sits on `m_vSmokeDetonate` itself (mp.dll `0x10031B90`).
@@ -3319,7 +3337,25 @@ pub(crate) fn start_frame(g: &mut GameState, eng: &mut EngineApi<'_>) {
             let is_blind = decision.state == BotTacticalState::Blind;
             let is_planting_c4 =
                 !is_blind && decision.want_c4 && p.has_c4 && (p.signals.state() & SIGNAL_BOMB) != 0;
-            let mut move_goal = if is_planting_c4 {
+            let goto_goal = if let Some(b) = g.bots.slots[slot].as_mut() {
+                if let Some(goal) = b.goto_mark_goal {
+                    let horiz = (hv.origin - goal).truncate().length();
+                    let vert = (hv.origin.z - goal.z).abs();
+                    if horiz < 48.0 && vert < 72.0 {
+                        b.goto_mark_goal = None;
+                        None
+                    } else {
+                        Some(goal)
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut move_goal = if let Some(goal) = goto_goal {
+                Some(goal)
+            } else if is_planting_c4 {
                 None
             } else {
                 decision.move_goal
@@ -4016,6 +4052,7 @@ pub(crate) fn on_round_restart(g: &mut GameState) {
             b.path_goal = None;
             b.path_replan_time = 0.0;
             b.move_goal = None;
+            b.goto_mark_goal = None;
             b.look_target_angles = None;
             b.look_attacking = false;
             b.has_enemy_target = false;
@@ -4768,8 +4805,18 @@ pub(crate) fn server_command(
         }
         "bot_kick" => {
             let n = kick_bots(g, eng, arg1);
-            if g.bots.quota_enabled && arg1.is_none_or(|t| t.eq_ignore_ascii_case("all")) {
-                eng.set_cvar("bot_quota", "0");
+            if g.bots.quota_enabled {
+                if arg1.is_none_or(|t| t.eq_ignore_ascii_case("all")) {
+                    eng.set_cvar("bot_quota", "0");
+                    g.bots.settings.bot_quota = 0;
+                } else if n > 0 {
+                    // Retail mp.dll 0x100232b2..0x10023316: decrement `bot_quota` by 1 per
+                    // kicked bot, clamping at 0 so MaintainBotQuota does not re-add them.
+                    let cur = eng.cvar_f32("bot_quota").max(0.0) as i32;
+                    let next = (cur - n as i32).max(0);
+                    eng.set_cvar("bot_quota", &next.to_string());
+                    g.bots.settings.bot_quota = next as u32;
+                }
             }
             Some(format!("Kicked {n} bot(s)\n"))
         }
@@ -4777,6 +4824,8 @@ pub(crate) fn server_command(
             let n = kill_bots(g, eng, arg1);
             Some(format!("Killed {n} bot(s)\n"))
         }
+        "bot_goto_mark" => Some(handle_bot_goto_mark(g, eng)),
+        "bot_memory_usage" => Some(handle_bot_memory_usage(g)),
         "bot_knives_only" | "bot_pistols_only" | "bot_snipers_only" | "bot_all_weapons" => {
             sync_settings_from_cvars(g, eng);
             g.bots.settings.apply_cvar(&cmd, "1");
@@ -4790,6 +4839,77 @@ pub(crate) fn server_command(
         c if c.starts_with("bot_nav_") => handle_nav_command(g, eng, c, argv),
         _ => None,
     }
+}
+
+/// Retail `bot_goto_mark` (`mp.dll 0x10023bce..0x10023cad`): orders the first living ZBot to move
+/// to the center of the currently marked nav area (`bot_nav_mark`).
+fn handle_bot_goto_mark(g: &mut GameState, eng: &EngineApi<'_>) -> String {
+    let Some((area_id, center)) = g
+        .bots
+        .nav_edit_marked_area
+        .and_then(|idx| g.bots.nav_mesh.as_ref()?.area(idx))
+        .map(|a| (a.id, a.center()))
+    else {
+        return "No nav area is marked\n".to_string();
+    };
+    let max_clients = usize::from(eng.max_clients()).min(MAX_PLAYERS);
+    for slot in 0..max_clients {
+        let slot_u8 = slot as u8;
+        if !eng.is_fake_client(slot_u8) {
+            continue;
+        }
+        let alive = g.players[slot].as_ref().is_some_and(|p| p.alive)
+            && eng
+                .ent(eng.client_edict(slot_u8))
+                .is_some_and(|v| v.deadflag == player::DEAD_NO);
+        if !alive {
+            continue;
+        }
+        if let Some(b) = g.bots.slots[slot].as_mut() {
+            b.goto_mark_goal = Some(center);
+            b.move_goal = Some(center);
+            b.brain.move_goal = Some(center);
+            b.path = None;
+            b.path_wp_idx = 0;
+            b.path_goal = None;
+            b.path_replan_time = 0.0;
+            let name = eng.client_key(slot_u8, "name").unwrap_or("bot");
+            return format!(
+                "Bot {name} moving to marked nav area #{area_id} ({:.0}, {:.0}, {:.0})\n",
+                center.x, center.y, center.z
+            );
+        }
+    }
+    "No living bot found\n".to_string()
+}
+
+/// Retail `bot_memory_usage` (`mp.dll 0x10023cb0..0x10023db3`): reports per-bot, nav area, hiding
+/// spot, and encounter spot memory usage.
+fn handle_bot_memory_usage(g: &GameState) -> String {
+    let bot_bytes = std::mem::size_of::<BotSlot>();
+    let area_size = std::mem::size_of::<cs_assets::nav::NavArea>();
+    let hiding_size = std::mem::size_of::<cs_assets::nav::HidingSpot>();
+    let (area_count, hiding_count, encounter_bytes) = match g.bots.nav_mesh.as_ref() {
+        Some(mesh) => {
+            let areas = mesh.areas();
+            let hiding: usize = areas.iter().map(|a| a.hiding_spots.len()).sum();
+            let enc_bytes: usize = areas
+                .iter()
+                .flat_map(|a| a.encounters.iter())
+                .map(|e| {
+                    std::mem::size_of::<cs_assets::nav::SpotEncounter>()
+                        + e.spots.len() * std::mem::size_of::<cs_assets::nav::SpotOrder>()
+                })
+                .sum();
+            (areas.len(), hiding, enc_bytes)
+        }
+        None => (0, 0, 0),
+    };
+    format!(
+        "Memory usage:\n  {bot_bytes} bytes per bot\n  {area_count} Navigation Areas @ {area_size} bytes each = {} bytes\n  {hiding_count} Hiding Spots @ {hiding_size} bytes each = {} bytes\n  Encounter Spot data = {encounter_bytes} bytes\n",
+        area_count * area_size,
+        hiding_count * hiding_size,
+    )
 }
 
 /// The jump-crouch of retail `CCSBot::Upkeep` (mp.dll 0x1002b300) and `CCSBot::Jump` (0x100248f0):

@@ -243,9 +243,19 @@ impl Knife {
         w.eng.emit_sound_flags(id, i32::from(CHAN_WEAPON), sample, 1.0, ATTN_NORM, 0, 94);
     }
 
-    /// Whether the player `hit` is alive (`IsAlive`: `deadflag == DEAD_NO`).
+    /// Whether `hit` is alive (`CBaseEntity::IsAlive`: `deadflag == DEAD_NO && health > 0`).
     fn is_alive(w: &WeaponCtx<'_, '_>, hit: EdictId) -> bool {
-        w.eng.ent(hit).is_some_and(|v| v.deadflag == DEAD_NO)
+        w.eng
+            .ent(hit)
+            .is_some_and(|v| v.deadflag == DEAD_NO && v.health > 0.0)
+    }
+
+    /// `pEntity->Classify() != CLASS_NONE && pEntity->Classify() != CLASS_MACHINE`
+    /// (`mp.dll` `0x10009127..0x10009138`): players (`CLASS_PLAYER`) and hostages
+    /// (`CLASS_HUMAN_PASSIVE`) play flesh hit/stab sounds instead of `knife_hitwall1.wav`.
+    fn is_flesh_target(w: &WeaponCtx<'_, '_>, hit: EdictId) -> bool {
+        let class = crate::entity::entity_classify(w.g, w.eng, hit);
+        class != crate::entity::CLASS_NONE && class != crate::entity::CLASS_MACHINE
     }
 
     /// `CKnife::Swing(fFirst)`: returns whether it hit. A miss on the first swing waits 0.35 s
@@ -304,9 +314,9 @@ impl Knife {
             let damage = if fast { KNIFE_SWING_DAMAGE_FAST } else { KNIFE_SWING_DAMAGE };
             Self::hurt(w, hit, &tr, damage, forward);
 
-            // `pEntity->Classify() != CLASS_NONE && != CLASS_MACHINE`: a player (the only
-            // classified entity of the game so far).
-            if player_slot(w.g, w.eng, hit).is_some() {
+            // `pEntity->Classify() != CLASS_NONE && != CLASS_MACHINE` (`mp.dll` `0x10009127`):
+            // players (`CLASS_PLAYER`) and hostages (`CLASS_HUMAN_PASSIVE`) play flesh hit sounds.
+            if Self::is_flesh_target(w, hit) {
                 // Play thwack or smack sound.
                 let sample = knife_hit_sample(w.random_long(0, 3));
                 let id = w.edict();
@@ -382,7 +392,7 @@ impl Knife {
             }
             Self::hurt(w, hit, &tr, damage, forward);
 
-            if is_player {
+            if Self::is_flesh_target(w, hit) {
                 let id = w.edict();
                 w.eng.emit_sound(id, CHAN_WEAPON, "weapons/knife_stab.wav", 1.0, ATTN_NORM, PITCH_NORM);
                 if !Self::is_alive(w, hit) {

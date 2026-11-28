@@ -264,6 +264,9 @@ pub struct WeaponSlotItem {
     pub weapon: Weapon,
     /// The behaviour.
     pub behavior: Box<dyn WeaponBehavior>,
+    /// Optional registered custom weapon identifier (e.g. `"golden_ak47"`) bound to this item
+    /// instance so drop/death `WeaponBox` entities keep its `w_model` and rebind it on pickup.
+    pub custom_id: Option<String>,
     /// True for the placeholder that stands in the list while the item is checked out for a
     /// call (see [`super::core::with_weapon`]).
     pub(crate) vacant: bool,
@@ -273,12 +276,17 @@ impl WeaponSlotItem {
     /// An item for `behavior`, with a fresh [`Weapon`] of its id.
     pub fn new(behavior: Box<dyn WeaponBehavior>) -> Self {
         let weapon = Weapon::new(behavior.id());
-        Self { weapon, behavior, vacant: false }
+        Self { weapon, behavior, custom_id: None, vacant: false }
     }
 
     /// The placeholder of a checked-out item.
     pub(crate) fn vacant(id: WeaponId) -> Self {
-        Self { weapon: Weapon::new(id), behavior: Box::new(Vacant(id)), vacant: true }
+        Self {
+            weapon: Weapon::new(id),
+            behavior: Box::new(Vacant(id)),
+            custom_id: None,
+            vacant: true,
+        }
     }
 }
 
@@ -287,6 +295,7 @@ impl Clone for WeaponSlotItem {
         Self {
             weapon: self.weapon.clone(),
             behavior: self.behavior.clone_box(),
+            custom_id: self.custom_id.clone(),
             vacant: self.vacant,
         }
     }
