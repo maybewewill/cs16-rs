@@ -94,6 +94,8 @@ enum AudioCommand {
     },
     SetTimescale(f32),
     SetSndOcclusion(bool),
+    SetWaterRoomType(i32),
+    SetNoSound(bool),
     UpdateListener {
         listener: ListenerState,
         /// Sorted `(entity_index, origin)` pairs for `O(log N)` lookup on the audio thread.
@@ -204,6 +206,8 @@ impl SharedMixerSource {
             }
             AudioCommand::SetTimescale(ts) => mixer.set_timescale(ts),
             AudioCommand::SetSndOcclusion(enabled) => mixer.set_snd_occlusion(enabled),
+            AudioCommand::SetWaterRoomType(rt) => mixer.set_water_room_type(rt),
+            AudioCommand::SetNoSound(on) => mixer.set_nosound(on),
             AudioCommand::UpdateListener {
                 listener,
                 entity_positions,
@@ -426,6 +430,8 @@ pub struct AudioEngine {
     wav_cache: HashMap<String, Option<Arc<DecodedWav>>>,
     sentences: SentenceTable,
     last_mixer_params: Option<MixerParamsKey>,
+    last_water_room_type: Option<i32>,
+    last_nosound: Option<bool>,
     music_player: Option<Player>,
     music: MusicController,
     voice: VoiceManager,
@@ -473,6 +479,8 @@ impl AudioEngine {
             wav_cache: HashMap::new(),
             sentences: SentenceTable::default(),
             last_mixer_params: None,
+            last_water_room_type: None,
+            last_nosound: None,
             music_player: None,
             music: MusicController::new(),
             voice: VoiceManager::new(),
@@ -510,6 +518,8 @@ impl AudioEngine {
             wav_cache: HashMap::new(),
             sentences: SentenceTable::default(),
             last_mixer_params: None,
+            last_water_room_type: None,
+            last_nosound: None,
             music_player: None,
             music: MusicController::new(),
             voice: VoiceManager::new(),
@@ -588,11 +598,9 @@ impl AudioEngine {
             return cached.clone();
         }
         let v = vfs?;
-        let decoded = v
-            .read_bytes(&key)
-            .ok()
-            .and_then(|b| decode_wav(&b).ok())
-            .map(Arc::new);
+        // A missing file is not cached (FastDL may deliver it later); only a decode failure is.
+        let bytes = v.read_bytes(&key).ok()?;
+        let decoded = decode_wav(&bytes).ok().map(Arc::new);
         self.wav_cache.insert(key, decoded.clone());
         decoded
     }
@@ -681,6 +689,24 @@ impl AudioEngine {
 
     pub fn set_timescale(&mut self, timescale: f32) {
         let _ = self.try_send(AudioCommand::SetTimescale(timescale));
+    }
+
+    /// `waterroom_type`: DSP preset while the listener is underwater (retail default 14).
+    pub fn set_water_room_type(&mut self, room_type: i32) {
+        if self.last_water_room_type != Some(room_type)
+            && self.try_send(AudioCommand::SetWaterRoomType(room_type))
+        {
+            self.last_water_room_type = Some(room_type);
+        }
+    }
+
+    /// `nosound`: stops the mixer starting new sounds (retail cvar, default 0).
+    pub fn set_nosound(&mut self, nosound: bool) {
+        if self.last_nosound != Some(nosound)
+            && self.try_send(AudioCommand::SetNoSound(nosound))
+        {
+            self.last_nosound = Some(nosound);
+        }
     }
 
     /// Toggles optional wall-occlusion LPF (`snd_occlusion`, default `false` for authentic GoldSrc).
@@ -775,6 +801,16 @@ impl AudioEngine {
                         p.set_volume(vol.clamp(0.0, 1.0));
                     }
                 }
+                MusicCommand::Pause => {
+                    if let Some(ref p) = self.music_player {
+                        p.pause();
+                    }
+                }
+                MusicCommand::Resume => {
+                    if let Some(ref p) = self.music_player {
+                        p.play();
+                    }
+                }
                 MusicCommand::Stop => {
                     if let Some(p) = self.music_player.take() {
                         p.stop();
@@ -830,7 +866,8 @@ impl AudioEngine {
         for w in words {
             let wav = self
                 .load_or_decode_wav(vfs, &w.path)
-                .map(|d| trim_wav_percent(d, w.start_pct, w.end_pct));
+                .map(|d| trim_wav_percent(d, w.start_pct, w.end_pct))
+                .map(|d| crate::audio::mixer::time_compress_wav(d, w.time_compress));
             let pause_samples = (w.pause_sec.max(0.0) * (MIX_SAMPLE_RATE as f32)).round() as usize;
             out.push(PredecodedVoxWord {
                 wav,

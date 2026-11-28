@@ -142,6 +142,65 @@ pub fn trim_wav_percent(wav: Arc<DecodedWav>, start_pct: u8, end_pct: u8) -> Arc
     })
 }
 
+/// VOX `(tN)` time compression: shortens the word by `percent`% (`t30` plays in 70% of the time)
+/// while keeping its pitch, using a Hann-windowed overlap-add with a 20 ms grain. `percent == 0`
+/// shares the original [`Arc`] untouched.
+pub fn time_compress_wav(wav: Arc<DecodedWav>, percent: u8) -> Arc<DecodedWav> {
+    let percent = usize::from(percent.min(95));
+    let frames = wav.frame_count();
+    if percent == 0 || frames < 64 {
+        return wav;
+    }
+    let ch = usize::from(wav.channels.max(1));
+    let ratio = (100 - percent) as f64 / 100.0;
+    let win = (((wav.sample_rate as f64) * 0.020).round() as usize).clamp(32, frames);
+    let hop_out = (win / 2).max(1);
+    let hop_in = (hop_out as f64 / ratio).max(1.0);
+    let out_frames = ((frames as f64) * ratio).round().max(1.0) as usize;
+    let hann: Vec<f32> = (0..win)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * (i as f32 + 0.5) / win as f32).cos())
+        .collect();
+    let mut out = vec![0.0f32; out_frames * ch];
+    let mut norm = vec![0.0f32; out_frames];
+    let mut k = 0usize;
+    loop {
+        let out_start = k * hop_out;
+        if out_start >= out_frames {
+            break;
+        }
+        let in_start = ((k as f64) * hop_in).round() as usize;
+        for i in 0..win {
+            let (o, src) = (out_start + i, in_start + i);
+            if o >= out_frames {
+                break;
+            }
+            let w = hann[i];
+            norm[o] += w;
+            if src < frames {
+                for c in 0..ch {
+                    out[o * ch + c] += wav.samples[src * ch + c] * w;
+                }
+            }
+        }
+        k += 1;
+    }
+    for (o, n) in norm.iter().enumerate() {
+        if *n > 1e-3 {
+            for c in 0..ch {
+                out[o * ch + c] /= n;
+            }
+        }
+    }
+    Arc::new(DecodedWav {
+        sample_rate: wav.sample_rate,
+        channels: wav.channels,
+        bits_per_sample: wav.bits_per_sample,
+        samples: Arc::from(out),
+        loop_start: None,
+        loop_end: None,
+    })
+}
+
 /// Brush-model sound origin (`hw.dll:FUN_101fd050` / `S_StartDynamicSound`):
 /// GoldSrc uses the entity's bounding-box center `origin + (mins + maxs) * 0.5`.
 #[inline]
@@ -221,6 +280,8 @@ pub struct GoldSrcMixer {
     suit_volume: f32,
     snd_occlusion: bool,
     occlusion_factor: f32,
+    /// `nosound`: new sounds are not started while set.
+    nosound: bool,
     lerping: bool,
     hisound: bool,
     timescale: f32,
@@ -253,6 +314,7 @@ impl GoldSrcMixer {
             suit_volume: 0.25,
             snd_occlusion: false,
             occlusion_factor: 0.0,
+            nosound: false,
             lerping: true,
             hisound: true,
             timescale: 1.0,
@@ -343,13 +405,11 @@ impl GoldSrcMixer {
         if let Some(cached) = self.wav_cache.get(&key) {
             return cached.clone();
         }
-        let decoded = vfs
-            .and_then(|v| v.read_bytes(&key).ok())
-            .and_then(|b| decode_wav(&b).ok())
-            .map(Arc::new);
-        if vfs.is_some() {
-            self.wav_cache.insert(key, decoded.clone());
-        }
+        // A file that is not there (yet) is never cached: FastDL may deliver it later. Only a file
+        // that exists but does not decode is remembered as a failure.
+        let bytes = vfs.and_then(|v| v.read_bytes(&key).ok())?;
+        let decoded = decode_wav(&bytes).ok().map(Arc::new);
+        self.wav_cache.insert(key, decoded.clone());
         decoded
     }
 
@@ -368,6 +428,25 @@ impl GoldSrcMixer {
 
     pub fn set_room_type(&mut self, rt: u16) {
         self.dsp.set_room_type(rt);
+    }
+
+    /// `waterroom_type`: DSP preset used while the listener is underwater (retail default 14).
+    pub fn set_water_room_type(&mut self, rt: i32) {
+        self.dsp.set_water_room_type(rt);
+    }
+
+    /// `nosound`: stops new sounds from starting (running channels are left to finish).
+    pub fn set_nosound(&mut self, nosound: bool) {
+        self.nosound = nosound;
+    }
+
+    pub fn nosound(&self) -> bool {
+        self.nosound
+    }
+
+    /// DSP preset in effect now (`waterroom_type` underwater, else `room_type`).
+    pub fn active_room_type(&self) -> usize {
+        self.dsp.active_room_type()
     }
 
     pub fn set_room_off(&mut self, off: bool) {
@@ -617,6 +696,55 @@ impl GoldSrcMixer {
         }
     }
 
+    /// `S_AlterChannel`: a `SND_FL_CHANGE_VOL` / `SND_FL_CHANGE_PITCH` update for a playing
+    /// `(entity, channel)` adjusts that channel in place and never restarts it. Retail keeps one
+    /// channel array, so both pools are searched (a `CHAN_STATIC` sound may arrive flagged either
+    /// way). Returns `true` when a channel was altered.
+    fn alter_channel(
+        &mut self,
+        s: &SoundStart,
+        is_static: bool,
+        occlusion_fn: Option<&dyn Fn(Vec3) -> bool>,
+    ) -> bool {
+        if (s.flags & (SND_FL_CHANGE_VOL | SND_FL_CHANGE_PITCH)) == 0 {
+            return false;
+        }
+        let (first, second) = if is_static {
+            (&mut self.static_ch, &mut self.dynamic)
+        } else {
+            (&mut self.dynamic, &mut self.static_ch)
+        };
+        let Some(ch) = first
+            .iter_mut()
+            .chain(second.iter_mut())
+            .find(|c| c.active && c.entity == s.entity && c.channel == s.channel)
+        else {
+            return false;
+        };
+        if (s.flags & SND_FL_CHANGE_VOL) != 0 {
+            ch.master_vol = s.volume.clamp(0.0, 1.0);
+        }
+        if (s.flags & SND_FL_CHANGE_PITCH) != 0 {
+            ch.pitch = normalize_pitch(s.pitch);
+        }
+        let (l, r, occ, _) = Self::spatialize(
+            &self.listener,
+            ch.entity,
+            ch.origin,
+            ch.master_vol,
+            ch.attenuation,
+            ch.is_2d,
+            ch.is_static,
+            self.snd_occlusion,
+            self.occlusion_factor,
+            occlusion_fn,
+        );
+        ch.left_gain = l;
+        ch.right_gain = r;
+        ch.occluded = occ;
+        true
+    }
+
     pub fn start_sound(
         &mut self,
         vfs: Option<&Vfs>,
@@ -628,40 +756,8 @@ impl GoldSrcMixer {
             self.stop_channel(s.entity, s.channel);
             return;
         }
-        let is_alter = (s.flags & (SND_FL_CHANGE_VOL | SND_FL_CHANGE_PITCH)) != 0;
-        if is_alter {
-            let pool = if is_static {
-                &mut self.static_ch
-            } else {
-                &mut self.dynamic
-            };
-            if let Some(ch) = pool
-                .iter_mut()
-                .find(|c| c.active && c.entity == s.entity && c.channel == s.channel)
-            {
-                if (s.flags & SND_FL_CHANGE_VOL) != 0 {
-                    ch.master_vol = s.volume.clamp(0.0, 1.0);
-                }
-                if (s.flags & SND_FL_CHANGE_PITCH) != 0 {
-                    ch.pitch = normalize_pitch(s.pitch);
-                }
-                let (l, r, occ, _) = Self::spatialize(
-                    &self.listener,
-                    ch.entity,
-                    ch.origin,
-                    ch.master_vol,
-                    ch.attenuation,
-                    ch.is_2d,
-                    is_static,
-                    self.snd_occlusion,
-                    self.occlusion_factor,
-                    occlusion_fn,
-                );
-                ch.left_gain = l;
-                ch.right_gain = r;
-                ch.occluded = occ;
-                return;
-            }
+        if self.alter_channel(s, is_static, occlusion_fn) {
+            return;
         }
 
         let Some(name) = s.name.as_deref() else {
@@ -691,40 +787,8 @@ impl GoldSrcMixer {
             self.stop_channel(s.entity, s.channel);
             return;
         }
-        let is_alter = (s.flags & (SND_FL_CHANGE_VOL | SND_FL_CHANGE_PITCH)) != 0;
-        if is_alter {
-            let pool = if is_static {
-                &mut self.static_ch
-            } else {
-                &mut self.dynamic
-            };
-            if let Some(ch) = pool
-                .iter_mut()
-                .find(|c| c.active && c.entity == s.entity && c.channel == s.channel)
-            {
-                if (s.flags & SND_FL_CHANGE_VOL) != 0 {
-                    ch.master_vol = s.volume.clamp(0.0, 1.0);
-                }
-                if (s.flags & SND_FL_CHANGE_PITCH) != 0 {
-                    ch.pitch = normalize_pitch(s.pitch);
-                }
-                let (l, r, occ, _) = Self::spatialize(
-                    &self.listener,
-                    ch.entity,
-                    ch.origin,
-                    ch.master_vol,
-                    ch.attenuation,
-                    ch.is_2d,
-                    is_static,
-                    self.snd_occlusion,
-                    self.occlusion_factor,
-                    None,
-                );
-                ch.left_gain = l;
-                ch.right_gain = r;
-                ch.occluded = occ;
-                return;
-            }
+        if self.alter_channel(s, is_static, None) {
+            return;
         }
         let Some(wav) = wav else {
             return;
@@ -751,6 +815,9 @@ impl GoldSrcMixer {
         is_static: bool,
         occlusion_fn: Option<&dyn Fn(Vec3) -> bool>,
     ) {
+        if self.nosound {
+            return;
+        }
         let is_2d = s.attenuation <= 0.0 || !s.origin.is_finite();
         let master_vol = if s.volume.is_finite() {
             s.volume.clamp(0.0, 1.0)
@@ -821,7 +888,8 @@ impl GoldSrcMixer {
         for w in words {
             let wav = self
                 .load_wav_arc_from_vfs(vfs, &w.path)
-                .map(|d| trim_wav_percent(d, w.start_pct, w.end_pct));
+                .map(|d| trim_wav_percent(d, w.start_pct, w.end_pct))
+                .map(|d| time_compress_wav(d, w.time_compress));
             let pause_samples = (w.pause_sec.max(0.0) * (MIX_SAMPLE_RATE as f32)).round() as usize;
             let end_frame = wav.as_ref().map_or(0, |d| d.frame_count());
             queue.push_back(VoxItem {
@@ -863,6 +931,9 @@ impl GoldSrcMixer {
         is_static: bool,
         occlusion_fn: Option<&dyn Fn(Vec3) -> bool>,
     ) {
+        if self.nosound {
+            return;
+        }
         let Some(first) = queue.pop_front() else {
             return;
         };
@@ -1221,7 +1292,15 @@ fn sample_channel(
         let s0_r = wav.samples[i0 * 2 + 1];
         let s1_l = wav.samples[i1 * 2];
         let s1_r = wav.samples[i1 * 2 + 1];
-        (s0_l + (s1_l - s0_l) * frac, s0_r + (s1_r - s0_r) * frac)
+        let (l, r) = (s0_l + (s1_l - s0_l) * frac, s0_r + (s1_r - s0_r) * frac);
+        if ch.is_2d {
+            (l, r)
+        } else {
+            // A spatialized (3D) stereo WAV is a mono source placed by the pan gains: both
+            // channels carry `(l + r) * 0.5` so panning never drops one side.
+            let m = (l + r) * 0.5;
+            (m, m)
+        }
     };
 
     if ch.occluded {
@@ -1803,5 +1882,289 @@ mod tests {
             mixer.mix_frames(&mut out);
         }
         assert_eq!(table.get(3), 0, "silent after the stream ends");
+    }
+
+    fn stereo_wav(sample_rate: u32, frames: usize, left: i16, right: i16) -> Vec<u8> {
+        let pcm: Vec<i16> = (0..frames).flat_map(|_| [left, right]).collect();
+        encode_test_wav_pcm16(sample_rate, 2, &pcm, None, None)
+    }
+
+    #[test]
+    fn gap_134_stereo_wav_panned_in_3d_downmixes_instead_of_dropping_the_right_channel() {
+        // Left channel carries the signal, right is silent: before the downmix a source panned
+        // hard right played silence.
+        let wav = stereo_wav(22_050, 8_000, 20_000, 0);
+        let mut mixer = GoldSrcMixer::new();
+        mixer.set_volumes(1.0, 0.25);
+        mixer.insert_cached_wav("ambience/st.wav", &wav);
+        let listener = ListenerState {
+            origin: Vec3::ZERO,
+            right: Vec3::Y,
+            local_entity: Some(1),
+            waterlevel: 0,
+        };
+        mixer.update_listener_and_entities(listener, &HashMap::new(), None);
+        // Source 100 units to the listener's right (+Y).
+        let s = SoundStart::by_name(
+            "ambience/st.wav",
+            9,
+            chan::AUTO,
+            Vec3::new(0.0, 100.0, 0.0),
+            1.0,
+            0.8,
+            100,
+        );
+        mixer.start_sound(None, &s, false, None);
+        let mut out = vec![0.0f32; 2 * 2048];
+        mixer.mix_frames(&mut out);
+        let peak = |off: usize| {
+            out.chunks_exact(2)
+                .map(|f| f[off].abs())
+                .fold(0.0f32, f32::max)
+        };
+        assert!(peak(1) > 0.1, "right output carries the downmix: {}", peak(1));
+        assert!(peak(0) < 1e-4, "hard-right source leaves left silent: {}", peak(0));
+        // A 2D stereo sound (UI/menu) keeps its own channels.
+        let mut m2 = GoldSrcMixer::new();
+        m2.set_volumes(1.0, 0.25);
+        m2.insert_cached_wav("ui/st.wav", &wav);
+        m2.start_sound(
+            None,
+            &SoundStart::by_name("ui/st.wav", 0, chan::AUTO, Vec3::ZERO, 1.0, 0.0, 100),
+            false,
+            None,
+        );
+        let mut out2 = vec![0.0f32; 2 * 2048];
+        m2.mix_frames(&mut out2);
+        let pl = out2.chunks_exact(2).map(|f| f[0].abs()).fold(0.0f32, f32::max);
+        let pr = out2.chunks_exact(2).map(|f| f[1].abs()).fold(0.0f32, f32::max);
+        assert!(pl > 0.1 && pr < 1e-4, "2D stereo stays untouched: {pl} {pr}");
+    }
+
+    #[test]
+    fn gap_134_underwater_listener_switches_dsp_to_waterroom_type() {
+        let mut mixer = GoldSrcMixer::new();
+        mixer.set_room_type(5);
+        let dry = ListenerState::default();
+        let wet = ListenerState {
+            waterlevel: 3,
+            ..ListenerState::default()
+        };
+        mixer.update_listener_and_entities(dry, &HashMap::new(), None);
+        assert_eq!(mixer.active_room_type(), 5);
+        mixer.update_listener_and_entities(wet, &HashMap::new(), None);
+        assert_eq!(mixer.active_room_type(), 14, "retail waterroom_type default");
+        mixer.set_water_room_type(9);
+        assert_eq!(mixer.active_room_type(), 9);
+        mixer.set_water_room_type(99);
+        assert_eq!(mixer.active_room_type(), 0, "out of range falls back to off");
+        // waterlevel 2 (waist deep) is not underwater.
+        let waist = ListenerState {
+            waterlevel: 2,
+            ..ListenerState::default()
+        };
+        mixer.update_listener_and_entities(waist, &HashMap::new(), None);
+        assert_eq!(mixer.active_room_type(), 5);
+    }
+
+    #[test]
+    fn gap_134_nosound_prevents_new_sounds_from_starting() {
+        let wav = sine_wav(22_050, 440.0, 8_000, 0.5);
+        let mut mixer = GoldSrcMixer::new();
+        mixer.insert_cached_wav("weapons/a.wav", &wav);
+        let s = SoundStart::by_name("weapons/a.wav", 1, chan::WEAPON, Vec3::ZERO, 1.0, 0.0, 100);
+        mixer.set_nosound(true);
+        mixer.start_sound(None, &s, false, None);
+        assert_eq!(mixer.active_channel_counts(), (0, 0));
+        let words = [VoxWord {
+            path: "weapons/a.wav".into(),
+            volume: 1.0,
+            pitch: 100,
+            start_pct: 0,
+            end_pct: 100,
+            time_compress: 0,
+            pause_sec: 0.0,
+        }];
+        mixer.start_vox_words(None, &words, &s, false, None);
+        assert_eq!(mixer.active_channel_counts(), (0, 0));
+        mixer.set_nosound(false);
+        mixer.start_sound(None, &s, false, None);
+        assert_eq!(mixer.active_channel_counts(), (1, 0));
+    }
+
+    #[test]
+    fn gap_134_vox_time_compress_shortens_the_word_and_keeps_its_pitch() {
+        let wav = Arc::new(decode_wav(&sine_wav(22_050, 440.0, 22_050, 0.6)).unwrap());
+        let same = time_compress_wav(Arc::clone(&wav), 0);
+        assert!(Arc::ptr_eq(&same, &wav), "t0 shares the original");
+        let short = time_compress_wav(Arc::clone(&wav), 30);
+        let ratio = short.frame_count() as f64 / wav.frame_count() as f64;
+        assert!((ratio - 0.7).abs() < 0.01, "t30 plays in 70% of the time: {ratio}");
+        // Pitch preserved: zero crossings per second stay at ~2 * 440.
+        let crossings = |w: &DecodedWav| {
+            w.samples
+                .windows(2)
+                .filter(|p| (p[0] < 0.0) != (p[1] < 0.0))
+                .count() as f64
+                / (w.frame_count() as f64 / f64::from(w.sample_rate))
+        };
+        let (a, b) = (crossings(&wav), crossings(&short));
+        assert!((b / a - 1.0).abs() < 0.05, "pitch moved: {a} -> {b}");
+        // Amplitude is not squashed by the overlap-add.
+        let peak = short.samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.45 && peak < 0.75, "{peak}");
+
+        // End to end: a `(t50)` word leaves its channel sooner than the untouched word.
+        let frames_until_silent = |t: u8| {
+            let mut mixer = GoldSrcMixer::new();
+            mixer.insert_cached_wav("vox/w.wav", &sine_wav(22_050, 440.0, 22_050, 0.5));
+            let words = [VoxWord {
+                path: "vox/w.wav".into(),
+                volume: 1.0,
+                pitch: 100,
+                start_pct: 0,
+                end_pct: 100,
+                time_compress: t,
+                pause_sec: 0.0,
+            }];
+            let s = SoundStart::by_name("!x", 1, chan::VOICE, Vec3::ZERO, 1.0, 0.0, 100);
+            mixer.start_vox_words(None, &words, &s, false, None);
+            let mut frames = 0usize;
+            let mut out = vec![0.0f32; 2 * 256];
+            while mixer.active_channel_counts().0 > 0 && frames < 200_000 {
+                mixer.mix_frames(&mut out);
+                frames += 256;
+            }
+            frames
+        };
+        let full = frames_until_silent(0) as f64;
+        let half = frames_until_silent(50) as f64;
+        assert!(half < full * 0.6 && half > full * 0.4, "{half} vs {full}");
+    }
+
+    #[test]
+    fn gap_134_engine_mixer_does_not_scale_sentences_by_suit_volume() {
+        // Retail applies `suitvolume` in the game DLL (EMIT_SOUND_SUIT), not in hw.dll's mixer, so
+        // the same sentence must play identically whatever `suitvolume` is.
+        let level = |suit: f32| {
+            let mut mixer = GoldSrcMixer::new();
+            mixer.set_volumes(1.0, suit);
+            mixer.insert_cached_wav("vox/a.wav", &sine_wav(22_050, 440.0, 8_000, 0.5));
+            mixer.set_sentences(SentenceTable::parse("TEST a"));
+            let s = SoundStart::by_name("!TEST", 1, chan::VOICE, Vec3::ZERO, 1.0, 0.0, 100);
+            mixer.start_sound(None, &s, false, None);
+            mixer.channel_gains(1, chan::VOICE)
+        };
+        let loud = level(1.0);
+        assert!(loud.is_some(), "sentence started");
+        assert_eq!(level(0.05), loud);
+    }
+
+    #[test]
+    fn gap_134_occlusion_callback_is_ignored_like_retail_unless_snd_occlusion_is_on() {
+        let wav = sine_wav(22_050, 440.0, 8_000, 0.5);
+        let listener = ListenerState {
+            origin: Vec3::ZERO,
+            right: Vec3::Y,
+            local_entity: Some(1),
+            waterlevel: 0,
+        };
+        let occluded_after = |snd_occlusion: bool| {
+            let mut mixer = GoldSrcMixer::new();
+            mixer.insert_cached_wav("a/b.wav", &wav);
+            mixer.set_snd_occlusion(snd_occlusion);
+            mixer.set_occlusion_factor(0.5);
+            mixer.update_listener_and_entities(listener, &HashMap::new(), None);
+            let s = SoundStart::by_name(
+                "a/b.wav",
+                9,
+                chan::AUTO,
+                Vec3::new(100.0, 0.0, 0.0),
+                1.0,
+                0.8,
+                100,
+            );
+            let wall: &dyn Fn(Vec3) -> bool = &|_| true;
+            mixer.start_sound(None, &s, false, Some(wall));
+            mixer.is_channel_occluded(9, chan::AUTO)
+        };
+        assert_eq!(
+            occluded_after(false),
+            Some(false),
+            "retail hw.dll has no wall occlusion"
+        );
+        assert_eq!(
+            occluded_after(true),
+            Some(true),
+            "opt-in extension still works"
+        );
+    }
+
+    #[test]
+    fn gap_269_pitch_update_alters_the_playing_channel_in_place_across_pools() {
+        let wav = sine_wav(22_050, 220.0, 22_050, 0.5);
+        let mut mixer = GoldSrcMixer::new();
+        mixer.insert_cached_wav("plats/train.wav", &wav);
+        let start = SoundStart::by_name(
+            "plats/train.wav",
+            12,
+            chan::STATIC,
+            Vec3::ZERO,
+            0.8,
+            0.0,
+            100,
+        );
+        // The looping train sound is running in the static pool ...
+        mixer.start_sound(None, &start, true, None);
+        let mut out = vec![0.0f32; 2 * 1024];
+        mixer.mix_frames(&mut out);
+        assert_eq!(mixer.active_channel_counts(), (0, 1));
+        // ... and the pitch update arrives as a dynamic-pool alter.
+        let mut alter = start.clone();
+        alter.flags = SND_FL_CHANGE_PITCH;
+        alter.pitch = 140;
+        mixer.start_sound(None, &alter, false, None);
+        assert_eq!(
+            mixer.active_channel_counts(),
+            (0, 1),
+            "no second channel was started (no restart from sample 0)"
+        );
+        assert_eq!(mixer.channel_pitch(12, chan::STATIC), Some(140));
+        // Volume alters work the same way.
+        let mut vol = start.clone();
+        vol.flags = SND_FL_CHANGE_VOL;
+        vol.volume = 0.3;
+        mixer.start_sound(None, &vol, false, None);
+        assert_eq!(mixer.active_channel_counts(), (0, 1));
+        assert_eq!(mixer.channel_gains(12, chan::STATIC), Some((0.3, 0.3)));
+    }
+
+    #[test]
+    fn gap_269_missing_wav_is_not_negative_cached_before_fastdl_delivers_it() {
+        let mut mixer = GoldSrcMixer::new();
+        let vfs = Vfs::from_memory(Vec::<(String, Vec<u8>)>::new());
+        assert!(
+            mixer
+                .load_wav_arc_from_vfs(Some(&vfs), "ambience/late.wav")
+                .is_none()
+        );
+        // The download completes afterwards.
+        assert!(vfs.store_download(
+            "sound/ambience/late.wav",
+            &sine_wav(22_050, 300.0, 1_000, 0.5)
+        ));
+        assert!(
+            mixer
+                .load_wav_arc_from_vfs(Some(&vfs), "ambience/late.wav")
+                .is_some(),
+            "the earlier miss must not stick"
+        );
+        // A file that exists but is not a WAV is remembered as a decode failure.
+        assert!(vfs.store_download("sound/ambience/bad.wav", b"not a wav at all, sorry"));
+        assert!(
+            mixer
+                .load_wav_arc_from_vfs(Some(&vfs), "ambience/bad.wav")
+                .is_none()
+        );
     }
 }

@@ -154,6 +154,10 @@ pub enum WebAudioEvent {
         volume: f32,
     },
     SetMusicVolume(f32),
+    /// `mp3 pause` / `cd pause`.
+    PauseMusic,
+    /// `mp3 resume` / `cd resume`.
+    ResumeMusic,
     StopMusic,
     VoicePcm {
         speaker: u8,
@@ -995,6 +999,18 @@ impl WebClientState {
         self.next_static_anon_chan = 128;
         self.queued_audio.push(WebAudioEvent::StopAll);
         self.was_modal_open = self.any_modal_open();
+    }
+
+    /// Returns `(movevars.zmax, movevars.wave_height)` once `svc_newmovevars` arrived.
+    pub fn movevars_world_range(&self) -> Option<(f32, f32)> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game
+                .connection()
+                .movevars()
+                .map(|m| (m.zmax, m.wave_height)),
+            SessionMode::Remote { conn, .. } => conn.movevars().map(|m| (m.zmax, m.wave_height)),
+        }
     }
 
     /// Returns `movevars.wave_height` from the active session's `svc_newmovevars` (or `0.0`).
@@ -1841,6 +1857,11 @@ impl WebClientState {
                     EngineAction::BotKick => self.server_console("bot_kick"),
                     EngineAction::Mp3Command(args) => self.music.handle_mp3_command(&args),
                     EngineAction::CdCommand(args) => self.music.handle_cd_command(&args),
+                    EngineAction::HttpStop => match &mut self.session {
+                        SessionMode::Idle => {}
+                        SessionMode::Local { game, .. } => game.connection_mut().http_stop(),
+                        SessionMode::Remote { conn, .. } => conn.http_stop(),
+                    },
                     EngineAction::PlaySound { sample, volume } => {
                         let norm = normalize_sound_path(&sample);
                         let master = self.master_volume();
@@ -3124,6 +3145,8 @@ impl WebClientState {
                 MusicCommand::SetVolume(vol) => {
                     self.queued_audio.push(WebAudioEvent::SetMusicVolume(vol));
                 }
+                MusicCommand::Pause => self.queued_audio.push(WebAudioEvent::PauseMusic),
+                MusicCommand::Resume => self.queued_audio.push(WebAudioEvent::ResumeMusic),
                 MusicCommand::Stop => self.queued_audio.push(WebAudioEvent::StopMusic),
             }
         }

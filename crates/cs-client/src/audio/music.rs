@@ -9,6 +9,10 @@ pub enum MusicCommand {
         volume: f32,
     },
     SetVolume(f32),
+    /// `mp3 pause` / `cd pause`: suspend playback, keeping the position.
+    Pause,
+    /// `mp3 resume` / `cd resume`: continue from the paused position.
+    Resume,
     Stop,
 }
 
@@ -32,6 +36,7 @@ pub struct MusicController {
     fading_out: bool,
     pending_cmds: Vec<MusicCommand>,
     last_sent_vol: f32,
+    paused: bool,
 }
 
 impl Default for MusicController {
@@ -53,6 +58,7 @@ impl MusicController {
             fading_out: false,
             pending_cmds: Vec::new(),
             last_sent_vol: -1.0,
+            paused: false,
         }
     }
 
@@ -72,6 +78,26 @@ impl MusicController {
 
     pub fn current_path(&self) -> Option<&str> {
         self.current_path.as_deref()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// `mp3 pause` / `cd pause`.
+    pub fn pause(&mut self) {
+        if self.current_path.is_some() && !self.paused {
+            self.paused = true;
+            self.pending_cmds.push(MusicCommand::Pause);
+        }
+    }
+
+    /// `mp3 resume` / `cd resume`.
+    pub fn resume(&mut self) {
+        if self.paused {
+            self.paused = false;
+            self.pending_cmds.push(MusicCommand::Resume);
+        }
     }
 
     pub fn effective_volume(&self) -> f32 {
@@ -135,7 +161,18 @@ impl MusicController {
                     self.play_internal(MusicSourceKind::Explicit, norm, sub == "loop");
                 }
             }
+            // `playfile` / `loopfile` take the file path as given (no `media/` prefix).
+            "playfile" | "loopfile" => {
+                if let Some(raw_path) = args.get(1) {
+                    let path = normalize_mp3_file(raw_path);
+                    if !path.is_empty() {
+                        self.play_internal(MusicSourceKind::Explicit, path, sub == "loopfile");
+                    }
+                }
+            }
             "stop" => self.stop_with_fade(),
+            "pause" => self.pause(),
+            "resume" => self.resume(),
             _ => {}
         }
     }
@@ -153,6 +190,8 @@ impl MusicController {
                 }
             }
             "stop" | "off" => self.stop_with_fade(),
+            "pause" => self.pause(),
+            "resume" => self.resume(),
             _ => {}
         }
     }
@@ -205,6 +244,7 @@ impl MusicController {
         }
         self.source_kind = MusicSourceKind::None;
         self.looping = false;
+        self.paused = false;
         self.fading_out = false;
         self.fade_remaining = 0.0;
         self.last_sent_vol = -1.0;
@@ -214,6 +254,7 @@ impl MusicController {
         self.source_kind = kind;
         self.current_path = Some(path.clone());
         self.looping = looping;
+        self.paused = false;
         self.fading_out = false;
         self.fade_remaining = 0.0;
         let vol = self.effective_volume();
@@ -226,7 +267,7 @@ impl MusicController {
     }
 
     pub fn step(&mut self, dt_sec: f32) -> Vec<MusicCommand> {
-        if self.fading_out && self.current_path.is_some() {
+        if self.fading_out && self.current_path.is_some() && !self.paused {
             self.fade_remaining = (self.fade_remaining - dt_sec.max(0.0)).max(0.0);
             if self.fade_remaining <= 0.0 {
                 self.stop_immediate();
@@ -243,16 +284,33 @@ impl MusicController {
     }
 }
 
+/// Retail appends `.mp3` (`"%s.mp3"`) when the name has no extension.
+fn with_mp3_extension(path: String) -> String {
+    let file = path.rsplit('/').next().unwrap_or("");
+    if file.is_empty() || file.contains('.') {
+        path
+    } else {
+        format!("{path}.mp3")
+    }
+}
+
 fn normalize_mp3_path(raw: &str) -> String {
     let clean = raw.trim().replace('\\', "/");
     let stripped = clean.trim_start_matches('/');
-    if stripped.to_ascii_lowercase().starts_with("media/")
+    let path = if stripped.to_ascii_lowercase().starts_with("media/")
         || stripped.to_ascii_lowercase().starts_with("sound/")
     {
         stripped.to_string()
     } else {
         format!("media/{stripped}")
-    }
+    };
+    with_mp3_extension(path)
+}
+
+/// `playfile` / `loopfile`: the path is used as given (no `media/` prefix).
+fn normalize_mp3_file(raw: &str) -> String {
+    let clean = raw.trim().replace('\\', "/");
+    with_mp3_extension(clean.trim_start_matches('/').to_string())
 }
 
 #[cfg(test)]
@@ -305,5 +363,90 @@ mod tests {
         let stop_cmds = mc.step(0.01);
         assert!(stop_cmds.contains(&MusicCommand::Stop));
         assert!(mc.current_path().is_none());
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn gap_267_mp3_play_appends_the_mp3_extension_when_missing() {
+        let mut mc = MusicController::new();
+        mc.set_params(0.8, true, 1.0);
+        mc.handle_mp3_command(&args(&["play", "media/Half-Life01"]));
+        let cmds = mc.step(0.01);
+        assert!(matches!(
+            cmds.first(),
+            Some(MusicCommand::Play { path, looping: false, .. }) if path == "media/Half-Life01.mp3"
+        ));
+        // A bare name still lands in `media/`, an explicit extension is respected.
+        mc.handle_mp3_command(&args(&["loop", "Prospero02"]));
+        assert!(matches!(
+            mc.step(0.01).first(),
+            Some(MusicCommand::Play { path, looping: true, .. }) if path == "media/Prospero02.mp3"
+        ));
+        mc.handle_mp3_command(&args(&["play", "media/track.ogg"]));
+        assert!(matches!(
+            mc.step(0.01).first(),
+            Some(MusicCommand::Play { path, .. }) if path == "media/track.ogg"
+        ));
+    }
+
+    #[test]
+    fn gap_267_playfile_and_loopfile_take_the_path_as_given() {
+        let mut mc = MusicController::new();
+        mc.set_params(0.8, true, 1.0);
+        mc.handle_mp3_command(&args(&["playfile", "sound/custom/song"]));
+        assert!(matches!(
+            mc.step(0.01).first(),
+            Some(MusicCommand::Play { path, looping: false, .. }) if path == "sound/custom/song.mp3"
+        ));
+        mc.handle_mp3_command(&args(&["loopfile", "mymusic/theme.mp3"]));
+        assert!(matches!(
+            mc.step(0.01).first(),
+            Some(MusicCommand::Play { path, looping: true, .. }) if path == "mymusic/theme.mp3"
+        ));
+        // Without a file argument nothing happens.
+        mc.handle_mp3_command(&args(&["playfile"]));
+        assert!(mc.step(0.01).is_empty());
+    }
+
+    #[test]
+    fn gap_267_mp3_and_cd_pause_resume_suspend_playback_and_the_fade() {
+        let mut mc = MusicController::new();
+        mc.set_params(0.8, true, 1.0);
+        mc.handle_mp3_command(&args(&["pause"]));
+        assert!(mc.step(0.01).is_empty(), "nothing to pause yet");
+
+        mc.handle_mp3_command(&args(&["loop", "media/Half-Life03.mp3"]));
+        let _ = mc.step(0.01);
+        mc.handle_mp3_command(&args(&["pause"]));
+        assert!(mc.is_paused());
+        assert_eq!(mc.step(0.01), vec![MusicCommand::Pause]);
+        // A second pause is a no-op; the track is still the current one.
+        mc.handle_cd_command(&args(&["pause"]));
+        assert!(mc.step(0.01).is_empty());
+        assert_eq!(mc.current_path(), Some("media/Half-Life03.mp3"));
+
+        // A stop fade does not run down while paused.
+        mc.handle_mp3_command(&args(&["stop"]));
+        let _ = mc.step(5.0);
+        assert_eq!(mc.current_path(), Some("media/Half-Life03.mp3"));
+
+        mc.handle_cd_command(&args(&["resume"]));
+        assert!(!mc.is_paused());
+        assert!(mc.step(0.01).contains(&MusicCommand::Resume));
+        // Fading continues after the resume and finally stops the track.
+        let end = mc.step(2.0);
+        assert!(end.contains(&MusicCommand::Stop));
+        assert!(mc.current_path().is_none());
+
+        // Playing a new track clears a stale pause flag.
+        mc.handle_mp3_command(&args(&["play", "media/Half-Life01.mp3"]));
+        let _ = mc.step(0.01);
+        mc.handle_mp3_command(&args(&["pause"]));
+        let _ = mc.step(0.01);
+        mc.handle_mp3_command(&args(&["play", "media/Half-Life02.mp3"]));
+        assert!(!mc.is_paused());
     }
 }

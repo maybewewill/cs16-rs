@@ -35,6 +35,10 @@ egui-winit.workspace = true
 opus = "0.4"
 pollster.workspace = true
 rodio.workspace = true
+# HTTPS FastDL (`sv_downloadurl https://...`): rustls with the ring provider already in the tree
+# via wtransport, trusted roots from webpki-roots (no OpenSSL).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 tracing-subscriber.workspace = true
 winit.workspace = true
 
@@ -43,6 +47,9 @@ wgpu = { workspace = true, features = ["webgl"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 
 [dev-dependencies]
 cs-bot.workspace = true

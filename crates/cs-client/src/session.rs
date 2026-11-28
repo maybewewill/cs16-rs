@@ -711,6 +711,19 @@ impl Session {
         }
     }
 
+    /// `httpstop`: abandons running HTTP FastDL transfers of the active connection.
+    pub fn http_stop(&mut self) {
+        with_conn_mut!(self, c => c.http_stop(), else ());
+    }
+
+    /// Returns `(movevars.zmax, movevars.wave_height)` once `svc_newmovevars` arrived.
+    pub fn movevars_world_range(&self) -> Option<(f32, f32)> {
+        match &self.kind {
+            Kind::Demo { player, .. } => player.movevars().map(|m| (m.zmax, m.wave_height)),
+            _ => with_conn!(self, c => c.movevars().map(|m| (m.zmax, m.wave_height)), else None),
+        }
+    }
+
     /// Returns server sun lighting `(sky_vec, sky_color)` from `svc_newmovevars` when populated.
     pub fn movevars_sky_lighting(&self) -> Option<(Vec3, Option<[f32; 3]>)> {
         let extract = |m: &cs_proto48::messages::MoveVarsMsg| {

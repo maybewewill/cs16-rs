@@ -163,6 +163,9 @@ pub trait HttpFetcher: Send {
     fn start_fetch(&mut self, base_url: &str, rel_path: &str, is_bz2: bool) -> bool;
     fn poll_completed(&mut self) -> Vec<HttpFetchResult>;
     fn has_pending(&self) -> bool;
+    /// `httpstop`: abandons queued and running transfers (they complete with an `Err`, which makes
+    /// the resource manager fall back to the next mirror or the server's own download).
+    fn stop_all(&mut self) {}
 }
 
 /// Resource state of the current sign-on.

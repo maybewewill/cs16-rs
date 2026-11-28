@@ -64,16 +64,38 @@ pub struct SpriteFrame {
     pub rgba: Vec<u8>,
 }
 
+/// One top-level frame entry of the sprite (`ent.frame` indexes these, not the pixel frames): a
+/// single image, or an `SPR_GROUP` of timed sub-frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpriteEntry {
+    /// Index of the entry's first image in [`GoldSrcSprite::frames`].
+    pub first: usize,
+    /// Number of images (`1` for a single frame).
+    pub count: usize,
+    /// Cumulative end time of each sub-frame in seconds (empty for a single frame).
+    pub intervals: Vec<f32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct GoldSrcSprite {
     pub sprite_type: SpriteType,
     pub tex_format: SpriteTexFormat,
     pub max_width: u32,
     pub max_height: u32,
+    /// Every decoded image in file order (group sub-frames included).
     pub frames: Vec<SpriteFrame>,
+    /// The sprite's top-level frames (`R_GetSpriteFrame` indexes these); a group is one entry.
+    pub entries: Vec<SpriteEntry>,
 }
 
 impl GoldSrcSprite {
+    /// Index into [`Self::frames`] of the image shown by top-level frame `entry` at `time`
+    /// (`R_GetSpriteFrame`: a group cycles through its sub-frames by interval; an out-of-range
+    /// `entry` clamps like the engine does).
+    pub fn frame_index_at(&self, entry: usize, time: f32) -> Option<usize> {
+        entry_frame_index(&self.entries, entry, time)
+    }
+
     pub fn load(vfs: &Vfs, rel_path: &str) -> Result<Self, SprError> {
         let bytes = vfs.read_bytes(rel_path)?;
         Self::parse(&bytes)
@@ -112,6 +134,7 @@ impl GoldSrcSprite {
 
         let mut offset = pal_end;
         let mut frames = Vec::with_capacity(bounds::capacity(data.len() - pal_end, num_frames, 20));
+        let mut entries = Vec::with_capacity(frames.capacity());
 
         for _ in 0..num_frames {
             if offset + 4 > data.len() {
@@ -128,15 +151,27 @@ impl GoldSrcSprite {
                     tex_format,
                     &mut pixel_budget,
                 )?;
+                entries.push(SpriteEntry {
+                    first: frames.len(),
+                    count: 1,
+                    intervals: Vec::new(),
+                });
                 frames.push(frame);
                 offset = next;
             } else {
                 let count = read_i32(data, offset)?.max(0) as usize;
-                // Skip the interval floats: `count` of them after the count word itself.
+                // `count` interval floats follow the count word itself.
                 if !bounds::elems_fit(data.len(), offset + 4, count, 4, 4) {
                     return Err(SprError::Truncated("group intervals"));
                 }
+                let intervals: Vec<f32> = (0..count)
+                    .map(|i| {
+                        let at = offset + 4 + i * 4;
+                        f32::from_bits(read_i32(data, at).unwrap_or(0) as u32)
+                    })
+                    .collect();
                 offset += 4 + count * 4;
+                let first = frames.len();
                 for _ in 0..count {
                     let (frame, next) = read_single_frame(
                         data,
@@ -149,6 +184,13 @@ impl GoldSrcSprite {
                     frames.push(frame);
                     offset = next;
                 }
+                if count > 0 {
+                    entries.push(SpriteEntry {
+                        first,
+                        count,
+                        intervals,
+                    });
+                }
             }
         }
 
@@ -158,8 +200,29 @@ impl GoldSrcSprite {
             max_width,
             max_height,
             frames,
+            entries,
         })
     }
+}
+
+/// `R_GetSpriteFrame` on a list of top-level `entries`: image index for `entry` at `time`.
+pub fn entry_frame_index(entries: &[SpriteEntry], entry: usize, time: f32) -> Option<usize> {
+    let e = entries.get(entry.min(entries.len().checked_sub(1)?))?;
+    if e.count <= 1 || e.intervals.is_empty() {
+        return Some(e.first);
+    }
+    let full = *e.intervals.last()?;
+    if !(full > 0.0 && full.is_finite() && time.is_finite()) {
+        return Some(e.first);
+    }
+    let target = time - (time / full).floor() * full;
+    let sub = e
+        .intervals
+        .iter()
+        .take(e.count - 1)
+        .position(|&end| end > target)
+        .unwrap_or(e.count - 1);
+    Some(e.first + sub)
 }
 
 fn read_single_frame(
@@ -272,6 +335,70 @@ mod tests {
         }
         d.push(0);
         d
+    }
+
+    /// A sprite whose frame list is: single frame (color 0), a 3-frame group with intervals
+    /// 0.1 / 0.3 / 0.6 (colors 1, 2, 3), then another single frame (color 4).
+    fn grouped_sprite() -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(SPR_MAGIC);
+        for v in [SPR_VERSION, 2, 0, 0, 1, 1, 3, 0, 0] {
+            // header `num_frames` is the TOP-LEVEL count (3 entries), not the image count.
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&5u16.to_le_bytes());
+        for c in 0..5u8 {
+            d.extend_from_slice(&[c, c, c]);
+        }
+        let frame = |d: &mut Vec<u8>, color: u8| {
+            for v in [0i32, 0, 1, 1] {
+                d.extend_from_slice(&v.to_le_bytes());
+            }
+            d.push(color);
+        };
+        d.extend_from_slice(&0i32.to_le_bytes());
+        frame(&mut d, 0);
+        d.extend_from_slice(&1i32.to_le_bytes()); // group
+        d.extend_from_slice(&3i32.to_le_bytes());
+        for t in [0.1f32, 0.3, 0.6] {
+            d.extend_from_slice(&t.to_le_bytes());
+        }
+        frame(&mut d, 1);
+        frame(&mut d, 2);
+        frame(&mut d, 3);
+        d.extend_from_slice(&0i32.to_le_bytes());
+        frame(&mut d, 4);
+        d
+    }
+
+    #[test]
+    fn gap_251_spr_group_keeps_its_subframes_and_intervals() {
+        let spr = GoldSrcSprite::parse(&grouped_sprite()).expect("parse grouped sprite");
+        // Five images decoded, but only three top-level frames: indices are not shifted.
+        assert_eq!(spr.frames.len(), 5);
+        assert_eq!(spr.entries.len(), 3);
+        assert_eq!(spr.entries[0].count, 1);
+        assert_eq!(spr.entries[1].first, 1);
+        assert_eq!(spr.entries[1].count, 3);
+        assert_eq!(spr.entries[1].intervals, vec![0.1, 0.3, 0.6]);
+        assert_eq!(spr.entries[2].first, 4);
+
+        let color_at = |entry: usize, t: f32| {
+            let i = spr.frame_index_at(entry, t).unwrap();
+            spr.frames[i].rgba[0]
+        };
+        // `ent.frame 2` is the frame AFTER the group (it used to be a sub-frame of it).
+        assert_eq!(color_at(0, 5.0), 0);
+        assert_eq!(color_at(2, 0.0), 4);
+        // The group cycles by interval and wraps at its full length (0.6 s).
+        assert_eq!(color_at(1, 0.05), 1);
+        assert_eq!(color_at(1, 0.2), 2);
+        assert_eq!(color_at(1, 0.45), 3);
+        assert_eq!(color_at(1, 0.65), 1, "wraps: 0.65 % 0.6 = 0.05");
+        assert_eq!(color_at(1, 1.25), 1, "1.25 wraps twice to 0.05");
+        // Out-of-range entries clamp to the last one; a bad time falls back to the first image.
+        assert_eq!(color_at(99, 0.0), 4);
+        assert_eq!(spr.frame_index_at(1, f32::NAN), Some(1));
     }
 
     #[test]

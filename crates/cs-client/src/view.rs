@@ -7099,6 +7099,30 @@ mod gap_141_conveyor_tests {
     }
 
     #[test]
+    fn gap_149_cl_gaitestimation_defaults_on_and_switches_the_gait_source() {
+        // Retail `hw.dll` registers `cl_gaitestimation` "1" (no flags).
+        assert_eq!(
+            cs_cvar::CVarRegistry::new_with_defaults().get_f32("cl_gaitestimation"),
+            1.0
+        );
+        let mut client = cs_clientcore::ClientCvars::new();
+        assert_eq!(client.float("cl_gaitestimation"), 1.0);
+        client.set("cl_gaitestimation", "0");
+        assert_eq!(client.float("cl_gaitestimation"), 0.0);
+
+        // The flag the view builder derives from it picks origin deltas or server velocity.
+        let step = |estimate: bool| {
+            let mut gait = PlayerGaitState::new(Vec3::ZERO, 0.0, 0.0, 1);
+            gait.estimate_from_origin = estimate;
+            gait.entity_velocity = Vec3::new(0.0, 100.0, 0.0);
+            studio_estimate_gait(&mut gait, Vec3::new(8.0, 0.0, 0.0), 0.0, 0.05);
+            gait.gait_movement
+        };
+        assert!(step(true) > 7.0, "origin delta: {}", step(true));
+        assert!((step(false) - 5.0).abs() < 1e-3, "velocity * dt: {}", step(false));
+    }
+
+    #[test]
     fn gap_141_conveyor_rendercolor_decodes_signed_speed() {
         assert_eq!(conveyor_scroll_speed([0, 0x07, 0x80]), 120.0);
         assert_eq!(conveyor_scroll_speed([1, 0x07, 0x80]), -120.0);

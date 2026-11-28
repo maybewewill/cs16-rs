@@ -1064,6 +1064,13 @@ impl<T: PacketTransport> Connection<T> {
         self.http_fetcher = Some(fetcher);
     }
 
+    /// `httpstop`: stops every HTTP FastDL transfer (they fail and fall back to the server).
+    pub fn http_stop(&mut self) {
+        if let Some(f) = self.http_fetcher.as_mut() {
+            f.stop_all();
+        }
+    }
+
     /// Whether a custom spray (`tempdecal.wad`) is set for upload.
     #[must_use]
     pub fn has_custom_spray(&self) -> bool {

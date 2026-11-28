@@ -45,6 +45,8 @@ pub struct SpritePassParams {
     pub brightness: f32,
     pub software_mode: bool,
     pub fog: Option<([f32; 3], f32)>,
+    /// Client time in seconds; selects the sub-frame of `SPR_GROUP` frames.
+    pub time_sec: f32,
 }
 
 /// How a sprite quad is blended (`R_DrawSpriteModel`'s render-mode switch).
@@ -98,6 +100,8 @@ struct GpuFrame {
 struct GpuSprite {
     sprite_type: SpriteType,
     frames: Vec<GpuFrame>,
+    /// Top-level frames; `SpriteDraw::frame` indexes these (a group is one entry).
+    entries: Vec<cs_assets::spr::SpriteEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +515,7 @@ impl SpriteRenderer {
                 Some(GpuSprite {
                     sprite_type: spr.sprite_type,
                     frames,
+                    entries: spr.entries.clone(),
                 })
             }
             Ok(_) => {
@@ -612,7 +617,12 @@ impl SpriteRenderer {
             let Some(Some(spr)) = self.sprites.get(sprite_idx as usize) else {
                 continue;
             };
-            let Some(frame_idx) = clamp_frame(d.frame, spr.frames.len()) else {
+            let Some(entry_idx) = clamp_frame(d.frame, spr.entries.len()) else {
+                continue;
+            };
+            let Some(frame_idx) =
+                cs_assets::spr::entry_frame_index(&spr.entries, entry_idx, params.time_sec)
+            else {
                 continue;
             };
             let frame = &spr.frames[frame_idx];
@@ -855,6 +865,7 @@ mod tests {
             brightness: 0.0,
             software_mode: false,
             fog: None,
+            time_sec: 0.0,
         };
         let prep = renderer.prepare(
             &device,
@@ -949,5 +960,117 @@ mod gap_143_tests {
     #[test]
     fn gap_143_sprite_uniform_has_no_fog_so_additive_sprites_cannot_grey_box() {
         assert_eq!(sprite_fog_uniform(Some(([0.6, 0.6, 0.6], 0.004))), [0.0; 4]);
+    }
+
+    /// A synthetic `.spr`: single frame (index 0), a 3-image group with intervals 0.1 / 0.3 / 0.6
+    /// (indices 1..=3), then a single frame (index 4). Three top-level frames in total.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn grouped_spr_bytes() -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(b"IDSP");
+        for v in [2i32, 2, 0, 0, 1, 1, 3, 0, 0] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&5u16.to_le_bytes());
+        for c in 0..5u8 {
+            d.extend_from_slice(&[c * 40, c * 40, c * 40]);
+        }
+        let frame = |d: &mut Vec<u8>, color: u8| {
+            for v in [0i32, 0, 1, 1] {
+                d.extend_from_slice(&v.to_le_bytes());
+            }
+            d.push(color);
+        };
+        d.extend_from_slice(&0i32.to_le_bytes());
+        frame(&mut d, 0);
+        d.extend_from_slice(&1i32.to_le_bytes());
+        d.extend_from_slice(&3i32.to_le_bytes());
+        for t in [0.1f32, 0.3, 0.6] {
+            d.extend_from_slice(&t.to_le_bytes());
+        }
+        frame(&mut d, 1);
+        frame(&mut d, 2);
+        frame(&mut d, 3);
+        d.extend_from_slice(&0i32.to_le_bytes());
+        frame(&mut d, 4);
+        d
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn gap_251_spr_group_frames_are_selected_by_time_and_entry_index() {
+        use crate::render::scene::ModelHandle;
+        use glam::Vec3;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            eprintln!("no wgpu adapter: skipping the renderer half of gap_251");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("gap251"),
+                required_features: wgpu::Features::empty(),
+                required_limits:
+                    wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+        let vfs = Vfs::from_memory([("sprites/grp.spr".to_string(), grouped_spr_bytes())]);
+        let mut renderer = SpriteRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let view = ViewBasis::from_angles(Vec3::ZERO, Vec3::ZERO);
+        let draw = |frame: f32| SpriteDraw {
+            model: ModelHandle(1),
+            origin: Vec3::new(100.0, 0.0, 0.0),
+            angles: Vec3::ZERO,
+            frame,
+            scale: 1.0,
+            mode: EntRenderMode::Normal,
+            blend: 1.0,
+            renderfx: 0,
+            color: [1.0, 1.0, 1.0],
+            distance_sq: 1.0,
+            rank: 0,
+            attachment_anchor: None,
+        };
+        let mut shown = |frame: f32, time: f32| {
+            let params = SpritePassParams {
+                view_proj: Mat4::IDENTITY,
+                gamma: 2.5,
+                texgamma: 2.0,
+                brightness: 0.0,
+                software_mode: false,
+                fog: None,
+                time_sec: time,
+            };
+            let paths = [Some("sprites/grp.spr")];
+            let prep = renderer.prepare(
+                &device,
+                &queue,
+                &vfs,
+                &[draw(frame)],
+                &paths,
+                &view,
+                &params,
+                None,
+                &[],
+            );
+            assert_eq!(prep.sprite_count(), 1);
+            renderer.prepared_batches[0].frame
+        };
+        assert_eq!(shown(0.0, 3.0), 0, "plain first frame");
+        assert_eq!(shown(2.0, 0.0), 4, "ent.frame 2 is the frame after the group");
+        assert_eq!(shown(1.0, 0.05), 1);
+        assert_eq!(shown(1.0, 0.2), 2);
+        assert_eq!(shown(1.0, 0.45), 3);
+        assert_eq!(shown(1.0, 0.65), 1, "the group wraps at its full interval");
     }
 }
