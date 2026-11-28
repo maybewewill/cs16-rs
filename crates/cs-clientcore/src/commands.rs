@@ -6,8 +6,11 @@
 //! (the order: alias, command, cvar, forward to the server). The registry flags mirror
 //! `Cmd_AddRestrictedCommand` in `engine/client/cl_main.c`.
 //!
-//! Not ported: aliases, `cmd_scripting` `$cvar` substitution (privileged text only), conditional
-//! `:` prefixes, `wait`. Stuffed text is never privileged, so none of them would apply.
+//! `svc_stufftext` itself is filtered by the retail `CL_ParseStuffText` check (hw.dll
+//! `0x101aa3e0` / `0x101aaa30`, [`stufftext_allowed`]): with `cl_filterstuffcmd 0` (the retail
+//! default) every command runs except a fixed deny list; aliases and `wait` live in the
+//! connection's command buffer. Not ported: `cmd_scripting` `$cvar` substitution (privileged
+//! text only) and conditional `:` prefixes.
 
 use std::collections::BTreeMap;
 
@@ -17,10 +20,9 @@ use crate::cvars::has_filtered_prefix;
 pub const CMD_PRIVILEGED: u32 = 1 << 0;
 /// Refused from a stufftext while `cl_filterstuffcmd` is on (`CMD_FILTERABLE`).
 pub const CMD_FILTERABLE: u32 = 1 << 1;
-/// The server may run it with a stufftext. A command registered without this flag is the
-/// user's: a deliberate deviation from Xash (which lets any unrestricted command run), so a
-/// shell that registers `exec`, `bind` or `screenshot` does not hand them to a server by
-/// forgetting a flag. The core's own safe commands (`reconnect`, `echo`, ...) carry it.
+/// Informational: the server may run it with a stufftext. Retail is default-allow (only
+/// [`CMD_PRIVILEGED`] commands and the [`stufftext_allowed`] deny list refuse a server), so
+/// the flag changes nothing; it stays so shells can mark the commands they handle.
 pub const CMD_STUFFTEXT_OK: u32 = 1 << 2;
 
 /// Longest command line the buffer accepts (`MAX_CMD_LINE` is 2048 in Xash).
@@ -90,6 +92,11 @@ impl CommandRegistry {
         ] {
             r.register(name, CMD_STUFFTEXT_OK);
         }
+        // The commands the shell executes for a server (`classify_shell_command`): they must be
+        // known here, or the connection would forward them to the server as unknown commands.
+        for name in ["spk", "speak", "play", "mp3", "cd", "stopsound", "slot10"] {
+            r.register(name, CMD_STUFFTEXT_OK);
+        }
         // `Cmd_AddRestrictedCommand` in `CL_InitLocal` (slowhack defense).
         for name in [
             "setinfo",
@@ -134,11 +141,13 @@ impl CommandRegistry {
         self.cmds.get(&name.to_ascii_lowercase()).copied()
     }
 
-    /// `Cmd_ShouldAllowCommand` for text that came from the server. `filter` is
-    /// `cl_filterstuffcmd > 0`.
+    /// The per-command half of retail's stufftext check (`Cmd_ExecuteString`, hw.dll
+    /// `0x101b5e50`): a privileged command never runs for a server; while `cl_filterstuffcmd`
+    /// is above zero a filterable command or one with a `cl_`/`gl_`/`m_`/`r_`/`hud_` prefix is
+    /// refused too. Everything else runs (default-allow).
     pub fn stufftext_may_run(&self, name: &str, filter: bool) -> bool {
         let flags = self.flags(name).unwrap_or(0);
-        if flags & CMD_PRIVILEGED != 0 || flags & CMD_STUFFTEXT_OK == 0 || name.starts_with('@') {
+        if flags & CMD_PRIVILEGED != 0 {
             return false;
         }
         if !filter {
@@ -149,6 +158,148 @@ impl CommandRegistry {
         }
         !has_filtered_prefix(name)
     }
+}
+
+/// `stricmp`-style `strstr` (hw.dll `0x102051e0`): byte offset of the first case-insensitive
+/// occurrence of `needle` in `hay`.
+fn stristr(hay: &str, needle: &str) -> Option<usize> {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if h.len() < n.len() {
+        return None;
+    }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+/// The first occurrence of `needle` starts a command: it is at the start of `text` or follows
+/// one of `seps`.
+fn at_word_start(text: &str, needle: &str, seps: &[u8]) -> bool {
+    match stristr(text, needle) {
+        Some(0) => true,
+        Some(i) => seps.contains(&text.as_bytes()[i - 1]),
+        None => false,
+    }
+}
+
+/// `CL_ParseStuffText`'s filter, `sub_101AAA30` of hw.dll build 10210: whether the text a
+/// server stuffed may be executed at all. `filter` is the value of `cl_filterstuffcmd`
+/// (retail default `0`, `FCVAR_ARCHIVE | FCVAR_PRIVILEGED`).
+///
+/// Always refused: a command word (`argv[0]`) containing `bind`, `_set`, `unbind`, `retry`,
+/// `quit`, `_restart`, `motd_write`, `motdfile`, `kill`, `exit`, `writecfg`, `cl_filterstuffcmd`
+/// or `unbindall` or starting with `connect`; text starting with `alias `; a `connect `
+/// that is not the tail of `reconnect` at the start of a command; `motd_write`, `motdfile`,
+/// `retry`, `_set`, `quit`, `kill` at the start of a command; `bind `, `unbind `, `_restart`,
+/// `exit`, `exec`, `writecfg`, `cl_filterstuffcmd`, `unbindall` anywhere. While `filter > 0`
+/// also refused: `ex_interp `, `say `, `developer`, `timerefresh`, `rate`, `cd `, `fps_max`,
+/// `speak_enabled`, `voice_enable`, `sensitivity`, `sys_ticrate`, `setinfo`, `removedemo`,
+/// `volume`, `mp3volume` anywhere, `cl_`/`gl_`/`m_`/`r_`/`hud_` at the start of a command and
+/// any control byte but `\n`. Like the original only the first occurrence of each word is
+/// examined.
+pub fn stufftext_allowed(text: &str, filter: f32) -> bool {
+    const SEPS4: &[u8] = b" ;\n\r";
+    const SEPS2: &[u8] = b" ;";
+    let argv0 = split_lines(text)
+        .first()
+        .and_then(|l| tokenize(l))
+        .map(|c| c.name)
+        .unwrap_or_default();
+    if stristr(&argv0, "connect") == Some(0) {
+        return false;
+    }
+    for banned in [
+        "bind",
+        "_set",
+        "unbind",
+        "retry",
+        "quit",
+        "_restart",
+        "motd_write",
+        "motdfile",
+        "kill",
+        "exit",
+        "writecfg",
+        "cl_filterstuffcmd",
+        "unbindall",
+    ] {
+        if stristr(&argv0, banned).is_some() {
+            return false;
+        }
+    }
+    if text.len() >= 6 && text.as_bytes()[..6].eq_ignore_ascii_case(b"alias ") {
+        return false;
+    }
+    // `connect ` unless it is the tail of `reconnect`.
+    let reconnect = stristr(text, "reconnect");
+    let mut connect = stristr(text, "connect ");
+    if let (Some(c), Some(r)) = (connect, reconnect)
+        && r + 2 == c
+    {
+        connect = stristr(&text[c + 1..], "connect ").map(|i| i + c + 1);
+    }
+    if let Some(c) = connect
+        && (c == 0 || SEPS4.contains(&text.as_bytes()[c - 1]))
+    {
+        return false;
+    }
+    for word in ["motd_write", "motdfile", "retry", "_set"] {
+        if at_word_start(text, word, SEPS4) {
+            return false;
+        }
+    }
+    if ["bind ", "unbind "]
+        .iter()
+        .any(|w| stristr(text, w).is_some())
+    {
+        return false;
+    }
+    if at_word_start(text, "quit", SEPS4) {
+        return false;
+    }
+    if stristr(text, "_restart").is_some() {
+        return false;
+    }
+    if at_word_start(text, "kill", SEPS4) {
+        return false;
+    }
+    for word in ["exit", "exec", "writecfg", "cl_filterstuffcmd", "unbindall"] {
+        if stristr(text, word).is_some() {
+            return false;
+        }
+    }
+    if filter > 0.0 {
+        for word in [
+            "ex_interp ",
+            "say ",
+            "developer",
+            "timerefresh",
+            "rate",
+            "cd ",
+            "fps_max",
+            "speak_enabled",
+            "voice_enable",
+            "sensitivity",
+            "sys_ticrate",
+            "setinfo",
+            "removedemo",
+            "volume",
+            "mp3volume",
+        ] {
+            if stristr(text, word).is_some() {
+                return false;
+            }
+        }
+        for prefix in ["cl_", "gl_", "m_", "r_", "hud_"] {
+            if at_word_start(text, prefix, SEPS2) {
+                return false;
+            }
+        }
+        // The original reads signed chars: every byte >= 0x80 counts as a control character.
+        if text.bytes().any(|b| (b as i8) < 32 && b != b'\n') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Splits stuffed text into command lines the way `Cbuf_ExecuteCommandsFromBuffer` does: a line
@@ -273,21 +424,92 @@ mod tests {
     }
 
     #[test]
-    fn stufftext_filter_denies_restricted_prefixed_and_at_commands() {
-        let r = CommandRegistry::new();
+    fn stufftext_command_check_is_default_allow_except_privileged_and_filtered() {
+        let mut r = CommandRegistry::new();
         assert!(r.stufftext_may_run("reconnect", true));
-        // A shell command is the user's until it is marked.
-        let mut r = r;
+        // An unflagged shell command is allowed (retail is default-allow).
         r.register("spk", 0);
-        assert!(!r.stufftext_may_run("spk", false));
-        r.register("spk", CMD_STUFFTEXT_OK);
-        assert!(r.stufftext_may_run("spk", true));
+        assert!(r.stufftext_may_run("spk", false));
+        assert!(r.stufftext_may_run("totally_unknown", false));
         assert!(!r.stufftext_may_run("quit", true));
         assert!(!r.stufftext_may_run("quit", false));
         assert!(!r.stufftext_may_run("setinfo", false));
         r.register("cl_something", CMD_STUFFTEXT_OK);
         assert!(!r.stufftext_may_run("cl_something", true));
         assert!(r.stufftext_may_run("cl_something", false));
-        assert!(!r.stufftext_may_run("@hidden", false));
+    }
+
+    #[test]
+    fn gap_106_text_filter_matches_hw_dll_sub_101aaa30() {
+        // The retail default (`cl_filterstuffcmd 0`) lets these through.
+        for ok in [
+            "spk \"vox/x\"",
+            "speak fvox/y",
+            "chooseteam",
+            "menuselect 1; slot10",
+            "echo hi; cl_lw 0; name x",
+            "reconnect",
+            "say hello",
+            "rate 25000",
+            "setinfo _vgui_menus 1",
+            "echo \"a;b\"; spk x",
+            "echo requit",
+            "mp3 play x.mp3",
+        ] {
+            assert!(stufftext_allowed(ok, 0.0), "{ok}");
+        }
+        for bad in [
+            "quit",
+            "echo x; quit",
+            "echo x\nquit",
+            "Alias a b",
+            "alias a b",
+            "bind k +jump",
+            "echo unbind k",
+            "unbindall",
+            "exec x.cfg",
+            "echo exec",
+            "writecfg",
+            "motd_write 1",
+            "retry",
+            "connect 1.2.3.4",
+            "echo 1; connect 1.2.3.4",
+            "kill",
+            "echo exit",
+            "_restart",
+            "cl_filterstuffcmd 1",
+            "_setfoo",
+            "echo hi; _set x",
+            "reconnect; connect 1.2.3.4",
+        ] {
+            assert!(!stufftext_allowed(bad, 0.0), "{bad}");
+        }
+        // `reconnect ` alone is not a `connect ` command, and only a word start counts.
+        assert!(stufftext_allowed("echo a; reconnect", 0.0));
+        assert!(stufftext_allowed("echo disconnect now", 0.0));
+        assert!(stufftext_allowed("echo mykill", 0.0));
+        // With the filter on, the extra words, prefixes and control bytes go too.
+        for bad in [
+            "cl_lw 0",
+            "echo x; gl_ztrick 1",
+            "m_pitch 1",
+            "r_decals 1",
+            "hud_draw 0",
+            "say hi",
+            "rate 1",
+            "setinfo a b",
+            "fps_max 10",
+            "volume 1",
+            "echo \u{1}",
+            "echo é",
+            "cd play 1",
+        ] {
+            assert!(!stufftext_allowed(bad, 1.0), "{bad}");
+            if !bad.starts_with("echo \u{1}") && bad != "echo é" {
+                assert!(stufftext_allowed(bad, 0.0), "{bad}");
+            }
+        }
+        assert!(stufftext_allowed("echo hello; spk x", 1.0));
+        assert!(stufftext_allowed("echo_cl_not_a_prefix", 1.0));
     }
 }

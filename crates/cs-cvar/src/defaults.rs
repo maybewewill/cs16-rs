@@ -358,6 +358,23 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Maximum downward pitch angle in degrees",
     );
 
+    // Third-person camera (client.dll registration at 0x10059790: cvar names and defaults).
+    for (name, value) in [
+        ("cam_command", "0"),
+        ("cam_snapto", "0"),
+        ("cam_idealyaw", "90"),
+        ("cam_idealpitch", "0"),
+        ("cam_idealdist", "64"),
+        ("c_maxpitch", "90.0"),
+        ("c_minpitch", "0.0"),
+        ("c_maxyaw", "135.0"),
+        ("c_minyaw", "-135.0"),
+        ("c_maxdistance", "200.0"),
+        ("c_mindistance", "30.0"),
+    ] {
+        reg.register(name, value, CVarFlags::NONE, "Third-person camera setting");
+    }
+
     // Video / Renderer (GoldSrc look; Xash3D FWGS `gamma.c` & retail `cstrike/config.cfg`)
     reg.register(
         "fps_max",
@@ -1728,6 +1745,8 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         CVarFlags::NONE,
         "Send instanced entity baselines",
     );
+    // hw.dll `0x1031E0FC`: `v_dark` "0", no flags; `CWorld::Precache` (`startdark`) sets it.
+    reg.register("v_dark", "0", CVarFlags::NONE, "Fade the screen in from black");
     reg.register(
         "sv_newunit",
         "0",
@@ -2255,11 +2274,26 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "[compat] VBO dynamic light mode",
     );
     reg.register("gl_vsync", "0", arch, "Vertical synchronization");
+    // hw.dll sound registration: `waterroom_type` "14", `nosound` "0" (both flags 0).
+    reg.register(
+        "waterroom_type",
+        "14",
+        CVarFlags::NONE,
+        "DSP room preset used while underwater",
+    );
+    reg.register("nosound", "0", CVarFlags::NONE, "Disable sound playback");
     reg.register(
         "gl_wateramp",
         "0.3",
+        arch,
+        "Client water surface wave amplitude (mirrors movevars.wateramp)",
+    );
+    // hw.dll: default "4096", flags 0; overwritten from `movevars.zmax` on svc_newmovevars.
+    reg.register(
+        "gl_zmax",
+        "4096",
         CVarFlags::NONE,
-        "Client water surface wave amplitude",
+        "World projection far plane (mirrors movevars.zmax)",
     );
     reg.register(
         "gl_widescreen_yfov",
@@ -2274,30 +2308,8 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         arch,
         "Maximum custom.hpk cache size (MB)",
     );
-    reg.register(
-        "http_autoremove",
-        "1",
-        CVarFlags::NONE,
-        "Auto-remove completed HTTP FastDL jobs",
-    );
-    reg.register(
-        "http_maxconnections",
-        "4",
-        CVarFlags::NONE,
-        "Max concurrent HTTP FastDL connections",
-    );
-    reg.register(
-        "http_timeout",
-        "45",
-        CVarFlags::NONE,
-        "HTTP FastDL request timeout (seconds)",
-    );
-    reg.register(
-        "http_useragent",
-        "cs16-rs",
-        CVarFlags::NONE,
-        "HTTP FastDL User-Agent header",
-    );
+    // Retail Build 10210 has no `http_*` cvars (hw.dll only knows the `httpstop` command), so none
+    // are registered; HTTP FastDL tuning is not user-visible.
     reg.register("hud_capturemouse", "1", arch, "Capture mouse for HUD");
     reg.register(
         "hud_classautokill",

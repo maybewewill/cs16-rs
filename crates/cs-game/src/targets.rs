@@ -201,9 +201,7 @@ fn fire_now(
         let mut found = None;
         while let Some(victim) = find_by_targetname(eng, found, name) {
             found = Some(victim);
-            if let Some(saved) = g.map_entity_keys.remove(&victim) {
-                g.killed_map_entities.push(saved);
-            }
+            // `UTIL_Remove` (mp.dll `0x100B02E0`): for good, `CleanUpMap` brings nothing back.
             util_remove(eng, victim);
         }
     }

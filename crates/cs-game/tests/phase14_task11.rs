@@ -13,7 +13,7 @@ use cs_game::player::Team;
 use cs_probe::{ProbeClient, ProbeConfig, ProbeState};
 use cs_proto48::crypto::md5_hex;
 use cs_proto48::delta::DeltaRegistry;
-use cs_proto48::messages::{SvcMessage, SvcParseContext, parse_svc_stream};
+use cs_proto48::messages::SvcMessage;
 use cs_proto48::usermsg::CsUserMsg;
 use cs_transport::{LoopbackEndpoint, LoopbackHub, PeerAddr};
 
@@ -117,22 +117,18 @@ impl MultiBench {
     }
 }
 
+/// Retail Build 10210 sends `HealthInfo` and `Account` from `UpdateClientData` to every player,
+/// by `mp_scoreboard_showhealth` / `mp_scoreboard_showmoney` (default 3: the player's own team
+/// sees the value, anybody else gets -1; 5 adds the spectators). Nothing goes to an observer
+/// because it observes, and nothing is a separate "replay" message (mp.dll `0x100A3B50`).
 #[test]
-fn health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_demo_replay() {
+fn gap_062_health_info_and_account_follow_the_scoreboard_settings_not_the_observer_state() {
     let mut b = MultiBench::new(6);
     let ct_live = b.join("CT_Live");
     let t_live = b.join("T_Live");
     let pure_spec = b.join("PureSpec");
     let ct_dead_obs = b.join("CT_Dead");
     let hltv_proxy = b.join("HLTV_Proxy");
-
-    // Enable `mp_forcecamera 1` and server-side `.dem` capture before spawning players.
-    b.server.enable_replay_capture(true);
-    let mut replay_ctx = SvcParseContext::new();
-    replay_ctx.max_clients = b.server.config().max_clients;
-    let signon = b.server.encode_replay_signon();
-    let _ = parse_svc_stream(&signon, &mut replay_ctx).expect("replay signon parses");
-    let _ = b.server.take_replay_svc_packets();
 
     b.server.game_mut().actions.push(Box::new(move |game, eng| {
         eng.set_cvar("mp_forcecamera", "1");
@@ -144,30 +140,27 @@ fn health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_de
         assert!(game.spawn_player(eng, t_live as u8, Team::Terrorist, 0));
         assert!(game.spawn_player(eng, ct_dead_obs as u8, Team::Ct, 0));
         game.client_command(eng, pure_spec as u8, &["jointeam".into(), "6".into()]);
-        // Trigger `NeededPlayersCheck` (`#Game_Commencing` 3s) and let Round 1 begin cleanly.
         game.client_command(eng, ct_dead_obs as u8, &["kill".into()]);
     }));
     b.step(350);
-
-    // Now Round 1 is live (`game_started = true`); kill `ct_dead_obs` and wait 4s for `start_death_cam`.
     b.server.game_mut().actions.push(Box::new(move |game, eng| {
         game.client_command(eng, ct_dead_obs as u8, &["kill".into()]);
     }));
     b.step(400);
+    assert!(
+        !b.server.game().game.state().players[ct_dead_obs]
+            .as_ref()
+            .unwrap()
+            .alive
+    );
 
-    let obs_alive = b.server.game().game.state().players[ct_dead_obs]
-        .as_ref()
-        .unwrap()
-        .alive;
-    assert!(!obs_alive, "ct_dead_obs should be in observer mode");
-
-    let ct_seen_before = b.usermsgs(ct_live).len();
-    let t_seen_before = b.usermsgs(t_live).len();
-    let spec_seen_before = b.usermsgs(pure_spec).len();
-    let dead_seen_before = b.usermsgs(ct_dead_obs).len();
-    let hltv_seen_before = b.usermsgs(hltv_proxy).len();
-
-    // Mutate HP and money on CT_Live and T_Live (`damage_player` + `vest` -$650).
+    let seen = [
+        b.usermsgs(ct_live).len(),
+        b.usermsgs(t_live).len(),
+        b.usermsgs(pure_spec).len(),
+        b.usermsgs(ct_dead_obs).len(),
+        b.usermsgs(hltv_proxy).len(),
+    ];
     b.server.game_mut().actions.push(Box::new(move |game, eng| {
         eng.set_cvar("mp_buy_anywhere", "1");
         assert!(game.damage_player(eng, ct_live as u8, None, 37.0, 0));
@@ -176,127 +169,64 @@ fn health_info_and_account_never_leak_to_live_enemies_and_reach_observers_and_de
         game.client_command(eng, t_live as u8, &["vest".into()]);
     }));
     b.step(20);
-
     let ct_id = (ct_live + 1) as u8;
     let t_id = (t_live + 1) as u8;
-
-    let ct_msgs = &b.usermsgs(ct_live)[ct_seen_before..];
-    let t_msgs = &b.usermsgs(t_live)[t_seen_before..];
-    let spec_msgs = &b.usermsgs(pure_spec)[spec_seen_before..];
-    let dead_msgs = &b.usermsgs(ct_dead_obs)[dead_seen_before..];
-    let hltv_msgs = &b.usermsgs(hltv_proxy)[hltv_seen_before..];
-
-    // 1. Live players MUST NEVER receive enemy HealthInfo or Account!
-    assert!(
-        !ct_msgs.iter().any(|m| matches!(
-            m,
-            CsUserMsg::HealthInfo { player_id, .. } | CsUserMsg::Account { player_id, .. }
-            if *player_id == t_id
-        )),
-        "live CT must never receive enemy T HealthInfo/Account: {ct_msgs:?}"
-    );
-    assert!(
-        !t_msgs.iter().any(|m| matches!(
-            m,
-            CsUserMsg::HealthInfo { player_id, .. } | CsUserMsg::Account { player_id, .. }
-            if *player_id == ct_id
-        )),
-        "live T must never receive enemy CT HealthInfo/Account: {t_msgs:?}"
-    );
-
-    // 2. Dead CT observer under `mp_forcecamera 1` receives teammate CT HealthInfo/Account, NEVER enemy T!
-    assert!(
-        dead_msgs.contains(&CsUserMsg::HealthInfo {
-            player_id: ct_id,
-            health: 63,
-        }),
-        "dead CT observer missing teammate HealthInfo(63): {dead_msgs:?}"
-    );
-    assert!(
-        dead_msgs.contains(&CsUserMsg::Account {
-            player_id: ct_id,
-            amount: 150,
-        }),
-        "dead CT observer missing teammate Account(150): {dead_msgs:?}"
-    );
-    assert!(
-        !dead_msgs.iter().any(|m| matches!(
-            m,
-            CsUserMsg::HealthInfo { player_id, .. } | CsUserMsg::Account { player_id, .. }
-            if *player_id == t_id
-        )),
-        "mp_forcecamera 1 dead CT must not receive enemy T HealthInfo/Account: {dead_msgs:?}"
+    let of = |idx: usize, from: usize| b.usermsgs(idx)[from..].to_vec();
+    let health_of = |msgs: &[CsUserMsg], id: u8| -> Vec<i32> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                CsUserMsg::HealthInfo { player_id, health } if *player_id == id => Some(*health),
+                _ => None,
+            })
+            .collect()
+    };
+    let account_of = |msgs: &[CsUserMsg], id: u8| -> Vec<i32> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                CsUserMsg::Account { player_id, amount } if *player_id == id => Some(*amount),
+                _ => None,
+            })
+            .collect()
+    };
+    let (ct_msgs, t_msgs) = (of(ct_live, seen[0]), of(t_live, seen[1]));
+    let (spec_msgs, dead_msgs, hltv_msgs) = (
+        of(pure_spec, seen[2]),
+        of(ct_dead_obs, seen[3]),
+        of(hltv_proxy, seen[4]),
     );
 
-    // 3. Pure Spectator and HLTV proxy receive BOTH CT and T HealthInfo/Account!
-    for (label, msgs) in [("spectator", spec_msgs), ("hltv", hltv_msgs)] {
-        assert!(
-            msgs.contains(&CsUserMsg::HealthInfo {
-                player_id: ct_id,
-                health: 63,
-            }),
-            "{label} missing CT HealthInfo: {msgs:?}"
-        );
-        assert!(
-            msgs.contains(&CsUserMsg::HealthInfo {
-                player_id: t_id,
-                health: 41,
-            }),
-            "{label} missing T HealthInfo: {msgs:?}"
-        );
-        assert!(
-            msgs.contains(&CsUserMsg::Account {
-                player_id: ct_id,
-                amount: 150,
-            }),
-            "{label} missing CT Account: {msgs:?}"
-        );
-        assert!(
-            msgs.contains(&CsUserMsg::Account {
-                player_id: t_id,
-                amount: 150,
-            }),
-            "{label} missing T Account: {msgs:?}"
-        );
+    // The team sees a teammate's health and money, the dead and the living alike.
+    for (label, msgs) in [("live CT itself", &ct_msgs), ("dead CT", &dead_msgs)] {
+        assert!(health_of(msgs, ct_id).contains(&63), "{label}: {msgs:?}");
+        assert!(account_of(msgs, ct_id).contains(&150), "{label}: {msgs:?}");
+    }
+    // An enemy only ever gets -1 (it is told that the update happened, not what it says).
+    assert!(health_of(&t_msgs, ct_id).iter().all(|h| *h == -1), "{t_msgs:?}");
+    assert!(account_of(&t_msgs, ct_id).iter().all(|a| *a == -1));
+    assert!(health_of(&ct_msgs, t_id).iter().all(|h| *h == -1), "{ct_msgs:?}");
+    assert!(health_of(&dead_msgs, t_id).iter().all(|h| *h == -1));
+    // With the default 3 a spectator or the proxy is no teammate of anybody.
+    for (label, msgs) in [("spectator", &spec_msgs), ("hltv", &hltv_msgs)] {
+        assert!(health_of(msgs, ct_id).iter().all(|h| *h == -1), "{label}: {msgs:?}");
+        assert!(health_of(msgs, t_id).iter().all(|h| *h == -1), "{label}");
     }
 
-    // 4. Round `.dem` replay stream contains BOTH CT and T HealthInfo + Account!
-    let mut replay_usermsgs = Vec::new();
-    for pkt in b.server.take_replay_svc_packets() {
-        for m in parse_svc_stream(&pkt, &mut replay_ctx).expect("replay packet parses") {
-            if let SvcMessage::UserMsg { decoded, .. } = m {
-                replay_usermsgs.push(decoded);
-            }
-        }
-    }
-    assert!(replay_usermsgs.contains(&CsUserMsg::HealthInfo {
-        player_id: ct_id,
-        health: 63,
-    }));
-    assert!(replay_usermsgs.contains(&CsUserMsg::HealthInfo {
-        player_id: t_id,
-        health: 41,
-    }));
-    assert!(replay_usermsgs.contains(&CsUserMsg::Account {
-        player_id: ct_id,
-        amount: 150,
-    }));
-    assert!(replay_usermsgs.contains(&CsUserMsg::Account {
-        player_id: t_id,
-        amount: 150,
-    }));
-
-    // 5. Switching `mp_forcecamera 0` allows dead CT observer to receive enemy T updates too.
-    let dead_before_open = b.usermsgs(ct_dead_obs).len();
+    // 5: the team and the spectators.
+    let before = b.usermsgs(pure_spec).len();
     b.server.game_mut().actions.push(Box::new(move |game, eng| {
-        eng.set_cvar("mp_forcecamera", "0");
+        eng.set_cvar("mp_scoreboard_showhealth", "5");
+        eng.set_cvar("mp_scoreboard_showmoney", "5");
         assert!(game.damage_player(eng, t_live as u8, None, 12.0, 0));
     }));
     b.step(20);
-    let dead_open_msgs = &b.usermsgs(ct_dead_obs)[dead_before_open..];
-    // `t_live` has `Vest` (`armor = 100`), so `ARMOR_RATIO = 0.5` halves `12.0` damage to `6` (`41 -> 35`).
-    assert!(dead_open_msgs.contains(&CsUserMsg::HealthInfo {
-        player_id: t_id,
-        health: 35,
-    }));
+    let after = b.usermsgs(pure_spec)[before..].to_vec();
+    assert!(
+        health_of(&after, t_id).iter().any(|h| *h > 0),
+        "showhealth 5 lets the spectator see: {after:?}"
+    );
+    let ct_after = b.usermsgs(ct_live);
+    assert!(
+        health_of(&ct_after[seen[0]..], t_id).iter().all(|h| *h == -1),
+        "but not the enemy team"
+    );
 }

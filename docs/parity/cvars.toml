@@ -1454,7 +1454,22 @@ status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-client/src/render/mod.rs::tests::swapchain_latency_selects_present_mode_and_frame_latency; crates/cs-cvar/src/{defaults.rs, lib.rs}"
 
 [[item]]
+id = "nosound"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
+
+[[item]]
+id = "waterroom_type"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
+
+[[item]]
 id = "gl_wateramp"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
+
+[[item]]
+id = "gl_zmax"
 status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
 
@@ -1514,22 +1529,7 @@ status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
 
 [[item]]
-id = "http_autoremove"
-status = "tested"
-evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
-
-[[item]]
-id = "http_maxconnections"
-status = "tested"
-evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
-
-[[item]]
-id = "http_timeout"
-status = "tested"
-evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
-
-[[item]]
-id = "http_useragent"
+id = "httpstop"
 status = "tested"
 evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs}"
 
@@ -3717,3 +3717,108 @@ evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; 
 id = "r_rtx_gi"
 status = "tested"
 evidence = "crates/cs-cvar/src/defaults.rs; crates/cs-client/src/render/rtx.rs; crates/cs-client/src/ui/options.rs; crates/cs-client/tests/v1_fsr_rtx_test.rs"
+
+[[item]]
+id = "_cl_addons_folder"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_fixmodelinterpolationartifacts"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_fog_b"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_fog_density"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_fog_g"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_fog_r"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "cl_gaitestimation"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "gl_alphamin"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "hd_background"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "hud_drawhistory_time"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "lambert"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "r_bmodelinterp"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "r_detailtexturessupported"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "r_glowshellfreq"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "traceralpha"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "tracerblue"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "tracergreen"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "tracerlength"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "traceroffset"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "tracerred"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"
+
+[[item]]
+id = "tracerspeed"
+status = "tested"
+evidence = "xtask/tests/registry_sync.rs::every_registered_cvar_is_in_registry, every_cvars_toml_entry_is_registered_as_cvar_or_command; crates/cs-cvar/src/{defaults.rs, lib.rs} (defaults and flags as registered by the retail hw.dll/client.dll/mp.dll)"

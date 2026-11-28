@@ -41,6 +41,7 @@ struct WebRuntime {
     clock: WebClock,
     last_ms: Option<f64>,
     fog_sync: cs_client::render::fog::FogSync,
+    movevars_cvar_sync: cs_client::world_range::MovevarsCvarSync,
 }
 
 impl WebRuntime {
@@ -63,6 +64,7 @@ impl WebRuntime {
             clock: WebClock::new(),
             last_ms: None,
             fog_sync: cs_client::render::fog::FogSync::default(),
+            movevars_cvar_sync: Default::default(),
         }
     }
 }
@@ -973,16 +975,26 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
             cam.yaw_deg = ang.y.rem_euclid(360.0);
             cam.roll_deg = ang.z.clamp(-90.0, 90.0);
         } else {
-            cam.position.z += v.shake_z;
+            cam.position += v.shake_origin;
+            if g.state.third_cam.third_person {
+                // `CL_CameraOffset`: behind the eye along the camera angles, looking along them.
+                let (origin, angles) = g
+                    .state
+                    .third_cam
+                    .view_from_eye([cam.position.x, cam.position.y, cam.position.z]);
+                cam.position = glam::Vec3::new(origin[0], origin[1], origin[2]);
+                cam.pitch_deg = angles[0].clamp(-89.0, 89.0);
+                cam.yaw_deg = angles[1].rem_euclid(360.0);
+            }
             cam.pitch_deg =
-                (cam.pitch_deg + v.punch.x + v.shake_angles.x + idle.pitch).clamp(-89.0, 89.0);
-            cam.yaw_deg = (cam.yaw_deg + v.punch.y + v.shake_angles.y + idle.yaw).rem_euclid(360.0);
+                (cam.pitch_deg + v.punch.x + idle.pitch).clamp(-89.0, 89.0);
+            cam.yaw_deg = (cam.yaw_deg + v.punch.y + idle.yaw).rem_euclid(360.0);
             let death_roll = if !v.alive && v.observer_mode == 0 && v.roll_deg.abs() < 1.0 {
                 80.0
             } else {
                 0.0
             };
-            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_angles.z + idle.roll)
+            cam.roll_deg = (v.punch.z + v.roll_deg + death_roll + v.shake_roll + idle.roll)
                 .clamp(-90.0, 90.0);
         }
         fov = (v.fov + v.underwater_fov_delta).clamp(10.0, 120.0);
@@ -1053,10 +1065,28 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         };
     let base_vm_fov = g.state.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0);
     let viewmodel_fov = (base_vm_fov * (fov / default_fov.max(1.0))).clamp(10.0, 120.0);
-    let gl_wateramp = g.state.cvars.get_f32("gl_wateramp").max(0.0);
-    let movevars_wave = g.state.movevars_wave_height();
+    let movevars_world = g.state.movevars_world_range();
+    {
+        let WebRuntime {
+            state,
+            movevars_cvar_sync,
+            ..
+        } = &mut *g;
+        movevars_cvar_sync.apply(&mut state.cvars, movevars_world);
+    }
     let map_wave = g.renderer.as_ref().map_or(0.0, Renderer::map_wave_height);
-    let wave_height = movevars_wave.max(map_wave).max(gl_wateramp);
+    let wave_height = cs_client::world_range::effective_wave_height(
+        g.state.cvars.get_f32("gl_wateramp"),
+        map_wave,
+        movevars_world.is_some(),
+    );
+    let z_far = cs_client::world_range::effective_z_far(
+        movevars_world,
+        g.state.cvars.get_f32("gl_zmax"),
+    );
+    if let Some(r) = g.renderer.as_mut() {
+        r.set_z_far(z_far);
+    }
     let movevars_sky = g.state.movevars_sky_lighting();
     let decal_limit = g
         .state
@@ -1117,6 +1147,16 @@ fn step_and_render(rt_cell: &Rc<RefCell<WebRuntime>>, now_ms: f64) {
         });
         r.sync_modern_graphics(&state.cvars);
         r.set_entity_scene(scene);
+        r.set_screen_fade(
+            cs_client::view_effects::evaluate_screen_fade(
+                state.screen_fade().as_ref(),
+                state.session_time(),
+            )
+            .map(|e| cs_client::render::screen_fade::ScreenFadeDraw {
+                rgba: e.rgba,
+                modulate: e.modulate,
+            }),
+        );
         let vm_ref = viewmodel_inst
             .as_ref()
             .map(
@@ -1310,6 +1350,12 @@ fn audio_event_to_js(ev: WebAudioEvent) -> JsValue {
         WebAudioEvent::SetMusicVolume(vol) => {
             set_prop(&obj, "kind", JsValue::from_str("set_music_volume"));
             set_prop(&obj, "volume", JsValue::from_f64(f64::from(vol)));
+        }
+        WebAudioEvent::PauseMusic => {
+            set_prop(&obj, "kind", JsValue::from_str("pause_music"));
+        }
+        WebAudioEvent::ResumeMusic => {
+            set_prop(&obj, "kind", JsValue::from_str("resume_music"));
         }
         WebAudioEvent::StopMusic => {
             set_prop(&obj, "kind", JsValue::from_str("stop_music"));

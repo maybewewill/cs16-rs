@@ -787,6 +787,7 @@ impl<G: GameDll> Server<G> {
             self.cfg.build,
             &self.deltas,
             &movevars,
+            self.world.cd_audio_track,
             &self.usermsgs,
             &userinfos,
         );
@@ -1018,6 +1019,9 @@ impl<G: GameDll> Server<G> {
     /// client why) and drops clients over the reliable backlog cap.
     pub(crate) fn drain_messages(&mut self) {
         self.adopt_fake_clients();
+        for line in std::mem::take(&mut self.outbox.log_lines) {
+            self.logger.log(self.real_time, line.trim_end_matches('\n'));
+        }
         loop {
             self.net_stats.outbox_dropped += std::mem::take(&mut self.outbox.dropped);
             self.net_stats.fake_moves_dropped +=
@@ -1657,6 +1661,7 @@ impl<G: GameDll> Server<G> {
             self.cfg.build,
             &self.deltas,
             &movevars,
+            self.world.cd_audio_track,
             &self.usermsgs,
             &userinfos,
         );

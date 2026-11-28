@@ -19,6 +19,11 @@ pub const CVAR_PRIVILEGED: u32 = 1 << 2;
 pub const CVAR_FILTERABLE: u32 = 1 << 3;
 /// Never reported to the server in a `svc_sendcvarvalue` answer as its real value.
 pub const CVAR_PROTECTED: u32 = 1 << 4;
+/// `FCVAR_SERVER`: reported as `"CVAR is server-only"` to `svc_sendcvarvalue*`.
+pub const CVAR_SERVER_ONLY: u32 = 1 << 5;
+
+/// The Steam build the client reports (`sv_version`, `Build_Number`).
+pub const RETAIL_BUILD_NUMBER: u32 = 10210;
 
 /// Name prefixes a stufftext may not touch while `cl_filterstuffcmd` is on
 /// (`Cvar_ShouldSetCvar`, `Cmd_ShouldAllowCommand`).
@@ -71,7 +76,7 @@ impl ClientCvars {
     ///
     /// `cl_updaterate` defaults to `"60"` for smooth modern snapshot delivery (clamped cleanly
     /// against `ex_interp` in `InterpSettings::apply_cvars`).
-    /// Deviations kept for `cs-probe` userinfo compatibility: `rate` 30000, `cl_cmdrate` 100,
+    /// Deviations kept for `cs-probe` userinfo compatibility: `rate` 30000,
     /// `topcolor`/`bottomcolor` 30/6, `model` `gordon`, `cl_dlmax` 512.
     pub fn new() -> Self {
         let mut cvars = Self {
@@ -80,7 +85,7 @@ impl ClientCvars {
         let userinfo = CVAR_USERINFO | CVAR_ARCHIVE;
         let table: &[(&str, &str, u32)] = &[
             ("cl_updaterate", "60", userinfo),
-            ("cl_cmdrate", "100", CVAR_ARCHIVE),
+            ("cl_cmdrate", "60", CVAR_ARCHIVE),
             ("rate", "30000", userinfo | CVAR_FILTERABLE),
             ("ex_interp", "0.1", CVAR_ARCHIVE | CVAR_FILTERABLE),
             ("cl_lw", "1", userinfo),
@@ -123,8 +128,8 @@ impl ClientCvars {
             ("cl_allow_download", "1", CVAR_ARCHIVE),
             ("cl_allow_upload", "1", CVAR_ARCHIVE),
             ("cl_download_ingame", "1", CVAR_ARCHIVE),
-            // Default `"1"` in Xash3D FWGS `engine/common/cvar.c:51` (`cl_filterstuffcmd`).
-            ("cl_filterstuffcmd", "1", CVAR_ARCHIVE | CVAR_PRIVILEGED),
+            // hw.dll cvar_t @0x1031a1fc: default "0", `FCVAR_ARCHIVE | FCVAR_PRIVILEGED`.
+            ("cl_filterstuffcmd", "0", CVAR_ARCHIVE | CVAR_PRIVILEGED),
             ("cl_trace_stufftext", "0", 0),
             ("cl_trace_consistency", "0", 0),
         ];
@@ -206,6 +211,30 @@ pub fn has_filtered_prefix(name: &str) -> bool {
     FILTERED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
+/// The answer to `svc_sendcvarvalue*` for a cvar the connection itself does not keep: the
+/// engine/client.dll cvars of the standard registry answer with their registration default
+/// (`fps_max`, `gamma`, `brightness`, ...). Engine `sv_*` cvars are `FCVAR_SERVER` and answer
+/// `"CVAR is server-only"`; game-DLL cvars (`mp_*` and the rest of the `SERVER` set) do not
+/// exist in a client process, so they answer `"Bad CVAR request"`, like unknown names.
+pub fn engine_cvar_report(name: &str) -> String {
+    use cs_cvar::{CVarFlags, CVarRegistry};
+    use std::sync::OnceLock;
+    static ENGINE: OnceLock<CVarRegistry> = OnceLock::new();
+    let reg = ENGINE.get_or_init(CVarRegistry::new_with_defaults);
+    match reg.get(name) {
+        Some(c) if c.flags.contains(CVarFlags::SERVER) => {
+            if c.name.starts_with("sv_") {
+                "CVAR is server-only".to_string()
+            } else {
+                "Bad CVAR request".to_string()
+            }
+        }
+        Some(c) if c.flags.contains(CVarFlags::PROTECTED) => "CVAR is protected".to_string(),
+        Some(c) => c.default_value.clone(),
+        None => "Bad CVAR request".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,8 +242,8 @@ mod tests {
     #[test]
     fn lookup_ignores_case_and_set_reports_the_old_value() {
         let mut c = ClientCvars::new();
-        assert_eq!(c.string("CL_CmdRate"), "100");
-        assert_eq!(c.set("cl_cmdrate", "30").as_deref(), Some("100"));
+        assert_eq!(c.string("CL_CmdRate"), "60");
+        assert_eq!(c.set("cl_cmdrate", "30").as_deref(), Some("60"));
         assert_eq!(c.set("cl_cmdrate", "30"), None);
         assert_eq!(c.set("no_such_cvar", "1"), None);
         assert_eq!(c.float("cl_cmdrate"), 30.0);
@@ -241,6 +270,11 @@ mod tests {
     fn stufftext_filter_follows_cvar_should_set_cvar() {
         let mut c = ClientCvars::new();
         let may = |c: &ClientCvars, n: &str| c.stufftext_may_set(c.find(n).unwrap());
+        // Retail default: no filtering but the privileged `cl_filterstuffcmd` itself.
+        assert_eq!(c.string("cl_filterstuffcmd"), "0");
+        assert!(may(&c, "cl_lw") && may(&c, "name"));
+        assert!(!may(&c, "cl_filterstuffcmd"));
+        c.set("cl_filterstuffcmd", "1");
         // `cl_` prefix, filterable flag, privileged flag.
         assert!(!may(&c, "cl_lw"));
         assert!(!may(&c, "name"));

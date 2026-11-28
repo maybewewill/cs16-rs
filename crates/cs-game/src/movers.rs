@@ -14,7 +14,8 @@ use crate::breakables::{
     BREAK_TRANS, material_break_flags, material_bust_sounds, material_hit_sounds,
 };
 use crate::entity::{
-    FCAP_ACROSS_TRANSITION, FCAP_CONTINUOUS_USE, FCAP_IMPULSE_USE, GameEntity, UseType,
+    FCAP_ACROSS_TRANSITION, FCAP_CONTINUOUS_USE, FCAP_DIRECTIONAL_USE, FCAP_IMPULSE_USE,
+    GameEntity, UseType,
 };
 use crate::grenade::radius_damage;
 use crate::menus::atoi;
@@ -28,6 +29,103 @@ const SF_CONVEYOR_VISUAL: u32 = 1;
 const SF_CONVEYOR_NOTSOLID: u32 = 2;
 const SF_PLAT_TOGGLE: u32 = 1;
 const SF_CORNER_WAITFORTRIG: u32 = 1;
+const SF_CORNER_TELEPORT: u32 = 2;
+const SF_CORNER_FIREONCE: u32 = 4;
+/// `SF_TRAIN_PASSABLE`.
+const SF_TRAIN_PASSABLE: u32 = 8;
+/// `CHAN_STATIC` (the movement sound of a plat or train) and `CHAN_WEAPON` (its stop sound).
+const CHAN_STATIC: u8 = 6;
+const CHAN_WEAPON: u8 = 1;
+
+/// `CBasePlatTrain::Precache` `m_bMoveSnd` table (`pev->noise`); 0 and anything past the table
+/// is `common/null.wav`, which makes no sound.
+fn plat_move_sound(code: i32) -> Option<&'static str> {
+    Some(match code {
+        1 => "plats/bigmove1.wav",
+        2 => "plats/bigmove2.wav",
+        3 => "plats/elevmove1.wav",
+        4 => "plats/elevmove2.wav",
+        5 => "plats/elevmove3.wav",
+        6 => "plats/freightmove1.wav",
+        7 => "plats/freightmove2.wav",
+        8 => "plats/heavymove1.wav",
+        9 => "plats/rackmove1.wav",
+        10 => "plats/railmove1.wav",
+        11 => "plats/squeekmove1.wav",
+        12 => "plats/talkmove1.wav",
+        13 => "plats/talkmove2.wav",
+        _ => return None,
+    })
+}
+
+/// `CBasePlatTrain::Precache` `m_bStopSnd` table (`pev->noise1`).
+fn plat_stop_sound(code: i32) -> Option<&'static str> {
+    Some(match code {
+        1 => "plats/bigstop1.wav",
+        2 => "plats/bigstop2.wav",
+        3 => "plats/freightstop1.wav",
+        4 => "plats/heavystop2.wav",
+        5 => "plats/rackstop1.wav",
+        6 => "plats/railstop1.wav",
+        7 => "plats/squeekstop1.wav",
+        8 => "plats/talkstop1.wav",
+        _ => return None,
+    })
+}
+
+/// The `movesnd` / `stopsnd` / `volume` keys of `CBasePlatTrain::KeyValue` and the sounds they
+/// pick (`m_volume` defaults to 0.85 at `Spawn`).
+#[derive(Default, Clone, Copy)]
+struct PlatSounds {
+    movement: Option<&'static str>,
+    stop: Option<&'static str>,
+    volume: f32,
+}
+
+impl PlatSounds {
+    /// Reads the keys and precaches what they name (`CBasePlatTrain::Precache`).
+    fn from_keys(eng: &mut EngineApi<'_>, keys: &[(String, String)]) -> Self {
+        let volume = key_str(keys, "volume").map(atof).unwrap_or(0.0);
+        let sounds = Self {
+            movement: plat_move_sound(key_str(keys, "movesnd").map(atoi).unwrap_or(0)),
+            stop: plat_stop_sound(key_str(keys, "stopsnd").map(atoi).unwrap_or(0)),
+            volume: if volume == 0.0 { 0.85 } else { volume },
+        };
+        for s in [sounds.movement, sounds.stop].into_iter().flatten() {
+            let _ = eng.precache_sound(s);
+        }
+        sounds
+    }
+
+    /// `EMIT_SOUND(ENT(pev), CHAN_STATIC, pev->noise, m_volume, ATTN_NORM)` when it starts to
+    /// move.
+    fn start_moving(&self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(s) = self.movement {
+            eng.emit_sound(id, CHAN_STATIC, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+        }
+    }
+
+    /// `STOP_SOUND(CHAN_STATIC, pev->noise)`.
+    fn stop_moving(&self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(s) = self.movement {
+            eng.stop_sound(id, CHAN_STATIC, s);
+        }
+    }
+
+    /// `EMIT_SOUND(ENT(pev), CHAN_WEAPON, pev->noise1, m_volume, ATTN_NORM)` (a plat arriving).
+    fn arrived(&self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(s) = self.stop {
+            eng.emit_sound(id, CHAN_WEAPON, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+        }
+    }
+
+    /// `EMIT_SOUND(ENT(pev), CHAN_VOICE, pev->noise1, m_volume, ATTN_NORM)` (a train stopping).
+    fn train_stopped(&self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if let Some(s) = self.stop {
+            eng.emit_sound(id, player::CHAN_VOICE, s, self.volume, player::ATTN_NORM, player::PITCH_NORM);
+        }
+    }
+}
 const PUSHBOX_SOUNDS: [&str; 3] = [
     "debris/pushbox1.wav",
     "debris/pushbox2.wav",
@@ -483,6 +581,7 @@ pub(crate) struct FuncPlat {
     state: PlatState,
     toggle_mode: bool,
     start_at_top: bool,
+    sounds: PlatSounds,
 }
 
 impl Default for FuncPlat {
@@ -495,17 +594,22 @@ impl Default for FuncPlat {
             state: PlatState::AtBottom,
             toggle_mode: false,
             start_at_top: false,
+            sounds: PlatSounds::default(),
         }
     }
 }
 
 impl FuncPlat {
+    /// `CFuncPlat::GoUp`: the movement sound starts, the plat rises to the top position.
     fn go_up(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.sounds.start_moving(eng, id);
         self.state = PlatState::GoingUp;
         linear_move(eng, id, self.pos1, self.speed);
     }
 
+    /// `CFuncPlat::GoDown`.
     fn go_down(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.sounds.start_moving(eng, id);
         self.state = PlatState::GoingDown;
         linear_move(eng, id, self.pos2, self.speed);
     }
@@ -526,6 +630,7 @@ impl GameEntity for FuncPlat {
         let wait = key_str(keys, "wait").map(atof).unwrap_or(3.0);
         self.speed = if speed > 0.0 { speed } else { 150.0 };
         self.wait = if wait > 0.0 { wait } else { 3.0 };
+        self.sounds = PlatSounds::from_keys(eng, keys);
 
         let (origin, size, targetname, spawnflags) = {
             let Some(v) = eng.ent_mut(id) else {
@@ -563,9 +668,9 @@ impl GameEntity for FuncPlat {
         match self.state {
             PlatState::AtBottom => self.go_up(eng, id),
             PlatState::AtTop => {
-                let wait = self.wait;
+                // `CPlatTrigger::Touch`: "delay going down".
                 if let Some(v) = eng.ent_mut(id) {
-                    v.nextthink = v.ltime + f64::from(wait);
+                    v.nextthink = v.ltime + 1.0;
                 }
             }
             _ => {}
@@ -596,11 +701,14 @@ impl GameEntity for FuncPlat {
                     v.origin = self.pos1;
                 }
                 eng.set_origin(id, self.pos1);
+                // `CFuncPlat::HitTop`: the movement sound stops, the stop sound plays.
+                self.sounds.stop_moving(eng, id);
+                self.sounds.arrived(eng, id);
                 self.state = PlatState::AtTop;
                 if !self.toggle_mode {
-                    let wait = self.wait;
+                    // "After a delay, the platform will automatically start going down again."
                     if let Some(v) = eng.ent_mut(id) {
-                        v.nextthink = v.ltime + f64::from(wait);
+                        v.nextthink = v.ltime + 3.0;
                     }
                 }
             }
@@ -613,6 +721,9 @@ impl GameEntity for FuncPlat {
                     v.origin = self.pos2;
                 }
                 eng.set_origin(id, self.pos2);
+                // `CFuncPlat::HitBottom`.
+                self.sounds.stop_moving(eng, id);
+                self.sounds.arrived(eng, id);
                 self.state = PlatState::AtBottom;
             }
             PlatState::AtBottom => {}
@@ -651,12 +762,15 @@ impl GameEntity for FuncPlat {
     }
 }
 
-/// Waypoint for `func_train` (`path_corner`, `CPathTrack`).
+/// Waypoint for `func_train` (`path_corner`, `CPathCorner`).
 #[derive(Default)]
-pub(crate) struct PathCorner {
+pub struct PathCorner {
     pub(crate) target: String,
     pub(crate) speed: f32,
+    /// `m_flWait` (`GetDelay` of a corner): how long a train waits here, -1 for ever.
     pub(crate) wait: f32,
+    /// `pev->message`: the targets a passing train fires.
+    pub(crate) message: String,
 }
 
 impl GameEntity for PathCorner {
@@ -668,6 +782,7 @@ impl GameEntity for PathCorner {
         self.target = key_str(keys, "target").unwrap_or("").to_string();
         self.speed = key_str(keys, "speed").map(atof).unwrap_or(0.0);
         self.wait = key_str(keys, "wait").map(atof).unwrap_or(0.0);
+        self.message = key_str(keys, "message").unwrap_or("").to_string();
         if let Some(v) = eng.ent_mut(id) {
             if v.target.is_empty() {
                 v.target = self.target.clone();
@@ -678,23 +793,47 @@ impl GameEntity for PathCorner {
         }
         true
     }
+
+    fn path_corner(&mut self) -> Option<&mut PathCorner> {
+        Some(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrainState {
+    /// Standing at a corner with nothing scheduled (waiting for a use, or at a dead end).
     Idle,
-    Initializing,
+    /// Moving to the next corner (`SetMoveDone(Wait)`).
     Moving,
+    /// Waiting at a corner for `m_flWait` (`SetThink(Next)`).
     Waiting,
 }
 
-/// Track-following brush train (`func_train`, `CFuncTrain`).
+/// `ShouldToggle(useType, currentState)`.
+pub(crate) fn should_toggle(use_type: UseType, current: bool) -> bool {
+    !(use_type != UseType::Toggle
+        && use_type != UseType::Set
+        && ((current && use_type == UseType::On) || (!current && use_type == UseType::Off)))
+}
+
+/// Track-following brush train (`func_train`, `CFuncTrain`; ReGameDLL `plats.cpp`, mp.dll).
 pub(crate) struct FuncTrain {
+    /// `pev->speed`: replaced by the speed of each corner the train leaves (when not 0).
     speed: f32,
+    initial_speed: f32,
+    /// `pev->target` as the map has it, and as it is now (the target of the next corner).
     initial_target: String,
-    current_target: String,
-    dest: Vec3,
+    target: String,
+    /// `m_pevCurrentTarget`: the corner the train is at or heading for.
+    current: Option<EdictId>,
+    /// `pev->enemy`: the last corner reached, to pop back to when a use stops the train.
+    last: Option<EdictId>,
+    /// `m_flWait`: the wait of the corner the train heads for.
     wait: f32,
+    /// `SF_TRAIN_WAIT_RETRIGGER`.
+    retrigger: bool,
+    activated: bool,
+    sounds: PlatSounds,
     spawn_origin: Vec3,
     state: TrainState,
     /// `pev->dmg` (`CFuncTrain::Spawn` defaults it to 2).
@@ -707,10 +846,15 @@ impl Default for FuncTrain {
     fn default() -> Self {
         Self {
             speed: 100.0,
+            initial_speed: 100.0,
             initial_target: String::new(),
-            current_target: String::new(),
-            dest: Vec3::ZERO,
+            target: String::new(),
+            current: None,
+            last: None,
             wait: 0.0,
+            retrigger: false,
+            activated: false,
+            sounds: PlatSounds::default(),
             spawn_origin: Vec3::ZERO,
             state: TrainState::Idle,
             damage: 2.0,
@@ -720,43 +864,152 @@ impl Default for FuncTrain {
 }
 
 impl FuncTrain {
+    /// `pTarg->pev->origin - (pev->mins + pev->maxs) * 0.5`: where the train's origin sits for
+    /// its center to be on `corner`.
     fn corner_origin(eng: &EngineApi<'_>, train: EdictId, corner: EdictId) -> Option<Vec3> {
         let t = eng.ent(train)?;
         let c = eng.ent(corner)?;
-        let center_offset = (t.mins + t.maxs) * 0.5;
-        Some(c.origin - center_offset)
+        Some(c.origin - (t.mins + t.maxs) * 0.5)
     }
 
-    fn advance_to_next(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
-        if self.current_target.is_empty() {
+    /// `CFuncTrain::Activate`: the train jumps to its first corner; one without a name starts at
+    /// once, a named one waits for a use.
+    fn activate_train(&mut self, eng: &mut EngineApi<'_>, id: EdictId) {
+        if self.activated {
+            return;
+        }
+        self.activated = true;
+        let Some(first) = find_by_targetname(eng, None, &self.initial_target) else {
+            return;
+        };
+        self.target = eng.ent(first).map(|v| v.target.clone()).unwrap_or_default();
+        self.current = Some(first);
+        if let Some(pos) = Self::corner_origin(eng, id, first) {
+            eng.set_origin(id, pos);
+        }
+        let unnamed = eng.ent(id).is_some_and(|v| v.targetname.is_empty());
+        if unnamed {
+            // "not triggered, so start immediately"
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = v.ltime + 0.1;
+            }
+            self.state = TrainState::Waiting;
+        } else {
+            self.retrigger = true;
+        }
+    }
+
+    /// `CFuncTrain::Next`: head for the next corner (its speed is the one of the corner left),
+    /// or stop for good at the end of the path.
+    fn next(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let corner = if self.target.is_empty() {
+            None
+        } else {
+            find_by_targetname(eng, None, &self.target)
+        };
+        let Some(corner) = corner else {
+            self.sounds.stop_moving(eng, id);
+            self.sounds.train_stopped(eng, id);
             self.state = TrainState::Idle;
             if let Some(v) = eng.ent_mut(id) {
                 v.velocity = Vec3::ZERO;
+                v.nextthink = 0.0;
+            }
+            return;
+        };
+        let (next_target, corner_wait, flags) = match eng.private_mut::<Box<dyn GameEntity>>(corner)
+        {
+            Some(e) => {
+                let wait = e.path_corner().map_or(0.0, |c| c.wait);
+                let (t, f) = eng
+                    .ent(corner)
+                    .map(|v| (v.target.clone(), v.spawnflags))
+                    .unwrap_or_default();
+                (t, wait, f)
+            }
+            None => return,
+        };
+        self.target = next_target;
+        self.wait = corner_wait;
+        if let Some(prev) = self.current
+            && let Some(s) = eng.ent(prev).map(|v| v.speed)
+            && s != 0.0
+        {
+            // "don't copy speed from target if it is 0 (uninitialized)"
+            self.speed = s;
+        }
+        self.current = Some(corner);
+        self.last = Some(corner);
+        if flags & SF_CORNER_TELEPORT != 0 {
+            if let Some(pos) = Self::corner_origin(eng, id, corner) {
+                if let Some(v) = eng.ent_mut(id) {
+                    v.effects |= player::EF_NOINTERP;
+                }
+                eng.set_origin(id, pos);
+            }
+            self.wait_at_corner(g, eng, id);
+        } else if let Some(dest) = Self::corner_origin(eng, id, corner) {
+            self.sounds.stop_moving(eng, id);
+            self.sounds.start_moving(eng, id);
+            if let Some(v) = eng.ent_mut(id) {
+                v.effects &= !player::EF_NOINTERP;
+            }
+            self.state = TrainState::Moving;
+            linear_move(eng, id, dest, self.speed);
+        }
+    }
+
+    /// `CFuncTrain::Wait`: the corner's `message` fires, then the train waits for a use or the
+    /// corner's wait before it goes on.
+    fn wait_at_corner(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        let mut corner_retrigger = false;
+        if let Some(corner) = self.current {
+            let flags = eng.ent(corner).map_or(0, |v| v.spawnflags);
+            corner_retrigger = flags & SF_CORNER_WAITFORTRIG != 0;
+            let message = eng
+                .private_mut::<Box<dyn GameEntity>>(corner)
+                .and_then(|e| e.path_corner().map(|c| c.message.clone()))
+                .unwrap_or_default();
+            if !message.is_empty() {
+                crate::targets::fire_targets(
+                    g,
+                    eng,
+                    &message,
+                    Some(id),
+                    Some(id),
+                    UseType::Toggle,
+                    0.0,
+                );
+                if flags & SF_CORNER_FIREONCE != 0
+                    && let Some(c) = eng
+                        .private_mut::<Box<dyn GameEntity>>(corner)
+                        .and_then(|e| e.path_corner())
+                {
+                    c.message.clear();
+                }
+            }
+        }
+        if corner_retrigger || self.retrigger {
+            self.retrigger = true;
+            self.sounds.stop_moving(eng, id);
+            self.sounds.train_stopped(eng, id);
+            self.state = TrainState::Idle;
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = 0.0;
             }
             return;
         }
-        let Some(corner) = find_by_targetname(eng, None, &self.current_target) else {
-            self.state = TrainState::Idle;
-            return;
-        };
-        let Some(dest) = Self::corner_origin(eng, id, corner) else {
-            return;
-        };
-        let (next_target, corner_speed, corner_wait) = eng
-            .private::<Box<dyn GameEntity>>(corner)
-            .and_then(|_| eng.ent(corner))
-            .map(|v| (v.target.clone(), v.speed, 0.0))
-            .unwrap_or_default();
-        let _ = (corner_speed, corner_wait);
-        let corner_wait_flag = eng
-            .ent(corner)
-            .is_some_and(|v| v.spawnflags & SF_CORNER_WAITFORTRIG != 0);
-        // Extract speed/wait stored on PathCorner when present via key fields, or fallback.
-        self.current_target = next_target;
-        self.dest = dest;
-        self.wait = if corner_wait_flag { -1.0 } else { 0.0 };
-        self.state = TrainState::Moving;
-        linear_move(eng, id, dest, self.speed);
+        if self.wait != 0.0 {
+            let wait = self.wait;
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = v.ltime + f64::from(wait);
+            }
+            self.sounds.stop_moving(eng, id);
+            self.sounds.train_stopped(eng, id);
+            self.state = TrainState::Waiting;
+        } else {
+            self.next(g, eng, id);
+        }
     }
 }
 
@@ -769,88 +1022,107 @@ impl GameEntity for FuncTrain {
         let Some(solid) = mover_solid_kind(eng, id) else {
             return false;
         };
-        let parsed_speed = key_str(keys, "speed").map(atof).unwrap_or(100.0);
-        self.speed = if parsed_speed > 0.0 {
+        let parsed_speed = key_str(keys, "speed").map(atof).unwrap_or(0.0);
+        self.speed = if parsed_speed != 0.0 {
             parsed_speed
         } else {
             100.0
         };
+        self.initial_speed = self.speed;
         self.initial_target = key_str(keys, "target").unwrap_or("").to_string();
-        self.current_target = self.initial_target.clone();
+        self.target = self.initial_target.clone();
+        self.sounds = PlatSounds::from_keys(eng, keys);
         let dmg_key = key_str(keys, "dmg").map(atof).unwrap_or(0.0);
         self.damage = if dmg_key == 0.0 { 2.0 } else { dmg_key };
-        let has_name = {
-            let Some(v) = eng.ent_mut(id) else {
-                return false;
-            };
-            self.spawn_origin = v.origin;
-            v.movetype = MOVETYPE_PUSH;
-            v.solid = solid;
-            v.velocity = Vec3::ZERO;
-            if !self.initial_target.is_empty() && v.targetname.is_empty() {
-                v.nextthink = v.ltime + 0.1;
-                self.state = TrainState::Initializing;
-            } else {
-                self.state = TrainState::Idle;
-            }
-            !v.targetname.is_empty()
+        self.activated = false;
+        self.retrigger = false;
+        self.current = None;
+        self.last = None;
+        self.state = TrainState::Idle;
+        let Some(v) = eng.ent_mut(id) else {
+            return false;
         };
-        let _ = has_name;
+        self.spawn_origin = v.origin;
+        v.movetype = MOVETYPE_PUSH;
+        v.solid = if v.spawnflags & SF_TRAIN_PASSABLE != 0 {
+            SOLID_NOT
+        } else {
+            solid
+        };
+        v.velocity = Vec3::ZERO;
+        // `Activate` normally comes with `ServerActivate`; an entity made later (no such
+        // call) activates itself on its first think.
+        if !self.initial_target.is_empty() && v.targetname.is_empty() {
+            v.nextthink = v.ltime + 0.1;
+        }
         eng.link_entity(id, false);
         true
     }
 
+    fn activate(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.activate_train(eng, id);
+    }
+
     fn use_(
         &mut self,
-        _g: &mut GameState,
+        g: &mut GameState,
         eng: &mut EngineApi<'_>,
         id: EdictId,
         _activator: Option<EdictId>,
         _caller: Option<EdictId>,
-        _use_type: UseType,
+        use_type: UseType,
         _value: f32,
     ) {
-        if matches!(self.state, TrainState::Idle | TrainState::Waiting) {
-            if self.current_target == self.initial_target
-                && !self.initial_target.is_empty()
-                && let Some(first) = find_by_targetname(eng, None, &self.initial_target)
-                && let Some(pos) = Self::corner_origin(eng, id, first)
+        if !should_toggle(use_type, self.retrigger) {
+            return;
+        }
+        if self.retrigger {
+            // "Move toward my target"
+            self.retrigger = false;
+            self.next(g, eng, id);
+        } else {
+            self.retrigger = true;
+            // "Pop back to last target if it's available"
+            if let Some(last) = self.last
+                && let Some(name) = eng.ent(last).map(|v| v.targetname.clone())
             {
-                eng.set_origin(id, pos);
-                if let Some(next) = eng.ent(first).map(|v| v.target.clone()) {
-                    self.current_target = next;
-                }
+                self.target = name;
             }
-            self.advance_to_next(eng, id);
+            self.state = TrainState::Idle;
+            if let Some(v) = eng.ent_mut(id) {
+                v.nextthink = 0.0;
+                v.velocity = Vec3::ZERO;
+            }
+            self.sounds.train_stopped(eng, id);
         }
     }
 
-    fn think(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        match self.state {
-            TrainState::Initializing => {
-                if let Some(first) = find_by_targetname(eng, None, &self.initial_target) {
-                    if let Some(pos) = Self::corner_origin(eng, id, first) {
-                        eng.set_origin(id, pos);
-                    }
-                    self.current_target =
-                        eng.ent(first).map(|v| v.target.clone()).unwrap_or_default();
-                    self.advance_to_next(eng, id);
-                } else {
-                    self.state = TrainState::Idle;
-                }
+    fn think(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        if !self.activated {
+            // An entity made after `ServerActivate`: activate, and an unnamed train sets off.
+            self.activate_train(eng, id);
+            if self.state == TrainState::Waiting {
+                self.next(g, eng, id);
             }
+            return;
+        }
+        match self.state {
             TrainState::Moving => {
+                // `LinearMoveDone`: on the spot, then `Wait`.
+                let dest = self
+                    .current
+                    .and_then(|c| Self::corner_origin(eng, id, c));
                 if let Some(v) = eng.ent_mut(id) {
                     v.velocity = Vec3::ZERO;
+                    v.nextthink = 0.0;
                 }
-                eng.set_origin(id, self.dest);
-                if self.wait < 0.0 || self.current_target.is_empty() {
-                    self.state = TrainState::Waiting;
-                } else {
-                    self.advance_to_next(eng, id);
+                if let Some(dest) = dest {
+                    eng.set_origin(id, dest);
                 }
+                self.wait_at_corner(g, eng, id);
             }
-            TrainState::Waiting | TrainState::Idle => {}
+            TrainState::Waiting => self.next(g, eng, id),
+            TrainState::Idle => {}
         }
     }
 
@@ -865,21 +1137,22 @@ impl GameEntity for FuncTrain {
         crate::entity::take_damage_of(g, eng, other, Some(id), Some(id), self.damage, dmg::CRUSH);
     }
 
-    fn restart(&mut self, _g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
-        self.current_target = self.initial_target.clone();
+    fn restart(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId) {
+        self.activated = false;
+        self.retrigger = false;
+        self.current = None;
+        self.last = None;
+        self.speed = self.initial_speed;
+        self.target = self.initial_target.clone();
+        self.state = TrainState::Idle;
         let start = self.spawn_origin;
-        let auto =
-            !self.initial_target.is_empty() && eng.ent(id).is_some_and(|v| v.targetname.is_empty());
         if let Some(v) = eng.ent_mut(id) {
             v.velocity = Vec3::ZERO;
-            v.nextthink = if auto { v.ltime + 0.1 } else { 0.0 };
+            v.nextthink = 0.0;
         }
-        self.state = if auto {
-            TrainState::Initializing
-        } else {
-            TrainState::Idle
-        };
         eng.set_origin(id, start);
+        let _ = g;
+        self.activate_train(eng, id);
     }
 }
 
@@ -1053,6 +1326,8 @@ impl GameEntity for PathTrack {
 }
 
 const SF_TRACK_NOPITCH: u32 = 1 << 0;
+/// `SF_TRACKTRAIN_NOCONTROL`: a player cannot take the controls.
+const SF_TRACKTRAIN_NOCONTROL: u32 = 1 << 1;
 const SF_TRACK_PASSABLE: u32 = 1 << 3;
 const SF_TRACK_FIXED_ORIENTATION: u32 = 1 << 4;
 const GEAR_SPEEDS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -1140,6 +1415,11 @@ impl FuncTrackTrain {
             return;
         }
         let mut ang = crate::intro::vec_to_angles(dir.normalize());
+        // `CFuncTrackTrain::Next`: "The train actually points west" (a model's front is -X).
+        ang.y += 180.0;
+        if ang.y >= 360.0 {
+            ang.y -= 360.0;
+        }
         if v.spawnflags & SF_TRACK_NOPITCH != 0 {
             ang.x = 0.0;
         }
@@ -1215,8 +1495,10 @@ impl GameEntity for FuncTrackTrain {
         "func_tracktrain"
     }
 
+    /// `CFuncTrackTrain::ObjectCaps`: `(CBaseEntity::ObjectCaps() & ~FCAP_ACROSS_TRANSITION) |
+    /// FCAP_DIRECTIONAL_USE`; no use key, the train is driven by its controls.
     fn object_caps(&self) -> i32 {
-        FCAP_ACROSS_TRANSITION | FCAP_IMPULSE_USE
+        FCAP_DIRECTIONAL_USE
     }
 
     fn spawn(&mut self, eng: &mut EngineApi<'_>, id: EdictId, keys: &[(String, String)]) -> bool {
@@ -1271,6 +1553,11 @@ impl GameEntity for FuncTrackTrain {
         if let Some(act) = activator
             && let Some(slot) = player_slot(g, eng, act)
         {
+            // `CFuncTrackTrain::OnControls`: "if (pev->spawnflags & SF_TRACKTRAIN_NOCONTROL)
+            // return FALSE": a player cannot take the controls of such a train.
+            if eng.ent(id).is_some_and(|v| v.spawnflags & SF_TRACKTRAIN_NOCONTROL != 0) {
+                return;
+            }
             self.driver_slot = Some(slot as u8);
             let next_gear = if use_type == UseType::Set && (0.0..=5.0).contains(&value) {
                 value as u8

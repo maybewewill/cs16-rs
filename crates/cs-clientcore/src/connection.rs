@@ -36,8 +36,14 @@ use cs_proto48::messages::{
 use cs_proto48::netchan::{FRAGMENT_C2S_SIZE, NetChan, SplitPacketAssembler};
 use cs_transport::{PacketTransport, PeerAddr};
 
-use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, tokenize};
-use crate::cvars::{CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_USERINFO, ClientCvars};
+use crate::commands::{CommandRegistry, ConsoleCommand, split_lines, stufftext_allowed, tokenize};
+
+/// How deep alias bodies may call aliases before the buffer refuses (loop guard).
+const MAX_ALIAS_DEPTH: u8 = 32;
+use crate::cvars::{
+    CVAR_PRIVILEGED, CVAR_PROTECTED, CVAR_SERVER_ONLY, CVAR_USERINFO, ClientCvars,
+    RETAIL_BUILD_NUMBER,
+};
 use crate::demo::{DemoRecorder, SignonSpool};
 use crate::events::{EventFx, FiredEvent, FxEnv, fev};
 use crate::frames::{ClientFrames, FrameOutcome};
@@ -235,6 +241,13 @@ pub struct Connection<T: PacketTransport> {
     console: VecDeque<String>,
     pending_console: VecDeque<String>,
     shell_commands: VecDeque<ConsoleCommand>,
+    /// The user's aliases (`Cmd_Alias_f` table), lower-case name to body, mirrored by the shell
+    /// with [`set_aliases`](Connection::set_aliases). Aliases run before commands and cvars.
+    aliases: BTreeMap<String, String>,
+    /// The command buffer (`Cbuf`): `(line, privileged, alias depth)`.
+    cbuf: VecDeque<(String, bool, u8)>,
+    /// `wait` was executed: the rest of the buffer runs on the next frame.
+    cbuf_wait: bool,
     view_angle_updates: Vec<ViewAngleUpdate>,
     /// Active `svc_setview` entity override (`Some(ent)` for security cameras / `trigger_camera`,
     /// `None` when viewing the local player).
@@ -282,6 +295,9 @@ impl<T: PacketTransport> Connection<T> {
             cfg,
             cvars,
             commands: CommandRegistry::new(),
+            aliases: BTreeMap::new(),
+            cbuf: VecDeque::new(),
+            cbuf_wait: false,
             userinfo: InfoString::new(),
             state: ConnState::Idle,
             signon_num: 0,
@@ -364,6 +380,9 @@ impl<T: PacketTransport> Connection<T> {
     /// packet when one is due, or one netchan packet when `now` is past the `cl_cmdrate`
     /// interval since the previous one.
     pub fn pump(&mut self, now: f64) {
+        // `Cbuf_Execute` of the new frame: a `wait` of the last one ends here.
+        self.cbuf_wait = false;
+        self.run_cbuf();
         // The clock the prediction stamps new commands with.
         self.predict.set_now(now);
         while let Some((from, data)) = self.transport.recv() {
@@ -643,11 +662,21 @@ impl<T: PacketTransport> Connection<T> {
         self.commands.register(name, flags);
     }
 
+    /// Replaces the alias table (`alias name body`) the command buffer resolves names against.
+    /// Bodies are command text (`"echo hi\n"`); names are case-insensitive.
+    pub fn set_aliases<'a>(&mut self, aliases: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.aliases = aliases
+            .into_iter()
+            .map(|(n, b)| (n.to_ascii_lowercase(), b.to_string()))
+            .collect();
+    }
+
     /// Runs a console line typed by the local user: no filtering.
     pub fn execute_local(&mut self, line: &str) {
         for line in split_lines(line) {
-            self.execute_line(&line, true);
+            self.cbuf.push_back((line, true, 0));
         }
+        self.run_cbuf();
     }
 
     /// Commands the connection does not run itself, in arrival order.
@@ -683,24 +712,70 @@ impl<T: PacketTransport> Connection<T> {
         self.pending_console.push_back(text);
     }
 
-    /// `svc_stufftext`: the text goes through the line splitter and runs unprivileged
-    /// (`Cbuf_AddFilteredText`, executed straight away: Xash runs the buffer before the next
-    /// message, `svc_serverdata` flushes it explicitly).
+    /// `svc_stufftext` (`sub_101AA3E0`): `allow_autoaim` / `allow_shaders` set their cvar, any
+    /// other text must pass [`stufftext_allowed`] or is refused with `Server tried to send
+    /// invalid command`; allowed text joins the command buffer unprivileged and runs straight
+    /// away (up to a `wait`).
     fn stufftext(&mut self, text: &str) {
         if self.cvars.float("cl_trace_stufftext") > 0.0 {
             self.print(format!("Stufftext: {}", text.trim_end_matches('\n')));
         }
+        if let Some(first) = split_lines(text).first().and_then(|l| tokenize(l))
+            && (first.name.eq_ignore_ascii_case("allow_autoaim")
+                || first.name.eq_ignore_ascii_case("allow_shaders"))
+        {
+            if let Some(arg) = first.args.first() {
+                let value = if arg.starts_with('0') { "0" } else { "1" };
+                let name = first.name.to_ascii_lowercase();
+                self.cvars.register(&name, value, 0);
+            }
+            return;
+        }
+        let filter = self.cvars.float("cl_filterstuffcmd");
+        if !stufftext_allowed(text, filter) {
+            self.print(format!(
+                "Server tried to send invalid command:\"{text}\""
+            ));
+            return;
+        }
         for line in split_lines(text) {
-            self.execute_line(&line, false);
+            self.cbuf.push_back((line, false, 0));
+        }
+        self.run_cbuf();
+    }
+
+    /// `Cbuf_Execute`: runs the buffered lines until it is empty or a `wait` defers the rest.
+    fn run_cbuf(&mut self) {
+        while !self.cbuf_wait {
+            let Some((line, privileged, depth)) = self.cbuf.pop_front() else {
+                break;
+            };
+            self.execute_line(&line, privileged, depth);
         }
     }
 
-    /// `Cmd_ExecuteStringWithPrivilegeCheck`: command, then cvar, then the server.
-    fn execute_line(&mut self, line: &str, privileged: bool) {
+    /// `Cmd_ExecuteString`: alias, then command, then cvar, then the server.
+    fn execute_line(&mut self, line: &str, privileged: bool, depth: u8) {
         let Some(cmd) = tokenize(line) else {
             return;
         };
         let filter = self.cvars.float("cl_filterstuffcmd") > 0.0;
+        if let Some(body) = self.aliases.get(&cmd.name.to_ascii_lowercase()).cloned() {
+            // `Cbuf_InsertText`: the body runs before whatever followed the alias. The depth
+            // cap only stops an alias that expands to itself from growing the buffer forever.
+            if depth >= MAX_ALIAS_DEPTH {
+                self.print(format!("Alias \"{}\" nests too deeply", cmd.name));
+                return;
+            }
+            for l in split_lines(&body).into_iter().rev() {
+                self.cbuf.push_front((l, privileged, depth + 1));
+            }
+            return;
+        }
+        if cmd.name.eq_ignore_ascii_case("wait") {
+            self.cbuf_wait = true;
+            return;
+        }
         if self.commands.flags(&cmd.name).is_some() {
             if privileged || self.commands.stufftext_may_run(&cmd.name, filter) {
                 self.run_command(cmd);
@@ -801,17 +876,35 @@ impl<T: PacketTransport> Connection<T> {
         }
     }
 
-    /// What `svc_sendcvarvalue` is answered with (`CL_ParseCvarValue`).
+    /// What `svc_sendcvarvalue` / `svc_sendcvarvalue2` are answered with
+    /// (`CL_ParseCvarValue` / `CL_ParseCvarValue2`, hw.dll `0x101aa830` / `0x101aa8f0`).
+    ///
+    /// Retail looks the name up in the engine-wide cvar list: names of 255 bytes or more and
+    /// unknown names answer `"Bad CVAR request"`, `FCVAR_PRIVILEGED` (0x400) `"CVAR is
+    /// privileged"`, `FCVAR_SERVER` (4) `"CVAR is server-only"`, `FCVAR_PROTECTED` (0x20)
+    /// `"CVAR is protected"` (checked in that order), anything else the current string. The
+    /// connection's own table answers first; every other engine/client.dll cvar the
+    /// standard registry (`cs-cvar`) carries answers with its registration default.
     fn cvar_report(&self, name: &str) -> String {
+        if name.len() >= 255 {
+            return "Bad CVAR request".to_string();
+        }
         if name.eq_ignore_ascii_case("sv_version") {
-            return "1.1.2.2/Stdio,48,10211".to_string();
+            // `"%s,%i,%i"` of version string, protocol 48 and the build number (`0x101d2e5e`).
+            return format!("1.1.2.2/Stdio,48,{RETAIL_BUILD_NUMBER}");
         }
-        match self.cvars.find(name) {
-            Some(c) if c.flags & CVAR_PRIVILEGED != 0 => "CVAR is privileged".to_string(),
-            Some(c) if c.flags & CVAR_PROTECTED != 0 => "CVAR is protected".to_string(),
-            Some(c) => c.value.clone(),
-            None => "Bad CVAR request".to_string(),
+        if let Some(c) = self.cvars.find(name) {
+            return if c.flags & CVAR_PRIVILEGED != 0 {
+                "CVAR is privileged".to_string()
+            } else if c.flags & CVAR_SERVER_ONLY != 0 {
+                "CVAR is server-only".to_string()
+            } else if c.flags & CVAR_PROTECTED != 0 {
+                "CVAR is protected".to_string()
+            } else {
+                c.value.clone()
+            };
         }
+        crate::cvars::engine_cvar_report(name)
     }
 
     // ---- test hooks --------------------------------------------------------------------
@@ -1062,6 +1155,13 @@ impl<T: PacketTransport> Connection<T> {
     /// Installs an HTTP FastDL client used when `sv_downloadurl` provides HTTP locations.
     pub fn set_http_fetcher(&mut self, fetcher: Box<dyn HttpFetcher>) {
         self.http_fetcher = Some(fetcher);
+    }
+
+    /// `httpstop`: stops every HTTP FastDL transfer (they fail and fall back to the server).
+    pub fn http_stop(&mut self) {
+        if let Some(f) = self.http_fetcher.as_mut() {
+            f.stop_all();
+        }
     }
 
     /// Whether a custom spray (`tempdecal.wad`) is set for upload.
@@ -2533,5 +2633,60 @@ mod fx_tests {
         conn.state = ConnState::InGame;
         conn.handle_connectionless(&encode_s2c_badpassword());
         assert_eq!(conn.state, ConnState::InGame);
+    }
+}
+
+#[cfg(test)]
+mod gap_107_tests {
+    use super::*;
+    use cs_transport::LoopbackHub;
+
+    fn connection() -> Connection<cs_transport::LoopbackEndpoint> {
+        let hub = LoopbackHub::new();
+        let cfg = ConnectionConfig::new("t", 1, "0123456789abcdef0123456789abcdef");
+        Connection::new(hub.connect(), PeerAddr::Loopback(0), cfg)
+    }
+
+    #[test]
+    fn gap_107_sv_version_reports_build_10210() {
+        let c = connection();
+        assert_eq!(c.cvar_report("sv_version"), "1.1.2.2/Stdio,48,10210");
+        assert_eq!(c.cvar_report("SV_VERSION"), "1.1.2.2/Stdio,48,10210");
+    }
+
+    #[test]
+    fn gap_107_cmdrate_and_updaterate_defaults_come_from_dll_registration() {
+        // hw.dll: `cl_cmdrate` (0x1031a080) and `cl_updaterate` (0x1031a15c) both register "60".
+        let c = connection();
+        assert_eq!(c.cvar_report("cl_cmdrate"), "60");
+        assert_eq!(c.cvar_report("cl_updaterate"), "60");
+    }
+
+    #[test]
+    fn gap_107_engine_cvars_beyond_the_connection_table_are_answered() {
+        let c = connection();
+        assert!(c.cvars().find("fps_max").is_none());
+        assert_eq!(c.cvar_report("fps_max"), "100");
+        assert_eq!(c.cvar_report("fps_override"), "0");
+        assert_eq!(c.cvar_report("gamma"), "2.2");
+        assert_eq!(c.cvar_report("brightness"), "0.0");
+        assert_eq!(c.cvar_report("no_such_cvar_at_all"), "Bad CVAR request");
+        assert_eq!(c.cvar_report(&"x".repeat(255)), "Bad CVAR request");
+    }
+
+    #[test]
+    fn gap_107_privileged_server_only_and_protected_flags_answer_like_retail() {
+        let mut c = connection();
+        c.cvars.register("t_priv", "1", CVAR_PRIVILEGED);
+        c.cvars.register("t_both", "1", CVAR_PRIVILEGED | CVAR_PROTECTED);
+        c.cvars.register("t_srv", "1", CVAR_SERVER_ONLY | CVAR_PROTECTED);
+        c.cvars.register("t_prot", "1", CVAR_PROTECTED);
+        assert_eq!(c.cvar_report("t_priv"), "CVAR is privileged");
+        assert_eq!(c.cvar_report("t_both"), "CVAR is privileged");
+        assert_eq!(c.cvar_report("t_srv"), "CVAR is server-only");
+        assert_eq!(c.cvar_report("t_prot"), "CVAR is protected");
+        // Engine `sv_*` cvars are `FCVAR_SERVER`; game-DLL `mp_*` cvars do not exist client-side.
+        assert_eq!(c.cvar_report("sv_gravity"), "CVAR is server-only");
+        assert_eq!(c.cvar_report("mp_timelimit"), "Bad CVAR request");
     }
 }

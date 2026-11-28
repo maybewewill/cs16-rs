@@ -4,7 +4,7 @@
 //!
 //! State transitions (`clip`, timers, `punchangle`, `fov`, `weapon_state`, `weaponanim`) run on
 //! every prediction step (including replays so server ack reconciliation stays exact). Visual
-//! and audio emissions (`PredictedWeaponEvent` and dryfire `PredictedSound`) are strictly gated
+//! emissions (`PredictedWeaponEvent`; weapon sounds are server-only, GAP-244) are strictly gated
 //! on `runfuncs && cl_lw` so prediction replays never double-fire effects.
 
 use std::collections::BTreeMap;
@@ -1732,7 +1732,12 @@ fn predict_weapon_step_inner(
     runfuncs: bool,
     cl_lw: bool,
     out_events: &mut Vec<PredictedWeaponEvent>,
-    out_sounds: &mut Vec<PredictedSound>,
+    // GAP-244: retail client.dll (build 10210) plays NO weapon sound locally. Its
+    // `EMIT_SOUND_DYN` is a no-op stub and `weapons/zoom.wav`, `reload1/3.wav` only appear in
+    // `Precache` routines (`dryfire_*` is not in the binary at all), so zoom, dryfire and
+    // shotgun-reload clicks arrive solely as the server's `svc_sound`. Predicting them here
+    // would double-play (t = 0 predicted + t = RTT server). The parameter stays for API shape.
+    _out_sounds: &mut Vec<PredictedSound>,
     out_view_anims: &mut Vec<PredictedViewAnim>,
 ) {
     let emit_fx = runfuncs && cl_lw;
@@ -1934,16 +1939,6 @@ fn predict_weapon_step_inner(
                         };
                     }
                     w.m_fl_next_secondary_attack = 0.3;
-                    if emit_fx {
-                        out_sounds.push(PredictedSound {
-                            channel: 3,
-                            sample: "weapons/zoom.wav".to_string(),
-                            volume: 0.2,
-                            attenuation: 2.4,
-                            flags: 0,
-                            pitch: 100,
-                        });
-                    }
                     return;
                 }
             }
@@ -2053,12 +2048,12 @@ fn predict_weapon_step_inner(
         && no_fire_underwater(wid)
     {
         w.m_fl_next_primary_attack = 0.15;
-        if emit_fx && extra.play_empty_sound {
-            out_sounds.push(dryfire_sound(false));
-            if matches!(spec.kind, WeaponKind::Shotgun { .. }) {
-                // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
-                extra.play_empty_sound = false;
-            }
+        // `CM3/CXM1014::PlayEmptySound` clear the flag after the click.
+        if emit_fx
+            && extra.play_empty_sound
+            && matches!(spec.kind, WeaponKind::Shotgun { .. })
+        {
+            extra.play_empty_sound = false;
         }
         return;
     }
@@ -2161,7 +2156,6 @@ fn predict_weapon_step_inner(
                         emit_view_anim(state, reload_step_anim, 0, emit_fx, out_view_anims);
                     }
                     if emit_fx && attack_edge && extra.play_empty_sound {
-                        out_sounds.push(dryfire_sound(false));
                         extra.play_empty_sound = false;
                     }
                     return;
@@ -2241,9 +2235,6 @@ fn predict_weapon_step_inner(
                 extra.time_since_fire = 0.0;
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                        out_sounds.push(dryfire_sound(true));
-                    }
                     return;
                 }
                 let coeffs = if is_silenced || is_burst {
@@ -2409,9 +2400,6 @@ fn predict_weapon_step_inner(
 
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                        out_sounds.push(dryfire_sound(false));
-                    }
                     return;
                 }
 
@@ -2564,9 +2552,6 @@ fn predict_weapon_step_inner(
                 }
                 if w.m_i_clip <= 0 {
                     w.m_fl_next_primary_attack = 0.2;
-                    if emit_fx && attack_edge && extra.play_empty_sound {
-                        out_sounds.push(dryfire_sound(false));
-                    }
                     return;
                 }
                 w.m_i_clip -= 1;
@@ -2705,23 +2690,6 @@ fn predict_weapon_step_inner(
                         w.m_f_in_special_reload = 2;
                         w.m_fl_time_weapon_idle = insert_time;
                         emit_view_anim(state, 3, 0, emit_fx, out_view_anims);
-                        if emit_fx && wid == weapon_id::XM1014 {
-                            // `DefaultShotgunReload`: `RANDOM_LONG(0, 1) ? sound1 : sound2` on
-                            // `CHAN_ITEM`, volume 1, `ATTN_NORM`, pitch `85 + RANDOM_LONG(0, 31)`.
-                            let sample = if shared_random_long(random_seed, 0, 1) != 0 {
-                                "weapons/reload1.wav"
-                            } else {
-                                "weapons/reload3.wav"
-                            };
-                            out_sounds.push(PredictedSound {
-                                channel: 3,
-                                sample: sample.to_string(),
-                                volume: 1.0,
-                                attenuation: 0.8,
-                                flags: 0,
-                                pitch: 85 + shared_random_long(random_seed.wrapping_add(1), 0, 31),
-                            });
-                        }
                     } else {
                         w.m_f_in_special_reload = 0;
                         w.m_fl_time_weapon_idle = 1.5;
@@ -2868,22 +2836,6 @@ fn apply_kick_back(
     }
 }
 
-fn dryfire_sound(is_pistol: bool) -> PredictedSound {
-    PredictedSound {
-        // `EMIT_SOUND(.., CHAN_WEAPON, "weapons/dryfire_*.wav", 0.8, ATTN_NORM)`.
-        channel: 1,
-        sample: if is_pistol {
-            "weapons/dryfire_pistol.wav".to_string()
-        } else {
-            "weapons/dryfire_rifle.wav".to_string()
-        },
-        volume: 0.8,
-        attenuation: 0.8,
-        flags: 0,
-        pitch: 100,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2977,9 +2929,8 @@ mod tests {
             assert!(ev.is_empty(), "wid {wid} must not fire fully submerged");
             assert_eq!(w.m_i_clip, 10, "wid {wid} keeps its round");
             assert!(w.m_fl_next_primary_attack > 0.1, "wid {wid} waits 0.15s");
-            assert_eq!(snd.len(), 1, "wid {wid} clicks");
-            assert!(snd[0].sample.contains("dryfire"));
-            assert_eq!(snd[0].channel, 1, "dryfire plays on CHAN_WEAPON");
+            // GAP-244: the click is the server's `svc_sound`; the client predicts no sound.
+            assert!(snd.is_empty(), "wid {wid} must not predict the dryfire click");
 
             let (state, ev, _) = gap_114_fire_once(wid, 10, |s| s.waterlevel = 2);
             assert_eq!(ev.len(), 1, "wid {wid} fires when only waist deep");
@@ -3130,24 +3081,28 @@ mod tests {
     }
 
     #[test]
-    fn gap_114_xm1014_shell_insert_plays_the_item_channel_reload_sound() {
+    fn gap_244_xm1014_shell_insert_predicts_no_reload_sound() {
+        // Retail client.dll has no local reload1/3 playback (EMIT_SOUND_DYN is a stub): the
+        // server's svc_sound is the only source, so predicting it would double-play.
         let (mut state, mut extras) = init_weapon_state(weapon_id::XM1014, 3, false);
         let _ = step_cmd(&mut state, &mut extras, IN_RELOAD, 0, 10, 1);
-        let mut found = None;
+        let mut inserted = false;
         for i in 0..200 {
+            let before = state.weapon.weapons[&(weapon_id::XM1014 as u8)].m_f_in_special_reload;
             let (_, snd) = step_cmd(&mut state, &mut extras, 0, 0, 10, 100 + i);
-            if let Some(s) = snd
-                .into_iter()
-                .find(|s| s.sample.starts_with("weapons/reload"))
-            {
-                found = Some(s);
-                break;
-            }
+            let after = state.weapon.weapons[&(weapon_id::XM1014 as u8)].m_f_in_special_reload;
+            inserted |= before == 1 && after == 2;
+            assert!(snd.is_empty(), "no predicted weapon sounds, got {snd:?}");
         }
-        let s = found.expect("XM1014 shell insert sound");
-        assert_eq!(s.channel, 3, "CHAN_ITEM");
-        assert_eq!(s.volume, 1.0);
-        assert!((85..=116).contains(&s.pitch), "pitch {}", s.pitch);
+        assert!(inserted, "the reload state machine still reaches the insert stage");
+    }
+
+    #[test]
+    fn gap_244_awp_zoom_predicts_no_sound_but_changes_fov() {
+        let (mut state, mut extras) = init_weapon_state(weapon_id::AWP, 10, false);
+        let (_, snd) = step_cmd(&mut state, &mut extras, IN_ATTACK2, 0, 10, 1);
+        assert!(snd.is_empty(), "zoom.wav comes from the server only");
+        assert!(state.weapon.fov < DEFAULT_FOV, "fov {}", state.weapon.fov);
     }
 
     #[test]

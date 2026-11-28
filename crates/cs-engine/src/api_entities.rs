@@ -43,6 +43,12 @@ impl EngineApi<'_> {
         self.frametime
     }
 
+    /// Sets the game's `cdAudioTrack` global (`gpGlobals->cdAudioTrack`, `worldspawn` `sounds`),
+    /// which the sign-on sends as the `svc_cdtrack` of every client that joins.
+    pub fn set_cd_audio_track(&mut self, track: i32) {
+        self.world.cd_audio_track = track;
+    }
+
     /// Sets the game's `force_retouch` global. While it is above 0, every physics pass links
     /// every live entity with trigger touching (HLDS `SV_Physics`) and then lowers the value by
     /// 1, so `n` makes the next `n` frames re-find the triggers stationary entities rest in.

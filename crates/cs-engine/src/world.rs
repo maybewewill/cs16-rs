@@ -371,6 +371,9 @@ pub(crate) struct WorldLinks {
     pub(crate) moved_players: Vec<crate::unlag::MovedPlayer>,
     /// The game's `force_retouch` global (see `EngineApi::set_force_retouch`).
     pub(crate) force_retouch: f32,
+    /// The game's `cdAudioTrack` global (`worldspawn` `sounds`), sent to a joining client as
+    /// `svc_cdtrack` twice (hw.dll `0x1020DDB0`).
+    pub(crate) cd_audio_track: i32,
     /// The engine's random numbers (`RandomLong` replacement), restarted with every map's world.
     pub(crate) rng: crate::rng::EngineRng,
     /// Persistent fixed-ring studio hitbox pose cache (`rgStudioCache`), surviving across traces
@@ -399,6 +402,7 @@ impl WorldLinks {
             player_impacts: Vec::new(),
             moved_players: Vec::new(),
             force_retouch: 0.0,
+            cd_audio_track: 0,
             rng: crate::rng::EngineRng::new(),
             studio_cache: Default::default(),
             frame_scratch: crate::frame::FrameScratch::default(),

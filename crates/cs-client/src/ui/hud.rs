@@ -22,7 +22,6 @@ use crate::ui::hud_extras::{
     evaluate_dhud_text_fx, format_hud_text_entry, format_status_bar, typewriter_char_blend,
 };
 use crate::ui::vgui2::{VguiRuntime, VguiTextDrawOpts};
-use crate::view_effects::evaluate_screen_fade;
 
 /// Retail `RGB_REDISH` (255,16,16): colour of the odd `BlinkAcct` flashes.
 pub(crate) const MONEY_BLINK_REDISH: [u8; 3] = [255, 16, 16];
@@ -1388,26 +1387,8 @@ fn draw_cs16_hud_impl(
         );
     }
 
-    // 2. The server's screen fade (flashbang whiteout, death fade, FFADE_MODULATE).
-    if let Some(ev) = evaluate_screen_fade(state.screen_fade.as_ref(), hud.now) {
-        let [r, g, b, a] = ev.rgba;
-        let col = if ev.modulate {
-            Color32::from_rgba_unmultiplied(
-                (r * 160.0) as u8,
-                (g * 160.0) as u8,
-                (b * 160.0) as u8,
-                (a * 220.0) as u8,
-            )
-        } else {
-            Color32::from_rgba_unmultiplied(
-                (r * 255.0) as u8,
-                (g * 255.0) as u8,
-                (b * 255.0) as u8,
-                (a * 255.0) as u8,
-            )
-        };
-        painter.rect_filled(screen, 0.0, col);
-    }
+    // The server's screen fade is the renderer's own full-screen pass (`render/screen_fade.rs`,
+    // retail blend states), so neither `hud_draw 0` nor the egui layer can skip or approximate it.
 
     let scale = if screen.width() < 640.0 { 0.5 } else { 1.0 };
     let num_h = 24.0 * scale;

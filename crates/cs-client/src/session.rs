@@ -383,6 +383,13 @@ impl Session {
         with_conn_mut!(self, c => c.queue_cmd(cmd), else ());
     }
 
+    /// Mirrors the user's `alias` table into the connection's command buffer (stuffed text may
+    /// call an alias; retail resolves aliases before commands).
+    pub fn set_aliases<'a>(&mut self, aliases: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        let pairs: Vec<(&str, &str)> = aliases.into_iter().collect();
+        with_conn_mut!(self, c => c.set_aliases(pairs.iter().copied()), else ());
+    }
+
     pub fn take_shell_commands(&mut self) -> Vec<ConsoleCommand> {
         with_conn_mut!(self, c => c.take_shell_commands(), else Vec::new())
     }
@@ -703,11 +710,16 @@ impl Session {
         }
     }
 
-    /// Returns `movevars.wave_height` from `svc_newmovevars` (or `0.0` if unavailable).
-    pub fn movevars_wave_height(&self) -> f32 {
+    /// `httpstop`: abandons running HTTP FastDL transfers of the active connection.
+    pub fn http_stop(&mut self) {
+        with_conn_mut!(self, c => c.http_stop(), else ());
+    }
+
+    /// Returns `(movevars.zmax, movevars.wave_height)` once `svc_newmovevars` arrived.
+    pub fn movevars_world_range(&self) -> Option<(f32, f32)> {
         match &self.kind {
-            Kind::Demo { player, .. } => player.movevars().map_or(0.0, |m| m.wave_height),
-            _ => with_conn!(self, c => c.movevars().map_or(0.0, |m| m.wave_height), else 0.0),
+            Kind::Demo { player, .. } => player.movevars().map(|m| (m.zmax, m.wave_height)),
+            _ => with_conn!(self, c => c.movevars().map(|m| (m.zmax, m.wave_height)), else None),
         }
     }
 

@@ -432,3 +432,11 @@ https://datatracker.ietf.org/ipr/1914/
 Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
 ```
+
+## HTTPS FastDL (GAP-159)
+
+| Crate | License | Use |
+|---|---|---|
+| `rustls` 0.23 (`ring` provider) | Apache-2.0 OR ISC OR MIT | TLS for `https://` `sv_downloadurl` mirrors (`crates/cs-client/src/http_dl.rs`, native only). |
+| `webpki-roots` 1.x | CDLA-Permissive-2.0 | Mozilla trust anchors for the TLS client (no OpenSSL, no OS trust store). |
+| `rcgen` 0.14 (dev-dependency) | MIT OR Apache-2.0 | Self-signed certificate for the local TLS FastDL regression test. |

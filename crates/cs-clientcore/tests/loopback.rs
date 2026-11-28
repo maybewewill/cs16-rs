@@ -70,7 +70,7 @@ fn connects_to_our_server_over_loopback() {
     let mut hub = LoopbackHub::new();
     let endpoint = hub.connect();
     let mut conn = Connection::new(endpoint, PeerAddr::Loopback(0), config());
-    assert_eq!(conn.cvars().string("cl_cmdrate"), "100");
+    assert_eq!(conn.cvars().string("cl_cmdrate"), "60");
     conn.connect();
 
     let mut now = 0.0;

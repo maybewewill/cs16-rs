@@ -12,6 +12,7 @@ use crate::entity::{
 use crate::menus::atoi;
 use crate::player::{ATTN_NORM, CHAN_VOICE, PITCH_NORM, player_slot};
 use crate::targets::{is_master_triggered, use_targets};
+use crate::doors::LockSounds;
 use crate::world::{atof, brush_model_number, set_movedir};
 
 const SF_BUTTON_DONTMOVE: u32 = 1 << 0;
@@ -30,7 +31,7 @@ const SF_BTARGET_USE: u32 = 1 << 0;
 const SF_BTARGET_ON: u32 = 1 << 1;
 
 /// `ButtonSound(int sound)` (`buttons.cpp`, ReGameDLL_CS).
-fn button_sound(index: i32) -> Option<&'static str> {
+pub(crate) fn button_sound(index: i32) -> Option<&'static str> {
     match index {
         0 => None,
         1 => Some("buttons/button1.wav"),
@@ -104,7 +105,7 @@ pub(crate) struct FuncButton {
     damageable: bool,
     master: String,
     sound: Option<&'static str>,
-    locked_sound: Option<&'static str>,
+    lock: LockSounds,
     touch_only: bool,
     dont_move: bool,
     toggle: bool,
@@ -123,7 +124,7 @@ impl Default for FuncButton {
             damageable: false,
             master: String::new(),
             sound: None,
-            locked_sound: None,
+            lock: LockSounds::default(),
             touch_only: false,
             dont_move: false,
             toggle: false,
@@ -141,12 +142,6 @@ impl FuncButton {
         id: EdictId,
         activator: Option<EdictId>,
     ) {
-        if !is_master_triggered(g, eng, &self.master, activator) {
-            if let Some(s) = self.locked_sound {
-                eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
-            }
-            return;
-        }
         match self.state {
             ButtonState::GoingDown | ButtonState::GoingUp => return,
             ButtonState::Pressed if !self.toggle => return,
@@ -162,9 +157,17 @@ impl FuncButton {
             ButtonState::Ready => {}
         }
 
+        // `CBaseButton::ButtonActivate` (mp.dll `0x1005AEC0`): the button's own sound first,
+        // then a master that says no plays the locked sound (`CHAN_ITEM`, 0.5 s apart) and
+        // stops; otherwise the unlocked sound.
         if let Some(s) = self.sound {
             eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
         }
+        if !is_master_triggered(g, eng, &self.master, activator) {
+            self.lock.play(eng, id, true, true);
+            return;
+        }
+        self.lock.play(eng, id, false, true);
         use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
         crate::kz::on_func_button_press(g, eng, id, activator);
         if self.dont_move || self.pos1 == self.pos2 {
@@ -252,7 +255,7 @@ impl GameEntity for FuncButton {
         let health = key_str(keys, "health").map(atof).unwrap_or(0.0);
         self.master = key_str(keys, "master").unwrap_or("").to_string();
         self.sound = precache_button_sound(eng, keys, "sounds");
-        self.locked_sound = precache_button_sound(eng, keys, "locked_sound");
+        self.lock = LockSounds::from_keys(eng, keys);
         self.speed = if speed > 0.0 { speed } else { 40.0 };
         self.wait = wait;
         self.spawn_health = health;
@@ -391,7 +394,7 @@ pub(crate) struct FuncRotButton {
     damageable: bool,
     master: String,
     sound: Option<&'static str>,
-    locked_sound: Option<&'static str>,
+    lock: LockSounds,
     touch_only: bool,
     toggle: bool,
     state: ButtonState,
@@ -408,7 +411,7 @@ impl Default for FuncRotButton {
             damageable: false,
             master: String::new(),
             sound: None,
-            locked_sound: None,
+            lock: LockSounds::default(),
             touch_only: false,
             toggle: false,
             state: ButtonState::Ready,
@@ -475,7 +478,7 @@ impl GameEntity for FuncRotButton {
         let health = key_str(keys, "health").map(atof).unwrap_or(0.0);
         self.master = key_str(keys, "master").unwrap_or("").to_string();
         self.sound = precache_button_sound(eng, keys, "sounds");
-        self.locked_sound = precache_button_sound(eng, keys, "locked_sound");
+        self.lock = LockSounds::from_keys(eng, keys);
         self.speed = if speed > 0.0 { speed } else { 40.0 };
         self.wait = wait;
         self.spawn_health = health;
@@ -526,17 +529,17 @@ impl GameEntity for FuncRotButton {
         _use_type: UseType,
         _value: f32,
     ) {
-        if !is_master_triggered(g, eng, &self.master, activator) {
-            if let Some(s) = self.locked_sound {
-                eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
-            }
-            return;
-        }
         match self.state {
             ButtonState::Ready => {
+                // `CBaseButton::ButtonActivate`: the button's sound, then the lock sounds.
                 if let Some(s) = self.sound {
                     eng.emit_sound(id, CHAN_VOICE, s, 1.0, ATTN_NORM, PITCH_NORM);
                 }
+                if !is_master_triggered(g, eng, &self.master, activator) {
+                    self.lock.play(eng, id, true, true);
+                    return;
+                }
+                self.lock.play(eng, id, false, true);
                 use_targets(g, eng, id, activator, UseType::Toggle, 0.0);
                 self.move_angles(eng, id, self.angle2, ButtonState::GoingDown);
             }

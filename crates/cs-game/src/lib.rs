@@ -54,6 +54,7 @@ pub mod targets;
 pub mod teams;
 pub mod triggers;
 pub mod vip;
+mod vote;
 mod voice;
 pub mod weapons;
 pub mod world;
@@ -97,8 +98,6 @@ pub struct GameState {
     pub last_t_spawn: Option<EdictId>,
     /// The players, by slot, from `client_put_in_server` to `client_disconnect`.
     pub players: [Option<Player>; MAX_PLAYERS],
-    /// `g_VoiceGameMgr`: who hears whom.
-    pub(crate) voice: voice::VoiceMgr,
     /// The message of the day, the bytes of `motd.txt` (`motdfile`): empty for none. See
     /// [`CsGame::load_motd`].
     pub motd: Vec<u8>,
@@ -132,11 +131,6 @@ pub struct GameState {
     /// (`CBaseDelay::m_flDelay`, `m_iszKillTarget`), by edict: what [`targets::use_targets`]
     /// reads for the entity that is being used up, which is out of its edict at the time.
     pub(crate) delay_keys: std::collections::HashMap<EdictId, targets::DelayKeys>,
-    /// Original classname and keyvalues of live map-spawned entities, so entities removed by
-    /// `killtarget` (e.g. `cs_assault` `spy_dev_mons` buttons) can be restored on `SV_RestartRound`.
-    pub(crate) map_entity_keys: std::collections::HashMap<EdictId, (String, Vec<(String, String)>)>,
-    /// Map entities removed via `killtarget` this round, respawned in [`inventory::clean_up_map`].
-    pub(crate) killed_map_entities: Vec<(String, Vec<(String, String)>)>,
     /// Global `CLocalNav` state (`node_value` CPU budget, FIFO queue, registered hostages).
     pub(crate) hostage_nav: hostage_localnav::LocalNavManager,
     /// `g_iHostageNumber`: 1-based counter incremented as each hostage spawns on the map.
@@ -160,10 +154,15 @@ pub struct GameState {
     /// Active world sounds tracked for `soundent`: origin, `bits_SOUND_*` type, expiry time and
     /// volume (`CSound`).
     pub(crate) world_sounds: Vec<(Vec3, i32, f64, i32)>,
-    /// Active `votemap` selections per player slot (1-based index into `map_cycle.items`).
-    pub(crate) map_votes: [Option<usize>; MAX_PLAYERS],
-    /// Active `vote` kick selections per player slot (target slot index).
-    pub(crate) kick_votes: [Option<u8>; MAX_PLAYERS],
+    /// `CBasePlayer::m_iMapVote` per player slot: the 1-based map-cycle index voted for, 0 none.
+    pub(crate) map_votes: [i32; MAX_PLAYERS],
+    /// `CBasePlayer::m_iVoteKickUserID` per player slot: the `userid` voted to kick, 0 none.
+    pub(crate) kick_votes: [i32; MAX_PLAYERS],
+    /// `CHalfLifeMultiplay::m_iMapVotes[1..=100]`: the votes each map of the cycle was last
+    /// counted with (`CountMapVotes`); index 0 is unused.
+    /// `gDisplayTitle`: `worldspawn` `gametitle` makes the first client data carry `GameTitle`.
+    pub(crate) display_title: bool,
+    pub(crate) map_vote_counts: [i32; vote::MAX_MAP_VOTES + 1],
     /// Recorded practice bullet impacts and wallbang exits (`sv_showimpacts`).
     pub practice_impacts: std::collections::VecDeque<PracticeImpact>,
     /// Per-round `[attacker_slot][victim_slot]` damage ledger for `sv_damage_print`.
@@ -172,6 +171,8 @@ pub struct GameState {
     pub damage_printed: [bool; MAX_PLAYERS],
     /// Built-in KZ checkpoints, map timer leaderboard, and server-side JumpStats.
     pub kz: kz::KzState,
+    /// `CVoiceGameMgr`: bans and voice masks.
+    pub(crate) voice: voice::VoiceMgr,
     /// Optional ABI v2 ReAPI hook receiver installed by a mod host (`None` in vanilla).
     pub(crate) hook_sink: Option<Box<dyn mod_hooks::CsHookSink>>,
     /// Declarative custom weapons registered by mods and per-player active weapon bindings.
@@ -190,7 +191,6 @@ impl GameState {
             last_ct_spawn: None,
             last_t_spawn: None,
             players: std::array::from_fn(|_| None),
-            voice: voice::VoiceMgr::default(),
             motd: Vec::new(),
             num_terrorist_wins: 0,
             num_ct_wins: 0,
@@ -203,8 +203,6 @@ impl GameState {
             rng: 0x2545_f491,
             pm_shared: pm_init(None),
             delay_keys: std::collections::HashMap::new(),
-            map_entity_keys: std::collections::HashMap::new(),
-            killed_map_entities: Vec::new(),
             hostage_nav: hostage_localnav::LocalNavManager::default(),
             next_hostage_number: 0,
             bots: bots::BotManager::default(),
@@ -216,12 +214,15 @@ impl GameState {
             bodyque: Vec::new(),
             bodyque_head: 0,
             world_sounds: Vec::new(),
-            map_votes: [None; MAX_PLAYERS],
-            kick_votes: [None; MAX_PLAYERS],
+            map_votes: [0; MAX_PLAYERS],
+            kick_votes: [0; MAX_PLAYERS],
+            display_title: false,
+            map_vote_counts: [0; vote::MAX_MAP_VOTES + 1],
             practice_impacts: std::collections::VecDeque::new(),
             round_damage: [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS],
             damage_printed: [false; MAX_PLAYERS],
             kz: kz::KzState::default(),
+            voice: voice::VoiceMgr::default(),
             hook_sink: None,
             custom_weapons: mod_hooks::CustomWeaponRegistry::default(),
             #[cfg(feature = "test-hooks")]
@@ -242,8 +243,6 @@ impl GameState {
         self.num_ct_wins = 0;
         self.rules = rules::Rules::default();
         self.delay_keys.clear();
-        self.map_entity_keys.clear();
-        self.killed_map_entities.clear();
         self.map_info = None;
         self.hostage_nav.reset();
         self.next_hostage_number = 0;
@@ -255,8 +254,9 @@ impl GameState {
         self.bodyque.clear();
         self.bodyque_head = 0;
         self.world_sounds.clear();
-        self.map_votes = [None; MAX_PLAYERS];
-        self.kick_votes = [None; MAX_PLAYERS];
+        self.map_votes = [0; MAX_PLAYERS];
+        self.kick_votes = [0; MAX_PLAYERS];
+        self.map_vote_counts = [0; vote::MAX_MAP_VOTES + 1];
         self.practice_impacts.clear();
         self.round_damage = [[RoundDamageEntry::default(); MAX_PLAYERS]; MAX_PLAYERS];
         self.damage_printed = [false; MAX_PLAYERS];
@@ -888,6 +888,29 @@ impl CsGame {
         }
     }
 
+    /// Starts a progress bar of `seconds` on the player of `slot` (`SetProgressBarTime`) and
+    /// puts the night vision goggles of the player on or off. For tests only (cargo feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_progress_bar(&mut self, eng: &mut EngineApi<'_>, slot: u8, seconds: i32) {
+        player::set_progress_bar_time(&mut self.state, eng, slot, seconds);
+    }
+
+    /// See [`Self::test_set_progress_bar`].
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn test_set_night_vision_on(&mut self, slot: u8, on: bool) {
+        if let Some(p) = self
+            .state
+            .players
+            .get_mut(usize::from(slot))
+            .and_then(Option::as_mut)
+        {
+            p.night_vision_on = on;
+        }
+    }
+
     /// The live world sounds (`CSoundEnt`): origin, type, expiry time and volume. For tests only
     /// (cargo feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
@@ -1243,11 +1266,6 @@ impl GameDll for CsGame {
         if entity.is_delay() {
             targets::note_keys(&mut self.state, id, keys);
         }
-        if classname != "worldspawn" {
-            self.state
-                .map_entity_keys
-                .insert(id, (classname.to_string(), keys.to_vec()));
-        }
         attach(eng, id, entity);
         if classname == "hostage_entity" || classname == "monster_scientist" {
             self.state.next_hostage_number = self.state.next_hostage_number.saturating_add(1);
@@ -1262,6 +1280,14 @@ impl GameDll for CsGame {
         }
         if classname == "worldspawn" {
             world::precache_briefing(eng, &self.state.briefings);
+            self.state
+                .rules
+                .init_allow_spectators(eng.cvar_f32("allow_spectators"));
+            self.state.display_title =
+                eng.ent(id).is_some_and(|v| v.spawnflags & world::SF_WORLD_TITLE != 0);
+            if let Some((_, title)) = keys.iter().find(|(k, _)| k == "chaptertitle") {
+                env::spawn_chapter_title(&mut self.state, eng, title);
+            }
         }
         match classname {
             "env_fog" => {

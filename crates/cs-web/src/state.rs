@@ -154,6 +154,10 @@ pub enum WebAudioEvent {
         volume: f32,
     },
     SetMusicVolume(f32),
+    /// `mp3 pause` / `cd pause`.
+    PauseMusic,
+    /// `mp3 resume` / `cd resume`.
+    ResumeMusic,
     StopMusic,
     VoicePcm {
         speaker: u8,
@@ -264,6 +268,8 @@ pub struct WebClientState {
     pub storage: Box<dyn ConfigStorage>,
     pub cvars: CVarRegistry,
     pub camera: Camera,
+    /// `CAM_Think` state (`thirdperson` / `firstperson`), shared with the native shell.
+    pub third_cam: cs_clientcore::camera::CameraState,
     pub input: WebInputState,
     pub egui_bridge: WebEguiBridge,
     pub view: ViewBuilder,
@@ -373,6 +379,7 @@ impl WebClientState {
             storage,
             cvars,
             camera: Camera::default(),
+            third_cam: cs_clientcore::camera::CameraState::default(),
             input: WebInputState::new(),
             egui_bridge: WebEguiBridge::default(),
             view: ViewBuilder::new(),
@@ -918,6 +925,12 @@ impl WebClientState {
             .iter()
             .map(|&name| (name, self.cvars.get_str(name).to_string()))
             .collect();
+        // Stuffed text resolves the user's aliases before commands (`alias` / `+alias`).
+        let aliases: Vec<(String, String)> = self
+            .cvars
+            .alias_pairs()
+            .map(|(n, b)| (n.to_string(), b.to_string()))
+            .collect();
 
         match &mut self.session {
             SessionMode::Idle => {}
@@ -926,6 +939,7 @@ impl WebClientState {
                     let _ = game.console(&format!("{k} {v}"));
                 }
                 let conn = game.connection_mut();
+                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
                     conn.set_cvar(k, v);
                 }
@@ -936,6 +950,7 @@ impl WebClientState {
                 }
             }
             SessionMode::Remote { conn, .. } => {
+                conn.set_aliases(aliases.iter().map(|(n, b)| (n.as_str(), b.as_str())));
                 for (k, v) in &userinfo_pairs {
                     conn.set_cvar(k, v);
                 }
@@ -995,6 +1010,18 @@ impl WebClientState {
         self.next_static_anon_chan = 128;
         self.queued_audio.push(WebAudioEvent::StopAll);
         self.was_modal_open = self.any_modal_open();
+    }
+
+    /// Returns `(movevars.zmax, movevars.wave_height)` once `svc_newmovevars` arrived.
+    pub fn movevars_world_range(&self) -> Option<(f32, f32)> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game
+                .connection()
+                .movevars()
+                .map(|m| (m.zmax, m.wave_height)),
+            SessionMode::Remote { conn, .. } => conn.movevars().map(|m| (m.zmax, m.wave_height)),
+        }
     }
 
     /// Returns `movevars.wave_height` from the active session's `svc_newmovevars` (or `0.0`).
@@ -1124,6 +1151,15 @@ impl WebClientState {
     }
 
     /// Returns current session time in seconds (`game.time() + pending` or remote `now`).
+    /// The engine `ScreenFade` the server last sent (drawn by the renderer's own pass).
+    pub fn screen_fade(&self) -> Option<cs_clientcore::hud::ScreenFade> {
+        match &self.session {
+            SessionMode::Idle => None,
+            SessionMode::Local { game, .. } => game.connection().fx().hud.screen_fade,
+            SessionMode::Remote { conn, .. } => conn.fx().hud.screen_fade,
+        }
+    }
+
     pub fn session_time(&self) -> f64 {
         match &self.session {
             SessionMode::Idle => 0.0,
@@ -1865,6 +1901,11 @@ impl WebClientState {
                     EngineAction::BotKick => self.server_console("bot_kick"),
                     EngineAction::Mp3Command(args) => self.music.handle_mp3_command(&args),
                     EngineAction::CdCommand(args) => self.music.handle_cd_command(&args),
+                    EngineAction::HttpStop => match &mut self.session {
+                        SessionMode::Idle => {}
+                        SessionMode::Local { game, .. } => game.connection_mut().http_stop(),
+                        SessionMode::Remote { conn, .. } => conn.http_stop(),
+                    },
                     EngineAction::PlaySound { sample, volume } => {
                         let norm = normalize_sound_path(&sample);
                         let master = self.master_volume();
@@ -2138,7 +2179,31 @@ impl WebClientState {
             SessionMode::Remote { conn, .. } => conn.frames().settings.interp,
         };
         let right_hand = self.cvars.get_bool("cl_righthand");
-        let draw_viewmodel = self.cvars.get_bool("r_drawviewmodel");
+        let in_intermission = match &self.session {
+            SessionMode::Idle => false,
+            SessionMode::Local { game, .. } => game.connection().fx().hud.intermission,
+            SessionMode::Remote { conn, .. } => conn.fx().hud.intermission,
+        };
+        // `V_CalcIntermissionRefdef` clears the view model during the intermission.
+        let draw_viewmodel = self.cvars.get_bool("r_drawviewmodel") && !in_intermission;
+        // `CAM_Think` (client.dll 0x10059cd0): `thirdperson` is refused with more than one slot.
+        let max_clients = match &self.session {
+            SessionMode::Idle => 0,
+            SessionMode::Local { game, .. } => {
+                game.connection().server_info().map_or(0, |i| u32::from(i.max_clients))
+            }
+            SessionMode::Remote { conn, .. } => {
+                conn.server_info().map_or(0, |i| u32::from(i.max_clients))
+            }
+        };
+        let cam_view = [self.camera.pitch_deg, self.camera.yaw_deg, 0.0];
+        let held_actions = &self.input.actions;
+        self.third_cam.think_with_registry(
+            &mut self.cvars,
+            |n| held_actions.contains(n),
+            max_clients,
+            cam_view,
+        );
 
         let pending_cmds = std::mem::take(&mut self.input.pending_commands);
         for cmd in pending_cmds {
@@ -2284,6 +2349,7 @@ impl WebClientState {
             frametime: dt,
             right_hand,
             draw_viewmodel,
+            third_person: self.third_cam.third_person,
             default_fov,
             viewmodel_fov: self.cvars.get_f32("viewmodel_fov").clamp(50.0, 120.0),
             cl_bob: self.cvars.get_f32("cl_bob"),
@@ -3148,6 +3214,8 @@ impl WebClientState {
                 MusicCommand::SetVolume(vol) => {
                     self.queued_audio.push(WebAudioEvent::SetMusicVolume(vol));
                 }
+                MusicCommand::Pause => self.queued_audio.push(WebAudioEvent::PauseMusic),
+                MusicCommand::Resume => self.queued_audio.push(WebAudioEvent::ResumeMusic),
                 MusicCommand::Stop => self.queued_audio.push(WebAudioEvent::StopMusic),
             }
         }

@@ -148,7 +148,7 @@ impl FxWorld for MapFxWorld {
             .vfs
             .as_ref()
             .and_then(|vfs| GoldSrcSprite::load(vfs, &path).ok())
-            .map_or(1, |s| s.frames.len().max(1) as u32);
+            .map_or(1, |s| s.entries.len().max(1) as u32);
         self.frames.borrow_mut().insert(path, count);
         count
     }
@@ -199,6 +199,8 @@ pub struct ViewInputs {
     pub right_hand: bool,
     /// `r_drawviewmodel`.
     pub draw_viewmodel: bool,
+    /// `CL_IsThirdPerson`: the camera is behind the player, who is drawn (with the `p_` weapon).
+    pub third_person: bool,
     /// The fov when the server does not send one.
     pub default_fov: f32,
     pub viewmodel_fov: f32,
@@ -241,6 +243,7 @@ impl Default for ViewInputs {
             frametime: 0.016,
             right_hand: true,
             draw_viewmodel: true,
+            third_person: false,
             default_fov: 90.0,
             viewmodel_fov: 90.0,
             cl_bob: 0.01,
@@ -308,8 +311,10 @@ pub struct FrameView {
     pub fov: f32,
     pub bob: f32,
     pub roll_deg: f32,
-    pub shake_angles: Vec3,
-    pub shake_z: f32,
+    /// `pfnApplyShake`: added to the view origin.
+    pub shake_origin: Vec3,
+    /// `pfnApplyShake`: added to the view roll (degrees).
+    pub shake_roll: f32,
     pub viewmodel_lag: Vec3,
     pub underwater_tint: Option<[f32; 4]>,
     pub underwater_fov_delta: f32,
@@ -368,8 +373,8 @@ impl Default for FrameView {
             fov: 90.0,
             bob: 0.0,
             roll_deg: 0.0,
-            shake_angles: Vec3::ZERO,
-            shake_z: 0.0,
+            shake_origin: Vec3::ZERO,
+            shake_roll: 0.0,
             viewmodel_lag: Vec3::ZERO,
             underwater_tint: None,
             underwater_fov_delta: 0.0,
@@ -2241,10 +2246,11 @@ impl ViewBuilder {
                 if Some(e.number) == non_local_view_ent {
                     continue;
                 }
-            } else if e.local_player
-                || Some(e.number) == local_number
-                || (obs_in_eye && e.number == u16::from(observed_target))
-            {
+            } else if own_entity_hidden(
+                inputs.third_person,
+                e.local_player || Some(e.number) == local_number,
+                obs_in_eye && e.number == u16::from(observed_target),
+            ) {
                 continue;
             }
             let eff = e.state.effects;
@@ -2567,7 +2573,7 @@ impl ViewBuilder {
                 inputs.cl_rollspeed,
             )
         };
-        let (shake_angles, shake_z) = calc_screen_shake(fx.hud.screen_shake.as_ref(), now);
+        let (shake_origin, shake_roll) = calc_screen_shake(&fx.hud.screen_shake);
         let viewmodel_lag = if using_view_entity {
             Vec3::ZERO
         } else {
@@ -2582,8 +2588,8 @@ impl ViewBuilder {
         out.fov = fov;
         out.bob = bob;
         out.roll_deg = roll_deg;
-        out.shake_angles = shake_angles;
-        out.shake_z = shake_z;
+        out.shake_origin = shake_origin;
+        out.shake_roll = shake_roll;
         out.viewmodel_lag = viewmodel_lag;
         out.underwater_tint = underwater_tint;
         out.underwater_fov_delta = underwater_fov_delta;
@@ -4081,6 +4087,7 @@ impl ViewBuilder {
         // Hide the viewmodel at sniper scope zoom tiers (<= 40 deg), keeping AUG/SG552 (55 deg).
         if !alive
             || !inputs.draw_viewmodel
+            || inputs.third_person
             || viewmodel_index <= 0
             || fov <= 40.0
             || self.vm_path_scratch.is_empty()
@@ -4146,6 +4153,12 @@ fn is_shadow_eligible(
     is_hostage && !(e.state.solid == 0 && e.state.movetype != 0)
 }
 
+/// The engine draws the local player's own model only while `CL_IsThirdPerson` (client.dll
+/// `0x1005a390`) is true; the observed player of `OBS_IN_EYE` is never drawn.
+fn own_entity_hidden(third_person: bool, is_local: bool, observed_in_eye: bool) -> bool {
+    (!third_person && is_local) || observed_in_eye
+}
+
 fn surface_material_to_char(mat: SurfaceMaterial) -> u8 {
     match mat {
         SurfaceMaterial::Metal => CHAR_TEX_METAL,
@@ -4204,6 +4217,14 @@ mod tests {
 ");
         rec.record_svc_packet(2.0, false, pw.as_slice(), DemoNetMsgInfo::default(), [2; 7]);
         rec.finish().unwrap()
+    }
+
+    #[test]
+    fn gap_156_third_person_draws_the_local_player_model() {
+        assert!(own_entity_hidden(false, true, false));
+        assert!(!own_entity_hidden(true, true, false));
+        assert!(!own_entity_hidden(false, false, false));
+        assert!(own_entity_hidden(true, false, true));
     }
 
     #[test]
@@ -6201,6 +6222,114 @@ mod tests {
     }
 
     #[test]
+    fn gap_149_entity_animation_follows_cl_time_when_paused_or_scaled_not_the_wall_clock() {
+        use cs_clientcore::PrecacheEntry;
+        use cs_clientcore::entities::Latched;
+        use cs_clientcore::interp::{EmitResult, VisibleEntity};
+        use cs_proto48::delta::GoldSrcEntityState;
+
+        // (scene clock, crossfade weight, studio frame) for a remote player built with the given
+        // local wall clock (`inputs.now`) and server `cl_time`.
+        let sample = |wall_now: f64, cl_time: f32| -> (f32, f32, f32) {
+            let mut builder = ViewBuilder::new();
+            let mut precache = PrecacheTables::default();
+            precache.models.insert(
+                2,
+                PrecacheEntry {
+                    name: "models/player/urban/urban.mdl".into(),
+                    download_size: 0,
+                    flags: 0,
+                },
+            );
+            builder.vm_seq_cache.insert(
+                "models/player/urban/urban.mdl".to_string(),
+                (0..=10)
+                    .map(|i| CachedSeqMeta {
+                        fps: 30.0,
+                        num_frames: if i == 2 { 41 } else { 31 },
+                        num_blends: 1,
+                        looping: false,
+                        linearmovement: Vec3::ZERO,
+                        events: Vec::new(),
+                    })
+                    .collect(),
+            );
+            let remote = VisibleEntity {
+                number: 4,
+                kind: EntityKind::Player,
+                model: CoreModelKind::Studio,
+                modelindex: 2,
+                origin: Vec3::new(120.0, 0.0, 0.0),
+                angles: Vec3::ZERO,
+                frame: 0.0,
+                sequence: 5,
+                rendermode: 0,
+                renderamt: 255,
+                renderfx: 0,
+                rendercolor: [255, 255, 255],
+                local_player: false,
+                studio_lerp: true,
+                latched: Latched {
+                    prevsequence: 2,
+                    prevframe: 128.0,
+                    sequencetime: 500.0,
+                    ..Default::default()
+                },
+                state: GoldSrcEntityState {
+                    animtime: 500.0,
+                    framerate: 1.0,
+                    gaitsequence: 0,
+                    ..Default::default()
+                },
+            };
+            let mut inp = inputs(wall_now);
+            inp.cl_time = Some(cl_time);
+            let mut fx = ClientEffects::default();
+            let (fv, _) = builder.build_parts(
+                &precache,
+                &mut fx,
+                &BTreeMap::new(),
+                None,
+                Some(0),
+                None,
+                EmitResult {
+                    entities: vec![remote],
+                    ..Default::default()
+                },
+                Vec::new(),
+                Vec3::ZERO,
+                &inp,
+            );
+            let ent = fv.scene.entities.iter().find(|e| e.index == 4).expect("remote player");
+            let weight = ent.prev_sequence.map_or(0.0, |(_, _, w)| w);
+            let frame = studio_frame(
+                ent.frame,
+                ent.animtime,
+                ent.framerate,
+                fv.scene.time,
+                30.0,
+                31,
+                false,
+            );
+            (fv.scene.time, weight, frame)
+        };
+
+        // Paused game: cl_time frozen while the wall clock runs on -> nothing moves.
+        let a = sample(2.0, 500.04);
+        let b = sample(40_000.0, 500.04);
+        assert!((a.0 - 500.04).abs() < 1e-4 && a.0 == b.0, "scene clock is cl_time: {a:?} {b:?}");
+        assert_eq!((a.1, a.2), (b.1, b.2), "wall clock must not move the animation");
+
+        // Half-speed game: 0.04 s of cl_time passes while 0.08 s of wall time does.
+        let t0 = sample(2.0, 500.0);
+        let slow = sample(2.08, 500.04);
+        let fast = sample(2.08, 500.08);
+        assert!((slow.2 - t0.2 - 1.2).abs() < 1e-3, "0.04 s cl_time = 1.2 frames: {t0:?} {slow:?}");
+        assert!((fast.2 - slow.2 - 1.2).abs() < 1e-3, "frames follow cl_time deltas: {slow:?} {fast:?}");
+        assert!(slow.1 < t0.1 && fast.1 < slow.1, "crossfade weight falls with cl_time: {t0:?} {slow:?} {fast:?}");
+    }
+
+    #[test]
     fn nine_blend_keeps_neutral_controllers_and_zero_gait_centers_yaw_blend() {
         use cs_clientcore::PrecacheEntry;
         use cs_clientcore::interp::VisibleEntity;
@@ -7096,6 +7225,30 @@ mod gap_141_conveyor_tests {
         off.entity_velocity = Vec3::new(200.0, 0.0, 50.0);
         studio_estimate_gait(&mut off, Vec3::new(20.0, 0.0, 0.0), 0.0, 0.05);
         assert!((off.gait_movement - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gap_149_cl_gaitestimation_defaults_on_and_switches_the_gait_source() {
+        // Retail `hw.dll` registers `cl_gaitestimation` "1" (no flags).
+        assert_eq!(
+            cs_cvar::CVarRegistry::new_with_defaults().get_f32("cl_gaitestimation"),
+            1.0
+        );
+        let mut client = cs_clientcore::ClientCvars::new();
+        assert_eq!(client.float("cl_gaitestimation"), 1.0);
+        client.set("cl_gaitestimation", "0");
+        assert_eq!(client.float("cl_gaitestimation"), 0.0);
+
+        // The flag the view builder derives from it picks origin deltas or server velocity.
+        let step = |estimate: bool| {
+            let mut gait = PlayerGaitState::new(Vec3::ZERO, 0.0, 0.0, 1);
+            gait.estimate_from_origin = estimate;
+            gait.entity_velocity = Vec3::new(0.0, 100.0, 0.0);
+            studio_estimate_gait(&mut gait, Vec3::new(8.0, 0.0, 0.0), 0.0, 0.05);
+            gait.gait_movement
+        };
+        assert!(step(true) > 7.0, "origin delta: {}", step(true));
+        assert!((step(false) - 5.0).abs() < 1e-3, "velocity * dt: {}", step(false));
     }
 
     #[test]
