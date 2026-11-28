@@ -618,6 +618,10 @@ impl GameEntity for Hostage {
         true
     }
 
+    fn classify(&self) -> i32 {
+        crate::entity::CLASS_HUMAN_PASSIVE
+    }
+
     fn set_hostage_index(&mut self, idx: u8) {
         self.index = idx;
     }
