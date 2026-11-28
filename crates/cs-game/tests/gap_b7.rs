@@ -24,13 +24,15 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{
-    Bench, command, discover, enter, entity, join, map_named, run_cmd, spawns, stub_spawns,
+    Bench, command, discover, enter, entity, join, map_named, run_cmd, spawn_at, spawns,
+    stub_spawns,
 };
+use cs_assets::bsp::{BspMap, BspModel, ClipNode, Entity, Leaf, LightmapAtlas, Node, Plane};
 use cs_assets::nav::{
     HidingSpot, HidingSpotFlags, NavArea, NavAttribute, NavDir, NavFile, SpotEncounter, SpotOrder,
 };
 use cs_bot::nav_mesh::NavMesh;
-use cs_engine::collision::CONTENTS_WATER;
+use cs_engine::collision::{CONTENTS_EMPTY, CONTENTS_SOLID, CONTENTS_WATER};
 use cs_engine::consts::{
     EF_MUZZLEFLASH, EF_NODRAW, FL_ONGROUND, FL_SPECTATOR, SOLID_NOT, SOLID_TRIGGER,
 };
@@ -47,7 +49,7 @@ use cs_proto48::delta::{GoldSrcEntityState, GoldSrcUserCmd};
 use cs_proto48::messages::SvcMessage;
 use cs_proto48::tempent::te;
 use cs_proto48::usermsg::CsUserMsg;
-use cs_sim::pm::consts::{IN_ATTACK, IN_ATTACK2};
+use cs_sim::pm::consts::{IN_ATTACK, IN_ATTACK2, IN_BACK};
 use cs_vfs::Vfs;
 use glam::Vec3;
 
@@ -890,10 +892,26 @@ fn gap_082_knife_uses_flesh_sound_on_hostage_and_fire_bullets_underwater_bubbles
         "underwater FireBullets must emit TE_BUBBLETRAIL"
     );
 
-    // FireBullets3 starting inside deep world solid (`all_solid` / `start_solid`): breaks cleanly.
+    // FireBullets3 solid-break guard (`bullets.rs:547-549`):
+    // Enable `sv_cheats 1` + `sv_showimpacts 1` to assert impact counts directly:
+    // (a) Starting inside deep world solid (`all_solid` / `start_solid` on step 0): breaks
+    //     immediately with 0 recorded impacts (without the guard, records 3 impacts).
+    // (b) Firing from empty air into thick solid ground (`step > 0` `start_solid`): records
+    //     only the single surface impact, then breaks when the penetrated origin lands inside
+    //     solid earth (without the guard, penetrates repeatedly inside solid).
     b_az.run(|game, eng| {
+        eng.set_cvar("sv_cheats", "1");
+        eng.set_cvar("sv_showimpacts", "1");
+
+        // (a) Inside deep solid: 0 impacts.
         let solid_pt = Vec3::new(3500.0, 3500.0, 3500.0);
-        let bullet = Bullet {
+        assert_eq!(
+            eng.point_contents_ents(solid_pt),
+            CONTENTS_SOLID,
+            "test point must lie inside world CONTENTS_SOLID"
+        );
+        game.state_mut().practice_impacts.clear();
+        let bullet_solid = Bullet {
             src: solid_pt,
             dir: Vec3::X,
             spread: 0.0,
@@ -905,7 +923,57 @@ fn gap_082_knife_uses_flesh_sound_on_hostage_and_fire_bullets_underwater_bubbles
             pistol: false,
             shared_rand: 0,
         };
-        let _ = game.test_fire_bullets3(eng, 0, Some(WeaponId::Ak47), Vec3::ZERO, &bullet);
+        let _ = game.test_fire_bullets3(eng, 0, Some(WeaponId::Ak47), Vec3::ZERO, &bullet_solid);
+        assert!(
+            game.state().practice_impacts.is_empty(),
+            "FireBullets3 starting inside solid must break on step 0 with 0 impacts, got {:?}",
+            game.state().practice_impacts
+        );
+
+        // (b) Empty air straight down into thick solid floor: exactly 1 surface impact, then
+        //     step 1 enters solid earth (39 u below entry) and breaks cleanly.
+        let spawn_origin = eng
+            .find_by_classname(None, "info_player_start")
+            .and_then(|id| eng.ent(id))
+            .map(|v| v.origin)
+            .expect("de_aztec CT spawn");
+        assert_eq!(
+            eng.point_contents_ents(spawn_origin),
+            CONTENTS_EMPTY,
+            "spawn point must be in CONTENTS_EMPTY"
+        );
+        game.state_mut().practice_impacts.clear();
+        let bullet_floor = Bullet {
+            src: spawn_origin,
+            dir: -Vec3::Z,
+            spread: 0.0,
+            distance: 8192.0,
+            penetration: 3,
+            kind: BulletType::Player762mm,
+            damage: 36,
+            range_modifier: 0.98,
+            pistol: false,
+            shared_rand: 0,
+        };
+        let _ = game.test_fire_bullets3(
+            eng,
+            0,
+            Some(WeaponId::Ak47),
+            Vec3::new(90.0, 0.0, 0.0),
+            &bullet_floor,
+        );
+        assert_eq!(
+            game.state().practice_impacts.len(),
+            1,
+            "FireBullets3 hitting thick solid floor must break at step 1 (1 impact, not 2-3), got {:?}",
+            game.state().practice_impacts
+        );
+        let floor_hit = game.state().practice_impacts[0].origin;
+        assert_eq!(
+            eng.point_contents_ents(floor_hit - Vec3::Z * 39.0),
+            CONTENTS_SOLID,
+            "step 1 penetrated origin must lie inside thick world solid"
+        );
     });
 }
 
@@ -964,12 +1032,141 @@ fn test_nav_mesh() -> NavMesh {
     })
 }
 
+fn minimal_bsp_raw() -> Vec<u8> {
+    let mut raw = vec![0u8; 4 + 15 * 8];
+    raw[..4].copy_from_slice(&30i32.to_le_bytes());
+    raw
+}
+
+/// Real flat floor BSP (`z < 0` solid across all 4 hulls) so bots stand and steer normally.
+fn floor_bsp(name: &str, entities: Vec<Entity>) -> ServerMap {
+    let leaf = |contents: i32| Leaf {
+        contents,
+        vis_offset: -1,
+        mins: [0; 3],
+        maxs: [0; 3],
+        first_mark_surface: 0,
+        num_mark_surfaces: 0,
+        ambient_levels: [0; 4],
+    };
+    let planes = vec![
+        Plane {
+            normal: Vec3::Z,
+            dist: 0.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 36.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 32.0,
+            plane_type: 2,
+        },
+        Plane {
+            normal: Vec3::Z,
+            dist: 18.0,
+            plane_type: 2,
+        },
+    ];
+    let nodes = vec![
+        Node {
+            plane: 0,
+            children: [-2, -1],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        },
+        Node {
+            plane: 0,
+            children: [-2, -1],
+            mins: [0; 3],
+            maxs: [0; 3],
+            first_face: 0,
+            num_faces: 0,
+        },
+    ];
+    let clipnodes = vec![
+        ClipNode {
+            plane: 1,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 2,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 3,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+        ClipNode {
+            plane: 3,
+            children: [CONTENTS_EMPTY as i16, CONTENTS_SOLID as i16],
+        },
+    ];
+    let leafs = vec![leaf(CONTENTS_SOLID), leaf(CONTENTS_EMPTY)];
+    let models = vec![BspModel {
+        mins: Vec3::new(-4096.0, -4096.0, -64.0),
+        maxs: Vec3::new(4096.0, 4096.0, 4096.0),
+        origin: Vec3::ZERO,
+        head_nodes: [0, 0, 1, 2],
+        vis_leafs: 1,
+        first_face: 0,
+        num_faces: 0,
+    }];
+    let bsp = BspMap {
+        name: name.into(),
+        skyname: String::new(),
+        entities,
+        spawns: Vec::new(),
+        hostage_spawns: Vec::new(),
+        brush_entities: Vec::new(),
+        planes,
+        vertices_raw: Vec::new(),
+        visibility: Vec::new(),
+        nodes,
+        texinfos: Vec::new(),
+        faces: Vec::new(),
+        lighting: Vec::new(),
+        clipnodes,
+        leafs,
+        mark_surfaces: Vec::new(),
+        edges: Vec::new(),
+        surf_edges: Vec::new(),
+        models,
+        textures: Vec::new(),
+        lightmap_atlas: LightmapAtlas {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            packed_faces: 0,
+        },
+        render_vertices: Vec::new(),
+        render_indices: Vec::new(),
+        batches: Vec::new(),
+    };
+    ServerMap::from_bsp(name, &minimal_bsp_raw(), Arc::new(bsp)).expect("BSP header")
+}
+
 #[test]
 fn gap_103_bot_commands_quota_decrement_prefix_pin_and_human_c4_handoff() {
-    let mut map = spawns(4, 4);
+    let mut map = vec![entity(&[("classname", "worldspawn")])];
+    for i in 0..4 {
+        map.push(spawn_at(
+            "info_player_start",
+            &format!("{} 1500 36", 100 + 160 * i),
+        ));
+        map.push(spawn_at(
+            "info_player_deathmatch",
+            &format!("{} -1500 36", -100 - 160 * i),
+        ));
+    }
     map.push(entity(&[
         ("classname", "func_bomb_target"),
-        ("origin", "0 0 0"),
+        ("origin", "0 -1500 0"),
     ]));
     let mut game = CsGame::new();
     game.enable_cvar_bot_quota();
@@ -980,7 +1177,7 @@ fn gap_103_bot_commands_quota_decrement_prefix_pin_and_human_c4_handoff() {
         ..ServerConfig::default()
     };
     let mut b = Bench::with_game(
-        ServerMap::stub_with_entities("de_test", map),
+        floor_bsp("de_test", map),
         cfg,
         &[],
         true,
@@ -1067,8 +1264,29 @@ fn gap_103_bot_commands_quota_decrement_prefix_pin_and_human_c4_handoff() {
         "expected non-zero encounter data in bot_memory_usage: {mem_out}"
     );
 
-    // 3. `bot_goto_mark` (`mp.dll 0x10023bce..0x10023cad`) orders the first living bot toward
-    //    the marked nav area center.
+    // 3. `bot_goto_mark` (`mp.dll 0x10023bce..0x10023cad`): place the first living bot in area #1
+    //    `(-128, 0, 36)`, mark area #2 (center `(128, 0, 0)`), issue `bot_goto_mark`, unpause
+    //    (`bot_stop 0`), and step real frames to verify `bots.rs:3340-3358` actually steers the
+    //    bot all the way to the marked area center (< 48 u arrival threshold).
+    let first_bot_slot = b.run(|game, eng| {
+        game.end_freeze_period(eng);
+        let s = (0..eng.max_clients())
+            .find(|&s| {
+                eng.is_fake_client(s)
+                    && game.state().players[usize::from(s)]
+                        .as_ref()
+                        .is_some_and(|p| p.alive)
+            })
+            .expect("living bot");
+        game.place_player(eng, s, Vec3::new(-128.0, 0.0, 36.0));
+        // Keep other bots/players far away so combat does not kill the walking bot.
+        for other in 0..eng.max_clients() {
+            if other != s && game.state().players[usize::from(other)].is_some() {
+                game.place_player(eng, other, Vec3::new(0.0, 3000.0, 36.0));
+            }
+        }
+        s
+    });
     let mark_out = console_text(b.server.console_command("bot_nav_mark 2"));
     assert!(
         mark_out.contains("#2"),
@@ -1079,8 +1297,77 @@ fn gap_103_bot_commands_quota_decrement_prefix_pin_and_human_c4_handoff() {
         goto_out.contains("#2") && goto_out.contains("128"),
         "bot_goto_mark should report moving bot to area #2 center (128, 0, 0): {goto_out}"
     );
+    let _ = b.server.console_command("bot_stop 0");
+    let target_xy = Vec3::new(128.0, 0.0, 0.0);
+    let start_pos = b.run(move |_, eng| eng.ent(eng.client_edict(first_bot_slot)).unwrap().origin);
+    let start_dist = (start_pos - target_xy).truncate().length();
+    assert!(
+        start_dist > 200.0,
+        "bot must start well away from marked area #2 center, start_dist={start_dist}"
+    );
+    let mut min_dist = start_dist;
+    for _ in 0..80 {
+        b.step(5);
+        let pos = b.run(move |_, eng| eng.ent(eng.client_edict(first_bot_slot)).unwrap().origin);
+        let d = (pos - target_xy).truncate().length();
+        if d < min_dist {
+            min_dist = d;
+        }
+        if min_dist < 48.0 {
+            break;
+        }
+    }
+    assert!(
+        min_dist < 48.0,
+        "unpaused bot_goto_mark must steer the bot into marked area #2 (< 48 u arrival), start_dist={start_dist:.1}, min_dist={min_dist:.1}"
+    );
+    let _ = b.server.console_command("bot_stop 1");
 
-    // 4. `bot_kick` retail netname pin (`mp.dll 0x10023270`) + quota decrement (`0x100232b2`):
+    // 4. `bot_kill` retail full-netname pin (`mp.dll 0x10023121`): unprefixed `Minh` must not
+    //    match `[BOT] Minh`; quoted `"[BOT] Minh"` slays the bot.
+    let minh_slot = b.run(|_, eng| {
+        (0..eng.max_clients())
+            .find(|&s| {
+                eng.is_fake_client(s)
+                    && eng
+                        .client_key(s, "name")
+                        .is_some_and(|n| n.eq_ignore_ascii_case("[BOT] Minh"))
+            })
+            .expect("[BOT] Minh slot")
+    });
+    assert!(b.run(move |game, _| {
+        game.state().players[usize::from(minh_slot)]
+            .as_ref()
+            .is_some_and(|p| p.alive)
+    }));
+    let kill_unprefixed = console_text(b.server.console_command("bot_kill Minh"));
+    assert!(
+        kill_unprefixed.contains("Killed 0"),
+        "retail mp.dll 0x10023121 bot_kill matches full pev->netname only: {kill_unprefixed}"
+    );
+    assert!(
+        b.run(move |game, _| {
+            game.state().players[usize::from(minh_slot)]
+                .as_ref()
+                .is_some_and(|p| p.alive)
+        }),
+        "unprefixed bot_kill must leave [BOT] Minh alive"
+    );
+    let kill_quoted = console_text(b.server.console_command("bot_kill \"[BOT] Minh\""));
+    assert!(
+        kill_quoted.contains("Killed 1"),
+        "quoted full netname bot_kill must slay [BOT] Minh: {kill_quoted}"
+    );
+    assert!(
+        !b.run(move |game, _| {
+            game.state().players[usize::from(minh_slot)]
+                .as_ref()
+                .is_some_and(|p| p.alive)
+        }),
+        "quoted bot_kill must leave [BOT] Minh dead"
+    );
+
+    // 5. `bot_kick` retail netname pin (`mp.dll 0x10023270`) + quota decrement (`0x100232b2`):
     //    unprefixed name does not match `[BOT] Cliffe`; quoted full netname kicks and decrements
     //    `bot_quota` by 1.
     let quota_before = b.run(|_, eng| eng.cvar_f32("bot_quota") as i32);
@@ -1248,6 +1535,72 @@ fn gap_289_func_vehicle_blocked_and_driver_kill_attribution() {
     join(&mut b, 2, 2, 1); // CT teammate for TK test
     b.step(4);
 
+    // 1. Verify `pev->dmg == 0` with `speed == 300` (`mp.dll 0x100ba6f2` `+0x1e0 = pev->dmg`):
+    //    horizontal knockback must be 0 (not 300!), Z knockback +300, `v.velocity *= 0.85`,
+    //    and `v.speed` untouched (`0x100ba73a..0x100ba76a`).
+    b.run(|game, eng| {
+        let id = eng.create_entity("func_vehicle").expect("edict");
+        if let Some(v) = eng.ent_mut(id) {
+            v.origin = Vec3::new(0.0, 0.0, 64.0);
+            v.mins = Vec3::new(-40.0, -24.0, 0.0);
+            v.maxs = Vec3::new(40.0, 24.0, 32.0);
+        }
+        assert!(game.spawn_entity(
+            eng,
+            id,
+            "func_vehicle",
+            &kv(&[
+                ("speed", "300"),
+                ("dmg", "0"),
+                ("length", "80"),
+                ("width", "48"),
+            ]),
+        ));
+        let p0 = eng.client_edict(0);
+        game.test_use_entity_by(eng, id, p0);
+        game.test_use_entity_by(eng, id, p0);
+        game.test_use_entity_by(eng, id, p0);
+        assert!(mod_hooks::set_player_max_health(game.state_mut(), 1, 300.0));
+        assert!(mod_hooks::set_player_health(
+            game.state_mut(),
+            eng,
+            1,
+            300.0
+        ));
+        let vel0 = eng.ent(id).unwrap().velocity;
+        let spd0 = eng.ent(id).unwrap().speed;
+        assert!(
+            vel0.x > 200.0 && (vel0.x - spd0).abs() < 0.5,
+            "forward gear should set matching positive speed/velocity, got vel={vel0:?}, spd={spd0}"
+        );
+
+        let p1 = eng.client_edict(1);
+        game.place_player(eng, 1, Vec3::new(120.0, 0.0, 64.0));
+        if let Some(v) = eng.ent_mut(p1) {
+            v.flags &= !FL_ONGROUND;
+            v.groundentity = None;
+            v.velocity = Vec3::ZERO;
+        }
+        game.blocked(eng, id, p1);
+        let push = eng.ent(p1).unwrap().velocity;
+        let vel1 = eng.ent(id).unwrap().velocity;
+        let spd1 = eng.ent(id).unwrap().speed;
+        assert!(
+            push.x.abs() < 0.01 && push.y.abs() < 0.01 && (push.z - 300.0).abs() < 0.1,
+            "dmg=0, speed={spd0} must push (0, 0, 300) per mp.dll 0x100ba6f2, got {push:?}"
+        );
+        assert!(
+            (vel1.x - vel0.x * 0.85).abs() < 0.5,
+            "v.velocity must slow by 0.85x: before={vel0:?}, after={vel1:?}"
+        );
+        assert!(
+            (spd1 - spd0).abs() < 0.01,
+            "pev->speed must remain untouched by Blocked per mp.dll 0x100ba73a: before={spd0}, after={spd1}"
+        );
+        eng.remove_entity(id);
+    });
+
+    // 2. Reversing vehicle with `dmg = 50`, `speed = -66` (`velocity = (-66, 0, 0)`):
     let veh = b.run(|game, eng| {
         let id = eng.create_entity("func_vehicle").expect("edict");
         if let Some(v) = eng.ent_mut(id) {
@@ -1259,65 +1612,121 @@ fn gap_289_func_vehicle_blocked_and_driver_kill_attribution() {
             eng,
             id,
             "func_vehicle",
-            &kv(&[("speed", "300"), ("length", "80"), ("width", "48")]),
+            &kv(&[
+                ("speed", "165"),
+                ("dmg", "50"),
+                ("length", "80"),
+                ("width", "48"),
+            ]),
         ));
-        // Mount slot 0 as driver and step up to top forward gear via production `use_`.
+        // Mount slot 0 as driver and hold IN_BACK through `FuncVehicle::think` to reverse at -66.
         let p0 = eng.client_edict(0);
         game.test_use_entity_by(eng, id, p0);
-        game.test_use_entity_by(eng, id, p0);
-        game.test_use_entity_by(eng, id, p0);
+        if let Some(v) = eng.ent_mut(p0) {
+            v.button |= IN_BACK;
+        }
+        for _ in 0..8 {
+            game.think(eng, id);
+        }
+        if let Some(v) = eng.ent_mut(p0) {
+            v.button &= !IN_BACK;
+        }
         id
     });
 
-    // 1. Standing rider on the vehicle (`FL_ONGROUND` + `groundentity == Some(veh)`) is carried
-    //    unharmed (`mp.dll 0x100ba62b`).
+    // 2a. Standing rider on the vehicle (`FL_ONGROUND` + `groundentity == Some(veh)`) is carried
+    //     unharmed with the vehicle's velocity (`mp.dll 0x100ba62b`).
     b.run(move |game, eng| {
-        let p1 = eng.client_edict(1);
-        game.place_player(eng, 1, Vec3::new(0.0, 0.0, 100.0));
-        if let Some(v) = eng.ent_mut(p1) {
-            v.flags |= FL_ONGROUND;
-            v.groundentity = Some(veh);
-        }
-        game.blocked(eng, veh, p1);
-        assert_eq!(
-            game.state().players[1].as_ref().unwrap().health,
-            100.0,
-            "rider standing on func_vehicle must not be crushed"
-        );
-    });
-
-    // 2. External enemy blocker in front of the moving vehicle:
-    //    First verify non-lethal knockback (`velocity.z >= 300`), 0.85x slowdown, and 150 DMG_CRUSH
-    //    on a 200 HP victim (so `throw_corpse` does not overwrite knockback velocity yet).
-    let (speed_before, speed_after, knockback_vz, hp_after_first_hit) = b.run(move |game, eng| {
-        assert!(mod_hooks::set_player_max_health(game.state_mut(), 1, 200.0));
         assert!(mod_hooks::set_player_health(
             game.state_mut(),
             eng,
             1,
             200.0
         ));
-        let spd0 = eng.ent(veh).unwrap().speed;
+        let v_vel = eng.ent(veh).unwrap().velocity;
+        assert!(v_vel.x < -60.0, "vehicle should be reversing, got {v_vel:?}");
         let p1 = eng.client_edict(1);
-        game.place_player(eng, 1, Vec3::new(120.0, 0.0, 64.0));
+        game.place_player(eng, 1, Vec3::new(0.0, 0.0, 100.0));
+        if let Some(v) = eng.ent_mut(p1) {
+            v.flags |= FL_ONGROUND;
+            v.groundentity = Some(veh);
+            v.velocity = Vec3::ZERO;
+        }
+        game.blocked(eng, veh, p1);
+        assert_eq!(
+            game.state().players[1].as_ref().unwrap().health,
+            200.0,
+            "rider standing on func_vehicle must not be crushed"
+        );
+        assert!(
+            (eng.ent(p1).unwrap().velocity - v_vel).length() < 0.01,
+            "standing rider must inherit vehicle velocity"
+        );
+    });
+
+    // 2b. Non-`FL_ONGROUND` blocker INSIDE the oriented cabin box (`[-40..40, -24..24, 64..128]`):
+    //     gets knocked & slows `v.velocity`, but takes ZERO crush damage (`0x100ba857..0x100ba8c2`).
+    b.run(move |game, eng| {
+        let vel0 = eng.ent(veh).unwrap().velocity;
+        let p1 = eng.client_edict(1);
+        game.place_player(eng, 1, Vec3::new(0.0, 0.0, 80.0));
         if let Some(v) = eng.ent_mut(p1) {
             v.flags &= !FL_ONGROUND;
             v.groundentity = None;
             v.velocity = Vec3::ZERO;
         }
         game.blocked(eng, veh, p1);
-        let spd1 = eng.ent(veh).unwrap().speed;
-        let vz = eng.ent(p1).unwrap().velocity.z;
-        let hp = game.state().players[1].as_ref().unwrap().health;
-        (spd0, spd1, vz, hp)
+        assert_eq!(
+            game.state().players[1].as_ref().unwrap().health,
+            200.0,
+            "blocker inside oriented cabin box must take 0 crush damage"
+        );
+        let push = eng.ent(p1).unwrap().velocity;
+        assert!(
+            (push.z - 350.0).abs() < 0.5,
+            "interior blocker above vehicle origin (+Z dir) must get dir*dmg + 300 = 350 Z, got {push:?}"
+        );
+        let vel1 = eng.ent(veh).unwrap().velocity;
+        assert!(
+            (vel1.x - vel0.x * 0.85).abs() < 0.5,
+            "v.velocity must slow by 0.85x on interior block"
+        );
     });
+
+    // 2c. External enemy blocker at `(120, 0, 64)` against reversing (`speed = -66`) vehicle with
+    //     `dmg = 50`:
+    //     - pushed AWAY horizontally at `+50.0` (`dir * pev->dmg`), NOT pulled in at `-66.0`
+    //     - `v.velocity` slows `0.85x` while `v.speed` stays `-66.0`
+    //     - takes `150.0 DMG_CRUSH` (`200 -> 50 HP`)
+    let (vel_before, vel_after, spd_before, spd_after, push_vec, hp_after_first_hit) =
+        b.run(move |game, eng| {
+            let v0 = eng.ent(veh).unwrap().velocity;
+            let spd0 = eng.ent(veh).unwrap().speed;
+            let p1 = eng.client_edict(1);
+            game.place_player(eng, 1, Vec3::new(120.0, 0.0, 64.0));
+            if let Some(v) = eng.ent_mut(p1) {
+                v.flags &= !FL_ONGROUND;
+                v.groundentity = None;
+                v.velocity = Vec3::ZERO;
+            }
+            game.blocked(eng, veh, p1);
+            let v1 = eng.ent(veh).unwrap().velocity;
+            let spd1 = eng.ent(veh).unwrap().speed;
+            let push = eng.ent(p1).unwrap().velocity;
+            let hp = game.state().players[1].as_ref().unwrap().health;
+            (v0, v1, spd0, spd1, push, hp)
+        });
     assert!(
-        (speed_after - speed_before * 0.85).abs() < 0.5,
-        "vehicle speed must slow by 0.85x: before={speed_before}, after={speed_after}"
+        (push_vec.x - 50.0).abs() < 0.5 && (push_vec.z - 300.0).abs() < 0.5,
+        "reversing vehicle (dmg=50, speed=-66) must push blocker away (+50, 0, 300), got {push_vec:?}"
     );
     assert!(
-        knockback_vz >= 299.0,
-        "blocked victim must receive +300 Z knockback, got {knockback_vz}"
+        (vel_after.x - vel_before.x * 0.85).abs() < 0.5,
+        "v.velocity must slow by 0.85x: before={vel_before:?}, after={vel_after:?}"
+    );
+    assert!(
+        (spd_after - spd_before).abs() < 0.01,
+        "pev->speed must stay intact across Blocked: before={spd_before}, after={spd_after}"
     );
     assert!(
         (hp_after_first_hit - 50.0).abs() < 0.5,

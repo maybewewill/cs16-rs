@@ -1944,14 +1944,15 @@ impl GameEntity for FuncVehicle {
     /// `CFuncVehicle::Blocked` (`mp.dll` `0x100ba5f0..0x100ba8da`):
     /// 1. Standing riders (`FL_ONGROUND && groundentity == Some(id)`) inherit vehicle velocity
     ///    and return unharmed (`0x100ba607..0x100ba641`).
-    /// 2. Otherwise knocks the blocker away (`dir * pev->speed`, `velocity.z += 300.0`,
-    ///    `0x100ba648..0x100ba733`) and slows the vehicle (`velocity *= 0.85`, `0x100ba73a..0x100ba76d`).
+    /// 2. Otherwise knocks the blocker away (`dir * pev->dmg`, `velocity.z += 300.0`,
+    ///    `0x100ba648..0x100ba733`, `+0x1e0 = pev->dmg`) and slows only `pev->velocity`
+    ///    (`velocity *= 0.85`, `0x100ba73a..0x100ba76a`; `pev->speed` untouched).
     /// 3. Checks the oriented bounding box (`length * 0.5`, `width * 0.5`, `origin.z..origin.z + 2*|maxs.z-mins.z|`);
     ///    if outside (`0x100ba857..0x100ba8d2`), deals `150.0` `DMG_CRUSH` (`TakeDamage(pev, pev, 150.0, DMG_CRUSH)`).
     fn blocked(&mut self, g: &mut GameState, eng: &mut EngineApi<'_>, id: EdictId, other: EdictId) {
-        let Some((v_origin, v_vel, v_angles, v_speed, v_mins, v_maxs)) = eng
+        let Some((v_origin, v_vel, v_angles, v_mins, v_maxs)) = eng
             .ent(id)
-            .map(|v| (v.origin, v.velocity, v.angles, v.speed, v.mins, v.maxs))
+            .map(|v| (v.origin, v.velocity, v.angles, v.mins, v.maxs))
         else {
             return;
         };
@@ -1970,20 +1971,17 @@ impl GameEntity for FuncVehicle {
             return;
         }
 
-        // 2. Collision knockback & 0.85x vehicle slowdown.
+        // 2. Collision knockback (`dir * pev->dmg + (0, 0, 300)`) & 0.85x `pev->velocity` slowdown.
         let diff = o_origin - v_origin;
         let len = diff.length();
         let dir = if len > 0.0 { diff / len } else { Vec3::ZERO };
-        let speed = if v_speed != 0.0 { v_speed } else { self.speed };
         if let Some(o) = eng.ent_mut(other) {
-            let mut push = dir * speed;
+            let mut push = dir * self.damage;
             push.z += 300.0;
             o.velocity = push;
         }
-        self.speed *= 0.85;
         if let Some(v) = eng.ent_mut(id) {
             v.velocity *= 0.85;
-            v.speed = self.speed;
         }
 
         // 3. Oriented cabin box check (`0x100ba7a9..0x100ba8c2`).
