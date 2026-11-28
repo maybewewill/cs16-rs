@@ -20,6 +20,7 @@ pub const WEBHOOK_TIMEOUT_SECS: u64 = 5;
 /// Hard response body cap (`64 KiB`).
 pub const WEBHOOK_MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// Hard response header + chunk framing wire headroom (`16 KiB`).
+#[cfg(not(target_arch = "wasm32"))]
 const WEBHOOK_WIRE_OVERHEAD_BYTES: usize = 16 * 1024;
 /// Hard request body cap (`64 KiB`).
 pub const WEBHOOK_MAX_REQUEST_BYTES: usize = 64 * 1024;
