@@ -4474,12 +4474,13 @@ impl Cs16App {
                     vgui_closed = true;
                 }
             }
-            cmdmenu_exec = self.command_menu_ui.show(
+            cmdmenu_exec = self.command_menu_ui.show_with_cvars(
                 &rt.egui_ctx,
                 &mut self.vgui_rt,
                 self.vfs.as_ref(),
                 self.loc.as_ref(),
                 &map_name,
+                Some(&self.cvars),
             );
             if self.command_menu_ui.take_pending_briefing() {
                 self.motd_ui.open = true;
