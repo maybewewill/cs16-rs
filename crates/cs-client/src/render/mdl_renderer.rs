@@ -26,7 +26,7 @@ use wgpu::util::DeviceExt;
 
 use crate::render::lighting::{
     GpuLightsUniform, TextureFilterMode, TextureUploadConfig, create_sampler,
-    upload_rgba_texture_mipmapped_with_config,
+    upload_rgba_texture_mipmapped, upload_rgba_texture_mipmapped_with_config,
 };
 use crate::render::scene::{
     EntRenderMode, RENDERFX_EXPLODE, RENDERFX_GLOW_SHELL, RENDERFX_LIGHT_MULTIPLIER, StudioShadow,
@@ -244,6 +244,8 @@ pub struct MdlPassParams {
     pub sky_vec: Vec3,
     /// Optional directional sun tint (`sv_skycolor` in `0..=255`, `None` = disabled).
     pub sky_color: Option<[f32; 3]>,
+    /// `r_glowshellfreq`: angular speed of the glow-shell chrome origin.
+    pub glow_shell_freq: f32,
 }
 
 impl Default for MdlPassParams {
@@ -267,6 +269,7 @@ impl Default for MdlPassParams {
             min_ambient_light: 0.0,
             sky_vec: Vec3::new(0.0, 0.0, -1.0),
             sky_color: None,
+            glow_shell_freq: 2.2,
         }
     }
 }
@@ -623,7 +626,11 @@ fn build_cached_gpu_model(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MdlPipelineKind {
     Opaque,
+    /// Alpha blend, no depth write (`kRenderTransColor`).
     Alpha,
+    /// Alpha blend with depth write (`kRenderTransTexture`, `kRenderGlow`, `kRenderTransAlpha`:
+    /// retail `glDepthMask(GL_TRUE)` with `GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA`).
+    AlphaDepth,
     Additive,
     XRay,
 }
@@ -660,6 +667,7 @@ impl MdlCullMode {
 struct MdlPipelineSet {
     opaque: wgpu::RenderPipeline,
     alpha: wgpu::RenderPipeline,
+    alpha_depth: wgpu::RenderPipeline,
     additive: wgpu::RenderPipeline,
     xray: wgpu::RenderPipeline,
 }
@@ -670,6 +678,7 @@ impl MdlPipelineSet {
         match kind {
             MdlPipelineKind::Opaque => &self.opaque,
             MdlPipelineKind::Alpha => &self.alpha,
+            MdlPipelineKind::AlphaDepth => &self.alpha_depth,
             MdlPipelineKind::Additive => &self.additive,
             MdlPipelineKind::XRay => &self.xray,
         }
@@ -688,6 +697,75 @@ struct PreparedDraw {
     bone_byte_offset: u32,
     pipe_kind: MdlPipelineKind,
     cull_mode: MdlCullMode,
+    /// Bind the `sprites/shellchrome.spr` texture instead of the mesh skin.
+    shell: bool,
+}
+
+/// Retail glow-shell texture (`IEngineStudio::GetChromeSprite`).
+const SHELL_CHROME_SPRITE: &str = "sprites/shellchrome.spr";
+
+/// How one studio mesh draws for an entity render mode (retail `R_SetRenderMode` for studio
+/// models: modes 2/3/4 alpha-blend with depth writes, mode 5 blends additively without depth
+/// writes, mode 1 is a `GL_ALPHA` texture environment) plus its fog class.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StudioDrawState {
+    /// `ent_mode` of `mdl.wgsl`.
+    shader_mode: f32,
+    shell_offset: f32,
+    pipe_kind: MdlPipelineKind,
+    alpha: f32,
+    fog_class: crate::render::fog::FogDrawClass,
+}
+
+fn studio_draw_state(
+    rendermode: EntRenderMode,
+    renderamt: f32,
+    blend: f32,
+    additive_tex: bool,
+    shell: bool,
+) -> StudioDrawState {
+    use crate::render::fog::FogDrawClass;
+    if shell {
+        // `R_StudioDrawPoints` pushes every vertex out along its normal by `renderamt * 0.05`
+        // (no clamp) and draws the chrome sprite additively at alpha 255.
+        return StudioDrawState {
+            shader_mode: 5.0,
+            shell_offset: renderamt * 255.0 * 0.05,
+            pipe_kind: MdlPipelineKind::Additive,
+            alpha: 1.0,
+            fog_class: FogDrawClass::Studio {
+                mode: EntRenderMode::Normal,
+                additive_mesh: true,
+            },
+        };
+    }
+    let (shader_mode, pipe_kind, alpha) = match rendermode {
+        EntRenderMode::Normal if additive_tex => (0.0, MdlPipelineKind::Additive, 1.0),
+        EntRenderMode::Normal => (0.0, MdlPipelineKind::Opaque, 1.0),
+        EntRenderMode::TransColor => (1.0, MdlPipelineKind::Alpha, renderamt),
+        EntRenderMode::TransTexture | EntRenderMode::Glow => {
+            (4.0, MdlPipelineKind::AlphaDepth, blend)
+        }
+        EntRenderMode::TransAlpha => (3.0, MdlPipelineKind::AlphaDepth, blend),
+        EntRenderMode::TransAdd => (2.0, MdlPipelineKind::Additive, blend),
+    };
+    StudioDrawState {
+        shader_mode,
+        shell_offset: 0.0,
+        pipe_kind,
+        alpha,
+        fog_class: FogDrawClass::Studio {
+            mode: rendermode,
+            additive_mesh: additive_tex,
+        },
+    }
+}
+
+/// World position of the glow-shell chrome origin: a far point that circles the model
+/// (`cos(a) * 4000, sin(a) * 4000, cos(a) * 4000` with `a = r_glowshellfreq * time`).
+fn glow_shell_chrome_origin(entity_origin: Vec3, freq: f32, time: f32) -> Vec3 {
+    let a = freq * time;
+    entity_origin + Vec3::new(a.cos(), a.sin(), a.cos()) * 4000.0
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1049,6 +1127,9 @@ pub struct MdlRenderer {
     scratch_shadow_verts: Vec<MdlShadowVertex>,
     bone_scratch: BoneEvalScratch,
     frame_upload_bytes: u64,
+    /// `sprites/shellchrome.spr` frame 0 (glow-shell texture), loaded on first use.
+    shell_bg: Option<wgpu::BindGroup>,
+    shell_tried: bool,
 }
 
 fn create_shadow_pipeline(
@@ -1186,6 +1267,12 @@ fn create_mdl_pipeline_set(
             "mdl_alpha",
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,
+            wgpu::CompareFunction::LessEqual,
+        ),
+        alpha_depth: make_pipe(
+            "mdl_alpha_depth",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            true,
             wgpu::CompareFunction::LessEqual,
         ),
         additive: make_pipe(
@@ -1509,7 +1596,46 @@ impl MdlRenderer {
             scratch_shadow_verts: Vec::new(),
             bone_scratch: BoneEvalScratch::new(),
             frame_upload_bytes: 0,
+            shell_bg: None,
+            shell_tried: false,
         }
+    }
+
+    /// Loads `sprites/shellchrome.spr` once (`kRenderFxGlowShell`).
+    fn ensure_shell_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &Vfs) {
+        if self.shell_tried {
+            return;
+        }
+        self.shell_tried = true;
+        let Ok(spr) = cs_assets::spr::GoldSrcSprite::load(vfs, SHELL_CHROME_SPRITE) else {
+            warn!(sprite = SHELL_CHROME_SPRITE, "glow shell sprite missing");
+            return;
+        };
+        let Some(f) = spr.frames.first() else {
+            return;
+        };
+        let view = upload_rgba_texture_mipmapped(
+            device,
+            queue,
+            SHELL_CHROME_SPRITE,
+            f.width.max(1),
+            f.height.max(1),
+            &f.rgba,
+        );
+        self.shell_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mdl_shell_chrome"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        }));
     }
 
     pub(crate) fn take_upload_bytes(&mut self) -> u64 {
@@ -1815,8 +1941,10 @@ impl MdlRenderer {
         self.scratch_bone_bytes.clear();
         let mut uniform_slot: u32 = 0;
         let mut xray_draws: usize = 0;
+        if instances.iter().any(|i| i.renderfx == RENDERFX_GLOW_SHELL) {
+            self.ensure_shell_texture(device, queue, vfs);
+        }
 
-        let (fog_rgb, fog_density) = params.fog.unwrap_or(([0.0, 0.0, 0.0], 0.0));
         let gamma_vec = [
             params.gamma,
             params.texgamma,
@@ -1960,33 +2088,32 @@ impl MdlRenderer {
                             cached_m.textures.get(tex_idx).map(|t| t.flags).unwrap_or(0);
                         let alpha_test = (tex_flags & STUDIO_NF_MASKED) != 0;
 
-                        let (shader_mode, shell_offset, pipe_kind, alpha_val) = if shell_only {
-                            let thickness = (inst.renderamt * 255.0 * 0.05).clamp(0.4, 3.0);
-                            (5.0, thickness, MdlPipelineKind::Additive, 0.75)
+                        let draw_state = studio_draw_state(
+                            inst.rendermode,
+                            inst.renderamt,
+                            inst.blend,
+                            (tex_flags & STUDIO_NF_ADDITIVE) != 0,
+                            shell_only,
+                        );
+                        let shader_mode = draw_state.shader_mode;
+                        let shell_offset = draw_state.shell_offset;
+                        let pipe_kind = draw_state.pipe_kind;
+                        let alpha_val = draw_state.alpha;
+                        let tex_flags = if shell_only {
+                            // The shell always maps the chrome sprite (`R_StudioChrome`).
+                            tex_flags | STUDIO_NF_CHROME
                         } else {
-                            let is_add_tex = (tex_flags & STUDIO_NF_ADDITIVE) != 0;
-                            match inst.rendermode {
-                                EntRenderMode::Normal => {
-                                    if is_add_tex {
-                                        (2.0, 0.0, MdlPipelineKind::Additive, 1.0)
-                                    } else {
-                                        (0.0, 0.0, MdlPipelineKind::Opaque, 1.0)
-                                    }
-                                }
-                                EntRenderMode::TransColor => {
-                                    (1.0, 0.0, MdlPipelineKind::Alpha, inst.renderamt)
-                                }
-                                EntRenderMode::TransTexture | EntRenderMode::Glow => {
-                                    (4.0, 0.0, MdlPipelineKind::Alpha, inst.blend)
-                                }
-                                EntRenderMode::TransAlpha => {
-                                    (3.0, 0.0, MdlPipelineKind::Alpha, inst.blend)
-                                }
-                                EntRenderMode::TransAdd => {
-                                    (2.0, 0.0, MdlPipelineKind::Additive, inst.blend)
-                                }
-                            }
+                            tex_flags
                         };
+                        let fog_rgbd = crate::render::fog::fog_uniform(
+                            params.fog,
+                            crate::render::fog::fog_application(draw_state.fog_class),
+                        );
+                        let shell_chrome = glow_shell_chrome_origin(
+                            inst.transform.w_axis.truncate(),
+                            params.glow_shell_freq,
+                            inst.now,
+                        );
 
                         let u = MdlUniforms {
                             view_proj: params.view_proj.to_cols_array_2d(),
@@ -2003,7 +2130,7 @@ impl MdlRenderer {
                                 0.0,
                             ],
                             cam_up: [params.cam_up.x, params.cam_up.y, params.cam_up.z, 0.0],
-                            fog_color_density: [fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_density],
+                            fog_color_density: fog_rgbd,
                             gamma_params: gamma_vec,
                             light_color: [
                                 light_color.x,
@@ -2034,7 +2161,12 @@ impl MdlRenderer {
                                 plight_vec.z,
                                 ambient_light,
                             ],
-                            studio_light_params: [shade_light, 0.0, 0.0, 0.0],
+                            studio_light_params: [
+                                shade_light,
+                                shell_chrome.x,
+                                shell_chrome.y,
+                                shell_chrome.z,
+                            ],
                         };
                         let start = self.scratch_uniform_bytes.len();
                         self.scratch_uniform_bytes.resize(start + uniform_stride, 0);
@@ -2053,6 +2185,7 @@ impl MdlRenderer {
                             bone_byte_offset,
                             pipe_kind,
                             cull_mode,
+                            shell: shell_only,
                         });
                         uniform_slot += 1;
 
@@ -2080,6 +2213,7 @@ impl MdlRenderer {
                                 bone_byte_offset,
                                 pipe_kind: MdlPipelineKind::XRay,
                                 cull_mode,
+                                shell: false,
                             });
                             uniform_slot += 1;
                             xray_draws += 1;
@@ -2287,7 +2421,12 @@ impl MdlRenderer {
         prepared: &PreparedMdlPass,
     ) -> usize {
         self.draw_filtered(pass, prepared, |k| {
-            matches!(k, MdlPipelineKind::Alpha | MdlPipelineKind::Additive)
+            matches!(
+                k,
+                MdlPipelineKind::Alpha
+                    | MdlPipelineKind::AlphaDepth
+                    | MdlPipelineKind::Additive
+            )
         })
     }
 
@@ -2356,9 +2495,20 @@ impl MdlRenderer {
             }
             let u_offset = d.uniform_slot * (self.uniform_stride as u32);
             pass.set_bind_group(0, &self.uniform_bg, &[u_offset]);
-            let tex_key = (d.model_id, d.tex_idx);
+            let tex_key = if d.shell {
+                (u32::MAX, 0)
+            } else {
+                (d.model_id, d.tex_idx)
+            };
             if last_tex != Some(tex_key) {
-                pass.set_bind_group(1, &tex.bg, &[]);
+                if d.shell {
+                    let Some(ref shell_bg) = self.shell_bg else {
+                        continue;
+                    };
+                    pass.set_bind_group(1, shell_bg, &[]);
+                } else {
+                    pass.set_bind_group(1, &tex.bg, &[]);
+                }
                 last_tex = Some(tex_key);
             }
             if last_bone_offset != Some(d.bone_byte_offset) {
@@ -3644,3 +3794,126 @@ mod tests {
 
 #[cfg(test)]
 mod gap_regress_c6_mdl;
+
+#[cfg(test)]
+mod gap_146_147_tests {
+    use super::*;
+    use crate::render::fog::{FogApplication, fog_application};
+
+    #[test]
+    fn gap_146_hw_dll_lambert_constant_is_the_one_the_shader_uses() {
+        // hw.dll 0x1031e1b0 holds the float `c8 66 bf 3f`; the `lambert` cvar (default 1.5) is
+        // only read by the software renderer's clamp, so the hardware path is fixed.
+        let retail = f32::from_le_bytes([0xc8, 0x66, 0xbf, 0x3f]);
+        assert_eq!(retail, 1.4953241);
+        let src = include_str!("shaders/mdl.wgsl");
+        assert!(src.contains("SHADE_LAMBERT: f32 = 1.4953241"));
+    }
+
+    #[test]
+    fn gap_146_sun_vector_and_dlight_direct_the_studio_light() {
+        let lights = GpuLightsUniform::default();
+        let (_, shade_up, _, dir_default) = compute_entity_lighting_ex(
+            Vec3::ZERO,
+            Vec3::splat(0.5),
+            &lights,
+            1.0,
+            0.0,
+            Vec3::new(0.0, 0.0, -1.0),
+            None,
+        );
+        assert!(shade_up > 0.0);
+        assert!((dir_default - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+        // A `light_environment` sun vector steers `plightvec`.
+        let sun = Vec3::new(1.0, 0.0, 0.0);
+        let (_, _, _, dir_sun) =
+            compute_entity_lighting_ex(Vec3::ZERO, Vec3::splat(0.5), &lights, 1.0, 0.0, sun, None);
+        assert!((dir_sun - sun).length() < 1e-5, "{dir_sun:?}");
+        // A dlight to the +Y side of the model pulls the vector towards it.
+        let mut lit = GpuLightsUniform::default();
+        lit.counts[0] = 1;
+        lit.dlight_pos_rad[0] = [0.0, 100.0, 0.0, 300.0];
+        lit.dlight_col[0] = [1.0, 1.0, 1.0, 0.0];
+        let (_, _, _, dir_dl) = compute_entity_lighting_ex(
+            Vec3::ZERO,
+            Vec3::splat(0.05),
+            &lit,
+            1.0,
+            0.0,
+            Vec3::new(0.0, 0.0, -1.0),
+            None,
+        );
+        assert!(dir_dl.y < -0.3, "{dir_dl:?}");
+    }
+
+    #[test]
+    fn gap_146_render_modes_blend_and_depth_like_retail_studio_modes() {
+        // Retail `R_SetRenderMode`: TransTexture, Glow and TransAlpha alpha-blend with depth
+        // writes; only TransAdd is additive.
+        for mode in [
+            EntRenderMode::TransTexture,
+            EntRenderMode::Glow,
+            EntRenderMode::TransAlpha,
+        ] {
+            let s = studio_draw_state(mode, 0.5, 0.4, false, false);
+            assert_eq!(s.pipe_kind, MdlPipelineKind::AlphaDepth, "{mode:?}");
+            assert_eq!(s.alpha, 0.4);
+        }
+        let add = studio_draw_state(EntRenderMode::TransAdd, 0.5, 0.4, false, false);
+        assert_eq!(add.pipe_kind, MdlPipelineKind::Additive);
+        let col = studio_draw_state(EntRenderMode::TransColor, 0.5, 0.4, false, false);
+        assert_eq!((col.shader_mode, col.pipe_kind), (1.0, MdlPipelineKind::Alpha));
+        assert_eq!(col.alpha, 0.5);
+        let opaque = studio_draw_state(EntRenderMode::Normal, 1.0, 1.0, false, false);
+        assert_eq!(opaque.pipe_kind, MdlPipelineKind::Opaque);
+        let add_mesh = studio_draw_state(EntRenderMode::Normal, 1.0, 1.0, true, false);
+        assert_eq!(add_mesh.pipe_kind, MdlPipelineKind::Additive);
+        assert_eq!(
+            fog_application(add_mesh.fog_class),
+            FogApplication::Attenuate
+        );
+        assert_eq!(fog_application(add.fog_class), FogApplication::None);
+        assert_eq!(fog_application(opaque.fog_class), FogApplication::Mix);
+    }
+
+    #[test]
+    fn gap_146_transcolor_shader_has_no_mix_and_transalpha_no_extra_cutout() {
+        let src = include_str!("shaders/mdl.wgsl");
+        assert!(!src.contains("0.75"), "the invented TransColor mix is gone");
+        assert!(
+            !src.contains("ent_mode == 3"),
+            "no render-mode cut-out on studio models"
+        );
+    }
+
+    #[test]
+    fn gap_147_glow_shell_is_an_additive_chrome_shell_pushed_renderamt_005_out() {
+        // renderamt 200/255: offset = 200 * 0.05 = 10 units, no clamp.
+        let s = studio_draw_state(EntRenderMode::Normal, 200.0 / 255.0, 1.0, false, true);
+        assert_eq!(s.shader_mode, 5.0);
+        assert_eq!(s.pipe_kind, MdlPipelineKind::Additive);
+        assert!((s.shell_offset - 10.0).abs() < 1e-3, "{}", s.shell_offset);
+        assert_eq!(s.alpha, 1.0);
+        assert_eq!(fog_application(s.fog_class), FogApplication::Attenuate);
+        let thin = studio_draw_state(EntRenderMode::Normal, 4.0 / 255.0, 1.0, false, true);
+        assert!((thin.shell_offset - 0.2).abs() < 1e-3);
+        assert_eq!(SHELL_CHROME_SPRITE, "sprites/shellchrome.spr");
+        let src = include_str!("shaders/mdl.wgsl");
+        assert!(
+            !src.contains("0.35 + 0.65 * rim"),
+            "no procedural Fresnel shell"
+        );
+    }
+
+    #[test]
+    fn gap_147_chrome_origin_circles_the_model_at_r_glowshellfreq() {
+        let o = Vec3::new(10.0, 20.0, 30.0);
+        let p0 = glow_shell_chrome_origin(o, 2.2, 0.0);
+        assert!((p0 - (o + Vec3::new(4000.0, 0.0, 4000.0))).length() < 1e-2);
+        let t = std::f32::consts::FRAC_PI_2 / 2.2;
+        let p1 = glow_shell_chrome_origin(o, 2.2, t);
+        assert!((p1 - (o + Vec3::new(0.0, 4000.0, 0.0))).length() < 0.5, "{p1:?}");
+        let p2 = glow_shell_chrome_origin(o, 4.4, t / 2.0);
+        assert!((p1 - p2).length() < 0.5);
+    }
+}

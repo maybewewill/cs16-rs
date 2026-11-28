@@ -669,14 +669,13 @@ impl SpriteRenderer {
             self.frame_upload_bytes +=
                 (self.scratch_verts.len() * std::mem::size_of::<SpriteVertex>()) as u64;
         }
-        let (fog_rgb, fog_density) = params.fog.unwrap_or(([0.0, 0.0, 0.0], 0.0));
         queue.write_buffer(
             &self.uniform_buf,
             0,
             bytemuck::bytes_of(&SpriteUniforms {
                 view_proj: params.view_proj.to_cols_array_2d(),
                 camera_pos: [view.origin.x, view.origin.y, view.origin.z, 1.0],
-                fog_color_density: [fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_density],
+                fog_color_density: sprite_fog_uniform(params.fog),
                 gamma_params: [
                     params.gamma,
                     params.texgamma,
@@ -932,5 +931,23 @@ mod tests {
         };
         assert_eq!(calls, 1, "45 smoke puffs must render in 1 GPU draw call");
         queue.submit(Some(enc.finish()));
+    }
+}
+
+/// Retail draws sprites with `GL_FOG` off (GAP-143), so the fog density is always zero.
+fn sprite_fog_uniform(fog: Option<([f32; 3], f32)>) -> [f32; 4] {
+    crate::render::fog::fog_uniform(
+        fog,
+        crate::render::fog::fog_application(crate::render::fog::FogDrawClass::Sprite),
+    )
+}
+
+#[cfg(test)]
+mod gap_143_tests {
+    use super::*;
+
+    #[test]
+    fn gap_143_sprite_uniform_has_no_fog_so_additive_sprites_cannot_grey_box() {
+        assert_eq!(sprite_fog_uniform(Some(([0.6, 0.6, 0.6], 0.004))), [0.0; 4]);
     }
 }

@@ -642,7 +642,11 @@ fn beams_and_lasers_subdivision_and_kill() {
     );
     let mut fx_beams = Vec::new();
     bs.emit_fx(1.1, &mut fx_beams);
-    assert_eq!(fx_beams.len(), 10);
+    // Noise 4 (0.04 of the length) splits 100 units into ceil(100 / 12) displaced divisions
+    // (GAP-152: retail fractal noise instead of a fixed 10-piece sine).
+    assert_eq!(fx_beams.len(), 9);
+    assert_eq!(fx_beams[0].start, Vec3::ZERO);
+    assert_eq!(fx_beams[8].end, Vec3::new(100.0, 0.0, 0.0));
     assert_eq!(te::EXPLODEMODEL, 107);
 }
 
@@ -784,7 +788,7 @@ fn msaa_and_anisotropy_pipeline_if_installed() {
     .ok() else {
         return;
     };
-    let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("phase8-msaa-device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::default(),
@@ -798,7 +802,7 @@ fn msaa_and_anisotropy_pipeline_if_installed() {
     let mut dec_r = DecalRenderer::new(&device, format);
     let mut mdl_r = MdlRenderer::new(&device, format);
     let mut spr_r = SpriteRenderer::new(&device, format);
-    let mut fx_r = FxRenderer::new(&device, format);
+    let mut fx_r = FxRenderer::new(&device, &queue, format);
     bsp_r.rebuild_pipelines(&device, 4);
     sky_r.rebuild_pipelines(&device, 4);
     dec_r.rebuild_pipelines(&device, 4);

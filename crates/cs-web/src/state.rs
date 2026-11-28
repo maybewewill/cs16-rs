@@ -2277,6 +2277,7 @@ impl WebClientState {
             predicted_view_anims,
             cl_lw: self.cvars.get_bool("cl_lw"),
             corpsestay,
+            tracer: cs_client::render::particles::TracerParams::from_cvars(&self.cvars),
         };
         let view_angles = Vec3::new(self.camera.pitch_deg, self.camera.yaw_deg, 0.0);
 

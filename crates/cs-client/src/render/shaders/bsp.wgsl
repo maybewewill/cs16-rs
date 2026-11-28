@@ -3,7 +3,7 @@ struct Uniforms {
     camera_pos: vec4<f32>,        // xyz = camera world pos
     fog_color_density: vec4<f32>, // rgb = 0..1 fog color, w = fog density (0 = off)
     gamma_params: vec4<f32>,      // x = gamma, y = texgamma, z = brightness, w = software_mode
-    misc_params: vec4<f32>,       // x = time_sec, y = debug_mode, z = wave_height, w = unused
+    misc_params: vec4<f32>,       // x = time_sec, y = debug_mode, z = wave_height, w = gl_alphamin
 };
 
 struct LightsUniform {
@@ -30,8 +30,10 @@ var t_diffuse: texture_2d<f32>;
 var s_diffuse: sampler;
 
 // Per-entity data (dynamic offset). Slot 0 is identity/mode 0, used by the world pass.
-// params.x modes: 0 world, 1 TransColor, 2 TransAdd (blend ONE,ONE), 3 TransAlpha, 4 alpha blend.
+// params.x modes: 0 world, 1 TransColor, 2 TransAdd (blend ONE,ONE), 3 TransAlpha, 4 alpha blend,
+// 5 Glow (alpha blend, never fogged).
 // params.y: conveyor travel in texels (speed * time) for `scroll*` textures.
+// params.w bit flags: 1 = unlit (no baked lightmap), 2 = no fog.
 // color.rgb = rendercolor, color.a = entity blend.
 struct EntityUniforms {
     model: mat4x4<f32>,
@@ -177,17 +179,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let albedo = textureSample(t_diffuse, s_diffuse, uv);
     let ent_mode = i32(ent.params.x);
-    if (in.flags & FLAG_ALPHATEST) != 0u && albedo.a < 0.5 {
-        discard;
-    }
-    if ent_mode == 3 && albedo.a < 0.25 {
+    let ent_flags = u32(ent.params.w + 0.5);
+    if ent_mode == 3 {
+        // `kRenderTransAlpha` brush: retail `glAlphaFunc(GL_GREATER, gl_alphamin)` replaces the
+        // 0.5 cut-out of `{` textures (a fence drawn as a TransAlpha entity keeps its soft edge).
+        if albedo.a <= u.misc_params.w {
+            discard;
+        }
+    } else if (in.flags & FLAG_ALPHATEST) != 0u && albedo.a < 0.5 {
         discard;
     }
 
     let debug_mode = u.misc_params.y;
     let overbright_scale = select(1.0, 2.0, u.gamma_params.x > 0.5);
     var lm = textureSample(t_lightmap, s_lightmap, in.lm_uv).rgb;
-    if (in.flags & FLAG_NO_LIGHTMAP) != 0u || debug_mode > 1.5 {
+    if (in.flags & FLAG_NO_LIGHTMAP) != 0u || debug_mode > 1.5 || (ent_flags & 1u) != 0u {
         lm = vec3<f32>(select(1.0, 0.5, u.gamma_params.x > 0.5));
     }
 
@@ -206,7 +212,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         final_rgb = clamp(floor(final_rgb * steps + vec3<f32>(d)) / steps, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    if u.fog_color_density.w > 0.0 && ent_mode != 2 {
+    if u.fog_color_density.w > 0.0 && (ent_flags & 2u) == 0u {
         let cam_dist = length(in.world_pos - u.camera_pos.xyz);
         let fd = cam_dist * u.fog_color_density.w;
         let f = exp(-(fd * fd));
@@ -219,11 +225,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if ent_mode == 2 {
         return vec4<f32>(final_rgb * ent.color.a, 1.0);
     }
-    if ent_mode == 4 {
+    if ent_mode == 4 || ent_mode == 5 {
         // The baked vertex alpha only stands in for the entity blend when the entity draws as
         // `kRenderNormal`; here `ent.color.a` is the networked renderamt, so applying both
         // would square it.
         return vec4<f32>(final_rgb, albedo.a * ent.color.a);
+    }
+    if ent_mode == 3 {
+        // Alpha-tested, blending disabled: the cut-out writes opaque pixels.
+        return vec4<f32>(final_rgb, 1.0);
     }
     return vec4<f32>(final_rgb, albedo.a * in.alpha);
 }

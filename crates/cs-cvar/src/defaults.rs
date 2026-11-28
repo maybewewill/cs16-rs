@@ -1868,6 +1868,37 @@ pub fn register_default_cvars(reg: &mut CVarRegistry) {
         "Maximum simultaneous smoke puff tempents",
     );
     reg.register("gl_fog", "1", arch, "Enable world fog rendering (0 or 1)");
+    // Retail Build 10210 hw.dll / client.dll registrations (GAP-137/143/146/147/152). The `Fog`
+    // user message writes `cl_fog_*` (colour as 0..255); the renderer reads them back each frame.
+    reg.register("cl_fog_density", "0", CVarFlags::NONE, "Fog density (set by the Fog message)");
+    reg.register("cl_fog_r", "0", CVarFlags::NONE, "Fog red 0..255 (set by the Fog message)");
+    reg.register("cl_fog_g", "0", CVarFlags::NONE, "Fog green 0..255 (set by the Fog message)");
+    reg.register("cl_fog_b", "0", CVarFlags::NONE, "Fog blue 0..255 (set by the Fog message)");
+    reg.register(
+        "gl_alphamin",
+        "0.25",
+        CVarFlags::NONE,
+        "Alpha-test threshold for kRenderTransAlpha brush entities",
+    );
+    reg.register(
+        "r_glowshellfreq",
+        "2.2",
+        CVarFlags::NONE,
+        "Glow shell chrome scroll frequency",
+    );
+    reg.register(
+        "lambert",
+        "1.5",
+        CVarFlags::NONE,
+        "Software-renderer studio lambert factor (hardware studio lighting uses the fixed 1.4953241)",
+    );
+    reg.register("tracerspeed", "6000", CVarFlags::NONE, "Tracer speed (units per second)");
+    reg.register("traceroffset", "30", CVarFlags::NONE, "Tracer start offset along the shot");
+    reg.register("tracerlength", "0.8", CVarFlags::NONE, "Tracer streak length scale");
+    reg.register("tracerred", "0.8", CVarFlags::NONE, "Tracer red");
+    reg.register("tracergreen", "0.8", CVarFlags::NONE, "Tracer green");
+    reg.register("tracerblue", "0.4", CVarFlags::NONE, "Tracer blue");
+    reg.register("traceralpha", "0.5", CVarFlags::NONE, "Tracer alpha");
     reg.register(
         "gl_clear",
         "0",

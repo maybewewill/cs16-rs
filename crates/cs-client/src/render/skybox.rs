@@ -290,17 +290,14 @@ impl SkyboxRenderer {
         if self.face_bgs.len() != 6 {
             return (0, 0);
         }
-        let (fog_rgb, fog_density) = fog.unwrap_or(([0.0, 0.0, 0.0], 0.0));
-        let uniforms = SkyUniforms {
-            view_proj: sky_view_proj.to_cols_array_2d(),
-            params: [
-                gamma,
-                texgamma,
-                brightness,
-                if software_mode { 1.0 } else { 0.0 },
-            ],
-            fog_color_density: [fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_density],
-        };
+        let uniforms = sky_uniforms(
+            sky_view_proj,
+            gamma,
+            texgamma,
+            brightness,
+            software_mode,
+            fog,
+        );
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
         pass.set_pipeline(&self.pipeline);
@@ -427,6 +424,30 @@ pub fn goldsrc_sky_face_quads() -> [[[f32; 3]; 4]; 6] {
     ]
 }
 
+/// Sky uniforms. Retail never fogs the sky box, so the fog density is always zero (GAP-143).
+fn sky_uniforms(
+    sky_view_proj: Mat4,
+    gamma: f32,
+    texgamma: f32,
+    brightness: f32,
+    software_mode: bool,
+    fog: Option<([f32; 3], f32)>,
+) -> SkyUniforms {
+    SkyUniforms {
+        view_proj: sky_view_proj.to_cols_array_2d(),
+        params: [
+            gamma,
+            texgamma,
+            brightness,
+            if software_mode { 1.0 } else { 0.0 },
+        ],
+        fog_color_density: crate::render::fog::fog_uniform(
+            fog,
+            crate::render::fog::fog_application(crate::render::fog::FogDrawClass::Sky),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,3 +555,21 @@ mod tests {
 
 #[cfg(test)]
 mod gap_regress_c6_skybox;
+
+#[cfg(test)]
+mod gap_143_tests {
+    use super::*;
+
+    #[test]
+    fn gap_143_sky_uniforms_carry_no_fog_so_no_horizon_haze_is_possible() {
+        let u = sky_uniforms(
+            Mat4::IDENTITY,
+            2.5,
+            2.0,
+            1.0,
+            false,
+            Some(([0.5, 0.5, 0.5], 0.01)),
+        );
+        assert_eq!(u.fog_color_density, [0.0; 4]);
+    }
+}
