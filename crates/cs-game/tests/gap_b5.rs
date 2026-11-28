@@ -818,3 +818,48 @@ fn gap_053_mp_autokick_timeout_overrides_the_idle_period() {
         }
     }
 }
+
+// ------------------------------------------------------------------------------- GAP-074
+
+/// `cs_set_user_money`, `cs_set_user_team` and `cs_set_user_deaths` (through the hook the AMXX
+/// natives call) tell the clients: `Money` (with the flash) to the player, `TeamInfo` and
+/// `ScoreInfo` to everyone, instead of writing the fields silently.
+#[test]
+fn gap_074_amxx_setters_send_the_hud_and_scoreboard_messages() {
+    use cs_amxx::natives::AmxxCsHooks;
+    use cs_game::amxx_hooks::GameStateAmxxHooks;
+    let mut b = setup_bench(vec![], 2);
+    // Slot 1 (a client of its own) is the player whose account, team and deaths change; the probe
+    // (slot 0) hears the broadcasts.
+    b.run(|game, eng| {
+        let mut hooks = GameStateAmxxHooks(game.state_mut());
+        hooks.set_user_money(0, eng, 4321, true);
+        hooks.set_user_team(1, eng, 2);
+        hooks.set_user_deaths(1, eng, 7, true);
+        hooks.set_user_deaths(1, eng, 9, false);
+    });
+    b.step(2);
+    let msgs = b.messages();
+    assert!(
+        msgs.iter().any(|m| matches!(m, CsUserMsg::Money { amount: 4321, flash: true })),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| matches!(m, CsUserMsg::TeamInfo { player_id: 2, team_name } if team_name == "CT")),
+        "{msgs:?}"
+    );
+    // The first call announces 7 deaths; the second asked for no scoreboard line.
+    let deaths: Vec<i16> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            CsUserMsg::ScoreInfo { player_id: 2, deaths, .. } => Some(*deaths),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deaths, vec![7], "{msgs:?}");
+    let (money, team, died) = b.run(|game, _| {
+        let hooks = GameStateAmxxHooks(game.state_mut());
+        (hooks.get_user_money(0), hooks.get_user_team(1), hooks.get_user_deaths(1))
+    });
+    assert_eq!((money, team, died), (4321, 2, 9));
+}

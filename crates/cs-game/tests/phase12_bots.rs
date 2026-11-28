@@ -476,6 +476,45 @@ End
     assert_eq!(bot_name.as_deref(), Some("UnitAlpha"));
 }
 
+/// GAP-102: `Team = T | CT` of a profile decides who may get it (`GetRandomProfile(difficulty,
+/// team)`, mp.dll `0x10032940`), and a template that does not exist ends the read of the file
+/// (`0x100339C7`) while the profiles before it stay.
+#[test]
+fn gap_102_bot_add_picks_a_profile_of_the_bots_team_and_a_bad_template_keeps_the_earlier_ones() {
+    let map = floor_bsp(spawns(2, 2));
+    let mut b = Bench::with_slots(map, 6);
+    let db = "Default
+    Difficulty = EASY+NORMAL+HARD+EXPERT
+End
+Terry
+    Team = T
+End
+Cathy
+    Team = CT
+End
+NoSuchTemplate Lost
+End
+Never
+End
+";
+    let vfs = Vfs::from_layered_memory(
+        vec![("cstrike/BotProfile.db".to_string(), db.as_bytes().to_vec())],
+        VfsConfig::default(),
+    );
+    b.run(move |g, _| g.load_bot_assets(&vfs));
+    let about = console_text(b.server.console_command("bot_about"));
+    assert!(about.contains("2 profiles loaded"), "{about}");
+
+    let _ = b.server.console_command("bot_add_ct");
+    let names = b.run(|_, eng| {
+        bot_slots(eng)
+            .into_iter()
+            .filter_map(|s| eng.client_key(s, "name").map(str::to_string))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names, vec!["Cathy".to_string()]);
+}
+
 #[test]
 fn weapon_restrictions_presets_and_buy() {
     let map = floor_bsp(spawns_z36(2, 2));

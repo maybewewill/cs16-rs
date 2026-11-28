@@ -26,15 +26,9 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             .map_or(0, |p| p.money)
     }
 
-    fn set_user_money(&mut self, slot: u8, amount: i32) {
-        if let Some(p) = self
-            .0
-            .players
-            .get_mut(usize::from(slot))
-            .and_then(Option::as_mut)
-        {
-            p.money = amount.clamp(0, crate::money::MAX_ACCOUNT);
-        }
+    fn set_user_money(&mut self, slot: u8, eng: &mut EngineApi<'_>, amount: i32, flash: bool) {
+        // AMXX `cs_set_user_money`: the account, and `Money` to the player's HUD.
+        let _ = mod_hooks::set_player_money(self.0, eng, slot, amount, flash);
     }
 
     fn get_user_team(&self, slot: u8) -> i32 {
@@ -45,20 +39,23 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             .map_or(0, |p| i32::from(p.team.id()))
     }
 
-    fn set_user_team(&mut self, slot: u8, team: i32) {
-        if let Some(p) = self
+    fn set_user_team(&mut self, slot: u8, eng: &mut EngineApi<'_>, team: i32) {
+        let Some(p) = self
             .0
             .players
             .get_mut(usize::from(slot))
             .and_then(Option::as_mut)
-        {
-            p.team = match team {
-                1 => crate::player::Team::Terrorist,
-                2 => crate::player::Team::Ct,
-                3 => crate::player::Team::Spectator,
-                _ => crate::player::Team::Unassigned,
-            };
-        }
+        else {
+            return;
+        };
+        p.team = match team {
+            1 => crate::player::Team::Terrorist,
+            2 => crate::player::Team::Ct,
+            3 => crate::player::Team::Spectator,
+            _ => crate::player::Team::Unassigned,
+        };
+        // AMXX `cs_set_user_team`: `TeamInfo` to everyone (and the scoreboard attributes).
+        crate::teams::team_change_update(self.0, eng, slot);
     }
 
     fn get_user_deaths(&self, slot: u8) -> i32 {
@@ -69,14 +66,22 @@ impl AmxxCsHooks for GameStateAmxxHooks<'_> {
             .map_or(0, |p| p.deaths)
     }
 
-    fn set_user_deaths(&mut self, slot: u8, deaths: i32) {
-        if let Some(p) = self
+    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+        let Some(p) = self
             .0
             .players
             .get_mut(usize::from(slot))
             .and_then(Option::as_mut)
-        {
-            p.deaths = deaths;
+        else {
+            return;
+        };
+        p.deaths = deaths;
+        // AMXX `cs_set_user_deaths`: `ScoreInfo` of the player to everyone unless told not to.
+        if scoreboard {
+            let index = eng.client_edict(slot).index;
+            if let Some(p) = self.0.players[usize::from(slot)].as_ref() {
+                crate::messages::score_info(eng, index, p);
+            }
         }
     }
 
@@ -297,8 +302,8 @@ impl AmxxCsHooks for CsGame {
             .map_or(0, |p| p.money)
     }
 
-    fn set_user_money(&mut self, slot: u8, amount: i32) {
-        GameStateAmxxHooks(&mut self.state).set_user_money(slot, amount);
+    fn set_user_money(&mut self, slot: u8, eng: &mut EngineApi<'_>, amount: i32, flash: bool) {
+        GameStateAmxxHooks(&mut self.state).set_user_money(slot, eng, amount, flash);
     }
 
     fn get_user_team(&self, slot: u8) -> i32 {
@@ -309,8 +314,8 @@ impl AmxxCsHooks for CsGame {
             .map_or(0, |p| i32::from(p.team.id()))
     }
 
-    fn set_user_team(&mut self, slot: u8, team: i32) {
-        GameStateAmxxHooks(&mut self.state).set_user_team(slot, team);
+    fn set_user_team(&mut self, slot: u8, eng: &mut EngineApi<'_>, team: i32) {
+        GameStateAmxxHooks(&mut self.state).set_user_team(slot, eng, team);
     }
 
     fn get_user_deaths(&self, slot: u8) -> i32 {
@@ -321,8 +326,8 @@ impl AmxxCsHooks for CsGame {
             .map_or(0, |p| p.deaths)
     }
 
-    fn set_user_deaths(&mut self, slot: u8, deaths: i32) {
-        GameStateAmxxHooks(&mut self.state).set_user_deaths(slot, deaths);
+    fn set_user_deaths(&mut self, slot: u8, eng: &mut EngineApi<'_>, deaths: i32, scoreboard: bool) {
+        GameStateAmxxHooks(&mut self.state).set_user_deaths(slot, eng, deaths, scoreboard);
     }
 
     fn give_item(&mut self, slot: u8, eng: &mut EngineApi<'_>, item: &str) -> bool {

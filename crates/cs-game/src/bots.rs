@@ -439,16 +439,17 @@ impl BotManager {
             if let Ok(bytes) = vfs.read_bytes(&cand)
                 && let Ok(text) = std::str::from_utf8(&bytes)
             {
-                match BotProfileDb::parse(text) {
-                    Ok(db) if !db.profiles.is_empty() => {
-                        self.profile_db = db;
-                        self.loaded_profile_db_name = trimmed.to_string();
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!(%err, path = %cand, "failed to parse BotProfile.db, using builtin");
-                    }
+                // mp.dll `0x10032AC0`: the first error ends the read and the profiles before it
+                // stay, so a file with an unknown template reference still gives its earlier
+                // profiles.
+                let db = BotProfileDb::parse(text);
+                if let Some(err) = &db.parse_error {
+                    tracing::warn!(%err, path = %cand, "error parsing BotProfile.db, keeping the profiles read before it");
+                }
+                if !db.profiles.is_empty() {
+                    self.profile_db = db;
+                    self.loaded_profile_db_name = trimmed.to_string();
+                    return;
                 }
             }
         }
@@ -886,7 +887,15 @@ fn select_bot_profile_and_name(
     eng: &EngineApi<'_>,
     requested_diff: Option<BotDifficulty>,
     requested_name: Option<&str>,
+    team: Team,
 ) -> (BotProfile, String) {
+    // `GetRandomProfile(difficulty, team)` (mp.dll `0x10032940`, called by the bot add command
+    // `0x10022280`) with the team the bot will join (`Team = T | CT | ANY` of the profile).
+    let profile_team = match team {
+        Team::Terrorist => Some(cs_bot::profile::BotTeam::Terrorist),
+        Team::Ct => Some(cs_bot::profile::BotTeam::CounterTerrorist),
+        _ => None,
+    };
     let diff = requested_diff.unwrap_or(g.bots.settings.bot_difficulty);
     let max_clients = usize::from(eng.max_clients());
     let prefix = g.bots.settings.bot_prefix.trim();
@@ -914,7 +923,9 @@ fn select_bot_profile_and_name(
     } else {
         let seed = u64::from(g.rng) ^ ((eng.time() * 1000.0) as u64);
         g.rng = g.rng.wrapping_add(1);
-        g.bots.profile_db.select_profile(diff, &used_refs, seed)
+        g.bots
+            .profile_db
+            .select_profile_for_team(diff, profile_team, &used_refs, seed)
     };
 
     let base_name = requested_name
@@ -961,7 +972,7 @@ pub(crate) fn add_bot(
 
     // Settle the team before creating the fake client so a full team costs no slot.
     let team = teams::bot_team_slot(g, eng, eff_team_pref)?;
-    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name);
+    let (profile, chosen_name) = select_bot_profile_and_name(g, eng, req_diff, req_name, team);
 
     let slot = eng.create_fake_client(&chosen_name)?;
     player::put_in_server(g, eng, slot);

@@ -422,6 +422,16 @@ impl BotProfile {
         self.difficulty.contains(difficulty)
     }
 
+    /// `BotProfile::IsValidForTeam` (mp.dll `0x10032940`, read 2026-11-28): a profile with
+    /// `Team = ANY` (or none) suits every team, a request for any team (`None`) every profile,
+    /// else the teams must be the same.
+    pub fn is_valid_for_team(&self, team: Option<BotTeam>) -> bool {
+        match (self.team, team) {
+            (None, _) | (_, None) => true,
+            (Some(own), Some(wanted)) => own == wanted,
+        }
+    }
+
     /// Synthesizes a fallback profile for `difficulty` when no DB entry matches.
     pub fn fallback(name: impl Into<String>, difficulty: BotDifficulty) -> Self {
         match difficulty {
@@ -590,17 +600,28 @@ pub struct BotProfileDb {
     pub default_profile: BotProfile,
     pub templates: HashMap<String, BotProfile>,
     pub profiles: Vec<BotProfile>,
+    /// The error that ended the read of the file early, if any (see [`BotProfileDb::parse`]).
+    pub parse_error: Option<ProfileParseError>,
 }
 
 impl BotProfileDb {
     /// Parses the built-in CS 1.6 default bot roster covering Easy/Normal/Hard/Expert.
     pub fn builtin() -> Self {
-        Self::parse(BUILTIN_BOT_PROFILE_DB)
-            .expect("built-in BotProfile.db must always parse cleanly")
+        let db = Self::parse(BUILTIN_BOT_PROFILE_DB);
+        assert!(
+            db.parse_error.is_none(),
+            "built-in BotProfile.db must always parse cleanly"
+        );
+        db
     }
 
-    /// Parses a Valve `BotProfile.db` text file.
-    pub fn parse(input: &str) -> Result<Self, ProfileParseError> {
+    /// Parses a Valve `BotProfile.db` text file the way mp.dll's `BotProfileManager::Init`
+    /// (`0x10032AC0`, read 2026-11-28) does: the file is read block by block and the first error
+    /// (an unknown template reference at `0x100339C7`, a missing `End`, an unknown attribute...)
+    /// ends the read, keeping what was parsed before it. The profile with the error and every
+    /// block after it are lost; the error is in [`BotProfileDb::parse_error`].
+    pub fn parse(input: &str) -> Self {
+        let mut parse_error: Option<ProfileParseError> = None;
         let mut default_profile = BotProfile::default();
         let mut raw_templates: HashMap<String, TemplateDef> = HashMap::new();
         let mut template_order: Vec<String> = Vec::new();
@@ -626,7 +647,19 @@ impl BotProfileDb {
 
         let mut current: Option<ActiveBlock> = None;
 
-        for (idx, raw_line) in input.lines().enumerate() {
+        // The retail reader stops at the first error and keeps the earlier blocks.
+        macro_rules! tri {
+            ($l:lifetime, $e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(e) => {
+                        parse_error = Some(e);
+                        break $l;
+                    }
+                }
+            };
+        }
+        'lines: for (idx, raw_line) in input.lines().enumerate() {
             let line_no = idx + 1;
             let stripped = strip_line_comment(raw_line).trim();
             if stripped.is_empty() {
@@ -665,25 +698,28 @@ impl BotProfileDb {
                         let mut resolved = default_profile.clone();
                         let mut visiting = HashSet::new();
                         for p in &parents {
-                            apply_template_patches(
+                            tri!('lines, apply_template_patches(
                                 p,
                                 &mut resolved,
                                 &raw_templates,
                                 &mut visiting,
                                 line,
-                            )?;
+                            ));
                         }
                         resolved.name = name;
                         apply_patches(&mut resolved, &patches);
                         profiles.push(resolved);
                     }
-                    None => return Err(ProfileParseError::UnexpectedEnd { line: line_no }),
+                    None => {
+                        parse_error = Some(ProfileParseError::UnexpectedEnd { line: line_no });
+                        break 'lines;
+                    }
                 }
                 continue;
             }
 
             if let Some(block) = current.as_mut() {
-                let patch = parse_attribute_line(stripped, line_no)?;
+                let patch = tri!('lines, parse_attribute_line(stripped, line_no));
                 match block {
                     ActiveBlock::Default { patches }
                     | ActiveBlock::Template { patches, .. }
@@ -706,7 +742,7 @@ impl BotProfileDb {
                     patches: Vec::new(),
                 });
             } else if tokens[0].eq_ignore_ascii_case("Template") {
-                let (name, parents) = parse_template_header(&tokens[1..], line_no, stripped)?;
+                let (name, parents) = tri!('lines, parse_template_header(&tokens[1..], line_no, stripped));
                 current = Some(ActiveBlock::Template {
                     name,
                     parents,
@@ -714,7 +750,7 @@ impl BotProfileDb {
                     line: line_no,
                 });
             } else {
-                let (name, parents) = parse_profile_header(&tokens, line_no, stripped)?;
+                let (name, parents) = tri!('lines, parse_profile_header(&tokens, line_no, stripped));
                 current = Some(ActiveBlock::Profile {
                     name,
                     parents,
@@ -724,13 +760,15 @@ impl BotProfileDb {
             }
         }
 
-        if let Some(open) = current {
+        if parse_error.is_none()
+            && let Some(open) = current
+        {
             let (name, line) = match open {
                 ActiveBlock::Default { .. } => (String::from("Default"), 1),
                 ActiveBlock::Template { name, line, .. }
                 | ActiveBlock::Profile { name, line, .. } => (name, line),
             };
-            return Err(ProfileParseError::UnterminatedBlock { name, line });
+            parse_error = Some(ProfileParseError::UnterminatedBlock { name, line });
         }
 
         let mut templates = HashMap::with_capacity(raw_templates.len());
@@ -738,23 +776,27 @@ impl BotProfileDb {
             if let Some(def) = raw_templates.get(&key) {
                 let mut visiting = HashSet::new();
                 let mut resolved = default_profile.clone();
-                apply_template_patches(
+                if let Err(e) = apply_template_patches(
                     &def.name,
                     &mut resolved,
                     &raw_templates,
                     &mut visiting,
                     def.line,
-                )?;
+                ) {
+                    parse_error.get_or_insert(e);
+                    continue;
+                }
                 resolved.name = def.name.clone();
                 templates.insert(def.name.clone(), resolved);
             }
         }
 
-        Ok(Self {
+        Self {
             default_profile,
             templates,
             profiles,
-        })
+            parse_error,
+        }
     }
 
     /// Looks up a profile by exact or case-insensitive name.
@@ -780,7 +822,36 @@ impl BotProfileDb {
         used_names: &[&str],
         rng_seed: u64,
     ) -> BotProfile {
+        self.select_profile_for_team(difficulty, None, used_names, rng_seed)
+    }
+
+    /// [`select_profile`](Self::select_profile) for a bot that joins `team`
+    /// (`BotProfileManager::GetRandomProfile(difficulty, team)`, mp.dll `0x10032940`): the
+    /// profiles of the difficulty, not in use and valid for the team
+    /// ([`BotProfile::is_valid_for_team`]) are the candidates, one picked at random. Where the
+    /// original then reports "All bot profiles at this difficulty level are in use", this falls
+    /// back to the older choices (any team, then a name in use, then a synthesized profile) so
+    /// that a bot is still made.
+    pub fn select_profile_for_team(
+        &self,
+        difficulty: BotDifficulty,
+        team: Option<BotTeam>,
+        used_names: &[&str],
+        rng_seed: u64,
+    ) -> BotProfile {
         let is_used = |name: &str| used_names.iter().any(|u| u.eq_ignore_ascii_case(name));
+
+        let team_candidates: Vec<&BotProfile> = self
+            .profiles
+            .iter()
+            .filter(|p| {
+                p.matches_difficulty(difficulty) && !is_used(&p.name) && p.is_valid_for_team(team)
+            })
+            .collect();
+        if !team_candidates.is_empty() {
+            let idx = (mix64(rng_seed) as usize) % team_candidates.len();
+            return team_candidates[idx].clone();
+        }
 
         let matching_unused: Vec<&BotProfile> = self
             .profiles
@@ -1550,7 +1621,8 @@ EliteRifle+Shotgun "Agent Zero"
     Skin = 4
 End
 "#;
-        let db = BotProfileDb::parse(src).unwrap();
+        let db = BotProfileDb::parse(src);
+        assert_eq!(db.parse_error, None);
         let p = db.find_by_name("Agent Zero").expect("Agent Zero parsed");
         assert!((p.skill - 0.90).abs() < 1e-4);
         assert!((p.aggression - 0.85).abs() < 1e-4);
@@ -1576,14 +1648,75 @@ End
         // and add a separate test for UnknownTemplate!
     }
 
+    /// mp.dll `0x100339C7`: an unknown template reference prints the error and ends the read;
+    /// the profiles before it stay, it and everything after it are lost.
     #[test]
-    fn errors_on_unknown_and_cyclic_templates() {
-        let missing = "UnknownTpl BotOne\nEnd\n";
+    fn gap_102_an_unknown_template_ends_the_read_and_keeps_the_earlier_profiles() {
+        let src = r#"
+Default
+    Skill = 50
+End
+Template Easy
+    Skill = 20
+End
+Easy First
+End
+NoSuchTemplate Second
+End
+Easy Third
+End
+"#;
+        let db = BotProfileDb::parse(src);
         assert!(matches!(
-            BotProfileDb::parse(missing),
-            Err(ProfileParseError::UnknownTemplate { .. })
+            db.parse_error,
+            Some(ProfileParseError::UnknownTemplate { ref name, .. }) if name == "NoSuchTemplate"
         ));
+        let names: Vec<&str> = db.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["First"]);
+        assert!((db.find_by_name("First").unwrap().skill - 0.20).abs() < 1e-4);
+        assert!(db.templates.contains_key("Easy"));
+    }
 
+    /// The templates a file defines are all there is: the `Fair`, `Hard`, `VeryHard` and `Expert`
+    /// names work as templates when the file defines them (mp.dll has no built-in templates).
+    #[test]
+    fn gap_102_templates_come_from_the_file_only() {
+        let src = r#"
+Template Fair
+    Skill = 40
+End
+Template Hard
+    Skill = 70
+End
+Template VeryHard
+    Skill = 80
+End
+Template Expert
+    Skill = 90
+End
+Fair+Hard Mixed
+End
+VeryHard Vee
+End
+Expert Eli
+End
+"#;
+        let db = BotProfileDb::parse(src);
+        assert_eq!(db.parse_error, None);
+        let skill = |n: &str| db.find_by_name(n).unwrap().skill;
+        // Several templates apply in order: the later one wins.
+        assert!((skill("Mixed") - 0.70).abs() < 1e-4);
+        assert!((skill("Vee") - 0.80).abs() < 1e-4);
+        assert!((skill("Eli") - 0.90).abs() < 1e-4);
+        // Without the definitions the reference is the error of the first test.
+        let bare = BotProfileDb::parse("Fair Nobody\nEnd\n");
+        assert!(bare.profiles.is_empty());
+        assert!(matches!(bare.parse_error, Some(ProfileParseError::UnknownTemplate { .. })));
+    }
+
+    /// Template cycles of the extended `Template A : B` form end the read too.
+    #[test]
+    fn errors_on_cyclic_templates() {
         let cycle = r#"
 Template A : B
     Skill = 50
@@ -1593,9 +1726,62 @@ Template B : A
 End
 "#;
         assert!(matches!(
-            BotProfileDb::parse(cycle),
-            Err(ProfileParseError::CyclicInheritance { .. })
+            BotProfileDb::parse(cycle).parse_error,
+            Some(ProfileParseError::CyclicInheritance { .. })
         ));
+    }
+
+    /// `Team = T | CT | ANY` and the team filter of `GetRandomProfile`: a CT bot never gets a T
+    /// profile, and an ANY profile suits both.
+    #[test]
+    fn gap_102_profile_team_filters_the_selection() {
+        let src = r#"
+Default
+    Difficulty = NORMAL
+End
+Terry
+    Team = T
+End
+Cathy
+    Team = CT
+End
+Andy
+    Team = ANY
+End
+"#;
+        let db = BotProfileDb::parse(src);
+        assert_eq!(db.parse_error, None);
+        assert_eq!(db.find_by_name("Terry").unwrap().team, Some(BotTeam::Terrorist));
+        assert_eq!(db.find_by_name("Cathy").unwrap().team, Some(BotTeam::CounterTerrorist));
+        for seed in 0..64 {
+            let ct = db.select_profile_for_team(
+                BotDifficulty::Normal,
+                Some(BotTeam::CounterTerrorist),
+                &[],
+                seed,
+            );
+            assert_ne!(ct.name, "Terry", "seed {seed}");
+            let t = db.select_profile_for_team(
+                BotDifficulty::Normal,
+                Some(BotTeam::Terrorist),
+                &[],
+                seed,
+            );
+            assert_ne!(t.name, "Cathy", "seed {seed}");
+        }
+        // Every profile is a candidate for a bot that has no team yet.
+        let any: std::collections::HashSet<String> = (0..64)
+            .map(|seed| db.select_profile_for_team(BotDifficulty::Normal, None, &[], seed).name)
+            .collect();
+        assert_eq!(any.len(), 3);
+        // With the names the team may use all in use, the fallback still makes a bot.
+        let last = db.select_profile_for_team(
+            BotDifficulty::Normal,
+            Some(BotTeam::CounterTerrorist),
+            &["Cathy", "Andy"],
+            1,
+        );
+        assert_eq!(last.name, "Terry");
     }
 
     #[test]
