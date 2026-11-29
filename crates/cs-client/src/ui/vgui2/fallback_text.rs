@@ -73,10 +73,44 @@ pub fn take_painted() -> Vec<PaintedText> {
     PAINTED.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
+type WeakTexMgr = std::sync::Weak<egui::mutex::RwLock<egui::epaint::TextureManager>>;
+
+struct FallbackState {
+    fonts: SchemeFontSet,
+    vfs: Option<Vfs>,
+    atlases: Vec<(WeakTexMgr, VguiFontAtlas)>,
+}
+
 thread_local! {
-    static ATLAS: RefCell<(VguiFontAtlas, SchemeFontSet)> =
-        RefCell::new((VguiFontAtlas::new(), fallback_fonts()));
-    static VFS: RefCell<Option<Vfs>> = const { RefCell::new(None) };
+    static STATE: RefCell<FallbackState> = RefCell::new(FallbackState {
+        fonts: fallback_fonts(),
+        vfs: None,
+        atlases: Vec::new(),
+    });
+}
+
+fn with_atlas_for_ctx<R>(
+    ctx: &egui::Context,
+    f: impl FnOnce(&mut VguiFontAtlas, &SchemeFontSet, Option<&Vfs>) -> R,
+) -> R {
+    let tm = ctx.tex_manager();
+    let ptr = std::sync::Arc::as_ptr(&tm);
+    STATE.with(|s| {
+        let state = &mut *s.borrow_mut();
+        // Prune dropped contexts while holding `tm` alive so weak pointers never ABA-alias.
+        state.atlases.retain(|(w, _)| w.strong_count() > 0);
+        let idx = match state.atlases.iter().position(|(w, _)| w.as_ptr() == ptr) {
+            Some(i) => i,
+            None => {
+                state
+                    .atlases
+                    .push((std::sync::Arc::downgrade(&tm), VguiFontAtlas::new()));
+                state.atlases.len() - 1
+            }
+        };
+        let (_, atlas) = &mut state.atlases[idx];
+        f(atlas, &state.fonts, state.vfs.as_ref())
+    })
 }
 
 /// The `tall_scale` for a face drawn at an em of `font.size` pixels. VGUI2 sizes fonts by their
@@ -100,18 +134,23 @@ fn tall_scale(
 /// scheme faces (`resource/*.ttf`, needed on wasm where no system fonts exist) resolve. Called
 /// by [`VguiRuntime::load_scheme_fonts`](super::VguiRuntime::load_scheme_fonts).
 pub fn configure(vfs: Option<&Vfs>, scheme: &SchemeFontSet) {
-    VFS.with(|v| *v.borrow_mut() = vfs.cloned());
-    ATLAS.with(|a| {
-        let (atlas, fonts) = &mut *a.borrow_mut();
-        fonts.custom_font_files = scheme.custom_font_files.clone();
-        atlas.clear();
+    STATE.with(|s| {
+        let state = &mut *s.borrow_mut();
+        state.vfs = vfs.cloned();
+        state.fonts.custom_font_files = scheme.custom_font_files.clone();
+        state.atlases.retain(|(w, _)| w.strong_count() > 0);
+        for (_, atlas) in &mut state.atlases {
+            atlas.clear();
+        }
     });
 }
 
 /// Drops every cached glyph tier and texture (GPU backend / egui context rebuilds), see
 /// [`VguiRuntime::invalidate_cache`](super::VguiRuntime::invalidate_cache).
 pub fn clear() {
-    ATLAS.with(|a| a.borrow_mut().0.clear());
+    STATE.with(|s| {
+        s.borrow_mut().atlases.clear();
+    });
 }
 
 /// A hinted face at a pixel size: the replacement for an egui `FontId`.
@@ -161,22 +200,9 @@ pub fn measure_spec(ctx: &egui::Context, text: &str, font: FontSpec) -> Vec2 {
 
 /// One line (no `\n`) through the hinted atlas.
 fn measure_line(ctx: &egui::Context, line: &str, font: FontSpec) -> Vec2 {
-    let m = ATLAS.with(|a| {
-        VFS.with(|v| {
-            let (atlas, fonts) = &mut *a.borrow_mut();
-            let vfs = v.borrow();
-            let scale = tall_scale(atlas, fonts, vfs.as_ref(), font);
-            atlas.measure_text_with_scale(
-                ctx,
-                vfs.as_ref(),
-                fonts,
-                "fallback",
-                font.name(),
-                720,
-                line,
-                scale,
-            )
-        })
+    let m = with_atlas_for_ctx(ctx, |atlas, fonts, vfs| {
+        let scale = tall_scale(atlas, fonts, vfs, font);
+        atlas.measure_text_with_scale(ctx, vfs, fonts, "fallback", font.name(), 720, line, scale)
     });
     if m.x > 0.5 && m.y > 0.5 {
         m
@@ -266,27 +292,23 @@ pub fn paint_spec(
             Pos2::new(x, min.y + line_h * i as f32),
             Vec2::new(lw, line_h),
         );
-        ATLAS.with(|a| {
-            VFS.with(|v| {
-                let (atlas, fonts) = &mut *a.borrow_mut();
-                let vfs = v.borrow();
-                let scale = tall_scale(atlas, fonts, vfs.as_ref(), font);
-                atlas.paint_text_with_scale(
-                    painter,
-                    ctx,
-                    vfs.as_ref(),
-                    fonts,
-                    "fallback",
-                    font.name(),
-                    720,
-                    row,
-                    line,
-                    color,
-                    TextAlignment::NorthWest,
-                    false,
-                    scale,
-                );
-            });
+        with_atlas_for_ctx(ctx, |atlas, fonts, vfs| {
+            let scale = tall_scale(atlas, fonts, vfs, font);
+            atlas.paint_text_with_scale(
+                painter,
+                ctx,
+                vfs,
+                fonts,
+                "fallback",
+                font.name(),
+                720,
+                row,
+                line,
+                color,
+                TextAlignment::NorthWest,
+                false,
+                scale,
+            );
         });
     }
     rect
@@ -497,5 +519,83 @@ mod tests {
         } else {
             eprintln!("no Tahoma-compatible face on this machine; skipped hinted-glyph assertion");
         }
+    }
+
+    #[test]
+    fn interleaved_egui_contexts_keep_independent_atlas_textures() {
+        clear();
+        let ctx_a = egui::Context::default();
+        let ctx_b = egui::Context::default();
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))),
+            ..Default::default()
+        };
+
+        let render_hinted = |ctx: &egui::Context, text: &str| {
+            ctx.run_ui(raw(), |ui| {
+                let painter = ui.painter().clone();
+                paint_spec(
+                    &painter,
+                    ui.ctx(),
+                    Align2::LEFT_TOP,
+                    Pos2::new(10.0, 10.0),
+                    text,
+                    FontSpec::monospace(14.0),
+                    Color32::WHITE,
+                );
+            })
+        };
+
+        let mut out_a = render_hinted(&ctx_a, "$ 16000");
+        let mut out_b = render_hinted(&ctx_b, "$ 16000");
+
+        let collect_user_tex_ids = |out: &egui::FullOutput| -> Vec<egui::TextureId> {
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::Managed(0) => {
+                        Some(m.texture_id)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let ids_a = collect_user_tex_ids(&out_a);
+        let ids_b = collect_user_tex_ids(&out_b);
+        assert!(
+            !ids_a.is_empty(),
+            "first context must emit hinted glyph mesh"
+        );
+        assert!(
+            !ids_b.is_empty(),
+            "second context on same thread must also emit hinted glyph mesh"
+        );
+        for id in &ids_b {
+            assert!(
+                out_b.textures_delta.set.iter().any(|(tid, _)| tid == id),
+                "second context must upload its own atlas texture {id:?} rather than reusing first context's stale handle"
+            );
+        }
+        out_a.textures_delta.clear();
+        out_b.textures_delta.clear();
+
+        // Dropping `ctx_a` and opening `ctx_c` prunes the dead entry and isolates `ctx_c`.
+        drop(ctx_a);
+        let ctx_c = egui::Context::default();
+        let mut out_c = render_hinted(&ctx_c, "+ 100");
+        let ids_c = collect_user_tex_ids(&out_c);
+        assert!(
+            !ids_c.is_empty(),
+            "third context must emit hinted glyph mesh"
+        );
+        for id in &ids_c {
+            assert!(
+                out_c.textures_delta.set.iter().any(|(tid, _)| tid == id),
+                "third context must upload its own atlas texture {id:?}"
+            );
+        }
+        out_c.textures_delta.clear();
+        clear();
     }
 }
